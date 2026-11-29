@@ -122,6 +122,29 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   (JavaScript), `rp_log( $msg, $level )` (PHP), `log(msg, level)` (Python). PHP errors and anything a
   plugin service prints to stderr are collected there too.
 
+* Plugin tables (no SQL; the plugin only reaches its own tables, named `{prefix}p_{slug}_{table}`):
+  * `{"op": "db_create_table", "table": "orders", "columns": {"status": "string", "total": "float"}, "indexes": ["status", ["status", "total"]]}`
+    creates the table, or adds columns declared since (a column's type can't change). Types: `int`,
+    `float`, `bool`, `string` (≤ 191 characters), `text`, `datetime`, `json`; `id` is added as the key.
+    Only int, float, bool, string and datetime columns can be indexed. At most 32 tables and 64 columns.
+  * `{"op": "db_insert", "table": "orders", "row": {…}}` → `{"id"}`
+  * `{"op": "db_select", "table": "orders", "where": {…}, "order_by": "id", "order": "desc", "limit": 100, "offset": 0}` → `{"rows"}` (limit ≤ 1000)
+  * `{"op": "db_count", "table": "orders", "where": {…}}` → `{"value"}`
+  * `{"op": "db_update", "table": "orders", "where": {…}, "set": {…}}` → `{"updated"}`
+  * `{"op": "db_delete", "table": "orders", "where": {…}}` → `{"deleted"}`
+  * `{"op": "db_drop_table", "table": "orders"}`
+
+  `where` is `{"column": value}` (null matches NULL) or `{"column": {"<op>": value}}` with `=`, `!=`,
+  `<`, `<=`, `>`, `>=`, `like`, `in` (a list); conditions are ANDed. Update and delete need a `where`.
+  Writes empty the page cache unless `"affects_pages": false` (counters, logs). Errors come back as
+  `{"error": "…"}`. SDKs: `wp.db.createTable / insert / select / count / update / delete / dropTable`
+  (JavaScript), `rp_db_create_table / rp_db_insert / rp_db_select / rp_db_count / rp_db_update /
+  rp_db_delete / rp_db_drop_table` (PHP).
+
+  When the plugin is removed, the owner can delete its data with it: its tables, options and
+  metadata named after it (`<slug>_…`, `_<slug>_…`) and its scheduled tasks. Name your options,
+  meta keys and cron hooks with the slug so they're found.
+
 The token is also accepted by every REST route (`Authorization: Bearer …`), acting as the site's
 first administrator. WASM plugins use the `wp.host_call` import for the same operations.
 

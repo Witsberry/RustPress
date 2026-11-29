@@ -56,6 +56,7 @@ server and exports a static demo site to `dist/`.
 | `rp plugin list \| activate \| deactivate \| export \| install FILE.zip \| build DIR` | manage plugins (`build` compiles a Rust plugin to WebAssembly) |
 | `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | manage themes (`build` compiles Tailwind) |
 | `rp backup [FILE]` | every theme and plugin in one zip |
+| `rp db schema \| optimize \| leftovers \| plugin-data SLUG [--remove]` | database structure, upkeep and plugin data (see Databases) |
 | `rp cleanup [--dry-run]` | clear stale AI workspace files, old rollback copies, trash and logs (also runs daily) |
 | `rp import FILE.xml [--author LOGIN] [--create-users] [--no-attachments] [--allow-local-attachments]` | import a WordPress export file (attachments go to the Media Library) |
 | `rp export-content [FILE.xml] [--content post\|page\|all]` | write a WordPress export file |
@@ -99,6 +100,18 @@ utf8mb4), so **an existing WordPress database can be used directly**: WordPress 
 (`$wp$` bcrypt, phpass and md5) verify, PHP-serialized roles and options are read, and structured
 values are written back in PHP's serialized format so PHP WordPress keeps reading the database too.
 `table_prefix` in `rp-config.toml` matches `$table_prefix` (set it to `wp_` for a WordPress database).
+
+**Upkeep.** Data nothing points to any more (metadata of deleted posts, comments, terms and users,
+expired transients) is cleared daily, and the tables are compacted weekly (SQLite `VACUUM`, MySQL
+`OPTIMIZE TABLE`, PostgreSQL `VACUUM ANALYZE`). Tools › Database shows every table with its owner and
+row count, optimizes on demand (optionally trimming old revisions) and lists data left by removed
+plugins. From the command line: `rp db schema`, `rp db optimize [--revisions 5]`, `rp db leftovers`,
+`rp db plugin-data SLUG [--remove]`.
+
+**Plugin data.** Plugins get their own tables without writing SQL (`wp.db.createTable('orders', {…})`,
+`rp_db_create_table(…)`; see `bundled/sdk/PROTOCOL.md`). Ownership is recorded, so removing a plugin
+asks whether to keep its data or delete it with the plugin: its tables, its settings and metadata
+named after it, and its scheduled tasks.
 
 All four were tested with the same 76 end-to-end checks (SQLite, MySQL 8.0, MariaDB 11.8,
 PostgreSQL 16), plus a two-way test against a database installed by PHP WordPress.
