@@ -140,6 +140,26 @@ pub fn note(app: &App, id: &str, kind: &str, text: &str, data: Value) {
     });
 }
 
+/// Agent runs in progress (an update waits for them before switching over).
+pub fn running_count() -> usize {
+    RUNNING.lock().len()
+}
+
+/// After a crash or a forced stop, chats still marked as running are not: say so.
+pub fn recover_interrupted(app: &App) {
+    let Ok(rd) = std::fs::read_dir(dir(app)) else { return };
+    for e in rd.flatten() {
+        let id = e.path().file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let stuck = load(app, &id).is_some_and(|c| c["status"] == "running") && !is_running(&id);
+        if stuck {
+            update(app, &id, |c| {
+                c["status"] = json!("idle");
+                push_event(c, "status", "Stopped: the server restarted during this run. Send a message to continue.", json!({}));
+            });
+        }
+    }
+}
+
 pub fn is_running(id: &str) -> bool {
     RUNNING.lock().contains_key(id)
 }

@@ -129,38 +129,85 @@ async fn bind(listen: &str, explicit: bool) -> std::io::Result<tokio::net::TcpLi
 }
 
 const RESTARTED: &str = "RP_RESTARTED";
+/// The listening socket handed over by the previous process (Unix).
+const LISTEN_FD: &str = "RP_LISTEN_FD";
 
-/// Restart the server in place (same program, same arguments) after the response has gone out:
-/// used when the setup wizard changes the database, which is opened once at start.
+/// Asks the server to hand over to a fresh copy of the program (setup wizard, admin update).
+static HANDOVER: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Restart the server in place (same program, same arguments) without refusing any request:
+/// used when the setup wizard changes the database and after an update from the admin.
 pub fn restart_soon() {
-    let Some(app) = crate::ai::app_ref() else { return };
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        app.plugins.stop_all();
-        let exe = std::env::current_exe().unwrap_or_else(|_| "rp".into());
-        let mut cmd = std::process::Command::new(exe);
-        cmd.args(std::env::args_os().skip(1)).env(RESTARTED, "1");
-        eprintln!("Restarting with the new database settings…");
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            let e = cmd.exec();
-            eprintln!("Could not restart: {e}. Start the server again.");
-            std::process::exit(1);
-        }
-        #[cfg(not(unix))]
-        {
+    #[cfg(unix)]
+    {
+        let _ = std::thread::spawn(|| {
+            // Let the current response go out first.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            HANDOVER.notify_one();
+        });
+    }
+    #[cfg(not(unix))]
+    {
+        let Some(app) = crate::ai::app_ref() else { return };
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            app.plugins.stop_all();
+            let mut cmd = std::process::Command::new(crate::update::current_exe());
+            cmd.args(std::env::args_os().skip(1)).env(RESTARTED, "1");
             if let Err(e) = cmd.spawn() {
                 eprintln!("Could not restart: {e}. Start the server again.");
             }
             std::process::exit(0);
+        });
+    }
+}
+
+/// The socket a previous process handed over, if any.
+#[cfg(unix)]
+fn inherited_listener() -> Option<tokio::net::TcpListener> {
+    use std::os::fd::FromRawFd;
+    let fd: i32 = std::env::var(LISTEN_FD).ok()?.parse().ok()?;
+    std::env::remove_var(LISTEN_FD);
+    // SAFETY: the fd was passed on purpose by the previous process and is not used elsewhere.
+    let std_listener = unsafe { std::net::TcpListener::from_raw_fd(fd) };
+    std_listener.set_nonblocking(true).ok()?;
+    tokio::net::TcpListener::from_std(std_listener).ok()
+}
+
+#[cfg(not(unix))]
+fn inherited_listener() -> Option<tokio::net::TcpListener> {
+    None
+}
+
+/// Wait for a reason to stop. Returns true for a handover (update or restart), false to quit.
+async fn stop_signal() -> bool {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = signal(SignalKind::terminate()).expect("signal handler");
+        let mut usr2 = signal(SignalKind::user_defined2()).expect("signal handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => false,
+            _ = term.recv() => false,
+            _ = usr2.recv() => true,
+            _ = HANDOVER.notified() => true,
         }
-    });
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        false
+    }
 }
 
 pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result<()> {
     let router = axum::Router::new().fallback(handler).with_state(app.clone());
-    let listener = bind(listen, explicit).await?;
+    let handed_over = inherited_listener();
+    let resumed = handed_over.is_some();
+    let listener = match handed_over {
+        Some(l) => l,
+        None => bind(listen, explicit).await?,
+    };
     let addr = listener.local_addr()?;
     if let Some(port) = listen.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).filter(|p| *p != addr.port()) {
         // A local site moved to another port: link to where it is actually served (not saved).
@@ -169,27 +216,74 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
     if !app.is_installed() {
         eprintln!("Not installed yet: open http://{addr}/rp-admin/install to set up the site.");
     }
-    eprintln!("{} {} listening on http://{addr}", crate::app::PRODUCT, crate::app::VERSION);
+    eprintln!("{} {} {} http://{addr}", crate::app::PRODUCT, crate::app::VERSION, if resumed { "took over" } else { "listening on" });
     eprintln!("Database: {}", app.db.description);
+    let pid_file = crate::update::pid_file(&app.cfg.root);
+    let _ = std::fs::write(&pid_file, std::process::id().to_string());
+    #[cfg(unix)]
+    let raw_fd = {
+        use std::os::fd::AsRawFd;
+        listener.as_raw_fd()
+    };
+    let keep_fd = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(-1));
+    let keep = keep_fd.clone();
     let shutdown_app = app.clone();
     axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async move {
-            // Ctrl+C or a stop signal (systemd, docker, `kill`): stop plugin services first.
+            let handover = stop_signal().await;
             #[cfg(unix)]
-            {
-                let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal handler");
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {},
-                    _ = term.recv() => {},
+            if handover {
+                // Keep serving while agents finish their runs (at most 10 minutes).
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+                let mut told = false;
+                while crate::ai::agent::running_count() > 0 && std::time::Instant::now() < deadline {
+                    if !told {
+                        eprintln!("Switching over once {} agent run(s) finish…", crate::ai::agent::running_count());
+                        told = true;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                // A copy of the socket outlives the server: while the next version starts, new
+                // connections wait in the kernel's queue instead of being refused.
+                let fd = unsafe { libc::dup(raw_fd) };
+                if fd >= 0 {
+                    keep.store(fd, std::sync::atomic::Ordering::SeqCst);
+                    eprintln!("Handing over to the new version…");
+                    // In-flight requests get 30 seconds to finish, then the switch happens anyway.
+                    let app = shutdown_app.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(30));
+                        exec_handover(&app, fd);
+                    });
+                    return;
                 }
             }
-            #[cfg(not(unix))]
-            let _ = tokio::signal::ctrl_c().await;
+            let _ = handover;
             eprintln!("Stopping…");
             shutdown_app.plugins.stop_all();
         })
-        .await
+        .await?;
+    let fd = keep_fd.load(std::sync::atomic::Ordering::SeqCst);
+    if fd >= 0 {
+        exec_handover(&app, fd);
+    }
+    let _ = std::fs::remove_file(&pid_file);
+    Ok(())
 }
+
+/// Replace this process with the program on disk (same arguments), passing the listening
+/// socket along. Only returns if that fails.
+#[cfg(unix)]
+fn exec_handover(app: &App, fd: i32) {
+    use std::os::unix::process::CommandExt;
+    app.plugins.stop_all();
+    let err = std::process::Command::new(crate::update::current_exe()).args(std::env::args_os().skip(1)).env(LISTEN_FD, fd.to_string()).env(RESTARTED, "1").exec();
+    eprintln!("Could not start the new version: {err}. Start the server again.");
+    std::process::exit(1);
+}
+
+#[cfg(not(unix))]
+fn exec_handover(_app: &App, _fd: i32) {}
 
 /// Old WordPress-style addresses (bookmarks, links in content) → the RustPress ones.
 fn legacy_redirect(req: &crate::http::Req) -> Option<String> {

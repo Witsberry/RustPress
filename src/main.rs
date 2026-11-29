@@ -12,6 +12,8 @@
 //!   rp cron     list | run                   scheduled events (rp serve runs them by itself)
 //!   rp option   get NAME | set NAME VALUE
 //!   rp user     create LOGIN EMAIL PASSWORD [ROLE]
+//!   rp version                               print the version
+//!   rp update   [--check]                    install the latest release; running servers switch over without downtime
 //!   rp mcp      --user ID [--abilities site,content,code,deploy]   the site's AI tools as an MCP server (stdio)
 //!
 //! The site folder (rp-config.toml, rp-content/) is --root, $RP_ROOT or the current folder.
@@ -61,6 +63,7 @@ mod users;
 mod wxr;
 mod widgets;
 mod util;
+mod update;
 
 use std::path::PathBuf;
 
@@ -81,7 +84,7 @@ fn positional(args: &[String]) -> Vec<String> {
             continue;
         }
         if a.starts_with("--") {
-            skip = !matches!(a.as_str(), "--no-sample" | "--private" | "--help" | "--replace" | "--activate" | "--safe-mode" | "--convert" | "--no-attachments" | "--create-users");
+            skip = !matches!(a.as_str(), "--no-sample" | "--private" | "--help" | "--check" | "--version" | "--replace" | "--activate" | "--safe-mode" | "--convert" | "--no-attachments" | "--create-users");
             continue;
         }
         out.push(a.clone());
@@ -98,6 +101,15 @@ fn main() {
         return;
     }
     let root = flag(&args, "--root").or_else(|| config::env("RP_ROOT", "WP_RS_ROOT")).map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap());
+    // These two don't touch a site (no config or database is created).
+    if cmd == "version" || has(&args, "--version") {
+        println!("{} {}", app::PRODUCT, app::VERSION);
+        return;
+    }
+    if cmd == "update" {
+        update::cli(&root, has(&args, "--check"));
+        return;
+    }
     let cfg = match config::Config::load_or_create(&root) {
         Ok(c) => c,
         Err(e) => fail(&e.to_string()),

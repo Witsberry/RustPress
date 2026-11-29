@@ -33,7 +33,7 @@ fn url_override(base: &str) -> String {
     base.to_string()
 }
 
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The WordPress release whose behaviour this build follows.
 pub const DB_VERSION: i64 = 64486;
 pub const PRODUCT: &str = "RustPress";

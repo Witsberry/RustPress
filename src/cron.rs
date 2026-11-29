@@ -269,7 +269,10 @@ pub fn start(app: crate::app::AppRef) {
                 continue;
             }
             crate::app::set_ctx(crate::app::RequestCtx::default());
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_due(&app)));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_due(&app);
+                crate::update::background_check(&app);
+            }));
             }
         })
         .ok();

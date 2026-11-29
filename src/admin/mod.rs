@@ -9,6 +9,7 @@ pub mod packages;
 pub mod cron_screen;
 pub mod import_export;
 pub mod mail_screen;
+pub mod updates_screen;
 pub mod file_editor;
 pub mod theme_options_screen;
 mod screens;
@@ -133,6 +134,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "tools.php" | "site-health.php" => screens::tools(&s),
         "cron.php" => cron_screen::screen(&s),
         "options-mail.php" => mail_screen::screen(&s),
+        "update-core.php" => updates_screen::screen(&s),
         "import.php" => import_export::import(&s),
         "export-content.php" => import_export::export(&s),
         "admin.php" => screens::plugin_page(&s),
@@ -162,7 +164,13 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
     let mut m = Vec::new();
     let item = |title: &str, file: &str, icon: &'static str, subs: Vec<(String, String)>| MenuItem { title: title.into(), url: s.url(file), icon, file: file.into(), subs, badge: 0 };
     if s.can("edit_posts") {
-        m.push(item("Dashboard", "index.php", "dashboard", vec![]));
+        if s.can("manage_options") {
+            let mut d = item("Dashboard", "index.php", "dashboard", vec![("Home".into(), s.url("index.php")), ("Updates".into(), s.url("update-core.php"))]);
+            d.badge = crate::update::available(app).is_some() as i64;
+            m.push(d);
+        } else {
+            m.push(item("Dashboard", "index.php", "dashboard", vec![]));
+        }
     }
     for pt in app.registry.read().post_types.iter().filter(|p| p.show_ui && p.name != "attachment") {
         let cap = if pt.name == "page" { "edit_pages" } else { "edit_posts" };
@@ -334,6 +342,9 @@ fn dashboard(s: &Screen) -> Resp {
     let held = app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_approved='0'", &[]);
     let theme = crate::themes::active(app).map(|t| t.name).unwrap_or_default();
     let mut html = String::from("<div class=\"wrap\"><h1>Dashboard</h1>");
+    if let Some((v, _)) = crate::update::available(app).filter(|_| s.can("manage_options")) {
+        html.push_str(&notice("info", &format!("<a href=\"{}\">RustPress {} is available! Please update now.</a>", esc_attr(&s.url("update-core.php")), esc_html(&v))));
+    }
     if s.req.get.str("welcome") != "0" && s.can("manage_options") {
         html.push_str(&format!(
             "<div class=\"welcome-panel\"><h2>Welcome to {PRODUCT}!</h2><p>Fast, AI-native publishing, built in Rust. Your content, users, themes and the REST API work the way you know — and plugins can be written in PHP, JavaScript, Python or WebAssembly.</p><div class=\"welcome-columns\"><div><h3>Author rich content</h3><p><a href=\"{}\">Write your first blog post</a><br><a href=\"{}\">Add an About page</a></p></div><div><h3>Customize your site</h3><p><a href=\"{}\">Choose a theme</a><br><a href=\"{}\">View your site</a></p></div><div><h3>Extend it in any language</h3><p><a href=\"{}\">Manage plugins</a><br><a href=\"{}\">Browse the REST API</a></p></div></div></div>",

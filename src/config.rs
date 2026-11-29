@@ -42,6 +42,9 @@ pub struct Config {
     /// skipping wrapper scripts that run PHP inside a container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub php_binary: Option<String>,
+    /// Look for new RustPress releases twice a day (Dashboard › Updates shows them).
+    #[serde(default = "yes")]
+    pub check_updates: bool,
 
     /// Folder the config was loaded from; every relative path is resolved against it.
     #[serde(skip)]
@@ -59,6 +62,9 @@ fn default_content() -> String {
 }
 fn default_prefix() -> String {
     "wp_".into()
+}
+fn yes() -> bool {
+    true
 }
 fn default_plugin_timeout() -> u64 {
     10
@@ -89,6 +95,7 @@ impl Config {
                 disallow_file_edit: false,
                 plugin_timeout_secs: default_plugin_timeout(),
                 php_binary: None,
+                check_updates: true,
                 root: root.to_path_buf(),
             };
             std::fs::create_dir_all(root)?;

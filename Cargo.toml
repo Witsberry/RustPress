@@ -36,6 +36,8 @@ imagesize = "0.13"
 toml = "0.8"
 hex = "0.4"
 libc = "0.2"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 quick-xml = "0.36"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls-tls", "sendmail-transport", "hostname"] }

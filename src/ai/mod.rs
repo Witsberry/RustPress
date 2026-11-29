@@ -34,6 +34,7 @@ static APP: OnceLock<AppRef> = OnceLock::new();
 pub fn init(app: &AppRef) {
     if APP.set(app.clone()).is_ok() {
         schedule::register(app);
+        agent::recover_interrupted(app);
     }
 }
 
