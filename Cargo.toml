@@ -41,6 +41,10 @@ quick-xml = "0.36"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls-tls", "sendmail-transport", "hostname"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 
+# The fully static Linux build (musl): musl's own allocator is slow with many threads.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
 [workspace]
 exclude = ["sdk/rust", "examples"]
 

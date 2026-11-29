@@ -19,6 +19,10 @@
 //! SQLite (default), MySQL, MariaDB or PostgreSQL. MySQL/MariaDB use WordPress-compatible tables,
 //! so an existing WordPress database works as-is.
 
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod admin;
 mod ai;
 mod app;
