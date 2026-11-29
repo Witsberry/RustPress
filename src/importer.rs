@@ -461,6 +461,23 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
             app.set_post_meta(*id, k, &v);
         }
     }
+    // Image classes carry attachment IDs (wp-image-123): point them at the new IDs.
+    if !posts.is_empty() {
+        let re = regex::Regex::new(r"wp-image-(\d+)").unwrap();
+        for id in &touched {
+            let Some(p) = app.get_post(*id) else { continue };
+            if !p.content.contains("wp-image-") {
+                continue;
+            }
+            let content = re.replace_all(&p.content, |c: &regex::Captures| match c[1].parse::<i64>().ok().and_then(|o| posts.get(&o)) {
+                Some(n) => format!("wp-image-{n}"),
+                None => c[0].to_string(),
+            });
+            if content != p.content {
+                let _ = app.db.execute("UPDATE {posts} SET post_content=?1 WHERE ID=?2", &crate::db::params![content.to_string(), *id]);
+            }
+        }
+    }
     if !urls.is_empty() {
         // Longest first so “a.jpg” doesn't break “a.jpg-1.jpg”; sized variants map to the original.
         urls.sort_by_key(|(o, _)| std::cmp::Reverse(o.len()));
