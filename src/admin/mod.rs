@@ -270,7 +270,7 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
     }
     let mut notices = hooks::do_action(app, "admin_notices", &[]);
     if crate::safe_mode::active() {
-        let off = if crate::safe_mode::global() { "Restart without <code>--safe-mode</code> (or set <code>safe_mode = false</code>) to turn it off.".to_string() } else { format!("<a href=\"{}\">Turn off safe mode</a>", esc_attr(&s.url("safe-mode?on=0"))) };
+        let off = if crate::safe_mode::global() { "Restart without <code>--safe-mode</code> (or set <code>safe_mode = false</code>) to turn it off.".to_string() } else { format!("<a href=\"{}\">Turn off safe mode</a>", esc_attr(&s.url(&format!("safe-mode?on=0&_wpnonce={}", s.nonce("rp-safe-mode"))))) };
         notices.insert_str(0, &notice("warning", &format!("<b>Safe mode is on.</b> Plugins are off and the default theme is used{}. {off}", if crate::safe_mode::global() { "" } else { " — only for you" })));
     }
     let html = format!(
@@ -581,9 +581,9 @@ const SETUP_COOKIE: &str = "rp_setup";
 pub fn install_page(app: &App, req: &Req) -> Resp {
     let key = setup_key(app);
     let given = req.get.str("key");
-    let cookie_ok = req.cookie(SETUP_COOKIE).is_some_and(|c| crate::util::hmac_hex(&key, "setup") == c);
+    let cookie_ok = req.cookie(SETUP_COOKIE).is_some_and(|c| crate::util::ct_eq(crate::util::hmac_hex(&key, "setup").as_bytes(), c.as_bytes()));
     if !cookie_ok {
-        if !given.is_empty() && given.trim() == key {
+        if !given.is_empty() && crate::util::ct_eq(given.trim().as_bytes(), key.as_bytes()) {
             return Resp::redirect("/rp-admin/install").cookie(&format!("{SETUP_COOKIE}={}; Path=/rp-admin/install; HttpOnly; SameSite=Strict", crate::util::hmac_hex(&key, "setup")));
         }
         let wrong = if given.is_empty() { String::new() } else { "<div class=\"notice notice-error\"><p>That isn't the setup key.</p></div>".to_string() };
@@ -660,7 +660,19 @@ fn safe_mode_toggle(s: &Screen) -> Resp {
     if !s.can("manage_options") {
         return die_forbidden(s.app);
     }
-    let on = s.req.get.str("on") != "0";
+    let on = s.req.param("on") != "0";
+    // Typing the address still works for recovery, but it asks first unless the link carries this
+    // admin's nonce (so another site can't switch it for you).
+    if !s.check("rp-safe-mode") {
+        let body = format!(
+            "<div class=\"wrap\"><h1>Safe mode</h1><p>{}</p><form method=\"post\">{}<input type=\"hidden\" name=\"on\" value=\"{}\"><button class=\"button button-primary\">{}</button></form></div>",
+            if on { "Turn safe mode on for you? Plugins are switched off and the default theme is used, only for your browser, until you turn it off." } else { "Turn safe mode off?" },
+            s.nonce_field("rp-safe-mode"),
+            if on { "1" } else { "0" },
+            if on { "Turn on safe mode" } else { "Turn off safe mode" }
+        );
+        return page(s, "Safe mode", "plugins.php", &body);
+    }
     let secure = if s.app.opt("home").starts_with("https://") { "; Secure" } else { "" };
     let cookie = if on { format!("{}=1; Path=/; HttpOnly; SameSite=Lax{secure}", crate::safe_mode::COOKIE) } else { format!("{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}", crate::safe_mode::COOKIE) };
     crate::ai::audit(s.app, json!({"event": if on { "safe_mode_on" } else { "safe_mode_off" }, "user": s.uid}));

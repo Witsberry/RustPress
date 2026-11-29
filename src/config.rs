@@ -100,6 +100,7 @@ impl Config {
         let file = if !root.join("rp-config.toml").exists() && root.join("wp-config.toml").exists() { root.join("wp-config.toml") } else { root.join("rp-config.toml") };
         let mut cfg: Config = if file.exists() {
             let text = std::fs::read_to_string(&file)?;
+            private_file(&file); // tighten configs written before this was done
             toml::from_str(&text).map_err(|e| anyhow_lite::err(format!("{}: {e}", file.display())))?
         } else {
             let cfg = Config {
@@ -126,6 +127,7 @@ impl Config {
                 toml::to_string_pretty(&cfg).unwrap()
             );
             std::fs::write(&file, text)?;
+            private_file(&file);
             cfg
         };
         cfg.root = root.to_path_buf();
@@ -159,7 +161,9 @@ impl Config {
         let out = lines.join("\n") + "\n";
         toml::from_str::<Config>(&out).map_err(|e| format!("the new config would not be valid: {e}"))?;
         let tmp = file.with_extension("toml.tmp");
-        std::fs::write(&tmp, &out).and_then(|_| std::fs::rename(&tmp, &file)).map_err(|e| format!("could not save {}: {e}", file.display()))
+        std::fs::write(&tmp, &out).map_err(|e| format!("could not save {}: {e}", file.display()))?;
+        private_file(&tmp);
+        std::fs::rename(&tmp, &file).map_err(|e| format!("could not save {}: {e}", file.display()))
     }
 
     pub fn content_path(&self) -> PathBuf {
@@ -197,6 +201,17 @@ pub mod anyhow_lite {
 }
 
 /// An environment variable by its RustPress name, falling back to the older name.
+/// The config holds the secret key and the database password: readable by its owner only.
+pub fn private_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 /// The default SQLite database, for the setup wizard.
 pub fn default_database_url() -> String {
     default_db()

@@ -117,18 +117,26 @@ impl Req {
     }
 }
 
+/// Linear-time substring search (a naive search let a long boundary cost minutes of CPU).
 fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    if needle.is_empty() || hay.len() < needle.len() {
+    if needle.is_empty() || from > hay.len() {
         return None;
     }
-    (from..=hay.len() - needle.len()).find(|&i| &hay[i..i + needle.len()] == needle)
+    memchr::memmem::find(&hay[from..], needle).map(|i| i + from)
 }
 
 /// multipart/form-data → (fields, files).
 pub fn parse_multipart(body: &[u8], boundary: &str) -> (Vec<(String, String)>, Vec<UploadedFile>) {
-    let delim = format!("--{boundary}");
     let mut fields = Vec::new();
     let mut files = Vec::new();
+    // RFC 2046: 1-70 characters from a small set.
+    let boundary_ok = !boundary.is_empty() && boundary.len() <= 70 && boundary.bytes().all(|b| b.is_ascii_alphanumeric() || b"'()+_,-./:=? ".contains(&b));
+    if !boundary_ok {
+        return (fields, files);
+    }
+    let delim = format!("--{boundary}");
+    let next_delim = format!("\r\n{delim}");
+    let mut parts = 0;
     let mut pos = match find(body, delim.as_bytes(), 0) {
         Some(p) => p + delim.len(),
         None => return (fields, files),
@@ -141,7 +149,11 @@ pub fn parse_multipart(body: &[u8], boundary: &str) -> (Vec<(String, String)>, V
         let Some(head_end) = find(body, b"\r\n\r\n", pos) else { break };
         let head = String::from_utf8_lossy(&body[pos..head_end]).to_string();
         let data_start = head_end + 4;
-        let Some(next) = find(body, format!("\r\n{delim}").as_bytes(), data_start) else { break };
+        let Some(next) = find(body, next_delim.as_bytes(), data_start) else { break };
+        parts += 1;
+        if parts > 1000 {
+            break;
+        }
         let data = &body[data_start..next];
         let mut name = String::new();
         let mut filename = None;

@@ -54,7 +54,7 @@ impl App {
         if exp.parse::<i64>().ok()? < chrono::Utc::now().timestamp() {
             return None;
         }
-        if util::hmac_hex(&self.cfg.secret_key, &format!("{login}|{exp}|{token}")) != mac {
+        if !util::ct_eq(util::hmac_hex(&self.cfg.secret_key, &format!("{login}|{exp}|{token}")).as_bytes(), mac.as_bytes()) {
             return None;
         }
         let user = self.get_user_by("login", login)?;
@@ -87,7 +87,7 @@ impl App {
             return false;
         }
         let tick = nonce_tick();
-        [tick, tick - 1].iter().any(|t| util::hmac_hex(&self.cfg.secret_key, &format!("{t}|{action}|{user_id}|{token}"))[..10] == *nonce)
+        [tick, tick - 1].iter().any(|t| util::ct_eq(util::hmac_hex(&self.cfg.secret_key, &format!("{t}|{action}|{user_id}|{token}"))[..10].as_bytes(), nonce.as_bytes()))
     }
 
     // ------------------------------------------------------- application passwords

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 
 const MAX_BODY: usize = 256 << 20;
+const MAX_ANON_BODY: usize = 8 << 20;
 
 /// Route one request. Runs on a worker thread; everything inside is synchronous.
 pub fn dispatch(app: &App, req: Req) -> Resp {
@@ -56,13 +57,35 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     } else {
         resp
     };
+    // Security headers on everything; admin and login pages can't be framed by other sites
+    // (clickjacking). HSTS is left to the HTTPS proxy, which knows the site is HTTPS-only.
+    let present: Vec<String> = resp.headers.iter().map(|(k, _)| k.to_ascii_lowercase()).collect();
+    let has = |name: &str| present.iter().any(|k| k == name);
+    let framed_off = path.starts_with(crate::routes::ADMIN) || path == crate::routes::LOGIN;
+    let mut resp = resp;
+    if !has("x-content-type-options") {
+        resp = resp.header("X-Content-Type-Options", "nosniff");
+    }
+    if !has("referrer-policy") {
+        resp = resp.header("Referrer-Policy", "strict-origin-when-cross-origin");
+    }
+    if framed_off && !has("x-frame-options") {
+        resp = resp.header("X-Frame-Options", "SAMEORIGIN");
+        if !has("content-security-policy") {
+            resp = resp.header("Content-Security-Policy", "frame-ancestors 'self'");
+        }
+    }
     set_ctx(RequestCtx::default());
-    resp.header("X-Powered-By", crate::app::PRODUCT)
+    resp
 }
 
 async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
-    let bytes = match axum::body::to_bytes(body, MAX_BODY).await {
+    // Large bodies (uploads, imports) only for requests that carry a login or credentials;
+    // anonymous requests (comments, forms, REST reads) get a small limit.
+    let signed_in = parts.headers.get("authorization").is_some() || parts.headers.get_all("cookie").iter().any(|c| c.to_str().is_ok_and(|c| c.contains("rustpress_logged_in") || c.contains("wordpress_logged_in")));
+    let limit = if signed_in { MAX_BODY } else { MAX_ANON_BODY };
+    let bytes = match axum::body::to_bytes(body, limit).await {
         Ok(b) => b.to_vec(),
         Err(_) => return to_axum(Resp::text(413, "Request too large")),
     };

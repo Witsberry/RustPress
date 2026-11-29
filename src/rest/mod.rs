@@ -90,6 +90,15 @@ pub fn ok(data: Value) -> Result {
 pub fn created(data: Value) -> Result {
     Ok(Out { status: 201, data, headers: vec![] })
 }
+/// An error for an API client: database details (SQL) go to the log, not to the client.
+pub fn client_error(status: u16, code: &str, e: &str) -> Out {
+    if ["INSERT INTO", "UPDATE ", "SELECT ", "DELETE FROM", "SQLITE", "constraint"].iter().any(|w| e.contains(w)) {
+        crate::logs::error("database", e);
+        return err(status, code, "The request couldn't be saved. The details are in Tools › Logs.");
+    }
+    err(status, code, e)
+}
+
 pub fn err(status: u16, code: &str, message: &str) -> Out {
     Out { status, data: json!({"code": code, "message": message, "data": {"status": status}}), headers: vec![] }
 }
@@ -128,9 +137,18 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         use base64::Engine;
         let decoded = base64::engine::general_purpose::STANDARD.decode(basic.trim()).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
         let (login, pass) = decoded.split_once(':').unwrap_or(("", ""));
+        if let Some(wait) = crate::throttle::blocked("api", &req.remote, login) {
+            return to_resp(err(429, "too_many_attempts", &crate::throttle::wait_message(wait)));
+        }
         match app.check_app_password(login, pass) {
-            Some(uid) => c.user_id = uid,
-            None => return to_resp(err(401, "incorrect_password", "The provided password is an invalid application password.")),
+            Some(uid) => {
+                crate::throttle::succeeded("api", login);
+                c.user_id = uid
+            }
+            None => {
+                crate::throttle::failed("api", &req.remote, login);
+                return to_resp(err(401, "incorrect_password", "The provided password is an invalid application password."));
+            }
         }
     } else if c.user_id > 0 {
         // Cookie authentication needs a nonce (CSRF protection), as in WordPress.

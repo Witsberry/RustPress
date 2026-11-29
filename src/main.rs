@@ -68,6 +68,7 @@ mod util;
 mod update;
 mod housekeeping;
 mod logs;
+mod throttle;
 
 use std::path::PathBuf;
 

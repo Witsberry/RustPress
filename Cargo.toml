@@ -40,6 +40,7 @@ flate2 = "1"
 tar = { version = "0.4", default-features = false }
 ring = "0.17"
 ammonia = "4"
+memchr = "2"
 proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 quick-xml = "0.36"

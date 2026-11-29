@@ -2444,6 +2444,7 @@ dependencies = [
  "lettre",
  "libc",
  "md-5 0.10.6",
+ "memchr",
  "mimalloc",
  "mime_guess",
  "minijinja",
