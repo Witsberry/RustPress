@@ -30,6 +30,7 @@ $GLOBALS['__wprs'] = array(
 	'post_types'  => array(),
 	'taxonomies'  => array(),
 	'admin_pages' => array(),
+	'public_pages' => array(),
 	'blocks'      => array(),
 	'activate'    => array(),
 	'deactivate'  => array(),
@@ -288,6 +289,15 @@ function register_block_type( $name, $args = array() ) {
 		$GLOBALS['__wprs']['blocks'][ $name ] = $args['render_callback'];
 	}
 	return true;
+}
+
+/**
+ * Answer a public address at the site root, e.g. rp_register_page( '/sitemap.xml', $cb ).
+ * {name} matches one path segment, a trailing * the rest. The callback gets
+ * array( method, path, params, body, headers ) and returns HTML, or array( 'status', 'body', 'headers' ).
+ */
+function rp_register_page( $path, $callback, $methods = array( 'GET' ) ) {
+	$GLOBALS['__wprs']['public_pages'][ '/' . ltrim( $path, '/' ) ] = array( 'cb' => $callback, 'methods' => (array) $methods );
 }
 
 function add_menu_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '', $icon = '', $position = null ) {
@@ -754,6 +764,7 @@ function __wprs_describe() {
 		'post_types'  => $s['post_types'],
 		'taxonomies'  => $s['taxonomies'],
 		'admin_pages' => $pages,
+		'pages'       => array_map( function ( $path ) use ( $s ) { return array( 'path' => $path, 'methods' => $s['public_pages'][ $path ]['methods'] ); }, array_keys( $s['public_pages'] ) ),
 	);
 }
 
@@ -802,6 +813,15 @@ function __wprs_handle( $req ) {
 			ob_start();
 			$out = call_user_func( $s['blocks'][ $hook ], (array) ( $args[0] ?? array() ), (string) ( $args[1] ?? '' ) );
 			return array( 'result' => ob_get_clean() . (string) $out );
+
+		case 'page':
+			if ( empty( $s['public_pages'][ $hook ]['cb'] ) ) {
+				return array( 'error' => "unknown page $hook" );
+			}
+			ob_start();
+			$out = call_user_func( $s['public_pages'][ $hook ]['cb'], (array) ( $args[0] ?? array() ) );
+			$printed = ob_get_clean();
+			return array( 'result' => is_array( $out ) ? $out : $printed . (string) $out );
 
 		case 'admin_page':
 			if ( empty( $s['admin_pages'][ $hook ]['cb'] ) ) {

@@ -131,6 +131,61 @@ pub struct Describe {
     pub taxonomies: Vec<Taxonomy>,
     #[serde(default)]
     pub admin_pages: Vec<AdminPageDecl>,
+    /// Public addresses at the site root, e.g. {"path": "/sitemap.xml", "methods": ["GET"]}.
+    #[serde(default)]
+    pub pages: Vec<PageDecl>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct PageDecl {
+    pub path: String,
+    #[serde(default)]
+    pub methods: Vec<String>,
+}
+
+/// Addresses that belong to the core; plugins can't take them over.
+pub fn reserved_path(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    ["/rp-admin", "/rp-json", "/rp-content", "/rp-login", "/rp-cron", "/rp-comments", "/rp-log", "/wp-admin", "/wp-json", "/wp-content", "/wp-login.php", "/wp-cron.php", "/xmlrpc.php"]
+        .iter()
+        .any(|r| p == *r || p.starts_with(&format!("{r}/")) || p.starts_with(&format!("{r}?")))
+}
+
+/// `/feeds/{name}.json` matches `/feeds/news.json`; a trailing `*` matches the rest.
+pub fn page_matches(pattern: &str, path: &str) -> bool {
+    let (pp, sp): (Vec<&str>, Vec<&str>) = (pattern.trim_matches('/').split('/').collect(), path.trim_matches('/').split('/').collect());
+    for (i, seg) in pp.iter().enumerate() {
+        if *seg == "*" {
+            return true;
+        }
+        let Some(actual) = sp.get(i) else { return false };
+        if seg.contains('{') {
+            let (pre, rest) = seg.split_once('{').unwrap_or((seg, ""));
+            let suf = rest.split_once('}').map(|(_, s)| s).unwrap_or("");
+            if !(actual.len() > pre.len() + suf.len() && actual.starts_with(pre) && actual.ends_with(suf)) {
+                return false;
+            }
+        } else if seg != actual {
+            return false;
+        }
+    }
+    pp.len() == sp.len()
+}
+
+/// The `{name}` segments of a matching path (`/go/{slug}` on `/go/abc` gives slug = abc).
+pub fn page_params(pattern: &str, path: &str) -> serde_json::Map<String, Value> {
+    let sp: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let mut out = serde_json::Map::new();
+    for (seg, actual) in pattern.trim_matches('/').split('/').zip(sp) {
+        if let Some((pre, rest)) = seg.split_once('{') {
+            if let Some((name, suf)) = rest.split_once('}') {
+                if let Some(v) = actual.strip_prefix(pre).and_then(|a| a.strip_suffix(suf)) {
+                    out.insert(name.to_string(), json!(crate::util::url_decode(v)));
+                }
+            }
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -506,6 +561,18 @@ fn register(app: &App, slug: &str, d: Describe) {
             source: slug.into(),
         });
     }
+    for pg in d.pages {
+        let path = format!("/{}", pg.path.trim().trim_start_matches('/'));
+        if reserved_path(&path) || path.contains("..") || path.len() > 200 {
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("public address “{path}” belongs to the core; ignored"));
+            continue;
+        }
+        if let Some(other) = reg.pages.iter().find(|p| p.path == path && p.source != slug) {
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("public address “{path}” is already taken by {}; ignored", other.source));
+            continue;
+        }
+        reg.pages.push(crate::app::PluginPage { path, methods: if pg.methods.is_empty() { vec!["GET".into()] } else { pg.methods.iter().map(|m| m.to_uppercase()).collect() }, source: slug.into() });
+    }
     for r in d.routes {
         let ns = r.namespace.trim_matches('/').to_string();
         // Core namespaces belong to the core: a plugin route there could stand in for core
@@ -773,4 +840,83 @@ pub fn ensure_bundled(app: &App) {
         }
     }
     let _ = std::fs::create_dir_all(app.cfg.plugins_dir());
+}
+
+/// Serve a plugin's public address, if one matches. The plugin gets `kind: "page"` with
+/// `[{method, path, params, body, headers}]` (no core cookies or credentials) and answers
+/// `{status, body, headers}` (or just a string of HTML).
+pub fn serve_page(app: &App, req: &crate::http::Req) -> Option<crate::http::Resp> {
+    let page = app.registry.read().pages.iter().find(|p| page_matches(&p.path, &req.path) && p.methods.iter().any(|m| *m == req.method || (req.method == "HEAD" && m == "GET"))).cloned()?;
+    if crate::safe_mode::active() {
+        return None;
+    }
+    const PRIVATE: &[&str] = &["authorization", "proxy-authorization", "x-rp-nonce", "x-wp-nonce", "x-wp-rs-token"];
+    let mut headers = serde_json::Map::new();
+    for (k, v) in req.headers.iter() {
+        if PRIVATE.contains(&k.as_str()) {
+            continue;
+        }
+        if k == "cookie" {
+            // The visitor's other cookies, not the site's login or RustPress cookies.
+            let kept: Vec<&str> = v.split(';').map(str::trim).filter(|c| !c.starts_with(crate::auth::LOGGED_IN_COOKIE) && !c.starts_with("rp_") && !c.starts_with("rp-")).collect();
+            if !kept.is_empty() {
+                headers.insert(k.clone(), json!(kept.join("; ")));
+            }
+            continue;
+        }
+        headers.insert(k.clone(), json!(v));
+    }
+    let mut params: serde_json::Map<String, Value> = req.get.0.iter().chain(req.post.0.iter()).map(|(k, v)| (k.clone(), json!(v))).collect();
+    params.extend(page_params(&page.path, &req.path));
+    let args = json!({"method": req.method, "path": req.path, "params": params, "body": String::from_utf8_lossy(&req.body), "headers": headers});
+    let reply = match app.plugins.call(app, &page.source, "page", &page.path, &[args]) {
+        Ok(r) => r,
+        Err(e) => {
+            app.log(&format!("plugin {} failed on page {}: {e}", page.source, req.path));
+            return Some(crate::http::Resp::text(500, "This page couldn't be shown."));
+        }
+    };
+    let res = reply.result.unwrap_or(Value::Null);
+    let (status, body, hdrs) = match &res {
+        Value::String(html) => (200u16, html.clone(), serde_json::Map::new()),
+        Value::Object(o) => (
+            o.get("status").and_then(|s| s.as_u64()).filter(|s| (200..600).contains(s)).unwrap_or(200) as u16,
+            match o.get("body") {
+                Some(Value::String(b)) => b.clone(),
+                Some(other) => other.to_string(),
+                None => String::new(),
+            },
+            o.get("headers").and_then(|h| h.as_object()).cloned().unwrap_or_default(),
+        ),
+        _ => (404u16, String::new(), serde_json::Map::new()),
+    };
+    let ctype = hdrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).and_then(|(_, v)| v.as_str()).unwrap_or("text/html; charset=UTF-8").to_string();
+    let mut r = crate::http::Resp::new(status, &ctype, body.into_bytes());
+    for (k, v) in hdrs {
+        let Some(v) = v.as_str() else { continue };
+        let lower = k.to_ascii_lowercase();
+        if lower == "content-type" || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            continue;
+        }
+        // A plugin's own cookies are fine; the site's login and RustPress cookies are not its to set.
+        if lower == "set-cookie" && (v.trim_start().starts_with(crate::auth::LOGGED_IN_COOKIE) || v.trim_start().starts_with("rp_") || v.trim_start().starts_with("rp-")) {
+            continue;
+        }
+        r = r.header(&k, &v.replace(['\r', '\n'], " "));
+    }
+    Some(r)
+}
+
+#[cfg(test)]
+mod page_tests {
+    #[test]
+    fn matches_page_patterns() {
+        assert!(super::page_matches("/sitemap.xml", "/sitemap.xml"));
+        assert!(super::page_matches("/feeds/{name}.json", "/feeds/news.json"));
+        assert!(!super::page_matches("/feeds/{name}.json", "/feeds/news.xml"));
+        assert!(super::page_matches("/go/*", "/go/a/b"));
+        assert!(!super::page_matches("/a", "/a/b"));
+        assert_eq!(super::page_params("/go/{slug}.json", "/go/a%20b.json")["slug"], "a b");
+        assert!(super::reserved_path("/rp-admin/x") && super::reserved_path("/wp-json") && !super::reserved_path("/sitemap.xml"));
+    }
 }

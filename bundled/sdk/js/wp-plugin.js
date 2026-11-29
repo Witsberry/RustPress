@@ -12,7 +12,7 @@
 'use strict';
 
 module.exports = function createPlugin() {
-  const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, blocks: {}, activate: [], deactivate: [] };
+  const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, pages: {}, blocks: {}, activate: [], deactivate: [] };
   let ctx = {};
 
   const add = (type) => (hook, cb, priority = 10, acceptedArgs = 1) => state.filters.push({ type, hook, cb, priority, acceptedArgs });
@@ -45,6 +45,7 @@ module.exports = function createPlugin() {
       post_types: state.postTypes,
       taxonomies: state.taxonomies,
       admin_pages: Object.values(state.adminPages).map(({ slug, title, menu_title, capability }) => ({ slug, title, menu_title, capability })),
+      pages: Object.entries(state.pages).map(([path, p]) => ({ path, methods: p.methods })),
     };
   }
 
@@ -76,6 +77,10 @@ module.exports = function createPlugin() {
       case 'block': {
         const cb = state.blocks[req.hook];
         return cb ? { result: String(await cb(args[0] || {}, args[1] || '')) } : { error: 'unknown block' };
+      }
+      case 'page': {
+        const p = state.pages[req.hook];
+        return p ? { result: await p.callback(args[0] || {}) } : { error: 'unknown page ' + req.hook };
       }
       case 'admin_page': {
         const p = state.adminPages[req.hook];
@@ -128,6 +133,9 @@ module.exports = function createPlugin() {
     registerPostType: (name, args = {}) => state.postTypes.push(Object.assign({ name, label: name[0].toUpperCase() + name.slice(1) + 's', public: true }, args)),
     registerTaxonomy: (name, objectTypes, args = {}) => state.taxonomies.push(Object.assign({ name, label: name, object_types: [].concat(objectTypes) }, args)),
     addMenuPage: (slug, title, callback, capability = 'manage_options') => { state.adminPages[slug] = { slug, title, menu_title: title, capability, callback }; },
+    // A public address at the site root: registerPage('/sitemap.xml', (req) => ({ status: 200, body, headers: { 'Content-Type': 'application/xml' } })).
+    // {name} matches one path segment, a trailing * the rest; return HTML or { status, body, headers }.
+    registerPage: (path, callback, methods = ['GET']) => { state.pages['/' + String(path).replace(/^\//, '')] = { callback, methods: [].concat(methods).map((m) => String(m).toUpperCase()) }; },
     onActivate: (cb) => state.activate.push(cb),
     onDeactivate: (cb) => state.deactivate.push(cb),
     response: (data, status = 200, headers = {}) => ({ __response: true, data, status, headers }),

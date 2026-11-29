@@ -112,9 +112,18 @@ pub struct PluginRoute {
     pub pattern: Option<regex::Regex>,
 }
 
-/// Registered post types, taxonomies, shortcodes, dynamic blocks, admin pages and routes.
+/// A public address a plugin answers at the site root (`/sitemap.xml`, `/feeds/{name}.json`).
+#[derive(Clone, Debug, Serialize)]
+pub struct PluginPage {
+    pub path: String,
+    pub methods: Vec<String>,
+    pub source: String,
+}
+
+/// Registered post types, taxonomies, shortcodes, dynamic blocks, admin pages, routes and public addresses.
 #[derive(Default)]
 pub struct Registry {
+    pub pages: Vec<PluginPage>,
     pub post_types: Vec<PostType>,
     pub taxonomies: Vec<Taxonomy>,
     pub shortcodes: HashMap<String, Callback>,
@@ -163,6 +172,7 @@ impl Registry {
         self.blocks.retain(|_, c| !matches!(c, Callback::Plugin(s) if s == source));
         self.admin_pages.retain(|p| p.source != source);
         self.routes.retain(|r| r.source != source);
+        self.pages.retain(|r| r.source != source);
     }
 }
 

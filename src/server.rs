@@ -52,10 +52,14 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     } else if path == "/xmlrpc.php" {
         Resp::text(405, "XML-RPC is not supported; use the REST API at /rp-json/.")
     } else {
+        // Public addresses plugins registered (a sitemap, a feed, a webhook receiver…) come first.
         // Headless mode: pages live on the front end; this server keeps the admin and the API.
-        match crate::headless::redirect_for(app, &req) {
-            Some(r) => r,
-            None => crate::pagecache::serve(app, &req, || crate::minify::html_response(app, crate::frontend::handle(app, &req))),
+        if let Some(r) = crate::plugins::serve_page(app, &req) {
+            r
+        } else if let Some(r) = crate::headless::redirect_for(app, &req) {
+            r
+        } else {
+            crate::pagecache::serve(app, &req, || crate::minify::html_response(app, crate::frontend::handle(app, &req)))
         }
     };
     crate::ai::changes::record_status(app, resp.status);
