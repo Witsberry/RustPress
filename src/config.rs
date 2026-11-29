@@ -159,6 +159,20 @@ impl Config {
         if let Ok(url) = std::env::var("RP_CACHE_URL") {
             cfg.cache_url = url;
         }
+        // Container platforms (Render, Railway, Fly.io, DigitalOcean): settings from the
+        // environment, so nothing secret has to be in the image or a file.
+        if let Ok(key) = std::env::var("RP_SECRET_KEY") {
+            if key.len() >= 32 {
+                cfg.secret_key = key;
+            }
+        }
+        if let Ok(list) = std::env::var("RP_TRUSTED_PROXIES") {
+            cfg.trusted_proxies = list.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        }
+        if let Ok(p) = std::env::var("RP_TABLE_PREFIX") {
+            cfg.table_prefix = p;
+            cfg.prefix_from_default = false;
+        }
         Ok(cfg)
     }
 

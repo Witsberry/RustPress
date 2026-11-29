@@ -672,3 +672,52 @@ pub fn header_field(text: &str, name: &str) -> Option<String> {
     }
     None
 }
+
+/// Whether `ip` is in a `trusted_proxies` list: exact addresses (`127.0.0.1`), ranges
+/// (`10.0.0.0/8`, `fd00::/8`), or `private` (loopback and private networks: what platforms like
+/// Render, Railway, Fly.io and DigitalOcean put their load balancers on).
+pub fn ip_trusted(list: &[String], ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    let ip = ip.to_canonical();
+    list.iter().any(|entry| {
+        let e = entry.trim();
+        if e.eq_ignore_ascii_case("private") {
+            return match ip {
+                IpAddr::V4(v) => v.is_loopback() || v.is_private() || (v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 64), // + 100.64/10
+                IpAddr::V6(v) => v.is_loopback() || (v.segments()[0] & 0xfe00) == 0xfc00,
+            };
+        }
+        match e.split_once('/') {
+            None => e.parse::<IpAddr>().is_ok_and(|t| t.to_canonical() == ip),
+            Some((net, bits)) => {
+                let (Ok(net), Ok(bits)) = (net.parse::<IpAddr>(), bits.parse::<u32>()) else { return false };
+                match (net, ip) {
+                    (IpAddr::V4(n), IpAddr::V4(a)) if bits <= 32 => {
+                        let mask = if bits == 0 { 0 } else { u32::MAX << (32 - bits) };
+                        u32::from(n) & mask == u32::from(a) & mask
+                    }
+                    (IpAddr::V6(n), IpAddr::V6(a)) if bits <= 128 => {
+                        let mask = if bits == 0 { 0 } else { u128::MAX << (128 - bits) };
+                        u128::from(n) & mask == u128::from(a) & mask
+                    }
+                    _ => false,
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod ip_tests {
+    #[test]
+    fn trusted_ranges() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let ip = |s: &str| s.parse().unwrap();
+        assert!(super::ip_trusted(&l(&["10.0.0.0/8"]), ip("10.20.30.40")));
+        assert!(!super::ip_trusted(&l(&["10.0.0.0/8"]), ip("11.0.0.1")));
+        assert!(super::ip_trusted(&l(&["private"]), ip("172.16.5.4")));
+        assert!(super::ip_trusted(&l(&["private"]), ip("fd12::1")));
+        assert!(!super::ip_trusted(&l(&["private"]), ip("8.8.8.8")));
+        assert!(super::ip_trusted(&l(&["127.0.0.1"]), ip("::ffff:127.0.0.1")));
+    }
+}
