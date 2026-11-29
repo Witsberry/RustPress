@@ -123,16 +123,53 @@ fn newest_source(dir: &Path, input: &Path) -> SystemTime {
     newest
 }
 
+/// Tailwind can load JavaScript (`@plugin`, `@config`) and read files named in the CSS
+/// (`@import`, `@source`, `@reference`). Theme CSS is written by agents and uploaders, so only
+/// plain CSS and paths inside the theme are allowed; nothing may run code on the server.
+pub fn check_css(dir: &Path) -> Result<(), String> {
+    let comments = regex::Regex::new(r"(?s)/\*.*?\*/").unwrap();
+    let rule = regex::Regex::new(r#"@(plugin|config|reference|import|source)\b\s*(?:not\s+)?(?:url\(\s*)?(?:["']([^"']*)["']|(inline)\s*\()?"#).unwrap();
+    for rel in crate::archive::files(dir) {
+        let r = rel.to_string_lossy().replace('\\', "/");
+        if !r.ends_with(".css") || r == OUTPUT {
+            continue;
+        }
+        let text = comments.replace_all(&std::fs::read_to_string(dir.join(&rel)).unwrap_or_default(), "").to_string();
+        for c in rule.captures_iter(&text) {
+            let (what, target) = (&c[1], c.get(2).map(|m| m.as_str()));
+            let inside = |t: &str| crate::ai::workspace::clean_rel(t).is_ok() && !t.contains(':');
+            let ok = match what {
+                "import" => target.is_some_and(|t| t == "tailwindcss" || t.starts_with("tailwindcss/") || (inside(t) && t.ends_with(".css"))),
+                "source" => c.get(3).is_some() || target.is_some_and(inside),
+                _ => false,
+            };
+            if !ok {
+                return Err(format!("{r}: `@{what}{}` isn't allowed. Theme CSS may import Tailwind and the theme's own .css files and point @source at the theme's own files; @plugin, @config and @reference would run code or read files on the server.", target.map(|t| format!(" \"{t}\"")).unwrap_or_default()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Compile the theme's CSS now.
 pub fn build(app: &App, dir: &Path) -> Result<String, String> {
     let input = input(dir).ok_or("This theme doesn't use Tailwind (no “Tailwind:” header in style.css).")?;
+    check_css(dir)?;
     let cli = cli(app)?;
     let _g = BUILD_LOCK.lock();
     let out = dir.join(OUTPUT);
     if let Some(d) = out.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    let mut child = std::process::Command::new(&cli)
+    let mut cmd = std::process::Command::new(&cli);
+    // No settings or secrets from the server's environment.
+    cmd.env_clear();
+    for k in ["PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR"] {
+        if let Some(v) = std::env::var_os(k) {
+            cmd.env(k, v);
+        }
+    }
+    let mut child = cmd
         .current_dir(dir)
         .arg("-i")
         .arg(&input)

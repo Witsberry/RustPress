@@ -162,11 +162,20 @@ pub fn render(app: &App, template: &str, ctx: &Value) -> Result<String, String> 
     let dirs = dirs(app);
     let mut env = minijinja::Environment::new();
     env.set_loader(move |name: &str| {
+        // Templates may only include files inside the theme (and its parent theme): no `..`,
+        // absolute paths, hidden files, or links pointing outside.
+        let bad = |why: &str| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, format!("template “{name}” {why}"));
+        let rel = crate::ai::workspace::clean_rel(name).map_err(|_| bad("must be a path inside the theme"))?;
         for d in &dirs {
-            let p = d.join(name);
-            if p.exists() {
-                return std::fs::read_to_string(p).map(Some).map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e.to_string()));
+            let p = d.join(&rel);
+            if !p.exists() {
+                continue;
             }
+            let (Ok(real), Ok(root)) = (p.canonicalize(), d.canonicalize()) else { continue };
+            if !real.starts_with(&root) {
+                return Err(bad("points outside the theme"));
+            }
+            return std::fs::read_to_string(real).map(Some).map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e.to_string()));
         }
         Ok(None)
     });

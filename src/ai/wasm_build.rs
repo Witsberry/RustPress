@@ -68,9 +68,150 @@ fn dependencies(manifest: &toml::Table) -> Result<toml::Table, String> {
     Ok(out)
 }
 
+/// Identifiers that read files or settings while compiling. They are refused wherever they
+/// appear as code (also behind `use … as …`, raw identifiers or macro arguments), not only as
+/// `name!(…)`, so renaming or passing them through a macro doesn't get around the rule.
+const BANNED: &[&str] = &["include", "include_str", "include_bytes", "env", "option_env"];
+
+/// Problems in Rust source: banned identifiers, and `path` inside any attribute (`#[path]`,
+/// `#[cfg_attr(…, path = …)]`). Comments and string/char literals are skipped by a small lexer.
+fn scan_rust(text: &str) -> Option<(usize, String)> {
+    let b: Vec<char> = text.chars().collect();
+    let (mut i, mut line) = (0usize, 1usize);
+    // Attribute nesting: Some(depth) while inside #[ … ] / #![ … ].
+    let mut attr: Option<usize> = None;
+    let ident_start = |c: char| c == '_' || c.is_alphabetic();
+    let ident_char = |c: char| c == '_' || c.is_alphanumeric();
+    while i < b.len() {
+        let c = b[i];
+        match c {
+            '\n' => {
+                line += 1;
+                i += 1;
+            }
+            '/' if b.get(i + 1) == Some(&'/') => {
+                while i < b.len() && b[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '/' if b.get(i + 1) == Some(&'*') => {
+                let mut depth = 0;
+                while i < b.len() {
+                    if b[i] == '/' && b.get(i + 1) == Some(&'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if b[i] == '*' && b.get(i + 1) == Some(&'/') {
+                        depth -= 1;
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        if b[i] == '\n' {
+                            line += 1;
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            '"' => {
+                i += 1;
+                while i < b.len() && b[i] != '"' {
+                    if b[i] == '\\' {
+                        i += 1;
+                    }
+                    if b.get(i) == Some(&'\n') {
+                        line += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            '\'' => {
+                // A char literal ('a', '\n', '\u{..}') or a lifetime ('a).
+                if b.get(i + 1) == Some(&'\\') {
+                    i += 2;
+                    while i < b.len() && b[i] != '\'' {
+                        i += 1;
+                    }
+                    i += 1;
+                } else if b.get(i + 2) == Some(&'\'') {
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
+            '#' if attr.is_none() && (b.get(i + 1) == Some(&'[') || (b.get(i + 1) == Some(&'!') && b.get(i + 2) == Some(&'['))) => {
+                i += if b[i + 1] == '!' { 3 } else { 2 };
+                attr = Some(1);
+            }
+            '[' if attr.is_some() => {
+                attr = attr.map(|d| d + 1);
+                i += 1;
+            }
+            ']' if attr.is_some() => {
+                attr = attr.and_then(|d| if d <= 1 { None } else { Some(d - 1) });
+                i += 1;
+            }
+            c if ident_start(c) => {
+                let start = i;
+                while i < b.len() && ident_char(b[i]) {
+                    i += 1;
+                }
+                let mut word: String = b[start..i].iter().collect();
+                // Raw strings and byte strings: r"…", r#"…"#, b"…", br#"…"#.
+                if (word == "r" || word == "br" || word == "b") && matches!(b.get(i), Some('"') | Some('#')) {
+                    let mut hashes = 0;
+                    while b.get(i) == Some(&'#') {
+                        hashes += 1;
+                        i += 1;
+                    }
+                    if b.get(i) == Some(&'"') {
+                        i += 1;
+                        loop {
+                            if i >= b.len() {
+                                break;
+                            }
+                            if b[i] == '\n' {
+                                line += 1;
+                            }
+                            if b[i] == '"' && (0..hashes).all(|k| b.get(i + 1 + k) == Some(&'#')) {
+                                i += 1 + hashes;
+                                break;
+                            }
+                            if word == "b" && hashes == 0 && b[i] == '\\' {
+                                i += 1;
+                            }
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    if word == "r" && hashes == 1 && b.get(i).is_some_and(|c| ident_start(*c)) {
+                        // A raw identifier: r#name.
+                        let s2 = i;
+                        while i < b.len() && ident_char(b[i]) {
+                            i += 1;
+                        }
+                        word = b[s2..i].iter().collect();
+                    } else {
+                        continue;
+                    }
+                }
+                if BANNED.contains(&word.as_str()) {
+                    return Some((line, format!("`{word}` isn't allowed (it reads files or settings while compiling)")));
+                }
+                if attr.is_some() && word == "path" {
+                    return Some((line, "`path` in an attribute isn't allowed (it loads code from another file)".into()));
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 /// Refuse sources that would read server files or settings at compile time.
 fn check_sources(dir: &Path) -> Result<Vec<(String, String)>, String> {
-    let re = regex::Regex::new(r"\b(include_str|include_bytes|include|env|option_env)\s*!|#\s*\[\s*path\s*=").unwrap();
     let mut out = Vec::new();
     for (rel, size) in crate::ai::workspace::walk(&dir.join("src"), 500) {
         if !rel.ends_with(".rs") {
@@ -80,8 +221,8 @@ fn check_sources(dir: &Path) -> Result<Vec<(String, String)>, String> {
             return Err(format!("src/{rel} is too large."));
         }
         let text = std::fs::read_to_string(dir.join("src").join(&rel)).map_err(|e| e.to_string())?;
-        if let Some((i, line)) = text.lines().enumerate().find(|(_, l)| re.is_match(l) && !l.trim_start().starts_with("//")) {
-            return Err(format!("src/{rel}:{}: `{}` isn't allowed in plugins built on the server (it reads files or settings while compiling). Put the data in the source or in an option.", i + 1, line.trim()));
+        if let Some((line, why)) = scan_rust(&text) {
+            return Err(format!("src/{rel}:{line}: {why} in plugins built on the server. Put the data in the source or in an option."));
         }
         out.push((rel, text));
     }
@@ -89,6 +230,39 @@ fn check_sources(dir: &Path) -> Result<Vec<(String, String)>, String> {
         return Err("build.rs isn't allowed in plugins built on the server.".into());
     }
     Ok(out)
+}
+
+/// A bubblewrap sandbox for cargo (Linux): it sees the system, the Rust toolchain, the SDK and
+/// the build folder, nothing of the site; it can write only the build folder and cargo's
+/// download cache. None when bubblewrap isn't installed.
+fn sandbox(cargo: &Path, base: &Path, sdk: &Path, src_dir: &Path) -> Option<Command> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let bwrap = crate::ai::which("bwrap")?;
+    let home = home()?;
+    let cargo_home = std::env::var_os("CARGO_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".cargo"));
+    let rustup_home = std::env::var_os("RUSTUP_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".rustup"));
+    let registry = cargo_home.join("registry");
+    let _ = std::fs::create_dir_all(&registry);
+    let _ = std::fs::create_dir_all(base.join("target"));
+    let mut c = Command::new(bwrap);
+    c.args(["--die-with-parent", "--unshare-all", "--share-net", "--new-session", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+    for sys in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/passwd", "/etc/group", "/etc/ld.so.cache", "/etc/alternatives"] {
+        c.args(["--ro-bind-try", sys, sys]);
+    }
+    let mut ro = vec![cargo_home.clone(), rustup_home, sdk.to_path_buf()];
+    // The cargo program and wherever its link points (rustup's proxy).
+    ro.extend(cargo.parent().map(Path::to_path_buf));
+    ro.extend(std::fs::canonicalize(cargo).ok().and_then(|p| p.parent().map(Path::to_path_buf)));
+    for p in ro.iter().filter(|p| p.exists()) {
+        c.arg("--ro-bind").arg(p).arg(p);
+    }
+    c.arg("--bind").arg(&registry).arg(&registry);
+    c.arg("--bind").arg(base).arg(base);
+    c.arg("--chdir").arg(src_dir);
+    c.arg(cargo);
+    Some(c)
 }
 
 /// Build the project; on success `plugin.wasm` is up to date in the project folder.
@@ -150,43 +324,57 @@ pub fn build(app: &App, dir: &Path) -> Result<String, String> {
     }
 
     let target_dir = base.join("target");
-    let mut cmd = Command::new(&cargo);
-    cmd.args(["build", "--release", "--target", TARGET, "--message-format", "short", "--manifest-path"])
-        .arg(src_dir.join("Cargo.toml"))
-        .current_dir(&src_dir)
-        .env_clear()
-        .env("CARGO_TARGET_DIR", &target_dir)
-        .env("CARGO_TERM_COLOR", "never")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    for k in ["PATH", "HOME", "USERPROFILE", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR"] {
-        if let Some(v) = std::env::var_os(k) {
-            cmd.env(k, v);
+    let run = |sandboxed: bool| -> Result<(std::process::ExitStatus, String), String> {
+        let mut cmd = if sandboxed { sandbox(&cargo, &base, &sdk, &src_dir).ok_or("no sandbox")? } else { Command::new(&cargo) };
+        cmd.args(["build", "--release", "--target", TARGET, "--message-format", "short", "--manifest-path"])
+            .arg(src_dir.join("Cargo.toml"))
+            .current_dir(&src_dir)
+            .env_clear()
+            .env("CARGO_TARGET_DIR", &target_dir)
+            .env("CARGO_TERM_COLOR", "never")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        for k in ["PATH", "HOME", "USERPROFILE", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR"] {
+            if let Some(v) = std::env::var_os(k) {
+                cmd.env(k, v);
+            }
         }
-    }
-    let started = Instant::now();
-    let mut child = cmd.spawn().map_err(|e| format!("Could not run cargo: {e}"))?;
-    let stderr = child.stderr.take();
-    let reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(mut e) = stderr {
-            use std::io::Read;
-            let _ = e.read_to_string(&mut s);
-        }
-        s
-    });
-    let status = loop {
-        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
-            break st;
-        }
-        if started.elapsed() > TIME_LIMIT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("The build took longer than 10 minutes and was stopped.".into());
-        }
-        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        let mut child = cmd.spawn().map_err(|e| format!("Could not run cargo: {e}"))?;
+        let stderr = child.stderr.take();
+        let reader = std::thread::spawn(move || {
+            let mut s = String::new();
+            if let Some(mut e) = stderr {
+                use std::io::Read;
+                let _ = e.read_to_string(&mut s);
+            }
+            s
+        });
+        let status = loop {
+            if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
+                break st;
+            }
+            if started.elapsed() > TIME_LIMIT {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("The build took longer than 10 minutes and was stopped.".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        Ok((status, reader.join().unwrap_or_default()))
     };
-    let log = reader.join().unwrap_or_default();
+    let started = Instant::now();
+    // In a sandbox when the system has bubblewrap; if the sandbox itself can't start (no user
+    // namespaces), fall back to the plain build, which the source checks above still guard.
+    let (status, log) = match run(true) {
+        Ok((st, log)) if !(!st.success() && log.trim_start().starts_with("bwrap:")) => (st, log),
+        Ok((_, log)) => {
+            app.log(&format!("Rust build sandbox unavailable ({}); building without it", log.lines().next().unwrap_or("").trim()));
+            run(false)?
+        }
+        Err(e) if e == "no sandbox" => run(false)?,
+        Err(e) => return Err(e),
+    };
     if !status.success() {
         if log.contains("wasm32-unknown-unknown") && (log.contains("may not be installed") || log.contains("can't find crate for `core`") || log.contains("target may not be installed")) {
             return Err(format!("The WebAssembly target isn't installed. Run `rustup target add wasm32-unknown-unknown` as the user RustPress runs as. {INSTALL_HELP}"));
@@ -218,4 +406,32 @@ pub fn build(app: &App, dir: &Path) -> Result<String, String> {
         }
     }
     Ok(format!("Built plugin.wasm ({} KB) in {:.0}s.", bytes.len() / 1024, started.elapsed().as_secs_f32()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scan_rust;
+
+    #[test]
+    fn refuses_every_way_to_read_files() {
+        for bad in [
+            "const K: &str = include_str!(\"/etc/hostname\");",
+            "use std::include_str as inc;\nconst K: &str = inc!(\"/x\");",
+            "const K: &str = include_str\n!(\"/x\");",
+            "macro_rules! m { ($m:ident) => { $m!(\"/x\") } }\nconst K: &str = m!(include_str);",
+            "#[cfg_attr(all(), path = \"/x.rs\")]\nmod a;",
+            "#[path = \"/x.rs\"] mod a;",
+            "const K: &str = core::r#include_str!(\"/x\");",
+            "const V: Option<&str> = option_env!(\"HOME\");",
+            "#![doc = include_str!(\"/x\")]",
+        ] {
+            assert!(scan_rust(bad).is_some(), "not caught: {bad}");
+        }
+    }
+
+    #[test]
+    fn allows_normal_code() {
+        let ok = "// include_str! in a comment\n/* env! /* nested */ */\nfn f(path: &str) -> String { let s = \"include_str!(x) env!\"; let r = r#\"path = include!\"#; format!(\"{path}{s}{r}{}\", 'a') }\n#[derive(Debug)] struct P<'a> { path: &'a str }";
+        assert_eq!(scan_rust(ok), None);
+    }
 }
