@@ -13,6 +13,7 @@
 //!   rp cron     list | run                   scheduled events (rp serve runs them by itself)
 //!   rp option   get NAME | set NAME VALUE
 //!   rp user     create LOGIN EMAIL PASSWORD [ROLE]
+//!   rp cleanup  [--dry-run]                  clear stale AI workspace files, old backups, trash (runs daily by itself)
 //!   rp version                               print the version
 //!   rp update   [--check]                    install the latest release; running servers switch over without downtime
 //!   rp mcp      --user ID [--abilities site,content,code,deploy]   the site's AI tools as an MCP server (stdio)
@@ -65,6 +66,7 @@ mod wxr;
 mod widgets;
 mod util;
 mod update;
+mod housekeeping;
 
 use std::path::PathBuf;
 
@@ -85,7 +87,7 @@ fn positional(args: &[String]) -> Vec<String> {
             continue;
         }
         if a.starts_with("--") {
-            skip = !matches!(a.as_str(), "--no-sample" | "--private" | "--help" | "--check" | "--version" | "--replace" | "--activate" | "--safe-mode" | "--convert" | "--no-attachments" | "--create-users");
+            skip = !matches!(a.as_str(), "--no-sample" | "--private" | "--help" | "--check" | "--version" | "--dry-run" | "--replace" | "--activate" | "--safe-mode" | "--convert" | "--no-attachments" | "--create-users");
             continue;
         }
         out.push(a.clone());
@@ -124,6 +126,19 @@ fn main() {
         Err(e) => fail(&format!("could not start: {e}")),
     };
     match cmd.as_str() {
+        "cleanup" => {
+            let dry = has(&args, "--dry-run");
+            let r = housekeeping::run(&app, dry);
+            if r.lines.is_empty() {
+                println!("Nothing to clean up.");
+            }
+            for l in &r.lines {
+                println!("{} {l}", if dry { "would remove" } else { "removed" });
+            }
+            if r.bytes > 0 {
+                println!("{} {}", if dry { "Would free" } else { "Freed" }, housekeeping::human(r.bytes));
+            }
+        }
         "serve" => {
             let rt = tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads(64).build().unwrap();
             ai::init(&app);

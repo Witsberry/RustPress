@@ -356,6 +356,14 @@ Other copies:
   media links. **Tools › Import** (or `rp import`) reads it on another site, RustPress or
   WordPress.
 
+**Automatic cleanup.** Once a day RustPress clears what it no longer needs: AI temporary and
+build files, uploaded zips after 30 days, AI workspace projects untouched for 30 days once
+installed (90 days if never installed; never while a change waits for approval), rollback copies
+after 90 days (the newest change of each project always keeps its copy), file-editor backups
+after 90 days, posts in the trash and spam after 30 days, auto-drafts after 7 days, and it
+rotates logs over 5 MB. **Tools › Site Health** shows what uses space and has *Clean up now*;
+`rp cleanup --dry-run` lists what would go, `rp cleanup` does it.
+
 A simple nightly backup with SQLite (add to the `rustpress` user's crontab with `crontab -e`):
 
 ```sh
@@ -460,6 +468,7 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 | `rp plugin list \| activate \| deactivate \| export \| install FILE.zip` | plugins |
 | `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | themes |
 | `rp backup [FILE]` | zip every theme and plugin |
+| `rp cleanup [--dry-run]` | clear stale working files, old backups and trash (runs daily by itself) |
 | `rp import FILE.xml` / `rp export-content [FILE.xml]` | WordPress export files |
 | `rp export DIR` | the public site as static HTML |
 | `rp media regenerate` | rebuild image sizes |

@@ -22,7 +22,7 @@ pub fn get(app: &App, id: &str) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(path(app, id)?).ok()?).ok()
 }
 
-fn save(app: &App, c: &Value) -> Result<(), String> {
+pub fn save(app: &App, c: &Value) -> Result<(), String> {
     let p = path(app, c["id"].as_str().unwrap_or("")).ok_or("bad change id")?;
     crate::ai::write_atomic(&p, serde_json::to_string_pretty(c).unwrap().as_bytes())
 }
@@ -112,7 +112,7 @@ fn target_dir(app: &App, kind: &str, slug: &str) -> PathBuf {
     if kind == "theme" { app.cfg.themes_dir().join(slug) } else { app.cfg.plugins_dir().join(slug) }
 }
 
-fn snapshot_dir(app: &App, id: &str) -> PathBuf {
+pub fn snapshot_dir(app: &App, id: &str) -> PathBuf {
     ai_dir(app).join("snapshots").join(id)
 }
 
@@ -358,6 +358,10 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
             let project = c["args"]["project"].as_str().unwrap_or("");
             let kind = undo["kind"].as_str().unwrap_or("plugin");
             let target = target_dir(app, kind, project);
+            // Never remove the live copy unless the previous version can be put back.
+            if undo["existed"] == json!(true) && !snapshot_dir(app, id).is_dir() {
+                return Err("The saved copy from before this change was removed by the automatic cleanup (it keeps the newest change per project and anything from the last 90 days), so it can't be rolled back. Nothing was changed.".into());
+            }
             if kind == "plugin" && app.plugins.is_active(project) {
                 app.plugins.deactivate(app, project);
             }

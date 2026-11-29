@@ -51,6 +51,7 @@ server and exports a static demo site to `dist/`.
 | `rp plugin list \| activate \| deactivate \| export \| install FILE.zip` | manage plugins |
 | `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | manage themes (`build` compiles Tailwind) |
 | `rp backup [FILE]` | every theme and plugin in one zip |
+| `rp cleanup [--dry-run]` | clear stale AI workspace files, old rollback copies, trash and logs (also runs daily) |
 | `rp import FILE.xml` / `rp export-content [FILE.xml]` | WordPress export files (WXR) in and out |
 | `rp media regenerate` | rebuild image sizes |
 | `rp cron list \| run` | scheduled events (the server runs them by itself) |

@@ -1113,6 +1113,18 @@ pub fn tools(s: &Screen) -> Resp {
     if !s.can("manage_options") {
         return die_forbidden(app);
     }
+    let mut cleanup_msg = String::new();
+    if s.req.is_post() && s.req.post.str("do") == "cleanup" {
+        if !s.check("rp-cleanup") {
+            return expired(app);
+        }
+        let r = crate::housekeeping::run(app, false);
+        cleanup_msg = if r.lines.is_empty() {
+            notice("success", "Nothing to clean up.")
+        } else {
+            notice("success", &format!("Cleaned up, freed {}: {}.", crate::housekeeping::human(r.bytes), esc_html(&r.lines.join("; "))))
+        };
+    }
     let hooks: String = app
         .hooks
         .snapshot()
@@ -1157,5 +1169,19 @@ pub fn tools(s: &Screen) -> Resp {
         esc_html(&app.plugins.sdk_dir().display().to_string()),
         routes = if routes.is_empty() { "none".to_string() } else { routes },
     );
+    // Storage and the daily cleanup.
+    let rows: String = crate::housekeeping::storage(app).iter().map(|(k, b)| format!("<tr><th>{}</th><td>{}</td></tr>", esc_html(k), crate::housekeeping::human(*b))).collect();
+    let last = app.opt_json("rp_housekeeping_report");
+    let last_line = match last["at"].as_i64().and_then(|t| chrono::DateTime::from_timestamp(t, 0)) {
+        Some(at) => format!("Last automatic cleanup: {} UTC{}.", at.format("%Y-%m-%d %H:%M"), last["lines"].as_array().filter(|l| !l.is_empty()).map(|l| format!(", removed {}", esc_html(&l.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; ")))).unwrap_or_else(|| ", nothing to remove".into())),
+        None => "The automatic cleanup runs once a day.".into(),
+    };
+    let storage = format!(
+        "<div class=\"postbox\"><h2 class=\"hndle\">Storage and cleanup</h2><div class=\"inside\">{cleanup_msg}<table class=\"form-table\">{rows}</table>\
+         <p class=\"description\">{last_line} It clears AI temporary and build files, uploaded zips after 30 days, AI workspace projects untouched for 30 days once installed (90 days if never installed; never while a change waits for approval), rollback copies after 90 days (the newest change of each project keeps its copy), editor backups after 90 days, trash and spam after 30 days and auto-drafts after 7, and rotates logs over 5 MB.</p>\
+         <form method=\"post\">{}<input type=\"hidden\" name=\"do\" value=\"cleanup\"><button class=\"button\">Clean up now</button></form></div></div>",
+        s.nonce_field("rp-cleanup")
+    );
+    let body = body.replacen("<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>", &format!("{storage}<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>"), 1);
     page(s, "Site Health", "tools.php", &body)
 }

@@ -272,6 +272,7 @@ pub fn start(app: crate::app::AppRef) {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_due(&app);
                 app.plugins.check_memory(&app);
+                crate::housekeeping::daily(&app);
                 crate::update::background_check(&app);
             }));
             }
