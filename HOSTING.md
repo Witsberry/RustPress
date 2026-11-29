@@ -344,6 +344,28 @@ fresh page. Responses are gzip/brotli-compressed, and HTML and theme CSS are min
 `Server-Timing` header (database queries, database time, total) that the browser shows under
 DevTools › Network › Timing; `RP_LOG_QUERIES=1` prints every query.
 
+**Redis, Valkey or Memcached.** One server needs nothing: the cache lives in memory. With several
+RustPress servers behind a load balancer, or for a cache that survives restarts, point them all at
+one cache server in `rp-config.toml`:
+
+```toml
+cache_url = "redis://:password@10.0.0.5:6379/0"   # or valkey://…, rediss:// / valkeys:// (TLS), memcached://10.0.0.6:11211
+```
+
+Cached pages are then shared by every server, and a change on one invalidates them on all (within a
+second). Plugins' object caches (`wp_cache_*`, transients, `wp.cache`) live there too. Keys are
+prefixed per site, so several sites can share one cache server. `rp cache status` checks the
+connection and `rp cache flush` makes every cached page stale; Tools › Site Health shows it too. If
+the cache server goes down, pages are simply rendered without it (logged once, retried every 30
+seconds). Memcached has no passwords here: keep it on a private network, or use Redis/Valkey with
+`requirepass`.
+
+**PHP plugins** run in a long-lived PHP process with OPcache on (compiled code stays in memory;
+edited files are picked up within 2 seconds); in per-call mode compiled code is kept on disk in
+`rp-content/cache/php-opcache`. The JIT is off by default (plugins are mostly string and I/O work,
+and it conflicts with debugging extensions); turn it on, or set any other php.ini value, with
+`php_options = ["opcache.jit=tracing", "opcache.jit_buffer_size=32M"]`.
+
 ### Optional programs
 
 None of these are needed for a normal site. Install them only for what you use:
@@ -500,6 +522,8 @@ PostgreSQL database with different `table_prefix` values.
 | `safe_mode` | `false` | run without plugins, on the default theme |
 | `plugin_timeout_secs` | `10` | how long a plugin call may take |
 | `php_binary` | found on PATH | PHP program for PHP plugins |
+| `php_options` | `[]` | extra php.ini settings for PHP plugins, e.g. `["opcache.jit=tracing", "opcache.jit_buffer_size=32M"]` |
+| `cache_url` | (memory) | shared cache: `redis://[user:pass@]host:6379/0`, `rediss://` (TLS), `valkey://`, `valkeys://`, `memcached://host:11211` |
 | `plugin_memory_mb` | `512` | a plugin service (PHP, Node, Python) using more memory than this is restarted and flagged as a likely leak; `0` turns the check off |
 | `log_max_lines` | `5000` | lines per log file part in `rp-content/logs/` |
 | `check_updates` | `true` | look for new releases twice a day |
@@ -513,6 +537,7 @@ variables override it:
 |----------|--------------|
 | `RP_ROOT` | site folder (instead of `--root`) |
 | `RP_DATABASE_URL` | database (instead of `database_url`) |
+| `RP_CACHE_URL` | cache server (instead of `cache_url`) |
 | `RP_SAFE_MODE=1` | safe mode |
 | `RP_PHP` | PHP program for plugins |
 | `RP_TAILWIND` | path to a `tailwindcss` program |
@@ -535,6 +560,7 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 | `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | themes |
 | `rp backup [FILE]` | zip every theme and plugin |
 | `rp db optimize [--revisions N]` | clean and compact the database (also runs weekly) |
+| `rp cache status \| flush` | check the cache server; make every cached page stale |
 | `rp cleanup [--dry-run]` | clear stale working files, old backups and trash (runs daily by itself) |
 | `rp import FILE.xml [--allow-local-attachments]` / `rp export-content [FILE.xml]` | WordPress export files (attachments are downloaded into the Media Library; from public addresses only unless the flag is given, for an old site on this machine or network) |
 | `rp export DIR` | the public site as static HTML |

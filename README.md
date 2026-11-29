@@ -57,6 +57,7 @@ server and exports a static demo site to `dist/`.
 | `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | manage themes (`build` compiles Tailwind) |
 | `rp backup [FILE]` | every theme and plugin in one zip |
 | `rp db schema \| optimize \| leftovers \| plugin-data SLUG [--remove]` | database structure, upkeep and plugin data (see Databases) |
+| `rp cache status \| flush` | check the cache server (Redis, Valkey, Memcached); make cached pages stale |
 | `rp cleanup [--dry-run]` | clear stale AI workspace files, old rollback copies, trash and logs (also runs daily) |
 | `rp import FILE.xml [--author LOGIN] [--create-users] [--no-attachments] [--allow-local-attachments]` | import a WordPress export file (attachments go to the Media Library) |
 | `rp export-content [FILE.xml] [--content post\|page\|all]` | write a WordPress export file |
@@ -465,7 +466,12 @@ programs while compiling. Without the sandbox, nothing is built.
   templates compiled once and reused, gzip/brotli compression, safe HTML and CSS minification
   (option `rp_minify` = 0 turns it off; JavaScript is left as it is), per-request caching of posts,
   users and terms, and a `Server-Timing` header for administrators (queries, database time,
-  total). Plugins with per-visitor output opt a page out with the `rp_page_cacheable` filter.
+  total). Plugins with per-visitor output opt a page out with the `rp_page_cacheable` filter,
+  vary it with `rp_page_cache_key`, and purge a CDN on the `rp_cache_purged` action.
+* **Redis, Valkey and Memcached** (`cache_url` in `rp-config.toml`): cached pages shared by every
+  server behind a load balancer, invalidated on all of them at once, and a persistent object cache
+  for plugins (`wp_cache_*`, transients, `wp.cache`). Built-in clients (TLS with `rediss://`); if
+  the cache server is down, pages render without it. `rp cache status | flush`.
 * **Logs** (Tools › Logs) and a **daily cleanup** of stale working files, old backups, trash and
   old logs (`rp cleanup`; storage shown in Site Health).
 * **Email** through SMTP or sendmail, sent from a background queue with retries.

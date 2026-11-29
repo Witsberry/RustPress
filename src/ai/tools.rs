@@ -591,6 +591,9 @@ risk, ability}, cb) in JS, rp_register_ai_tool($name, $args, $cb) in PHP. risk '
 (default; anything that changes the live site) waits for the owner's approval. When the owner wants to automate their
 site with AI (a shop that creates products, a CRM that logs leads), add AI tools with tight input schemas, validate the
 input, and return only what the agent needs.
+Caching: wp_cache_get/set/delete/incr/flush_group and transients in PHP, wp.cache.get/set/delete/incr/flushGroup in JS
+(shared through Redis/Valkey/Memcached when the site has one). Cache expensive results with a ttl; pages that depend on a
+cookie or header vary the page cache with the rp_page_cache_key filter, or opt out with rp_page_cacheable.
 Data: records that grow go in the plugin's own tables, never in one option: db.createTable(name, {col: type}, [indexes])
 (types int, float, bool, string, text, datetime, json; `id` added), db.insert/update/delete/select/count in JS,
 rp_db_create_table / rp_db_insert / rp_db_update / rp_db_delete / rp_db_select / rp_db_count in PHP. No SQL; values are

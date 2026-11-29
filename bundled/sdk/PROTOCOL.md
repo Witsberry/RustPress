@@ -132,6 +132,13 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   (JavaScript), `rp_log( $msg, $level )` (PHP), `log(msg, level)` (Python). PHP errors and anything a
   plugin service prints to stderr are collected there too.
 
+* Object cache (Redis/Valkey/Memcached when the site has one, else the server's memory; keys are
+  per plugin and group; JSON values up to 1 MB; `ttl` seconds, 0 = up to 30 days):
+  `{"op": "cache_get", "group": "g", "key": "k"}` → `{"found", "value"}`,
+  `{"op": "cache_set", "group", "key", "value", "ttl"}`, `{"op": "cache_delete", "group", "key"}`,
+  `{"op": "cache_incr", "group", "key", "by": 1}` → `{"value"}`, `{"op": "cache_flush_group", "group"}`.
+  SDKs: `wp_cache_get/set/add/replace/delete/incr/decr/flush_group`, `get/set/delete_transient`
+  (PHP), `wp.cache.get/set/delete/incr/flushGroup` (JavaScript).
 * Plugin tables (no SQL; the plugin only reaches its own tables, named `{prefix}p_{slug}_{table}`):
   * `{"op": "db_create_table", "table": "orders", "columns": {"status": "string", "total": "float"}, "indexes": ["status", ["status", "total"]]}`
     creates the table, or adds columns declared since (a column's type can't change). Types: `int`,
@@ -202,6 +209,13 @@ names and arguments where they exist. A plugin can also fire its own hooks for o
 On purpose, plugins can't replace or rewrite other routes' API responses (`rest_pre_dispatch`,
 `rest_post_dispatch`): that would let one plugin change what the admin sees, approvals included.
 Plugins add their own routes instead.
+
+## Page cache hooks
+
+`rp_page_cacheable` (filter, bool, path): false keeps a page out of the cache. `rp_page_cache_key`
+(filter, key, path): vary the cache, e.g. append a currency or language the page depends on.
+`rp_page_cache_ttl` (filter, seconds, path). `rp_cache_purged` (action, no arguments): cached pages
+just went stale; purge a CDN here. It fires once per request or background run, after the response.
 
 ## Media storage plugins (S3, R2, a CDN)
 

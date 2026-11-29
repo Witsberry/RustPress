@@ -22,8 +22,11 @@ a field returned that the visitor shouldn't see is a breach. Both are review fai
   through the REST API's `include=` and `_fields=`.
 - Ask only for the fields you need (`_fields=id,title,link` on REST); don't pull post content to
   show titles.
-- Cache expensive results with a time limit and a bounded size (see memory-safety), and
-  invalidate them when the data changes. Never cache per-visitor data in shared caches.
+- Cache expensive results in the object cache (`wp_cache_set` / `wp.cache.set`, with a `ttl`;
+  shared through Redis/Valkey/Memcached when the site has one) and delete or flush the group when
+  the data changes. In-process caches are bounded (see memory-safety). Never cache per-visitor data
+  under a shared key; vary the page cache with `rp_page_cache_key` or opt out with
+  `rp_page_cacheable`.
 - Writes that don't change public pages (view counters, logs, analytics) pass
   `affects_pages: false`, so they don't empty the page cache on every visit.
 - Expensive or bulk work (imports, recalculations, emails) goes to scheduled tasks
