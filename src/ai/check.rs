@@ -58,6 +58,21 @@ fn rules() -> Vec<(&'static [&'static str], &'static str, &'static str, &'static
         (&["py"], r"os\.system\s*\(|shell\s*=\s*True|subprocess\.", "high", "Runs shell commands; plugins must not."),
         (&["py"], r"pickle\.loads?\s*\(|yaml\.load\s*\((?![^)]*SafeLoader)", "high", "Unsafe deserialization."),
         (&["html"], r"\{\{\s*(search_query|c\.author|c\.content|archive\.title|comments\.[a-z_]+)\s*\|\s*safe", "high", "Prints visitor-controlled text unescaped (XSS); drop |safe for this value."),
+        // OWASP A01/A10: open redirects and server-side request forgery.
+        (&["php"], r#"(?i)(header\s*\(\s*['"]location:[^;]*\$_(GET|POST|REQUEST)|wp_redirect\s*\(\s*\$_(GET|POST|REQUEST))"#, "high", "Redirects to an address from the request (open redirect); allow-list the targets or use wp_safe_redirect."),
+        (&["php"], r"(?i)(curl_init|file_get_contents|fopen|wp_remote_(get|post|request)|fsockopen)\s*\([^;]*\$_(GET|POST|REQUEST|COOKIE)", "high", "Fetches an address taken from the request (SSRF): visitors could reach internal services. Allow-list hosts and schemes."),
+        (&["js", "mjs"], r"fetch\s*\(\s*(req|request)\.(params|body|query)", "high", "Fetches an address taken from the request (SSRF); allow-list hosts and schemes."),
+        (&["py"], r"(requests\.(get|post)|urlopen)\s*\([^)]*(request\.|args\[|form\[)", "high", "Fetches an address taken from the request (SSRF); allow-list hosts and schemes."),
+        (&["py"], r"open\s*\([^)]*(request\.|args\[|form\[)", "high", "Opens a file path from the request (path traversal)."),
+        // OWASP A02: weak randomness and hashing for secrets.
+        (&["php"], r"(?i)(token|nonce|secret|key|password|salt)[^;]*=\s*[^;]*\b(rand|mt_rand|uniqid|md5\s*\(\s*time|lcg_value)\s*\(", "medium", "Weak randomness for a secret; use random_bytes()/bin2hex() or wp_generate_password()."),
+        (&["js", "mjs"], r"(?i)(token|nonce|secret|key|password|salt)[^;\n]*Math\.random\s*\(", "medium", "Math.random() is predictable; don't use it for tokens or secrets."),
+        // OWASP A03/A08: XML entity expansion, dynamic code paths.
+        (&["php"], r"LIBXML_NOENT|LIBXML_DTDLOAD", "high", "Loads XML with external entities enabled (XXE); drop LIBXML_NOENT/LIBXML_DTDLOAD."),
+        (&["php"], r"\b(call_user_func(_array)?|\$\w+\s*\()\s*\(?\s*\$_(GET|POST|REQUEST)", "high", "Calls a function named by the request (remote code execution)."),
+        (&["php"], r"preg_replace\s*\([^,]*/e['\x22]", "high", "preg_replace with /e runs code; use preg_replace_callback."),
+        // OWASP A05: over-broad CORS.
+        (&["php", "js", "mjs", "py"], r"(?i)access-control-allow-origin['\x22]?\s*[:,]\s*['\x22]\*", "medium", "Allows every site to read these responses (CORS *); limit it to the origins that need it, and never with credentials."),
     ]
 }
 
@@ -197,6 +212,12 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
         if !rel.contains("node_modules/") && !rel.contains("vendor/") {
             findings.extend(leaks(rel, &ext, &text, kind));
         }
+        // OWASP A01: every REST route needs a deliberate permission check.
+        let route_calls = text.matches("register_rest_route(").count() + text.matches("registerRestRoute(").count();
+        let checks = text.matches("permission_callback").count();
+        if route_calls > checks {
+            findings.push(Finding { severity: "high", file: rel.clone(), line: text.lines().position(|l| l.contains("register_rest_route(") || l.contains("registerRestRoute(")).map(|i| i + 1).unwrap_or(0), message: "A REST route has no permission_callback. Add one that checks a capability (or returns true deliberately for public, read-only data).".into() });
+        }
         if ext == "php" && kind == "plugin" && text.contains("Plugin Name:") && !text.contains("Permissions:") {
             findings.push(Finding { severity: "medium", file: rel.clone(), line: 0, message: "No Permissions header: the plugin gets full access. Declare only what it needs.".into() });
         }
@@ -266,6 +287,7 @@ mod tests {
         std::fs::write(d.join("p.php"), "<?php\n/**\n * Plugin Name: X\n */\necho $_GET['q'];\neval($x);\n").unwrap();
         std::fs::write(d.join("a.js"), "el.innerHTML = location.hash;\n").unwrap();
         std::fs::write(d.join("svc.js"), "const seen = new Map();\nconst ok = new Map();\nexport function h(r) { seen.set(r.id, r); ok.set(r.id, 1); if (ok.size > 100) ok.delete(ok.keys().next().value); }\nsetInterval(tick, 1000);\n").unwrap();
+        std::fs::write(d.join("owasp.php"), "<?php\nheader('Location: ' . $_GET['to']);\n$x = file_get_contents($_GET['u']);\n$token = md5(rand());\nregister_rest_route('a/v1', '/x', array('callback' => 'f'));\n").unwrap();
         std::fs::write(d.join("cache.php"), "<?php\nfunction c($k) { static $memo = []; $memo[$k] = time(); return $memo[$k]; }\n").unwrap();
         std::fs::write(d.join("m.py"), "from functools import lru_cache\nhits = []\n@lru_cache(maxsize=None)\ndef f(x):\n    hits.append(x)\n    return x\n").unwrap();
         let r = super::check_dir(&d, "plugin");
@@ -273,6 +295,7 @@ mod tests {
         assert!(t.contains("eval()") && t.contains("XSS") && t.contains("Permissions") && t.contains("AGENTS.md"), "{t}");
         // Leaks: the unbounded map, the static PHP array, the uncapped cache and list, the timer.
         assert!(t.contains("`seen` is a module-level collection") && !t.contains("`ok` is a module-level"), "{t}");
+        assert!(t.contains("open redirect") && t.contains("SSRF") && t.contains("Weak randomness") && t.contains("no permission_callback"), "{t}");
         assert!(t.contains("static `$memo`") && t.contains("lru_cache(maxsize=None)") && t.contains("module-level `hits`") && t.contains("setInterval is never cleared"), "{t}");
         let _ = std::fs::remove_dir_all(d);
     }
