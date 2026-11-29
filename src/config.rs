@@ -29,6 +29,9 @@ pub struct Config {
     /// Turn off installing, replacing and removing plugins from the admin (DISALLOW_FILE_MODS).
     #[serde(default)]
     pub disallow_file_mods: bool,
+    /// Turn off the theme and plugin file editors in the admin (DISALLOW_FILE_EDIT).
+    #[serde(default)]
+    pub disallow_file_edit: bool,
     /// Run without plugins and with the default theme (recovering from a broken plugin or theme).
     #[serde(default)]
     pub safe_mode: bool,
@@ -83,6 +86,7 @@ impl Config {
                 debug: false,
                 disallow_file_mods: false,
                 safe_mode: false,
+                disallow_file_edit: false,
                 plugin_timeout_secs: default_plugin_timeout(),
                 php_binary: None,
                 root: root.to_path_buf(),

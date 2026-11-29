@@ -9,6 +9,7 @@ pub mod packages;
 pub mod cron_screen;
 pub mod import_export;
 pub mod mail_screen;
+pub mod file_editor;
 mod screens;
 
 pub use icons::svg;
@@ -119,6 +120,8 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "profile.php" => screens::profile(&s, uid),
         "themes.php" => screens::themes(&s),
         "theme-install.php" => packages::theme_install(&s),
+        "theme-editor.php" => file_editor::screen(&s, "theme"),
+        "plugin-editor.php" => file_editor::screen(&s, "plugin"),
         "export.php" => packages::export(&s),
         "nav-menus.php" => appearance::menus_screen(&s),
         "widgets.php" => appearance::widgets_screen(&s),
@@ -187,7 +190,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         m.push(c);
     }
     if s.can("switch_themes") {
-        m.push(item("Appearance", "themes.php", "appearance", vec![("Themes".into(), s.url("themes.php")), ("Add New Theme".into(), s.url("theme-install.php")), ("Menus".into(), s.url("nav-menus.php")), ("Widgets".into(), s.url("widgets.php"))]));
+        m.push(item("Appearance", "themes.php", "appearance", vec![("Themes".into(), s.url("themes.php")), ("Add New Theme".into(), s.url("theme-install.php")), ("Theme File Editor".into(), s.url("theme-editor.php")), ("Menus".into(), s.url("nav-menus.php")), ("Widgets".into(), s.url("widgets.php"))]));
     }
     if s.can("manage_options") {
         let mut ai_item = item("AI", "ai", "ai", vec![("Chat".into(), s.url("ai")), ("Agents".into(), s.url("ai/agents")), ("Skills".into(), s.url("ai/skills")), ("Changes".into(), s.url("ai/changes"))]);
@@ -198,6 +201,9 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         let mut subs = vec![("Installed Plugins".to_string(), s.url("plugins.php"))];
         if s.can("install_plugins") && !app.cfg.disallow_file_mods {
             subs.push(("Add New Plugin".to_string(), s.url("plugin-install.php")));
+            if !app.cfg.disallow_file_edit && s.can("manage_options") {
+                subs.push(("Plugin File Editor".to_string(), s.url("plugin-editor.php")));
+            }
         }
         for p in app.registry.read().admin_pages.iter() {
             if s.can(&p.capability) {

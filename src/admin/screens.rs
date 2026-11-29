@@ -792,6 +792,9 @@ pub fn plugins(s: &Screen) -> Resp {
         if !deps.is_empty() {
             dep_note.push_str(&format!("<div style=\"color:#646970;margin-top:4px\">Required by: {}</div>", esc_html(&deps.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>().join(", "))));
         }
+        if s.can("manage_options") && !app.cfg.disallow_file_edit && !app.cfg.disallow_file_mods {
+            acts.push(format!("<span class=\"edit\"><a href=\"{}\">Edit</a></span>", esc_attr(&s.url(&format!("plugin-editor.php?slug={}", p.slug)))));
+        }
         if s.can("manage_options") {
             acts.push(format!("<span class=\"export\"><a href=\"{}\" title=\"Download as .zip\">Export</a></span>", esc_attr(&super::packages::export_url(s, "plugin", &p.slug))));
         }
