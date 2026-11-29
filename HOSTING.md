@@ -65,8 +65,11 @@ rp.exe serve --root mysite
 ```
 
 `mysite` is the site folder. It's created if needed and holds everything: settings
-(`rp-config.toml`), the database, uploads, themes and plugins. Then open
-<http://127.0.0.1:8080/rp-admin/install>.
+(`rp-config.toml`), the database, uploads, themes and plugins. Then open the address it prints,
+<http://127.0.0.1:8080/rp-admin/install?key=…>. The **setup key** in that address makes sure
+only you can set the site up (until it is installed, anyone who can reach the server could
+otherwise do it); it is also in the file `.rp-setup-key` in the site folder, and goes away once
+the site is installed.
 
 If port 8080 is taken, RustPress uses the next free one and prints the address. Choose one
 yourself with `--listen 127.0.0.1:9000`. Stop the server with Ctrl+C.
@@ -291,7 +294,7 @@ None of these are needed for a normal site. Install them only for what you use:
 | plugins written in JavaScript | nothing for sandboxed plugins (`"runtime": "js"`, the default agents use); `node` 18 or later for Node services (`"runtime": "http"`) |
 | plugins written in Python | `python3` |
 | Tailwind themes (the AI theme builder) | nothing: the Tailwind tool is downloaded once and checked. Offline servers: install `tailwindcss` yourself or set `RP_TAILWIND` |
-| AI agents through Claude Code, Gemini CLI or Codex | that program, logged in as the user RustPress runs as. API providers need only a key |
+| AI agents through Claude Code or Gemini CLI | that program, logged in as the user RustPress runs as. They run with only RustPress's tools (no shell or file access) and none of the server's environment. Codex CLI is not offered: it always keeps a shell that could read the site's secrets; use the OpenAI provider instead |
 
 | building Rust → WebAssembly plugins on the server (AI agents, `rp plugin build`) | Rust for the user RustPress runs as: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh`, then `rustup target add wasm32-unknown-unknown` (about 1 GB) |
 
@@ -313,7 +316,8 @@ rp version                 # what's running
 What an update does:
 
 1. Downloads the release for this system from GitHub and checks it against the release's
-   `SHA256SUMS.txt`. A file that doesn't match is thrown away.
+   `SHA256SUMS.txt`, whose signature must match the RustPress release key built into `rp`.
+   An unsigned release, a bad signature or a file that doesn't match is refused.
 2. Test-runs the new program; if it doesn't start on this machine, nothing changes.
 3. Keeps the current program as `rp.previous` next to it, then puts the new one in its place.
 4. Tells every running server started from that file to switch over. Each server lets AI agents
@@ -438,6 +442,7 @@ PostgreSQL database with different `table_prefix` values.
 | `php_binary` | found on PATH | PHP program for PHP plugins |
 | `plugin_memory_mb` | `512` | a plugin service (PHP, Node, Python) using more memory than this is restarted and flagged as a likely leak; `0` turns the check off |
 | `check_updates` | `true` | look for new releases twice a day |
+| `trusted_proxies` | `["127.0.0.1", "::1"]` | proxies whose `X-Forwarded-For` (the visitor's address) is believed; set `[]` when nothing runs in front of RustPress |
 | `debug` | `false` | extra diagnostics in the log |
 
 Reload the server after editing the file (`sudo systemctl reload rustpress`). Environment

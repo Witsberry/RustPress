@@ -163,7 +163,9 @@ Guard rails:
 
 Claude Code and other MCP clients reach the same guarded tools through `rp mcp`: chats started
 with Claude Code run it with its built-in shell and file tools turned off, and without the server
-owner's personal Claude Code setup. Gemini CLI and Codex CLI work the same way (beta).
+owner's personal Claude Code setup. Gemini CLI works the same way (beta): no built-in tools,
+our settings forced over any user or folder settings. Both get none of the server's environment.
+Codex CLI isn't offered because it always keeps a shell that can read the site's secrets.
 
 Working as a team:
 
@@ -316,3 +318,11 @@ src/            the core (one module per WordPress area: posts, terms, comments,
 bundled/        default theme, example plugins and SDKs (embedded in the binary)
 examples/       a Rust → WebAssembly plugin
 ```
+
+## Releasing
+
+Push a tag `vX.Y.Z` (after bumping `version` in `Cargo.toml`). The workflow builds every platform,
+writes `SHA256SUMS.txt` and signs it with the Ed25519 release key from the `UPDATE_SIGNING_KEY`
+repository secret (the PEM private key). `rp update` only installs releases with a valid
+signature from the public key in `src/update.rs`; without the secret the release fails rather
+than publish unsigned files. Keep the private key out of the repository.
