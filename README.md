@@ -163,9 +163,12 @@ Guard rails:
 
 Claude Code and other MCP clients reach the same guarded tools through `rp mcp`: chats started
 with Claude Code run it with its built-in shell and file tools turned off, and without the server
-owner's personal Claude Code setup. Gemini CLI works the same way (beta): no built-in tools,
-our settings forced over any user or folder settings. Both get none of the server's environment.
-Codex CLI isn't offered because it always keeps a shell that can read the site's secrets.
+owner's personal Claude Code setup. Gemini CLI works the same way (no built-in tools, our
+settings forced over any user or folder settings), but Google has replaced it with Antigravity CLI
+and it now only serves paid API keys: use the Gemini API provider instead. Antigravity CLI isn't
+offered yet because its built-in tools can't be switched off for a headless run. Codex CLI isn't
+offered because it always keeps a shell that can read the site's secrets. CLI agents get none of
+the server's environment.
 
 Working as a team:
 

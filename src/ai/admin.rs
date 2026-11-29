@@ -376,7 +376,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
 
     // Detected command-line agents.
     let clis = ai::detect_clis();
-    for (cli_name, kind, note) in [("Claude Code", "claude-cli", ""), ("Gemini CLI", "gemini-cli", " (beta)")] {
+    for (cli_name, kind, note) in [("Claude Code", "claude-cli", ""), ("Gemini CLI", "gemini-cli", " (deprecated by Google; prefer the Gemini API provider)")] {
         if let Some((_, path)) = clis.iter().find(|(n, _)| *n == cli_name) {
             if !providers.iter().any(|p| p.kind == kind) {
                 body.push_str(&format!(

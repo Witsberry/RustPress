@@ -79,7 +79,7 @@ pub const PROVIDER_KINDS: &[(&str, &str)] = &[
     ("gemini", "Google Gemini"),
     ("compatible", "OpenAI-compatible (OpenRouter, Groq, Ollama, LM Studio…)"),
     ("claude-cli", "Claude Code CLI (no API key)"),
-    ("gemini-cli", "Gemini CLI (no API key, beta)"),
+    ("gemini-cli", "Gemini CLI (deprecated by Google: paid API keys only; use the Gemini provider)"),
 ];
 
 pub fn default_models(kind: &str) -> Vec<&'static str> {
