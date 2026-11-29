@@ -427,8 +427,125 @@ fn dashboard(s: &Screen) -> Resp {
     page(s, "Dashboard", "index.php", &html)
 }
 
+/// Step 1 of the installation (wp-admin/setup-config.php): choose the database. The choice is
+/// tested, saved to rp-config.toml, and the server restarts on it. Skipped when the database
+/// comes from RP_DATABASE_URL or the config file was already pointed somewhere else.
+fn database_step(app: &App, req: &Req) -> Option<Resp> {
+    let env_db = crate::config::env("RP_DATABASE_URL", "WP_RS_DATABASE_URL").is_some();
+    let customised = app.cfg.database_url != crate::config::default_database_url() || app.cfg.table_prefix != "wp_";
+    let p = &req.post;
+    let posted = req.is_post() && p.str("step") == "database";
+    if env_db || (!posted && req.get.str("step") != "database" && (customised || req.get.str("step") == "site")) {
+        return None;
+    }
+    let mut error = String::new();
+    let driver = if posted { p.str("driver") } else { String::new() };
+    if posted {
+        let prefix = p.str("prefix").trim().to_string();
+        let host = p.str("host").trim().to_string();
+        let name = p.str("dbname").trim().to_string();
+        let url = match driver.as_str() {
+            "sqlite" => Ok(crate::config::default_database_url()),
+            "mysql" | "mariadb" | "postgres" => {
+                if name.is_empty() {
+                    Err("Enter the database name.".to_string())
+                } else if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:[]".contains(c)) {
+                    Err("Enter the database host, for example localhost or localhost:3307.".to_string())
+                } else {
+                    let enc = crate::util::url_encode;
+                    let auth = match (p.str("uname").trim(), p.str("pwd")) {
+                        ("", _) => String::new(),
+                        (u, pw) if pw.is_empty() => format!("{}@", enc(u)),
+                        (u, pw) => format!("{}:{}@", enc(u), enc(&pw)),
+                    };
+                    // Give up on an unreachable server after 10 seconds instead of minutes.
+                    let timeout = if driver == "postgres" { "connect_timeout=10" } else { "tcp_connect_timeout_ms=10000" };
+                    Ok(format!("{driver}://{auth}{host}/{}?{timeout}", enc(&name)))
+                }
+            }
+            _ => Err("Choose a database.".to_string()),
+        };
+        let url = url.and_then(|u| {
+            if prefix.is_empty() || !prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err("The table prefix can only contain numbers, letters, and underscores.".into());
+            }
+            Ok(u)
+        });
+        match url {
+            Err(e) => error = e,
+            Ok(url) if url == app.cfg.database_url && prefix == app.cfg.table_prefix => return Some(Resp::redirect("/rp-admin/install?step=site")),
+            Ok(url) => match crate::db::Db::open(&url, &app.cfg.root, &prefix).and_then(|db| db.ping().map(|_| db)) {
+                Err(e) => error = format!("Error establishing a database connection. Check the username and password, that the host is right and the database server is running, and that the database exists. ({e})"),
+                Ok(db) => {
+                    let existing = db.table_exists("users") && db.query_i64("SELECT COUNT(*) FROM {users}", &[]) > 0;
+                    if let Err(e) = app.cfg.set_values(&[("database_url", &url), ("table_prefix", &prefix)]) {
+                        error = e;
+                    } else {
+                        drop(db);
+                        crate::server::restart_soon();
+                        let next = if existing { "/rp-login" } else { "/rp-admin/install?step=site" };
+                        let body = format!(
+                            "<h1>Connected</h1><p>{} The settings are saved in <code>{}</code>; the server is restarting on the new database.</p><p class=\"step\"><a class=\"button button-primary\" id=\"next\" href=\"{next}\">{}</a></p><script>(function t(){{setTimeout(()=>fetch('{next}',{{redirect:'manual'}}).then(()=>location.href='{next}').catch(t),700);}})();</script>",
+                            esc_html(&format!("Connected to {}.", db_label(&url))),
+                            esc_html(&app.cfg.file().file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()),
+                            if existing { "This database already has a site: log in" } else { "Continue" }
+                        );
+                        return Some(install_frame(&body));
+                    }
+                }
+            },
+        }
+    }
+    let cur = app.cfg.database_url.to_ascii_lowercase();
+    let sel = if !driver.is_empty() { driver.clone() } else if cur.starts_with("mariadb") { "mariadb".into() } else if cur.starts_with("mysql") { "mysql".into() } else if cur.starts_with("postgres") { "postgres".into() } else { "sqlite".into() };
+    let v = |k: &str, d: &str| esc_attr(&if posted { p.str(k) } else { d.to_string() });
+    let radio = |val: &str, title: &str, desc: &str| format!("<label class=\"rp-db\"><input type=\"radio\" name=\"driver\" value=\"{val}\"{}> <b>{title}</b><span>{desc}</span></label>", if sel == val { " checked" } else { "" });
+    let err_html = if error.is_empty() { String::new() } else { format!("<div class=\"notice notice-error\"><p>{}</p></div>", esc_html(&error)) };
+    let body = format!(
+        r#"<style>.rp-db{{display:block;border:1px solid #dcdcde;border-radius:6px;padding:10px 12px;margin:0 0 8px;cursor:pointer}}.rp-db span{{display:block;color:#646970;margin:2px 0 0 24px}}.rp-db:has(input:checked){{border-color:#2271b1;box-shadow:0 0 0 1px #2271b1}}</style>
+<h1>Database</h1><p>Choose where {PRODUCT} keeps its content. You can change this later in <code>rp-config.toml</code>.</p>{err_html}
+<form method="post" action="/rp-admin/install"><input type="hidden" name="step" value="database">
+{sqlite}{mysql}{mariadb}{postgres}
+<table class="form-table" id="rp-db-fields">
+<tr><th><label for="dbname">Database Name</label></th><td><input name="dbname" id="dbname" type="text" class="regular-text" value="{dbname}"><p class="description">The database must already exist. To run on an existing WordPress database, enter its details and table prefix.</p></td></tr>
+<tr><th><label for="uname">Username</label></th><td><input name="uname" id="uname" type="text" class="regular-text" value="{uname}" autocomplete="off"></td></tr>
+<tr><th><label for="pwd">Password</label></th><td><input name="pwd" id="pwd" type="password" class="regular-text" autocomplete="new-password"></td></tr>
+<tr><th><label for="host">Database Host</label></th><td><input name="host" id="host" type="text" class="regular-text" value="{host}"><p class="description">Add the port if it isn't the default, for example <code>localhost:3307</code>.</p></td></tr>
+</table>
+<table class="form-table"><tr><th><label for="prefix">Table Prefix</label></th><td><input name="prefix" id="prefix" type="text" class="regular-text" value="{prefix}"><p class="description">Change it to run several sites in one database.</p></td></tr></table>
+<p class="step"><button type="submit" class="button button-primary" style="font-size:14px;min-height:36px">Continue</button></p></form>
+<script>(function(){{const f=document.getElementById('rp-db-fields');function u(){{const d=document.querySelector('input[name=driver]:checked');f.hidden=!d||d.value==='sqlite';}}document.querySelectorAll('input[name=driver]').forEach(r=>r.addEventListener('change',u));u();}})();</script>"#,
+        sqlite = radio("sqlite", "SQLite (recommended)", "A single file in rp-content. Nothing to set up, easy to back up; right for most sites."),
+        mysql = radio("mysql", "MySQL", "Your host's MySQL server, or an existing WordPress database."),
+        mariadb = radio("mariadb", "MariaDB", "Same as MySQL, for MariaDB servers."),
+        postgres = radio("postgres", "PostgreSQL", "A PostgreSQL server."),
+        dbname = v("dbname", "rustpress"),
+        uname = v("uname", ""),
+        host = v("host", "localhost"),
+        prefix = v("prefix", &app.cfg.table_prefix),
+    );
+    Some(install_frame(&body))
+}
+
+/// "MySQL at localhost, database x" without the password.
+fn db_label(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("sqlite", url));
+    let kind = match scheme {
+        "mysql" => "MySQL",
+        "mariadb" => "MariaDB",
+        "postgres" | "postgresql" => "PostgreSQL",
+        _ => return "the SQLite database".into(),
+    };
+    let rest = rest.rsplit_once('@').map(|(_, r)| r).unwrap_or(rest);
+    let (host, db) = rest.split_once('/').unwrap_or((rest, ""));
+    format!("{kind} at {host}, database {}", crate::util::url_decode(db.split('?').next().unwrap_or("")))
+}
+
 /// wp-admin/install.php: the famous five-minute installation.
 pub fn install_page(app: &App, req: &Req) -> Resp {
+    if let Some(r) = database_step(app, req) {
+        return r;
+    }
     let mut error = String::new();
     let host = req.header("host");
     let scheme = if req.header("x-forwarded-proto") == "https" { "https" } else { "http" };
@@ -472,12 +589,13 @@ pub fn install_page(app: &App, req: &Req) -> Resp {
 <tr><th><label for="pass2">Repeat Password</label></th><td><input name="admin_password2" id="pass2" type="password" class="regular-text" minlength="8" autocomplete="new-password" required></td></tr>
 <tr><th><label for="admin_email">Your Email</label></th><td><input name="admin_email" id="admin_email" type="email" class="regular-text" value="{email}" required><p class="description">Double-check your email address before continuing.</p></td></tr>
 <tr><th>Search engine visibility</th><td><label><input name="blog_public" type="checkbox" value="1" checked> Allow search engines to index this site</label></td></tr>
-<tr><th>Database</th><td>{db}<p class="description">Set <code>database_url</code> in <code>rp-config.toml</code> (or <code>RP_DATABASE_URL</code>) to use MySQL, MariaDB or PostgreSQL instead.</p></td></tr>
+<tr><th>Database</th><td>{db}{db_change}</td></tr>
 </table><p class="step"><button type="submit" class="button button-primary" style="font-size:14px;min-height:36px">Install {PRODUCT}</button></p></form>"#,
         title = esc_attr(&p.str("weblog_title")),
         user = esc_attr(&p.str("user_name")),
         email = esc_attr(&p.str("admin_email")),
         db = esc_html(&app.db.description),
+        db_change = if crate::config::env("RP_DATABASE_URL", "WP_RS_DATABASE_URL").is_some() { " <p class=\"description\">Set by <code>RP_DATABASE_URL</code>.</p>".to_string() } else { " <a href=\"/rp-admin/install?step=database\">Change</a>".to_string() },
     );
     install_frame(&body)
 }

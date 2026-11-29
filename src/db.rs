@@ -217,6 +217,18 @@ impl Db {
         Ok(db)
     }
 
+    /// Check the connection works (the setup wizard's "test" before saving the config).
+    pub fn ping(&self) -> Result<(), String> {
+        match &self.backend {
+            Backend::Sqlite { .. } => self.with_sqlite(|c| c.query_row("SELECT 1", [], |_| Ok(())).map_err(|e| e.to_string())),
+            Backend::Mysql(pool) => {
+                use mysql::prelude::Queryable;
+                pool.get_conn().and_then(|mut c| c.query_drop("SELECT 1")).map_err(|e| e.to_string())
+            }
+            Backend::Postgres { .. } => self.with_pg(|c| c.simple_query("SELECT 1").map(|_| ()).map_err(|e| e.to_string())),
+        }
+    }
+
     fn with_sqlite<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> Result<T, String>) -> Result<T, String> {
         let Backend::Sqlite { path, pool } = &self.backend else { return Err("not sqlite".into()) };
         let existing = pool.lock().pop();

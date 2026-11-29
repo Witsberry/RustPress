@@ -107,6 +107,32 @@ impl Config {
         Ok(cfg)
     }
 
+    /// The config file in use (rp-config.toml, or an older wp-config.toml).
+    pub fn file(&self) -> PathBuf {
+        if !self.root.join("rp-config.toml").exists() && self.root.join("wp-config.toml").exists() { self.root.join("wp-config.toml") } else { self.root.join("rp-config.toml") }
+    }
+
+    /// Change top-level settings in the config file, keeping the owner's comments and layout.
+    pub fn set_values(&self, values: &[(&str, &str)]) -> Result<(), String> {
+        let file = self.file();
+        let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let mut lines: Vec<String> = text.lines().map(String::from).collect();
+        // Top-level keys end where the first [table] starts.
+        let top_end = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
+        for (key, value) in values {
+            let line = format!("{key} = {}", toml::Value::String(value.to_string()));
+            let found = lines[..top_end].iter().position(|l| l.split('=').next().map(|k| k.trim()) == Some(*key) && !l.trim_start().starts_with('#'));
+            match found {
+                Some(i) => lines[i] = line,
+                None => lines.insert(top_end.min(lines.len()), line),
+            }
+        }
+        let out = lines.join("\n") + "\n";
+        toml::from_str::<Config>(&out).map_err(|e| format!("the new config would not be valid: {e}"))?;
+        let tmp = file.with_extension("toml.tmp");
+        std::fs::write(&tmp, &out).and_then(|_| std::fs::rename(&tmp, &file)).map_err(|e| format!("could not save {}: {e}", file.display()))
+    }
+
     pub fn content_path(&self) -> PathBuf {
         self.root.join(&self.content_dir)
     }
@@ -142,6 +168,11 @@ pub mod anyhow_lite {
 }
 
 /// An environment variable by its RustPress name, falling back to the older name.
+/// The default SQLite database, for the setup wizard.
+pub fn default_database_url() -> String {
+    default_db()
+}
+
 pub fn env(name: &str, old: &str) -> Option<String> {
     std::env::var(name).ok().or_else(|| std::env::var(old).ok()).filter(|v| !v.is_empty())
 }

@@ -97,10 +97,17 @@ fn to_axum(r: Resp) -> Response {
 /// Bind `listen`. When the address came from the config (not `--listen`) and its port is taken,
 /// try the next 20 ports on the same host.
 async fn bind(listen: &str, explicit: bool) -> std::io::Result<tokio::net::TcpListener> {
-    let err = match tokio::net::TcpListener::bind(listen).await {
-        Ok(l) => return Ok(l),
-        Err(e) => e,
-    };
+    // Right after a restart the old process may still be letting go of the port.
+    let tries = if std::env::var_os(RESTARTED).is_some() { 30 } else { 1 };
+    let mut err = None;
+    for i in 0..tries {
+        match tokio::net::TcpListener::bind(listen).await {
+            Ok(l) => return Ok(l),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && i + 1 < tries => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            Err(e) => err = Some(e),
+        }
+    }
+    let err = err.unwrap_or_else(|| std::io::Error::other("could not bind"));
     let in_use = err.kind() == std::io::ErrorKind::AddrInUse;
     let parsed = listen.rsplit_once(':').and_then(|(h, p)| p.parse::<u16>().ok().map(|p| (h.to_string(), p)));
     match parsed {
@@ -116,6 +123,36 @@ async fn bind(listen: &str, explicit: bool) -> std::io::Result<tokio::net::TcpLi
         _ if in_use => Err(std::io::Error::new(err.kind(), format!("{listen} is already in use; stop the other server or pick another address with --listen"))),
         _ => Err(err),
     }
+}
+
+const RESTARTED: &str = "RP_RESTARTED";
+
+/// Restart the server in place (same program, same arguments) after the response has gone out:
+/// used when the setup wizard changes the database, which is opened once at start.
+pub fn restart_soon() {
+    let Some(app) = crate::ai::app_ref() else { return };
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        app.plugins.stop_all();
+        let exe = std::env::current_exe().unwrap_or_else(|_| "rp".into());
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(std::env::args_os().skip(1)).env(RESTARTED, "1");
+        eprintln!("Restarting with the new database settings…");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            let e = cmd.exec();
+            eprintln!("Could not restart: {e}. Start the server again.");
+            std::process::exit(1);
+        }
+        #[cfg(not(unix))]
+        {
+            if let Err(e) = cmd.spawn() {
+                eprintln!("Could not restart: {e}. Start the server again.");
+            }
+            std::process::exit(0);
+        }
+    });
 }
 
 pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result<()> {
