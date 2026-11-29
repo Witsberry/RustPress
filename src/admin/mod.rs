@@ -22,6 +22,9 @@ use serde_json::json;
 pub const CSS: &str = include_str!("admin.css");
 const ADMIN_JS: &str = include_str!("admin.js");
 const ALPINE_JS: &str = include_str!("vendor/alpine.min.js");
+/// Syntax highlighting for code in the AI chat (highlight.js, BSD-3-Clause, VS 2015 theme).
+pub const HLJS_JS: &str = include_str!("vendor/highlight.min.js");
+pub const HLJS_CSS: &str = include_str!("vendor/hljs-vs2015.min.css");
 
 /// Version tag for script URLs, so browsers fetch new scripts after an update.
 fn asset_ver() -> String {
@@ -76,6 +79,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
     match req.path.as_str() {
         "/rp-admin/js/alpine.min.js" => return Resp::new(200, "application/javascript; charset=UTF-8", ALPINE_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
         "/rp-admin/js/admin.js" => return Resp::new(200, "application/javascript; charset=UTF-8", ADMIN_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
+        "/rp-admin/js/highlight.js" => return Resp::new(200, "application/javascript; charset=UTF-8", HLJS_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
         "/rp-admin/ajax" | "/rp-admin/admin-ajax.php" => return ajax::handle(app, req),
         _ => {}
     }

@@ -233,11 +233,18 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
         }
         "write_file" => {
             let content = a_str(args, "content");
+            let old = workspace::project_dir(app, &a_str(args, "project")).ok().and_then(|d| workspace::resolve(&d, &a_str(args, "path")).ok()).and_then(|p| std::fs::read_to_string(p).ok());
             let r = workspace::write_file(app, &a_str(args, "project"), &a_str(args, "path"), &content)?;
             let lines = content.lines().count();
+            file_event(app, rc, &format!("{}/{}", a_str(args, "project"), a_str(args, "path")), old.as_deref(), Some(&content));
             Ok(if lines > 400 { format!("{r}\nNote: {lines} lines is long. Split it into smaller focused files (one concern each) and keep AGENTS.md up to date.") } else { r })
         }
-        "delete_file" => workspace::delete_file(app, &a_str(args, "project"), &a_str(args, "path")),
+        "delete_file" => {
+            let old = workspace::project_dir(app, &a_str(args, "project")).ok().and_then(|d| workspace::resolve(&d, &a_str(args, "path")).ok()).and_then(|p| std::fs::read_to_string(p).ok());
+            let r = workspace::delete_file(app, &a_str(args, "project"), &a_str(args, "path"))?;
+            file_event(app, rc, &format!("{}/{}", a_str(args, "project"), a_str(args, "path")), old.as_deref(), None);
+            Ok(r)
+        }
         "preview_theme" => {
             let project = a_str(args, "project");
             let d = workspace::project_dir(app, &project)?;
@@ -339,6 +346,38 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
         }
         _ => Err(format!("Unknown tool “{name}”.")),
     }
+}
+
+/// Show a file change in the chat as a diff (added/removed lines), for the owner, not the model.
+fn file_event(app: &App, rc: &RunCtx, path: &str, old: Option<&str>, new: Option<&str>) {
+    if rc.conversation.is_empty() {
+        return;
+    }
+    let (o, n) = (old.unwrap_or(""), new.unwrap_or(""));
+    let diff = if old.is_none() {
+        n.lines().take(600).map(|l| format!("+ {l}")).collect::<Vec<_>>().join("\n")
+    } else if new.is_none() {
+        o.lines().take(600).map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n")
+    } else {
+        changes::line_diff(o, n)
+    };
+    let added = diff.lines().filter(|l| l.starts_with("+ ")).count();
+    let removed = diff.lines().filter(|l| l.starts_with("- ")).count();
+    let mut d = diff;
+    if d.len() > 60_000 {
+        let mut cut = 60_000;
+        while !d.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        d.truncate(cut);
+        d.push_str("\n@@ … (diff shortened)");
+    }
+    let verb = match (old.is_some(), new.is_some()) {
+        (false, true) => "Created",
+        (true, false) => "Deleted",
+        _ => "Edited",
+    };
+    crate::ai::agent::event(app, &rc.conversation, "file", &format!("{verb} {path}"), json!({"path": path, "diff": d, "added": added, "removed": removed}));
 }
 
 fn pending_msg(c: &Value) -> String {

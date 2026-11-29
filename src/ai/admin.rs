@@ -58,6 +58,18 @@ const CSS: &str = r#"
 .rp-chat form.composer{border-top:1px solid var(--ai-line);padding:10px;display:flex;gap:8px;align-items:flex-end;background:#fff}
 .rp-chat form.composer textarea{flex:1;min-height:44px;max-height:200px;resize:vertical;padding:10px;border:1px solid #8c8f94;border-radius:8px;font:14px/1.4 inherit}
 .rp-chat .draft .caret{animation:rpblink 1s steps(2) infinite;color:#2271b1}@keyframes rpblink{50%{opacity:0}}
+.rp-chat .log>*{flex-shrink:0}
+.rp-chat .rp-code{border-radius:8px;font-size:12.5px;max-height:480px;overflow:auto;margin:.4em 0}
+.rp-chat .rp-file{align-self:flex-start;max-width:min(860px,96%);width:100%;background:#1e1e1e;border-radius:8px;overflow:hidden;color:#d4d4d4}
+.rp-chat .rp-file summary{cursor:pointer;padding:8px 12px;font-size:12.5px;color:#e8e8e8;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.rp-chat .rp-file .plus,.rp-modal .plus{color:#4ec9b0}.rp-chat .rp-file .minus{color:#f48771}
+.rp-diff{margin:0;padding:6px 0 !important;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;max-height:520px;overflow:auto;background:#1e1e1e;color:#d4d4d4;border-radius:0 0 8px 8px;white-space:pre}
+.rp-modal .rp-diff{border-radius:8px}
+.rp-diff>span{display:block;padding:0 12px 0 4px;min-width:max-content}
+.rp-diff i{display:inline-block;width:18px;font-style:normal;opacity:.6;user-select:none}
+.rp-diff .da{background:rgba(46,160,67,.22)}.rp-diff .da i{color:#4ec9b0;opacity:1}
+.rp-diff .dd{background:rgba(248,81,73,.22)}.rp-diff .dd i{color:#f48771;opacity:1}
+.rp-diff>.dh{color:#9cdcfe;font-weight:600;background:#252526;padding:4px 12px}.rp-diff .dm{color:#808080;background:#252526}
 .rp-chat .typing{align-self:flex-start;color:var(--ai-muted);font-size:13px;display:flex;gap:8px;align-items:center;max-width:92%;background:#fff;border:1px solid var(--ai-line);border-radius:999px;padding:5px 12px}
 .rp-chat .typing .act{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ai-ink)}.rp-chat .typing .secs{flex:none}
 .rp-chat .typing .spin{width:12px;height:12px;border:2px solid #c3c4c7;border-top-color:#2271b1;border-radius:50%;animation:rpspin .8s linear infinite;flex:none}@keyframes rpspin{to{transform:rotate(360deg)}}
@@ -102,6 +114,7 @@ pub fn chat(s: &Screen) -> Resp {
   <form class="composer" id="rp-form"><textarea id="rp-text" placeholder="Message the agent… (Enter to send, Shift+Enter for a new line)" rows="1"></textarea><button class="button button-primary" id="rp-send">Send</button><button class="button" id="rp-stop" type="button" hidden>Stop</button></form>
  </main>
 </div>
+<style>{hljs_css}</style><script src="{hljs_url}"></script>
 <div id="rp-modal" class="rp-modal" hidden><div><div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><h2 id="rp-m-title" style="margin:0"></h2><button class="button" type="button" id="rp-m-close">Close</button></div><div id="rp-m-body"></div></div></div>
 <script>
 (function(){{
@@ -109,7 +122,11 @@ const root=(window.rpAdmin&&rpAdmin.restRoot)||'/rp-json/', nonce=(window.rpAdmi
 const api=(p,o={{}})=>fetch(root+'rp/v1/ai/'+p,Object.assign({{credentials:'same-origin',headers:Object.assign({{'X-RP-Nonce':nonce}},o.json?{{'Content-Type':'application/json'}}:{{}})}},o,o.json?{{body:JSON.stringify(o.json)}}:{{}})).then(async r=>{{const d=await r.json().catch(()=>({{}}));if(!r.ok)throw new Error(d.message||('Error '+r.status));return d;}});
 const $=id=>document.getElementById(id);
 const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
-function md(t){{let h=esc(t);h=h.replace(/```[a-z]*\n?([\s\S]*?)```/g,(m,c)=>'<pre><code>'+c+'</code></pre>');h=h.replace(/`([^`\n]+)`/g,'<code>$1</code>');h=h.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');h=h.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]*)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');h=h.replace(/(^|\s)(https?:\/\/[^\s<]+)/g,'$1<a href="$2" target="_blank" rel="noopener">$2</a>');return h.split(/\n{{2,}}/).map(p=>p.startsWith('<pre>')?p:'<p>'+p.replace(/\n/g,'<br>')+'</p>').join('');}}
+const LANG={{php:'php',js:'javascript',mjs:'javascript',ts:'typescript',json:'json',css:'css',scss:'scss',html:'xml',htm:'xml',xml:'xml',svg:'xml',md:'markdown',py:'python',rs:'rust',toml:'ini',yml:'yaml',yaml:'yaml',sh:'bash',sql:'sql'}};
+const langOf=p=>LANG[(String(p||'').split('.').pop()||'').toLowerCase()]||'';
+function hl(code,lang){{try{{if(window.hljs&&lang&&hljs.getLanguage(lang))return hljs.highlight(code,{{language:lang,ignoreIllegals:true}}).value;if(window.hljs&&!lang&&code.length<20000)return hljs.highlightAuto(code).value;}}catch(_){{}}return esc(code);}}
+function diffView(diff,lang){{return '<pre class="rp-diff hljs">'+String(diff||'').split('\n').map(l=>{{if(l.startsWith('=== ')||l.startsWith('--- ')){{const p=l.replace(/^(===|---) (added |changed |removed )?/,'');lang=langOf(p.split(' ')[0])||lang;return '<span class="dh">'+esc(l)+'</span>';}}if(l.startsWith('@@'))return '<span class="dm">'+esc(l)+'</span>';const k=l.startsWith('+ ')?'da':l.startsWith('- ')?'dd':'dc';const body=(k==='dc'?l.replace(/^  ?/,''):l.slice(2));return '<span class="'+k+'"><i>'+(k==='da'?'+':k==='dd'?'−':' ')+'</i>'+hl(body,lang)+'</span>';}}).join('')+'</pre>';}}
+function md(t){{let h=esc(t);h=h.replace(/```([a-z0-9]*)\n?([\s\S]*?)```/g,(m,l,c)=>'<pre class="hljs rp-code"><code>'+hl(c.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&'),l)+'</code></pre>');h=h.replace(/`([^`\n]+)`/g,'<code>$1</code>');h=h.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');h=h.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]*)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');h=h.replace(/(^|\s)(https?:\/\/[^\s<]+)/g,'$1<a href="$2" target="_blank" rel="noopener">$2</a>');return h.split(/\n{{2,}}/).map(p=>p.startsWith('<pre>')?p:'<p>'+p.replace(/\n/g,'<br>')+'</p>').join('');}}
 let cur=null,seq=0,timer=null,running=false;const calls={{}};
 const params=new URLSearchParams(location.search);
 async function loadList(){{const l=await api('conversations');$('rp-convs').innerHTML=l.map(c=>'<li><a href="#" data-id="'+esc(c.id)+'" class="'+(c.id===cur?'cur':'')+'">'+esc(c.title)+'<small>'+esc(c.agent_name||'')+' · '+esc((c.updated||'').replace('T',' ').slice(0,16))+'</small></a></li>').join('')||'<li style="padding:10px;color:#646970">No chats yet.</li>';}}
@@ -131,6 +148,7 @@ function render(e){{const d=e.data||{{}};
  else if(e.kind==='change'){{const id=d.change;const ex=document.getElementById('chg-'+id);if(ex){{ex.querySelector('.state').innerHTML=badge(d.status);if(d.status!=='pending')ex.querySelectorAll('[data-act]').forEach(b=>b.remove());if(d.status==='applied'&&!ex.querySelector('[data-rb]'))ex.querySelector('.row').insertAdjacentHTML('beforeend','<button class="button" type="button" data-rb="'+esc(id)+'">Roll back</button>');}}
   else add('<div class="change" id="chg-'+esc(id)+'"><div class="t">Needs your approval: '+esc(e.text)+'</div><div class="row"><span class="state">'+badge(d.status||'pending')+'</span>'+(d.status==='pending'||!d.status?'<button class="button button-primary" type="button" data-act="review" data-id="'+esc(id)+'">Review &amp; approve</button><button class="button" type="button" data-act="reject" data-id="'+esc(id)+'">Reject</button>':'')+'</div></div>');}}
  else if(e.kind==='question'){{const opts=(d.options||[]).length===0?'<div style="color:#646970">Type your answer below.</div>':(d.options||[]).map(o=>'<button type="button" class="button'+(o.recommended?' button-primary':'')+'" data-answer="'+esc(o.label)+'">'+esc(o.label)+(o.recommended?' · Recommended':'')+'</button>'+(o.description?'<div style="color:#646970;font-size:12px;margin:2px 0 6px">'+esc(o.description)+'</div>':'')).join('');add('<div class="change"><div class="t">'+esc(e.text)+'</div><div style="display:grid;gap:4px;justify-items:start">'+opts+'</div><div style="color:#646970;font-size:12px">Or type your own answer below.</div></div>');}}
+ else if(e.kind==='file')add('<details class="rp-file"><summary><b>'+esc(e.text)+'</b> <span class="plus">+'+(d.added||0)+'</span> <span class="minus">−'+(d.removed||0)+'</span></summary>'+diffView(d.diff,langOf(d.path))+'</details>');
  else if(e.kind==='delegate')add('<div class="notice-line">↳ '+esc(e.text)+': <i>'+esc((d.task||'').slice(0,120))+'</i> · <a href="?chat='+esc(d.child)+'">watch</a></div>');
  else if(e.kind==='error')add('<div class="notice-line err">'+esc(e.text)+'</div>');
  else if(e.kind==='status')add('<div class="notice-line">'+esc(e.text)+'</div>');}}
@@ -158,7 +176,7 @@ function alertLine(err){{add('<div class="notice-line err">'+esc(err.message)+'<
 function diffHtml(t){{return esc(t||'').split('\n').map(l=>l.startsWith('=== ')||l.startsWith('--- ')?'<span class="h">'+l+'</span>':l.startsWith('+ ')?'<span class="a">'+l+'</span>':l.startsWith('- ')?'<span class="d">'+l+'</span>':l).join('\n');}}
 async function review(id){{const c=await api('changes/'+id);$('rp-m-title').textContent=c.summary;
  const prev=(c.kind==='install'&&c.project_kind==='theme')?'<a class="button" target="_blank" href="'+esc({preview_js}+encodeURIComponent(c.args.project))+'">Preview theme</a>':'';
- $('rp-m-body').innerHTML=(c.reason?'<p><b>Why:</b> '+esc(c.reason)+'</p>':'')+(c.warning?'<div class="notice notice-warning"><p>'+esc(c.warning)+'</p></div>':'')+(c.check?'<details'+(/\[(error|high|medium)\]/.test(c.check)?' open':'')+'><summary><b>Automatic checks</b></summary><pre class="diff">'+esc(c.check)+'</pre></details>':'')+'<pre class="diff">'+diffHtml(c.diff||'(no diff)')+'</pre><p style="display:flex;gap:8px;flex-wrap:wrap">'+(c.status==='pending'?'<button class="button button-primary" type="button" id="rp-approve">Approve and apply</button><button class="button" type="button" id="rp-reject">Reject</button>':badge(c.status))+prev+'</p><p style="color:#646970">Applying keeps a snapshot, so you can roll it back from the chat or AI › Changes.</p>';
+ $('rp-m-body').innerHTML=(c.reason?'<p><b>Why:</b> '+esc(c.reason)+'</p>':'')+(c.warning?'<div class="notice notice-warning"><p>'+esc(c.warning)+'</p></div>':'')+(c.check?'<details'+(/\[(error|high|medium)\]/.test(c.check)?' open':'')+'><summary><b>Automatic checks</b></summary><pre class="diff">'+esc(c.check)+'</pre></details>':'')+diffView(c.diff||'(no diff)','')+'<p style="display:flex;gap:8px;flex-wrap:wrap">'+(c.status==='pending'?'<button class="button button-primary" type="button" id="rp-approve">Approve and apply</button><button class="button" type="button" id="rp-reject">Reject</button>':badge(c.status))+prev+'</p><p style="color:#646970">Applying keeps a snapshot, so you can roll it back from the chat or AI › Changes.</p>';
  $('rp-modal').hidden=false;
  const ap=$('rp-approve');if(ap)ap.onclick=async()=>{{ap.disabled=true;ap.textContent='Applying…';try{{await api('changes/'+id+'/approve',{{method:'POST'}});}}catch(err){{alertLine(err);}}$('rp-modal').hidden=true;poll();}};
  const rj=$('rp-reject');if(rj)rj.onclick=async()=>{{await api('changes/'+id+'/reject',{{method:'POST'}});$('rp-modal').hidden=true;poll();}};}}
@@ -172,6 +190,8 @@ loadList().then(()=>{{const c=params.get('chat');if(c)open(c);}});
         agents_url = esc_attr(&s.url("ai/agents")),
         pending_badge = if pending > 0 { format!(" <span class=\"chip warn\">{pending}</span>") } else { String::new() },
         preview_js = serde_json::to_string(&s.url("ai/preview?project=")).unwrap_or_default().replace("</", "<\\/"),
+        hljs_css = crate::admin::HLJS_CSS,
+        hljs_url = esc_attr(&s.url("js/highlight.js")),
     );
     wrap(s, "AI", "ai", &body)
 }
