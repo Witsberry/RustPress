@@ -101,6 +101,7 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     if app.hooks.has("shutdown") {
         let _ = crate::hooks::do_action(app, "shutdown", &[serde_json::json!(path)]);
     }
+    fire_purged(app);
     crate::reqcache::end();
     crate::plugins::scope::end_request();
     resp
@@ -276,6 +277,7 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
         None => bind(listen, explicit).await?,
     };
     let addr = listener.local_addr()?;
+    crate::app::set_local_api(addr);
     if let Some(port) = listen.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).filter(|p| *p != addr.port()) {
         // A local site moved to another port: link to where it is actually served (not saved).
         crate::app::set_port_override(port, addr.port());
@@ -380,4 +382,11 @@ fn legacy_redirect(req: &crate::http::Req) -> Option<String> {
         return Some(format!("{}{rest}", crate::routes::SITEMAP_PREFIX));
     }
     None
+}
+
+/// Pages went stale during this request or task: tell plugins once (a CDN purge, for example).
+pub fn fire_purged(app: &App) {
+    if crate::pagecache::PURGED.swap(false, std::sync::atomic::Ordering::Relaxed) && app.hooks.has("rp_cache_purged") {
+        let _ = crate::hooks::do_action(app, "rp_cache_purged", &[]);
+    }
 }

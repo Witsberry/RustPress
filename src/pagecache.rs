@@ -8,12 +8,17 @@
 //! * Any write to content, comments, terms, users or public settings empties it at once
 //!   (`content_changed`); entries also expire after `rp_page_cache_ttl` seconds (600).
 //! * Bounded: 2000 pages or 64 MB, oldest dropped first. Off with option `rp_page_cache` = 0.
+//! * With a cache server (`cache_url`: Redis, Valkey, Memcached) pages are also kept there, so
+//!   every server behind a load balancer shares them, and invalidation reaches all of them
+//!   (within a second).
+//! * Plugins: `rp_page_cache_key` (vary the cache, e.g. by a currency cookie), `rp_page_cache_ttl`,
+//!   `rp_page_cacheable`, and the `rp_cache_purged` action (purge a CDN when pages go stale).
 
 use crate::app::App;
 use crate::http::{Req, Resp};
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 const MAX_ENTRIES: usize = 2000;
@@ -27,12 +32,14 @@ struct Entry {
     generation: u64,
 }
 
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Set when pages went stale; the `rp_cache_purged` action fires once after the request.
+pub static PURGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static CACHE: std::sync::LazyLock<Mutex<(HashMap<String, Entry>, usize)>> = std::sync::LazyLock::new(Default::default);
 
 /// Something visitors may see changed: every cached page is stale.
 pub fn content_changed() {
-    GENERATION.fetch_add(1, Ordering::Relaxed);
+    crate::cache::bump_page_generation();
+    PURGED.store(true, Ordering::Relaxed);
     let mut c = CACHE.lock();
     c.0.clear();
     c.1 = 0;
@@ -60,8 +67,33 @@ fn eligible(app: &App, req: &Req) -> bool {
     !req.cookies().keys().any(|k| k.starts_with(crate::auth::LOGGED_IN_COOKIE) || k.starts_with("rp_") || k.starts_with("rp-"))
 }
 
-fn key(req: &Req) -> String {
-    format!("{}|{}", req.header("host"), req.full_path())
+fn key(app: &App, req: &Req) -> String {
+    let k = format!("{}|{}", req.header("host"), req.full_path());
+    let v = crate::hooks::apply_filters(app, "rp_page_cache_key", serde_json::json!(k.clone()), &[serde_json::json!(req.path)]);
+    v.as_str().map(|s| s.chars().take(500).collect()).unwrap_or(k)
+}
+
+/// A page as bytes for the cache server: status, headers (JSON), body.
+fn encode(status: u16, headers: &[(String, String)], body: &[u8]) -> Vec<u8> {
+    let h = serde_json::to_vec(headers).unwrap_or_default();
+    let mut out = Vec::with_capacity(6 + h.len() + body.len());
+    out.extend_from_slice(&status.to_be_bytes());
+    out.extend_from_slice(&(h.len() as u32).to_be_bytes());
+    out.extend_from_slice(&h);
+    out.extend_from_slice(body);
+    out
+}
+
+fn decode(b: &[u8]) -> Option<(u16, Vec<(String, String)>, Vec<u8>)> {
+    let status = u16::from_be_bytes(b.get(0..2)?.try_into().ok()?);
+    let n = u32::from_be_bytes(b.get(2..6)?.try_into().ok()?) as usize;
+    let headers = serde_json::from_slice(b.get(6..6 + n)?).ok()?;
+    Some((status, headers, b.get(6 + n..)?.to_vec()))
+}
+
+fn remote_key(generation: u64, key: &str) -> String {
+    use sha2::Digest;
+    format!("page:{generation}:{}", hex::encode(sha2::Sha256::digest(key.as_bytes())))
 }
 
 /// Serve the page from the cache, or render it (and keep it when it may be shared).
@@ -69,14 +101,22 @@ pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
     if !eligible(app, req) {
         return render();
     }
-    let k = key(req);
-    let ttl = app.opt_i64("rp_page_cache_ttl", 600).clamp(10, 86_400) as u64;
-    let generation = GENERATION.load(Ordering::Relaxed);
+    let k = key(app, req);
+    let ttl = crate::hooks::apply_filters(app, "rp_page_cache_ttl", serde_json::json!(app.opt_i64("rp_page_cache_ttl", 600)), &[serde_json::json!(req.path)]).as_i64().unwrap_or(600).clamp(10, 86_400) as u64;
+    let generation = crate::cache::page_generation() as u64;
     {
         let c = CACHE.lock();
         if let Some(e) = c.0.get(&k).filter(|e| e.generation == generation && e.at.elapsed().as_secs() < ttl) {
             let mut r = Resp::new(e.status, "text/html", e.body.clone());
             r.headers = e.headers.clone();
+            return r.header("X-Cache", "HIT");
+        }
+    }
+    let shared = crate::cache::get().is_shared();
+    if shared {
+        if let Some((status, headers, body)) = crate::cache::get().get(&remote_key(generation, &k)).and_then(|b| decode(&b)) {
+            let mut r = Resp::new(status, "text/html", body);
+            r.headers = headers;
             return r.header("X-Cache", "HIT");
         }
     }
@@ -87,7 +127,7 @@ pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
         && !resp.headers.iter().any(|(h, v)| h.eq_ignore_ascii_case("set-cookie") || (h.eq_ignore_ascii_case("cache-control") && (v.contains("no-store") || v.contains("private"))))
         && resp.body.len() < (4 << 20)
         && crate::hooks::filter_bool(app, "rp_page_cacheable", true, &[serde_json::json!(req.path)])
-        && GENERATION.load(Ordering::Relaxed) == generation; // nothing changed while rendering
+        && crate::cache::page_generation() as u64 == generation; // nothing changed while rendering
     if shareable {
         let mut c = CACHE.lock();
         let size = resp.body.len();
@@ -100,6 +140,9 @@ pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
             }
         }
         let headers: Vec<(String, String)> = resp.headers.iter().filter(|(h, _)| !h.eq_ignore_ascii_case("server-timing")).cloned().collect();
+        if shared {
+            crate::cache::get().set(&remote_key(generation, &k), &encode(resp.status, &headers, &resp.body), ttl);
+        }
         if let Some(old) = c.0.insert(k, Entry { status: resp.status, headers, body: resp.body.clone(), at: Instant::now(), generation }) {
             c.1 -= old.body.len();
         }

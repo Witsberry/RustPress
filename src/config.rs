@@ -57,6 +57,10 @@ pub struct Config {
     pub check_updates: bool,
 
     /// Folder the config was loaded from; every relative path is resolved against it.
+    /// Shared cache: `redis://[user:password@]host:6379/0`, `rediss://` (TLS), `valkey://`,
+    /// `valkeys://`, or `memcached://host:11211`. Empty: in memory (one server).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cache_url: String,
     #[serde(skip)]
     pub root: PathBuf,
     /// The config file didn't name a table prefix (older sites used `wp_` then).
@@ -130,6 +134,7 @@ impl Config {
                 log_max_lines: default_log_lines(),
                 trusted_proxies: default_proxies(),
                 plugin_memory_mb: default_plugin_memory(),
+                cache_url: String::new(),
                 root: root.to_path_buf(),
                 prefix_from_default: false,
             };
@@ -146,6 +151,9 @@ impl Config {
         // The environment wins, so containers can point at a database without editing files.
         if let Some(url) = env("RP_DATABASE_URL", "WP_RS_DATABASE_URL") {
             cfg.database_url = url;
+        }
+        if let Ok(url) = std::env::var("RP_CACHE_URL") {
+            cfg.cache_url = url;
         }
         Ok(cfg)
     }

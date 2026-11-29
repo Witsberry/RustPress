@@ -1,0 +1,554 @@
+//! The shared cache: Redis, Valkey or Memcached when `cache_url` is set (rp-config.toml or
+//! $RP_CACHE_URL), otherwise memory in this process.
+//!
+//! * Pages: the full-page cache keeps its copies here, so several servers behind a load balancer
+//!   share them, and one counter (`page_gen`) invalidates them all at once.
+//! * Plugins: an object cache (`wp_cache_get/set/delete` in PHP, `wp.cache` in JS), namespaced by
+//!   plugin and group, values up to 1 MB, time limits up to 30 days.
+//!
+//! Small built-in clients (the Redis protocol, which Valkey speaks too, and Memcached's text
+//! protocol; TLS through rustls). Keys are prefixed per site, so sites can share one server. If the
+//! server can't be reached, the cache is skipped (pages render normally) and retried after 30 s;
+//! the outage is logged once.
+
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, LazyLock, OnceLock};
+use std::time::{Duration, Instant};
+
+const TIMEOUT: Duration = Duration::from_millis(300);
+const MAX_VALUE: usize = 1 << 20;
+const MAX_TTL: u64 = 30 * 86_400;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Redis,
+    Memcached,
+}
+
+struct Remote {
+    kind: Kind,
+    host: String,
+    port: u16,
+    tls: bool,
+    user: String,
+    password: String,
+    db: u32,
+    idle: Mutex<Vec<Conn>>,
+}
+
+trait Stream: Read + Write + Send {}
+impl<T: Read + Write + Send> Stream for T {}
+type Conn = BufReader<Box<dyn Stream>>;
+
+pub struct Cache {
+    remote: Option<Remote>,
+    /// Keys start with this, so sites sharing a server don't see each other's data.
+    prefix: String,
+    /// Unix time until which the remote is skipped after a failure.
+    down_until: AtomicI64,
+    last_warned: AtomicI64,
+    memory: Mutex<Memory>,
+}
+
+#[derive(Default)]
+struct Memory {
+    map: HashMap<String, (Arc<Vec<u8>>, Option<Instant>)>,
+    bytes: usize,
+}
+const MEMORY_ENTRIES: usize = 10_000;
+const MEMORY_BYTES: usize = 64 << 20;
+
+static CACHE: OnceLock<Cache> = OnceLock::new();
+
+/// Set up from the configuration (once, at start).
+pub fn init(url: &str, site_secret: &str) -> Result<(), String> {
+    use sha2::Digest;
+    let id = hex::encode(&sha2::Sha256::digest(site_secret.as_bytes())[..4]);
+    let remote = parse(url)?;
+    let _ = CACHE.set(Cache { remote, prefix: format!("rp:{id}:"), down_until: AtomicI64::new(0), last_warned: AtomicI64::new(0), memory: Mutex::new(Memory::default()) });
+    Ok(())
+}
+
+pub fn get() -> &'static Cache {
+    CACHE.get_or_init(|| Cache { remote: None, prefix: "rp:".into(), down_until: AtomicI64::new(0), last_warned: AtomicI64::new(0), memory: Mutex::new(Memory::default()) })
+}
+
+fn parse(url: &str) -> Result<Option<Remote>, String> {
+    let url = url.trim();
+    if url.is_empty() || url == "memory" {
+        return Ok(None);
+    }
+    let (scheme, rest) = url.split_once("://").ok_or_else(|| format!("cache_url “{url}” needs a scheme: redis://, rediss://, valkey://, valkeys:// or memcached://"))?;
+    let (kind, tls, port) = match scheme.to_ascii_lowercase().as_str() {
+        "redis" | "valkey" => (Kind::Redis, false, 6379),
+        "rediss" | "valkeys" => (Kind::Redis, true, 6379),
+        "memcached" | "memcache" => (Kind::Memcached, false, 11211),
+        other => return Err(format!("cache_url scheme “{other}” isn't supported (redis, rediss, valkey, valkeys, memcached)")),
+    };
+    let (auth, hostpart) = match rest.rsplit_once('@') {
+        Some((a, h)) => (a, h),
+        None => ("", rest),
+    };
+    let (hostport, path) = hostpart.split_once('/').unwrap_or((hostpart, ""));
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((h, p)) if !h.ends_with(']') || hostport.starts_with('[') => (h.trim_matches(['[', ']']).to_string(), p.parse().map_err(|_| format!("bad port in cache_url: {p}"))?),
+        _ => (hostport.trim_matches(['[', ']']).to_string(), port),
+    };
+    if host.is_empty() {
+        return Err("cache_url needs a host".into());
+    }
+    let dec = |s: &str| percent_encoding::percent_decode_str(s).decode_utf8_lossy().to_string();
+    let (user, password) = match auth.split_once(':') {
+        Some((u, p)) => (dec(u), dec(p)),
+        None => (String::new(), dec(auth)),
+    };
+    if kind == Kind::Memcached && !password.is_empty() {
+        return Err("Memcached with a password (SASL) isn't supported; keep Memcached on a private network, or use Redis/Valkey".into());
+    }
+    let db = path.split('?').next().unwrap_or("").parse().unwrap_or(0);
+    Ok(Some(Remote { kind, host, port, tls, user, password, db, idle: Mutex::new(Vec::new()) }))
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+impl Remote {
+    fn connect(&self) -> Result<Conn, String> {
+        let addr = (self.host.as_str(), self.port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no address")?;
+        let tcp = TcpStream::connect_timeout(&addr, TIMEOUT).map_err(|e| e.to_string())?;
+        tcp.set_read_timeout(Some(TIMEOUT)).ok();
+        tcp.set_write_timeout(Some(TIMEOUT)).ok();
+        tcp.set_nodelay(true).ok();
+        let stream: Box<dyn Stream> = if self.tls {
+            let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+            let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .map_err(|e| e.to_string())?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let name = rustls::pki_types::ServerName::try_from(self.host.clone()).map_err(|e| e.to_string())?;
+            let conn = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
+            Box::new(rustls::StreamOwned::new(conn, tcp))
+        } else {
+            Box::new(tcp)
+        };
+        let mut c = BufReader::new(stream);
+        if self.kind == Kind::Redis {
+            if !self.password.is_empty() {
+                let r = if self.user.is_empty() { redis_cmd(&mut c, &[b"AUTH", self.password.as_bytes()]) } else { redis_cmd(&mut c, &[b"AUTH", self.user.as_bytes(), self.password.as_bytes()]) };
+                r.map_err(|e| format!("AUTH failed: {e}"))?;
+            }
+            if self.db > 0 {
+                redis_cmd(&mut c, &[b"SELECT", self.db.to_string().as_bytes()])?;
+            }
+        }
+        Ok(c)
+    }
+
+    /// Run `f` on a pooled connection; a connection that failed is dropped, not reused.
+    fn with<T>(&self, f: impl FnOnce(&mut Conn) -> Result<T, String>) -> Result<T, String> {
+        let pooled = self.idle.lock().pop();
+        let mut c = match pooled {
+            Some(c) => c,
+            None => self.connect()?,
+        };
+        let r = f(&mut c);
+        if r.is_ok() {
+            let mut idle = self.idle.lock();
+            if idle.len() < 16 {
+                idle.push(c);
+            }
+        }
+        r
+    }
+}
+
+// ------------------------------------------------------------ Redis protocol (RESP2)
+
+#[derive(Debug)]
+enum Reply {
+    Ok,
+    Int(i64),
+    Bulk(Option<Vec<u8>>),
+    Array,
+}
+
+fn redis_cmd(c: &mut Conn, args: &[&[u8]]) -> Result<Reply, String> {
+    let mut buf = format!("*{}\r\n", args.len()).into_bytes();
+    for a in args {
+        buf.extend_from_slice(format!("${}\r\n", a.len()).as_bytes());
+        buf.extend_from_slice(a);
+        buf.extend_from_slice(b"\r\n");
+    }
+    c.get_mut().write_all(&buf).map_err(|e| e.to_string())?;
+    c.get_mut().flush().map_err(|e| e.to_string())?;
+    read_reply(c)
+}
+
+fn read_line(c: &mut Conn) -> Result<String, String> {
+    let mut line = String::new();
+    c.read_line(&mut line).map_err(|e| e.to_string())?;
+    if line.is_empty() {
+        return Err("connection closed".into());
+    }
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+fn read_reply(c: &mut Conn) -> Result<Reply, String> {
+    let line = read_line(c)?;
+    let (t, rest) = line.split_at(1.min(line.len()));
+    match t {
+        "+" => Ok(Reply::Ok),
+        "-" => Err(rest.to_string()),
+        ":" => rest.parse().map(Reply::Int).map_err(|_| "bad integer".into()),
+        "$" => {
+            let n: i64 = rest.parse().map_err(|_| "bad length")?;
+            if n < 0 {
+                return Ok(Reply::Bulk(None));
+            }
+            if n as usize > 64 << 20 {
+                return Err("reply too large".into());
+            }
+            let mut data = vec![0; n as usize + 2];
+            c.read_exact(&mut data).map_err(|e| e.to_string())?;
+            data.truncate(n as usize);
+            Ok(Reply::Bulk(Some(data)))
+        }
+        "*" => Ok(Reply::Array),
+        _ => Err(format!("unexpected reply “{line}”")),
+    }
+}
+
+// ------------------------------------------------------------ Memcached text protocol
+
+fn mc_key(k: &str) -> String {
+    // At most 250 bytes, no spaces or control characters.
+    if k.len() <= 200 && k.bytes().all(|b| b > 32 && b < 127) {
+        k.to_string()
+    } else {
+        use sha2::Digest;
+        format!("h:{}", hex::encode(sha2::Sha256::digest(k.as_bytes())))
+    }
+}
+
+fn mc_send(c: &mut Conn, line: &str, data: Option<&[u8]>) -> Result<(), String> {
+    let w = c.get_mut();
+    w.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    w.write_all(b"\r\n").map_err(|e| e.to_string())?;
+    if let Some(d) = data {
+        w.write_all(d).map_err(|e| e.to_string())?;
+        w.write_all(b"\r\n").map_err(|e| e.to_string())?;
+    }
+    w.flush().map_err(|e| e.to_string())
+}
+
+fn mc_get(c: &mut Conn, key: &str) -> Result<Option<Vec<u8>>, String> {
+    mc_send(c, &format!("get {key}"), None)?;
+    let line = read_line(c)?;
+    if line == "END" {
+        return Ok(None);
+    }
+    let n: usize = line.strip_prefix("VALUE ").and_then(|r| r.split(' ').nth(2)).and_then(|n| n.parse().ok()).ok_or_else(|| format!("unexpected reply “{line}”"))?;
+    let mut data = vec![0; n + 2];
+    c.read_exact(&mut data).map_err(|e| e.to_string())?;
+    data.truncate(n);
+    let end = read_line(c)?;
+    if end != "END" {
+        return Err("unexpected reply".into());
+    }
+    Ok(Some(data))
+}
+
+// ------------------------------------------------------------ the cache
+
+impl Cache {
+    pub fn is_shared(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// Where it is, for Site Health (no password).
+    pub fn describe(&self) -> String {
+        match &self.remote {
+            None => "memory (this server only)".into(),
+            Some(r) => format!("{} at {}:{}{}{}", if r.kind == Kind::Redis { "Redis/Valkey" } else { "Memcached" }, r.host, r.port, if r.tls { " (TLS)" } else { "" }, if r.db > 0 { format!(", database {}", r.db) } else { String::new() }),
+        }
+    }
+
+    /// The remote, unless it failed in the last 30 seconds.
+    fn remote(&self) -> Option<&Remote> {
+        self.remote.as_ref().filter(|_| self.down_until.load(Ordering::Relaxed) <= now())
+    }
+
+    fn failed(&self, e: &str) {
+        self.down_until.store(now() + 30, Ordering::Relaxed);
+        let last = self.last_warned.load(Ordering::Relaxed);
+        if now() - last > 300 {
+            self.last_warned.store(now(), Ordering::Relaxed);
+            crate::logs::warning("cache", &format!("The cache server ({}) can't be used: {e}. Pages are rendered without it; retrying in 30 s.", self.describe()));
+        }
+    }
+
+    fn full(&self, key: &str) -> String {
+        format!("{}{key}", self.prefix)
+    }
+
+    pub fn get(&self, key: &str) -> Option<Vec<u8>> {
+        let k = self.full(key);
+        let Some(r) = self.remote() else {
+            if self.remote.is_some() {
+                return None; // down: a miss, not stale local data
+            }
+            let mut m = self.memory.lock();
+            return match m.map.get(&k) {
+                Some((v, exp)) if exp.is_none_or(|e| e > Instant::now()) => Some((**v).clone()),
+                Some(_) => {
+                    if let Some((v, _)) = m.map.remove(&k) {
+                        m.bytes -= v.len();
+                    }
+                    None
+                }
+                None => None,
+            };
+        };
+        let res = r.with(|c| match r.kind {
+            Kind::Redis => match redis_cmd(c, &[b"GET", k.as_bytes()])? {
+                Reply::Bulk(v) => Ok(v),
+                other => Err(format!("unexpected reply {other:?}")),
+            },
+            _ => mc_get(c, &mc_key(&k)),
+        });
+        res.unwrap_or_else(|e| {
+            self.failed(&e);
+            None
+        })
+    }
+
+    /// Store a value for `ttl` seconds (0: up to 30 days).
+    pub fn set(&self, key: &str, value: &[u8], ttl: u64) -> bool {
+        if value.len() > MAX_VALUE * 8 {
+            return false;
+        }
+        let ttl = if ttl == 0 { MAX_TTL } else { ttl.min(MAX_TTL) };
+        let k = self.full(key);
+        let Some(r) = self.remote() else {
+            if self.remote.is_some() {
+                return false;
+            }
+            let mut m = self.memory.lock();
+            if m.map.len() >= MEMORY_ENTRIES || m.bytes + value.len() > MEMORY_BYTES {
+                // Expired first, then everything (simple and bounded).
+                let now = Instant::now();
+                m.map.retain(|_, (_, e)| e.is_none_or(|e| e > now));
+                if m.map.len() >= MEMORY_ENTRIES || m.bytes + value.len() > MEMORY_BYTES {
+                    m.map.clear();
+                }
+                m.bytes = m.map.values().map(|(v, _)| v.len()).sum();
+            }
+            if let Some((old, _)) = m.map.insert(k, (Arc::new(value.to_vec()), Some(Instant::now() + Duration::from_secs(ttl)))) {
+                m.bytes -= old.len();
+            }
+            m.bytes += value.len();
+            return true;
+        };
+        let res = r.with(|c| match r.kind {
+            Kind::Redis => redis_cmd(c, &[b"SET", k.as_bytes(), value, b"EX", ttl.to_string().as_bytes()]).map(|_| ()),
+            _ => {
+                mc_send(c, &format!("set {} 0 {ttl} {}", mc_key(&k), value.len()), Some(value))?;
+                let l = read_line(c)?;
+                if l == "STORED" { Ok(()) } else { Err(l) }
+            }
+        });
+        res.map_err(|e| self.failed(&e)).is_ok()
+    }
+
+    pub fn delete(&self, key: &str) {
+        let k = self.full(key);
+        let Some(r) = self.remote() else {
+            let mut m = self.memory.lock();
+            if let Some((v, _)) = m.map.remove(&k) {
+                m.bytes -= v.len();
+            }
+            return;
+        };
+        let res = r.with(|c| match r.kind {
+            Kind::Redis => redis_cmd(c, &[b"DEL", k.as_bytes()]).map(|_| ()),
+            _ => {
+                mc_send(c, &format!("delete {}", mc_key(&k)), None)?;
+                read_line(c).map(|_| ())
+            }
+        });
+        if let Err(e) = res {
+            self.failed(&e);
+        }
+    }
+
+    /// Add `by` to a counter (created at 0) and return the new value.
+    pub fn incr(&self, key: &str, by: i64) -> Option<i64> {
+        let k = self.full(key);
+        let Some(r) = self.remote() else {
+            if self.remote.is_some() {
+                return None;
+            }
+            let cur = self.get(key).and_then(|v| String::from_utf8(v).ok()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0) + by;
+            self.set(key, cur.to_string().as_bytes(), 0);
+            return Some(cur);
+        };
+        let res = r.with(|c| match r.kind {
+            Kind::Redis => match redis_cmd(c, &[b"INCRBY", k.as_bytes(), by.to_string().as_bytes()])? {
+                Reply::Int(n) => Ok(n),
+                other => Err(format!("unexpected reply {other:?}")),
+            },
+            _ => {
+                let key = mc_key(&k);
+                let (cmd, n) = if by >= 0 { ("incr", by) } else { ("decr", -by) };
+                mc_send(c, &format!("{cmd} {key} {n}"), None)?;
+                let l = read_line(c)?;
+                if l == "NOT_FOUND" {
+                    let v = by.max(0).to_string();
+                    mc_send(c, &format!("add {key} 0 0 {}", v.len()), Some(v.as_bytes()))?;
+                    let l2 = read_line(c)?;
+                    if l2 == "STORED" {
+                        return Ok(by.max(0));
+                    }
+                    // Someone else created it meanwhile.
+                    mc_send(c, &format!("{cmd} {key} {n}"), None)?;
+                    return read_line(c)?.parse().map_err(|_| "bad counter".to_string());
+                }
+                l.parse().map_err(|_| l)
+            }
+        });
+        res.map_err(|e| self.failed(&e)).ok()
+    }
+
+    /// Check the connection (Site Health, `rp cache status`).
+    pub fn ping(&self) -> Result<String, String> {
+        let Some(r) = &self.remote else { return Ok("in memory".into()) };
+        let started = Instant::now();
+        r.with(|c| match r.kind {
+            Kind::Redis => redis_cmd(c, &[b"PING"]).map(|_| ()),
+            _ => {
+                mc_send(c, "version", None)?;
+                read_line(c).map(|_| ())
+            }
+        })?;
+        self.down_until.store(0, Ordering::Relaxed);
+        Ok(format!("reachable ({:.1} ms)", started.elapsed().as_secs_f64() * 1000.0))
+    }
+}
+
+// ------------------------------------------------------------ object cache for plugins
+
+fn group_key(slug: &str, group: &str) -> String {
+    format!("p:{slug}:{}", if group.is_empty() { "default" } else { group })
+}
+
+/// Keys live under a version number per group, so a group can be emptied at once without
+/// listing keys (which neither Redis in production nor Memcached do well).
+fn versioned(slug: &str, group: &str, key: &str) -> String {
+    let gk = group_key(slug, group);
+    let v = get().get(&format!("{gk}:v")).and_then(|v| String::from_utf8(v).ok()).unwrap_or_else(|| "0".into());
+    format!("{gk}:{v}:{key}")
+}
+
+fn valid(s: &str) -> bool {
+    s.len() <= 200 && !s.chars().any(|c| c.is_control())
+}
+
+/// The host operations plugins call: cache_get, cache_set, cache_delete, cache_incr, cache_flush_group.
+pub fn plugin_op(slug: &str, op: &serde_json::Value) -> serde_json::Value {
+    use serde_json::json;
+    let (group, key) = (op["group"].as_str().unwrap_or(""), op["key"].as_str().unwrap_or(""));
+    if !valid(group) || !valid(key) {
+        return json!({"error": "Cache keys and groups are at most 200 characters, without control characters."});
+    }
+    let c = get();
+    match op["op"].as_str().unwrap_or("") {
+        "cache_get" => match c.get(&versioned(slug, group, key)).and_then(|v| serde_json::from_slice::<serde_json::Value>(&v).ok()) {
+            Some(v) => json!({"found": true, "value": v}),
+            None => json!({"found": false, "value": null}),
+        },
+        "cache_set" => {
+            let data = op["value"].to_string();
+            if data.len() > MAX_VALUE {
+                return json!({"error": "Cached values are at most 1 MB."});
+            }
+            json!({"ok": c.set(&versioned(slug, group, key), data.as_bytes(), op["ttl"].as_u64().unwrap_or(0))})
+        }
+        "cache_delete" => {
+            c.delete(&versioned(slug, group, key));
+            json!({"ok": true})
+        }
+        "cache_incr" => json!({"value": c.incr(&versioned(slug, group, key), op["by"].as_i64().unwrap_or(1))}),
+        "cache_flush_group" => json!({"ok": c.incr(&format!("{}:v", group_key(slug, group)), 1).is_some()}),
+        other => json!({"error": format!("Unknown cache operation “{other}”.")}),
+    }
+}
+
+// ------------------------------------------------------------ page cache generation
+
+static PAGE_GEN: LazyLock<Mutex<(i64, Instant)>> = LazyLock::new(|| Mutex::new((0, Instant::now() - Duration::from_secs(60))));
+
+/// The current page-cache generation. Shared through the cache server (re-read at most every
+/// second, so other servers see a change within a second); local otherwise.
+pub fn page_generation() -> i64 {
+    let c = get();
+    if !c.is_shared() {
+        return PAGE_GEN.lock().0;
+    }
+    let mut g = PAGE_GEN.lock();
+    if g.1.elapsed() >= Duration::from_secs(1) {
+        if let Some(v) = c.get("page_gen").and_then(|v| String::from_utf8(v).ok()).and_then(|s| s.trim().parse().ok()) {
+            g.0 = v;
+        }
+        g.1 = Instant::now();
+    }
+    g.0
+}
+
+/// Every cached page is stale.
+pub fn bump_page_generation() {
+    let c = get();
+    let next = if c.is_shared() { c.incr("page_gen", 1) } else { None };
+    let mut g = PAGE_GEN.lock();
+    g.0 = next.unwrap_or(g.0 + 1);
+    g.1 = Instant::now();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parses_urls() {
+        let r = super::parse("rediss://user:p%40ss@cache.example.com:6380/2").unwrap().unwrap();
+        assert_eq!((r.host.as_str(), r.port, r.tls, r.user.as_str(), r.password.as_str(), r.db), ("cache.example.com", 6380, true, "user", "p@ss", 2));
+        let r = super::parse("valkey://10.0.0.5").unwrap().unwrap();
+        assert_eq!((r.port, r.tls, r.kind), (6379, false, super::Kind::Redis));
+        let r = super::parse("memcached://127.0.0.1:11211").unwrap().unwrap();
+        assert_eq!(r.kind, super::Kind::Memcached);
+        assert!(super::parse("").unwrap().is_none());
+        assert!(super::parse("ftp://x").is_err());
+        assert!(super::parse("memcached://u:p@x").is_err());
+    }
+
+    #[test]
+    fn memory_cache_round_trip() {
+        let c = super::get();
+        assert!(c.set("t:a", b"1", 60));
+        assert_eq!(c.get("t:a").as_deref(), Some(&b"1"[..]));
+        assert_eq!(c.incr("t:n", 2), Some(2));
+        assert_eq!(c.incr("t:n", 3), Some(5));
+        c.delete("t:a");
+        assert!(c.get("t:a").is_none());
+        let v = super::plugin_op("shop", &serde_json::json!({"op": "cache_set", "group": "g", "key": "k", "value": {"x": 1}}));
+        assert_eq!(v["ok"], true);
+        assert_eq!(super::plugin_op("shop", &serde_json::json!({"op": "cache_get", "group": "g", "key": "k"}))["value"]["x"], 1);
+        super::plugin_op("shop", &serde_json::json!({"op": "cache_flush_group", "group": "g"}));
+        assert_eq!(super::plugin_op("shop", &serde_json::json!({"op": "cache_get", "group": "g", "key": "k"}))["found"], false);
+        // Another plugin's namespace is separate.
+        assert_eq!(super::plugin_op("other", &serde_json::json!({"op": "cache_get", "group": "g", "key": "k"}))["found"], false);
+    }
+}

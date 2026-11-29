@@ -465,7 +465,7 @@ impl PluginManager {
         let body = format!("{{\"kind\":{},{}", json!(kind), &rest[1..]);
         let text = match &loaded.runtime {
             Runtime::Wasm(w) => w.call(app, slug, &body)?,
-            Runtime::Stdio(p) => p.call(&body, &loaded.token, &app.rest_url("/"))?,
+            Runtime::Stdio(p) => p.call(&body, &loaded.token, &app.plugin_api_base())?,
             Runtime::Http(h) => h.call(&body, &loaded.token)?,
         };
         let reply: Reply = serde_json::from_str(text.trim()).map_err(|e| format!("invalid JSON reply ({e}): {}", text.chars().take(300).collect::<String>()))?;
@@ -540,7 +540,7 @@ fn context(app: &App, l: &Loaded) -> Value {
         "site": {"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "url": app.site_url("/"), "language": "en-US"},
         "user": {"id": uid, "roles": if uid > 0 { json!(app.user_roles(uid)) } else { json!([]) }},
         "is_admin": ctx().is_admin,
-        "api": {"base": app.rest_url("/"), "token": l.token},
+        "api": {"base": app.plugin_api_base(), "token": l.token},
         "version": crate::app::VERSION,
         // The page being rendered (front end only): url, is.*, title, post, archive, search, paged.
         "query": crate::frontend::current_query(),
@@ -806,6 +806,8 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         }
         // The plugin's own tables (declared columns, bound values; no SQL from plugins).
         n if n.starts_with("db_") => crate::dbtools::plugin_op(app, slug, op),
+        // The object cache (shared through Redis/Valkey/Memcached when configured).
+        n if n.starts_with("cache_") => crate::cache::plugin_op(slug, op),
         "apply_filters" => json!({"value": hooks::apply_filters(app, op["hook"].as_str().unwrap_or(""), op["value"].clone(), op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))}),
         "do_action" => json!({"output": hooks::do_action(app, op["hook"].as_str().unwrap_or(""), op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))}),
         "rest" => {

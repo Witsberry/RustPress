@@ -1189,6 +1189,7 @@ pub fn tools(s: &Screen) -> Resp {
 <div class="postbox"><h2 class="hndle">Server</h2><div class="inside"><table class="form-table">
 <tr><th>Software</th><td>{} {}</td></tr>
 <tr><th>Database</th><td>{}<br>Server version {}</td></tr>
+<tr><th>Cache</th><td>{cache}</td></tr>
 <tr><th>Table prefix</th><td><code>{}</code></td></tr>
 <tr><th>Rows</th><td>{} posts, {} comments, {} users, {} terms, {} options</td></tr>
 <tr><th>Site folder</th><td><code>{}</code></td></tr>
@@ -1207,6 +1208,7 @@ pub fn tools(s: &Screen) -> Resp {
         counts("options"),
         esc_html(&app.cfg.root.display().to_string()),
         esc_html(&app.plugins.sdk_dir().display().to_string()),
+        cache = esc_html(&format!("{}: {}", crate::cache::get().describe(), crate::cache::get().ping().unwrap_or_else(|e| format!("can't reach it ({e})")))),
         routes = if routes.is_empty() { "none".to_string() } else { routes },
     );
     // Storage and the daily cleanup.

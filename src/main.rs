@@ -13,6 +13,7 @@
 //!   rp cron     list | run                   scheduled events (rp serve runs them by itself)
 //!   rp option   get NAME | set NAME VALUE
 //!   rp user     create LOGIN EMAIL PASSWORD [ROLE] | app-password LOGIN NAME
+//!   rp cache    status | flush               the cache (memory, or Redis/Valkey/Memcached from cache_url)
 //!   rp db       schema [TABLE] | optimize [--revisions N] [--dry-run] | plugin-data SLUG [--remove] | leftovers
 //!   rp cleanup  [--dry-run]                  clear stale AI workspace files, old backups, trash (runs daily by itself)
 //!   rp version                               print the version
@@ -75,6 +76,7 @@ mod pagecache;
 mod minify;
 mod headless;
 mod dbtools;
+mod cache;
 
 use std::path::PathBuf;
 
@@ -130,6 +132,9 @@ fn main() {
     let listen = flag(&args, "--listen").unwrap_or_else(|| cfg.listen.clone());
     if has(&args, "--safe-mode") {
         safe_mode::enable_global();
+    }
+    if let Err(e) = cache::init(&cfg.cache_url, &cfg.secret_key) {
+        fail(&format!("cache_url: {e}"));
     }
     let app = match app::App::new(cfg) {
         Ok(a) => a,
@@ -311,6 +316,21 @@ fn main() {
                 Err(e) => fail(&e),
             }
         }
+        "cache" => match pos.get(1).map(|s| s.as_str()) {
+            Some("status") | None => {
+                println!("Cache: {}", cache::get().describe());
+                match cache::get().ping() {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => fail(&format!("can't reach it: {e}")),
+                }
+            }
+            Some("flush") => {
+                // Pages go stale everywhere; plugin groups expire on their own time limits.
+                pagecache::content_changed();
+                println!("Cached pages are stale on every server now.");
+            }
+            _ => fail("usage: rp cache status | flush"),
+        },
         "db" => match (pos.get(1).map(|s| s.as_str()), pos.get(2)) {
             (Some("schema"), t) => print!("{}", dbtools::schema_text(&app, t.map(|s| s.as_str()).unwrap_or(""))),
             (Some("optimize"), _) => {
