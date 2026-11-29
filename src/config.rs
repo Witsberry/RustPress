@@ -45,6 +45,10 @@ pub struct Config {
     /// A plugin service using more memory than this (MB) is restarted; 0 turns the watchdog off.
     #[serde(default = "default_plugin_memory")]
     pub plugin_memory_mb: u64,
+    /// Proxies whose X-Forwarded-For header is believed (the visitor's address). Default: this
+    /// machine, for Caddy or nginx in front. Empty: never believe the header.
+    #[serde(default = "default_proxies")]
+    pub trusted_proxies: Vec<String>,
     /// Look for new RustPress releases twice a day (Dashboard › Updates shows them).
     #[serde(default = "yes")]
     pub check_updates: bool,
@@ -68,6 +72,9 @@ fn default_prefix() -> String {
 }
 fn default_plugin_memory() -> u64 {
     512
+}
+fn default_proxies() -> Vec<String> {
+    vec!["127.0.0.1".into(), "::1".into()]
 }
 fn yes() -> bool {
     true
@@ -102,6 +109,7 @@ impl Config {
                 plugin_timeout_secs: default_plugin_timeout(),
                 php_binary: None,
                 check_updates: true,
+                trusted_proxies: default_proxies(),
                 plugin_memory_mb: default_plugin_memory(),
                 root: root.to_path_buf(),
             };

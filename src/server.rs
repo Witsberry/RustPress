@@ -47,6 +47,13 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
         crate::frontend::handle(app, &req)
     };
     crate::ai::changes::record_status(app, resp.status);
+    // Pages rendered with an unapproved workspace theme run in a sandbox (an opaque origin): their
+    // scripts can't use the administrator's session, read the admin's pages or approve changes.
+    let resp = if crate::themes::preview_project(app).is_some() && !path.starts_with(crate::routes::ADMIN) && !path.starts_with("/rp-json") && !path.starts_with("/wp-json") {
+        resp.header("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-modals").header("Cache-Control", "no-store")
+    } else {
+        resp
+    };
     set_ctx(RequestCtx::default());
     resp.header("X-Powered-By", crate::app::PRODUCT)
 }
@@ -71,9 +78,11 @@ async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<Socke
     }
     let pq = parts.uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into());
     let method = parts.method.as_str().to_string();
-    // Behind a reverse proxy on this machine (Caddy, nginx), the visitor is the address the proxy
-    // added last to X-Forwarded-For. From anywhere else the header is ignored (it can be forged).
-    let forwarded = addr.ip().is_loopback().then(|| headers.get("x-forwarded-for").and_then(|v| v.rsplit(',').next()).map(|v| v.trim().to_string())).flatten();
+    // Behind a trusted reverse proxy (`trusted_proxies`, default this machine), the visitor is the
+    // address the proxy added last to X-Forwarded-For. From anyone else the header is ignored.
+    let peer = addr.ip().to_canonical();
+    let trusted = app.cfg.trusted_proxies.iter().any(|p| p.parse::<std::net::IpAddr>().is_ok_and(|ip| ip == peer));
+    let forwarded = trusted.then(|| headers.get("x-forwarded-for").and_then(|v| v.rsplit(',').next()).map(|v| v.trim().to_string())).flatten();
     let remote = forwarded.filter(|v| v.parse::<std::net::IpAddr>().is_ok()).unwrap_or_else(|| addr.ip().to_string());
     let resp = tokio::task::spawn_blocking(move || {
         let req = Req::new(&method, &pq, headers, bytes, &remote);
@@ -214,7 +223,8 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
         crate::app::set_port_override(port, addr.port());
     }
     if !app.is_installed() {
-        eprintln!("Not installed yet: open http://{addr}/rp-admin/install to set up the site.");
+        let key = crate::admin::setup_key(&app);
+        eprintln!("Not installed yet: open http://{addr}/rp-admin/install?key={key} to set up the site (setup key: {key}).");
     }
     eprintln!("{} {} {} http://{addr}", crate::app::PRODUCT, crate::app::VERSION, if resumed { "took over" } else { "listening on" });
     eprintln!("Database: {}", app.db.description);

@@ -446,7 +446,8 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
     let customised = app.cfg.database_url != crate::config::default_database_url() || app.cfg.table_prefix != "wp_";
     let p = &req.post;
     let posted = req.is_post() && p.str("step") == "database";
-    if env_db || (!posted && req.get.str("step") != "database" && (customised || req.get.str("step") == "site")) {
+    let site_form = req.is_post() && p.has("weblog_title");
+    if env_db || site_form || (!posted && req.get.str("step") != "database" && (customised || req.get.str("step") == "site")) {
         return None;
     }
     let mut error = String::new();
@@ -552,8 +553,41 @@ fn db_label(url: &str) -> String {
     format!("{kind} at {host}, database {}", crate::util::url_decode(db.split('?').next().unwrap_or("")))
 }
 
+/// The one-time key that guards the setup wizard (until the site is installed, anyone who can
+/// reach the server could otherwise set it up, or point it at their own database).
+pub fn setup_key(app: &App) -> String {
+    let p = app.cfg.root.join(".rp-setup-key");
+    if let Ok(k) = std::fs::read_to_string(&p) {
+        if k.trim().len() >= 16 {
+            return k.trim().to_string();
+        }
+    }
+    let k = crate::util::random_token(24);
+    let _ = std::fs::write(&p, &k);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+    }
+    k
+}
+
+const SETUP_COOKIE: &str = "rp_setup";
+
 /// wp-admin/install.php: the famous five-minute installation.
 pub fn install_page(app: &App, req: &Req) -> Resp {
+    let key = setup_key(app);
+    let given = req.get.str("key");
+    let cookie_ok = req.cookie(SETUP_COOKIE).is_some_and(|c| crate::util::hmac_hex(&key, "setup") == c);
+    if !cookie_ok {
+        if !given.is_empty() && given.trim() == key {
+            return Resp::redirect("/rp-admin/install").cookie(&format!("{SETUP_COOKIE}={}; Path=/rp-admin/install; HttpOnly; SameSite=Strict", crate::util::hmac_hex(&key, "setup")));
+        }
+        let wrong = if given.is_empty() { String::new() } else { "<div class=\"notice notice-error\"><p>That isn't the setup key.</p></div>".to_string() };
+        return install_frame(&format!(
+            "<h1>Setup key</h1>{wrong}<p>To make sure you are the one setting up this site, enter the setup key. <code>rp serve</code> printed it when it started (look for “setup key”), and it is in the file <code>.rp-setup-key</code> in the site folder.</p><form method=\"get\" action=\"/rp-admin/install\"><p><input name=\"key\" class=\"regular-text\" autocomplete=\"off\" autofocus required></p><p class=\"step\"><button class=\"button button-primary\">Continue</button></p></form>"
+        ));
+    }
     if let Some(r) = database_step(app, req) {
         return r;
     }
@@ -577,6 +611,7 @@ pub fn install_page(app: &App, req: &Req) -> Resp {
             };
             match crate::install::install(app, &input) {
                 Ok(_) => {
+                    let _ = std::fs::remove_file(app.cfg.root.join(".rp-setup-key"));
                     let body = format!(
                         "<h1>Success!</h1><p>{PRODUCT} has been installed. Thank you, and enjoy!</p><table class=\"form-table\"><tr><th>Username</th><td>{}</td></tr><tr><th>Password</th><td><em>Your chosen password.</em></td></tr><tr><th>Database</th><td>{}</td></tr></table><p class=\"step\"><a href=\"/rp-login\" class=\"button button-primary\">Log In</a></p>",
                         esc_html(&input.admin_user),
@@ -593,7 +628,7 @@ pub fn install_page(app: &App, req: &Req) -> Resp {
     let body = format!(
         r#"<h1>Welcome</h1><p>Welcome to the famous five-minute installation process. Just fill in the information below and you’ll be on your way to using the most extendable publishing platform, rebuilt in Rust.</p>
 {err_html}<h2>Information needed</h2><p>Please provide the following information. Don’t worry, you can always change these settings later.</p>
-<form method="post" action="/rp-admin/install"><table class="form-table">
+<form method="post" action="/rp-admin/install?step=site"><table class="form-table">
 <tr><th><label for="weblog_title">Site Title</label></th><td><input name="weblog_title" id="weblog_title" type="text" class="regular-text" value="{title}" required></td></tr>
 <tr><th><label for="user_login">Username</label></th><td><input name="user_name" id="user_login" type="text" class="regular-text" value="{user}" required><p class="description">Usernames can have only alphanumeric characters, spaces, underscores, hyphens, periods, and the @ symbol.</p></td></tr>
 <tr><th><label for="pass1">Password</label></th><td><input name="admin_password" id="pass1" type="password" class="regular-text" minlength="8" autocomplete="new-password" required><p class="description"><strong>Important:</strong> You will need this password to log in. Please store it in a secure location.</p></td></tr>
