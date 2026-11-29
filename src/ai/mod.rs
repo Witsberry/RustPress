@@ -20,6 +20,7 @@ pub mod rest;
 pub mod schedule;
 pub mod skills;
 pub mod tools;
+pub mod wasm_build;
 pub mod workspace;
 
 use crate::app::{App, AppRef};

@@ -4,6 +4,7 @@
 //!   rp install  --url URL --title TITLE --user NAME --password PASS --email EMAIL [--no-sample] [--private]
 //!   rp export   OUT_DIR                     static HTML copy of the public site
 //!   rp plugin   list | activate SLUG | deactivate SLUG | export SLUG [FILE] | install FILE [--replace] [--activate]
+//!               build DIR|SLUG               compile a Rust plugin to plugin.wasm (needs Rust + the wasm32 target)
 //!   rp theme    list | activate SLUG | build SLUG (Tailwind) | export SLUG [FILE] | install FILE [--replace] [--activate] [--convert]
 //!   rp backup   [FILE]                       every theme and plugin in one zip
 //!   rp import   FILE.xml [--author LOGIN] [--no-attachments]   WordPress export file (WXR)
@@ -305,6 +306,17 @@ fn main() {
                             println!("Activated.");
                         }
                     }
+                    Err(e) => fail(&e),
+                }
+            }
+            (Some("build"), Some(dir)) => {
+                // A Rust plugin folder, or an installed plugin's slug.
+                let d = if std::path::Path::new(dir).is_dir() { PathBuf::from(dir) } else { app.cfg.plugins_dir().join(dir) };
+                if !ai::wasm_build::is_rust_wasm(&d) {
+                    fail("Not a Rust WebAssembly plugin (needs plugin.json with \"runtime\": \"wasm\", Cargo.toml and src/lib.rs).");
+                }
+                match ai::wasm_build::build(&app, &d) {
+                    Ok(msg) => println!("{msg}"),
                     Err(e) => fail(&e),
                 }
             }

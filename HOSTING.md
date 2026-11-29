@@ -293,7 +293,10 @@ None of these are needed for a normal site. Install them only for what you use:
 | Tailwind themes (the AI theme builder) | nothing: the Tailwind tool is downloaded once and checked. Offline servers: install `tailwindcss` yourself or set `RP_TAILWIND` |
 | AI agents through Claude Code, Gemini CLI or Codex | that program, logged in as the user RustPress runs as. API providers need only a key |
 
-WebAssembly and Rust plugins need nothing.
+| building Rust → WebAssembly plugins on the server (AI agents, `rp plugin build`) | Rust for the user RustPress runs as: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh`, then `rustup target add wasm32-unknown-unknown` (about 1 GB) |
+
+Running a WebAssembly plugin needs nothing; only building one from Rust source needs Rust. You can
+also build plugins on another computer and upload them with `plugin.wasm` included.
 
 ## 8. Updates
 

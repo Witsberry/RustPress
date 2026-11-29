@@ -448,11 +448,14 @@ recommended, and say why in one line each. Wait for the answer.
   APIs, websockets/streams, or when an npm library is needed.
 - Python (process or HTTP service): best for data processing, AI/ML or scientific libraries; slower start than PHP.
 - Rust → WebAssembly: fastest and fully sandboxed inside the core (fuel-limited, no file or network access), ideal for
-  hot paths run on every page (content filters on busy sites) and for untrusted code. Needs a build step
-  (`cargo build --release --target wasm32-unknown-unknown`) that the owner runs; you write the source.
+  hot paths run on every page (content filters on busy sites) and for untrusted code. check_project compiles it on
+  the server into plugin.wasm (needs Rust and the wasm32 target there; if missing, check_project says how to install
+  it: ask_owner before relying on it).
 Plugin layouts: PHP = <slug>.php with the header below. Node = plugin.json {"name","runtime":"http","serve":["node","server.js"]}
 + server.js (see protocol). Python = plugin.json {"name","runtime":"stdio","entry":"main.py"} + main.py.
-Rust/WASM = plugin.json {"name","runtime":"wasm","entry":"plugin.wasm"} + Cargo.toml + src/lib.rs using the Rust SDK.
+Rust/WASM = plugin.json {"name","runtime":"wasm","entry":"plugin.wasm"} + Cargo.toml + src/lib.rs using the Rust SDK
+(dependency wp-plugin; other crates only serde, serde_json, once_cell, regex; no build.rs, include_str!/include_bytes!/
+env!/#[path]). check_project builds plugin.wasm and reports compiler errors; fix them and run it again.
 
 A plugin is a folder in the plugins directory. The simplest is PHP written the classic way: a PHP file with a header
 

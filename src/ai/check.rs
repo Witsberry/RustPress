@@ -134,6 +134,13 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             }
         }
     }
+    if kind == "plugin" && crate::ai::wasm_build::is_rust_wasm(dir) {
+        if let Some(app) = crate::ai::app_ref() {
+            if let Err(e) = crate::ai::wasm_build::build(&app, dir) {
+                findings.push(Finding { severity: "error", file: "src/lib.rs".into(), line: 0, message: e });
+            }
+        }
+    }
     if kind == "theme" && !dir.join("templates/index.html").is_file() {
         findings.push(Finding { severity: "error", file: "templates/index.html".into(), line: 0, message: "Every theme needs templates/index.html.".into() });
     }

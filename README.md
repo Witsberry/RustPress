@@ -261,8 +261,14 @@ Plugins call back into the site with their token: `POST /rp-json/rp/v1/host` wit
 Bundled examples: **Hello PHP** (classic PHP: reading time, `[hello]`, footer note, admin notice,
 settings page, REST route), **WebAssembly Hello** (hand-written WAT), **Word Stats** (Node.js
 over HTTP, calls the REST API back), **Simple Books** (custom post type and taxonomy in PHP).
-`examples/plugins/reading-time-wasm` is a Rust plugin built with the Rust SDK
-(`cargo build --release --target wasm32-unknown-unknown`).
+`examples/plugins/reading-time-wasm` is a Rust plugin built with the Rust SDK.
+
+**Building Rust plugins on the server:** `rp plugin build DIR` (and AI agents, through
+`check_project`) compiles a Rust plugin into `plugin.wasm` when Rust and the
+`wasm32-unknown-unknown` target are installed. The build is fenced: RustPress writes the
+Cargo.toml itself, dependencies are limited to the SDK, serde, serde_json, once_cell and regex,
+and `build.rs`, `include_str!`/`include_bytes!`/`env!` and `#[path]` are refused, so plugin
+code can't read server files or run programs while compiling.
 
 ## Also included
 
