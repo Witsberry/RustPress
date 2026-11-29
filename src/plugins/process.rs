@@ -37,7 +37,7 @@ static PHP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 pub fn init_php(configured: Option<&str>) {
     let chosen = crate::config::env("RP_PHP", "WP_RS_PHP").or_else(|| configured.filter(|s| !s.is_empty()).map(String::from)).unwrap_or_else(|| {
         let mut skipped = Vec::new();
-        let mut candidates: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).map(|d| d.join("php")).collect()).unwrap_or_default();
+        let mut candidates: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).map(|d| d.join(if cfg!(windows) { "php.exe" } else { "php" })).collect()).unwrap_or_default();
         candidates.extend(["/usr/bin/php", "/usr/local/bin/php", "/opt/homebrew/bin/php", "/bin/php"].iter().map(PathBuf::from));
         for c in candidates {
             let Ok(mut f) = std::fs::File::open(&c) else { continue };
@@ -291,6 +291,8 @@ impl HttpPlugin {
 /// Run the service in its own process group, so stopping it stops its workers too, and ask
 /// Linux to end it if RustPress itself goes away.
 fn own_process_group(cmd: &mut Command) {
+    #[cfg(not(unix))]
+    let _ = cmd;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

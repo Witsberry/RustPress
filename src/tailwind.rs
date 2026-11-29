@@ -34,15 +34,18 @@ pub fn input(dir: &Path) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-fn asset_name() -> Option<&'static str> {
-    Some(match (std::env::consts::OS, std::env::consts::ARCH) {
+fn asset_name() -> Option<String> {
+    let name = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => "tailwindcss-linux-x64",
         ("linux", "aarch64") => "tailwindcss-linux-arm64",
         ("macos", "aarch64") => "tailwindcss-macos-arm64",
         ("macos", "x86_64") => "tailwindcss-macos-x64",
         ("windows", "x86_64") => "tailwindcss-windows-x64.exe",
         _ => return None,
-    })
+    };
+    // Alpine and other musl systems can't run the glibc build.
+    let musl = std::env::consts::OS == "linux" && ["/lib/ld-musl-x86_64.so.1", "/lib/ld-musl-aarch64.so.1"].iter().any(|p| std::path::Path::new(p).exists());
+    Some(if musl { format!("{name}-musl") } else { name.to_string() })
 }
 
 fn tools_dir(app: &App) -> PathBuf {
@@ -85,7 +88,7 @@ fn download(app: &App) -> Result<PathBuf, String> {
     let expected = sums.lines().find_map(|l| {
         let mut parts = l.split_whitespace();
         let (h, n) = (parts.next()?, parts.next()?);
-        (n.trim_start_matches(['*', '.', '/']) == asset).then(|| h.to_lowercase())
+        (n.trim_start_matches(['*', '.', '/']) == asset.as_str()).then(|| h.to_lowercase())
     });
     let expected = expected.ok_or("The Tailwind release has no checksum for this system.")?;
     let mut data = Vec::new();

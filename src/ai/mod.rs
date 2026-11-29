@@ -380,16 +380,21 @@ pub fn detect_clis() -> Vec<(&'static str, String)> {
 pub fn which(bin: &str) -> Option<String> {
     let path = std::env::var_os("PATH")?;
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         let h = PathBuf::from(home);
         dirs.push(h.join(".local/bin"));
         dirs.push(h.join(".claude/local"));
         dirs.push(h.join(".npm-global/bin"));
+        dirs.push(h.join("AppData/Roaming/npm"));
     }
+    // Windows programs carry an extension (claude.cmd, php.exe).
+    let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
     for d in dirs {
-        let p = d.join(bin);
-        if p.is_file() {
-            return Some(p.to_string_lossy().to_string());
+        for ext in exts {
+            let p = d.join(format!("{bin}{ext}"));
+            if p.is_file() {
+                return Some(p.to_string_lossy().to_string());
+            }
         }
     }
     None
