@@ -14,7 +14,7 @@ use std::time::Duration;
 const REPO: &str = "Witsberry/RustPress";
 /// The Ed25519 key releases are signed with (`SHA256SUMS.txt.sig` signs `SHA256SUMS.txt`). Only
 /// a release signed by its private key, kept outside the repository, can be installed.
-const SIGNING_KEY: &str = "SDmPx37es8PKe/FOyQxSNNaNtMc0nZ+n9b17eOBtvgU=";
+const SIGNING_KEY: &str = "8c05/Aw4CL+me/43nNtUT81r5vn4bZKnVhdZzab8nYc=";
 /// Where the last check is cached (for the admin badge).
 const OPTION: &str = "rp_update";
 
@@ -315,7 +315,7 @@ mod tests {
         // Made with: openssl pkeyutl -sign -inkey update-signing-key.pem -rawin -in sums.txt
         use base64::Engine;
         let sums = b"abc123  rustpress-0.1.1-linux-x64.tar.gz\n";
-        let sig = base64::engine::general_purpose::STANDARD.decode("a5z7x3LhEPn23TYILUTmmf1OQ3mB/A83R+Vh/70kOVyXbaov/o+1AHATRmSU4p4kwV6K8IzpSduPk1U0dP8CBQ==").unwrap();
+        let sig = base64::engine::general_purpose::STANDARD.decode("tqDzyyiBY37KRxMfBvTDZxhjG6lhWKC8gZEJmbzu0BtbaA//ePPSfv+rEaKC1YNmpoGqe5WslSvA+0kBxjivAA==").unwrap();
         assert!(super::verify_signature(sums, &sig).is_ok());
         let mut tampered = sums.to_vec();
         tampered[0] = b'b';
