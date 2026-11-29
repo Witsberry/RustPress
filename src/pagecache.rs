@@ -48,7 +48,7 @@ pub fn content_changed() {
 /// Option writes that never change what visitors see (bookkeeping) don't empty the cache.
 pub fn option_is_internal(name: &str) -> bool {
     name.starts_with("_transient") || name.starts_with("_site_transient") || name == "cron" || name == "rewrite_rules"
-        || ["rp_cron", "rp_mail", "rp_update", "rp_housekeeping", "rp_plugin_memory", "rp_ai", "rp_import", "rp_browser_logs", "rp_page_cache"].iter().any(|p| name.starts_with(p))
+        || ["rp_cron", "rp_mail", "rp_update", "rp_housekeeping", "rp_plugin_memory", "rp_ai", "rp_import", "rp_browser_logs", "rp_page_cache", "rp_cdn"].iter().any(|p| name.starts_with(p))
 }
 
 /// Database tables whose writes change public pages.
@@ -97,9 +97,25 @@ fn remote_key(generation: u64, key: &str) -> String {
 }
 
 /// Serve the page from the cache, or render it (and keep it when it may be shared).
+/// Cache-Control for a page every visitor may share: CDNs may keep it (when the owner set a CDN
+/// lifetime), browsers always ask again.
+fn shared_header(app: &App) -> Option<String> {
+    let t = crate::cdn::max_age(app);
+    (t > 0).then(|| format!("public, max-age=0, s-maxage={t}, stale-while-revalidate=30, stale-if-error=86400"))
+}
+
+/// A page made for one visitor (or not cacheable): no CDN or shared proxy may keep it.
+fn private(mut r: Resp) -> Resp {
+    let html = r.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/html"));
+    if html && !r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cache-control")) {
+        r.headers.push(("Cache-Control".into(), "private, no-store".into()));
+    }
+    r
+}
+
 pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
     if !eligible(app, req) {
-        return render();
+        return private(render());
     }
     let k = key(app, req);
     let ttl = crate::hooks::apply_filters(app, "rp_page_cache_ttl", serde_json::json!(app.opt_i64("rp_page_cache_ttl", 600)), &[serde_json::json!(req.path)]).as_i64().unwrap_or(600).clamp(10, 86_400) as u64;
@@ -109,6 +125,9 @@ pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
         if let Some(e) = c.0.get(&k).filter(|e| e.generation == generation && e.at.elapsed().as_secs() < ttl) {
             let mut r = Resp::new(e.status, "text/html", e.body.clone());
             r.headers = e.headers.clone();
+            if let Some(h) = shared_header(app) {
+                r = r.header("Cache-Control", &h);
+            }
             return r.header("X-Cache", "HIT");
         }
     }
@@ -117,6 +136,9 @@ pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
         if let Some((status, headers, body)) = crate::cache::get().get(&remote_key(generation, &k)).and_then(|b| decode(&b)) {
             let mut r = Resp::new(status, "text/html", body);
             r.headers = headers;
+            if let Some(h) = shared_header(app) {
+                r = r.header("Cache-Control", &h);
+            }
             return r.header("X-Cache", "HIT");
         }
     }
@@ -148,5 +170,12 @@ pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
         }
         c.1 += size;
     }
+    if !shareable {
+        return private(resp).header("X-Cache", "MISS");
+    }
+    let resp = match shared_header(app) {
+        Some(h) if !resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cache-control")) => resp.header("Cache-Control", &h),
+        _ => resp,
+    };
     resp.header("X-Cache", "MISS")
 }

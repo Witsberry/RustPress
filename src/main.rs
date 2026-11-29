@@ -80,6 +80,7 @@ mod headless;
 mod dbtools;
 mod cache;
 mod brand;
+mod cdn;
 mod cgi;
 mod password;
 

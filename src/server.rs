@@ -396,7 +396,10 @@ fn legacy_redirect(req: &crate::http::Req) -> Option<String> {
 
 /// Pages went stale during this request or task: tell plugins once (a CDN purge, for example).
 pub fn fire_purged(app: &App) {
-    if crate::pagecache::PURGED.swap(false, std::sync::atomic::Ordering::Relaxed) && app.hooks.has("rp_cache_purged") {
-        let _ = crate::hooks::do_action(app, "rp_cache_purged", &[]);
+    if crate::pagecache::PURGED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        crate::cdn::purged(app);
+        if app.hooks.has("rp_cache_purged") {
+            let _ = crate::hooks::do_action(app, "rp_cache_purged", &[]);
+        }
     }
 }

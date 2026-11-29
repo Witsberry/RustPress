@@ -306,9 +306,12 @@ with no files, no background work and strict size and time limits, and RustPress
 with a database, uploads and plugins. What works well:
 
 * **Cloudflare in front of RustPress** (wherever it runs): DNS, HTTPS, caching of public pages
-  at the edge, protection from attacks. Set `trusted_proxies` to Cloudflare's ranges (or
-  `private` behind a tunnel) so visitors' addresses are right; purge Cloudflare's cache from a
-  plugin on the `rp_cache_purged` action.
+  at the edge, protection from attacks. **Settings › Speed** sets it up: how long Cloudflare may
+  keep pages, a zone ID and API token so every change purges Cloudflare's cache, and the Cache
+  Rule to paste into Cloudflare. Without that rule Cloudflare passes every page through to your
+  server (`cf-cache-status: DYNAMIC`), so a visitor far from it waits for the round trip on every
+  page. Set `trusted_proxies` to Cloudflare's ranges (or `private` behind a tunnel) so visitors'
+  addresses are right.
 * **Cloudflare R2** for media (S3-compatible media storage plugin).
 * **Headless**: RustPress keeps the admin and the API on a server; the public site is a front
   end on Cloudflare Pages/Workers (see [Headless](#headless-another-front-end)).
@@ -519,6 +522,13 @@ fresh page. Responses are gzip/brotli-compressed, and HTML and theme CSS are min
 (`rp option set rp_minify 0` to turn that off). Logged in as an administrator, each page carries a
 `Server-Timing` header (database queries, database time, total) that the browser shows under
 DevTools › Network › Timing; `RP_LOG_QUERIES=1` prints every query.
+
+**A CDN (Cloudflare).** The page cache makes the server answer in under a millisecond, but a
+visitor far from the server still waits for the trip there and back (often 100–300 ms, more
+with a new TLS connection). Let a CDN keep pages near visitors: **Settings › Speed** › "Let the
+CDN keep pages for", plus Cloudflare purging and the Cache Rule shown there. Public pages then
+carry `Cache-Control: public, max-age=0, s-maxage=…`; pages for logged-in people and commenters
+carry `private, no-store` and are never kept.
 
 **Redis, Valkey or Memcached.** One server needs nothing: the cache lives in memory. With several
 RustPress servers behind a load balancer, or for a cache that survives restarts, point them all at
