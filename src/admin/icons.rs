@@ -17,6 +17,8 @@ fn paths(name: &str) -> &'static str {
         "settings" => r#"<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>"#,
         "ai" => r#"<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18 15l.8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8z"/>"#,
         "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
+        "pencil" => r#"<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/>"#,
+        "search" => r#"<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>"#,
         "menu" => r#"<path d="M4 6h16M4 12h16M4 18h16"/>"#,
         "right" => r#"<path d="M5 12h14M13 6l6 6-6 6"/>"#,
         "left" => r#"<path d="M19 12H5M11 6l-6 6 6 6"/>"#,

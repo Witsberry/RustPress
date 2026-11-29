@@ -254,35 +254,103 @@ document.addEventListener('alpine:init', () => {
   // Appearance › Menus: build a menu from pages, posts, categories, tags and custom links.
   let menuSeq = 0;
   Alpine.data('menuEditor', (items, sources) => ({
-    items: items.map((i) => ({ ...i, key: ++menuSeq })),
-    sources,
-    picked: sources.map(() => []),
+    items: items.map((i) => ({ ...i, key: ++menuSeq, open: false, fresh: false })),
+    // Every source item gets a key ("group:index") for picking and search.
+    sources: sources.map((b, g) => ({ ...b, items: b.items.map((it, n) => ({ ...it, k: g + ':' + n })) })),
+    tab: 0,
+    q: '',
+    picked: [],
     customUrl: '',
     customText: '',
     nextId: -1,
+    dirty: false,
+    drag: null,
+    dropAt: null,
+    dropDepth: 0,
     icons: window.RP_ICONS || {},
-    blank(src) { return { id: this.nextId--, kind: src.kind, object: src.object, object_id: src.object_id || 0, url: src.url || '', title: src.title, type_label: src.type_label, target: '', classes: '', depth: 0, key: ++menuSeq }; },
-    addPicked(g) {
-      this.picked[g].map(Number).sort((a, b) => a - b).forEach((n) => this.items.push(this.blank(this.sources[g].items[n])));
-      this.picked[g] = [];
+    init() {
+      window.addEventListener('beforeunload', (e) => { if (this.dirty) { e.preventDefault(); e.returnValue = ''; } });
     },
+    // Searching looks through every source; otherwise the open tab.
+    found() {
+      const q = this.q.trim().toLowerCase();
+      if (q) return this.sources.flatMap((b) => b.items).filter((s) => (s.title || '').toLowerCase().includes(q)).slice(0, 100);
+      return typeof this.tab === 'number' ? this.sources[this.tab].items : [];
+    },
+    byKey(k) { const [g, n] = k.split(':').map(Number); return this.sources[g].items[n]; },
+    blank(src) { return { id: this.nextId--, kind: src.kind, object: src.object, object_id: src.object_id || 0, url: src.url || '', link: src.link || src.url || '', title: src.title, type_label: src.type_label, target: '', classes: '', depth: 0, key: ++menuSeq, open: false, fresh: true }; },
+    add(list) {
+      const added = list.map((s) => this.blank(s));
+      this.items.push(...added);
+      this.dirty = true;
+      setTimeout(() => added.forEach((a) => { a.fresh = false; }), 1200);
+      this.$nextTick(() => { const el = this.$refs.list && this.$refs.list.lastElementChild; if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
+    },
+    addPicked() { this.add(this.picked.map((k) => this.byKey(k))); this.picked = []; },
     addCustom() {
-      this.items.push(this.blank({ kind: 'custom', object: 'custom', url: this.customUrl, title: this.customText, type_label: 'Custom Link' }));
+      if (!this.customUrl || !this.customText) return;
+      this.add([{ kind: 'custom', object: 'custom', url: this.customUrl, title: this.customText, type_label: 'Link' }]);
       this.customUrl = ''; this.customText = '';
     },
-    move(i, d) { const j = i + d; if (j < 0 || j >= this.items.length) return; this.items.splice(j, 0, this.items.splice(i, 1)[0]); this.normalize(); },
-    indent(i) { if (i > 0 && this.items[i].depth <= this.items[i - 1].depth) this.items[i].depth++; },
+    // This site's own addresses as paths; other sites with their domain.
+    shortUrl(it) { const u = (it.kind === 'custom' ? it.url : it.link) || ''; return u.startsWith(location.origin) ? (u.slice(location.origin.length) || '/') : u.replace(/^https?:\/\//, ''); },
+    hasKids(it) { const i = this.items.indexOf(it); return i >= 0 && i + 1 < this.items.length && this.items[i + 1].depth > it.depth; },
+    parentTitle(i) { for (let j = i - 1; j >= 0; j--) if (this.items[j].depth < this.items[i].depth) return this.items[j].title || '(no label)'; return ''; },
+    // An item and everything nested under it.
+    blockEnd(i) { let e = i + 1; while (e < this.items.length && this.items[e].depth > this.items[i].depth) e++; return e; },
+    moveBlock(from, to, depth) {
+      const end = this.blockEnd(from);
+      if (to > from && to <= end) return; // into itself
+      const block = this.items.splice(from, end - from);
+      if (to > from) to -= block.length;
+      const delta = depth - block[0].depth;
+      block.forEach((b) => { b.depth = Math.max(0, b.depth + delta); });
+      this.items.splice(to, 0, ...block);
+      this.normalize();
+      this.dirty = true;
+    },
+    move(i, d) {
+      if (d < 0) {
+        if (i === 0) return;
+        let j = i - 1; while (j > 0 && this.items[j].depth > this.items[i].depth) j--;
+        this.moveBlock(i, j, this.items[i].depth);
+      } else {
+        const end = this.blockEnd(i); if (end >= this.items.length) return;
+        this.moveBlock(i, this.blockEnd(end), this.items[i].depth);
+      }
+    },
+    indent(i) { if (i > 0 && this.items[i].depth <= this.items[i - 1].depth) { const e = this.blockEnd(i); for (let j = i; j < e; j++) this.items[j].depth++; this.dirty = true; } },
+    // Out one level, placed after its former parent's group so its siblings stay where they are.
     outdent(i) {
       const d = this.items[i].depth; if (!d) return;
-      this.items[i].depth--;
-      for (let j = i + 1; j < this.items.length && this.items[j].depth > d; j++) this.items[j].depth--;
+      let p = i - 1; while (p > 0 && this.items[p].depth >= d) p--;
+      this.moveBlock(i, this.blockEnd(p), d - 1);
     },
     remove(i) {
       const d = this.items[i].depth;
       for (let j = i + 1; j < this.items.length && this.items[j].depth > d; j++) this.items[j].depth--;
       this.items.splice(i, 1);
+      this.dirty = true;
     },
     normalize() { this.items.forEach((it, i) => { const max = i === 0 ? 0 : this.items[i - 1].depth + 1; if (it.depth > max) it.depth = max; }); },
+    // Drag and drop: where the pointer is decides the position (above or below an item) and
+    // how far right it is the depth (one level per 28 px, at most one deeper than the item above).
+    start(e, i) { this.drag = i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); },
+    end() { this.drag = null; this.dropAt = null; },
+    over(e) {
+      if (this.drag === null) return;
+      const lis = [...this.$refs.list.children].filter((el) => el.matches('li.rpm-item'));
+      let at = lis.length;
+      for (let k = 0; k < lis.length; k++) { const r = lis[k].getBoundingClientRect(); if (e.clientY < r.top + r.height / 2) { at = k; break; } }
+      const left = this.$refs.list.getBoundingClientRect().left;
+      let prev = at - 1;
+      while (prev >= this.drag && prev < this.blockEnd(this.drag)) prev--;
+      const max = prev < 0 ? 0 : this.items[prev].depth + 1;
+      this.dropDepth = Math.max(0, Math.min(max, Math.round((e.clientX - left - 40) / 28)));
+      this.dropAt = at;
+    },
+    leave(e) { if (!this.$refs.list.contains(e.relatedTarget)) this.dropAt = null; },
+    drop() { if (this.drag !== null && this.dropAt !== null) this.moveBlock(this.drag, this.dropAt, this.dropDepth); this.end(); },
     // Depths become parent links, the way WordPress stores menu trees.
     payload() {
       this.normalize();

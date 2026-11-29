@@ -62,18 +62,42 @@ pub fn menus_screen(s: &Screen) -> Resp {
     if menu_id == 0 || !all.iter().any(|m| m.term_id == menu_id) {
         menu_id = all.first().map(|m| m.term_id).unwrap_or(0);
     }
-    let picker: String = all.iter().map(|m| format!("<option value=\"{}\"{}>{}</option>", m.term_id, if m.term_id == menu_id { " selected" } else { "" }, esc_html(&m.name))).collect();
-    let create_form = format!(
-        "<form method=\"post\" class=\"menu-create\">{}<input type=\"hidden\" name=\"action\" value=\"create\"><label for=\"new-menu\">Create a new menu:</label> <input type=\"text\" id=\"new-menu\" name=\"menu-name\" class=\"regular-text\" placeholder=\"Menu name\" required> <button class=\"button\">Create Menu</button></form>",
-        s.nonce_field("update-nav_menu")
+    let nonce = s.nonce_field("update-nav_menu");
+    let assigned = menus::assigned(app);
+    let locations = menus::locations(app);
+    let loc_names = |id: i64| -> Vec<String> { locations.iter().filter(|(k, _)| assigned.iter().any(|(l, m)| l == k && *m == id)).map(|(_, label)| label.clone()).collect() };
+    // Tabs: every menu, where it shows, how many items.
+    let tabs: String = all
+        .iter()
+        .map(|m| {
+            let locs = loc_names(m.term_id);
+            format!(
+                "<a class=\"rpm-tab{}\" href=\"{}\"{}><span>{}</span><small>{}</small></a>",
+                if m.term_id == menu_id { " current" } else { "" },
+                esc_attr(&s.url(&format!("nav-menus.php?menu={}", m.term_id))),
+                if m.term_id == menu_id { " aria-current=\"page\"" } else { "" },
+                esc_html(&m.name),
+                esc_html(&if locs.is_empty() { format!("{} items · not shown", m.count) } else { format!("{} items · {}", m.count, locs.join(", ")) })
+            )
+        })
+        .collect();
+    let create = format!(
+        r#"<form method="post" class="rpm-create" x-data="{{open: {open}}}" @keydown.escape="open = false">{nonce}<input type="hidden" name="action" value="create">
+<button type="button" class="rpm-tab rpm-new" x-show="!open" @click="open = true; $nextTick(() => $refs.n.focus())">{plus} New menu</button>
+<span class="rpm-create-row" x-show="open" x-cloak><input x-ref="n" type="text" name="menu-name" placeholder="Menu name, e.g. Main navigation" required aria-label="New menu name"><button class="button button-primary">Create</button>{cancel}</span></form>"#,
+        open = if all.is_empty() { "true" } else { "false" },
+        plus = super::icons::svg("plus", 16),
+        cancel = if all.is_empty() { String::new() } else { "<button type=\"button\" class=\"button-link\" @click=\"open = false\">Cancel</button>".into() },
     );
-    let top = if all.is_empty() {
-        notice("info", "You don’t have any menus yet. Create one to choose what appears in your site’s navigation.")
-    } else {
-        format!("<form method=\"get\" class=\"menu-pick\"><label for=\"menu\">Select a menu to edit:</label> <select name=\"menu\" id=\"menu\" onchange=\"this.form.submit()\">{picker}</select> <noscript><button class=\"button\">Select</button></noscript></form>")
-    };
     let editor = if menu_id == 0 {
-        String::new()
+        format!(
+            r#"<div class="rpm-empty"><div class="rpm-empty-art" aria-hidden="true"><i></i><i></i><i></i><i></i></div><h2>Build your site’s navigation</h2><p>A menu is a list of links (pages, posts, categories or any address) that your theme shows in places like the header or the footer. Create one to start.</p>
+<div class="rpm-suggest">{suggest}</div></div>"#,
+            suggest = ["Main navigation", "Footer", "Social links"]
+                .iter()
+                .map(|n| format!("<form method=\"post\">{nonce}<input type=\"hidden\" name=\"action\" value=\"create\"><input type=\"hidden\" name=\"menu-name\" value=\"{n}\"><button class=\"button\">{} {n}</button></form>", super::icons::svg("plus", 14)))
+                .collect::<String>()
+        )
     } else {
         let menu = all.iter().find(|m| m.term_id == menu_id).cloned().unwrap_or_default();
         let items: Vec<Value> = {
@@ -88,56 +112,72 @@ pub fn menus_screen(s: &Screen) -> Resp {
                 }
                 d
             };
-            list.iter().map(|it| json!({"id": it.id, "kind": it.kind, "object": it.object, "object_id": it.object_id, "url": it.url, "title": it.label, "type_label": it.type_label, "target": it.target, "classes": it.classes, "depth": depth_of(it)})).collect()
+            list.iter().map(|it| json!({"id": it.id, "kind": it.kind, "object": it.object, "object_id": it.object_id, "url": it.url, "link": it.resolved_url, "title": it.label, "type_label": it.type_label, "target": it.target, "classes": it.classes, "depth": depth_of(it)})).collect()
         };
         let source = |pt: &str, n: i64| -> Value {
             let (posts, _) = app.query_posts(&PostQuery { post_type: vec![pt.into()], per_page: n, orderby: if pt == "page" { "title".into() } else { "date".into() }, order: if pt == "page" { "ASC".into() } else { "DESC".into() }, ..Default::default() });
-            json!(posts.iter().map(|p| json!({"kind": "post_type", "object": pt, "object_id": p.id, "title": crate::util::strip_tags(&app.the_title(p)), "type_label": app.post_type(pt).map(|t| t.singular).unwrap_or_default()})).collect::<Vec<_>>())
+            json!(posts.iter().map(|p| json!({"kind": "post_type", "object": pt, "object_id": p.id, "title": crate::util::strip_tags(&app.the_title(p)), "type_label": app.post_type(pt).map(|t| t.singular).unwrap_or_default(), "link": app.permalink(p)})).collect::<Vec<_>>())
         };
-        let cats = json!(app.get_terms("category", &crate::terms::TermQuery::default()).0.iter().map(|t| json!({"kind": "taxonomy", "object": "category", "object_id": t.term_id, "title": t.name, "type_label": "Category"})).collect::<Vec<_>>());
-        let tags = json!(app.get_terms("post_tag", &crate::terms::TermQuery::default()).0.iter().map(|t| json!({"kind": "taxonomy", "object": "post_tag", "object_id": t.term_id, "title": t.name, "type_label": "Tag"})).collect::<Vec<_>>());
-        // An ordered list, so the panels appear as in WordPress: Pages, Posts, Categories, Tags.
-        let sources = json!([{"group": "Pages", "items": source("page", -1)}, {"group": "Posts", "items": source("post", 30)}, {"group": "Categories", "items": cats}, {"group": "Tags", "items": tags}]);
-        let assigned = menus::assigned(app);
-        let locs: String = menus::locations(app)
-            .iter()
-            .map(|(k, label)| {
-                let other = assigned.iter().find(|(l, id)| l == k && *id != menu_id).and_then(|(_, id)| all.iter().find(|m| m.term_id == *id)).map(|m| format!(" <span class=\"description\">(currently set to: {})</span>", esc_html(&m.name))).unwrap_or_default();
-                format!("<label class=\"menu-loc\"><input type=\"checkbox\" name=\"location_{k}\" value=\"1\"{}> {}{other}</label>", if assigned.iter().any(|(l, id)| l == k && *id == menu_id) { " checked" } else { "" }, esc_html(label))
-            })
-            .collect();
+        let terms = |tax: &str, label: &str| json!(app.get_terms(tax, &crate::terms::TermQuery::default()).0.iter().map(|t| json!({"kind": "taxonomy", "object": tax, "object_id": t.term_id, "title": t.name, "type_label": label, "link": app.term_link(t)})).collect::<Vec<_>>());
+        let sources = json!([{"group": "Pages", "items": source("page", -1)}, {"group": "Posts", "items": source("post", 50)}, {"group": "Categories", "items": terms("category", "Category")}, {"group": "Tags", "items": terms("post_tag", "Tag")}]);
+        let locs: String = if locations.is_empty() {
+            "<span class=\"description\">Your theme has no menu locations; it may show menus through blocks or widgets.</span>".into()
+        } else {
+            locations
+                .iter()
+                .map(|(k, label)| {
+                    let other = assigned.iter().find(|(l, id)| l == k && *id != menu_id).and_then(|(_, id)| all.iter().find(|m| m.term_id == *id)).map(|m| format!("<small>now: {}</small>", esc_html(&m.name))).unwrap_or_default();
+                    format!(
+                        "<label class=\"rpm-chip\"><input type=\"checkbox\" name=\"location_{k}\" value=\"1\"{} @change=\"dirty = true\"><span>{}{other}</span></label>",
+                        if assigned.iter().any(|(l, id)| l == k && *id == menu_id) { " checked" } else { "" },
+                        esc_html(label)
+                    )
+                })
+                .collect()
+        };
         format!(
-            r#"<div class="menu-editor" x-data="menuEditor({items}, {sources})">
-<div class="menu-sources"><h2>Add menu items</h2>
-<template x-for="(box, g) in sources" :key="box.group"><details class="postbox menu-source" :open="g === 0"><summary class="hndle" x-text="box.group"></summary><div class="inside">
-<template x-if="!box.items.length"><p class="description">Nothing here yet.</p></template>
-<ul class="menu-source-list"><template x-for="(src, n) in box.items" :key="n"><li><label><input type="checkbox" :value="n" x-model="picked[g]"> <span x-text="src.title"></span></label></li></template></ul>
-<p><button type="button" class="button" @click="addPicked(g)" :disabled="!picked[g].length">Add to Menu</button></p></div></details></template>
-<details class="postbox menu-source" open><summary class="hndle">Custom Links</summary><div class="inside">
-<p><label>URL<br><input type="url" x-model="customUrl" placeholder="https://" class="large-text"></label></p>
-<p><label>Link Text<br><input type="text" x-model="customText" class="large-text"></label></p>
-<p><button type="button" class="button" @click="addCustom()" :disabled="!customUrl || !customText">Add to Menu</button></p></div></details></div>
-<form method="post" class="menu-structure postbox" @submit="$refs.payload.value = payload()">{nonce}<input type="hidden" name="action" value="update"><input type="hidden" name="menu" value="{menu_id}"><input type="hidden" name="menu_items" x-ref="payload">
-<div class="menu-head"><label for="menu-name">Menu Name</label> <input id="menu-name" name="menu-name" type="text" class="regular-text" value="{name}" required> <button class="button button-primary">Save Menu</button></div>
-<div class="inside"><h3>Menu structure</h3><p class="description">Drag nothing: use the arrows to reorder, and indent an item to make it a sub-item of the one above.</p>
-<p class="description" x-show="!items.length">Add menu items from the column on the left.</p>
-<ol class="menu-items"><template x-for="(it, i) in items" :key="it.key"><li class="menu-item-card" :style="'margin-left:' + (it.depth * 28) + 'px'">
-<div class="menu-item-bar"><strong x-text="it.title || '(no label)'"></strong> <span class="item-type" x-text="it.type_label"></span>
-<span class="block-tools"><button type="button" title="Move up" aria-label="Move up" @click="move(i, -1)" x-html="icons.up"></button><button type="button" title="Move down" aria-label="Move down" @click="move(i, 1)" x-html="icons.down"></button><button type="button" title="Make sub-item" aria-label="Make sub-item" @click="indent(i)" x-html="icons.right"></button><button type="button" title="Move out" aria-label="Move out" @click="outdent(i)" x-html="icons.left"></button><button type="button" title="Remove" aria-label="Remove" @click="remove(i)" x-html="icons.close"></button></span></div>
-<div class="menu-item-settings"><label>Navigation Label<input type="text" x-model="it.title"></label><template x-if="it.kind === 'custom'"><label>URL<input type="url" x-model="it.url"></label></template>
-<label class="inline"><input type="checkbox" :checked="it.target === '_blank'" @change="it.target = $event.target.checked ? '_blank' : ''"> Open link in a new tab</label>
-<label>CSS Classes (optional)<input type="text" x-model="it.classes"></label></div></li></template></ol>
-<h3>Menu Settings</h3><div class="menu-locs"><span>Display location</span>{locs}</div></div>
-<div class="menu-foot"><a class="submitdelete" href="{remove}" onclick="return confirm('Remove this menu?')">Remove Menu</a> <button class="button button-primary">Save Menu</button></div></form></div>"#,
+            r#"<form method="post" class="rpm-main" x-data="menuEditor({items}, {sources})" @submit="$refs.payload.value = payload(); dirty = false" @input="dirty = true" @keydown.ctrl.s.prevent="$el.requestSubmit()" @keydown.meta.s.prevent="$el.requestSubmit()">{nonce}<input type="hidden" name="action" value="update"><input type="hidden" name="menu" value="{menu_id}"><input type="hidden" name="menu_items" x-ref="payload">
+<div class="rpm-head"><label class="rpm-name"><span class="screen-reader-text">Menu name</span><input name="menu-name" type="text" value="{name}" required aria-label="Menu name">{edit}</label>
+<div class="rpm-locs"><span class="rpm-locs-label">Show this menu in</span>{locs}</div></div>
+<div class="rpm-body">
+<aside class="rpm-add" aria-label="Add menu items"><h2>Add items</h2>
+<div class="rpm-search">{search}<input type="search" x-model="q" placeholder="Search pages, posts, categories…" aria-label="Search items to add"></div>
+<div class="rpm-src-tabs" role="tablist"><template x-for="(box, g) in sources" :key="box.group"><button type="button" role="tab" :aria-selected="tab === g" :class="tab === g && 'on'" @click="tab = g" x-text="box.group + (box.items.length ? ' ' + box.items.length : '')"></button></template><button type="button" role="tab" :aria-selected="tab === 'link'" :class="tab === 'link' && 'on'" @click="tab = 'link'">Link</button></div>
+<template x-if="tab !== 'link'"><div class="rpm-src">
+<template x-if="!found().length"><p class="rpm-none" x-text="q ? 'Nothing matches “' + q + '”.' : 'Nothing here yet.'"></p></template>
+<ul><template x-for="src in found()" :key="src.k"><li :class="picked.includes(src.k) && 'on'"><label><input type="checkbox" :value="src.k" x-model="picked"><span class="t" x-text="src.title || '(no title)'"></span><span class="rpm-badge" :data-kind="src.object" x-text="src.type_label"></span></label><button type="button" class="rpm-quick" @click="add([src])" :aria-label="'Add ' + src.title" title="Add to menu">{plus}</button></li></template></ul>
+<div class="rpm-add-foot"><button type="button" class="button button-primary" @click="addPicked()" :disabled="!picked.length" x-text="picked.length ? 'Add ' + picked.length + ' to menu' : 'Add to menu'"></button><button type="button" class="button-link" @click="picked = found().map(s => s.k)" x-show="found().length > 1">Select all</button></div></div></template>
+<template x-if="tab === 'link'"><div class="rpm-src rpm-custom"><label>Address<input type="url" x-model="customUrl" placeholder="https://example.com or /contact/" @keydown.enter.prevent="addCustom()"></label><label>Text<input type="text" x-model="customText" placeholder="Shown in the menu" @keydown.enter.prevent="addCustom()"></label><button type="button" class="button button-primary" @click="addCustom()" :disabled="!customUrl || !customText">Add link</button></div></template>
+</aside>
+<section class="rpm-tree" aria-label="Menu structure">
+<div class="rpm-preview" aria-hidden="true" x-show="items.length"><span class="rpm-preview-label">Preview</span><template x-for="it in items.filter(i => !i.depth)" :key="it.key"><span class="rpm-preview-item" x-text="(it.title || '(no label)') + (hasKids(it) ? ' ▾' : '')"></span></template></div>
+<div class="rpm-empty-tree" x-show="!items.length"><strong>This menu is empty.</strong> Add pages, posts or links from the left; then drag them into order. Drag an item to the right to make it a sub-item.</div>
+<ol class="rpm-items" x-ref="list" @dragover.prevent="over($event)" @drop.prevent="drop()" @dragleave="leave($event)">
+<template x-for="(it, i) in items" :key="it.key"><li class="rpm-item" :class="{{open: it.open, dragging: drag === i, fresh: it.fresh, 'drop-before': dropAt === i && drag !== null, 'drop-end': dropAt === items.length && i === items.length - 1 && drag !== null}}" :style="'--d:' + it.depth + ';--dd:' + dropDepth" :data-i="i">
+<div class="rpm-row" draggable="true" @dragstart="start($event, i)" @dragend="end()">
+<span class="rpm-grip" title="Drag to move" aria-hidden="true">{grip}</span>
+<button type="button" class="rpm-toggle" @click="it.open = !it.open" :aria-expanded="it.open"><span class="t" x-text="it.title || '(no label)'"></span><span class="rpm-sub" x-show="it.depth" x-text="'sub-item of ' + parentTitle(i)"></span><span class="u" x-text="shortUrl(it)"></span></button>
+<span class="rpm-badge" :data-kind="it.object" x-text="it.type_label"></span>
+<span class="rpm-ext" x-show="it.target === '_blank'" title="Opens in a new tab">{ext}</span>
+<span class="rpm-acts"><button type="button" @click="move(i, -1)" :disabled="i === 0" title="Move up" aria-label="Move up" x-html="icons.up"></button><button type="button" @click="move(i, 1)" :disabled="i === items.length - 1" title="Move down" aria-label="Move down" x-html="icons.down"></button><button type="button" @click="outdent(i)" :disabled="!it.depth" title="Move out a level" aria-label="Move out a level" x-html="icons.left"></button><button type="button" @click="indent(i)" :disabled="i === 0 || it.depth > items[i - 1].depth" title="Make a sub-item" aria-label="Make a sub-item" x-html="icons.right"></button><button type="button" class="rpm-del" @click="remove(i)" title="Remove" aria-label="Remove" x-html="icons.close"></button></span></div>
+<div class="rpm-settings" x-show="it.open"><label>Label<input type="text" x-model="it.title"></label><template x-if="it.kind === 'custom'"><label>Address<input type="url" x-model="it.url"></label></template><template x-if="it.kind !== 'custom'"><p class="rpm-orig">Links to <a :href="it.link" target="_blank" rel="noopener" x-text="it.link"></a></p></template>
+<label class="inline"><input type="checkbox" :checked="it.target === '_blank'" @change="it.target = $event.target.checked ? '_blank' : ''"> Open in a new tab</label><label>CSS classes<input type="text" x-model="it.classes" placeholder="optional"></label></div></li></template></ol>
+</section></div>
+<div class="rpm-savebar"><span class="rpm-state" :class="dirty && 'dirty'" x-text="dirty ? 'Unsaved changes' : 'All changes saved'" aria-live="polite"></span><a class="rpm-remove" href="{remove}" onclick="return confirm('Delete the menu “' + {name_js} + '”? Its items go with it; the pages and posts stay.')">Delete menu</a><button class="button button-primary">Save menu</button></div></form>"#,
             items = esc_attr(&Value::Array(items).to_string()),
             sources = esc_attr(&sources.to_string()),
-            nonce = s.nonce_field("update-nav_menu"),
             name = esc_attr(&menu.name),
+            name_js = esc_attr(&serde_json::to_string(&menu.name).unwrap_or_default()),
+            edit = super::icons::svg("pencil", 16),
+            search = super::icons::svg("search", 16),
+            plus = super::icons::svg("plus", 16),
+            grip = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 14 14\" fill=\"currentColor\"><circle cx=\"4\" cy=\"3\" r=\"1.3\"/><circle cx=\"10\" cy=\"3\" r=\"1.3\"/><circle cx=\"4\" cy=\"7\" r=\"1.3\"/><circle cx=\"10\" cy=\"7\" r=\"1.3\"/><circle cx=\"4\" cy=\"11\" r=\"1.3\"/><circle cx=\"10\" cy=\"11\" r=\"1.3\"/></svg>",
+            ext = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"><path d=\"M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5\"/></svg>",
             remove = esc_attr(&s.action_url(&format!("nav-menus.php?action=remove&menu={menu_id}"), &format!("remove-nav_menu_{menu_id}"))),
         )
     };
     let body = format!(
-        "<div class=\"wrap\"><h1>Menus</h1><hr class=\"wp-header-end\">{msg}<div class=\"menu-top\">{top}{create_form}</div>{editor}<script>window.RP_ICONS={};</script></div>",
+        "<div class=\"wrap rpm-wrap\"><h1 class=\"wp-heading-inline\">Menus</h1><hr class=\"wp-header-end\">{msg}<nav class=\"rpm-tabs\" aria-label=\"Menus\">{tabs}{create}</nav>{editor}<script>window.RP_ICONS={};</script></div>",
         super::icons::editor_json()
     );
     page(s, "Menus", "nav-menus.php", &body)
