@@ -1,6 +1,10 @@
 <footer class="border-t border-line mt-20">
   <div class="mx-auto max-w-6xl px-5 sm:px-8 py-10 flex flex-col sm:flex-row gap-4 justify-between text-sm text-muted">
-    <p>&copy; {{ year }} {{ site.name }}</p>
+    <div class="flex flex-col gap-2">
+      {% if options.footer_text %}<p class="max-w-md">{{ options.footer_text }}</p>{% endif %}
+      <p>&copy; {{ year }} {{ site.name }}</p>
+      {% if options.footer_links %}<ul class="flex flex-wrap gap-x-5 gap-y-1">{% for l in options.footer_links %}{% if l.url %}<li><a href="{{ l.url }}" class="hover:text-accent">{{ l.label or l.url }}</a></li>{% endif %}{% endfor %}</ul>{% endif %}
+    </div>
     <form role="search" method="get" action="{{ site.home }}" class="flex gap-2">
       <label for="footer-s" class="sr-only">Search</label>
       <input id="footer-s" type="search" name="s" value="{{ search_query }}" placeholder="Search" class="bg-surface border border-line rounded px-3 py-1.5 text-ink w-48">

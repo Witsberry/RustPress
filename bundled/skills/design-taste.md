@@ -1,6 +1,6 @@
 ---
 name: design-taste
-description: Visual design judgment for themes and pages — hierarchy, type, spacing, colour, restraint. Load before designing or restyling anything visible.
+description: Visual design judgment for themes and pages: hierarchy, type, spacing, colour, restraint. Load before designing or restyling anything visible.
 ---
 # Design taste
 
@@ -14,14 +14,14 @@ Goal: calm, confident, specific to this site. Not generic "AI template" look.
 ## Type
 - 2 families max (often 1). Body 16–20px, line-height 1.5–1.7, measure 60–75 characters (`max-width: 65ch`).
 - Modular scale (1.2–1.333). Headings tighter line-height (1.1–1.25), slight negative letter-spacing on large display text only.
-- Real typographic marks: “ ” ’ — … ; no ALL CAPS paragraphs; caps labels get +0.05em tracking.
+- Real typographic marks: “ ” ’: … ; no ALL CAPS paragraphs; caps labels get +0.05em tracking.
 
 ## Spacing
 - One spacing scale (4/8-based: 4 8 12 16 24 32 48 64 96). Never arbitrary values.
 - Generous whitespace beats borders and boxes. Remove a divider before adding one.
 
 ## Colour
-- Neutral base + one accent (+ one optional secondary). Accent marks action/emphasis only — ≤10% of the surface.
+- Neutral base + one accent (+ one optional secondary). Accent marks action/emphasis only: ≤10% of the surface.
 - Text contrast ≥ 4.5:1 (large ≥ 3:1). Avoid pure #000 on #fff; use near-black/off-white.
 - Define colours as CSS variables; derive hover/active from the same hue.
 - Dark mode: lower saturation, raise surface lightness steps, never invert images.

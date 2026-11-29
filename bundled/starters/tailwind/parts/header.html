@@ -1,13 +1,13 @@
 <header class="border-b border-line bg-surface">
-  <div class="mx-auto max-w-6xl px-5 sm:px-8 h-16 flex items-center justify-between gap-6">
-    <a href="{{ site.home }}" class="font-display text-xl tracking-tight" rel="home">{{ site.name }}</a>
+  <div class="mx-auto max-w-6xl px-5 sm:px-8 min-h-16 py-3 flex items-center justify-between gap-6 relative">
+    <a href="{{ site.home }}" class="font-display text-xl tracking-tight shrink-0" rel="home">{% if options.logo %}<img src="{{ options.logo.url }}" alt="{{ site.name }}" width="{{ options.logo.width }}" height="{{ options.logo.height }}" class="h-9 w-auto">{% else %}{{ site.name }}{% endif %}</a>
     <nav aria-label="Primary">
       <input type="checkbox" id="nav-toggle" class="peer sr-only">
-      <label for="nav-toggle" class="sm:hidden cursor-pointer p-2 -mr-2 text-muted" aria-label="Menu">
+      <label for="nav-toggle" class="{% if nav|length > 5 %}lg:hidden{% else %}sm:hidden{% endif %} cursor-pointer p-2 -mr-2 text-muted" aria-label="Menu">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </label>
-      <ul class="hidden peer-checked:flex sm:flex absolute sm:static inset-x-0 top-16 flex-col sm:flex-row gap-1 sm:gap-6 bg-surface border-b sm:border-0 border-line px-5 py-3 sm:p-0 text-[15px] z-40">
-        {% for item in nav %}<li><a href="{{ item.url }}" class="block py-2 sm:py-0 {% if item.current %}text-accent{% else %}text-ink hover:text-accent{% endif %}"{% if item.current %} aria-current="page"{% endif %}>{{ item.title }}</a></li>{% endfor %}
+      {% set bp = "lg" if nav|length > 5 else "sm" %}<ul class="hidden peer-checked:flex {% if bp == "lg" %}lg:flex lg:static lg:flex-row lg:flex-wrap lg:justify-end lg:gap-x-6 lg:gap-y-1 lg:border-0 lg:p-0{% else %}sm:flex sm:static sm:flex-row sm:gap-6 sm:border-0 sm:p-0{% endif %} absolute inset-x-0 top-full flex-col gap-1 bg-surface border-b border-line px-5 py-3 text-[15px] z-40">
+        {% for item in nav %}<li><a href="{{ item.url }}" class="block py-2 {% if bp == "lg" %}lg:py-0{% else %}sm:py-0{% endif %} whitespace-nowrap {% if item.current %}text-accent{% else %}text-ink hover:text-accent{% endif %}"{% if item.current %} aria-current="page"{% endif %}>{{ item.title }}</a></li>{% endfor %}
       </ul>
     </nav>
   </div>

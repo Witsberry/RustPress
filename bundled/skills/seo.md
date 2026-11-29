@@ -1,6 +1,6 @@
 ---
 name: seo
-description: Search optimisation for content and themes — titles, headings, meta, structured data, links, performance signals. Load when writing content or building templates.
+description: Search optimisation for content and themes: titles, headings, meta, structured data, links, performance signals. Load when writing content or building templates.
 ---
 # SEO
 
@@ -18,7 +18,7 @@ description: Search optimisation for content and themes — titles, headings, me
 - Open Graph/Twitter tags: title, description, image (featured image), url.
 - JSON-LD: `Article`/`BlogPosting` (headline, datePublished, dateModified, author, image) on posts; `WebSite` + `SearchAction` on home; `BreadcrumbList` on hierarchical pages.
 - Semantic HTML (`article`, `time datetime`), clean heading order, crawlable `a[href]` navigation.
-- Sitemap at `/sitemap.xml` and robots.txt are built in — don't duplicate.
+- Sitemap at `/sitemap.xml` and robots.txt are built in: don't duplicate.
 
 ## Signals
 - Fast LCP (< 2.5s): hero image preloaded, no render-blocking JS. CLS < 0.1: reserve media space.

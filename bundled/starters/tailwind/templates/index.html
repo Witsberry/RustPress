@@ -1,5 +1,19 @@
 {% extends "parts/base.html" %}
 {% block main %}
+{% if is.front_page and options.hero_show and (options.hero_title or options.hero_text or options.hero_image) %}
+<section class="border-b border-line bg-surface">
+  <div class="mx-auto max-w-6xl px-5 sm:px-8 py-14 sm:py-20 grid gap-10 {% if options.hero_image %}lg:grid-cols-2 items-center{% endif %}">
+    <div class="max-w-xl">
+      {% if options.hero_title %}<h1 class="font-display text-4xl sm:text-5xl leading-[1.1] text-balance">{{ options.hero_title }}</h1>{% endif %}
+      {% if options.hero_text %}<p class="mt-5 text-lg text-muted leading-relaxed">{{ options.hero_text }}</p>{% endif %}
+      {% if options.hero_cta.url %}<a href="{{ options.hero_cta.url }}" class="mt-8 inline-block bg-accent text-accent-ink rounded px-5 py-3 hover:opacity-90"{% if options.hero_cta.new_tab %} target="_blank" rel="noopener"{% endif %}>{{ options.hero_cta.text or "Read more" }}</a>{% endif %}
+    </div>
+    {% if options.hero_image %}
+    <img src="{{ options.hero_image.url }}"{% if options.hero_image.srcset %} srcset="{{ options.hero_image.srcset }}" sizes="(min-width: 1024px) 560px, 100vw"{% endif %} alt="{{ options.hero_image.alt }}" width="{{ options.hero_image.width }}" height="{{ options.hero_image.height }}" fetchpriority="high" class="w-full rounded-[--radius-card] object-cover aspect-[4/3]">
+    {% endif %}
+  </div>
+</section>
+{% endif %}
 <div class="mx-auto max-w-6xl px-5 sm:px-8 py-12 sm:py-16">
   {% if archive %}
   <header class="mb-12 max-w-2xl">

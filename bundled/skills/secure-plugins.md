@@ -1,6 +1,6 @@
 ---
 name: secure-plugins
-description: Writing safe RustPress plugins — escaping, sanitising, nonces, capabilities, permissions, secrets, network. Load before writing or reviewing plugin code.
+description: Writing safe RustPress plugins: escaping, sanitising, nonces, capabilities, permissions, secrets, network. Load before writing or reviewing plugin code.
 ---
 # Secure plugin development
 

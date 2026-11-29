@@ -16,6 +16,7 @@ const BUILTIN: &[&str] = &[
     include_str!("../../bundled/skills/copywriting.md"),
     include_str!("../../bundled/skills/wordpress-migration.md"),
     include_str!("../../bundled/skills/responsive-layout.md"),
+    include_str!("../../bundled/skills/theme-builder.md"),
 ];
 
 #[derive(Clone, Debug)]

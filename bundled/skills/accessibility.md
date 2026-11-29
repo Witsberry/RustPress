@@ -1,6 +1,6 @@
 ---
 name: accessibility
-description: WCAG 2.2 AA checklist for themes, templates and plugin output — semantics, keyboard, contrast, forms, media. Load for any front-end or admin markup.
+description: WCAG 2.2 AA checklist for themes, templates and plugin output: semantics, keyboard, contrast, forms, media. Load for any front-end or admin markup.
 ---
 # Accessibility (WCAG 2.2 AA)
 

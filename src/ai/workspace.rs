@@ -215,6 +215,7 @@ pub fn delete_file(app: &App, project: &str, rel: &str) -> Result<String, String
 /// a plugin (a PHP plugin skeleton).
 const TAILWIND_STARTER: &[(&str, &str)] = &[
     ("tailwind.css", include_str!("../../bundled/starters/tailwind/tailwind.css")),
+    ("theme-options.json", include_str!("../../bundled/starters/tailwind/theme-options.json")),
     ("parts/base.html", include_str!("../../bundled/starters/tailwind/parts/base.html")),
     ("parts/header.html", include_str!("../../bundled/starters/tailwind/parts/header.html")),
     ("parts/footer.html", include_str!("../../bundled/starters/tailwind/parts/footer.html")),
@@ -243,7 +244,7 @@ pub fn create_project(app: &App, kind: &str, project: &str, name: &str, from_the
                 std::fs::write(p, text).map_err(|e| e.to_string())?;
             }
             std::fs::write(dir.join("style.css"), format!("/*\nTheme Name: {name}\nDescription: Built with RustPress AI.\nVersion: 1.0.0\nAuthor: RustPress AI\nTailwind: tailwind.css\n*/\n/* Styles live in tailwind.css (design tokens in @theme) and in the templates' Tailwind classes; assets/build.css is compiled from them. */\n")).map_err(|e| e.to_string())?;
-            std::fs::write(dir.join("AGENTS.md"), format!("# {name} — <purpose>\n\n## Files\n- `style.css` — header (`Tailwind: tailwind.css`)\n- `tailwind.css` — Tailwind input: design tokens (@theme), base, `.prose-rp` for post content\n- `assets/build.css` — compiled output (generated, don't edit)\n- `parts/` — base layout, header, footer, card, pagination, comments\n- `templates/` — index (lists, archives, search), singular, 404\n\n## Decisions\nTailwind v4, compiled ahead of time. Started from the RustPress Tailwind starter.\n\n## Changelog\n- 1.0.0 — created\n")).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("AGENTS.md"), format!("# {name}: <purpose>\n\n## Files\n- `style.css`: header (`Tailwind: tailwind.css`)\n- `tailwind.css`: Tailwind input: design tokens (@theme), base, `.prose-rp` for post content\n- `theme-options.json`: owner-editable settings (Appearance › Theme Options): logo, accent, home hero, footer\n- `assets/build.css`: compiled output (generated, don't edit)\n- `parts/`: base layout, header, footer, card, pagination, comments\n- `templates/`: index (lists, archives, search), singular, 404\n\n## Decisions\nTailwind v4, compiled ahead of time. Started from the RustPress Tailwind starter.\n\n## Changelog\n- 1.0.0: created\n")).map_err(|e| e.to_string())?;
             let built = crate::tailwind::build(app, &dir).unwrap_or_else(|e| format!("CSS not built yet: {e}"));
             Ok(format!("Created Tailwind theme project “{project}”. {built} Files: {}", walk(&dir, 200).iter().map(|f| f.0.clone()).collect::<Vec<_>>().join(", ")))
         }
@@ -272,7 +273,7 @@ pub fn create_project(app: &App, kind: &str, project: &str, name: &str, from_the
             };
             let header = format!("/*\nTheme Name: {name}\nDescription: Built with RustPress AI (started from {base}).\nVersion: 1.0.0\nAuthor: RustPress AI\n*/");
             std::fs::write(dir.join("style.css"), format!("{header}{body}")).map_err(|e| e.to_string())?;
-            std::fs::write(dir.join("AGENTS.md"), format!("# {name} — <purpose>\n\n## Files\n- `style.css` — header + styles\n- `templates/` — page templates (hierarchy)\n- `parts/` — shared pieces (base layout, cards, comments)\n\n## Templates\n<which exist, context vars used>\n\n## Decisions\nStarted from {base}.\n\n## Changelog\n- 1.0.0 — created\n")).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("AGENTS.md"), format!("# {name}: <purpose>\n\n## Files\n- `style.css`: header + styles\n- `templates/`: page templates (hierarchy)\n- `parts/`: shared pieces (base layout, cards, comments)\n\n## Templates\n<which exist, context vars used>\n\n## Decisions\nStarted from {base}.\n\n## Changelog\n- 1.0.0: created\n")).map_err(|e| e.to_string())?;
             Ok(format!("Created theme project “{project}” from {base}. Files: {}", walk(&dir, 200).iter().map(|f| f.0.clone()).collect::<Vec<_>>().join(", ")))
         }
         "plugin" => {
@@ -280,7 +281,7 @@ pub fn create_project(app: &App, kind: &str, project: &str, name: &str, from_the
                 "<?php\n/**\n * Plugin Name: {name}\n * Description: Built with RustPress AI.\n * Version: 1.0.0\n * Author: RustPress AI\n * Permissions:\n */\n\n// add_filter( 'the_content', function ( $content ) {{ return $content; }} );\n"
             );
             std::fs::write(dir.join(format!("{project}.php")), php).map_err(|e| e.to_string())?;
-            std::fs::write(dir.join("AGENTS.md"), format!("# {name} — <purpose>\n\n## Files\n- `{project}.php` — main file: header, wiring\n\n## Hooks & routes\n<none yet>\n\n## Data\n<options/meta>\n\n## Permissions\n<declared + why>\n\n## Changelog\n- 1.0.0 — created\n")).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("AGENTS.md"), format!("# {name}: <purpose>\n\n## Files\n- `{project}.php`: main file: header, wiring\n\n## Hooks & routes\n<none yet>\n\n## Data\n<options/meta>\n\n## Permissions\n<declared + why>\n\n## Changelog\n- 1.0.0: created\n")).map_err(|e| e.to_string())?;
             Ok(format!("Created plugin project “{project}” with {project}.php"))
         }
         _ => {

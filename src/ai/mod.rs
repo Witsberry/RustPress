@@ -212,13 +212,13 @@ pub fn agent(app: &App, id: &str) -> Option<Agent> {
 /// Skills pinned to the ready-made agents.
 pub fn preset_skills(name: &str) -> Vec<&'static str> {
     match name {
-        "Site Builder" => vec!["design-taste"],
-        "Theme Designer" => vec!["design-taste", "responsive-layout", "accessibility"],
+        "Site Builder" => vec!["theme-builder", "design-taste"],
+        "Theme Designer" => vec!["theme-builder", "design-taste", "responsive-layout", "accessibility"],
         "Plugin Developer" => vec!["secure-plugins", "web-performance"],
         "Content Writer" => vec!["copywriting", "seo"],
         "Security Reviewer" => vec!["secure-plugins"],
         "QA Tester" => vec!["accessibility", "web-performance"],
-        "WordPress Migrator" => vec!["wordpress-migration", "design-taste"],
+        "WordPress Migrator" => vec!["wordpress-migration", "theme-builder"],
         _ => vec![],
     }
 }

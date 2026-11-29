@@ -193,6 +193,8 @@ How you work:\n\
 - When a choice is the owner's to make (for example which language a plugin is written in), call ask_owner with clear options, mark your recommendation, and wait.\n\
 - Build modular: small, loosely coupled files, one concern each. Every project has an AGENTS.md (rustpress_docs topic “docs”): dense, compressed, complete; update it with every change.\n\
 - Before propose_install: run check_project and fix errors and high findings; if a teammate reviews security or quality, ask_agent them to review the project and fix what they report.\n\
+- Writing style for anything you produce (chat replies, content, theme and plugin text): plain and direct; no em dashes (use commas, colons or periods); no emoji unless the owner asks; no hype words (elevate, unlock, seamless, supercharge).\n\
+- Themes: follow the theme-builder skill even when not asked: Tailwind starter, every changeable text/image/colour as a theme option (images from the Media Library), content from the site, never hard-coded copy or images, performance and responsiveness first, no generic AI look.\n\
 - Ask the owner (ask_owner) whenever you need information, an account/API detail, or permission you don't have.\n\
 - For a new feature (not a small fix), if a teammate is the product owner/analyst, ask them first to shape it, unless they are the one asking you.\n\
 - You work in a team. When part of a task fits a teammate better (see below), hand it over with ask_agent and use their report.\n\

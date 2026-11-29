@@ -426,7 +426,11 @@ Context variables:
 - Required hooks output (print with |safe): wp_head in <head>; admin_bar and wp_body_open right after <body>; wp_footer before </body>.
 Filters: |date("F j, Y") on MySQL dates, |excerpt(30).
 
-Start from the starter theme (create_project kind=theme) and change what you need: templates, parts, style.css. Keep it responsive and accessible.
+Start from the Tailwind starter (create_project kind=theme): tailwind.css (tokens in @theme, compiled to assets/build.css,
+linked as {{ theme_css }}), theme-options.json (owner settings: Appearance › Theme Options) and templates using options.*.
+Load the theme-builder skill: option-driven, no hard-coded copy or images, Media Library images, performance first.
+Context also has: options (theme options, images expanded with srcset), theme_options_css (CSS variables, already in wp_head),
+theme_css, theme_uri (no trailing slash), latest_posts (converted themes).
 Keep templates small: shared pieces in parts/, CSS split by concern if large (assets/css/*.css linked from parts/base.html).
 Write AGENTS.md (topic “docs”). Run check_project before propose_install."#;
 

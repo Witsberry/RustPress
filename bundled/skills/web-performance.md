@@ -1,6 +1,6 @@
 ---
 name: web-performance
-description: Speed for themes and plugins — Core Web Vitals, CSS/JS/fonts/images, server-side cost of plugins. Load when building or reviewing anything that runs on every page.
+description: Speed for themes and plugins: Core Web Vitals, CSS/JS/fonts/images, server-side cost of plugins. Load when building or reviewing anything that runs on every page.
 ---
 # Web performance
 

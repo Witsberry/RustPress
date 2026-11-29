@@ -1,0 +1,35 @@
+{
+  "sections": [
+    {
+      "id": "brand",
+      "title": "Brand",
+      "fields": [
+        { "id": "logo", "type": "image", "label": "Logo", "help": "Shown instead of the site title. An SVG or a PNG about 2x its display size works best." },
+        { "id": "accent", "type": "color", "label": "Accent colour", "default": "#b4532a", "help": "Links, buttons and highlights." }
+      ]
+    },
+    {
+      "id": "home",
+      "title": "Home page",
+      "description": "The introduction above the latest posts on the front page.",
+      "fields": [
+        { "id": "hero_show", "type": "toggle", "label": "Introduction", "text": "Show it", "default": true },
+        { "id": "hero_title", "type": "text", "label": "Headline", "default": "" },
+        { "id": "hero_text", "type": "textarea", "label": "Text", "default": "" },
+        { "id": "hero_image", "type": "image", "label": "Image" },
+        { "id": "hero_cta", "type": "link", "label": "Button" }
+      ]
+    },
+    {
+      "id": "footer",
+      "title": "Footer",
+      "fields": [
+        { "id": "footer_text", "type": "textarea", "label": "Text", "default": "" },
+        { "id": "footer_links", "type": "repeater", "label": "Links", "item": "link", "fields": [
+          { "id": "label", "type": "text", "label": "Label" },
+          { "id": "url", "type": "url", "label": "Address" }
+        ] }
+      ]
+    }
+  ]
+}
