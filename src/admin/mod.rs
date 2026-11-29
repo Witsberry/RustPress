@@ -11,6 +11,7 @@ pub mod import_export;
 pub mod mail_screen;
 pub mod updates_screen;
 pub mod logs_screen;
+pub mod database_screen;
 pub mod plugin_scope;
 pub mod headless_screen;
 pub mod file_editor;
@@ -140,6 +141,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "options-headless.php" => headless_screen::screen(&s),
         "update-core.php" => updates_screen::screen(&s),
         "logs.php" => logs_screen::screen(&s),
+        "database.php" => database_screen::screen(&s),
         "plugin-scope.php" => plugin_scope::screen(&s),
         "import.php" => import_export::import(&s),
         "export-content.php" => import_export::export(&s),
@@ -235,7 +237,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         m.push(item("Profile", "profile.php", "user", vec![]));
     }
     if s.can("manage_options") {
-        m.push(item("Tools", "tools.php", "tools", vec![("Site Health".into(), s.url("tools.php")), ("Logs".into(), s.url("logs.php")), ("Scheduled tasks".into(), s.url("cron.php")), ("Import".into(), s.url("import.php")), ("Export".into(), s.url("export-content.php"))]));
+        m.push(item("Tools", "tools.php", "tools", vec![("Site Health".into(), s.url("tools.php")), ("Logs".into(), s.url("logs.php")), ("Database".into(), s.url("database.php")), ("Scheduled tasks".into(), s.url("cron.php")), ("Import".into(), s.url("import.php")), ("Export".into(), s.url("export-content.php"))]));
         m.push(item(
             "Settings",
             "options-general.php",

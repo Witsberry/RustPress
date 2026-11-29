@@ -759,8 +759,44 @@ pub fn plugins(s: &Screen) -> Resp {
                 }
                 Err(e) => notice("error", &esc_html(&e)),
             },
+            "remove-ask" if s.can("delete_plugins") => {
+                // Show what the plugin stored and let the owner keep or delete it.
+                let name = app.plugins.find(app, &slug).map(|p| p.manifest.name).unwrap_or_else(|| slug.clone());
+                let d = crate::dbtools::plugin_data(app, &slug);
+                let mut details = String::new();
+                for (t, n) in &d.tables {
+                    details.push_str(&format!("<li>table <code>{}</code> ({n} rows)</li>", esc_html(t)));
+                }
+                for o in d.options.iter().take(50) {
+                    details.push_str(&format!("<li>setting <code>{}</code></li>", esc_html(o)));
+                }
+                for (k, key, n) in &d.meta {
+                    details.push_str(&format!("<li>{k} metadata <code>{}</code> ({n})</li>", esc_html(key)));
+                }
+                if d.cron > 0 {
+                    details.push_str(&format!("<li>{} scheduled task(s)</li>", d.cron));
+                }
+                let remove = |data: bool| esc_attr(&s.action_url(&format!("plugins.php?action=remove&plugin={slug}{}", if data { "&data=1" } else { "" }), &format!("remove-plugin_{slug}")));
+                let body = if d.is_empty() {
+                    format!(r#"<div class="wrap"><h1>Remove {n}</h1><p>The plugin's files will be deleted. It stored no data in the database.</p><p><a class="button button-primary" href="{}">Remove</a> <a class="button" href="{}">Cancel</a></p></div>"#, remove(false), esc_attr(&s.url("plugins.php")), n = esc_html(&name))
+                } else {
+                    format!(
+                        r#"<div class="wrap"><h1>Remove {n}</h1><p>The plugin's files will be deleted. It also stored {summary}:</p><ul style="list-style:disc;margin-left:24px">{details}</ul><p>Keep the data if you may install the plugin again.</p><p><a class="button button-primary" href="{keep}">Remove the plugin, keep its data</a> <a class="button button-link-delete" href="{all}" onclick="return confirm('Delete the plugin and all its data for good?')">Remove the plugin and its data</a> <a class="button" href="{cancel}">Cancel</a></p></div>"#,
+                        n = esc_html(&name),
+                        summary = esc_html(&d.summary()),
+                        keep = remove(false),
+                        all = remove(true),
+                        cancel = esc_attr(&s.url("plugins.php"))
+                    )
+                };
+                return super::page(s, "Remove plugin", "plugins.php", &body);
+            }
             "remove" if s.can("delete_plugins") => match app.plugins.delete(app, &slug) {
-                Ok(()) => notice("success", "Plugin removed."),
+                Ok(()) if s.req.get.str("data") == "1" => {
+                    let d = crate::dbtools::remove_plugin_data(app, &slug);
+                    notice("success", &format!("Plugin removed, with its data ({}).", esc_html(&d.summary())))
+                }
+                Ok(()) => notice("success", "Plugin removed. Its data is kept (Tools › Database lists it)."),
                 Err(e) => notice("error", &esc_html(&e)),
             },
             _ => String::new(),
@@ -781,7 +817,7 @@ pub fn plugins(s: &Screen) -> Resp {
         } else {
             acts.push(format!("<span class=\"activate\" x-show=\"!active\"><a href=\"{}\" @click.prevent=\"toggle()\">Activate</a></span><span class=\"deactivate\" x-show=\"active\" x-cloak><a href=\"{}\" @click.prevent=\"toggle()\">Deactivate</a></span>", esc_attr(&s.action_url(&format!("plugins.php?action=activate&plugin={}", p.slug), &format!("activate-plugin_{}", p.slug))), esc_attr(&s.action_url(&format!("plugins.php?action=deactivate&plugin={}", p.slug), &format!("deactivate-plugin_{}", p.slug)))));
             if s.can("delete_plugins") && app.plugins.dependents(app, &p.slug).is_empty() {
-                acts.push(format!("<span class=\"delete\"><a href=\"{}\" onclick=\"return confirm('Remove this plugin and its files?')\">Remove</a></span>", esc_attr(&s.action_url(&format!("plugins.php?action=remove&plugin={}", p.slug), &format!("remove-plugin_{}", p.slug)))));
+                acts.push(format!("<span class=\"delete\"><a href=\"{}\">Remove</a></span>", esc_attr(&s.action_url(&format!("plugins.php?action=remove-ask&plugin={}", p.slug), &format!("remove-ask-plugin_{}", p.slug)))));
             }
         }
         let deps = app.plugins.dependents(app, &p.slug);
