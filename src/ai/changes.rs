@@ -1,0 +1,556 @@
+//! Changes agents ask for. Anything that touches the live site waits here until a person
+//! approves it; applying takes a snapshot first so every change can be rolled back.
+
+use crate::ai::{ai_dir, audit, now, workspace};
+use crate::app::App;
+use crate::posts::PostInput;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+fn dir(app: &App) -> PathBuf {
+    ai_dir(app).join("changes")
+}
+
+fn path(app: &App, id: &str) -> Option<PathBuf> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(dir(app).join(format!("{id}.json")))
+}
+
+pub fn get(app: &App, id: &str) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(path(app, id)?).ok()?).ok()
+}
+
+fn save(app: &App, c: &Value) -> Result<(), String> {
+    let p = path(app, c["id"].as_str().unwrap_or("")).ok_or("bad change id")?;
+    crate::ai::write_atomic(&p, serde_json::to_string_pretty(c).unwrap().as_bytes())
+}
+
+pub fn list(app: &App, limit: usize) -> Vec<Value> {
+    let mut v: Vec<Value> = std::fs::read_dir(dir(app))
+        .map(|rd| rd.flatten().filter_map(|e| serde_json::from_str::<Value>(&std::fs::read_to_string(e.path()).ok()?).ok()).collect())
+        .unwrap_or_default();
+    v.sort_by(|a, b| b["created"].as_str().cmp(&a["created"].as_str()));
+    v.truncate(limit);
+    v
+}
+
+/// Add a field to a change (e.g. the check report shown with it).
+pub fn annotate(app: &App, id: &str, key: &str, value: Value) {
+    if let Some(mut c) = get(app, id) {
+        c[key] = value;
+        let _ = save(app, &c);
+    }
+}
+
+pub fn pending_count(app: &App) -> usize {
+    list(app, 500).iter().filter(|c| c["status"] == "pending").count()
+}
+
+/// Record a request for approval. Returns the change.
+pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str, conversation: &str, agent: &str, user: i64) -> Result<Value, String> {
+    let mut c = json!({
+        "id": crate::ai::new_id("c"), "kind": kind, "args": args, "summary": summary, "reason": reason,
+        "status": "pending", "conversation": conversation, "agent": agent, "user": user, "created": now(),
+    });
+    match kind {
+        "install" => {
+            let project = args["project"].as_str().unwrap_or("");
+            let src = workspace::project_dir(app, project)?;
+            if !src.is_dir() {
+                return Err(format!("No project “{project}” in the workspace."));
+            }
+            let pkind = workspace::project_kind(&src);
+            let target = target_dir(app, pkind, project);
+            c["project_kind"] = json!(pkind);
+            c["replaces"] = json!(target.exists());
+            c["replaces_non_ai"] = json!(target.exists() && !target.join(".rp-ai").exists());
+            c["diff"] = json!(dir_diff(&target, &src));
+            if pkind == "plugin" {
+                let perms = crate::plugins::read_manifest(&src).and_then(|m| m.permissions);
+                c["permissions"] = json!(crate::plugins::permissions::label(&perms));
+                c["summary"] = json!(format!("{} — permissions: {}", c["summary"].as_str().unwrap_or(""), crate::plugins::permissions::label(&perms)));
+                let has_php = workspace::walk(&src, 500).iter().any(|(f, _)| f.ends_with(".php"));
+                let has_proc = workspace::walk(&src, 500).iter().any(|(f, _)| f.ends_with(".py") || f.ends_with(".js") && f.contains("main"));
+                if has_php || has_proc {
+                    c["warning"] = json!("This plugin runs code on the server with the site's full trust. Read it before approving.");
+                }
+            }
+            if c["replaces_non_ai"] == json!(true) {
+                c["warning"] = json!(format!("This REPLACES the existing {pkind} “{project}”, which was not made by an agent. A snapshot is kept for rollback."));
+            }
+        }
+        "skill" => {
+            let old = crate::ai::skills::get(app, args["name"].as_str().unwrap_or("")).map(|s| s.body).unwrap_or_default();
+            c["diff"] = json!(format!("--- skill {}\n{}", args["name"].as_str().unwrap_or(""), line_diff(&old, args["body"].as_str().unwrap_or(""))));
+        }
+        "update_content" => {
+            let id = args["id"].as_i64().unwrap_or(0);
+            let p = app.get_post(id).ok_or("No such post.")?;
+            let mut d = String::new();
+            if let Some(t) = args["title"].as_str() {
+                d.push_str(&format!("--- title\n- {}\n+ {}\n", p.title, t));
+            }
+            if let Some(t) = args["content"].as_str() {
+                d.push_str("--- content\n");
+                d.push_str(&line_diff(&p.content, t));
+            }
+            if let Some(t) = args["excerpt"].as_str() {
+                d.push_str(&format!("--- excerpt\n- {}\n+ {}\n", p.excerpt, t));
+            }
+            c["diff"] = json!(d);
+        }
+        _ => {}
+    }
+    save(app, &c)?;
+    audit(app, json!({"event": "change_proposed", "change": c["id"], "kind": kind, "agent": agent, "user": user, "summary": c["summary"]}));
+    Ok(c)
+}
+
+fn target_dir(app: &App, kind: &str, slug: &str) -> PathBuf {
+    if kind == "theme" { app.cfg.themes_dir().join(slug) } else { app.cfg.plugins_dir().join(slug) }
+}
+
+fn snapshot_dir(app: &App, id: &str) -> PathBuf {
+    ai_dir(app).join("snapshots").join(id)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    for (rel, _) in workspace::walk(from, 100_000) {
+        let dest = to.join(&rel);
+        if let Some(d) = dest.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(from.join(&rel), &dest).map_err(|e| e.to_string())?;
+    }
+    // Keep markers (hidden files are skipped by walk).
+    if from.join(".rp-ai").exists() {
+        let _ = std::fs::copy(from.join(".rp-ai"), to.join(".rp-ai"));
+    }
+    Ok(())
+}
+
+/// Approve and apply a pending change (called only from a person's click).
+pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
+    let mut c = get(app, id).ok_or("No such change.")?;
+    if c["status"] != "pending" {
+        return Err(format!("This change is already {}.", c["status"].as_str().unwrap_or("")));
+    }
+    let args = c["args"].clone();
+    let result: Result<(String, Value), String> = (|| match c["kind"].as_str().unwrap_or("") {
+        "install" => {
+            if app.cfg.disallow_file_mods {
+                return Err("Installing is turned off on this site (disallow_file_mods).".into());
+            }
+            let project = args["project"].as_str().unwrap_or("");
+            let src = workspace::project_dir(app, project)?;
+            let kind = workspace::project_kind(&src);
+            let target = target_dir(app, kind, project);
+            let mut undo = json!({"kind": kind, "target": target, "existed": target.exists(),
+                "prev_theme": app.opt("stylesheet"), "plugin_was_active": app.plugins.is_active(project)});
+            if target.exists() {
+                if kind == "plugin" && app.plugins.is_active(project) {
+                    app.plugins.deactivate(app, project);
+                }
+                copy_tree(&target, &snapshot_dir(app, id))?;
+                std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+            }
+            copy_tree(&src, &target)?;
+            let _ = std::fs::write(target.join(".rp-ai"), format!("installed by change {id}\n"));
+            let mut msg = format!("Installed {kind} “{project}”.");
+            if args["activate"].as_bool().unwrap_or(false) || undo["plugin_was_active"] == json!(true) {
+                if kind == "theme" {
+                    crate::themes::switch(app, project)?;
+                    msg.push_str(" Activated it.");
+                } else {
+                    match app.plugins.activate(app, project) {
+                        Ok(()) => msg.push_str(" Activated it."),
+                        Err(e) => {
+                            undo["activate_error"] = json!(e);
+                            msg.push_str(&format!(" It could not be activated: {e}"));
+                        }
+                    }
+                }
+            }
+            Ok((msg, undo))
+        }
+        "skill" => {
+            let name = args["name"].as_str().unwrap_or("");
+            let prev = crate::ai::skills::save(app, name, args["description"].as_str().unwrap_or(""), args["body"].as_str().unwrap_or(""))?;
+            Ok((format!("Saved skill “{name}”."), json!({"name": name, "prev": prev})))
+        }
+        "activate_theme" => {
+            let slug = args["slug"].as_str().unwrap_or("");
+            let prev = app.opt("stylesheet");
+            crate::themes::switch(app, slug)?;
+            Ok((format!("Activated theme “{slug}”."), json!({"prev_theme": prev})))
+        }
+        "activate_plugin" => {
+            let slug = args["slug"].as_str().unwrap_or("");
+            app.plugins.activate(app, slug)?;
+            Ok((format!("Activated plugin “{slug}”."), json!({})))
+        }
+        "deactivate_plugin" => {
+            let slug = args["slug"].as_str().unwrap_or("");
+            app.plugins.can_deactivate(app, slug)?;
+            app.plugins.deactivate(app, slug);
+            Ok((format!("Deactivated plugin “{slug}”."), json!({})))
+        }
+        "update_content" | "publish_content" => {
+            let pid = args["id"].as_i64().unwrap_or(0);
+            let p = app.get_post(pid).ok_or("The post no longer exists.")?;
+            let undo = json!({"id": pid, "title": p.title, "content": p.content, "excerpt": p.excerpt, "status": p.status});
+            let mut input = PostInput { id: pid, ..Default::default() };
+            if c["kind"] == "publish_content" {
+                input.status = Some("publish".into());
+            } else {
+                input.title = args["title"].as_str().map(String::from);
+                input.content = args["content"].as_str().map(String::from);
+                input.excerpt = args["excerpt"].as_str().map(String::from);
+            }
+            crate::app::set_current_user(user);
+            app.save_post(input)?;
+            Ok((if c["kind"] == "publish_content" { format!("Published “{}”.", p.title) } else { format!("Updated “{}”.", p.title) }, undo))
+        }
+        other => Err(format!("Unknown change kind “{other}”.")),
+    })();
+    c["decided_by"] = json!(user);
+    c["decided_at"] = json!(now());
+    match result {
+        Ok((msg, undo)) => {
+            c["status"] = json!("applied");
+            c["result"] = json!(msg);
+            c["undo"] = undo;
+        }
+        Err(e) => {
+            c["status"] = json!("failed");
+            c["result"] = json!(e);
+        }
+    }
+    save(app, &c)?;
+    audit(app, json!({"event": "change_decided", "change": id, "status": c["status"], "user": user, "result": c["result"]}));
+    // A change that went live must leave the site working; otherwise undo it at once.
+    let live = matches!(c["kind"].as_str(), Some("activate_theme" | "activate_plugin" | "deactivate_plugin")) || (c["kind"] == "install" && (c["args"]["activate"] == json!(true) || c["undo"]["plugin_was_active"] == json!(true)));
+    if c["status"] == "applied" && live {
+        if let Err(problem) = health_check(app) {
+            let _ = rollback(app, id, user);
+            let mut c2 = get(app, id).unwrap_or(c.clone());
+            c2["result"] = json!(format!("Applied, but the site failed a health check ({problem}), so it was rolled back automatically."));
+            c2["auto_rolled_back"] = json!(true);
+            save(app, &c2)?;
+            audit(app, json!({"event": "auto_rollback", "change": id, "reason": problem}));
+            notify(app, &c2);
+            return Ok(c2);
+        }
+        watch(id, user);
+    }
+    notify(app, &c);
+    Ok(c)
+}
+
+/// Render a few public pages as a visitor would; any error or 5xx fails the check.
+pub fn health_check(app: &App) -> Result<(), String> {
+    let mut paths = vec!["/".to_string()];
+    let (posts, _) = app.query_posts(&crate::posts::PostQuery { per_page: 1, ..Default::default() });
+    if let Some(p) = posts.first() {
+        let link = app.permalink(p);
+        let home = app.home_url("/");
+        paths.push(format!("/{}", link.strip_prefix(&home).unwrap_or(&link).trim_start_matches('/')));
+    }
+    let prev = crate::app::ctx();
+    crate::app::set_ctx(crate::app::RequestCtx::default());
+    let mut result = Ok(());
+    for path in &paths {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::frontend::render_path(app, path)));
+        match r {
+            Ok(Ok((status, _))) if status < 500 => {}
+            Ok(Ok((status, _))) => result = Err(format!("{path} answered {status}")),
+            Ok(Err(e)) => result = Err(format!("{path}: {}", e.lines().next().unwrap_or("").chars().take(200).collect::<String>())),
+            Err(_) => result = Err(format!("{path} crashed")),
+        }
+        if result.is_err() {
+            break;
+        }
+    }
+    crate::app::set_ctx(prev);
+    result
+}
+
+// After a change goes live, server errors in the next minutes undo it too.
+struct Watch {
+    id: String,
+    user: i64,
+    since: std::time::Instant,
+    errors: u32,
+}
+static WATCH: parking_lot::Mutex<Option<Watch>> = parking_lot::Mutex::new(None);
+const WATCH_FOR: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+const WATCH_ERRORS: u32 = 3;
+
+fn watch(id: &str, user: i64) {
+    *WATCH.lock() = Some(Watch { id: id.to_string(), user, since: std::time::Instant::now(), errors: 0 });
+}
+
+/// Called for every response: repeated 5xx errors soon after a change roll it back.
+pub fn record_status(app: &App, status: u16) {
+    if status < 500 {
+        return;
+    }
+    let target = {
+        let mut w = WATCH.lock();
+        match w.as_mut() {
+            Some(x) if x.since.elapsed() < WATCH_FOR => {
+                x.errors += 1;
+                if x.errors >= WATCH_ERRORS { w.take().map(|x| (x.id, x.user)) } else { None }
+            }
+            Some(_) => {
+                *w = None;
+                None
+            }
+            None => None,
+        }
+    };
+    if let Some((id, user)) = target {
+        if rollback(app, &id, user).is_ok() {
+            if let Some(mut c) = get(app, &id) {
+                c["result"] = json!(format!("Rolled back automatically: the site answered with server errors {WATCH_ERRORS} times after this change."));
+                c["auto_rolled_back"] = json!(true);
+                let _ = save(app, &c);
+                notify(app, &c);
+            }
+            audit(app, json!({"event": "auto_rollback", "change": id, "reason": "server errors"}));
+            app.log(&format!("change {id} rolled back automatically after repeated server errors"));
+        }
+    }
+}
+
+pub fn reject(app: &App, id: &str, user: i64, note: &str) -> Result<Value, String> {
+    let mut c = get(app, id).ok_or("No such change.")?;
+    if c["status"] != "pending" {
+        return Err("This change is no longer pending.".into());
+    }
+    c["status"] = json!("rejected");
+    c["decided_by"] = json!(user);
+    c["decided_at"] = json!(now());
+    if !note.is_empty() {
+        c["result"] = json!(note);
+    }
+    save(app, &c)?;
+    audit(app, json!({"event": "change_decided", "change": id, "status": "rejected", "user": user}));
+    notify(app, &c);
+    Ok(c)
+}
+
+/// Undo an applied change from its snapshot.
+pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
+    let mut c = get(app, id).ok_or("No such change.")?;
+    if c["status"] != "applied" {
+        return Err("Only applied changes can be rolled back.".into());
+    }
+    let undo = c["undo"].clone();
+    let res: Result<String, String> = (|| match c["kind"].as_str().unwrap_or("") {
+        "install" => {
+            let project = c["args"]["project"].as_str().unwrap_or("");
+            let kind = undo["kind"].as_str().unwrap_or("plugin");
+            let target = target_dir(app, kind, project);
+            if kind == "plugin" && app.plugins.is_active(project) {
+                app.plugins.deactivate(app, project);
+            }
+            if kind == "theme" && app.opt("stylesheet") == project {
+                let prev = undo["prev_theme"].as_str().unwrap_or(crate::themes::DEFAULT_THEME);
+                let prev = if prev == project && undo["existed"] != json!(true) { crate::themes::DEFAULT_THEME } else { prev };
+                let _ = crate::themes::switch(app, prev);
+            }
+            if target.exists() {
+                std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+            }
+            if undo["existed"] == json!(true) {
+                copy_tree(&snapshot_dir(app, id), &target)?;
+                if kind == "plugin" && undo["plugin_was_active"] == json!(true) {
+                    let _ = app.plugins.activate(app, project);
+                }
+                if kind == "theme" && undo["prev_theme"].as_str() == Some(project) {
+                    let _ = crate::themes::switch(app, project);
+                }
+                Ok(format!("Restored the previous “{project}”."))
+            } else {
+                Ok(format!("Removed “{project}”."))
+            }
+        }
+        "skill" => {
+            let name = undo["name"].as_str().unwrap_or("");
+            match undo["prev"].as_str() {
+                Some(prev) => {
+                    let (n, d, b) = crate::ai::skills::parse(prev).ok_or("The previous version can't be read.")?;
+                    crate::ai::skills::save(app, &n, &d, &b)?;
+                    Ok("Restored the previous version of the skill.".into())
+                }
+                None => {
+                    crate::ai::skills::delete(app, name);
+                    Ok("Removed the skill.".into())
+                }
+            }
+        }
+        "activate_theme" => {
+            crate::themes::switch(app, undo["prev_theme"].as_str().unwrap_or(crate::themes::DEFAULT_THEME))?;
+            Ok("Switched back to the previous theme.".into())
+        }
+        "activate_plugin" => {
+            app.plugins.deactivate(app, c["args"]["slug"].as_str().unwrap_or(""));
+            Ok("Deactivated the plugin again.".into())
+        }
+        "deactivate_plugin" => {
+            app.plugins.activate(app, c["args"]["slug"].as_str().unwrap_or(""))?;
+            Ok("Activated the plugin again.".into())
+        }
+        "update_content" | "publish_content" => {
+            crate::app::set_current_user(user);
+            app.save_post(PostInput {
+                id: undo["id"].as_i64().unwrap_or(0),
+                title: undo["title"].as_str().map(String::from),
+                content: undo["content"].as_str().map(String::from),
+                excerpt: undo["excerpt"].as_str().map(String::from),
+                status: undo["status"].as_str().map(String::from),
+                ..Default::default()
+            })?;
+            Ok("Restored the previous version.".into())
+        }
+        _ => Err("This change can't be rolled back.".into()),
+    })();
+    let msg = res?;
+    c["status"] = json!("rolled_back");
+    c["rolled_back_by"] = json!(user);
+    c["rolled_back_at"] = json!(now());
+    c["result"] = json!(msg);
+    save(app, &c)?;
+    audit(app, json!({"event": "change_rolled_back", "change": id, "user": user}));
+    notify(app, &c);
+    Ok(c)
+}
+
+fn notify(app: &App, c: &Value) {
+    let conv = c["conversation"].as_str().unwrap_or("");
+    if conv.is_empty() {
+        return;
+    }
+    let text = format!("Change {} ({}) was {}: {}", c["id"].as_str().unwrap_or(""), c["summary"].as_str().unwrap_or(""), c["status"].as_str().unwrap_or("").replace('_', " "), c["result"].as_str().unwrap_or(""));
+    crate::ai::agent::note(app, conv, "change", &text, json!({"change": c["id"], "status": c["status"]}));
+}
+
+// ------------------------------------------------------------------ diffs
+
+/// A unified-style line diff (LCS), for review screens.
+pub fn line_diff(old: &str, new: &str) -> String {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    if a.len() * b.len() > 4_000_000 {
+        return format!("(large change: {} → {} lines)\n", a.len(), b.len());
+    }
+    let (n, m) = (a.len(), b.len());
+    let mut dp = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if a[i] == b[j] { dp[i + 1][j + 1] + 1 } else { dp[i + 1][j].max(dp[i][j + 1]) };
+        }
+    }
+    let mut ops: Vec<(char, &str)> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if a[i] == b[j] {
+            ops.push((' ', a[i]));
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            ops.push(('-', a[i]));
+            i += 1;
+        } else {
+            ops.push(('+', b[j]));
+            j += 1;
+        }
+    }
+    ops.extend(a[i..].iter().map(|l| ('-', *l)));
+    ops.extend(b[j..].iter().map(|l| ('+', *l)));
+    // Keep 2 lines of context around changes.
+    let mut out = String::new();
+    let changed: Vec<bool> = ops.iter().map(|o| o.0 != ' ').collect();
+    let mut last_shown: Option<usize> = None;
+    for (k, (op, line)) in ops.iter().enumerate() {
+        let near = (k.saturating_sub(2)..=(k + 2).min(ops.len().saturating_sub(1))).any(|x| changed[x]);
+        if near {
+            if let Some(l) = last_shown {
+                if k > l + 1 {
+                    out.push_str("@@\n");
+                }
+            }
+            out.push(*op);
+            out.push(' ');
+            out.push_str(line);
+            out.push('\n');
+            last_shown = Some(k);
+        }
+    }
+    out
+}
+
+/// What installing `new` over `old` changes, file by file.
+pub fn dir_diff(old: &Path, new: &Path) -> String {
+    let olds = if old.exists() { workspace::walk(old, 5000) } else { vec![] };
+    let news = workspace::walk(new, 5000);
+    let mut out = String::new();
+    for (rel, _) in &news {
+        let o = old.join(rel);
+        let nn = new.join(rel);
+        let nt = std::fs::read_to_string(&nn).ok();
+        if !o.exists() {
+            match nt {
+                Some(t) if workspace::is_text_path(&nn) => {
+                    out.push_str(&format!("=== added {rel}\n"));
+                    for l in t.lines().take(400) {
+                        out.push_str("+ ");
+                        out.push_str(l);
+                        out.push('\n');
+                    }
+                }
+                _ => out.push_str(&format!("=== added {rel} (binary)\n")),
+            }
+        } else {
+            let ot = std::fs::read_to_string(&o).ok();
+            match (ot, nt) {
+                (Some(a), Some(b)) if a != b => {
+                    out.push_str(&format!("=== changed {rel}\n"));
+                    out.push_str(&line_diff(&a, &b));
+                }
+                (None, None) => {
+                    if std::fs::read(&o).ok() != std::fs::read(&nn).ok() {
+                        out.push_str(&format!("=== changed {rel} (binary)\n"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if out.len() > 300_000 {
+            out.push_str("… (diff truncated)\n");
+            return out;
+        }
+    }
+    for (rel, _) in &olds {
+        if !new.join(rel).exists() {
+            out.push_str(&format!("=== removed {rel}\n"));
+        }
+    }
+    if out.is_empty() {
+        out.push_str("(no file changes)\n");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn diff_marks_changes() {
+        let d = super::line_diff("a\nb\nc", "a\nB\nc");
+        assert!(d.contains("- b") && d.contains("+ B"));
+    }
+}

@@ -1,0 +1,494 @@
+//! Model providers behind one interface. A conversation is kept in a neutral shape:
+//!
+//! * `{"role":"user","text":…}`
+//! * `{"role":"assistant","text":…,"calls":[{"id","name","args"}],"raw":{"kind","content"}}`
+//! * `{"role":"tool","results":[{"id","name","content","is_error"}]}`
+//!
+//! Each adapter turns that into its API's format. `raw` keeps the provider's own reply (for
+//! example Claude's thinking blocks or Gemini's thought signatures), replayed unchanged when the
+//! next request goes to the same kind of provider.
+
+use crate::ai::Provider;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+pub struct Reply {
+    pub text: String,
+    pub calls: Vec<Value>,
+    pub raw: Value,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub stop: String,
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout_read(Duration::from_secs(600)).timeout_write(Duration::from_secs(60)).build()
+}
+
+/// Send a streaming request and rebuild the provider's ordinary (non-streaming) response from
+/// the server-sent events, calling `on_text` with each piece of reply text as it arrives.
+/// A server that answers with plain JSON instead (no streaming support) works too.
+fn post_stream(req: ureq::Request, body: &Value, kind: &str, on_text: &mut dyn FnMut(&str, bool)) -> Result<Value, String> {
+    let resp = match req.send_json(body.clone()) {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => {
+            let text = r.into_string().unwrap_or_default();
+            let msg = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| v.pointer("/error/message").and_then(|m| m.as_str()).map(String::from).or_else(|| v.get("message").and_then(|m| m.as_str()).map(String::from)))
+                .unwrap_or_else(|| text.chars().take(400).collect());
+            return Err(format!("Provider error {code}: {msg}"));
+        }
+        Err(e) => return Err(format!("Could not reach the provider: {e}")),
+    };
+    if !resp.content_type().contains("event-stream") {
+        let v: Value = resp.into_json().map_err(|e| format!("Unreadable reply from the provider: {e}"))?;
+        if kind == "gemini" {
+            if let Some(a) = v.as_array() {
+                return Ok(a.last().cloned().unwrap_or(Value::Null));
+            }
+        }
+        return Ok(v);
+    }
+    let mut acc = Accum::new(kind);
+    let reader = std::io::BufReader::new(resp.into_reader());
+    let mut data = String::new();
+    use std::io::BufRead;
+    for line in reader.lines() {
+        let line = line.map_err(|e| format!("The stream broke off: {e}"))?;
+        if line.is_empty() {
+            if !data.is_empty() {
+                if data.trim() != "[DONE]" {
+                    if let Ok(ev) = serde_json::from_str::<Value>(&data) {
+                        acc.feed(&ev, on_text)?;
+                    }
+                }
+                data.clear();
+            }
+            continue;
+        }
+        if let Some(d) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(d.trim_start());
+        }
+    }
+    if !data.is_empty() && data.trim() != "[DONE]" {
+        if let Ok(ev) = serde_json::from_str::<Value>(&data) {
+            acc.feed(&ev, on_text)?;
+        }
+    }
+    Ok(acc.finish())
+}
+
+/// Rebuilds a full response from streamed events.
+struct Accum {
+    kind: String,
+    v: Value,
+    json_parts: std::collections::HashMap<usize, String>,
+}
+
+impl Accum {
+    fn new(kind: &str) -> Accum {
+        let v = match kind {
+            "anthropic" => json!({"content": [], "usage": {}}),
+            "gemini" => json!({"candidates": [{"content": {"parts": []}}]}),
+            _ => json!({"choices": [{"message": {"content": "", "tool_calls": []}}]}),
+        };
+        Accum { kind: kind.into(), v, json_parts: Default::default() }
+    }
+
+    fn feed(&mut self, ev: &Value, on_text: &mut dyn FnMut(&str, bool)) -> Result<(), String> {
+        match self.kind.as_str() {
+            "anthropic" => match ev["type"].as_str() {
+                Some("message_start") => {
+                    self.v["usage"] = ev.pointer("/message/usage").cloned().unwrap_or(json!({}));
+                }
+                Some("content_block_start") => {
+                    let mut b = ev["content_block"].clone();
+                    if b["type"] == "tool_use" {
+                        b["input"] = json!({});
+                    }
+                    self.v["content"].as_array_mut().unwrap().push(b);
+                }
+                Some("content_block_delta") => {
+                    let i = ev["index"].as_u64().unwrap_or(0) as usize;
+                    let d = &ev["delta"];
+                    let blocks = self.v["content"].as_array_mut().unwrap();
+                    let Some(b) = blocks.get_mut(i) else { return Ok(()) };
+                    match d["type"].as_str() {
+                        Some("text_delta") => {
+                            let t = d["text"].as_str().unwrap_or("");
+                            on_text(t, false);
+                            b["text"] = json!(format!("{}{t}", b["text"].as_str().unwrap_or("")));
+                        }
+                        Some("thinking_delta") => {
+                            let t = d["thinking"].as_str().unwrap_or("");
+                            on_text(t, true);
+                            b["thinking"] = json!(format!("{}{t}", b["thinking"].as_str().unwrap_or("")));
+                        }
+                        Some("signature_delta") => b["signature"] = d["signature"].clone(),
+                        Some("input_json_delta") => self.json_parts.entry(i).or_default().push_str(d["partial_json"].as_str().unwrap_or("")),
+                        _ => {}
+                    }
+                }
+                Some("content_block_stop") => {
+                    let i = ev["index"].as_u64().unwrap_or(0) as usize;
+                    if let Some(raw) = self.json_parts.remove(&i) {
+                        let input = if raw.trim().is_empty() { json!({}) } else { serde_json::from_str(&raw).unwrap_or_else(|_| json!({"_invalid_json": raw})) };
+                        if let Some(b) = self.v["content"].as_array_mut().unwrap().get_mut(i) {
+                            b["input"] = input;
+                        }
+                    }
+                }
+                Some("message_delta") => {
+                    if let Some(r) = ev.pointer("/delta/stop_reason") {
+                        self.v["stop_reason"] = r.clone();
+                    }
+                    if let Some(sd) = ev.pointer("/delta/stop_details") {
+                        self.v["stop_details"] = sd.clone();
+                    }
+                    if let Some(o) = ev.pointer("/usage/output_tokens") {
+                        self.v["usage"]["output_tokens"] = o.clone();
+                    }
+                }
+                Some("error") => return Err(format!("Provider error: {}", ev.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("stream error"))),
+                _ => {}
+            },
+            "gemini" => {
+                for part in ev.pointer("/candidates/0/content/parts").and_then(|p| p.as_array()).into_iter().flatten() {
+                    if let Some(t) = part["text"].as_str() {
+                        on_text(t, part["thought"] == json!(true));
+                    }
+                    self.v["candidates"][0]["content"]["parts"].as_array_mut().unwrap().push(part.clone());
+                }
+                if let Some(r) = ev.pointer("/candidates/0/finishReason") {
+                    self.v["candidates"][0]["finishReason"] = r.clone();
+                }
+                for k in ["usageMetadata", "promptFeedback"] {
+                    if let Some(x) = ev.get(k) {
+                        self.v[k] = x.clone();
+                    }
+                }
+            }
+            _ => {
+                if let Some(u) = ev.get("usage").filter(|u| !u.is_null()) {
+                    self.v["usage"] = u.clone();
+                }
+                let Some(ch) = ev.pointer("/choices/0") else { return Ok(()) };
+                let d = &ch["delta"];
+                if let Some(t) = d["reasoning_content"].as_str().or(d["reasoning"].as_str()) {
+                    on_text(t, true);
+                }
+                if let Some(t) = d["content"].as_str() {
+                    on_text(t, false);
+                    let m = &mut self.v["choices"][0]["message"];
+                    m["content"] = json!(format!("{}{t}", m["content"].as_str().unwrap_or("")));
+                }
+                for tc in d["tool_calls"].as_array().into_iter().flatten() {
+                    let i = tc["index"].as_u64().unwrap_or(0) as usize;
+                    let calls = self.v["choices"][0]["message"]["tool_calls"].as_array_mut().unwrap();
+                    while calls.len() <= i {
+                        calls.push(json!({"id": "", "type": "function", "function": {"name": "", "arguments": ""}}));
+                    }
+                    let c = &mut calls[i];
+                    if let Some(id) = tc["id"].as_str() {
+                        c["id"] = json!(id);
+                    }
+                    if let Some(n) = tc.pointer("/function/name").and_then(|x| x.as_str()) {
+                        c["function"]["name"] = json!(format!("{}{n}", c["function"]["name"].as_str().unwrap_or("")));
+                    }
+                    if let Some(a) = tc.pointer("/function/arguments").and_then(|x| x.as_str()) {
+                        c["function"]["arguments"] = json!(format!("{}{a}", c["function"]["arguments"].as_str().unwrap_or("")));
+                    }
+                }
+                if let Some(r) = ch.get("finish_reason").filter(|r| !r.is_null()) {
+                    self.v["choices"][0]["finish_reason"] = r.clone();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Value {
+        if self.kind == "openai" || self.kind == "compatible" || !matches!(self.kind.as_str(), "anthropic" | "gemini") {
+            let empty = self.v["choices"][0]["message"]["tool_calls"].as_array().is_some_and(|a| a.is_empty());
+            if empty {
+                self.v["choices"][0]["message"].as_object_mut().unwrap().remove("tool_calls");
+            }
+        }
+        self.v
+    }
+}
+
+/// One model turn: system prompt, history, tool definitions (`{name, description, schema}`).
+/// `on_text` receives the reply text as it streams in.
+pub fn chat(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Value], tools: &[Value], on_text: &mut dyn FnMut(&str, bool)) -> Result<Reply, String> {
+    match p.kind.as_str() {
+        "anthropic" => anthropic(p, model, effort, system, msgs, tools, on_text),
+        "gemini" => gemini(p, model, system, msgs, tools, on_text),
+        "openai" | "compatible" => openai(p, model, system, msgs, tools, on_text),
+        k if crate::ai::is_cli(k) => Err("Command-line agents run through their own loop.".into()),
+        other => Err(format!("Unknown provider kind “{other}”.")),
+    }
+}
+
+fn base(p: &Provider) -> String {
+    let b = if p.base_url.trim().is_empty() { crate::ai::default_base_url(&p.kind).to_string() } else { p.base_url.trim().to_string() };
+    b.trim_end_matches('/').to_string()
+}
+
+fn call_id() -> String {
+    format!("call_{}", crate::util::random_token(12))
+}
+
+// ------------------------------------------------------------------ Claude
+
+fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Value], tools: &[Value], on_text: &mut dyn FnMut(&str, bool)) -> Result<Reply, String> {
+    let mut messages = Vec::new();
+    for m in msgs {
+        match m["role"].as_str() {
+            Some("user") => messages.push(json!({"role": "user", "content": m["text"].as_str().unwrap_or("")})),
+            Some("assistant") => {
+                if m["raw"]["kind"] == "anthropic" {
+                    messages.push(json!({"role": "assistant", "content": m["raw"]["content"]}));
+                } else {
+                    let mut content = Vec::new();
+                    if let Some(t) = m["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                        content.push(json!({"type": "text", "text": t}));
+                    }
+                    for c in m["calls"].as_array().into_iter().flatten() {
+                        content.push(json!({"type": "tool_use", "id": c["id"], "name": c["name"], "input": c["args"]}));
+                    }
+                    if content.is_empty() {
+                        content.push(json!({"type": "text", "text": "…"}));
+                    }
+                    messages.push(json!({"role": "assistant", "content": content}));
+                }
+            }
+            Some("tool") => {
+                // All results of one turn go back in a single user message.
+                let content: Vec<Value> = m["results"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|r| json!({"type": "tool_result", "tool_use_id": r["id"], "content": r["content"].as_str().unwrap_or(""), "is_error": r["is_error"].as_bool().unwrap_or(false)}))
+                    .collect();
+                messages.push(json!({"role": "user", "content": content}));
+            }
+            _ => {}
+        }
+    }
+    let tools: Vec<Value> = tools.iter().map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["schema"]})).collect();
+    let mut body = json!({"model": model, "max_tokens": 64000, "stream": true, "system": system, "messages": messages});
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
+    }
+    if !effort.is_empty() {
+        body["output_config"] = json!({"effort": effort});
+    }
+    // Stream a readable summary of the model's thinking, so the chat can show what it is doing.
+    if ["-5", "-4-6", "-4-7", "-4-8"].iter().any(|v| model.contains(v)) && !model.contains("haiku-4") {
+        body["thinking"] = json!({"type": "adaptive", "display": "summarized"});
+    }
+    let mut req = agent().post(&format!("{}/v1/messages", base(p))).set("x-api-key", &p.api_key).set("anthropic-version", "2023-06-01").set("content-type", "application/json");
+    // Refusal fallbacks: if the model declines, the API retries on a fallback model.
+    if ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5"].contains(&model) {
+        body["fallbacks"] = json!("default");
+        req = req.set("anthropic-beta", "server-side-fallback-2026-07-01");
+    }
+    let v = post_stream(req, &body, "anthropic", on_text)?;
+    let content = v["content"].as_array().cloned().unwrap_or_default();
+    let mut text = String::new();
+    let mut calls = Vec::new();
+    let mut had_fallback = false;
+    for b in &content {
+        match b["type"].as_str() {
+            Some("text") => text.push_str(b["text"].as_str().unwrap_or("")),
+            Some("tool_use") => calls.push(json!({"id": b["id"], "name": b["name"], "args": b["input"]})),
+            Some("fallback") => had_fallback = true,
+            _ => {}
+        }
+    }
+    let stop = v["stop_reason"].as_str().unwrap_or("").to_string();
+    if stop == "refusal" && text.is_empty() {
+        text = format!("(The model declined this request{}.)", v.pointer("/stop_details/explanation").and_then(|e| e.as_str()).map(|e| format!(": {e}")).unwrap_or_default());
+    }
+    let raw = if had_fallback || stop == "refusal" { Value::Null } else { json!({"kind": "anthropic", "content": content}) };
+    Ok(Reply {
+        text,
+        calls,
+        raw,
+        tokens_in: v.pointer("/usage/input_tokens").and_then(|x| x.as_u64()).unwrap_or(0) + v.pointer("/usage/cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+        tokens_out: v.pointer("/usage/output_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+        stop,
+    })
+}
+
+// ------------------------------------------------------------------ OpenAI & compatible
+
+fn openai(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Value], on_text: &mut dyn FnMut(&str, bool)) -> Result<Reply, String> {
+    let mut messages = vec![json!({"role": "system", "content": system})];
+    for m in msgs {
+        match m["role"].as_str() {
+            Some("user") => messages.push(json!({"role": "user", "content": m["text"]})),
+            Some("assistant") => {
+                let calls: Vec<Value> = m["calls"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|c| json!({"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"].to_string()}}))
+                    .collect();
+                let mut a = json!({"role": "assistant", "content": m["text"].as_str().unwrap_or("")});
+                if !calls.is_empty() {
+                    a["tool_calls"] = json!(calls);
+                }
+                messages.push(a);
+            }
+            Some("tool") => {
+                for r in m["results"].as_array().into_iter().flatten() {
+                    let content = if r["is_error"].as_bool().unwrap_or(false) { format!("ERROR: {}", r["content"].as_str().unwrap_or("")) } else { r["content"].as_str().unwrap_or("").to_string() };
+                    messages.push(json!({"role": "tool", "tool_call_id": r["id"], "content": content}));
+                }
+            }
+            _ => {}
+        }
+    }
+    let tools: Vec<Value> = tools.iter().map(|t| json!({"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["schema"]}})).collect();
+    let mut body = json!({"model": model, "messages": messages, "stream": true, "stream_options": {"include_usage": true}});
+    if !tools.is_empty() {
+        body["tools"] = json!(tools);
+    }
+    let mut req = agent().post(&format!("{}/chat/completions", base(p))).set("content-type", "application/json");
+    if !p.api_key.is_empty() {
+        req = req.set("authorization", &format!("Bearer {}", p.api_key));
+    }
+    let v = post_stream(req, &body, "openai", on_text)?;
+    let msg = &v["choices"][0]["message"];
+    let mut calls = Vec::new();
+    for c in msg["tool_calls"].as_array().into_iter().flatten() {
+        let args_s = c["function"]["arguments"].as_str().unwrap_or("{}");
+        let args = serde_json::from_str::<Value>(args_s).unwrap_or_else(|_| json!({"_invalid_json": args_s}));
+        let id = c["id"].as_str().map(String::from).unwrap_or_else(call_id);
+        calls.push(json!({"id": id, "name": c["function"]["name"], "args": args}));
+    }
+    Ok(Reply {
+        text: msg["content"].as_str().unwrap_or("").to_string(),
+        calls,
+        raw: Value::Null,
+        tokens_in: v.pointer("/usage/prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+        tokens_out: v.pointer("/usage/completion_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+        stop: v["choices"][0]["finish_reason"].as_str().unwrap_or("").to_string(),
+    })
+}
+
+// ------------------------------------------------------------------ Gemini
+
+/// Gemini accepts a subset of JSON Schema; drop what it rejects.
+fn gemini_schema(s: &Value) -> Option<Value> {
+    let props = s.get("properties").and_then(|p| p.as_object())?;
+    if props.is_empty() {
+        return None;
+    }
+    let mut out = serde_json::Map::new();
+    for (k, v) in props {
+        let mut p = serde_json::Map::new();
+        for key in ["type", "description", "enum"] {
+            if let Some(x) = v.get(key) {
+                p.insert(key.into(), x.clone());
+            }
+        }
+        out.insert(k.clone(), Value::Object(p));
+    }
+    Some(json!({"type": "object", "properties": out, "required": s.get("required").cloned().unwrap_or(json!([]))}))
+}
+
+fn gemini(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Value], on_text: &mut dyn FnMut(&str, bool)) -> Result<Reply, String> {
+    let mut contents = Vec::new();
+    for m in msgs {
+        match m["role"].as_str() {
+            Some("user") => contents.push(json!({"role": "user", "parts": [{"text": m["text"]}]})),
+            Some("assistant") => {
+                if m["raw"]["kind"] == "gemini" {
+                    contents.push(json!({"role": "model", "parts": m["raw"]["content"]}));
+                } else {
+                    let mut parts = Vec::new();
+                    if let Some(t) = m["text"].as_str().filter(|t| !t.is_empty()) {
+                        parts.push(json!({"text": t}));
+                    }
+                    for c in m["calls"].as_array().into_iter().flatten() {
+                        parts.push(json!({"functionCall": {"name": c["name"], "args": c["args"]}}));
+                    }
+                    if parts.is_empty() {
+                        parts.push(json!({"text": "…"}));
+                    }
+                    contents.push(json!({"role": "model", "parts": parts}));
+                }
+            }
+            Some("tool") => {
+                let parts: Vec<Value> = m["results"].as_array().into_iter().flatten().map(|r| json!({"functionResponse": {"name": r["name"], "response": {"result": r["content"], "is_error": r["is_error"]}}})).collect();
+                contents.push(json!({"role": "user", "parts": parts}));
+            }
+            _ => {}
+        }
+    }
+    let decls: Vec<Value> = tools
+        .iter()
+        .map(|t| {
+            let mut d = json!({"name": t["name"], "description": t["description"]});
+            if let Some(s) = gemini_schema(&t["schema"]) {
+                d["parameters"] = s;
+            }
+            d
+        })
+        .collect();
+    let mut body = json!({"systemInstruction": {"parts": [{"text": system}]}, "contents": contents, "generationConfig": {"thinkingConfig": {"includeThoughts": true}}});
+    if !decls.is_empty() {
+        body["tools"] = json!([{"functionDeclarations": decls}]);
+    }
+    let req = agent().post(&format!("{}/models/{}:streamGenerateContent?alt=sse", base(p), model)).set("x-goog-api-key", &p.api_key).set("content-type", "application/json");
+    let v = post_stream(req, &body, "gemini", on_text)?;
+    let parts = v.pointer("/candidates/0/content/parts").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let mut text = String::new();
+    let mut calls = Vec::new();
+    for part in &parts {
+        if let Some(t) = part["text"].as_str() {
+            if part["thought"] != json!(true) {
+                text.push_str(t);
+            }
+        }
+        if let Some(fc) = part.get("functionCall") {
+            calls.push(json!({"id": fc.get("id").and_then(|i| i.as_str()).map(String::from).unwrap_or_else(call_id), "name": fc["name"], "args": fc.get("args").cloned().unwrap_or(json!({}))}));
+        }
+    }
+    if parts.is_empty() {
+        if let Some(r) = v.pointer("/promptFeedback/blockReason").and_then(|x| x.as_str()) {
+            text = format!("(The model declined this request: {r}.)");
+        }
+    }
+    Ok(Reply {
+        text,
+        calls,
+        raw: if parts.is_empty() { Value::Null } else { json!({"kind": "gemini", "content": parts}) },
+        tokens_in: v.pointer("/usageMetadata/promptTokenCount").and_then(|x| x.as_u64()).unwrap_or(0),
+        tokens_out: v.pointer("/usageMetadata/candidatesTokenCount").and_then(|x| x.as_u64()).unwrap_or(0),
+        stop: v.pointer("/candidates/0/finishReason").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+    })
+}
+
+/// A tiny request to check a provider works (the setup screen's “Test” button).
+pub fn test(p: &Provider, model: &str) -> Result<String, String> {
+    if crate::ai::is_cli(&p.kind) {
+        let name = match p.kind.as_str() {
+            "gemini-cli" => "gemini",
+            "codex-cli" => "codex",
+            _ => "claude",
+        };
+        let bin = if p.command.is_empty() { crate::ai::which(name).ok_or(format!("The `{name}` command was not found on this server."))? } else { p.command.clone() };
+        let out = std::process::Command::new(&bin).arg("--version").output().map_err(|e| format!("Could not run {bin}: {e}"))?;
+        return Ok(format!("Found {}", String::from_utf8_lossy(&out.stdout).trim()));
+    }
+    let r = chat(p, model, "", "Reply with the single word: ready", &[json!({"role": "user", "text": "Are you there?"})], &[], &mut |_, _| {})?;
+    Ok(format!("{model} answered: {}", r.text.chars().take(80).collect::<String>()))
+}

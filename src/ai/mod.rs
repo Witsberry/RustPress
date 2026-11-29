@@ -1,0 +1,410 @@
+//! AI agents: providers (Claude, OpenAI, Gemini, any OpenAI-compatible endpoint, or a
+//! command-line agent such as Claude Code), agents built from them, conversations, and the
+//! guarded tools agents use to work on the site.
+//!
+//! Guard rails, in one place:
+//! * Only administrators (`manage_options`) run agents, and an agent acts as that user.
+//! * Agents write only inside `rp-content/ai-workspace/<project>/` (see `workspace`).
+//! * Anything that changes the live site (install, activate, publish, edit content) becomes a
+//!   *change* that a person approves; every applied change can be rolled back.
+//! * Core is compiled Rust and config, database and other plugins are out of reach of the tools.
+//! * Every tool call is written to an audit log; a daily token limit stops runaway agents.
+
+pub mod admin;
+pub mod agent;
+pub mod changes;
+pub mod check;
+pub mod mcp;
+pub mod providers;
+pub mod rest;
+pub mod schedule;
+pub mod skills;
+pub mod tools;
+pub mod workspace;
+
+use crate::app::{App, AppRef};
+use base64::Engine;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+static APP: OnceLock<AppRef> = OnceLock::new();
+
+/// Remember the running app so agents can work in background threads.
+pub fn init(app: &AppRef) {
+    if APP.set(app.clone()).is_ok() {
+        schedule::register(app);
+    }
+}
+
+pub fn app_ref() -> Option<AppRef> {
+    APP.get().cloned()
+}
+
+pub fn ai_dir(app: &App) -> PathBuf {
+    app.cfg.content_path().join("ai")
+}
+
+pub fn now() -> String {
+    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+pub fn new_id(prefix: &str) -> String {
+    format!("{prefix}{}{}", chrono::Utc::now().format("%y%m%d%H%M%S"), crate::util::random_token(6).to_lowercase())
+}
+
+/// Write a file atomically (temp file + rename), creating folders as needed.
+pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension(format!("tmp{}", crate::util::random_token(4)));
+    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------------ configuration
+
+pub const PROVIDER_KINDS: &[(&str, &str)] = &[
+    ("anthropic", "Claude (Anthropic API)"),
+    ("openai", "OpenAI"),
+    ("gemini", "Google Gemini"),
+    ("compatible", "OpenAI-compatible (OpenRouter, Groq, Ollama, LM Studio…)"),
+    ("claude-cli", "Claude Code CLI (no API key)"),
+    ("gemini-cli", "Gemini CLI (no API key, beta)"),
+    ("codex-cli", "Codex CLI (no API key, beta)"),
+];
+
+pub fn default_models(kind: &str) -> Vec<&'static str> {
+    match kind {
+        "anthropic" => vec!["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
+        "openai" => vec!["gpt-5", "gpt-5-mini"],
+        "gemini" => vec!["gemini-2.5-pro", "gemini-2.5-flash"],
+        "claude-cli" => vec!["opus", "sonnet", "haiku"],
+        "gemini-cli" => vec!["gemini-2.5-pro", "gemini-2.5-flash"],
+        "codex-cli" => vec!["gpt-5-codex", "gpt-5"],
+        _ => vec![],
+    }
+}
+
+/// Providers that are command-line agents running their own loop.
+pub fn is_cli(kind: &str) -> bool {
+    kind.ends_with("-cli")
+}
+
+pub fn default_base_url(kind: &str) -> &'static str {
+    match kind {
+        "anthropic" => "https://api.anthropic.com",
+        "openai" => "https://api.openai.com/v1",
+        "gemini" => "https://generativelanguage.googleapis.com/v1beta",
+        "compatible" => "http://127.0.0.1:11434/v1",
+        _ => "",
+    }
+}
+
+/// What an agent may do. Each ability unlocks a group of tools.
+pub const ABILITIES: &[(&str, &str, &str)] = &[
+    ("site", "Read the site", "Settings overview, posts and pages, installed themes and plugins."),
+    ("content", "Write content", "Create drafts. Editing or publishing existing content needs your approval."),
+    ("code", "Build themes & plugins", "Create and edit projects in its own workspace, read installed code and uploaded WordPress themes/plugins."),
+    ("review", "Review code", "Read projects, run checks and previews, report problems — never changes anything. Builders must get a review from every reviewer before proposing an install."),
+    ("deploy", "Propose installs", "Ask to install or activate what it built. You approve each one, and can roll it back."),
+];
+
+#[derive(Clone, Debug, Default)]
+pub struct Provider {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub models: Vec<String>,
+    pub command: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Agent {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub provider: String,
+    pub model: String,
+    pub fallback_provider: String,
+    pub fallback_model: String,
+    pub instructions: String,
+    pub abilities: Vec<String>,
+    pub effort: String,
+    pub max_steps: u32,
+    /// Skills always loaded into this agent's instructions.
+    pub skills: Vec<String>,
+}
+
+fn s(v: &Value, k: &str) -> String {
+    v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
+}
+
+fn strs(v: &Value, k: &str) -> Vec<String> {
+    v.get(k).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
+pub fn config(app: &App) -> Value {
+    let v = app.opt_json("rp_ai");
+    if v.is_object() { v } else { json!({"providers": [], "agents": [], "settings": {}}) }
+}
+
+pub fn save_config(app: &App, v: &Value) {
+    app.update_option_json("rp_ai", v);
+}
+
+pub fn providers(app: &App) -> Vec<Provider> {
+    let c = config(app);
+    c["providers"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|p| Provider {
+                    id: s(p, "id"),
+                    name: s(p, "name"),
+                    kind: s(p, "kind"),
+                    base_url: s(p, "base_url"),
+                    api_key: decrypt(app, &s(p, "key")).unwrap_or_default(),
+                    models: strs(p, "models"),
+                    command: s(p, "command"),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn provider(app: &App, id: &str) -> Option<Provider> {
+    providers(app).into_iter().find(|p| p.id == id)
+}
+
+pub fn agents(app: &App) -> Vec<Agent> {
+    let c = config(app);
+    c["agents"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|x| Agent {
+                    id: s(x, "id"),
+                    name: s(x, "name"),
+                    description: s(x, "description"),
+                    provider: s(x, "provider"),
+                    model: s(x, "model"),
+                    fallback_provider: s(x, "fallback_provider"),
+                    fallback_model: s(x, "fallback_model"),
+                    instructions: s(x, "instructions"),
+                    abilities: strs(x, "abilities"),
+                    effort: s(x, "effort"),
+                    max_steps: x.get("max_steps").and_then(|m| m.as_u64()).unwrap_or(30).clamp(1, 100) as u32,
+                    skills: strs(x, "skills"),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn agent(app: &App, id: &str) -> Option<Agent> {
+    agents(app).into_iter().find(|a| a.id == id)
+}
+
+/// Skills pinned to the ready-made agents.
+pub fn preset_skills(name: &str) -> Vec<&'static str> {
+    match name {
+        "Site Builder" => vec!["design-taste"],
+        "Theme Designer" => vec!["design-taste", "responsive-layout", "accessibility"],
+        "Plugin Developer" => vec!["secure-plugins", "web-performance"],
+        "Content Writer" => vec!["copywriting", "seo"],
+        "Security Reviewer" => vec!["secure-plugins"],
+        "QA Tester" => vec!["accessibility", "web-performance"],
+        "WordPress Migrator" => vec!["wordpress-migration", "design-taste"],
+        _ => vec![],
+    }
+}
+
+/// Ready-made agents offered on the setup screen.
+pub fn presets() -> Vec<(&'static str, &'static str, &'static str, Vec<&'static str>)> {
+    vec![
+        ("Site Builder", "Plans and builds whole features: themes, plugins and content.", "You are the site builder for this RustPress site. Understand what the owner wants, look at the site first, then build it in your workspace and propose the install. Keep changes small and explain them in plain language.", vec!["site", "content", "code", "deploy"]),
+        ("Theme Designer", "Designs and customizes themes.", "You design RustPress themes. Start from the active theme or the starter, keep markup accessible and responsive, and preview before proposing an install.", vec!["site", "code", "deploy"]),
+        ("Plugin Developer", "Writes plugins in PHP or JavaScript.", "You write RustPress plugins. Before building one, ask the owner (ask_owner) which language to use — PHP, JavaScript, Python or Rust/WebAssembly — and mark the one that suits the job best. Prefer small plugins, declare the fewest permissions, and never touch other plugins.", vec!["site", "code", "deploy"]),
+        ("Content Writer", "Drafts posts and pages.", "You write clear, friendly content for this site in its voice. Save work as drafts; the owner publishes.", vec!["site", "content"]),
+        ("Product Owner", "Decides what is worth building and why, with you.", "You are the product owner / business analyst for this site. For each request: look at the site (purpose, audience, content, what is installed), judge whether the feature fits and what would serve visitors and the owner better, and ask the owner (ask_owner) the few questions that really change the outcome — audience, goal, must-haves, constraints — offering options with your recommendation. Then write a short spec: goal, user stories, acceptance criteria, out of scope. Hand it to the right builder with ask_agent, review their result against the criteria, and report back plainly. Never write code yourself.", vec!["site"]),
+        ("Security Reviewer", "Finds vulnerabilities in themes and plugins before they go live.", "You review RustPress themes and plugins for security. Run check_project, then read the code yourself: XSS (unescaped output), injection (SQL, shell, file paths), missing nonce/capability checks on forms and REST routes, unsafe deserialization, secrets in code, over-broad permissions, network calls. Report each finding as: severity (high/medium/low), file:line, problem, exact fix. Never change files; whoever asked fixes them.", vec!["site", "review"]),
+        ("QA Tester", "Tests what was built: renders, errors, edge cases.", "You test RustPress themes and plugins. Run check_project, preview themes on the home page, a post, a page, search and a missing page, and read the code for broken logic, edge cases (empty lists, long titles, no featured image), accessibility and mobile layout. Report concrete problems with file:line and the fix. Never change files.", vec!["site", "review"]),
+        ("WordPress Migrator", "Recreates uploaded WordPress themes and plugins natively.", "You recreate WordPress themes and plugins as native RustPress ones. Read the uploaded import, explain what it does, rebuild it in your workspace, and propose the install.", vec!["site", "code", "deploy"]),
+    ]
+}
+
+// ------------------------------------------------------------------ secrets
+
+fn secret_key(app: &App) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(format!("rustpress-ai-secrets|{}", app.cfg.secret_key).as_bytes()).to_vec()
+}
+
+fn keystream_block(key: &[u8], nonce: &[u8], i: u64) -> [u8; 32] {
+    use hmac::{Hmac, Mac};
+    let mut m = <Hmac<sha2::Sha256> as Mac>::new_from_slice(key).unwrap();
+    m.update(b"ks");
+    m.update(nonce);
+    m.update(&i.to_be_bytes());
+    m.finalize().into_bytes().into()
+}
+
+fn tag(key: &[u8], nonce: &[u8], ct: &[u8]) -> [u8; 32] {
+    use hmac::{Hmac, Mac};
+    let mut m = <Hmac<sha2::Sha256> as Mac>::new_from_slice(key).unwrap();
+    m.update(b"tag");
+    m.update(nonce);
+    m.update(ct);
+    m.finalize().into_bytes().into()
+}
+
+/// Encrypt an API key with the site's secret key (HMAC-SHA256 stream + tag), so a copy of
+/// the database alone doesn't leak provider keys.
+pub fn encrypt(app: &App, plain: &str) -> String {
+    if plain.is_empty() {
+        return String::new();
+    }
+    let key = secret_key(app);
+    let nonce: [u8; 16] = rand::random();
+    let mut ct = plain.as_bytes().to_vec();
+    for (i, chunk) in ct.chunks_mut(32).enumerate() {
+        let ks = keystream_block(&key, &nonce, i as u64);
+        for (b, k) in chunk.iter_mut().zip(ks.iter()) {
+            *b ^= k;
+        }
+    }
+    let t = tag(&key, &nonce, &ct);
+    let mut out = nonce.to_vec();
+    out.extend_from_slice(&ct);
+    out.extend_from_slice(&t[..16]);
+    format!("v1:{}", base64::engine::general_purpose::STANDARD.encode(out))
+}
+
+pub fn decrypt(app: &App, enc: &str) -> Option<String> {
+    let raw = base64::engine::general_purpose::STANDARD.decode(enc.strip_prefix("v1:")?).ok()?;
+    if raw.len() < 32 {
+        return None;
+    }
+    let key = secret_key(app);
+    let (nonce, rest) = raw.split_at(16);
+    let (ct, t) = rest.split_at(rest.len() - 16);
+    if tag(&key, nonce, ct)[..16] != *t {
+        return None;
+    }
+    let mut pt = ct.to_vec();
+    for (i, chunk) in pt.chunks_mut(32).enumerate() {
+        let ks = keystream_block(&key, nonce, i as u64);
+        for (b, k) in chunk.iter_mut().zip(ks.iter()) {
+            *b ^= k;
+        }
+    }
+    String::from_utf8(pt).ok()
+}
+
+pub fn mask(key: &str) -> String {
+    if key.is_empty() {
+        return String::new();
+    }
+    let tail: String = key.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    format!("••••{tail}")
+}
+
+// ------------------------------------------------------------------ usage & audit
+
+pub fn settings(app: &App) -> Value {
+    config(app)["settings"].clone()
+}
+
+pub fn daily_limit(app: &App) -> u64 {
+    settings(app).get("daily_token_limit").and_then(|v| v.as_u64()).unwrap_or(2_000_000)
+}
+
+pub fn tokens_today(app: &App) -> u64 {
+    let u = app.opt_json("rp_ai_usage");
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    u.get(&today).and_then(|v| v.as_u64()).unwrap_or(0)
+}
+
+pub fn add_usage(app: &App, tokens: u64) {
+    let mut u = app.opt_json("rp_ai_usage");
+    if !u.is_object() {
+        u = json!({});
+    }
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let n = u.get(&today).and_then(|v| v.as_u64()).unwrap_or(0) + tokens;
+    // Keep two weeks.
+    let mut obj = u.as_object().cloned().unwrap_or_default();
+    obj.insert(today, json!(n));
+    let mut keys: Vec<String> = obj.keys().cloned().collect();
+    keys.sort();
+    while keys.len() > 14 {
+        obj.remove(&keys.remove(0));
+    }
+    app.update_option_json("rp_ai_usage", &Value::Object(obj));
+}
+
+/// Append one line to the audit log (`rp-content/ai/audit.log`, JSON lines).
+pub fn audit(app: &App, entry: Value) {
+    use std::io::Write;
+    let path = ai_dir(app).join("audit.log");
+    let _ = std::fs::create_dir_all(ai_dir(app));
+    let mut e = entry;
+    e["time"] = json!(now());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{}", e);
+    }
+}
+
+pub fn audit_tail(app: &App, n: usize) -> Vec<Value> {
+    let text = std::fs::read_to_string(ai_dir(app).join("audit.log")).unwrap_or_default();
+    let mut v: Vec<Value> = text.lines().rev().take(n).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    v.reverse();
+    v
+}
+
+/// Command-line agents found on this server.
+pub fn detect_clis() -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for (name, bin) in [("Claude Code", "claude"), ("Gemini CLI", "gemini"), ("Codex CLI", "codex"), ("Ollama", "ollama")] {
+        if let Some(p) = which(bin) {
+            out.push((name, p));
+        }
+    }
+    out
+}
+
+pub fn which(bin: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    if let Some(home) = std::env::var_os("HOME") {
+        let h = PathBuf::from(home);
+        dirs.push(h.join(".local/bin"));
+        dirs.push(h.join(".claude/local"));
+        dirs.push(h.join(".npm-global/bin"));
+    }
+    for d in dirs {
+        let p = d.join(bin);
+        if p.is_file() {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn keystream_roundtrip_shape() {
+        // encrypt/decrypt need an App; check the stream cipher pieces directly.
+        let key = [7u8; 32];
+        let nonce = [1u8; 16];
+        let a = super::keystream_block(&key, &nonce, 0);
+        let b = super::keystream_block(&key, &nonce, 1);
+        assert_ne!(a, b);
+        assert_eq!(super::tag(&key, &nonce, b"x"), super::tag(&key, &nonce, b"x"));
+    }
+}

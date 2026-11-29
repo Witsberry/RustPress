@@ -1,0 +1,676 @@
+//! Admin screens: AI › Chat, AI › Agents (providers, agents, limits) and AI › Changes.
+
+use crate::admin::{die_forbidden, expired, notice, page, Screen};
+use crate::ai::{self, changes, providers, workspace, ABILITIES, PROVIDER_KINDS};
+use crate::http::Resp;
+use crate::util::{esc_attr, esc_html};
+use serde_json::{json, Value};
+
+const CSS: &str = r#"
+.rp-ai [hidden]{display:none!important}
+.rp-ai{--ai-line:#dcdcde;--ai-soft:#f6f7f7;--ai-ink:#1d2327;--ai-muted:#646970;--ai-accent:#2271b1}
+.rp-ai .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin:12px 0 24px}
+.rp-ai .card{background:#fff;border:1px solid var(--ai-line);border-radius:8px;padding:14px 16px;display:flex;flex-direction:column;gap:6px}
+.rp-ai .card h3{margin:0;font-size:15px}.rp-ai .card p{margin:0;color:var(--ai-muted)}
+.rp-ai .card .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:auto;padding-top:8px}
+.rp-ai .chip{display:inline-block;background:var(--ai-soft);border:1px solid var(--ai-line);border-radius:999px;padding:0 8px;font-size:12px;line-height:20px}
+.rp-ai .chip.ok{background:#edfaef;border-color:#b8e6bf;color:#00632b}.rp-ai .chip.warn{background:#fcf9e8;border-color:#f0e0a0;color:#6b5300}.rp-ai .chip.bad{background:#fcf0f1;border-color:#f3c5c8;color:#8a2424}
+.rp-ai .panel{background:#fff;border:1px solid var(--ai-line);border-radius:8px;padding:16px;margin:0 0 20px;max-width:900px}
+.rp-ai .panel h2{margin-top:0;font-size:16px}
+.rp-ai label.f{display:block;margin:0 0 12px}.rp-ai label.f>span{display:block;font-weight:600;margin-bottom:4px}
+.rp-ai input[type=text],.rp-ai input[type=password],.rp-ai input[type=number],.rp-ai select,.rp-ai textarea{width:100%;max-width:560px;padding:6px 8px;border:1px solid #8c8f94;border-radius:4px;font:inherit}
+.rp-ai textarea{max-width:100%;min-height:90px}
+.rp-ai .grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+.rp-ai .abilities{display:grid;gap:8px}.rp-ai .abilities label{display:flex;gap:8px;align-items:flex-start}.rp-ai .abilities small{display:block;color:var(--ai-muted)}
+.rp-ai .empty{text-align:center;padding:32px 16px;background:#fff;border:1px dashed #c3c4c7;border-radius:8px;max-width:900px}
+.rp-ai .empty h2{margin-top:0}
+.rp-ai .quick{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:12px}
+.rp-ai pre.diff{background:#1d2327;color:#e8e8e8;padding:12px;border-radius:6px;overflow:auto;max-height:480px;font-size:12px;line-height:1.5;white-space:pre}
+.rp-ai pre.diff .a{color:#7ee787}.rp-ai pre.diff .d{color:#ff8b8b}.rp-ai pre.diff .h{color:#79c0ff;font-weight:600}
+.rp-ai table.list{border-collapse:collapse;width:100%;max-width:1100px;background:#fff;border:1px solid var(--ai-line)}
+.rp-ai table.list td,.rp-ai table.list th{padding:8px 10px;border-bottom:1px solid #f0f0f1;text-align:left;vertical-align:top}
+@media(max-width:782px){.rp-ai .grid2{grid-template-columns:1fr}}
+/* chat */
+.rp-chat{display:grid;grid-template-columns:240px 1fr;gap:0;height:calc(100vh - 190px);min-height:460px;background:#fff;border:1px solid var(--ai-line);border-radius:10px;overflow:hidden}
+.rp-chat aside{border-right:1px solid var(--ai-line);display:flex;flex-direction:column;min-height:0;background:#fbfbfc}
+.rp-chat aside .new{padding:12px;border-bottom:1px solid var(--ai-line);display:grid;gap:8px}
+.rp-chat aside ul{list-style:none;margin:0;padding:6px;overflow:auto;flex:1}
+.rp-chat aside li a{display:block;padding:8px 10px;border-radius:6px;color:var(--ai-ink);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rp-chat aside li a.cur,.rp-chat aside li a:hover{background:#e7f0f8}
+.rp-chat aside li small{display:block;color:var(--ai-muted);font-size:11px}
+.rp-chat main{display:flex;flex-direction:column;min-height:0;min-width:0}
+.rp-chat header{padding:10px 16px;border-bottom:1px solid var(--ai-line);display:flex;align-items:center;gap:10px;justify-content:space-between}
+.rp-chat header b{font-size:14px}
+.rp-chat .log{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:10px;background:#f6f7f7}
+.rp-chat .msg{max-width:min(760px,92%);padding:10px 14px;border-radius:12px;line-height:1.55;font-size:14px;overflow-wrap:anywhere}
+.rp-chat .msg.user{align-self:flex-end;background:#2271b1;color:#fff;border-bottom-right-radius:4px;white-space:pre-wrap}
+.rp-chat .msg.assistant{align-self:flex-start;background:#fff;border:1px solid var(--ai-line);border-bottom-left-radius:4px}
+.rp-chat .msg.assistant p{margin:.3em 0}.rp-chat .msg.assistant pre{background:#f6f7f7;padding:8px;border-radius:6px;overflow:auto}
+.rp-chat .msg.assistant code{background:#f0f0f1;padding:1px 4px;border-radius:3px}
+.rp-chat .step{align-self:flex-start;font-size:12px;color:var(--ai-muted);display:flex;gap:6px;align-items:center;max-width:92%}
+.rp-chat .step code{background:#fff;border:1px solid var(--ai-line);border-radius:4px;padding:1px 6px;color:var(--ai-ink)}
+.rp-chat .step .st{width:8px;height:8px;border-radius:50%;background:#c3c4c7;flex:none}.rp-chat .step .st.ok{background:#00a32a}.rp-chat .step .st.err{background:#d63638}
+.rp-chat .step details{display:inline}.rp-chat .step details pre{white-space:pre-wrap;max-height:200px;overflow:auto;background:#fff;border:1px solid var(--ai-line);padding:6px;border-radius:4px;max-width:640px}
+.rp-chat .notice-line{align-self:center;font-size:12px;color:var(--ai-muted);background:#fff;border:1px solid var(--ai-line);border-radius:999px;padding:3px 12px}
+.rp-chat .notice-line.err{color:#8a2424;border-color:#f3c5c8;background:#fcf0f1}
+.rp-chat .change{align-self:flex-start;background:#fffbea;border:1px solid #f0e0a0;border-radius:10px;padding:12px 14px;max-width:min(760px,92%);display:grid;gap:8px}
+.rp-chat .change .t{font-weight:600}.rp-chat .change .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.rp-chat form.composer{border-top:1px solid var(--ai-line);padding:10px;display:flex;gap:8px;align-items:flex-end;background:#fff}
+.rp-chat form.composer textarea{flex:1;min-height:44px;max-height:200px;resize:vertical;padding:10px;border:1px solid #8c8f94;border-radius:8px;font:14px/1.4 inherit}
+.rp-chat .draft .caret{animation:rpblink 1s steps(2) infinite;color:#2271b1}@keyframes rpblink{50%{opacity:0}}
+.rp-chat .typing{align-self:flex-start;color:var(--ai-muted);font-size:13px;display:flex;gap:8px;align-items:center;max-width:92%;background:#fff;border:1px solid var(--ai-line);border-radius:999px;padding:5px 12px}
+.rp-chat .typing .act{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ai-ink)}.rp-chat .typing .secs{flex:none}
+.rp-chat .typing .spin{width:12px;height:12px;border:2px solid #c3c4c7;border-top-color:#2271b1;border-radius:50%;animation:rpspin .8s linear infinite;flex:none}@keyframes rpspin{to{transform:rotate(360deg)}}
+.rp-chat .welcome{margin:auto;text-align:center;color:var(--ai-muted);max-width:460px}
+.rp-chat .welcome h2{color:var(--ai-ink)}
+.rp-chat .sugg{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px}
+.rp-chat .sugg button{border:1px solid var(--ai-line);background:#fff;border-radius:999px;padding:6px 12px;cursor:pointer;font:inherit}
+.rp-modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:100000;padding:16px}
+.rp-modal>div{background:#fff;border-radius:10px;max-width:980px;width:100%;max-height:90vh;overflow:auto;padding:18px}
+@media(max-width:782px){.rp-chat{grid-template-columns:1fr;height:auto}.rp-chat aside{border-right:0;border-bottom:1px solid var(--ai-line)}.rp-chat aside .new{grid-template-columns:1fr auto;border-bottom:0}.rp-chat aside ul{display:none}.rp-chat .log{min-height:55vh}.rp-chat header{flex-wrap:wrap}}
+"#;
+
+fn wrap(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
+    page(s, title, active, &format!("<style>{CSS}</style><div class=\"wrap rp-ai\">{body}</div>"))
+}
+
+// ------------------------------------------------------------------ chat
+
+pub fn chat(s: &Screen) -> Resp {
+    let app = s.app;
+    if !s.can("manage_options") {
+        return die_forbidden(app);
+    }
+    let agents = ai::agents(app);
+    if agents.is_empty() {
+        let body = format!(
+            "<h1>AI</h1><div class=\"empty\"><h2>Set up your first agent</h2><p>Connect Claude, OpenAI, Gemini, a local model, or the Claude Code app on this server. It takes a minute.</p><p><a class=\"button button-primary\" href=\"{}\">Set up agents</a></p></div>",
+            esc_attr(&s.url("ai/agents"))
+        );
+        return wrap(s, "AI", "ai", &body);
+    }
+    let options: String = agents.iter().map(|a| format!("<option value=\"{}\">{}</option>", esc_attr(&a.id), esc_html(&a.name))).collect();
+    let pending = changes::pending_count(app);
+    let body = format!(
+        r##"<div style="display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap"><h1 style="margin:0 0 10px">AI</h1><div><a class="button" href="{changes_url}">Changes{pending_badge}</a> <a class="button" href="{agents_url}">Agents</a></div></div>
+<div class="rp-chat" id="rp-chat">
+ <aside><div class="new"><select id="rp-agent" aria-label="Agent">{options}</select><button class="button button-primary" id="rp-new" type="button">New chat</button></div><ul id="rp-convs"></ul></aside>
+ <main>
+  <header><div><b id="rp-title">Choose or start a chat</b> <span class="chip" id="rp-agent-name" hidden></span></div><div style="display:flex;gap:6px;align-items:center"><span class="chip" id="rp-tokens" hidden></span><button class="button" id="rp-notify" type="button" title="Get a browser notification when an agent needs you or finishes while you're on another tab">🔔 Notify me</button><button class="button" id="rp-import-btn" type="button" title="Upload a WordPress theme or plugin (.zip) for agents to study">Upload WordPress zip</button><input type="file" id="rp-import" accept=".zip" hidden><button class="button" id="rp-del" type="button" hidden>Delete</button></div></header>
+  <div class="log" id="rp-log"><div class="welcome"><h2>What should we build?</h2><p>Agents look at your site, build in their own workspace, and ask before changing anything live. You can roll every change back.</p>
+   <div class="sugg"><button type="button">Make the theme feel warmer and more modern</button><button type="button">Write a plugin that adds a reading-progress bar</button><button type="button">Draft an About page for this site</button><button type="button">Recreate the WordPress theme I uploaded</button></div></div></div>
+  <form class="composer" id="rp-form"><textarea id="rp-text" placeholder="Message the agent… (Enter to send, Shift+Enter for a new line)" rows="1"></textarea><button class="button button-primary" id="rp-send">Send</button><button class="button" id="rp-stop" type="button" hidden>Stop</button></form>
+ </main>
+</div>
+<div id="rp-modal" class="rp-modal" hidden><div><div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><h2 id="rp-m-title" style="margin:0"></h2><button class="button" type="button" id="rp-m-close">Close</button></div><div id="rp-m-body"></div></div></div>
+<script>
+(function(){{
+const root=(window.rpAdmin&&rpAdmin.restRoot)||'/rp-json/', nonce=(window.rpAdmin&&rpAdmin.restNonce)||'';
+const api=(p,o={{}})=>fetch(root+'rp/v1/ai/'+p,Object.assign({{credentials:'same-origin',headers:Object.assign({{'X-RP-Nonce':nonce}},o.json?{{'Content-Type':'application/json'}}:{{}})}},o,o.json?{{body:JSON.stringify(o.json)}}:{{}})).then(async r=>{{const d=await r.json().catch(()=>({{}}));if(!r.ok)throw new Error(d.message||('Error '+r.status));return d;}});
+const $=id=>document.getElementById(id);
+const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
+function md(t){{let h=esc(t);h=h.replace(/```[a-z]*\n?([\s\S]*?)```/g,(m,c)=>'<pre><code>'+c+'</code></pre>');h=h.replace(/`([^`\n]+)`/g,'<code>$1</code>');h=h.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');h=h.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]*)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');h=h.replace(/(^|\s)(https?:\/\/[^\s<]+)/g,'$1<a href="$2" target="_blank" rel="noopener">$2</a>');return h.split(/\n{{2,}}/).map(p=>p.startsWith('<pre>')?p:'<p>'+p.replace(/\n/g,'<br>')+'</p>').join('');}}
+let cur=null,seq=0,timer=null,running=false;const calls={{}};
+const params=new URLSearchParams(location.search);
+async function loadList(){{const l=await api('conversations');$('rp-convs').innerHTML=l.map(c=>'<li><a href="#" data-id="'+esc(c.id)+'" class="'+(c.id===cur?'cur':'')+'">'+esc(c.title)+'<small>'+esc(c.agent_name||'')+' · '+esc((c.updated||'').replace('T',' ').slice(0,16))+'</small></a></li>').join('')||'<li style="padding:10px;color:#646970">No chats yet.</li>';}}
+function add(html){{const log=$('rp-log');const w=log.querySelector('.welcome');if(w)w.remove();const t=log.querySelector('.typing');log.insertAdjacentHTML('beforeend',html);if(t)log.appendChild(t);log.scrollTop=log.scrollHeight;}}
+function summarize(name,a){{a=a||{{}};const k=a.path?(a.project?a.project+' ':'')+a.path:(a.project||a.slug||a.title||a.id||a.topic||a.import||'');return esc(name)+(k?' <span>'+esc(k)+'</span>':'');}}
+// Browser notifications when this tab is in the background.
+let unread=0;const baseTitle=document.title;
+function notifyOn(){{try{{return localStorage.getItem('rp-notify')==='1'&&window.Notification&&Notification.permission==='granted';}}catch(_){{return false;}}}}
+function ping(title,body){{if(!document.hidden)return;unread++;document.title='('+unread+') '+baseTitle;if(!notifyOn())return;try{{const n=new Notification(title,{{body:(body||'').slice(0,180),tag:'rp-ai-'+(cur||''),renotify:true}});n.onclick=()=>{{window.focus();n.close();}};}}catch(_){{}}}}
+document.addEventListener('visibilitychange',()=>{{if(!document.hidden){{unread=0;document.title=baseTitle;}}}});
+function notifyLabel(){{const b=$('rp-notify');if(!b)return;b.textContent=notifyOn()?'🔔 Notifications on':'🔔 Notify me';}}
+let live=false;
+function render(e){{const d=e.data||{{}};
+ if(live){{if(e.kind==='question')ping('An agent has a question',e.text);else if(e.kind==='change')ping('Approval needed',e.text);else if(e.kind==='error')ping('Agent error',e.text);}}
+ if(e.kind==='user')add('<div class="msg user">'+esc(e.text)+'</div>');
+ else if(e.kind==='assistant')add('<div class="msg assistant">'+md(e.text)+'</div>');
+ else if(e.kind==='tool_call'){{calls[d.id]=e.text;add('<div class="step" id="call-'+esc(d.id)+'"><span class="st"></span><code>'+summarize(e.text,d.args)+'</code></div>');}}
+ else if(e.kind==='tool_result'){{const el=document.getElementById('call-'+d.id);if(el){{el.querySelector('.st').className='st '+(d.ok?'ok':'err');if(d.preview)el.insertAdjacentHTML('beforeend','<details><summary>'+(d.ok?'result':'error')+'</summary><pre>'+esc(d.preview)+'</pre></details>');}}}}
+ else if(e.kind==='change'){{const id=d.change;const ex=document.getElementById('chg-'+id);if(ex){{ex.querySelector('.state').innerHTML=badge(d.status);if(d.status!=='pending')ex.querySelectorAll('[data-act]').forEach(b=>b.remove());if(d.status==='applied'&&!ex.querySelector('[data-rb]'))ex.querySelector('.row').insertAdjacentHTML('beforeend','<button class="button" type="button" data-rb="'+esc(id)+'">Roll back</button>');}}
+  else add('<div class="change" id="chg-'+esc(id)+'"><div class="t">Needs your approval: '+esc(e.text)+'</div><div class="row"><span class="state">'+badge(d.status||'pending')+'</span>'+(d.status==='pending'||!d.status?'<button class="button button-primary" type="button" data-act="review" data-id="'+esc(id)+'">Review &amp; approve</button><button class="button" type="button" data-act="reject" data-id="'+esc(id)+'">Reject</button>':'')+'</div></div>');}}
+ else if(e.kind==='question'){{const opts=(d.options||[]).length===0?'<div style="color:#646970">Type your answer below.</div>':(d.options||[]).map(o=>'<button type="button" class="button'+(o.recommended?' button-primary':'')+'" data-answer="'+esc(o.label)+'">'+esc(o.label)+(o.recommended?' · Recommended':'')+'</button>'+(o.description?'<div style="color:#646970;font-size:12px;margin:2px 0 6px">'+esc(o.description)+'</div>':'')).join('');add('<div class="change"><div class="t">'+esc(e.text)+'</div><div style="display:grid;gap:4px;justify-items:start">'+opts+'</div><div style="color:#646970;font-size:12px">Or type your own answer below.</div></div>');}}
+ else if(e.kind==='delegate')add('<div class="notice-line">↳ '+esc(e.text)+': <i>'+esc((d.task||'').slice(0,120))+'</i> · <a href="?chat='+esc(d.child)+'">watch</a></div>');
+ else if(e.kind==='error')add('<div class="notice-line err">'+esc(e.text)+'</div>');
+ else if(e.kind==='status')add('<div class="notice-line">'+esc(e.text)+'</div>');}}
+function badge(st){{const m={{pending:'warn',applied:'ok',rejected:'bad',failed:'bad',rolled_back:'bad'}};return '<span class="chip '+(m[st]||'')+'">'+esc((st||'pending').replace('_',' '))+'</span>';}}
+function showDraft(t){{const log=$('rp-log');let d=log.querySelector('.draft');if(!t){{if(d)d.remove();return;}}if(!d){{add('<div class="msg assistant draft"></div>');d=log.querySelector('.draft');}}d.innerHTML=md(t)+'<span class="caret">▍</span>';log.scrollTop=log.scrollHeight;}}
+let runStart=0;
+function setRunning(r,act){{if(r&&!running)runStart=Date.now();running=r;$('rp-stop').hidden=!r;$('rp-send').disabled=r;const log=$('rp-log');let t=log.querySelector('.typing');if(r&&!t){{log.insertAdjacentHTML('beforeend','<div class="typing"><span class="spin"></span><span class="act"></span><span class="secs"></span></div>');t=log.querySelector('.typing');}}if(!r&&t)t.remove();if(r&&t){{if(act!==undefined)t.querySelector('.act').textContent=act||'Starting…';t.querySelector('.secs').textContent=' · '+Math.round((Date.now()-runStart)/1000)+'s';}}}}
+async function poll(){{if(!cur)return;clearTimeout(timer);try{{const c=await api('conversations/'+cur+'?after='+seq);live=true;if(running&&!c.running)ping('Agent finished',(c.title||'')+' — '+((c.events||[]).filter(e=>e.kind==='assistant').map(e=>e.text).pop()||'Done.'));(c.events||[]).forEach(e=>{{if(e.kind==='assistant'){{const dr=$('rp-log').querySelector('.draft');if(dr)dr.remove();}}render(e);seq=Math.max(seq,e.seq);}});showDraft(c.running?c.draft:'');setRunning(c.running,c.activity);if(c.tokens){{$('rp-tokens').hidden=false;$('rp-tokens').textContent=Number(c.tokens).toLocaleString()+' tokens';}}if(!c.running&&c.status!=='running')loadList();}}catch(err){{}}timer=setTimeout(poll,running?500:6000);}}
+async function open(id){{cur=id;seq=0;live=false;$('rp-log').innerHTML='';const c=await api('conversations/'+id);$('rp-title').textContent=c.title;$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{render(e);seq=Math.max(seq,e.seq);}});setRunning(c.running);loadList();poll();}}
+async function newChat(){{const c=await api('conversations',{{method:'POST',json:{{agent:$('rp-agent').value}}}});await open(c.id);$('rp-text').focus();}}
+async function send(text){{if(!text.trim())return;if(!cur)await newChat();$('rp-text').value='';try{{await api('conversations/'+cur+'/messages',{{method:'POST',json:{{text}}}});setRunning(true);poll();}}catch(err){{add('<div class="notice-line err">'+esc(err.message)+'</div>');}}}}
+$('rp-new').onclick=newChat;
+notifyLabel();
+$('rp-notify').onclick=async()=>{{if(!window.Notification){{alertLine(new Error('This browser does not support notifications.'));return;}}if(notifyOn()){{try{{localStorage.setItem('rp-notify','0');}}catch(_){{}}notifyLabel();return;}}const p=await Notification.requestPermission();if(p==='granted'){{try{{localStorage.setItem('rp-notify','1');}}catch(_){{}}}}else alertLine(new Error('Notifications are blocked for this site in your browser settings.'));notifyLabel();}};
+$('rp-form').onsubmit=e=>{{e.preventDefault();send($('rp-text').value);}};
+$('rp-text').onkeydown=e=>{{if(e.key==='Enter'&&!e.shiftKey){{e.preventDefault();send($('rp-text').value);}}}};
+$('rp-stop').onclick=()=>cur&&api('conversations/'+cur+'/stop',{{method:'POST'}});
+$('rp-del').onclick=async()=>{{if(!cur)return;await api('conversations/'+cur,{{method:'DELETE'}});cur=null;location.href=location.pathname;}};
+$('rp-convs').onclick=e=>{{const a=e.target.closest('a[data-id]');if(a){{e.preventDefault();open(a.dataset.id);}}}};
+$('rp-log').addEventListener('click',async e=>{{const s=e.target.closest('.sugg button');if(s){{send(s.textContent);return;}}
+ const ans=e.target.closest('[data-answer]');if(ans){{ans.closest('.change').querySelectorAll('[data-answer]').forEach(b=>b.disabled=true);send(ans.dataset.answer);return;}}
+ const b=e.target.closest('[data-act]');if(b){{const id=b.dataset.id;if(b.dataset.act==='review')review(id);else{{await api('changes/'+id+'/reject',{{method:'POST'}});poll();}}return;}}
+ const rb=e.target.closest('[data-rb]');if(rb){{rb.disabled=true;try{{await api('changes/'+rb.dataset.rb+'/rollback',{{method:'POST'}});}}catch(err){{alertLine(err);}}poll();}}}});
+function alertLine(err){{add('<div class="notice-line err">'+esc(err.message)+'</div>');}}
+function diffHtml(t){{return esc(t||'').split('\n').map(l=>l.startsWith('=== ')||l.startsWith('--- ')?'<span class="h">'+l+'</span>':l.startsWith('+ ')?'<span class="a">'+l+'</span>':l.startsWith('- ')?'<span class="d">'+l+'</span>':l).join('\n');}}
+async function review(id){{const c=await api('changes/'+id);$('rp-m-title').textContent=c.summary;
+ const prev=(c.kind==='install'&&c.project_kind==='theme')?'<a class="button" target="_blank" href="'+esc({preview_js}+encodeURIComponent(c.args.project))+'">Preview theme</a>':'';
+ $('rp-m-body').innerHTML=(c.reason?'<p><b>Why:</b> '+esc(c.reason)+'</p>':'')+(c.warning?'<div class="notice notice-warning"><p>'+esc(c.warning)+'</p></div>':'')+(c.check?'<details'+(/\[(error|high|medium)\]/.test(c.check)?' open':'')+'><summary><b>Automatic checks</b></summary><pre class="diff">'+esc(c.check)+'</pre></details>':'')+'<pre class="diff">'+diffHtml(c.diff||'(no diff)')+'</pre><p style="display:flex;gap:8px;flex-wrap:wrap">'+(c.status==='pending'?'<button class="button button-primary" type="button" id="rp-approve">Approve and apply</button><button class="button" type="button" id="rp-reject">Reject</button>':badge(c.status))+prev+'</p><p style="color:#646970">Applying keeps a snapshot, so you can roll it back from the chat or AI › Changes.</p>';
+ $('rp-modal').hidden=false;
+ const ap=$('rp-approve');if(ap)ap.onclick=async()=>{{ap.disabled=true;ap.textContent='Applying…';try{{await api('changes/'+id+'/approve',{{method:'POST'}});}}catch(err){{alertLine(err);}}$('rp-modal').hidden=true;poll();}};
+ const rj=$('rp-reject');if(rj)rj.onclick=async()=>{{await api('changes/'+id+'/reject',{{method:'POST'}});$('rp-modal').hidden=true;poll();}};}}
+$('rp-m-close').onclick=()=>$('rp-modal').hidden=true;
+$('rp-import-btn').onclick=()=>$('rp-import').click();
+$('rp-import').onchange=async e=>{{const f=e.target.files[0];if(!f)return;const fd=new FormData();fd.append('file',f);try{{const r=await fetch(root+'rp/v1/ai/imports',{{method:'POST',credentials:'same-origin',headers:{{'X-RP-Nonce':nonce}},body:fd}});const d=await r.json();if(!r.ok)throw new Error(d.message);$('rp-text').value='I uploaded “'+d.import+'” ('+d.files+' files). Study it and recreate it as a native RustPress '+(f.name.match(/theme/i)?'theme':'theme or plugin')+'.';$('rp-text').focus();}}catch(err){{add('<div class="notice-line err">'+esc(err.message)+'</div>');}}e.target.value='';}};
+loadList().then(()=>{{const c=params.get('chat');if(c)open(c);}});
+}})();
+</script>"##,
+        changes_url = esc_attr(&s.url("ai/changes")),
+        agents_url = esc_attr(&s.url("ai/agents")),
+        pending_badge = if pending > 0 { format!(" <span class=\"chip warn\">{pending}</span>") } else { String::new() },
+        preview_js = serde_json::to_string(&s.url("ai/preview?project=")).unwrap_or_default().replace("</", "<\\/"),
+    );
+    wrap(s, "AI", "ai", &body)
+}
+
+// ------------------------------------------------------------------ agents & providers
+
+fn provider_options(app: &crate::app::App, selected: &str, blank: bool) -> String {
+    let mut o = if blank { "<option value=\"\">— none —</option>".to_string() } else { String::new() };
+    for p in ai::providers(app) {
+        o.push_str(&format!("<option value=\"{}\"{}>{}</option>", esc_attr(&p.id), if p.id == selected { " selected" } else { "" }, esc_html(&p.name)));
+    }
+    o
+}
+
+pub fn agents_screen(s: &Screen) -> Resp {
+    let app = s.app;
+    if !s.can("manage_options") {
+        return die_forbidden(app);
+    }
+    let mut msg = String::new();
+    if s.req.is_post() {
+        if !s.check("rp-ai-setup") {
+            return expired(app);
+        }
+        let p = &s.req.post;
+        let mut cfg = ai::config(app);
+        for k in ["providers", "agents"] {
+            if !cfg[k].is_array() {
+                cfg[k] = json!([]);
+            }
+        }
+        if !cfg["settings"].is_object() {
+            cfg["settings"] = json!({});
+        }
+        match p.str("do").as_str() {
+            "add_provider" | "add_cli" => {
+                let kind = if p.str("do") == "add_cli" { let k = p.str("kind"); if crate::ai::is_cli(&k) { k } else { "claude-cli".to_string() } } else { p.str("kind") };
+                if !PROVIDER_KINDS.iter().any(|(k, _)| *k == kind) {
+                    msg = notice("error", "Choose a provider type.");
+                } else {
+                    let key = p.str("api_key").trim().to_string();
+                    if matches!(kind.as_str(), "anthropic" | "openai" | "gemini") && key.is_empty() {
+                        msg = notice("error", "This provider needs an API key.");
+                    } else {
+                        let mut models: Vec<String> = p.str("models").split([',', '\n']).map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect();
+                        if models.is_empty() {
+                            models = ai::default_models(&kind).iter().map(|m| m.to_string()).collect();
+                        }
+                        let label = PROVIDER_KINDS.iter().find(|(k, _)| *k == kind).map(|x| x.1).unwrap_or("");
+                        let name = if p.str("name").trim().is_empty() { label.split(" (").next().unwrap_or(label).to_string() } else { p.str("name").trim().to_string() };
+                        let id = ai::new_id("p");
+                        cfg["providers"].as_array_mut().unwrap().push(json!({
+                            "id": id, "name": name, "kind": kind, "base_url": p.str("base_url").trim(),
+                            "key": ai::encrypt(app, &key), "models": models, "command": p.str("command").trim(),
+                        }));
+                        ai::save_config(app, &cfg);
+                        ai::audit(app, json!({"event": "provider_added", "kind": kind, "user": s.uid}));
+                        msg = notice("success", &format!("Added {}. Next: create an agent that uses it.", esc_html(&name)));
+                    }
+                }
+            }
+            "remove_provider" => {
+                let id = p.str("id");
+                cfg["providers"].as_array_mut().unwrap().retain(|x| x["id"].as_str() != Some(id.as_str()));
+                ai::save_config(app, &cfg);
+                msg = notice("success", "Provider removed. Agents using it need a new one.");
+            }
+            "test_provider" => {
+                let id = p.str("id");
+                msg = match ai::provider(app, &id) {
+                    Some(pr) => {
+                        let model = pr.models.first().cloned().unwrap_or_default();
+                        match providers::test(&pr, &model) {
+                            Ok(t) => notice("success", &format!("<b>{}</b> works. {}", esc_html(&pr.name), esc_html(&t))),
+                            Err(e) => notice("error", &format!("<b>{}</b>: {}", esc_html(&pr.name), esc_html(&e))),
+                        }
+                    }
+                    None => notice("error", "No such provider."),
+                };
+            }
+            "save_agent" => {
+                let name = p.str("name").trim().to_string();
+                if name.is_empty() || p.str("provider").is_empty() {
+                    msg = notice("error", "An agent needs a name and a provider.");
+                } else {
+                    let abilities: Vec<String> = ABILITIES.iter().filter(|(k, _, _)| p.has(&format!("ab_{k}"))).map(|(k, _, _)| k.to_string()).collect();
+                    let pinned: Vec<String> = crate::ai::skills::list(app).into_iter().filter(|k| p.has(&format!("sk_{}", k.name))).map(|k| k.name).collect();
+                    let id = if p.str("id").is_empty() { ai::new_id("a") } else { p.str("id") };
+                    let a = json!({
+                        "id": id, "name": name, "description": p.str("description").trim(), "provider": p.str("provider"),
+                        "model": p.str("model").trim(), "fallback_provider": p.str("fallback_provider"), "fallback_model": p.str("fallback_model").trim(),
+                        "instructions": p.str("instructions"), "abilities": abilities, "effort": p.str("effort"),
+                        "max_steps": p.str("max_steps").parse::<u64>().unwrap_or(30).clamp(1, 100),
+                        "skills": pinned,
+                    });
+                    let list = cfg["agents"].as_array_mut().unwrap();
+                    if let Some(x) = list.iter_mut().find(|x| x["id"].as_str() == Some(id.as_str())) {
+                        *x = a;
+                    } else {
+                        list.push(a);
+                    }
+                    ai::save_config(app, &cfg);
+                    ai::audit(app, json!({"event": "agent_saved", "agent": id, "user": s.uid}));
+                    msg = notice("success", &format!("Saved “{}”. <a href=\"{}\">Start a chat</a>", esc_html(&name), esc_attr(&s.url("ai"))));
+                }
+            }
+            "delete_agent" => {
+                let id = p.str("id");
+                cfg["agents"].as_array_mut().unwrap().retain(|x| x["id"].as_str() != Some(id.as_str()));
+                ai::save_config(app, &cfg);
+                msg = notice("success", "Agent deleted.");
+            }
+            "add_preset" => {
+                let preset = p.str("preset");
+                let prov = ai::providers(app);
+                match (ai::presets().into_iter().find(|x| x.0 == preset), prov.first()) {
+                    (Some((name, desc, instr, abilities)), Some(pr)) => {
+                        cfg["agents"].as_array_mut().unwrap().push(json!({
+                            "id": ai::new_id("a"), "name": name, "description": desc, "provider": pr.id,
+                            "model": pr.models.first().cloned().unwrap_or_default(), "instructions": instr, "abilities": abilities, "effort": "", "max_steps": 30, "skills": crate::ai::preset_skills(name),
+                        }));
+                        ai::save_config(app, &cfg);
+                        msg = notice("success", &format!("Added “{}” using {}. <a href=\"{}\">Start a chat</a>", esc_html(name), esc_html(&pr.name), esc_attr(&s.url("ai"))));
+                    }
+                    (_, None) => msg = notice("error", "Add a provider first."),
+                    _ => msg = notice("error", "Unknown preset."),
+                }
+            }
+            "save_settings" => {
+                cfg["settings"]["daily_token_limit"] = json!(p.str("daily_token_limit").parse::<u64>().unwrap_or(2_000_000));
+                ai::save_config(app, &cfg);
+                msg = notice("success", "Settings saved.");
+            }
+            _ => {}
+        }
+    }
+    let nonce = s.nonce_field("rp-ai-setup");
+    let providers = ai::providers(app);
+    let agents = ai::agents(app);
+    let mut body = format!("<h1>AI agents</h1><p style=\"max-width:760px\">Connect a model provider, then create agents. Agents build in their own workspace and ask before changing your live site. <a href=\"{}\">Open chat</a></p>{msg}", esc_attr(&s.url("ai")));
+
+    // Detected command-line agents.
+    let clis = ai::detect_clis();
+    for (cli_name, kind, note) in [("Claude Code", "claude-cli", ""), ("Gemini CLI", "gemini-cli", " (beta)"), ("Codex CLI", "codex-cli", " (beta)")] {
+        if let Some((_, path)) = clis.iter().find(|(n, _)| *n == cli_name) {
+            if !providers.iter().any(|p| p.kind == kind) {
+                body.push_str(&format!(
+                    "<div class=\"notice notice-info\"><p><b>{cli_name} is installed on this server</b> ({}). Use it without an API key — it runs with its own login{note}.</p><form method=\"post\" style=\"margin:0 0 8px\">{nonce}<input type=\"hidden\" name=\"do\" value=\"add_cli\"><input type=\"hidden\" name=\"kind\" value=\"{kind}\"><input type=\"hidden\" name=\"command\" value=\"{}\"><button class=\"button button-primary\">Use {cli_name}</button></form></div>",
+                    esc_html(path),
+                    esc_attr(path)
+                ));
+            }
+        }
+    }
+    if clis.iter().any(|(n, _)| *n == "Ollama") && !providers.iter().any(|p| p.kind == "compatible") {
+        body.push_str("<div class=\"notice notice-info\"><p><b>Ollama is installed</b> — add an “OpenAI-compatible” provider with URL <code>http://127.0.0.1:11434/v1</code> and your model name (e.g. <code>qwen3</code>) to run fully local models.</p></div>");
+    }
+
+    // Providers.
+    body.push_str("<h2>Providers</h2>");
+    if providers.is_empty() {
+        body.push_str("<p style=\"color:#646970\">No providers yet. Add one below.</p>");
+    } else {
+        body.push_str("<div class=\"cards\">");
+        for p in &providers {
+            let kind = PROVIDER_KINDS.iter().find(|(k, _)| *k == p.kind).map(|x| x.1).unwrap_or(&p.kind);
+            body.push_str(&format!(
+                "<div class=\"card\"><h3>{}</h3><p>{}</p><p>{}</p><div>{}</div><div class=\"row\"><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"test_provider\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button\">Test</button></form><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"remove_provider\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button-link-delete\">Remove</button></form></div></div>",
+                esc_html(&p.name),
+                esc_html(kind),
+                if ai::is_cli(&p.kind) { format!("Command: <code>{}</code>", esc_html(if p.command.is_empty() { p.kind.trim_end_matches("-cli") } else { &p.command })) } else if p.api_key.is_empty() { "No key".into() } else { format!("Key {}", esc_html(&ai::mask(&p.api_key))) },
+                p.models.iter().map(|m| format!("<span class=\"chip\">{}</span>", esc_html(m))).collect::<Vec<_>>().join(" "),
+                id = esc_attr(&p.id),
+            ));
+        }
+        body.push_str("</div>");
+    }
+    let kinds: String = PROVIDER_KINDS.iter().map(|(k, l)| format!("<option value=\"{k}\">{}</option>", esc_html(l))).collect();
+    let defaults = json!(PROVIDER_KINDS.iter().map(|(k, _)| (k.to_string(), json!({"models": ai::default_models(k).join(", "), "url": ai::default_base_url(k)}))).collect::<serde_json::Map<String, Value>>());
+    body.push_str(&format!(
+        r#"<details class="panel"{open}><summary style="cursor:pointer;font-weight:600;font-size:15px">Add a provider</summary><form method="post" style="margin-top:14px">{nonce}<input type="hidden" name="do" value="add_provider">
+<div class="grid2"><label class="f"><span>Type</span><select name="kind" id="rp-kind">{kinds}</select></label><label class="f"><span>Name <small>(optional)</small></span><input type="text" name="name" placeholder="e.g. Claude"></label></div>
+<label class="f" id="rp-key-row"><span>API key</span><input type="password" name="api_key" autocomplete="off" placeholder="Paste your key — it's stored encrypted and never shown again"></label>
+<label class="f" id="rp-url-row"><span>Base URL</span><input type="text" name="base_url" id="rp-url" placeholder=""></label>
+<label class="f" id="rp-cmd-row" hidden><span>Command path <small>(optional)</small></span><input type="text" name="command" placeholder="claude"></label>
+<label class="f"><span>Models</span><input type="text" name="models" id="rp-models"><small style="color:#646970">Comma-separated. The first one is the default.</small></label>
+<button class="button button-primary">Add provider</button></form></details>
+<script>(function(){{const d={defaults};const k=document.getElementById('rp-kind');function f(){{const v=k.value;document.getElementById('rp-models').value=d[v].models;document.getElementById('rp-url').placeholder=d[v].url||'';document.getElementById('rp-url-row').hidden=!(v==='compatible'||v==='openai'||v==='anthropic'||v==='gemini');document.getElementById('rp-key-row').hidden=v.endsWith('-cli');document.getElementById('rp-cmd-row').hidden=!v.endsWith('-cli');}}k.onchange=f;f();}})();</script>"#,
+        open = if providers.is_empty() { " open" } else { "" },
+        defaults = defaults.to_string().replace("</", "<\\/"),
+    ));
+
+    // Agents.
+    body.push_str("<h2>Agents</h2>");
+    if !providers.is_empty() {
+        let presets: String = ai::presets()
+            .iter()
+            .filter(|p| !agents.iter().any(|a| a.name == p.0))
+            .map(|p| format!("<form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"add_preset\"><input type=\"hidden\" name=\"preset\" value=\"{}\"><button class=\"button\" title=\"{}\">+ {}</button></form>", esc_attr(p.0), esc_attr(p.1), esc_html(p.0)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !presets.is_empty() {
+            body.push_str(&format!("<p>Quick add: {presets}</p>"));
+        }
+    }
+    let editing = s.req.get.str("edit");
+    if !agents.is_empty() {
+        body.push_str("<div class=\"cards\">");
+        for a in &agents {
+            let prov = providers.iter().find(|p| p.id == a.provider).map(|p| p.name.clone()).unwrap_or_else(|| "missing provider".into());
+            body.push_str(&format!(
+                "<div class=\"card\"><h3>{}</h3><p>{}</p><p><span class=\"chip\">{}</span> <span class=\"chip\">{}</span></p><div>{}</div><div class=\"row\"><a class=\"button button-primary\" href=\"{}\">Chat</a><a class=\"button\" href=\"{}\">Edit</a><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"delete_agent\"><input type=\"hidden\" name=\"id\" value=\"{}\"><button class=\"button-link-delete\">Delete</button></form></div></div>",
+                esc_html(&a.name),
+                esc_html(&a.description),
+                esc_html(&prov),
+                esc_html(if a.model.is_empty() { "default model" } else { &a.model }),
+                a.abilities.iter().map(|x| format!("<span class=\"chip ok\">{}</span>", esc_html(ABILITIES.iter().find(|(k, _, _)| k == x).map(|y| y.1).unwrap_or(x)))).collect::<Vec<_>>().join(" "),
+                esc_attr(&s.url("ai")),
+                esc_attr(&s.url(&format!("ai/agents?edit={}#agent-form", a.id))),
+                esc_attr(&a.id),
+            ));
+        }
+        body.push_str("</div>");
+    }
+    if !providers.is_empty() {
+        let a = agents.iter().find(|a| a.id == editing).cloned().unwrap_or_else(|| ai::Agent { abilities: vec!["site".into(), "content".into(), "code".into(), "deploy".into()], max_steps: 30, provider: providers[0].id.clone(), ..Default::default() });
+        let models: String = providers.iter().flat_map(|p| p.models.clone()).map(|m| format!("<option value=\"{}\">", esc_attr(&m))).collect();
+        let abilities: String = ABILITIES
+            .iter()
+            .map(|(k, l, d)| format!("<label><input type=\"checkbox\" name=\"ab_{k}\" value=\"1\"{}><span><b>{}</b><small>{}</small></span></label>", if a.abilities.iter().any(|x| x == k) { " checked" } else { "" }, esc_html(l), esc_html(d)))
+            .collect();
+        let effort: String = ["", "low", "medium", "high", "xhigh", "max"].iter().map(|e| format!("<option value=\"{e}\"{}>{}</option>", if a.effort == *e { " selected" } else { "" }, if e.is_empty() { "Model default" } else { e })).collect();
+        body.push_str(&format!(
+            r#"<details class="panel" id="agent-form"{open}><summary style="cursor:pointer;font-weight:600;font-size:15px">{title}</summary><form method="post" style="margin-top:14px">{nonce}<input type="hidden" name="do" value="save_agent"><input type="hidden" name="id" value="{id}">
+<div class="grid2"><label class="f"><span>Name</span><input type="text" name="name" value="{name}" required></label><label class="f"><span>Short description</span><input type="text" name="description" value="{desc}"></label>
+<label class="f"><span>Provider</span><select name="provider">{prov}</select></label><label class="f"><span>Model</span><input type="text" name="model" value="{model}" list="rp-models-list" placeholder="provider default"></label>
+<label class="f"><span>Fallback provider <small>(if the main one fails)</small></span><select name="fallback_provider">{fprov}</select></label><label class="f"><span>Fallback model</span><input type="text" name="fallback_model" value="{fmodel}" list="rp-models-list"></label>
+<label class="f"><span>Effort <small>(Claude)</small></span><select name="effort">{effort}</select></label><label class="f"><span>Max steps per message</span><input type="number" name="max_steps" min="1" max="100" value="{steps}"></label></div>
+<datalist id="rp-models-list">{models}</datalist>
+<div class="f" style="margin-bottom:12px"><b style="display:block;margin-bottom:6px">What it may do</b><div class="abilities">{abilities}</div><p style="color:#646970;margin:8px 0 0">Live changes always wait for your approval. Agents never touch core files, configuration, users or other plugins.</p></div>
+<div class="f" style="margin-bottom:12px"><b style="display:block;margin-bottom:6px">Always load these skills <small style="font-weight:400;color:#646970">(others it loads when needed)</small></b><div class="abilities">{skills}</div></div>
+<label class="f"><span>Instructions</span><textarea name="instructions" rows="5" placeholder="Who is this agent, what should it focus on, what style to follow…">{instr}</textarea></label>
+<button class="button button-primary">Save agent</button></form></details>"#,
+            open = if agents.is_empty() || !editing.is_empty() { " open" } else { "" },
+            title = if editing.is_empty() { "Create an agent" } else { "Edit agent" },
+            id = esc_attr(&a.id),
+            name = esc_attr(&a.name),
+            desc = esc_attr(&a.description),
+            prov = provider_options(app, &a.provider, false),
+            fprov = provider_options(app, &a.fallback_provider, true),
+            model = esc_attr(&a.model),
+            fmodel = esc_attr(&a.fallback_model),
+            steps = a.max_steps,
+            instr = esc_html(&a.instructions),
+            skills = crate::ai::skills::list(app).iter().map(|k| format!("<label><input type=\"checkbox\" name=\"sk_{n}\" value=\"1\"{c}><span><b>{n}</b><small>{d}</small></span></label>", n = esc_attr(&k.name), c = if a.skills.contains(&k.name) { " checked" } else { "" }, d = esc_html(&k.description))).collect::<String>(),
+        ));
+    }
+
+    // Settings.
+    body.push_str(&format!(
+        r#"<h2>Limits</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="save_settings"><label class="f"><span>Daily token limit (all agents, 0 = no limit)</span><input type="number" name="daily_token_limit" min="0" step="10000" value="{}"></label><p style="color:#646970">Used today: {} tokens.</p><button class="button">Save</button></form>
+<h2>Use these tools from other apps</h2><div class="panel"><p>Any MCP client on this server (Claude Code, Claude Desktop, IDEs) can use the same guarded tools:</p><pre style="background:#f6f7f7;padding:10px;border-radius:6px;overflow:auto">rp mcp --root {} --user {} --abilities site,content,code,deploy</pre></div>"#,
+        ai::daily_limit(app),
+        ai::tokens_today(app),
+        esc_html(&app.cfg.root.to_string_lossy()),
+        s.uid,
+    ));
+    wrap(s, "AI agents", "ai/agents", &body)
+}
+
+// ------------------------------------------------------------------ changes
+
+fn diff_html(t: &str) -> String {
+    esc_html(t)
+        .lines()
+        .map(|l| {
+            if l.starts_with("=== ") || l.starts_with("--- ") {
+                format!("<span class=\"h\">{l}</span>")
+            } else if l.starts_with("+ ") {
+                format!("<span class=\"a\">{l}</span>")
+            } else if l.starts_with("- ") {
+                format!("<span class=\"d\">{l}</span>")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn changes_screen(s: &Screen) -> Resp {
+    let app = s.app;
+    if !s.can("manage_options") {
+        return die_forbidden(app);
+    }
+    let mut msg = String::new();
+    if s.req.is_post() {
+        if !s.check("rp-ai-changes") {
+            return expired(app);
+        }
+        let id = s.req.post.str("id");
+        let r = match s.req.post.str("do").as_str() {
+            "approve" => changes::approve(app, &id, s.uid),
+            "reject" => changes::reject(app, &id, s.uid, ""),
+            "rollback" => changes::rollback(app, &id, s.uid),
+            _ => Err("Unknown action.".into()),
+        };
+        msg = match r {
+            Ok(c) => notice(if c["status"] == "failed" { "error" } else { "success" }, &format!("{} — {}", esc_html(c["summary"].as_str().unwrap_or("")), esc_html(c["result"].as_str().unwrap_or(c["status"].as_str().unwrap_or(""))))),
+            Err(e) => notice("error", &esc_html(&e)),
+        };
+    }
+    let nonce = s.nonce_field("rp-ai-changes");
+    let view = s.req.get.str("view");
+    let mut body = format!("<h1>AI changes</h1><p>Everything agents asked to change on the live site. Approving keeps a snapshot; roll back any time. <a href=\"{}\">Back to chat</a></p>{msg}", esc_attr(&s.url("ai")));
+    if let Some(c) = changes::get(app, &view) {
+        let preview = if c["kind"] == "install" && c["project_kind"] == "theme" {
+            format!(" <a class=\"button\" target=\"_blank\" href=\"{}\">Preview theme</a>", esc_attr(&s.url(&format!("ai/preview?project={}", c["args"]["project"].as_str().unwrap_or("")))))
+        } else {
+            String::new()
+        };
+        body.push_str(&format!(
+            "<div class=\"panel\" style=\"max-width:1100px\"><h2>{}</h2>{}{}<pre class=\"diff\">{}</pre>{}</div>",
+            esc_html(c["summary"].as_str().unwrap_or("")),
+            c["reason"].as_str().filter(|r| !r.is_empty()).map(|r| format!("<p><b>Why:</b> {}</p>", esc_html(r))).unwrap_or_default(),
+            c["warning"].as_str().map(|w| notice("warning", &esc_html(w))).unwrap_or_default(),
+            diff_html(c["diff"].as_str().unwrap_or("(no diff)")),
+            actions(&nonce, &c) + &preview,
+        ));
+    }
+    let list = changes::list(app, 200);
+    if list.is_empty() {
+        body.push_str("<div class=\"empty\"><h2>No changes yet</h2><p>When an agent wants to install, activate or publish something, it shows up here and in the chat.</p></div>");
+    } else {
+        body.push_str("<table class=\"list\"><thead><tr><th>Change</th><th>Status</th><th>When</th><th></th></tr></thead><tbody>");
+        for c in &list {
+            body.push_str(&format!(
+                "<tr><td><a href=\"{}\"><b>{}</b></a>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                esc_attr(&s.url(&format!("ai/changes?view={}", c["id"].as_str().unwrap_or("")))),
+                esc_html(c["summary"].as_str().unwrap_or("")),
+                c["result"].as_str().map(|r| format!("<br><small style=\"color:#646970\">{}</small>", esc_html(r))).unwrap_or_default(),
+                status_chip(c["status"].as_str().unwrap_or("")),
+                esc_html(&c["created"].as_str().unwrap_or("").replace('T', " ").replace('Z', "")),
+                actions(&nonce, c),
+            ));
+        }
+        body.push_str("</tbody></table>");
+    }
+    let projects = workspace::list_projects(app);
+    if !projects.is_empty() {
+        body.push_str("<h2 style=\"margin-top:28px\">Workspace projects</h2><p>What agents are building. Download a project as a .zip to keep it, or to install it on another site.</p><table class=\"list\"><tbody>");
+        for p in &projects {
+            let name = p["project"].as_str().unwrap_or("");
+            let preview = if p["kind"] == "theme" { format!(" <a class=\"button\" target=\"_blank\" href=\"{}\">Preview</a>", esc_attr(&s.url(&format!("ai/preview?project={name}")))) } else { String::new() };
+            body.push_str(&format!(
+                "<tr><td><b>{}</b> <span class=\"chip\">{}</span></td><td>{} files</td><td><a class=\"button\" href=\"{}\">Download .zip</a>{preview}</td></tr>",
+                esc_html(name), esc_html(p["kind"].as_str().unwrap_or("")), p["files"], esc_attr(&crate::admin::packages::export_url(s, "project", name))
+            ));
+        }
+        body.push_str("</tbody></table>");
+    }
+    let log = ai::audit_tail(app, 60);
+    if !log.is_empty() {
+        body.push_str("<h2 style=\"margin-top:28px\">Activity log</h2><table class=\"list\"><tbody>");
+        for e in log.iter().rev() {
+            let what = match e["event"].as_str().unwrap_or("") {
+                "tool" => format!("{} <code>{}</code> {}", if e["ok"] == json!(true) { "✓" } else { "✗" }, esc_html(e["tool"].as_str().unwrap_or("")), esc_html(&e["args"].to_string().chars().take(140).collect::<String>())),
+                other => format!("{} {}", esc_html(&other.replace('_', " ")), esc_html(e["summary"].as_str().or(e["change"].as_str()).unwrap_or(""))),
+            };
+            body.push_str(&format!("<tr><td style=\"white-space:nowrap;color:#646970\">{}</td><td>{what}</td></tr>", esc_html(&e["time"].as_str().unwrap_or("").replace('T', " ").replace('Z', ""))));
+        }
+        body.push_str("</tbody></table>");
+    }
+    wrap(s, "AI changes", "ai/changes", &body)
+}
+
+fn status_chip(st: &str) -> String {
+    let cls = match st {
+        "pending" => "warn",
+        "applied" => "ok",
+        _ => "bad",
+    };
+    format!("<span class=\"chip {cls}\">{}</span>", esc_html(&st.replace('_', " ")))
+}
+
+fn actions(nonce: &str, c: &Value) -> String {
+    let id = esc_attr(c["id"].as_str().unwrap_or(""));
+    let form = |act: &str, label: &str, primary: bool| format!("<form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"{act}\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button{}\">{label}</button></form> ", if primary { " button-primary" } else { "" });
+    match c["status"].as_str() {
+        Some("pending") => form("approve", "Approve", true) + &form("reject", "Reject", false),
+        Some("applied") => form("rollback", "Roll back", false),
+        _ => String::new(),
+    }
+}
+
+/// ai/preview?project=slug — turn on the private preview of a workspace theme (project=off ends it).
+pub fn preview(s: &Screen) -> Resp {
+    let app = s.app;
+    if !s.can("manage_options") {
+        return die_forbidden(app);
+    }
+    let project = s.req.get.str("project");
+    let secure = if app.opt("home").starts_with("https://") { "; Secure" } else { "" };
+    if project.is_empty() || project == "off" {
+        return Resp::redirect(&s.url("ai")).cookie(&format!("{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}", crate::themes::PREVIEW_COOKIE));
+    }
+    match workspace::project_dir(app, &project) {
+        Ok(d) if d.is_dir() && workspace::project_kind(&d) == "theme" => Resp::redirect(&app.home_url("/")).cookie(&format!("{}={}; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax{secure}", crate::themes::PREVIEW_COOKIE, project)),
+        _ => crate::login::die(app, "Preview", "<p>No such theme in the AI workspace.</p>", 404),
+    }
+}
+
+// ------------------------------------------------------------------ skills
+
+pub fn skills_screen(s: &Screen) -> Resp {
+    let app = s.app;
+    if !s.can("manage_options") {
+        return die_forbidden(app);
+    }
+    use crate::ai::skills;
+    let mut msg = String::new();
+    // A skill being reviewed before it is saved (installed from a URL or file).
+    let mut review: Option<(String, String, String, String)> = None;
+    if s.req.is_post() {
+        if !s.check("rp-ai-skills") {
+            return expired(app);
+        }
+        let p = &s.req.post;
+        match p.str("do").as_str() {
+            "save" => match skills::save(app, &p.str("name"), &p.str("description"), &p.str("body")) {
+                Ok(_) => {
+                    ai::audit(app, json!({"event": "skill_saved", "skill": skills::slug(&p.str("name")), "user": s.uid, "source": p.str("source")}));
+                    msg = notice("success", &format!("Saved skill “{}”.", esc_html(&skills::slug(&p.str("name")))));
+                }
+                Err(e) => msg = notice("error", &esc_html(&e)),
+            },
+            "delete" => {
+                if skills::delete(app, &p.str("name")) {
+                    msg = notice("success", "Skill deleted.");
+                }
+            }
+            "fetch" => match skills::fetch(&p.str("url")) {
+                Ok((n, d, b)) => review = Some((n, d, b, p.str("url"))),
+                Err(e) => msg = notice("error", &esc_html(&e)),
+            },
+            "upload" => match s.req.files.iter().find(|f| f.field == "skillfile") {
+                Some(f) => match skills::from_bytes(&f.filename, &f.data) {
+                    Ok((n, d, b)) => review = Some((n, d, b, f.filename.clone())),
+                    Err(e) => msg = notice("error", &esc_html(&e)),
+                },
+                None => msg = notice("error", "Choose a file."),
+            },
+            _ => {}
+        }
+    }
+    let nonce = s.nonce_field("rp-ai-skills");
+    let editing = s.req.get.str("edit");
+    let all = skills::list(app);
+    let mut body = format!("<h1>Skills</h1><p style=\"max-width:780px\">Skills are instructions agents load when a task calls for them — design taste, accessibility, SEO, your site's own conventions. They work with every provider. Pin skills to an agent under <a href=\"{}\">Agents</a> to load them every time.</p>{msg}", esc_attr(&s.url("ai/agents")));
+    if let Some((n, d, b, src)) = &review {
+        body.push_str(&format!(
+            r#"<div class="panel" style="max-width:1000px;border-color:#dba617"><h2>Review before installing: {}</h2><p>From <code>{}</code>. A skill becomes part of your agents' instructions — read it and make sure it only asks for what you want.</p>
+<form method="post">{nonce}<input type="hidden" name="do" value="save"><input type="hidden" name="source" value="{}">
+<label class="f"><span>Name</span><input type="text" name="name" value="{}"></label><label class="f"><span>Description</span><input type="text" name="description" value="{}"></label>
+<label class="f"><span>Instructions</span><textarea name="body" rows="16" style="font-family:monospace;font-size:12px">{}</textarea></label><button class="button button-primary">Install skill</button></form></div>"#,
+            esc_html(n), esc_html(src), esc_attr(src), esc_attr(n), esc_attr(d), esc_html(b)
+        ));
+    }
+    body.push_str("<div class=\"cards\">");
+    for k in &all {
+        let custom = k.source.starts_with("custom");
+        body.push_str(&format!(
+            "<div class=\"card\"><h3>{}</h3><p>{}</p><p><span class=\"chip{}\">{}</span></p><div class=\"row\"><a class=\"button\" href=\"{}#skill-form\">{}</a>{}</div></div>",
+            esc_html(&k.name),
+            esc_html(&k.description),
+            if custom { " ok" } else { "" },
+            esc_html(&k.source),
+            esc_attr(&s.url(&format!("ai/skills?edit={}", k.name))),
+            if custom { "Edit" } else { "View / customise" },
+            if custom { format!("<form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"delete\"><input type=\"hidden\" name=\"name\" value=\"{}\"><button class=\"button-link-delete\">{}</button></form>", esc_attr(&k.name), if k.source.contains("replaces") { "Back to built-in" } else { "Delete" }) } else { String::new() },
+        ));
+    }
+    body.push_str("</div>");
+    let ed = all.iter().find(|k| k.name == editing).cloned();
+    body.push_str(&format!(
+        r#"<details class="panel" id="skill-form"{open}><summary style="cursor:pointer;font-weight:600;font-size:15px">{title}</summary><form method="post" style="margin-top:14px">{nonce}<input type="hidden" name="do" value="save">
+<label class="f"><span>Name</span><input type="text" name="name" value="{n}" placeholder="brand-voice"></label>
+<label class="f"><span>When should agents use it?</span><input type="text" name="description" value="{d}" placeholder="Writing anything visitors read on this site."></label>
+<label class="f"><span>Instructions (Markdown — compact but complete)</span><textarea name="body" rows="14" style="font-family:monospace;font-size:12px">{b}</textarea></label>
+<button class="button button-primary">Save skill</button>{note}</form></details>
+<div class="panel"><h2>Install a skill</h2><form method="post" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">{nonce}<input type="hidden" name="do" value="fetch"><input type="text" name="url" placeholder="https://github.com/…/SKILL.md or a .zip" style="flex:1;min-width:260px"><button class="button">Fetch and review</button></form>
+<form method="post" enctype="multipart/form-data" style="margin-top:10px">{nonce}<input type="hidden" name="do" value="upload"><input type="file" name="skillfile" accept=".md,.zip"> <button class="button">Upload and review</button></form>
+<p style="color:#646970">Works with the common SKILL.md format (a <code>name</code> and <code>description</code> header, then instructions). Only text is used; nothing in a skill runs as code.</p></div>"#,
+        open = if ed.is_some() || all.iter().all(|k| !k.source.starts_with("custom")) && editing.is_empty() && review.is_none() { if ed.is_some() { " open" } else { "" } } else { "" },
+        title = match &ed { Some(k) if !k.source.starts_with("custom") => "Customise this built-in skill (saved as your own copy)".to_string(), Some(_) => "Edit skill".into(), None => "Create a skill".into() },
+        n = esc_attr(ed.as_ref().map(|k| k.name.as_str()).unwrap_or("")),
+        d = esc_attr(ed.as_ref().map(|k| k.description.as_str()).unwrap_or("")),
+        b = esc_html(ed.as_ref().map(|k| k.body.as_str()).unwrap_or("")),
+        note = if ed.as_ref().is_some_and(|k| k.source == "built-in") { " <span style=\"color:#646970\">Your copy replaces the built-in one; delete it to go back.</span>" } else { "" },
+    ));
+    wrap(s, "Skills", "ai/skills", &body)
+}

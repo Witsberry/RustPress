@@ -1,0 +1,70 @@
+//! REST routes for the chat screen: `/<rest root>/rp/v1/ai/…`. Administrators only; every call
+//! needs the REST nonce (cookie auth) or an application password.
+
+use crate::ai::{agent, changes, workspace};
+use crate::app::{current_user_id, App};
+use crate::rest::{err, forbidden, no_route, ok, RestReq, Result};
+use serde_json::json;
+
+pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
+    if !app.current_user_can("manage_options") {
+        return Err(forbidden("Only administrators can use AI agents."));
+    }
+    let uid = current_user_id();
+    let bad = |e: String| err(400, "rp_ai_error", &e);
+    let own = |id: &str| -> std::result::Result<serde_json::Value, crate::rest::Out> {
+        let c = agent::load(app, id).ok_or_else(|| err(404, "rp_ai_not_found", "No such conversation."))?;
+        if c["user"].as_i64() != Some(uid) {
+            return Err(forbidden("This conversation belongs to someone else."));
+        }
+        Ok(c)
+    };
+    match (r.method.as_str(), seg) {
+        ("GET", ["agents"]) => ok(json!(crate::ai::agents(app).iter().map(|a| json!({"id": a.id, "name": a.name, "description": a.description, "model": a.model})).collect::<Vec<_>>())),
+        ("GET", ["conversations"]) => ok(json!(agent::list(app, uid))),
+        ("POST", ["conversations"]) => ok(agent::create(app, uid, &r.s("agent").unwrap_or_default()).map_err(bad)?),
+        ("GET", ["conversations", id]) => {
+            let c = own(id)?;
+            let after = r.i("after").unwrap_or(0);
+            let events: Vec<_> = c["events"].as_array().into_iter().flatten().filter(|e| e["seq"].as_i64().unwrap_or(0) > after).cloned().collect();
+            ok(json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events}))
+        }
+        ("DELETE", ["conversations", id]) => {
+            own(id)?;
+            agent::delete(app, id);
+            ok(json!({"deleted": true}))
+        }
+        ("POST", ["conversations", id, "messages"]) => {
+            own(id)?;
+            let appref = crate::ai::app_ref().ok_or_else(|| err(500, "rp_ai_unavailable", "Agents run only in the web server."))?;
+            agent::send(&appref, id, uid, &r.text("text").or_else(|| r.s("text")).unwrap_or_default()).map_err(bad)?;
+            ok(json!({"started": true}))
+        }
+        ("POST", ["conversations", id, "stop"]) => {
+            own(id)?;
+            ok(json!({"stopped": agent::cancel(id)}))
+        }
+        ("GET", ["changes"]) => ok(json!(changes::list(app, 100).into_iter().map(|mut c| {
+            c.as_object_mut().map(|o| o.remove("diff"));
+            c
+        }).collect::<Vec<_>>())),
+        ("GET", ["changes", id]) => ok(changes::get(app, id).ok_or_else(|| err(404, "rp_ai_not_found", "No such change."))?),
+        ("POST", ["changes", id, action]) => {
+            let c = match *action {
+                "approve" => changes::approve(app, id, uid),
+                "reject" => changes::reject(app, id, uid, &r.s("note").unwrap_or_default()),
+                "rollback" => changes::rollback(app, id, uid),
+                _ => return Err(no_route()),
+            }
+            .map_err(bad)?;
+            ok(c)
+        }
+        ("POST", ["imports"]) => {
+            let f = r.files.first().ok_or_else(|| bad("Upload a WordPress theme or plugin .zip file.".into()))?;
+            let (slug, n) = workspace::import_zip(app, &f.filename, &f.data).map_err(bad)?;
+            crate::ai::audit(app, json!({"event": "import", "import": slug, "files": n, "user": uid}));
+            ok(json!({"import": slug, "files": n}))
+        }
+        _ => Err(no_route()),
+    }
+}
