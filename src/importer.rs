@@ -1,0 +1,504 @@
+//! WordPress importer (WXR — the file Tools › Export in WordPress makes): authors, categories,
+//! tags, custom terms, posts, pages, custom post types, attachments (optionally downloaded),
+//! custom fields, featured images, comments, sticky posts and navigation menus. Like the
+//! WordPress importer it skips items already imported (same title, date and type), remaps every
+//! ID, and reports what it could not import.
+
+use crate::app::App;
+use crate::posts::PostInput;
+use quick_xml::events::Event;
+
+use std::collections::HashMap;
+use std::io::BufRead;
+
+#[derive(Debug, Default, Clone)]
+pub struct Node {
+    pub name: String,
+    pub attrs: Vec<(String, String)>,
+    pub text: String,
+    pub children: Vec<Node>,
+}
+
+impl Node {
+    fn get(&self, name: &str) -> String {
+        self.children.iter().find(|c| c.name == name).map(|c| c.text.trim().to_string()).unwrap_or_default()
+    }
+    fn raw(&self, name: &str) -> String {
+        self.children.iter().find(|c| c.name == name).map(|c| c.text.clone()).unwrap_or_default()
+    }
+    fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
+        self.children.iter().filter(move |c| c.name == name)
+    }
+    fn attr(&self, name: &str) -> String {
+        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default()
+    }
+}
+
+/// Parse a WXR file into the channel's children (authors, terms, items) and the base URL.
+pub fn parse<R: BufRead>(input: R) -> Result<(Vec<Node>, String), String> {
+    let mut reader = quick_xml::Reader::from_reader(input);
+    reader.config_mut().trim_text(false);
+    let mut buf = Vec::new();
+    let mut stack: Vec<Node> = Vec::new();
+    let mut out = Vec::new();
+    let mut in_channel = false;
+    let mut base = String::new();
+    let mut wxr = false;
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                if name == "channel" {
+                    in_channel = true;
+                } else if in_channel {
+                    let attrs = e.attributes().flatten().map(|a| (String::from_utf8_lossy(a.key.as_ref()).to_string(), a.unescape_value().map(|v| v.to_string()).unwrap_or_default())).collect();
+                    stack.push(Node { name, attrs, ..Default::default() });
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                if in_channel {
+                    let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                    let attrs = e.attributes().flatten().map(|a| (String::from_utf8_lossy(a.key.as_ref()).to_string(), a.unescape_value().map(|v| v.to_string()).unwrap_or_default())).collect();
+                    let n = Node { name, attrs, ..Default::default() };
+                    match stack.last_mut() {
+                        Some(top) => top.children.push(n),
+                        None => out.push(n),
+                    }
+                }
+            }
+            Ok(Event::Text(t)) => {
+                if let Some(top) = stack.last_mut() {
+                    top.text.push_str(&t.unescape().map(|s| s.to_string()).unwrap_or_default());
+                }
+            }
+            Ok(Event::CData(c)) => {
+                if let Some(top) = stack.last_mut() {
+                    top.text.push_str(&String::from_utf8_lossy(&c.into_inner()));
+                }
+            }
+            Ok(Event::End(e)) => {
+                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                if name == "channel" {
+                    in_channel = false;
+                    continue;
+                }
+                if let Some(n) = stack.pop() {
+                    if n.name == "wp:wxr_version" {
+                        wxr = true;
+                    }
+                    if n.name == "wp:base_site_url" || (n.name == "wp:base_blog_url" && base.is_empty()) {
+                        base = n.text.trim().to_string();
+                    }
+                    match stack.last_mut() {
+                        Some(top) => top.children.push(n),
+                        None => out.push(n),
+                    }
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("This is not a valid WordPress export file (XML error at byte {}: {e}).", reader.buffer_position())),
+            _ => {}
+        }
+        buf.clear();
+    }
+    if !wxr && !out.iter().any(|n| n.name == "item") {
+        return Err("This file is not a WordPress export (WXR) file.".into());
+    }
+    Ok((out, base))
+}
+
+pub struct Options {
+    /// Assign every post to this user instead of matching/creating the original authors.
+    pub assign_to: Option<i64>,
+    pub create_users: bool,
+    pub fetch_attachments: bool,
+}
+
+fn ensure_term(app: &App, terms: &mut HashMap<(String, String), i64>, tax: &str, name: &str, slug: &str, desc: &str, parent: i64, r: &mut Report) -> Option<i64> {
+    if let Some(id) = terms.get(&(tax.to_string(), slug.to_string())) {
+        return Some(*id);
+    }
+    // Slugs in export files are often percent-encoded (non-Latin names).
+    let decoded = crate::util::url_decode(slug);
+    let found = app.get_term_by("slug", slug, tax).or_else(|| app.get_term_by("slug", &decoded, tax)).or_else(|| app.get_term_by("name", name, tax));
+    let id = match found {
+        Some(t) => t.term_id,
+        None => match app.insert_term(name, tax, slug, desc, parent) {
+            Ok(t) => {
+                r.terms += 1;
+                t.term_id
+            }
+            // “already exists…|<id>”: use the existing term.
+            Err(e) if e.rsplit_once('|').and_then(|(_, id)| id.trim().parse::<i64>().ok()).is_some() => e.rsplit_once('|').and_then(|(_, id)| id.trim().parse::<i64>().ok()).unwrap(),
+            Err(e) => {
+                r.note(format!("Term “{name}” ({tax}) could not be created: {e}"));
+                return None;
+            }
+        },
+    };
+    terms.insert((tax.to_string(), slug.to_string()), id);
+    Some(id)
+}
+
+#[derive(Default)]
+pub struct Report {
+    pub authors: usize,
+    pub terms: usize,
+    pub posts: HashMap<String, usize>,
+    pub comments: usize,
+    pub attachments: usize,
+    pub skipped_existing: usize,
+    pub notes: Vec<String>,
+}
+
+impl Report {
+    pub fn summary(&self) -> String {
+        let mut types: Vec<String> = self.posts.iter().map(|(t, n)| format!("{n} {t}")).collect();
+        types.sort();
+        format!(
+            "Imported {} ({} attachments downloaded), {} comments, {} terms, {} new authors. {} already existed and were skipped.",
+            if types.is_empty() { "no items".to_string() } else { types.join(", ") },
+            self.attachments,
+            self.comments,
+            self.terms,
+            self.authors,
+            self.skipped_existing
+        )
+    }
+    fn note(&mut self, n: String) {
+        if self.notes.len() < 200 && !self.notes.contains(&n) {
+            self.notes.push(n);
+        }
+    }
+}
+
+const SKIP_META: &[&str] = &["_edit_lock", "_edit_last", "_wp_old_slug", "_wp_old_date", "_encloseme", "_pingme", "_wp_attachment_metadata", "_wp_attached_file", "_wp_trash_meta_status", "_wp_trash_meta_time"];
+
+fn download(url: &str) -> Result<Vec<u8>, String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("not a web address".into());
+    }
+    let resp = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(60)).build().get(url).call().map_err(|e| e.to_string())?;
+    let mut data = Vec::new();
+    use std::io::Read;
+    resp.into_reader().take(64 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    Ok(data)
+}
+
+pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
+    let mut r = Report::default();
+    let me = crate::app::current_user_id();
+    // ---- authors
+    let mut authors: HashMap<String, i64> = HashMap::new();
+    for a in nodes.iter().filter(|n| n.name == "wp:author") {
+        let login = a.get("wp:author_login");
+        if login.is_empty() {
+            continue;
+        }
+        let id = if let Some(u) = opts.assign_to {
+            u
+        } else if let Some(u) = app.get_user_by("login", &login) {
+            u.id
+        } else if opts.create_users {
+            let email = a.get("wp:author_email");
+            let email = if email.is_empty() || app.get_user_by("email", &email).is_some() { format!("{}@imported.invalid", crate::util::sanitize_user(&login)) } else { email };
+            match app.insert_user(&login, &email, &crate::util::random_token(24), "author", &a.get("wp:author_display_name")) {
+                Ok(id) => {
+                    r.authors += 1;
+                    id
+                }
+                Err(e) => {
+                    r.note(format!("Author “{login}” could not be created ({e}); their posts are assigned to you."));
+                    me
+                }
+            }
+        } else {
+            me
+        };
+        authors.insert(login, id);
+    }
+    // ---- terms
+    let mut terms: HashMap<(String, String), i64> = HashMap::new(); // (taxonomy, slug) → term_id
+    let mut term_ids: HashMap<i64, i64> = HashMap::new(); // old term_id → new
+    // Parents first: repeat until no category can be placed any more.
+    let mut cats: Vec<&Node> = nodes.iter().filter(|n| n.name == "wp:category").collect();
+    for _ in 0..10 {
+        let before = cats.len();
+        let mut rest = Vec::new();
+        for c in cats {
+            let parent_slug = c.get("wp:category_parent");
+            let parent = if parent_slug.is_empty() {
+                Some(0)
+            } else {
+                terms.get(&("category".to_string(), parent_slug.clone())).copied().or_else(|| app.get_term_by("slug", &parent_slug, "category").map(|t| t.term_id))
+            };
+            let Some(parent) = parent else {
+                rest.push(c);
+                continue;
+            };
+            let slug = c.get("wp:category_nicename");
+            if let Some(id) = ensure_term(app, &mut terms, "category", &c.get("wp:cat_name"), &slug, &c.get("wp:category_description"), parent, &mut r) {
+                if let Ok(old) = c.get("wp:term_id").parse::<i64>() {
+                    term_ids.insert(old, id);
+                }
+            }
+        }
+        cats = rest;
+        if cats.is_empty() || cats.len() == before {
+            break;
+        }
+    }
+    for t in nodes.iter().filter(|n| n.name == "wp:tag") {
+        if let Some(id) = ensure_term(app, &mut terms, "post_tag", &t.get("wp:tag_name"), &t.get("wp:tag_slug"), &t.get("wp:tag_description"), 0, &mut r) {
+            if let Ok(old) = t.get("wp:term_id").parse::<i64>() {
+                term_ids.insert(old, id);
+            }
+        }
+    }
+    for t in nodes.iter().filter(|n| n.name == "wp:term") {
+        let tax = t.get("wp:term_taxonomy");
+        if app.taxonomy(&tax).is_none() {
+            r.note(format!("Terms of the taxonomy “{tax}” were skipped: no plugin on this site provides it."));
+            continue;
+        }
+        let parent = terms.get(&(tax.clone(), t.get("wp:term_parent"))).copied().unwrap_or(0);
+        if let Some(id) = ensure_term(app, &mut terms, &tax, &t.get("wp:term_name"), &t.get("wp:term_slug"), &t.get("wp:term_description"), parent, &mut r) {
+            if let Ok(old) = t.get("wp:term_id").parse::<i64>() {
+                term_ids.insert(old, id);
+            }
+        }
+    }
+    // ---- items
+    let mut posts: HashMap<i64, i64> = HashMap::new(); // old ID → new
+    let mut parents: Vec<(i64, i64)> = Vec::new(); // (new id, old parent)
+    let mut thumbs: Vec<(i64, i64)> = Vec::new(); // (new post, old attachment)
+    let mut urls: Vec<(String, String)> = Vec::new(); // old attachment URL → new
+    let mut menu_items: Vec<(i64, Vec<(String, String)>)> = Vec::new();
+    let mut comment_map: HashMap<i64, i64> = HashMap::new();
+    let mut comment_parents: Vec<(i64, i64)> = Vec::new();
+    let mut touched: Vec<i64> = Vec::new();
+    let items: Vec<&Node> = nodes.iter().filter(|n| n.name == "item").collect();
+    // Attachments first, so content and featured images can point at them.
+    let mut ordered: Vec<&Node> = items.iter().filter(|i| i.get("wp:post_type") == "attachment").copied().collect();
+    ordered.extend(items.iter().filter(|i| i.get("wp:post_type") != "attachment" && i.get("wp:post_type") != "nav_menu_item"));
+    ordered.extend(items.iter().filter(|i| i.get("wp:post_type") == "nav_menu_item"));
+    for it in ordered {
+        let ptype = it.get("wp:post_type");
+        let old_id: i64 = it.get("wp:post_id").parse().unwrap_or(0);
+        let title = it.raw("title");
+        let date = it.get("wp:post_date");
+        let status = match it.get("wp:status").as_str() {
+            "auto-draft" => continue,
+            "" => "publish".to_string(),
+            s => s.to_string(),
+        };
+        if ptype.is_empty() {
+            continue;
+        }
+        if ptype != "attachment" && app.post_type(&ptype).is_none() {
+            r.note(format!("“{}” was skipped: the post type “{ptype}” is not available on this site (it usually comes from a plugin).", title.trim()));
+            continue;
+        }
+        // Already imported?
+        // Menu items have no titles to tell them apart; their slug (the original ID) does.
+        let existing = if ptype == "nav_menu_item" {
+            app.db.query_i64("SELECT ID FROM {posts} WHERE post_name=?1 AND post_date=?2 AND post_type=?3 LIMIT 1", &crate::db::params![it.get("wp:post_name"), date, ptype])
+        } else {
+            app.db.query_i64("SELECT ID FROM {posts} WHERE post_title=?1 AND post_date=?2 AND post_type=?3 LIMIT 1", &crate::db::params![title, date, ptype])
+        };
+        if existing > 0 {
+            posts.insert(old_id, existing);
+            r.skipped_existing += 1;
+            continue;
+        }
+        let author = authors.get(&it.get("dc:creator")).copied().or(opts.assign_to).unwrap_or(me);
+        let meta: Vec<(String, String)> = it.all("wp:postmeta").map(|m| (m.get("wp:meta_key"), m.raw("wp:meta_value"))).filter(|(k, _)| !k.is_empty() && !SKIP_META.contains(&k.as_str())).collect();
+        if ptype == "attachment" {
+            let url = it.get("wp:attachment_url");
+            let url = if url.is_empty() { it.get("guid") } else { url };
+            if !opts.fetch_attachments {
+                continue;
+            }
+            let fname = url.split('?').next().unwrap_or("").rsplit('/').next().unwrap_or("file").to_string();
+            match download(&url).and_then(|data| crate::media::upload(app, &fname, &data, Some(title.trim()), 0)) {
+                Ok(id) => {
+                    let _ = app.save_post(PostInput { id, author: Some(author), date: Some(date.clone()), excerpt: Some(it.raw("excerpt:encoded")), content: Some(it.raw("content:encoded")), ..Default::default() });
+                    for (k, v) in &meta {
+                        if k != "_wp_attachment_image_alt" && k.starts_with('_') {
+                            continue;
+                        }
+                        app.set_post_meta(id, k, v);
+                    }
+                    if let Some(p) = app.get_post(id) {
+                        urls.push((url.clone(), crate::media::attachment_url(app, &p)));
+                    }
+                    posts.insert(old_id, id);
+                    if let Ok(par) = it.get("wp:post_parent").parse::<i64>() {
+                        if par > 0 {
+                            parents.push((id, par));
+                        }
+                    }
+                    r.attachments += 1;
+                    *r.posts.entry("attachments".into()).or_default() += 1;
+                }
+                Err(e) => r.note(format!("Media “{fname}” could not be downloaded: {e}")),
+            }
+            continue;
+        }
+        // Terms of this item.
+        let mut by_tax: HashMap<String, Vec<i64>> = HashMap::new();
+        for c in it.all("category") {
+            let domain = c.attr("domain");
+            let slug = c.attr("nicename");
+            let domain = if domain.is_empty() { "category".to_string() } else { domain };
+            if app.taxonomy(&domain).is_none() {
+                continue;
+            }
+            let name = c.text.trim().to_string();
+            let id = ensure_term(app, &mut terms, &domain, if name.is_empty() { &slug } else { &name }, &slug, "", 0, &mut r);
+            if let Some(id) = id {
+                by_tax.entry(domain).or_default().push(id);
+            }
+        }
+        let is_menu = ptype == "nav_menu_item";
+        let input = PostInput {
+            post_type: Some(ptype.clone()),
+            title: Some(title.clone()),
+            content: Some(it.raw("content:encoded")),
+            excerpt: Some(it.raw("excerpt:encoded")),
+            status: Some(status),
+            name: Some(it.get("wp:post_name")).filter(|n| !n.is_empty()),
+            author: Some(author),
+            menu_order: it.get("wp:menu_order").parse().ok(),
+            comment_status: Some(it.get("wp:comment_status")).filter(|s| !s.is_empty()),
+            ping_status: Some(it.get("wp:ping_status")).filter(|s| !s.is_empty()),
+            password: Some(it.get("wp:post_password")),
+            date: Some(date.clone()).filter(|d| !d.is_empty() && !d.starts_with("0000")),
+            terms: by_tax.into_iter().collect(),
+            meta: if is_menu { vec![] } else { meta.iter().filter(|(k, _)| k != "_thumbnail_id").cloned().collect() },
+            sticky: if it.get("wp:is_sticky") == "1" { Some(true) } else { None },
+            ..Default::default()
+        };
+        match app.save_post(input) {
+            Ok(id) => {
+                posts.insert(old_id, id);
+                touched.push(id);
+                *r.posts.entry(format!("{ptype}s")).or_default() += 1;
+                if let Ok(par) = it.get("wp:post_parent").parse::<i64>() {
+                    if par > 0 {
+                        parents.push((id, par));
+                    }
+                }
+                if let Some((_, t)) = meta.iter().find(|(k, _)| k == "_thumbnail_id") {
+                    if let Ok(t) = t.parse::<i64>() {
+                        thumbs.push((id, t));
+                    }
+                }
+                if is_menu {
+                    menu_items.push((id, meta.clone()));
+                }
+                // Comments.
+                for c in it.all("wp:comment") {
+                    let approved = c.get("wp:comment_approved");
+                    if approved == "spam" || approved == "trash" {
+                        continue;
+                    }
+                    let user = c.get("wp:comment_user_id").parse::<i64>().ok().filter(|u| *u > 0).and(Some(0));
+                    let cid = app.db.insert(
+                        "INSERT INTO {comments} (comment_post_ID, comment_author, comment_author_email, comment_author_url, comment_author_IP, comment_date, comment_date_gmt, comment_content, comment_approved, comment_type, comment_parent, user_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11)",
+                        &crate::db::params![id, c.raw("wp:comment_author"), c.get("wp:comment_author_email"), c.get("wp:comment_author_url"), c.get("wp:comment_author_IP"), c.get("wp:comment_date"), c.get("wp:comment_date_gmt"), c.raw("wp:comment_content"), if approved.is_empty() { "1".to_string() } else { approved }, { let t = c.get("wp:comment_type"); if t.is_empty() { "comment".to_string() } else { t } }, user.unwrap_or(0)],
+                    );
+                    if let Ok(cid) = cid {
+                        r.comments += 1;
+                        if let Ok(old) = c.get("wp:comment_id").parse::<i64>() {
+                            comment_map.insert(old, cid);
+                        }
+                        if let Ok(p) = c.get("wp:comment_parent").parse::<i64>() {
+                            if p > 0 {
+                                comment_parents.push((cid, p));
+                            }
+                        }
+                    }
+                }
+                if it.all("wp:comment").next().is_some() {
+                    app.update_comment_count(id);
+                }
+            }
+            Err(e) => r.note(format!("“{}” could not be imported: {e}", title.trim())),
+        }
+    }
+    // ---- fix-ups: parents, featured images, comment threads, menus, media URLs
+    for (id, old_parent) in parents {
+        if let Some(p) = posts.get(&old_parent) {
+            let _ = app.db.execute("UPDATE {posts} SET post_parent=?1 WHERE ID=?2", &crate::db::params![*p, id]);
+        }
+    }
+    for (id, old_thumb) in thumbs {
+        if let Some(t) = posts.get(&old_thumb) {
+            app.set_post_meta(id, "_thumbnail_id", &t.to_string());
+        }
+    }
+    for (cid, old_parent) in comment_parents {
+        if let Some(p) = comment_map.get(&old_parent) {
+            let _ = app.db.execute("UPDATE {comments} SET comment_parent=?1 WHERE comment_ID=?2", &crate::db::params![*p, cid]);
+        }
+    }
+    for (id, meta) in &menu_items {
+        let kind = meta.iter().find(|(k, _)| k == "_menu_item_type").map(|(_, v)| v.clone()).unwrap_or_default();
+        for (k, v) in meta {
+            let v = match k.as_str() {
+                "_menu_item_object_id" => {
+                    let old: i64 = v.parse().unwrap_or(0);
+                    match kind.as_str() {
+                        "post_type" => posts.get(&old).map(|n| n.to_string()).unwrap_or_else(|| v.clone()),
+                        "taxonomy" => term_ids.get(&old).map(|n| n.to_string()).unwrap_or_else(|| v.clone()),
+                        _ => posts.get(id).map(|_| id.to_string()).unwrap_or_else(|| v.clone()),
+                    }
+                }
+                "_menu_item_menu_item_parent" => posts.get(&v.parse().unwrap_or(0)).map(|n| n.to_string()).unwrap_or_else(|| "0".into()),
+                _ => v.clone(),
+            };
+            app.set_post_meta(*id, k, &v);
+        }
+    }
+    if !urls.is_empty() {
+        // Longest first so “a.jpg” doesn't break “a.jpg-1.jpg”; sized variants map to the original.
+        urls.sort_by_key(|(o, _)| std::cmp::Reverse(o.len()));
+        for id in &touched {
+            let Some(p) = app.get_post(*id) else { continue };
+            let mut content = p.content.clone();
+            for (old, new) in &urls {
+                if let Some((stem, ext)) = old.rsplit_once('.') {
+                    let re = regex::Regex::new(&format!(r"{}-\d+x\d+\.{}", regex::escape(stem), regex::escape(ext))).unwrap();
+                    content = re.replace_all(&content, new.as_str()).to_string();
+                }
+                content = content.replace(old, new);
+            }
+            if content != p.content {
+                let _ = app.db.execute("UPDATE {posts} SET post_content=?1 WHERE ID=?2", &crate::db::params![content, *id]);
+            }
+        }
+    }
+    app.recount_all_terms();
+    crate::hooks::do_action(app, "import_end", &[]);
+    if !opts.fetch_attachments && items.iter().any(|i| i.get("wp:post_type") == "attachment") {
+        r.note("Media files were not downloaded (the option was off); posts still link to the old site's files.".into());
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parses_wxr() {
+        let xml = r#"<?xml version="1.0"?><rss xmlns:wp="http://wordpress.org/export/1.2/" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><wp:wxr_version>1.2</wp:wxr_version><wp:base_site_url>https://old.example</wp:base_site_url>
+<wp:author><wp:author_login><![CDATA[ada]]></wp:author_login></wp:author>
+<item><title>Hi &amp; bye</title><content:encoded><![CDATA[<p>x</p>]]></content:encoded><category domain="category" nicename="news"><![CDATA[News]]></category><wp:post_type>post</wp:post_type></item></channel></rss>"#;
+        let (nodes, base) = super::parse(std::io::Cursor::new(xml)).unwrap();
+        assert_eq!(base, "https://old.example");
+        let item = nodes.iter().find(|n| n.name == "item").unwrap();
+        assert_eq!(item.raw("title"), "Hi & bye");
+        assert_eq!(item.raw("content:encoded"), "<p>x</p>");
+        assert_eq!(item.all("category").next().unwrap().attr("nicename"), "news");
+    }
+}
