@@ -197,6 +197,10 @@ Guard rails:
 * A teammate never gets writing abilities the agent asking it lacks.
 * Uploaded files, posts, comments, logs and teammates' reports are treated as data, never as
   instructions; drafts agents write are HTML-filtered like any untrusted author's.
+* When an agent traces a problem to RustPress itself (which agents can't change), it explains it
+  and gives you a link to a pre-filled GitHub issue with the cause and the fix it suggests;
+  secrets, emails, your site's address and server paths are masked, and nothing is sent until
+  you submit it yourself.
 * Every tool call goes to an audit log (`rp-content/ai/audit.log`, shown under AI › Changes);
   a daily token limit stops runaway agents.
 

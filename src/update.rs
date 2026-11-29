@@ -18,7 +18,7 @@ const SIGNING_KEY: &str = "8c05/Aw4CL+me/43nNtUT81r5vn4bZKnVhdZzab8nYc=";
 /// Where the last check is cached (for the admin badge).
 const OPTION: &str = "rp_update";
 
-fn repo() -> String {
+pub fn repo() -> String {
     crate::config::env("RP_UPDATE_REPO", "RP_UPDATE_REPO").unwrap_or_else(|| REPO.to_string())
 }
 

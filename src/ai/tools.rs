@@ -35,6 +35,7 @@ pub fn all() -> Vec<Tool> {
     vec![
         Tool { name: "list_endpoints", ability: "site", risk: "read", description: "Every address the site answers: the core's public pages and feeds, the REST API (core and plugin routes) and public addresses plugins registered, with who owns each. Check it before building anything that answers at an address; never take one that's in use; if the owner wants something that needs a taken or missing address, say so and ask_owner with a recommendation.", schema: || obj(json!({}), &[]) },
         Tool { name: "db_schema", ability: "site", risk: "read", description: "The database structure: every table with its columns, types, row count and owner (core, a plugin, or unknown). Never row contents. Optional `table` narrows it to one table. Read it before designing storage or queries.", schema: || obj(json!({"table": {"type": "string", "description": "One table (with or without the prefix), or empty for all"}}), &[]) },
+        Tool { name: "report_core_issue", ability: "*", risk: "read", description: "When the cause of a problem is in RustPress itself (the core, which you can't change), not in a theme or plugin: build a link that opens a pre-filled bug report on RustPress's GitHub for the owner to review and submit. Nothing is sent by this tool. Secrets, emails, the site's address and server paths are masked. Give the owner the link with a one-line summary.", schema: || obj(json!({"title": {"type": "string", "description": "Short and specific, e.g. \"Transient cleanup query fails on MySQL (ESCAPE '\\\\')\""}, "problem": {"type": "string", "description": "What goes wrong and what it affects"}, "cause": {"type": "string", "description": "Where in the core and why (file or function if known)"}, "fix": {"type": "string", "description": "The change you'd make, with code if useful"}, "evidence": {"type": "string", "description": "A few relevant log lines or steps to reproduce (short)"}}), &["title", "problem"]) },
         Tool { name: "read_logs", ability: "site", risk: "read", description: "Read the site log (errors from plugins, PHP, themes, the database, email, scheduled events, crashes; secrets are masked). Without a day it lists the days with error counts; with a day it returns the entries, newest first. Use it when something is broken, and after previews or installs to make sure nothing new fails.", schema: || obj(json!({"day": {"type": "string", "description": "YYYY-MM-DD; omit to list the days"}, "level": {"type": "string", "enum": ["problems", "error", "warning", "all"], "description": "default problems (errors and warnings)"}, "source": {"type": "string", "description": "e.g. plugin:my-plugin, theme, database, email, cron"}, "search": {"type": "string"}, "limit": {"type": "integer", "description": "at most 200, default 50"}}), &[]) },
         Tool { name: "site_overview", ability: "site", risk: "read", description: "Overview of the site: name, URL, active theme and plugins, content counts, and where things live. Call this first.", schema: || obj(json!({}), &[]) },
         Tool { name: "ask_owner", ability: "*", risk: "read", description: "Ask the owner something before you continue: a choice (give options, mark the one you recommend and say why), information you need (no options: they type the answer), or permission (options Yes / No). After calling this, stop and wait: the answer arrives as the owner's next message.", schema: || obj(json!({"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "object", "properties": {"label": {"type": "string"}, "description": {"type": "string"}, "recommended": {"type": "boolean"}}, "required": ["label"]}}}), &["question"]) },
@@ -203,6 +204,59 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             Ok(out)
         }
         "db_schema" => Ok(crate::dbtools::schema_text(app, args["table"].as_str().unwrap_or("").trim())),
+        "report_core_issue" => {
+            // Public on GitHub: mask secrets, emails, this site's address and the server's paths.
+            let site_host = app.home_url("/").split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("").to_string();
+            let root = app.cfg.root.display().to_string();
+            let clean = |s: &str| -> String {
+                let mut t = crate::logs::redact(s);
+                static EMAIL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}").unwrap());
+                t = EMAIL.replace_all(&t, "***@***").into_owned();
+                if site_host.len() > 3 {
+                    t = t.replace(&site_host, "example.com");
+                }
+                if root.len() > 1 {
+                    t = t.replace(&root, "<site>");
+                }
+                t
+            };
+            let field = |k: &str, max: usize| clean(&a_str(args, k)).chars().take(max).collect::<String>();
+            let title = field("title", 140);
+            if title.trim().is_empty() {
+                return Err("Give the issue a title.".into());
+            }
+            let db = match app.db.dialect {
+                crate::db::Dialect::Sqlite => "SQLite",
+                crate::db::Dialect::Mysql => "MySQL/MariaDB",
+                crate::db::Dialect::Postgres => "PostgreSQL",
+            };
+            let mode = if crate::cgi::is_plain() { "CGI" } else if crate::cgi::is_cgi() { "FastCGI" } else { "rp serve" };
+            let mut body = format!("### What happens\n{}\n", field("problem", 2500));
+            for (k, h, max) in [("cause", "Cause", 2000), ("fix", "Suggested fix", 3000), ("evidence", "Evidence", 1500)] {
+                let v = field(k, max);
+                if !v.trim().is_empty() {
+                    body.push_str(&format!("\n### {h}\n{v}\n"));
+                }
+            }
+            body.push_str(&format!(
+                "\n### Environment\n- RustPress {}\n- Database: {db} {}\n- Running as: {mode}\n- OS: {} {}\n\n_Prepared by a RustPress AI agent; reviewed by the site owner before sending._\n",
+                crate::app::VERSION,
+                clean(&app.db.server_version()),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ));
+            // GitHub refuses very long addresses: keep the whole link under about 7,000 characters.
+            let enc = |s: &str| crate::util::url_encode(s);
+            let mut link = format!("https://github.com/{}/issues/new?title={}&labels=bug&body={}", crate::update::repo(), enc(&title), enc(&body));
+            while link.len() > 7000 && body.len() > 200 {
+                let cut = body.char_indices().map(|(i, _)| i).take_while(|i| *i < body.len() * 4 / 5).last().unwrap_or(0);
+                body.truncate(cut);
+                body.push_str("\n\n_(shortened to fit a link)_");
+                link = format!("https://github.com/{}/issues/new?title={}&labels=bug&body={}", crate::update::repo(), enc(&title), enc(&body));
+            }
+            audit(app, json!({"event": "core_issue_link", "agent": rc.agent, "user": rc.user, "title": title}));
+            Ok(format!("Link for the owner (opens a pre-filled issue on GitHub; they review it and press Submit, nothing was sent):\n{link}\n\nShow it as a link, e.g. [Report this to RustPress]({link}), with a one-line summary of the problem."))
+        }
         "read_logs" => {
             let day = a_str(args, "day");
             if day.is_empty() {
