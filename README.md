@@ -112,6 +112,11 @@ row count, optimizes on demand (optionally trimming old revisions) and lists dat
 plugins. From the command line: `rp db schema`, `rp db optimize [--revisions 5]`, `rp db leftovers`,
 `rp db plugin-data SLUG [--remove]`.
 
+**Hosting anywhere.** A VPS or Docker gets everything. Render, Railway and Fly.io work with the
+`Dockerfile` and the configs in `deploy/`. Shared hosting (Hostinger, cPanel…) runs it as FastCGI
+or CGI (`rp cgi-setup`). Managed PostgreSQL and MySQL connect over TLS. See HOSTING.md › "Where can
+I host it?" for what works where and what to do instead.
+
 **Plugin data.** Plugins get their own tables without writing SQL (`wp.db.createTable('orders', {…})`,
 `rp_db_create_table(…)`; see `bundled/sdk/PROTOCOL.md`). Ownership is recorded, so removing a plugin
 asks whether to keep its data or delete it with the plugin: its tables, its settings and metadata

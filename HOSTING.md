@@ -4,19 +4,32 @@ RustPress is one program, `rp` (`rp.exe` on Windows). It contains the web server
 the default theme and the plugin SDKs. You don't need Rust, PHP, a web server or a database
 server to run a site: SQLite is built in.
 
+## Where can I host it?
+
+| where | works? | how |
+|-------|--------|-----|
+| Your own server or a VPS (Hostinger VPS, DigitalOcean Droplet, Hetzner, AWS EC2, Lightsail…) | **Yes, everything** | [Host it on a server](#4-host-it-on-a-server) |
+| Docker anywhere | **Yes, everything** | [Docker](#5-docker-and-container-platforms) |
+| Render, Railway, Fly.io (with a disk/volume) | **Yes, everything** | [Container platforms](#container-platforms) |
+| DigitalOcean App Platform, or any platform without a disk | **Yes, with limits** (outside database and media storage; install themes and plugins in the image) | [Container platforms](#container-platforms) |
+| Shared hosting (Hostinger, cPanel, Plesk, DirectAdmin…) | **Yes, with limits** (FastCGI is fast; plain CGI works with fewer features) | [Shared hosting](#6-shared-hosting-cgi-and-fastcgi) |
+| AWS Lambda, Google Cloud Run | **Partly** (untested; no background work between requests) | [Serverless](#serverless-aws-lambda-cloud-run) |
+| Cloudflare Workers, Vercel/Netlify functions | **No** (not for the site itself) | [Cloudflare](#cloudflare) |
+
 1. [Download](#1-download)
 2. [Try it on your computer](#2-try-it-on-your-computer)
 3. [The setup wizard](#3-the-setup-wizard)
 4. [Host it on a server](#4-host-it-on-a-server) (Linux with systemd, HTTPS with Caddy or nginx)
-5. [Docker](#5-docker)
-6. [Windows and macOS servers](#6-windows-and-macos-servers)
-7. [After setup](#7-after-setup): moving from WordPress, email, site address, AI agents, logs, optional programs
-8. [Updates](#8-updates): from the admin or `rp update`, without downtime
-9. [Backups](#9-backups)
-10. [Several sites on one server](#10-several-sites-on-one-server)
-11. [Security checklist](#11-security-checklist)
-12. [Reference](#12-reference): settings, environment variables, commands, signals
-13. [Troubleshooting](#13-troubleshooting)
+5. [Docker and container platforms](#5-docker-and-container-platforms): Render, Railway, Fly.io, DigitalOcean, Cloudflare, AWS
+6. [Shared hosting](#6-shared-hosting-cgi-and-fastcgi) (Hostinger, cPanel…): FastCGI and CGI, cron jobs, what works and what doesn't
+7. [Windows and macOS servers](#7-windows-and-macos-servers)
+8. [After setup](#8-after-setup): moving from WordPress, email, site address, AI agents, logs, optional programs
+9. [Updates](#9-updates): from the admin or `rp update`, without downtime
+10. [Backups](#10-backups)
+11. [Several sites on one server](#11-several-sites-on-one-server)
+12. [Security checklist](#12-security-checklist)
+13. [Reference](#13-reference): settings, environment variables, commands, signals
+14. [Troubleshooting](#14-troubleshooting)
 
 ## 1. Download
 
@@ -203,29 +216,179 @@ sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw enable
 
 Keep `--listen 127.0.0.1:…` so RustPress itself isn't exposed directly.
 
-## 5. Docker
+## 5. Docker and container platforms
 
-```dockerfile
-FROM alpine:3.20
-COPY rp /usr/local/bin/rp
-VOLUME /site
-EXPOSE 8080
-CMD ["rp", "serve", "--root", "/site", "--listen", "0.0.0.0:8080"]
-```
+The repository has a `Dockerfile`: it builds RustPress from source and makes a small image that
+runs `rp serve`. Everything the site keeps (settings, the SQLite database, uploads, themes,
+plugins, logs) is in **`/data`**, so give that folder a persistent volume.
 
 ```sh
 docker build -t rustpress .
-docker run -d --name mysite -p 127.0.0.1:8080:8080 -v mysite:/site --restart unless-stopped rustpress
+docker run -d --name mysite -p 127.0.0.1:8080:8080 -v mysite:/data \
+  -e RP_SECRET_KEY=$(openssl rand -hex 32) --restart unless-stopped rustpress
 ```
 
-Put Caddy or nginx in front for HTTPS as above. Inside a container, visitor addresses show as
-the proxy's address unless the proxy runs in the same container.
+Put Caddy or nginx in front for HTTPS as above. Updating: `docker exec mysite rp update` switches the
+running container over without downtime, but a recreated container starts from its image again;
+rebuild the image to keep an update (the site in the volume is kept).
 
-**Updating in Docker:** `docker exec mysite rp update` switches the running container over without
-downtime, but a recreated container starts from its image again. To keep the update, rebuild the
-image with the new `rp` and recreate the container (the site in the `mysite` volume is kept).
+### Container platforms
 
-## 6. Windows and macOS servers
+Render, Railway, Fly.io and DigitalOcean build the `Dockerfile` from your copy of this repository
+and give you HTTPS. RustPress reads its settings from the environment there:
+
+| variable | what it does |
+|----------|--------------|
+| `PORT` | set by the platform; RustPress listens on `0.0.0.0:$PORT` |
+| `RP_SECRET_KEY` | **set it** (64 random characters, e.g. `openssl rand -hex 32`): keeps people logged in across deploys |
+| `RP_DATABASE_URL` | an outside database (see below); without it, SQLite in `/data` |
+| `RP_TRUSTED_PROXIES` | `private` (already set in the image): visitors' real addresses come from the platform's load balancer |
+| `RP_CACHE_URL` | optional Redis/Valkey (Render Key Value, Railway Redis, Upstash…) |
+
+| platform | ready-made config | persistent disk | steps |
+|----------|------------------|-----------------|-------|
+| **Render** | `deploy/render/render.yaml` | yes (paid plans) | New › Blueprint › this repository. The blueprint adds a 5 GB disk at `/data` and generates `RP_SECRET_KEY`. |
+| **Railway** | `deploy/railway/railway.json` | yes (volumes) | New project › Deploy from GitHub; add a **Volume** mounted at `/data`; add `RP_SECRET_KEY`. |
+| **Fly.io** | `deploy/fly/fly.toml` | yes (volumes) | `fly volumes create rustpress_data --size 3`, `fly secrets set RP_SECRET_KEY=$(openssl rand -hex 32)`, `fly deploy --config deploy/fly/fly.toml`. |
+| **DigitalOcean App Platform** | `deploy/digitalocean/app.yaml` | **no** | needs an outside database and media storage; see below. |
+
+**First visit:** the setup wizard asks for a one-time **setup key**, printed in the platform's
+logs at start (`Not installed yet: open …/rp-admin/install?key=…`), so nobody else can claim a
+new site before you do.
+
+Run **one instance** with a disk (SQLite and uploads live on it). For several instances, use an
+outside database, Redis/Valkey (`RP_CACHE_URL`) and S3/R2 media storage, and install themes and
+plugins in the image.
+
+**Outside databases** (Render/Railway/DigitalOcean/Neon/Supabase PostgreSQL, PlanetScale/Aiven
+MySQL…): paste the URL they give you into `RP_DATABASE_URL`. TLS works the way the providers
+expect: `?sslmode=require` encrypts (most providers' default), `?sslmode=verify-full` also checks
+the certificate (public roots, or `&sslrootcert=/path/ca.pem`). MySQL accepts the same, or
+`?ssl-mode=REQUIRED`.
+
+**Platforms without a disk** (DigitalOcean App Platform, Cloud Run, any setup with
+`auto_stop`/scale-to-zero and no volume): the container's files are thrown away on every deploy or
+restart. That means:
+
+* the database must be outside (`RP_DATABASE_URL`);
+* uploads must go to S3, R2 or Spaces with a media storage plugin (see the plugin protocol);
+* themes and plugins installed from the admin disappear on the next deploy: add them to the image
+  instead (copy them into `/data/rp-content/themes` and `plugins` in your Dockerfile), or build and
+  export them on your computer and include them;
+* the daily log files and AI chats start empty after a restart.
+
+### Serverless (AWS Lambda, Cloud Run)
+
+Not tested. RustPress is a normal web server, so a container platform that keeps it running
+(App Runner, ECS/Fargate, Cloud Run with minimum instances 1 and an outside database and storage)
+works like the platforms above. Functions that start per request (AWS Lambda with the Lambda Web
+Adapter) can serve pages, but anything in the background (scheduled tasks, AI agents, email
+retries) only runs while a request does: schedule `/rp-cron` with EventBridge, and keep AI work
+on another host.
+
+### Cloudflare
+
+Cloudflare Workers can't run RustPress itself: Workers are small JavaScript/WebAssembly functions
+with no files, no background work and strict size and time limits, and RustPress is a full server
+with a database, uploads and plugins. What works well:
+
+* **Cloudflare in front of RustPress** (wherever it runs): DNS, HTTPS, caching of public pages
+  at the edge, protection from attacks. Set `trusted_proxies` to Cloudflare's ranges (or
+  `private` behind a tunnel) so visitors' addresses are right; purge Cloudflare's cache from a
+  plugin on the `rp_cache_purged` action.
+* **Cloudflare R2** for media (S3-compatible media storage plugin).
+* **Headless**: RustPress keeps the admin and the API on a server; the public site is a front
+  end on Cloudflare Pages/Workers (see [Headless](#headless-another-front-end)).
+
+## 6. Shared hosting (CGI and FastCGI)
+
+Shared hosting (Hostinger's shared plans, cPanel, Plesk, DirectAdmin…) runs your files through a
+web server you can't configure, usually Apache or LiteSpeed, and doesn't let your own programs
+keep running. RustPress runs there as `rp cgi`, started by the web server:
+
+* **FastCGI** (Apache's mod_fcgid, LiteSpeed, also nginx/Caddy): the web server keeps RustPress
+  running and sends it requests; one process answers many at once. As fast as `rp serve`
+  (measured: about 80,000 cached pages a second behind nginx, about 1 ms per page through
+  Apache). Most shared hosts have it.
+* **CGI** (any host with cgi-bin): a new RustPress for every request. Still quick: about 6 ms for
+  a cached page, 12 ms for a new one; a page that calls a PHP plugin adds about 25 ms per call.
+
+`rp cgi` picks the right one by itself, and `rp cgi-setup` writes what's needed.
+
+### Steps
+
+1. **Check you have SSH** (hPanel › Advanced › SSH Access on Hostinger; "Terminal" in cPanel).
+   Without SSH you can still upload the files with the file manager, but these steps are easiest
+   with it.
+2. **Upload `rp`** (the Linux x86_64 build, `rp-linux-x86_64`; ARM servers: `rp-linux-aarch64`) to
+   your home folder, **not** into `public_html`, and make it runnable:
+   ```sh
+   mkdir -p ~/rustpress && mv rp-linux-x86_64 ~/rustpress/rp && chmod +x ~/rustpress/rp
+   ```
+3. **Make the site folder next to `public_html`** (never inside it: it holds your settings and
+   database) and write the web files:
+   ```sh
+   mkdir -p ~/rustpress/site
+   ~/rustpress/rp cgi-setup --public ~/public_html --root ~/rustpress/site
+   ```
+   This writes `rp.fcgi` and `rp.cgi` (two tiny start scripts), an `.htaccess` that sends every
+   address to RustPress (FastCGI when the server has it, else CGI) and links the uploads folder so
+   images are served straight from disk. An existing `.htaccess` isn't overwritten: the new one is
+   written as `.htaccess.rustpress` (add `--force` to replace it; the old one is kept).
+4. **Open your domain**: the setup wizard starts. Pick SQLite (simplest) or your host's MySQL
+   database (create it in the panel first; the wizard asks for its name, user and password).
+5. **Add a cron job** (hPanel › Advanced › Cron Jobs; cPanel › Cron Jobs), every 5 minutes, with
+   the command `rp cgi-setup` printed, like:
+   ```
+   */5 * * * * /home/you/rustpress/rp cron run --root /home/you/rustpress/site >/dev/null 2>&1
+   ```
+   This publishes scheduled posts, sends queued email, cleans up and checks for updates. Without
+   it, RustPress does the same after visits (at most once a minute), so a quiet site may be late.
+
+**Updating:** Dashboard › Updates works as usual, or `~/rustpress/rp update` over SSH. Running
+FastCGI processes finish their requests and the web server starts the new version.
+
+**nginx, Caddy, IIS** (your own server, if you prefer FastCGI over a reverse proxy): run
+`rp cgi --root /srv/site --fcgi-listen 127.0.0.1:9000` (or `unix:/run/rustpress.sock`) as a
+service with automatic restart, and point the web server at it. nginx:
+`location / { include fastcgi_params; fastcgi_param REQUEST_URI $request_uri; fastcgi_param HTTP_AUTHORIZATION $http_authorization; fastcgi_keep_conn on; fastcgi_pass 127.0.0.1:9000; }`.
+Caddy: `reverse_proxy 127.0.0.1:9000 { transport fastcgi }`. IIS: use URL Rewrite + ARR as a
+reverse proxy to `rp serve` (IIS's own FastCGI isn't supported). On a server of your own,
+`rp serve` behind a reverse proxy is simpler and just as fast.
+
+### What works on shared hosting, and what to do instead
+
+| | FastCGI | plain CGI | instead |
+|---|---|---|---|
+| Pages, admin, REST API, editor, media, comments, users, imports | yes | yes | |
+| Page cache | yes (memory + files) | yes (files, shared by every request) | add Redis if your host has it (`cache_url`) |
+| JavaScript and WebAssembly plugins | yes | yes | |
+| PHP plugins | yes (kept running) | yes, slower (PHP starts for each call) | prefer JavaScript plugins on plain CGI |
+| Node.js / Python / other service plugins (`runtime: http`) | yes, while the process lives | **no** | a JavaScript (`js`) version, or a VPS |
+| Scheduled tasks, email queue | yes | after visits, or with the cron job | **add the cron job** |
+| AI agents (Claude, OpenAI, Gemini APIs) | yes | yes: each chat turn runs in its own background process | |
+| AI agents through command-line tools (Claude Code CLI…) | only if the tool is installed on the host (rare) | same | use an API key provider, or run them on your computer |
+| Building WebAssembly plugins from Rust (needs Rust) | not on shared hosting | no | build on your computer (`rp plugin build`), upload the .zip |
+| Tailwind theme builds (downloads a program) | usually works | usually works | build on your computer, upload the theme |
+| Updates without downtime | yes | yes (each request starts the new version) | |
+
+Two things your host may limit: **how long a background process may run** (some hosts stop long
+AI chats; send a message to continue, or work on your computer) and **how many processes you
+may have** at once (heavy traffic on plain CGI; FastCGI uses one).
+
+### Work on your computer, publish to the host
+
+Anything heavy is easier on your own computer: run RustPress there (`rp serve`), let the AI
+agents build and test themes and plugins, then move the result:
+
+* **Themes and plugins:** Appearance › Themes or Plugins › **Export** (a .zip) on your computer,
+  then **Upload** on the host (or `rp theme export` / `rp plugin export` and `rp theme install` /
+  `rp plugin install`).
+* **Content:** Tools › Export on your computer, Tools › Import on the host (WordPress XML, with
+  media).
+* **Everything:** `rp backup` makes one zip of every theme and plugin.
+
+## 7. Windows and macOS servers
 
 Updates work the same on both: **Dashboard › Updates** or `rp update`. macOS switches over without
 downtime like Linux; on Windows the new version is installed and takes effect when the service
@@ -254,7 +417,7 @@ and load it with `launchctl load ~/Library/LaunchAgents/com.rustpress.mysite.pli
 </dict></plist>
 ```
 
-## 7. After setup
+## 8. After setup
 
 ### Moving content from WordPress
 
@@ -383,7 +546,7 @@ None of these are needed for a normal site. Install them only for what you use:
 Running a WebAssembly plugin needs nothing; only building one from Rust source needs Rust. You can
 also build plugins on another computer and upload them with `plugin.wasm` included.
 
-## 8. Updates
+## 9. Updates
 
 RustPress checks for new releases twice a day (turn that off with `check_updates = false`). When
 one is out, the **Dashboard** shows a notice and **Dashboard › Updates** has an *Update* button.
@@ -409,7 +572,7 @@ What an update does:
    dropped. systemd and launchd see the same process and don't notice.
 
 Database changes a release needs are applied when it starts. Back up first for big updates
-(see [Backups](#9-backups)).
+(see [Backups](#10-backups)).
 
 **Going back:** put the previous version back and reload:
 
@@ -424,7 +587,7 @@ sudo cp /opt/rustpress/rp.previous /opt/rustpress/rp && sudo systemctl reload ru
 Mirrors: `RP_UPDATE_API` and `RP_UPDATE_REPO` point update checks at another GitHub-compatible
 server or repository.
 
-## 9. Backups
+## 10. Backups
 
 **What to back up:** the whole site folder (`rp-config.toml` and `rp-content/`). The config holds
 the secret key that encrypts stored AI keys and signs logins, so keep it with the backup.
@@ -461,7 +624,7 @@ That keeps one copy per weekday. Copy `/srv/backups` off the server as well.
 **Restoring:** stop the server, put the site folder back (and load the SQL dump for MySQL or
 PostgreSQL), start the server.
 
-## 10. Several sites on one server
+## 11. Several sites on one server
 
 One `rp` program can run any number of sites: each has its own folder, port and service. With a
 systemd template, `/etc/systemd/system/rustpress@.service`:
@@ -487,7 +650,7 @@ Give each site its own `listen` port in its `rp-config.toml` (8080, 8081…), th
 domain. One `rp update` switches every site over. Several sites can also share one MySQL or
 PostgreSQL database with different `table_prefix` values.
 
-## 11. Security checklist
+## 12. Security checklist
 
 * Serve the site over HTTPS (Caddy or certbot) and keep RustPress on `127.0.0.1`.
 * Run it as its own user (`rustpress`), never as root.
@@ -502,7 +665,7 @@ PostgreSQL database with different `table_prefix` values.
 * Keep RustPress updated and keep backups off the server.
 * Use strong administrator passwords; only administrators can use AI agents.
 
-## 12. Reference
+## 13. Reference
 
 ### Settings
 
@@ -527,7 +690,7 @@ PostgreSQL database with different `table_prefix` values.
 | `plugin_memory_mb` | `512` | a plugin service (PHP, Node, Python) using more memory than this is restarted and flagged as a likely leak; `0` turns the check off |
 | `log_max_lines` | `5000` | lines per log file part in `rp-content/logs/` |
 | `check_updates` | `true` | look for new releases twice a day |
-| `trusted_proxies` | `["127.0.0.1", "::1"]` | proxies whose `X-Forwarded-For` (the visitor's address) is believed; set `[]` when nothing runs in front of RustPress |
+| `trusted_proxies` | `["127.0.0.1", "::1"]` | proxies whose `X-Forwarded-For` (the visitor's address) is believed: addresses, ranges (`10.0.0.0/8`) or `private`; set `[]` when nothing runs in front of RustPress |
 | `debug` | `false` | extra diagnostics in the log |
 
 Reload the server after editing the file (`sudo systemctl reload rustpress`). Environment
@@ -538,6 +701,12 @@ variables override it:
 | `RP_ROOT` | site folder (instead of `--root`) |
 | `RP_DATABASE_URL` | database (instead of `database_url`) |
 | `RP_CACHE_URL` | cache server (instead of `cache_url`) |
+| `PORT` | listen on `0.0.0.0:$PORT` (container platforms set it) |
+| `RP_LISTEN` | address to listen on (instead of `listen`) |
+| `RP_SECRET_KEY` | secret key (instead of `secret_key`; 32+ characters) |
+| `RP_TRUSTED_PROXIES` | comma-separated proxies: addresses, ranges (`10.0.0.0/8`) or `private` |
+| `RP_TABLE_PREFIX` | database table prefix |
+| `RP_FCGI_THREADS` | FastCGI worker threads (default: 4 per CPU) |
 | `RP_SAFE_MODE=1` | safe mode |
 | `RP_PHP` | PHP program for plugins |
 | `RP_TAILWIND` | path to a `tailwindcss` program |
@@ -560,6 +729,9 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 | `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | themes |
 | `rp backup [FILE]` | zip every theme and plugin |
 | `rp db optimize [--revisions N]` | clean and compact the database (also runs weekly) |
+| `rp cgi [--fcgi-listen ADDR]` | run under a web server: FastCGI or CGI (see Shared hosting) |
+| `rp cgi-setup --public DIR [--force]` | write the start scripts and .htaccess for shared hosting |
+| `rp cron run` | run scheduled tasks, cleanup and the update check once (for a cron job) |
 | `rp cache status \| flush` | check the cache server; make every cached page stale |
 | `rp cleanup [--dry-run]` | clear stale working files, old backups and trash (runs daily by itself) |
 | `rp import FILE.xml [--allow-local-attachments]` / `rp export-content [FILE.xml]` | WordPress export files (attachments are downloaded into the Media Library; from public addresses only unless the flag is given, for an old site on this machine or network) |
@@ -577,7 +749,7 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 
 The running server's process ID is in `rp.pid` in the site folder.
 
-## 13. Troubleshooting
+## 14. Troubleshooting
 
 | problem | fix |
 |---------|-----|
@@ -589,7 +761,7 @@ The running server's process ID is in `rp.pid` in the site folder.
 | emails don't arrive | **Settings › Email › Send test email** shows the error; the queue retries failed mail for a few hours |
 | *No permission to replace …* when updating | the program file belongs to another user: run `sudo rp update`, or move the program into a folder the `rustpress` user owns (see [Install the program](#install-the-program-and-a-site-folder)) |
 | a plugin shows *Restarted N times for using too much memory* | it probably leaks memory. Ask the QA Tester agent to review it, or deactivate it. Plugin programs are also capped (PHP 128 MB per process, Node 256 MB heap, WebAssembly 64 MB per call) |
-| an update went wrong | go back to `rp.previous` (see [Updates](#8-updates)) |
+| an update went wrong | go back to `rp.previous` (see [Updates](#9-updates)) |
 | an AI chat says *Stopped: the server restarted* | the server was stopped during a run (updates wait for runs, a hard stop doesn't); send a message to continue |
 | forgot the admin password | `rp user create newadmin you@example.com 'new-password' administrator --root /srv/mysite`, log in, and reset the old account |
 
