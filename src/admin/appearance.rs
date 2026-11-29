@@ -85,9 +85,9 @@ pub fn menus_screen(s: &Screen) -> Resp {
         r#"<form method="post" class="rpm-create" x-data="{{open: {open}}}" @keydown.escape="open = false">{nonce}<input type="hidden" name="action" value="create">
 <button type="button" class="rpm-tab rpm-new" x-show="!open" @click="open = true; $nextTick(() => $refs.n.focus())">{plus} New menu</button>
 <span class="rpm-create-row" x-show="open" x-cloak><input x-ref="n" type="text" name="menu-name" placeholder="Menu name, e.g. Main navigation" required aria-label="New menu name"><button class="button button-primary">Create</button>{cancel}</span></form>"#,
-        open = if all.is_empty() { "true" } else { "false" },
+        open = "false",
         plus = super::icons::svg("plus", 16),
-        cancel = if all.is_empty() { String::new() } else { "<button type=\"button\" class=\"button-link\" @click=\"open = false\">Cancel</button>".into() },
+        cancel = "<button type=\"button\" class=\"button-link\" @click=\"open = false\">Cancel</button>",
     );
     let editor = if menu_id == 0 {
         format!(

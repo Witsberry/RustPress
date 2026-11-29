@@ -272,12 +272,8 @@ fn sample_content(app: &App, author: i64, cat: i64) -> Result<(), String> {
         author: Some(author),
         ..Default::default()
     })?;
-    // Activate the example plugins that need nothing extra (PHP and WebAssembly).
-    for slug in ["hello-php", "wasm-hello"] {
-        if let Err(e) = app.plugins.activate(app, slug) {
-            app.log(&format!("example plugin {slug} not activated: {e}"));
-        }
-    }
+    // The example plugins are installed but left off (they add notes to every post and a tip to
+    // every admin screen): Plugins lists them for anyone who wants to try them.
     let _ = json!(null);
     Ok(())
 }

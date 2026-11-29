@@ -444,6 +444,7 @@ Python, Rust (WASM). Plugins call back into the site with their token (`POST
 Bundled examples: **Hello PHP** (classic PHP: reading time, `[hello]`, footer note, admin notice,
 settings page, REST route), **WebAssembly Hello** (hand-written WAT), **Word Stats** (Node.js
 over HTTP, calls the REST API back), **Simple Books** (custom post type and taxonomy in PHP).
+They're installed on new sites but switched off; activate them under Plugins to try them.
 `examples/plugins/reading-time-wasm` is a Rust plugin built with the Rust SDK.
 
 **Building Rust plugins on the server:** `rp plugin build DIR` (and AI agents, through
