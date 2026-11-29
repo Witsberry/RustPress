@@ -157,6 +157,16 @@ module.exports = function createPlugin() {
     getOption: async (name) => { const r = await host({ op: 'get_option', name }); return r && r.value; },
     updateOption: async (name, value) => host({ op: 'update_option', name, value }),
     deleteOption: async (name) => host({ op: 'delete_option', name }),
+    // Object cache (Redis/Valkey/Memcached when the site has one, else memory): JSON values up to
+    // 1 MB, ttl in seconds (0: up to 30 days), per plugin and group.
+    //   const hits = await wp.cache.incr('hits', 1, 'stats');  await wp.cache.set('top', list, { group: 'stats', ttl: 300 });
+    cache: {
+      get: async (key, group = '') => { const r = await host({ op: 'cache_get', key: String(key), group }); return r && r.found ? r.value : undefined; },
+      set: (key, value, o = {}) => host({ op: 'cache_set', key: String(key), group: o.group || '', value, ttl: o.ttl || 0 }),
+      delete: (key, group = '') => host({ op: 'cache_delete', key: String(key), group }),
+      incr: async (key, by = 1, group = '') => { const r = await host({ op: 'cache_incr', key: String(key), group, by }); return r ? r.value : null; },
+      flushGroup: (group) => host({ op: 'cache_flush_group', group }),
+    },
     // The plugin's own tables. Columns are typed (int, float, bool, string, text, datetime, json),
     // `id` is added; values are always bound, never SQL. Index the columns you filter or sort by.
     //   await wp.db.createTable('orders', { status: 'string', total: 'float', data: 'json' }, ['status']);
