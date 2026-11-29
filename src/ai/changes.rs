@@ -196,6 +196,7 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
                 std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
             }
             copy_tree(&src, &target)?;
+            crate::themes::flush_templates();
             let _ = std::fs::write(target.join(".rp-ai"), format!("installed by change {id}\n"));
             if kind == "theme" && crate::tailwind::input(&target).is_some() {
                 crate::tailwind::build(app, &target)?;

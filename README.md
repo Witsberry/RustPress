@@ -372,6 +372,12 @@ programs while compiling. Without the sandbox, nothing is built.
 * **Setup wizard** with a database step (SQLite, MySQL, MariaDB, PostgreSQL), guarded by a
   one-time setup key.
 * **Self-updates** (Dashboard › Updates, `rp update`): signed, verified, without downtime.
+* **Speed:** a full-page cache for logged-out visitors (emptied the moment content, comments,
+  users or public settings change; off with option `rp_page_cache` = 0; `X-Cache` header),
+  templates compiled once and reused, gzip/brotli compression, safe HTML and CSS minification
+  (option `rp_minify` = 0 turns it off; JavaScript is left as it is), per-request caching of posts,
+  users and terms, and a `Server-Timing` header for administrators (queries, database time,
+  total). Plugins with per-visitor output opt a page out with the `rp_page_cacheable` filter.
 * **Logs** (Tools › Logs) and a **daily cleanup** of stale working files, old backups, trash and
   old logs (`rp cleanup`; storage shown in Site Health).
 * **Email** through SMTP or sendmail, sent from a background queue with retries.

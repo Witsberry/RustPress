@@ -324,6 +324,17 @@ never served on the web, with passwords, tokens and keys masked. Logs older than
 removed by the daily cleanup; *Manage logs* deletes a day or everything (the deletion is itself
 logged). The same lines also go to standard error (`journalctl -u rustpress`).
 
+### Speed
+
+Pages for logged-out visitors are cached in memory and served in well under a millisecond; the
+cache empties itself the moment content, comments, users or public settings change, and entries
+expire after 10 minutes (`rp option set rp_page_cache_ttl 300` to change, `rp option set
+rp_page_cache 0` to turn it off). Logged-in users, commenters and protected posts always get a
+fresh page. Responses are gzip/brotli-compressed, and HTML and theme CSS are minified safely
+(`rp option set rp_minify 0` to turn that off). Logged in as an administrator, each page carries a
+`Server-Timing` header (database queries, database time, total) that the browser shows under
+DevTools › Network › Timing; `RP_LOG_QUERIES=1` prints every query.
+
 ### Optional programs
 
 None of these are needed for a normal site. Install them only for what you use:

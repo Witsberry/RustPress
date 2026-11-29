@@ -319,6 +319,9 @@ impl App {
 
     /// update_option() (adds it when missing). Fires `update_option_{name}`.
     pub fn update_option(&self, name: &str, value: &str) {
+        if !crate::pagecache::option_is_internal(name) {
+            crate::pagecache::content_changed();
+        }
         let old = self.option(name);
         let value = crate::hooks::filter_str(self, &format!("pre_update_option_{name}"), value, &[]);
         let exists = self.db.query_i64("SELECT COUNT(*) FROM {options} WHERE option_name=?1", &params![name]) > 0;
@@ -340,6 +343,9 @@ impl App {
     }
 
     pub fn delete_option(&self, name: &str) {
+        if !crate::pagecache::option_is_internal(name) {
+            crate::pagecache::content_changed();
+        }
         let _ = self.db.execute("DELETE FROM {options} WHERE option_name=?1", &params![name]);
         if let Some(m) = self.options.write().as_mut() {
             m.remove(name);

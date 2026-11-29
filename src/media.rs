@@ -293,6 +293,8 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
         return None;
     }
     let data = std::fs::read(&file).ok()?;
+    // Theme and plugin stylesheets go out minified (uploads are served as they are).
+    let data = if ext == "css" && !rel.starts_with("uploads/") && app.opt("rp_minify") != "0" { crate::minify::css_file(&file, data) } else { data };
     let mime = mime_guess::from_path(&file).first_or_octet_stream().to_string();
     let mut r = crate::http::Resp::new(200, &mime, data).header("Cache-Control", if workspace { "no-store" } else { "public, max-age=3600" });
     if workspace {

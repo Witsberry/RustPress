@@ -52,7 +52,7 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     } else if path == "/xmlrpc.php" {
         Resp::text(405, "XML-RPC is not supported; use the REST API at /rp-json/.")
     } else {
-        crate::frontend::handle(app, &req)
+        crate::pagecache::serve(app, &req, || crate::minify::html_response(app, crate::frontend::handle(app, &req)))
     };
     crate::ai::changes::record_status(app, resp.status);
     // Pages rendered with an unapproved workspace theme run in a sandbox (an opaque origin): their
@@ -254,7 +254,9 @@ async fn stop_signal() -> bool {
 }
 
 pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result<()> {
-    let router = axum::Router::new().fallback(handler).with_state(app.clone());
+    // gzip/brotli for clients that accept it (HTML, CSS, JS, JSON, SVG…; not already-compressed
+    // images or archives).
+    let router = axum::Router::new().fallback(handler).with_state(app.clone()).layer(tower_http::compression::CompressionLayer::new());
     let handed_over = inherited_listener();
     let resumed = handed_over.is_some();
     let listener = match handed_over {

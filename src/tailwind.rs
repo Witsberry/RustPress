@@ -368,6 +368,7 @@ pub fn build(app: &App, dir: &Path) -> Result<String, String> {
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(format!("Tailwind failed: {}", err.lines().filter(|l| !l.trim().is_empty()).take(6).collect::<Vec<_>>().join(" ")));
     }
+    crate::pagecache::content_changed(); // pages link the new CSS
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
     Ok(format!("Built {OUTPUT} ({}).", crate::util::size_format(size)))
 }

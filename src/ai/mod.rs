@@ -63,6 +63,10 @@ pub fn new_id(prefix: &str) -> String {
 
 /// Write a file atomically (temp file + rename), creating folders as needed.
 pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    // Any file written through here may be a template (editors, installs): recompile them.
+    if path.extension().is_some_and(|e| e == "html") {
+        crate::themes::flush_templates();
+    }
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }

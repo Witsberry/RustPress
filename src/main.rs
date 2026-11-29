@@ -70,6 +70,8 @@ mod housekeeping;
 mod logs;
 mod throttle;
 mod reqcache;
+mod pagecache;
+mod minify;
 
 use std::path::PathBuf;
 

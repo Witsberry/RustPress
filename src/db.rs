@@ -421,6 +421,9 @@ impl Db {
     pub fn execute(&self, q: &str, params: &[Val]) -> Result<u64, String> {
         let _t = QueryTimer::start();
         crate::reqcache::invalidate(); // a write: cached reads may be stale
+        if crate::pagecache::sql_changes_content(q) {
+            crate::pagecache::content_changed();
+        }
         if log_queries() {
             eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>());
         }
@@ -449,6 +452,9 @@ impl Db {
     pub fn insert(&self, q: &str, params: &[Val]) -> Result<i64, String> {
         let _t = QueryTimer::start();
         crate::reqcache::invalidate();
+        if crate::pagecache::sql_changes_content(q) {
+            crate::pagecache::content_changed();
+        }
         if log_queries() {
             eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>());
         }

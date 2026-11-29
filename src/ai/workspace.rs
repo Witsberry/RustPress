@@ -174,6 +174,7 @@ pub fn list_projects(app: &App) -> Vec<Value> {
 }
 
 pub fn write_file(app: &App, project: &str, rel: &str, content: &str) -> Result<String, String> {
+    crate::themes::flush_templates();
     let dir = project_dir(app, project)?;
     if !dir.is_dir() {
         return Err(format!("Project “{project}” does not exist. Create it first with create_project."));
@@ -202,6 +203,7 @@ pub fn write_file(app: &App, project: &str, rel: &str, content: &str) -> Result<
 }
 
 pub fn delete_file(app: &App, project: &str, rel: &str) -> Result<String, String> {
+    crate::themes::flush_templates();
     let dir = project_dir(app, project)?;
     let p = resolve(&dir, rel)?;
     if !p.is_file() {

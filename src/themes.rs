@@ -180,8 +180,58 @@ pub fn asset_url(app: &App, file: &str) -> String {
     String::new()
 }
 
+struct CachedEnv {
+    env: std::sync::Arc<minijinja::Environment<'static>>,
+    stamp: std::time::SystemTime,
+    checked: std::time::Instant,
+}
+
+/// Compiled templates per theme (its folder and its parent's): kept between requests and
+/// rebuilt when a template file changes (looked at no more than every 2 seconds).
+static ENVS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<Vec<PathBuf>, CachedEnv>>> = std::sync::LazyLock::new(Default::default);
+
+fn templates_stamp(dirs: &[PathBuf]) -> std::time::SystemTime {
+    dirs.iter()
+        .flat_map(|d| crate::archive::files(d).into_iter().map(move |r| d.join(r)))
+        .filter(|p| p.extension().is_some_and(|e| e == "html"))
+        .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+        .max()
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+}
+
+/// Drop every compiled template (after a theme is installed, edited or deleted).
+pub fn flush_templates() {
+    ENVS.lock().clear();
+    crate::pagecache::content_changed();
+}
+
+fn cached_env(dirs: Vec<PathBuf>) -> std::sync::Arc<minijinja::Environment<'static>> {
+    let mut envs = ENVS.lock();
+    if let Some(c) = envs.get_mut(&dirs) {
+        if c.checked.elapsed() < std::time::Duration::from_secs(2) {
+            return c.env.clone();
+        }
+        let stamp = templates_stamp(&dirs);
+        c.checked = std::time::Instant::now();
+        if stamp == c.stamp {
+            return c.env.clone();
+        }
+    }
+    if envs.len() >= 16 {
+        envs.clear(); // previews of many workspace themes: start over rather than grow
+    }
+    let env = std::sync::Arc::new(build_env(dirs.clone()));
+    envs.insert(dirs.clone(), CachedEnv { env: env.clone(), stamp: templates_stamp(&dirs), checked: std::time::Instant::now() });
+    env
+}
+
 pub fn render(app: &App, template: &str, ctx: &Value) -> Result<String, String> {
-    let dirs = dirs(app);
+    let env = cached_env(dirs(app));
+    let tmpl = env.get_template(template).map_err(|e| format!("{e:#}"))?;
+    tmpl.render(minijinja::Value::from_serialize(ctx)).map_err(|e| format!("Template error in {template}: {e:#}"))
+}
+
+fn build_env(dirs: Vec<PathBuf>) -> minijinja::Environment<'static> {
     let mut env = minijinja::Environment::new();
     env.set_loader(move |name: &str| {
         // Templates may only include files inside the theme (and its parent theme): no `..`,
@@ -208,8 +258,7 @@ pub fn render(app: &App, template: &str, ctx: &Value) -> Result<String, String> 
         let n = n.unwrap_or(255);
         if v.chars().count() <= n { v } else { format!("{}…", v.chars().take(n).collect::<String>().trim_end()) }
     });
-    let tmpl = env.get_template(template).map_err(|e| format!("{e:#}"))?;
-    tmpl.render(minijinja::Value::from_serialize(ctx)).map_err(|e| format!("Template error in {template}: {e:#}"))
+    env
 }
 
 pub const DEFAULT_THEME: &str = "twentyrust";
@@ -366,6 +415,7 @@ pub fn install_upload_opts(app: &App, filename: &str, data: &[u8], replace: bool
     if let Ok(i) = &result {
         crate::hooks::do_action(app, "upgrader_process_complete", &[json!({"type": "theme", "action": if i.replaced { "update" } else { "install" }, "themes": [i.slug]})]);
         forget_list();
+        flush_templates();
         app.log(&format!("theme {} installed from upload", i.slug));
     }
     result
@@ -398,6 +448,7 @@ pub fn delete(app: &App, slug: &str) -> Result<(), String> {
     let _ = std::fs::write(&record_path, serde_json::to_string_pretty(&Value::Object(record)).unwrap_or_default());
     hooks::do_action(app, "deleted_theme", &[json!(slug)]);
     forget_list();
+    flush_templates();
     app.log(&format!("theme {slug} deleted"));
     Ok(())
 }
