@@ -21,7 +21,11 @@ The setup wizard asks for a database (SQLite needs no setup; MySQL, MariaDB, Pos
 existing WordPress database) and your administrator account.
 
 **Putting a site online** (systemd, HTTPS with Caddy or nginx, Docker, Windows and macOS
-services, email, backups, updates): see **[HOSTING.md](HOSTING.md)**.
+services, email, backups, several sites, security): see **[HOSTING.md](HOSTING.md)**.
+
+**Updating:** *Dashboard › Updates* in the admin, or `rp update` on the server. The download is
+verified against the release checksums, and running sites switch to the new version on the same
+socket: no request is refused or dropped.
 
 ### Building from source
 
@@ -40,6 +44,7 @@ server and exports a static demo site to `dist/`.
 | command | what it does |
 |---------|--------------|
 | `rp serve [--listen ADDR] [--safe-mode]` | run the site (front end, `/rp-admin/`, `/rp-login`, `/rp-json/`) |
+| `rp update [--check]` / `rp version` | install the latest release; running servers switch over without downtime |
 | `rp install --url … --title … --user … --password … --email …` | the five-minute install, from the shell |
 | `rp export DIR` | write the public site as static HTML (needs pretty permalinks) |
 | `rp demo DIR` | build a throwaway demo site and export it |

@@ -25,6 +25,12 @@ work), then create your administrator account.
 Nothing else to install: no Rust, PHP, web server or database server. On macOS, allow the
 unsigned program once with `xattr -d com.apple.quarantine ./rp`.
 
+## Updating
+
+From 0.1.1 on: **Dashboard › Updates** in the admin, or `rp update` on the server. Running sites
+switch to the new version without dropping a request. Earlier versions: replace the `rp` program
+and restart once.
+
 To put a site online (systemd service, HTTPS with Caddy or nginx, Docker, Windows and macOS
 services, email, backups, updates), follow
 [HOSTING.md](https://github.com/Witsberry/RustPress/blob/main/HOSTING.md), which is also

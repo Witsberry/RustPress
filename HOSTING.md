@@ -10,10 +10,13 @@ server to run a site: SQLite is built in.
 4. [Host it on a server](#4-host-it-on-a-server) (Linux with systemd, HTTPS with Caddy or nginx)
 5. [Docker](#5-docker)
 6. [Windows and macOS servers](#6-windows-and-macos-servers)
-7. [After setup](#7-after-setup): email, site address, optional programs
-8. [Backups and updates](#8-backups-and-updates)
-9. [Configuration reference](#9-configuration-reference)
-10. [Troubleshooting](#10-troubleshooting)
+7. [After setup](#7-after-setup): email, site address, AI agents, optional programs
+8. [Updates](#8-updates): from the admin or `rp update`, without downtime
+9. [Backups](#9-backups)
+10. [Several sites on one server](#10-several-sites-on-one-server)
+11. [Security checklist](#11-security-checklist)
+12. [Reference](#12-reference): settings, environment variables, commands, signals
+13. [Troubleshooting](#13-troubleshooting)
 
 ## 1. Download
 
@@ -104,9 +107,15 @@ on the server itself, and a reverse proxy in front of it serves the public domai
 ### Install the program and a site folder
 
 ```sh
-sudo install -m 755 rp /usr/local/bin/rp
 sudo useradd --system --home /srv/mysite --create-home rustpress
+sudo install -d -o rustpress -g rustpress /opt/rustpress
+sudo install -m 755 -o rustpress -g rustpress rp /opt/rustpress/rp
+sudo ln -s /opt/rustpress/rp /usr/local/bin/rp      # so `rp` works in the shell
 ```
+
+The program lives in a folder owned by the `rustpress` user, so **Dashboard › Updates** can update
+it from the admin. If you'd rather keep it root-owned (for example `/usr/local/bin/rp`), updates
+still work, but only from the shell with `sudo rp update`.
 
 ### Run it as a service
 
@@ -121,7 +130,9 @@ Wants=network-online.target
 [Service]
 User=rustpress
 WorkingDirectory=/srv/mysite
-ExecStart=/usr/local/bin/rp serve --root /srv/mysite --listen 127.0.0.1:8080
+ExecStart=/opt/rustpress/rp serve --root /srv/mysite --listen 127.0.0.1:8080
+# `systemctl reload rustpress` restarts without dropping a request (also picks up rp-config.toml).
+ExecReload=/bin/kill -USR2 $MAINPID
 Restart=on-failure
 # Optional: point at MySQL/PostgreSQL here instead of in rp-config.toml.
 # Environment=RP_DATABASE_URL=mysql://user:password@127.0.0.1:3306/rustpress
@@ -135,6 +146,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now rustpress
 sudo systemctl status rustpress        # should say "active (running)"
 journalctl -u rustpress -f             # the log
+sudo systemctl reload rustpress        # restart without downtime, e.g. after editing rp-config.toml
 ```
 
 Scheduled posts, email and other background jobs run inside the server; you don't need a cron job.
@@ -206,7 +218,15 @@ docker run -d --name mysite -p 127.0.0.1:8080:8080 -v mysite:/site --restart unl
 Put Caddy or nginx in front for HTTPS as above. Inside a container, visitor addresses show as
 the proxy's address unless the proxy runs in the same container.
 
+**Updating in Docker:** `docker exec mysite rp update` switches the running container over without
+downtime, but a recreated container starts from its image again. To keep the update, rebuild the
+image with the new `rp` and recreate the container (the site in the `mysite` volume is kept).
+
 ## 6. Windows and macOS servers
+
+Updates work the same on both: **Dashboard › Updates** or `rp update`. macOS switches over without
+downtime like Linux; on Windows the new version is installed and takes effect when the service
+restarts (a few seconds).
 
 **Windows:** run `rp.exe serve --root C:\sites\mysite --listen 127.0.0.1:8080`. To start it with
 the machine, use [NSSM](https://nssm.cc/) (`nssm install RustPress C:\rustpress\rp.exe serve --root C:\sites\mysite --listen 127.0.0.1:8080`)
@@ -250,6 +270,17 @@ rp option set siteurl https://example.com --root /srv/mysite
 rp option set home https://example.com --root /srv/mysite
 ```
 
+### AI agents
+
+Open **AI › Agents**, pick a provider (Claude, OpenAI, Gemini, any OpenAI-compatible endpoint such
+as OpenRouter or a local Ollama), paste an API key and choose a model. Keys are stored encrypted
+with the site's `secret_key` and never shown again. Set a daily token limit there to cap costs.
+Only administrators can use agents, and every change they make to the live site waits for your
+approval (**AI › Changes**) and can be rolled back.
+
+What you type, and the site content an agent reads, is sent to the provider you chose. Use a local
+model (Ollama, LM Studio) if nothing may leave the server.
+
 ### Optional programs
 
 None of these are needed for a normal site. Install them only for what you use:
@@ -264,7 +295,47 @@ None of these are needed for a normal site. Install them only for what you use:
 
 WebAssembly and Rust plugins need nothing.
 
-## 8. Backups and updates
+## 8. Updates
+
+RustPress checks for new releases twice a day (turn that off with `check_updates = false`). When
+one is out, the **Dashboard** shows a notice and **Dashboard › Updates** has an *Update* button.
+From the shell:
+
+```sh
+rp update --check          # is there a newer version?
+sudo rp update             # install it (sudo only if the program file belongs to root)
+rp version                 # what's running
+```
+
+What an update does:
+
+1. Downloads the release for this system from GitHub and checks it against the release's
+   `SHA256SUMS.txt`. A file that doesn't match is thrown away.
+2. Test-runs the new program; if it doesn't start on this machine, nothing changes.
+3. Keeps the current program as `rp.previous` next to it, then puts the new one in its place.
+4. Tells every running server started from that file to switch over. Each server lets AI agents
+   finish their current run, stops taking new connections, finishes the requests in progress (up
+   to 30 seconds), and starts the new version **on the same socket and process ID**. While it
+   starts, new visitors wait a moment instead of getting an error: no request is refused or
+   dropped. systemd and launchd see the same process and don't notice.
+
+Database changes a release needs are applied when it starts. Back up first for big updates
+(see [Backups](#9-backups)).
+
+**Going back:** put the previous version back and reload:
+
+```sh
+sudo cp /opt/rustpress/rp.previous /opt/rustpress/rp && sudo systemctl reload rustpress
+```
+
+**Updating by hand** (servers without internet access): download the release elsewhere, copy
+`rp` over the old program, then `sudo systemctl reload rustpress`, or send the server `SIGUSR2`
+(`kill -USR2 $(cat /srv/mysite/rp.pid)`).
+
+Mirrors: `RP_UPDATE_API` and `RP_UPDATE_REPO` point update checks at another GitHub-compatible
+server or repository.
+
+## 9. Backups
 
 **What to back up:** the whole site folder (`rp-config.toml` and `rp-content/`). The config holds
 the secret key that encrypts stored AI keys and signs logins, so keep it with the backup.
@@ -282,15 +353,63 @@ Other copies:
   media links. **Tools › Import** (or `rp import`) reads it on another site, RustPress or
   WordPress.
 
-**Updating:** download the new release, replace the program, restart:
+A simple nightly backup with SQLite (add to the `rustpress` user's crontab with `crontab -e`):
 
 ```sh
-sudo install -m 755 rp /usr/local/bin/rp && sudo systemctl restart rustpress
+0 3 * * * sqlite3 /srv/mysite/rp-content/database.sqlite ".backup /srv/backups/db-$(date +\%a).sqlite" && tar czf /srv/backups/files-$(date +\%a).tar.gz -C /srv/mysite rp-config.toml rp-content/uploads rp-content/themes rp-content/plugins
 ```
 
-Database changes, if any, are applied on start. Take a backup first.
+That keeps one copy per weekday. Copy `/srv/backups` off the server as well.
 
-## 9. Configuration reference
+**Restoring:** stop the server, put the site folder back (and load the SQL dump for MySQL or
+PostgreSQL), start the server.
+
+## 10. Several sites on one server
+
+One `rp` program can run any number of sites: each has its own folder, port and service. With a
+systemd template, `/etc/systemd/system/rustpress@.service`:
+
+```ini
+[Unit]
+Description=RustPress site %i
+After=network-online.target
+
+[Service]
+User=rustpress
+WorkingDirectory=/srv/%i
+ExecStart=/opt/rustpress/rp serve --root /srv/%i
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Give each site its own `listen` port in its `rp-config.toml` (8080, 8081…), then
+`sudo systemctl enable --now rustpress@shop rustpress@blog`, and add one Caddy or nginx block per
+domain. One `rp update` switches every site over. Several sites can also share one MySQL or
+PostgreSQL database with different `table_prefix` values.
+
+## 11. Security checklist
+
+* Serve the site over HTTPS (Caddy or certbot) and keep RustPress on `127.0.0.1`.
+* Run it as its own user (`rustpress`), never as root.
+* Protect the config: `chmod 600 /srv/mysite/rp-config.toml` (it holds the secret key and
+  database password).
+* On production, consider `disallow_file_edit = true` (no code editing from the admin) and, once
+  the site is set up, `disallow_file_mods = true` (no installing plugins, themes or updates from
+  the admin; `rp update` still works).
+* Install plugins only from sources you trust. PHP, JavaScript and Python plugins run as programs
+  with the `rustpress` user's rights; WebAssembly plugins are sandboxed. The Plugins screen
+  shows what each plugin may access, and flags plugins that ask for full access.
+* Keep RustPress updated and keep backups off the server.
+* Use strong administrator passwords; only administrators can use AI agents.
+
+## 12. Reference
+
+### Settings
+
+`rp-config.toml` in the site folder (created on first run with a fresh secret key):
 
 `rp-config.toml` in the site folder (created on first run with a fresh secret key):
 
@@ -306,9 +425,11 @@ Database changes, if any, are applied on start. Take a backup first.
 | `safe_mode` | `false` | run without plugins, on the default theme |
 | `plugin_timeout_secs` | `10` | how long a plugin call may take |
 | `php_binary` | found on PATH | PHP program for PHP plugins |
+| `check_updates` | `true` | look for new releases twice a day |
 | `debug` | `false` | extra diagnostics in the log |
 
-Restart the server after editing the file. Environment variables override it:
+Reload the server after editing the file (`sudo systemctl reload rustpress`). Environment
+variables override it:
 
 | variable | what it does |
 |----------|--------------|
@@ -317,8 +438,40 @@ Restart the server after editing the file. Environment variables override it:
 | `RP_SAFE_MODE=1` | safe mode |
 | `RP_PHP` | PHP program for plugins |
 | `RP_TAILWIND` | path to a `tailwindcss` program |
+| `RP_PHP_PER_CALL=1` | start PHP for every plugin call instead of keeping it running |
+| `RP_UPDATE_API`, `RP_UPDATE_REPO` | where update checks look (default: GitHub, `Witsberry/RustPress`) |
 
-## 10. Troubleshooting
+### Commands
+
+Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the current folder).
+
+| command | what it does |
+|---------|--------------|
+| `rp serve [--listen ADDR] [--safe-mode]` | run the site |
+| `rp install --url … --title … --user … --password … --email …` | install without the browser |
+| `rp version` | print the version |
+| `rp update [--check]` | check for, or install, the latest release |
+| `rp option get NAME` / `rp option set NAME VALUE` | read or change a setting |
+| `rp user create LOGIN EMAIL PASSWORD [ROLE]` | add a user |
+| `rp plugin list \| activate \| deactivate \| export \| install FILE.zip` | plugins |
+| `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | themes |
+| `rp backup [FILE]` | zip every theme and plugin |
+| `rp import FILE.xml` / `rp export-content [FILE.xml]` | WordPress export files |
+| `rp export DIR` | the public site as static HTML |
+| `rp media regenerate` | rebuild image sizes |
+| `rp cron list \| run` | scheduled events |
+| `rp help` | all commands |
+
+### Signals
+
+| signal | effect |
+|--------|--------|
+| `TERM`, `INT` (Ctrl+C) | stop: finish requests in progress, stop plugin programs, exit |
+| `USR2` | restart without downtime (new program file, new settings) |
+
+The running server's process ID is in `rp.pid` in the site folder.
+
+## 13. Troubleshooting
 
 | problem | fix |
 |---------|-----|
@@ -328,6 +481,9 @@ Restart the server after editing the file. Environment variables override it:
 | links point to the wrong address | fix `siteurl` and `home` (see [Site address](#site-address)) |
 | uploads fail behind nginx | raise `client_max_body_size` |
 | emails don't arrive | **Settings › Email › Send test email** shows the error; the queue retries failed mail for a few hours |
+| *No permission to replace …* when updating | the program file belongs to another user: run `sudo rp update`, or move the program into a folder the `rustpress` user owns (see [Install the program](#install-the-program-and-a-site-folder)) |
+| an update went wrong | go back to `rp.previous` (see [Updates](#8-updates)) |
+| an AI chat says *Stopped: the server restarted* | the server was stopped during a run (updates wait for runs, a hard stop doesn't); send a message to continue |
 | forgot the admin password | `rp user create newadmin you@example.com 'new-password' administrator --root /srv/mysite`, log in, and reset the old account |
 
 Logs go to standard error: `journalctl -u rustpress` under systemd, `docker logs mysite` in Docker.
