@@ -64,7 +64,8 @@ server and exports a static demo site to `dist/`.
 | `rp cron list \| run` | scheduled events (the server runs them by itself) |
 | `rp option get NAME \| set NAME VALUE` | read or change a setting |
 | `rp user create LOGIN EMAIL PASSWORD [ROLE]` | add a user |
-| `rp mcp --user ID [--abilities site,content,code,deploy]` | the site's AI tools as an MCP server (stdio) |
+| `rp mcp --user ID [--abilities site,content,code,deploy]` | the site's AI tools as an MCP server (stdio; also over HTTP at `/rp-json/rp/v1/ai/mcp`) |
+| `rp user app-password LOGIN NAME` | an application password for an API client or AI app |
 
 The site folder (`--root`, `$RP_ROOT`, or the current folder) holds `rp-config.toml` (created
 on first run with fresh secret keys), `rp-content/` (themes, plugins, uploads, AI workspace) and
@@ -190,6 +191,23 @@ Guard rails:
   instructions; drafts agents write are HTML-filtered like any untrusted author's.
 * Every tool call goes to an audit log (`rp-content/ai/audit.log`, shown under AI › Changes);
   a daily token limit stops runaway agents.
+
+**Build AI apps on the site.** The same tools are an MCP server two ways: `rp mcp` (stdio, on the
+server) and `POST /rp-json/rp/v1/ai/mcp?abilities=content` (HTTP, for AI apps anywhere, with an
+administrator's application password: `rp user app-password LOGIN NAME`). Plugins add their own
+tools: a shop plugin registers `create_product`, and the site's agents, Claude Desktop or your own
+AI app can then fill the catalogue.
+
+```js
+wp.registerAiTool('create_product', { description: 'Create a product', risk: 'ask',
+  inputSchema: { type: 'object', properties: { title: { type: 'string' }, price: { type: 'number' } }, required: ['title'] } },
+  async (a) => ({ id: (await wp.db.insert('products', { title: a.title, price: a.price })).id }));
+```
+
+A tool's `risk` decides what happens: `read` and `draft` tools run at once; `ask` tools (the
+default, for anything that changes the live site) become proposals the owner approves under AI ›
+Changes. The owner can turn any plugin tool off (AI › Agents › Tools from plugins); plugins can't
+call the AI API themselves; results are treated as data, never instructions; every call is audited.
 
 Claude Code and other MCP clients reach the same guarded tools through `rp mcp`: chats started
 with Claude Code run it with its built-in shell and file tools turned off, and without the server

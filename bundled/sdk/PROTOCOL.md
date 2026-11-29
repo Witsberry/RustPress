@@ -93,8 +93,18 @@ without the site's login cookies or credentials; it may set its own cookies, not
  "routes": [{"namespace": "acme/v1", "route": "/items/{id}", "methods": ["GET"]}],
  "post_types": [{"name": "book", "label": "Books", "public": true, "supports": ["title", "editor"]}],
  "taxonomies": [{"name": "genre", "label": "Genres", "object_types": ["book"], "hierarchical": true}],
- "admin_pages": [{"slug": "acme", "title": "Acme Settings", "capability": "manage_options"}]}
+ "admin_pages": [{"slug": "acme", "title": "Acme Settings", "capability": "manage_options"}],
+ "ai_tools": [{"name": "create_product", "description": "Create a product", "risk": "ask", "ability": "content",
+               "input_schema": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}}]}
 ```
+
+`ai_tools` are offered to the site's AI agents and MCP clients as `<slug_with_underscores>__<name>`
+(names: a-z, 0-9, _). `risk`: `read` (looks only) and `draft` (drafts or plugin data, nothing live)
+run at once; `ask` (the default) becomes a proposal and runs when the owner approves. `ability`:
+`content` (default) or `site`. The call is `{"kind": "ai_tool", "hook": "<name>", "args": [input, {"user", "agent"}]}`;
+reply with `result` (a string or JSON). Validate the input like any request, and return only what
+the agent needs (results go to an AI model). SDKs: `wp.registerAiTool(name, {description,
+inputSchema, risk, ability}, cb)`, `rp_register_ai_tool( $name, $args, $cb )`.
 
 Plugin REST routes are served at `/rp-json/<namespace><route>`; admin pages at
 `/rp-admin/page?page=<slug>`.
