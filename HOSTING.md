@@ -33,7 +33,20 @@ server to run a site: SQLite is built in.
 
 ## 1. Download
 
-Get the file for your system from the [Releases page](https://github.com/Witsberry/RustPress/releases):
+**Linux or macOS, one command** (a server over SSH, or your computer):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Witsberry/RustPress/main/install.sh | sh
+```
+
+It picks the right build, checks it against the release checksums and the RustPress release
+signature (with openssl), and installs `rp` into `/usr/local/bin` (asking for sudo), or
+`~/.local/bin` when that isn't possible. Options: `RP_VERSION=0.1.1` for a given version,
+`RP_INSTALL_DIR=/opt/rustpress/bin` for another folder. Prefer to read it first? Download
+[`install.sh`](install.sh), look, then run `sh install.sh`. On shared hosting without root it
+installs into `~/.local/bin`; use that path in `rp cgi-setup`.
+
+**Or by hand**: get the file for your system from the [Releases page](https://github.com/Witsberry/RustPress/releases):
 
 | system | file |
 |--------|------|

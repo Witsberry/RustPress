@@ -11,13 +11,17 @@ The database layout is WordPress's own, so an existing WordPress database can be
 
 ## Quick start
 
-Download `rp` for Linux, macOS or Windows from the
-[Releases page](https://github.com/Witsberry/RustPress/releases). It's one self-contained
-program: no Rust, PHP, web server or database server needed.
+On Linux (any distribution) or macOS, one command installs `rp`; it checks the download's
+checksum and the release signature:
 
 ```sh
-./rp serve --root mysite          # prints http://127.0.0.1:8080/rp-admin/install?key=… : open it
+curl -fsSL https://raw.githubusercontent.com/Witsberry/RustPress/main/install.sh | sh
+rp serve --root mysite            # prints http://127.0.0.1:8080/rp-admin/install?key=… : open it
 ```
+
+Or download it for Linux, macOS or Windows from the
+[Releases page](https://github.com/Witsberry/RustPress/releases). It's one self-contained
+program: no Rust, PHP, web server or database server needed.
 
 The setup wizard asks for a database (SQLite needs no setup; MySQL, MariaDB, PostgreSQL or an
 existing WordPress database) and your administrator account. The one-time **setup key** in the
