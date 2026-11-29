@@ -421,6 +421,13 @@ impl App {
         self.site_url(&format!("{}/{p}", crate::routes::ADMIN))
     }
 
+    /// Where plugins call the REST API: this server's own listening address (so the call stays on
+    /// this instance, which knows the plugin's token, even behind a load balancer); the site URL
+    /// when nothing is listening (command-line runs).
+    pub fn plugin_api_base(&self) -> String {
+        LOCAL_API.get().cloned().unwrap_or_else(|| self.rest_url("/"))
+    }
+
     pub fn rest_url(&self, path: &str) -> String {
         self.site_url(&format!("{}/{}", crate::routes::REST, path.trim_start_matches('/')))
     }
@@ -447,4 +454,17 @@ impl App {
     pub fn taxonomy(&self, name: &str) -> Option<Taxonomy> {
         self.registry.read().taxonomy(name)
     }
+}
+
+static LOCAL_API: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Record the address this server listens on (see `plugin_api_base`).
+pub fn set_local_api(addr: std::net::SocketAddr) {
+    let ip = match addr.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_unspecified() => "127.0.0.1".to_string(),
+        std::net::IpAddr::V6(ip) if ip.is_unspecified() => "[::1]".to_string(),
+        std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        std::net::IpAddr::V4(ip) => ip.to_string(),
+    };
+    let _ = LOCAL_API.set(format!("http://{ip}:{}{}/", addr.port(), crate::routes::REST));
 }
