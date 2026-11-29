@@ -370,7 +370,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         date = esc_attr(&date_value),
         sticky = if pt.name == "post" { format!("<p><label style=\"font-weight:400\"><input type=\"checkbox\" name=\"sticky\" value=\"1\"{}> Stick to the top of the blog</label></p>", if app.is_sticky(id) { " checked" } else { "" }) } else { String::new() },
         trash = if id > 0 && s.can_for("delete_post", id) { format!("<a class=\"submitdelete\" href=\"{}\">Move to Trash</a>", esc_attr(&s.action_url(&format!("post.php?post={id}&action=trash"), &format!("trash-post_{id}")))) } else { String::new() },
-        preview = if id > 0 { format!("<a class=\"button\" href=\"{}\" target=\"_blank\">{}</a>", esc_attr(&if p.status == "publish" { app.permalink(&p) } else { app.home_url(&format!("/?p={id}&preview=true")) }), if p.status == "publish" { "View" } else { "Preview" }) } else { String::new() },
+        preview = if id > 0 { format!("<a class=\"button\" href=\"{}\" target=\"_blank\">{}</a>", esc_attr(&if p.status == "publish" { app.permalink(&p) } else { crate::headless::preview_url(app, &p).unwrap_or_else(|| app.home_url(&format!("/?p={id}&preview=true"))) }), if p.status == "publish" { "View" } else { "Preview" }) } else { String::new() },
         primary_status = if can_publish { "publish" } else { "pending" },
     ));
     if id > 0 {

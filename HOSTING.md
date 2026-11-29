@@ -324,6 +324,15 @@ never served on the web, with passwords, tokens and keys masked. Logs older than
 removed by the daily cleanup; *Manage logs* deletes a day or everything (the deletion is itself
 logged). The same lines also go to standard error (`journalctl -u rustpress`).
 
+### Headless (another front end)
+
+**Settings › Headless** connects a front end built with Next.js, Astro or similar: its address
+(turning on headless mode redirects pages here to it and points links there), the browser origins
+allowed to call the API, the front end's preview page, and webhook URLs (each gets a signing
+secret, shown once). Keep application passwords for drafts and writing on the front end's server,
+never in browser code. Put this server behind HTTPS like any other. The README has a Next.js
+example for verifying webhooks and showing previews.
+
 ### Speed
 
 Pages for logged-out visitors are cached in memory and served in well under a millisecond; the

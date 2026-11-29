@@ -121,6 +121,23 @@ pub fn plugin_acting_user(app: &App) -> i64 {
 
 /// Serve /rp-json/… (also /wp-json/ for WordPress API clients, or ?rest_route=…).
 pub fn handle(app: &App, req: &Req) -> Resp {
+    // Browsers on allowed front-end origins (Settings › Headless) may call the API.
+    let cors = crate::headless::cors_headers(app, req.header("origin"));
+    if req.method == "OPTIONS" {
+        let mut r = Resp::new(204, "text/plain", Vec::new());
+        for (k, v) in &cors {
+            r = r.header(k, v);
+        }
+        return r;
+    }
+    let mut r = handle_inner(app, req);
+    for (k, v) in cors {
+        r = r.header(&k, &v);
+    }
+    r
+}
+
+fn handle_inner(app: &App, req: &Req) -> Resp {
     let route = if req.get.has("rest_route") { req.get.str("rest_route") } else { req.path.trim_start_matches("/rp-json").trim_start_matches("/wp-json").to_string() };
     let route = if route.is_empty() { "/".to_string() } else { route };
     let mut c = ctx();

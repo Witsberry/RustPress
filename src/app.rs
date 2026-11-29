@@ -321,6 +321,7 @@ impl App {
     pub fn update_option(&self, name: &str, value: &str) {
         if !crate::pagecache::option_is_internal(name) {
             crate::pagecache::content_changed();
+            crate::headless::option_changed(self, name);
         }
         let old = self.option(name);
         let value = crate::hooks::filter_str(self, &format!("pre_update_option_{name}"), value, &[]);

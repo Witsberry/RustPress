@@ -230,6 +230,56 @@ Working as a team:
   events, crashes and visitors' browsers, one file per day (split at `log_max_lines`), never
   served on the web, with secrets masked; plugins add their own entries.
 
+## Headless
+
+Build the public site with Next.js, Astro, SvelteKit or an app, and use RustPress for writing, the
+admin and the API (**Settings › Headless**):
+
+* **API:** `/rp-json/wp/v2/` (posts, pages, media, categories, tags, menus, comments, users,
+  search, custom types), WordPress's own shapes, so WordPress headless libraries work. Public
+  content needs no key; drafts, private content and writing use an **application password** kept
+  on your front end's server.
+* **Headless mode:** the theme front end turns off; visitors are redirected to the same address on
+  your front end, and permalinks, sitemaps and "View" links point there (media stays here).
+* **CORS:** browsers on the origins you list may call the API (exact origins, no cookies).
+* **Webhooks:** posts, pages, terms, menus, comments and settings changes are POSTed (batched) to
+  your URLs, signed: `X-RP-Signature: sha256=HMAC_SHA256(secret, X-RP-Timestamp + "." + body)`.
+* **Previews:** "Preview" on a draft opens `<front end>/api/preview?id=&type=&token=`; the token
+  reads that one draft for 10 minutes: `GET /rp-json/wp/v2/<type>/<id>?preview_token=<token>`.
+
+Next.js (App Router), revalidating on change and showing drafts:
+
+```ts
+// app/api/revalidate/route.ts
+import crypto from 'node:crypto';
+import { revalidatePath } from 'next/cache';
+export async function POST(req: Request) {
+  const body = await req.text();
+  const ts = req.headers.get('x-rp-timestamp') ?? '';
+  const sig = req.headers.get('x-rp-signature') ?? '';
+  const want = 'sha256=' + crypto.createHmac('sha256', process.env.RP_WEBHOOK_SECRET!).update(`${ts}.${body}`).digest('hex');
+  const fresh = Math.abs(Date.now() / 1000 - Number(ts)) < 300;
+  if (!fresh || sig.length !== want.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want))) {
+    return new Response('bad signature', { status: 401 });
+  }
+  for (const e of JSON.parse(body).events) if (e.link) revalidatePath(new URL(e.link).pathname);
+  revalidatePath('/');
+  return Response.json({ ok: true });
+}
+
+// app/api/preview/route.ts
+import { draftMode } from 'next/headers';
+import { redirect } from 'next/navigation';
+export async function GET(req: Request) {
+  const u = new URL(req.url);
+  const [id, type, token] = ['id', 'type', 'token'].map((k) => u.searchParams.get(k));
+  const r = await fetch(`${process.env.RP_API}/wp/v2/${type}/${id}?preview_token=${token}`, { cache: 'no-store' });
+  if (!r.ok) return new Response('Preview link expired', { status: 401 });
+  (await draftMode()).enable();
+  redirect(`/preview/${type}/${id}?token=${token}`); // that page fetches the same URL
+}
+```
+
 ## Security
 
 Built with the OWASP Top 10 in mind and reviewed against it: parameterized SQL everywhere,

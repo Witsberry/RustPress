@@ -52,7 +52,11 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     } else if path == "/xmlrpc.php" {
         Resp::text(405, "XML-RPC is not supported; use the REST API at /rp-json/.")
     } else {
-        crate::pagecache::serve(app, &req, || crate::minify::html_response(app, crate::frontend::handle(app, &req)))
+        // Headless mode: pages live on the front end; this server keeps the admin and the API.
+        match crate::headless::redirect_for(app, &req) {
+            Some(r) => r,
+            None => crate::pagecache::serve(app, &req, || crate::minify::html_response(app, crate::frontend::handle(app, &req))),
+        }
     };
     crate::ai::changes::record_status(app, resp.status);
     // Pages rendered with an unapproved workspace theme run in a sandbox (an opaque origin): their

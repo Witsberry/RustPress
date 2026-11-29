@@ -12,6 +12,7 @@ pub mod mail_screen;
 pub mod updates_screen;
 pub mod logs_screen;
 pub mod plugin_scope;
+pub mod headless_screen;
 pub mod file_editor;
 pub mod theme_options_screen;
 mod screens;
@@ -136,6 +137,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "tools.php" | "site-health.php" => screens::tools(&s),
         "cron.php" => cron_screen::screen(&s),
         "options-mail.php" => mail_screen::screen(&s),
+        "options-headless.php" => headless_screen::screen(&s),
         "update-core.php" => updates_screen::screen(&s),
         "logs.php" => logs_screen::screen(&s),
         "plugin-scope.php" => plugin_scope::screen(&s),
@@ -238,7 +240,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
             "Settings",
             "options-general.php",
             "settings",
-            ["General", "Writing", "Reading", "Discussion", "Media", "Permalinks", "Email"].iter().map(|n| (n.to_string(), s.url(&format!("options-{}.php", match *n { "Permalinks" => "permalink".to_string(), "Email" => "mail".to_string(), _ => n.to_lowercase() })))).collect(),
+            ["General", "Writing", "Reading", "Discussion", "Media", "Permalinks", "Email", "Headless"].iter().map(|n| (n.to_string(), s.url(&format!("options-{}.php", match *n { "Permalinks" => "permalink".to_string(), "Email" => "mail".to_string(), _ => n.to_lowercase() })))).collect(),
         ));
     }
     m

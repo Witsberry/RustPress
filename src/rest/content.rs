@@ -194,6 +194,16 @@ fn list_posts(app: &App, r: &RestReq, post_type: &str) -> Result {
 
 fn get_post(app: &App, r: &RestReq, id: Option<i64>, post_type: &str) -> Result {
     let p = id.and_then(|i| app.get_post(i)).filter(|p| p.post_type == post_type).ok_or_else(|| err(404, "rest_post_invalid_id", "Invalid post ID."))?;
+    // A headless front end's draft preview: a short-lived token for exactly this post.
+    if let Some(token) = r.s("preview_token") {
+        if !crate::headless::preview_token_ok(app, p.id, &token) {
+            return Err(forbidden("The preview link has expired or isn't valid. Open the preview again from the editor."));
+        }
+        let mut v = post_json(app, &p, false, false);
+        v["content"]["rendered"] = json!(app.the_content(&p));
+        v["excerpt"]["rendered"] = json!(app.the_excerpt(&p));
+        return ok(v);
+    }
     if !can_read(app, &p) {
         return Err(forbidden("Sorry, you are not allowed to view this post."));
     }

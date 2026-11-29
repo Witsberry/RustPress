@@ -72,6 +72,7 @@ mod throttle;
 mod reqcache;
 mod pagecache;
 mod minify;
+mod headless;
 
 use std::path::PathBuf;
 
@@ -149,6 +150,7 @@ fn main() {
         "serve" => {
             let rt = tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads(64).build().unwrap();
             ai::init(&app);
+            headless::register(&app);
             cron::start(app.clone());
             if let Err(e) = rt.block_on(server::serve(app.clone(), &listen, flag(&args, "--listen").is_some())) {
                 fail(&format!("server error: {e}"));
