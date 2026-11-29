@@ -142,7 +142,7 @@ pub enum Dialect {
 enum Backend {
     Sqlite { path: PathBuf, pool: Mutex<Vec<rusqlite::Connection>> },
     Mysql(mysql::Pool),
-    Postgres { url: String, pool: Mutex<Vec<postgres::Client>> },
+    Postgres { url: String, tls: tokio_postgres_rustls::MakeRustlsConnect, pool: Mutex<Vec<postgres::Client>> },
 }
 
 thread_local! {
@@ -188,6 +188,95 @@ pub struct Db {
     pub description: String,
 }
 
+/// MySQL/MariaDB over TLS from the usual URL spellings: `sslmode=require`, `ssl-mode=REQUIRED`,
+/// `ssl=true` (encrypted; the certificate isn't checked, as managed databases often use their own
+/// authority) or `sslmode=verify-full` / `ssl-mode=VERIFY_IDENTITY` (checked against public roots,
+/// or `sslrootcert` / `ssl-ca`). The driver's own parameters still work too.
+fn mysql_tls(url: &str) -> (String, Option<mysql::SslOpts>) {
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    let (mut mode, mut ca) = (None::<String>, None::<String>);
+    let mut kept = Vec::new();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let v = percent_encoding::percent_decode_str(v).decode_utf8_lossy().to_string();
+        match k.to_ascii_lowercase().replace('-', "_").as_str() {
+            "sslmode" | "ssl_mode" => mode = Some(v.to_ascii_lowercase().replace('_', "-")),
+            "ssl" | "tls" if v == "true" || v == "1" => mode = Some("require".into()),
+            "sslrootcert" | "ssl_ca" => ca = Some(v),
+            _ => kept.push(pair.to_string()),
+        }
+    }
+    let url = if kept.is_empty() { base.to_string() } else { format!("{base}?{}", kept.join("&")) };
+    let ssl = match mode.as_deref() {
+        Some("require" | "required" | "prefer" | "preferred") => Some(mysql::SslOpts::default().with_danger_accept_invalid_certs(true).with_danger_skip_domain_validation(true)),
+        Some("verify-ca") => Some(mysql::SslOpts::default().with_root_cert_path(ca.map(std::path::PathBuf::from)).with_danger_skip_domain_validation(true)),
+        Some("verify-full" | "verify-identity") => Some(mysql::SslOpts::default().with_root_cert_path(ca.map(std::path::PathBuf::from))),
+        _ => None,
+    };
+    (url, ssl)
+}
+
+/// PostgreSQL over TLS, reading `sslmode` like libpq: `disable`, `prefer` (the default: TLS when
+/// the server offers it), `require` (TLS, the certificate isn't checked: managed databases often use
+/// their own authority), `verify-ca` / `verify-full` (checked against public roots, or the
+/// `sslrootcert=/path/ca.pem` file). Returns the URL for the driver and the TLS connector.
+fn pg_tls(url: &str) -> Result<(String, tokio_postgres_rustls::MakeRustlsConnect), String> {
+    use std::sync::Arc;
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    let (mut verify, mut rootcert) = (false, None);
+    let mut kept = Vec::new();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        match k {
+            "sslrootcert" => rootcert = Some(percent_encoding::percent_decode_str(v).decode_utf8_lossy().to_string()),
+            "sslmode" if v == "verify-ca" || v == "verify-full" => {
+                verify = true;
+                kept.push("sslmode=require".to_string());
+            }
+            _ => kept.push(pair.to_string()),
+        }
+    }
+    let url = if kept.is_empty() { base.to_string() } else { format!("{base}?{}", kept.join("&")) };
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let builder = rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().map_err(|e| e.to_string())?;
+    let config = if verify {
+        let mut roots = rustls::RootCertStore::empty();
+        match &rootcert {
+            Some(path) => {
+                use rustls::pki_types::pem::PemObject;
+                for cert in rustls::pki_types::CertificateDer::pem_file_iter(path).map_err(|e| format!("sslrootcert {path}: {e}"))? {
+                    roots.add(cert.map_err(|e| format!("sslrootcert {path}: {e}"))?).map_err(|e| format!("sslrootcert {path}: {e}"))?;
+                }
+            }
+            None => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
+        }
+        builder.with_root_certificates(roots).with_no_client_auth()
+    } else {
+        builder.dangerous().with_custom_certificate_verifier(Arc::new(EncryptOnly(provider))).with_no_client_auth()
+    };
+    Ok((url, tokio_postgres_rustls::MakeRustlsConnect::new(config)))
+}
+
+/// `sslmode=require`: the connection is encrypted and the handshake signed, but whose
+/// certificate it is isn't checked (as libpq does; use verify-full to check it).
+#[derive(Debug)]
+struct EncryptOnly(std::sync::Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for EncryptOnly {
+    fn verify_server_cert(&self, _: &rustls::pki_types::CertificateDer<'_>, _: &[rustls::pki_types::CertificateDer<'_>], _: &rustls::pki_types::ServerName<'_>, _: &[u8], _: rustls::pki_types::UnixTime) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+    fn verify_tls13_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
 pub const TABLES: &[&str] = &[
     "posts", "postmeta", "users", "usermeta", "terms", "term_taxonomy", "term_relationships", "termmeta", "comments", "commentmeta", "options", "links",
 ];
@@ -214,10 +303,15 @@ impl Db {
         let lower = url.to_ascii_lowercase();
         if lower.starts_with("mysql://") || lower.starts_with("mariadb://") {
             let url = format!("mysql://{}", url.split_once("://").unwrap().1);
+            let (url, ssl) = mysql_tls(&url);
             let opts = mysql::Opts::from_url(&url).map_err(|e| format!("database URL: {e}"))?;
             let host = opts.get_ip_or_hostname().to_string();
             let name = opts.get_db_name().unwrap_or("").to_string();
-            let builder = mysql::OptsBuilder::from_opts(opts).init(vec![
+            let mut builder = mysql::OptsBuilder::from_opts(opts);
+            if let Some(ssl) = ssl {
+                builder = builder.ssl_opts(ssl);
+            }
+            let builder = builder.init(vec![
                 // WordPress relaxes the SQL mode the same way (wpdb::set_sql_mode).
                 "SET SESSION sql_mode = ''",
                 "SET NAMES utf8mb4",
@@ -227,11 +321,12 @@ impl Db {
             return Ok(Db { backend: Backend::Mysql(pool), dialect: Dialect::Mysql, prefix: prefix.into(), description: format!("{kind} at {host}, database {name}") });
         }
         if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
-            let client = postgres::Client::connect(url, postgres::NoTls).map_err(|e| format!("could not connect to PostgreSQL: {e}"))?;
+            let (url, tls) = pg_tls(url)?;
+            let client = postgres::Client::connect(&url, tls.clone()).map_err(|e| format!("could not connect to PostgreSQL: {e}"))?;
             let cfg: postgres::Config = url.parse().map_err(|e| format!("database URL: {e}"))?;
             let host = cfg.get_hosts().first().map(|h| format!("{h:?}")).unwrap_or_default();
             return Ok(Db {
-                backend: Backend::Postgres { url: url.to_string(), pool: Mutex::new(vec![client]) },
+                backend: Backend::Postgres { url, tls, pool: Mutex::new(vec![client]) },
                 dialect: Dialect::Postgres,
                 prefix: prefix.into(),
                 description: format!("PostgreSQL at {host}, database {}", cfg.get_dbname().unwrap_or("")),
@@ -284,11 +379,11 @@ impl Db {
     }
 
     fn with_pg<T>(&self, f: impl FnOnce(&mut postgres::Client) -> Result<T, String>) -> Result<T, String> {
-        let Backend::Postgres { url, pool } = &self.backend else { return Err("not postgres".into()) };
+        let Backend::Postgres { url, tls, pool } = &self.backend else { return Err("not postgres".into()) };
         let existing = pool.lock().pop();
         let mut client = match existing.filter(|c| !c.is_closed()) {
             Some(c) => c,
-            None => postgres::Client::connect(url, postgres::NoTls).map_err(|e| e.to_string())?,
+            None => postgres::Client::connect(url, tls.clone()).map_err(|e| e.to_string())?,
         };
         let r = f(&mut client);
         let mut p = pool.lock();
