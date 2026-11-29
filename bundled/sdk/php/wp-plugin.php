@@ -31,6 +31,7 @@ $GLOBALS['__wprs'] = array(
 	'taxonomies'  => array(),
 	'admin_pages' => array(),
 	'public_pages' => array(),
+	'ai_tools'     => array(),
 	'blocks'      => array(),
 	'activate'    => array(),
 	'deactivate'  => array(),
@@ -298,6 +299,25 @@ function register_block_type( $name, $args = array() ) {
  */
 function rp_register_page( $path, $callback, $methods = array( 'GET' ) ) {
 	$GLOBALS['__wprs']['public_pages'][ '/' . ltrim( $path, '/' ) ] = array( 'cb' => $callback, 'methods' => (array) $methods );
+}
+
+/*
+ * A tool for the site's AI agents and MCP clients:
+ * rp_register_ai_tool( 'create_product', array( 'description' => 'Create a product as a draft', 'risk' => 'draft',
+ *     'input_schema' => array( 'type' => 'object', 'properties' => array( 'title' => array( 'type' => 'string' ) ), 'required' => array( 'title' ) ) ),
+ *     function ( $args, $ctx ) { return array( 'id' => rp_db_insert( 'products', array( 'title' => sanitize_text_field( $args['title'] ) ) ) ); } );
+ * risk: 'read' (looks only), 'draft' (drafts or plugin data, nothing live) or 'ask' (changes the
+ * site: runs once the owner approves; the default). ability: 'content' (default) or 'site'.
+ * Validate $args like any input; return a string or an array with only what the agent needs.
+ */
+function rp_register_ai_tool( $name, $args, $callback ) {
+	$GLOBALS['__wprs']['ai_tools'][ $name ] = array(
+		'description'  => (string) ( $args['description'] ?? '' ),
+		'input_schema' => $args['input_schema'] ?? array( 'type' => 'object', 'properties' => new stdClass() ),
+		'risk'         => (string) ( $args['risk'] ?? 'ask' ),
+		'ability'      => (string) ( $args['ability'] ?? 'content' ),
+		'cb'           => $callback,
+	);
 }
 
 function add_menu_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '', $icon = '', $position = null ) {
@@ -799,6 +819,7 @@ function __wprs_describe() {
 		'taxonomies'  => $s['taxonomies'],
 		'admin_pages' => $pages,
 		'pages'       => array_map( function ( $path ) use ( $s ) { return array( 'path' => $path, 'methods' => $s['public_pages'][ $path ]['methods'] ); }, array_keys( $s['public_pages'] ) ),
+		'ai_tools'    => array_map( function ( $name ) use ( $s ) { $t = $s['ai_tools'][ $name ]; unset( $t['cb'] ); $t['name'] = $name; return $t; }, array_keys( $s['ai_tools'] ) ),
 	);
 }
 
@@ -847,6 +868,15 @@ function __wprs_handle( $req ) {
 			ob_start();
 			$out = call_user_func( $s['blocks'][ $hook ], (array) ( $args[0] ?? array() ), (string) ( $args[1] ?? '' ) );
 			return array( 'result' => ob_get_clean() . (string) $out );
+
+		case 'ai_tool':
+			if ( empty( $s['ai_tools'][ $hook ]['cb'] ) ) {
+				return array( 'error' => "unknown AI tool $hook" );
+			}
+			ob_start();
+			$out = call_user_func( $s['ai_tools'][ $hook ]['cb'], (array) ( $args[0] ?? array() ), (array) ( $args[1] ?? array() ) );
+			$printed = ob_get_clean();
+			return array( 'result' => null === $out ? $printed : $out );
 
 		case 'page':
 			if ( empty( $s['public_pages'][ $hook ]['cb'] ) ) {

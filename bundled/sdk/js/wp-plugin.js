@@ -12,7 +12,7 @@
 'use strict';
 
 module.exports = function createPlugin() {
-  const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, pages: {}, blocks: {}, activate: [], deactivate: [] };
+  const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, blocks: {}, activate: [], deactivate: [] };
   let ctx = {};
 
   const add = (type) => (hook, cb, priority = 10, acceptedArgs = 1) => state.filters.push({ type, hook, cb, priority, acceptedArgs });
@@ -46,6 +46,7 @@ module.exports = function createPlugin() {
       taxonomies: state.taxonomies,
       admin_pages: Object.values(state.adminPages).map(({ slug, title, menu_title, capability }) => ({ slug, title, menu_title, capability })),
       pages: Object.entries(state.pages).map(([path, p]) => ({ path, methods: p.methods })),
+      ai_tools: Object.entries(state.aiTools).map(([name, t]) => ({ name, description: t.description, input_schema: t.inputSchema, risk: t.risk, ability: t.ability })),
     };
   }
 
@@ -77,6 +78,10 @@ module.exports = function createPlugin() {
       case 'block': {
         const cb = state.blocks[req.hook];
         return cb ? { result: String(await cb(args[0] || {}, args[1] || '')) } : { error: 'unknown block' };
+      }
+      case 'ai_tool': {
+        const t = state.aiTools[req.hook];
+        return t ? { result: await t.callback(args[0] || {}, args[1] || {}) } : { error: 'unknown AI tool ' + req.hook };
       }
       case 'page': {
         const p = state.pages[req.hook];
@@ -135,6 +140,14 @@ module.exports = function createPlugin() {
     addMenuPage: (slug, title, callback, capability = 'manage_options') => { state.adminPages[slug] = { slug, title, menu_title: title, capability, callback }; },
     // A public address at the site root: registerPage('/sitemap.xml', (req) => ({ status: 200, body, headers: { 'Content-Type': 'application/xml' } })).
     // {name} matches one path segment, a trailing * the rest; return HTML or { status, body, headers }.
+    // A tool for the site's AI agents and MCP clients. risk: 'read' (looks only), 'draft' (creates
+    // drafts or plugin data, nothing live) or 'ask' (changes the site: runs once the owner approves).
+    // ability: 'content' (default) or 'site'. The callback gets (args, { user, agent }); validate
+    // args like any input and return a string or JSON with only what the agent needs.
+    //   wp.registerAiTool('create_product', { description: 'Create a product as a draft', risk: 'draft',
+    //     inputSchema: { type: 'object', properties: { title: { type: 'string' }, price: { type: 'number' } }, required: ['title'] } },
+    //     async (a) => ({ id: await wp.db.insert('products', { title: a.title, price: a.price }) }));
+    registerAiTool: (name, o, callback) => { state.aiTools[name] = { description: o.description || '', inputSchema: o.inputSchema || { type: 'object', properties: {} }, risk: o.risk || 'ask', ability: o.ability || 'content', callback }; },
     registerPage: (path, callback, methods = ['GET']) => { state.pages['/' + String(path).replace(/^\//, '')] = { callback, methods: [].concat(methods).map((m) => String(m).toUpperCase()) }; },
     onActivate: (cb) => state.activate.push(cb),
     onDeactivate: (cb) => state.deactivate.push(cb),
