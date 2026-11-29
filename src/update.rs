@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const REPO: &str = "Witsberry/RustPress";
+/// The Ed25519 key releases are signed with (`SHA256SUMS.txt.sig` signs `SHA256SUMS.txt`). Only
+/// a release signed by its private key, kept outside the repository, can be installed.
+const SIGNING_KEY: &str = "SDmPx37es8PKe/FOyQxSNNaNtMc0nZ+n9b17eOBtvgU=";
 /// Where the last check is cached (for the admin badge).
 const OPTION: &str = "rp_update";
 
@@ -37,6 +40,7 @@ pub struct Release {
     pub url: String,
     asset: Option<(String, String)>,
     sums: Option<String>,
+    sig: Option<String>,
 }
 
 fn agent(secs: u64) -> ureq::Agent {
@@ -56,7 +60,8 @@ pub fn latest() -> Result<Release, String> {
     let find = |pred: &dyn Fn(&str) -> bool| assets.iter().find(|a| pred(a["name"].as_str().unwrap_or(""))).map(|a| (a["name"].as_str().unwrap_or("").to_string(), a["browser_download_url"].as_str().unwrap_or("").to_string()));
     let asset = platform().and_then(|p| find(&|n: &str| n.contains(&format!("-{p}.")) && (n.ends_with(".tar.gz") || n.ends_with(".zip"))));
     let sums = find(&|n: &str| n == "SHA256SUMS.txt").map(|(_, u)| u);
-    Ok(Release { version: tag.trim_start_matches('v').to_string(), url: v["html_url"].as_str().unwrap_or("").to_string(), asset, sums })
+    let sig = find(&|n: &str| n == "SHA256SUMS.txt.sig").map(|(_, u)| u);
+    Ok(Release { version: tag.trim_start_matches('v').to_string(), url: v["html_url"].as_str().unwrap_or("").to_string(), asset, sums, sig })
 }
 
 fn parse(v: &str) -> Vec<u64> {
@@ -112,6 +117,11 @@ fn download(r: &Release) -> Result<Vec<u8>, String> {
     let sums_url = r.sums.clone().ok_or("The release has no SHA256SUMS.txt; refusing to install an unverified download.")?;
     let ag = agent(300);
     let sums = ag.get(&sums_url).call().map_err(|e| format!("Could not download the checksums: {e}"))?.into_string().map_err(|e| e.to_string())?;
+    // The checksums must be signed by the release key; otherwise nothing is installed.
+    let sig_url = r.sig.clone().ok_or("The release isn't signed (no SHA256SUMS.txt.sig); refusing to install it.")?;
+    let mut sig = Vec::new();
+    ag.get(&sig_url).call().map_err(|e| format!("Could not download the signature: {e}"))?.into_reader().take(4096).read_to_end(&mut sig).map_err(|e| e.to_string())?;
+    verify_signature(sums.as_bytes(), &sig)?;
     let expected = sums
         .lines()
         .find_map(|l| {
@@ -145,6 +155,13 @@ fn download(r: &Release) -> Result<Vec<u8>, String> {
         }
         Err("The download has no program in it.".into())
     }
+}
+
+/// Check an Ed25519 signature made by the release key.
+fn verify_signature(message: &[u8], sig: &[u8]) -> Result<(), String> {
+    use base64::Engine;
+    let key = base64::engine::general_purpose::STANDARD.decode(SIGNING_KEY).map_err(|e| e.to_string())?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key).verify(message, sig).map_err(|_| "The release's signature doesn't match the RustPress release key; refusing to install it.".to_string())
 }
 
 /// This program's path (Linux adds " (deleted)" once the file has been replaced).
@@ -277,5 +294,26 @@ pub fn cli(root: &Path, check_only: bool) {
     match signal_servers(root, &exe) {
         0 => println!("No running server found; the next `rp serve` uses the new version."),
         n => println!("Told {n} running server{} to switch over. Requests keep being answered during the switch.", if n == 1 { "" } else { "s" }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rejects_bad_signatures() {
+        assert!(super::verify_signature(b"abc", &[0u8; 64]).is_err());
+        assert!(super::verify_signature(b"abc", b"short").is_err());
+    }
+
+    #[test]
+    fn accepts_a_signature_from_the_release_key() {
+        // Made with: openssl pkeyutl -sign -inkey update-signing-key.pem -rawin -in sums.txt
+        use base64::Engine;
+        let sums = b"abc123  rustpress-0.1.1-linux-x64.tar.gz\n";
+        let sig = base64::engine::general_purpose::STANDARD.decode("a5z7x3LhEPn23TYILUTmmf1OQ3mB/A83R+Vh/70kOVyXbaov/o+1AHATRmSU4p4kwV6K8IzpSduPk1U0dP8CBQ==").unwrap();
+        assert!(super::verify_signature(sums, &sig).is_ok());
+        let mut tampered = sums.to_vec();
+        tampered[0] = b'b';
+        assert!(super::verify_signature(&tampered, &sig).is_err());
     }
 }

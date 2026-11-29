@@ -86,6 +86,17 @@ jobs:
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt
 
+      # rp update only installs releases whose checksums are signed with the release key.
+      - name: Sign checksums
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then echo "::error::The UPDATE_SIGNING_KEY secret is missing; releases must be signed."; exit 1; fi
+          umask 077
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/key.pem"
+          openssl pkeyutl -sign -inkey "$RUNNER_TEMP/key.pem" -rawin -in dist/SHA256SUMS.txt -out dist/SHA256SUMS.txt.sig
+          rm -f "$RUNNER_TEMP/key.pem"
+
       - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
