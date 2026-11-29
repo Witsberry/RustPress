@@ -1,34 +1,18 @@
-## What's new in 0.1.1
+## What's new in 0.1.2
 
-**Host it almost anywhere**
-- Shared hosting (Hostinger, cPanel, Plesk…): `rp cgi` runs under Apache, LiteSpeed, nginx or
-  Caddy as FastCGI (fast, one process for many requests) or CGI; `rp cgi-setup` writes the
-  `.htaccess` and start scripts. A cron job runs `rp cron run`.
-- Docker image and ready configs for Render, Railway, Fly.io and DigitalOcean App Platform;
-  `PORT`, `RP_SECRET_KEY`, `RP_TRUSTED_PROXIES` from the environment.
-- Managed PostgreSQL and MySQL over TLS (`sslmode=require`, `verify-full`).
-- Redis, Valkey and Memcached caching (`cache_url`): pages shared between servers, an object
-  cache for plugins.
+**Fast pages behind Cloudflare.** Public pages now tell CDNs they may keep them
+(`Cache-Control: public, max-age=0, s-maxage=…`), while pages for logged-in people and
+commenters are `private, no-store`. The new **Settings › Speed** screen sets how long a CDN may
+keep pages, purges Cloudflare's cache automatically whenever something changes (zone ID and an
+API token with only the Cache Purge permission, stored encrypted), and shows the exact Cloudflare
+Cache Rule to paste. Before, every page went through to the server (`cf-cache-status: DYNAMIC`)
+even though RustPress answered it from memory.
 
-**Updates without downtime:** Dashboard › Updates or `rp update`, signed releases.
+Also: a one-line installer for Linux and macOS:
 
-**Plugins**
-- Public addresses at the site root (`/sitemap.xml`), their own database tables (no SQL), the
-  object cache, and tools for AI agents and MCP clients.
-- MCP over HTTP for AI apps (`/rp-json/rp/v1/ai/mcp`, application passwords).
-- Python plugins keep running between calls, like PHP; tuned OPcache and `php_options`.
-- Removing a plugin offers to delete its data; Tools › Database shows every table and its
-  owner, and cleans and compacts the database weekly.
-
-**Admin**
-- The RustPress logo, a show/hide button and strength meter on password fields (weak passwords
-  are refused), a redesigned Appearance › Menus with drag and drop, and the menu now marks the
-  right section on every screen.
-- AI agents read the database structure, list every address the site answers, and prepare a
-  GitHub issue for you when the core is at fault.
-
-**Fixes:** expired transients weren't cleaned up on MySQL; Tools › Database didn't open; the
-example plugins are no longer switched on for new sites.
+```sh
+curl -fsSL https://raw.githubusercontent.com/Witsberry/RustPress/main/install.sh | sh
+```
 
 ## Download
 
