@@ -1,0 +1,706 @@
+//! Database tools: the schema (for agents and the admin), routine optimisation, tables that
+//! plugins own, and finding and removing the data a plugin leaves behind.
+//!
+//! Plugin tables are declared, never written as SQL: a plugin asks for `orders` with typed
+//! columns and gets `{prefix}p_{slug}_orders`, which only it can read and write, through
+//! structured operations whose values are always bound parameters. Which plugin owns which
+//! table is recorded (option `rp_plugin_tables`), so its data can be found and removed.
+
+use crate::app::App;
+use crate::db::{Dialect, Val};
+use serde_json::{json, Map, Value};
+
+const REGISTRY: &str = "rp_plugin_tables";
+/// Plugins that have been active here, so their leftovers can be found after they're deleted.
+const KNOWN: &str = "rp_known_plugins";
+const MAX_TABLES: usize = 32;
+const MAX_COLUMNS: usize = 64;
+const MAX_ROWS: i64 = 1000;
+const TYPES: &[&str] = &["int", "float", "bool", "string", "text", "datetime", "json"];
+
+// ---------------------------------------------------------------- schema
+
+pub struct Column {
+    pub name: String,
+    pub kind: String,
+    pub nullable: bool,
+    pub key: bool,
+}
+
+pub struct Table {
+    pub name: String,
+    pub columns: Vec<Column>,
+    pub rows: i64,
+    /// "core", "plugin <slug>", or "unknown" (from an imported site or a removed plugin).
+    pub owner: String,
+}
+
+/// Every table with the site's prefix: columns, types and row counts. Never row contents.
+pub fn schema(app: &App) -> Vec<Table> {
+    let db = &app.db;
+    let prefix = db.prefix.clone();
+    let mut cols: Vec<(String, Column)> = Vec::new();
+    match db.dialect {
+        Dialect::Sqlite => {
+            let names: Vec<String> = db.rows("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name", &[]).iter().map(|r| r.str(0)).filter(|n| n.starts_with(&prefix)).collect();
+            for t in names {
+                for r in db.rows(&format!("PRAGMA table_info({})", db.ident(&t)), &[]) {
+                    cols.push((t.clone(), Column { name: r.str(1), kind: r.str(2), nullable: r.i64(3) == 0, key: r.i64(5) > 0 }));
+                }
+            }
+        }
+        Dialect::Mysql | Dialect::Postgres => {
+            let q = if db.dialect == Dialect::Mysql {
+                "SELECT table_name, column_name, column_type, is_nullable, column_key FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name, ordinal_position"
+            } else {
+                "SELECT table_name, column_name, data_type, is_nullable, '' FROM information_schema.columns WHERE table_schema=current_schema() ORDER BY table_name, ordinal_position"
+            };
+            for r in db.rows(q, &[]) {
+                let t = r.str(0);
+                if t.starts_with(&prefix) {
+                    cols.push((t, Column { name: r.str(1), kind: r.str(2), nullable: r.str(3) == "YES", key: r.str(4) == "PRI" }));
+                }
+            }
+        }
+    }
+    let reg = app.opt_json(REGISTRY);
+    let mut out: Vec<Table> = Vec::new();
+    for (t, c) in cols {
+        if out.last().is_none_or(|x| x.name != t) {
+            let short = &t[prefix.len()..];
+            let owner = if crate::db::TABLES.contains(&short) {
+                "core".to_string()
+            } else if let Some(slug) = reg[short]["slug"].as_str() {
+                format!("plugin {slug}")
+            } else {
+                "unknown".to_string()
+            };
+            out.push(Table { rows: db.query_i64(&format!("SELECT COUNT(*) FROM {}", db.ident(&t)), &[]), name: t.clone(), columns: Vec::new(), owner });
+        }
+        if let Some(last) = out.last_mut() {
+            last.columns.push(c);
+        }
+    }
+    out
+}
+
+/// The schema as text for agents.
+pub fn schema_text(app: &App, only: &str) -> String {
+    let tables = schema(app);
+    let mut s = format!("Database: {} (table prefix {}). Rows are never shown; read content through the content tools.\n", app.db.description, app.db.prefix);
+    for t in tables.iter().filter(|t| only.is_empty() || t.name == only || t.name.ends_with(&format!("_{only}")) || t.name == format!("{}{only}", app.db.prefix)) {
+        s.push_str(&format!("\n{} ({} rows, {})\n", t.name, t.rows, t.owner));
+        for c in &t.columns {
+            s.push_str(&format!("  {} {}{}{}\n", c.name, c.kind, if c.key { " primary key" } else { "" }, if c.nullable { "" } else { " not null" }));
+        }
+    }
+    s
+}
+
+// ---------------------------------------------------------------- optimisation
+
+#[derive(Default)]
+pub struct Report {
+    pub lines: Vec<String>,
+}
+
+fn count_or_delete(app: &App, dry: bool, from: &str, cond: &str, what: &str, r: &mut Report) {
+    let n = app.db.query_i64(&format!("SELECT COUNT(*) FROM {from} WHERE {cond}"), &[]);
+    if n > 0 {
+        if !dry {
+            let _ = app.db.execute(&format!("DELETE FROM {from} WHERE {cond}"), &[]);
+        }
+        r.lines.push(format!("{n} {what}"));
+    }
+}
+
+/// Data nothing points to any more: metadata of deleted posts, comments, terms and users,
+/// links to deleted terms, and expired transients. Safe to run any time (it's in the daily cleanup).
+pub fn clean_orphans(app: &App, dry: bool) -> Report {
+    let mut r = Report::default();
+    count_or_delete(app, dry, "{postmeta}", "post_id NOT IN (SELECT ID FROM {posts})", "metadata row(s) of deleted posts", &mut r);
+    count_or_delete(app, dry, "{commentmeta}", "comment_id NOT IN (SELECT comment_ID FROM {comments})", "metadata row(s) of deleted comments", &mut r);
+    count_or_delete(app, dry, "{termmeta}", "term_id NOT IN (SELECT term_id FROM {terms})", "metadata row(s) of deleted terms", &mut r);
+    count_or_delete(app, dry, "{usermeta}", "user_id NOT IN (SELECT ID FROM {users})", "metadata row(s) of deleted users", &mut r);
+    count_or_delete(app, dry, "{term_relationships}", "term_taxonomy_id NOT IN (SELECT term_taxonomy_id FROM {term_taxonomy}) OR (object_id NOT IN (SELECT ID FROM {posts}) AND object_id NOT IN (SELECT link_id FROM {links}))", "category/tag link(s) to deleted items", &mut r);
+    // Transients whose time is up (compared here: the column is text).
+    let now = chrono::Utc::now().timestamp();
+    let expired: Vec<String> = app
+        .db
+        .rows("SELECT option_name, option_value FROM {options} WHERE option_name LIKE '\\_transient\\_timeout\\_%' ESCAPE '\\' OR option_name LIKE '\\_site\\_transient\\_timeout\\_%' ESCAPE '\\'", &[])
+        .iter()
+        .filter(|row| row.str(1).trim().parse::<i64>().is_ok_and(|t| t < now))
+        .map(|row| row.str(0))
+        .collect();
+    if !expired.is_empty() {
+        if !dry {
+            for name in &expired {
+                app.delete_option(name);
+                app.delete_option(&name.replacen("_timeout", "", 1));
+            }
+        }
+        r.lines.push(format!("{} expired transient(s)", expired.len()));
+    }
+    r
+}
+
+/// Revisions beyond the newest `keep` of each post (only when the owner asks).
+pub fn trim_revisions(app: &App, keep: usize, dry: bool) -> Report {
+    let mut r = Report::default();
+    let rows = app.db.rows("SELECT ID, post_parent FROM {posts} WHERE post_type='revision' ORDER BY post_parent, post_date_gmt DESC, ID DESC", &[]);
+    let mut seen: std::collections::HashMap<i64, usize> = Default::default();
+    let mut drop = Vec::new();
+    for row in &rows {
+        let n = seen.entry(row.i64(1)).or_default();
+        *n += 1;
+        if *n > keep {
+            drop.push(row.i64(0));
+        }
+    }
+    if !drop.is_empty() {
+        if !dry {
+            for id in &drop {
+                app.delete_post(*id, true);
+            }
+        }
+        r.lines.push(format!("{} old revision(s) (kept the newest {keep} of each post)", drop.len()));
+    }
+    r
+}
+
+/// Reclaim space and refresh the query planner's statistics.
+pub fn compact(app: &App) -> Result<String, String> {
+    let db = &app.db;
+    match db.dialect {
+        Dialect::Sqlite => {
+            let before = db.query_i64("PRAGMA page_count", &[]) * db.query_i64("PRAGMA page_size", &[]);
+            db.batch("PRAGMA optimize; VACUUM; ANALYZE;")?;
+            let after = db.query_i64("PRAGMA page_count", &[]) * db.query_i64("PRAGMA page_size", &[]);
+            Ok(format!("compacted the database file ({} → {})", crate::housekeeping::human(before.max(0) as u64), crate::housekeeping::human(after.max(0) as u64)))
+        }
+        Dialect::Mysql => {
+            let tables: Vec<String> = schema(app).into_iter().map(|t| t.name).collect();
+            if tables.is_empty() {
+                return Ok("nothing to compact".into());
+            }
+            let list = tables.iter().map(|t| db.ident(t)).collect::<Vec<_>>().join(", ");
+            db.batch(&format!("OPTIMIZE TABLE {list}"))?;
+            Ok(format!("optimized {} table(s)", tables.len()))
+        }
+        Dialect::Postgres => {
+            for t in schema(app) {
+                db.batch(&format!("VACUUM (ANALYZE) {}", db.ident(&t.name)))?;
+            }
+            Ok("vacuumed and analyzed the tables".into())
+        }
+    }
+}
+
+/// Everything: orphans, optionally revisions, then compaction.
+pub fn optimize(app: &App, keep_revisions: Option<usize>, dry: bool) -> Report {
+    let mut r = clean_orphans(app, dry);
+    if let Some(k) = keep_revisions {
+        r.lines.extend(trim_revisions(app, k, dry).lines);
+    }
+    if !dry {
+        match compact(app) {
+            Ok(m) => r.lines.push(m),
+            Err(e) => {
+                crate::logs::error("database", &format!("compacting failed: {e}"));
+                r.lines.push(format!("compacting failed: {e}"));
+            }
+        }
+        app.update_option("rp_db_optimized", &chrono::Utc::now().timestamp().to_string());
+        crate::logs::info("database", &format!("Optimized: {}", r.lines.join("; ")));
+    }
+    r
+}
+
+/// Weekly, from the daily cleanup.
+pub fn weekly(app: &App) {
+    if chrono::Utc::now().timestamp() - app.opt_i64("rp_db_optimized", 0) >= 7 * 86_400 {
+        optimize(app, None, false);
+    }
+}
+
+// ---------------------------------------------------------------- plugin tables
+
+fn valid_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 40 && s.starts_with(|c: char| c.is_ascii_lowercase()) && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// `orders` of plugin `my-shop` → `p_my_shop_orders` (without the site prefix).
+fn short_name(slug: &str, table: &str) -> String {
+    format!("p_{}_{table}", slug.replace('-', "_").to_ascii_lowercase())
+}
+
+/// The table's declared columns, if this plugin owns it.
+fn owned(app: &App, slug: &str, table: &str) -> Result<(String, Map<String, Value>), String> {
+    if !valid_name(table) {
+        return Err(format!("“{table}” isn't a valid table name (lowercase letters, digits and _, up to 40)."));
+    }
+    let short = short_name(slug, table);
+    let reg = app.opt_json(REGISTRY);
+    match reg.get(&short) {
+        Some(e) if e["slug"] == slug => Ok((app.db.t(&short), e["columns"].as_object().cloned().unwrap_or_default())),
+        _ => Err(format!("This plugin has no table “{table}”; create it first with db_create_table.")),
+    }
+}
+
+fn sql_type(d: Dialect, ty: &str) -> &'static str {
+    match (ty, d) {
+        ("int" | "bool", _) => "BIGINT",
+        ("float", Dialect::Postgres) => "DOUBLE PRECISION",
+        ("float", _) => "DOUBLE",
+        ("string" | "datetime", _) => "VARCHAR(191)",
+        (_, Dialect::Mysql) => "LONGTEXT",
+        _ => "TEXT",
+    }
+}
+
+/// Create the table, or add columns and indexes declared since. `columns` maps names to types
+/// (int, float, bool, string ≤ 191 characters, text, datetime, json); `id` is added as the key.
+pub fn create_table(app: &App, slug: &str, table: &str, columns: &Map<String, Value>, indexes: &[Value]) -> Result<String, String> {
+    if !valid_name(table) {
+        return Err(format!("“{table}” isn't a valid table name (lowercase letters, digits and _, up to 40)."));
+    }
+    if columns.is_empty() || columns.len() > MAX_COLUMNS {
+        return Err(format!("Declare between 1 and {MAX_COLUMNS} columns."));
+    }
+    for (c, ty) in columns {
+        let ty = ty.as_str().unwrap_or("");
+        if !valid_name(c) || c == "id" {
+            return Err(format!("“{c}” isn't a valid column name (lowercase letters, digits and _; `id` is added for you)."));
+        }
+        if !TYPES.contains(&ty) {
+            return Err(format!("Column “{c}”: type must be one of {}.", TYPES.join(", ")));
+        }
+    }
+    let short = short_name(slug, table);
+    let mut reg = app.opt_json(REGISTRY);
+    if !reg.is_object() {
+        reg = json!({});
+    }
+    if let Some(e) = reg.get(&short) {
+        if e["slug"] != slug {
+            return Err("That table name belongs to another plugin.".into());
+        }
+    } else if reg.as_object().map(|o| o.values().filter(|e| e["slug"] == slug).count()).unwrap_or(0) >= MAX_TABLES {
+        return Err(format!("A plugin can have at most {MAX_TABLES} tables."));
+    }
+    let db = &app.db;
+    let full = db.t(&short);
+    let id = match db.dialect {
+        Dialect::Sqlite => "id INTEGER PRIMARY KEY AUTOINCREMENT",
+        Dialect::Mysql => "id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY",
+        Dialect::Postgres => "id BIGSERIAL PRIMARY KEY",
+    };
+    let mut known = reg[&short]["columns"].as_object().cloned().unwrap_or_default();
+    let fresh = !db.table_exists(&short);
+    if fresh {
+        let defs: Vec<String> = columns.iter().map(|(c, ty)| format!("{} {}", db.ident(c), sql_type(db.dialect, ty.as_str().unwrap_or("text")))).collect();
+        let extra = if db.dialect == Dialect::Mysql { " DEFAULT CHARSET=utf8mb4" } else { "" };
+        db.batch(&format!("CREATE TABLE {} ({id}, {}){extra}", db.ident(&full), defs.join(", ")))?;
+        known.clear();
+    }
+    for (c, ty) in columns {
+        if let Some(old) = known.get(c) {
+            if old != ty {
+                return Err(format!("Column “{c}” already exists as {}; add a new column instead of changing its type.", old.as_str().unwrap_or("")));
+            }
+            continue;
+        }
+        if !fresh {
+            db.batch(&format!("ALTER TABLE {} ADD COLUMN {} {}", db.ident(&full), db.ident(c), sql_type(db.dialect, ty.as_str().unwrap_or("text"))))?;
+        }
+        known.insert(c.clone(), ty.clone());
+    }
+    for idx in indexes {
+        let cols: Vec<String> = match idx {
+            Value::String(s) => vec![s.clone()],
+            Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+            _ => continue,
+        };
+        for c in &cols {
+            match known.get(c).and_then(|t| t.as_str()) {
+                Some("text" | "json") => return Err(format!("Column “{c}” is {}; only int, float, bool, string and datetime columns can be indexed.", known[c])),
+                None => return Err(format!("Index on unknown column “{c}”.")),
+                _ => {}
+            }
+        }
+        let name: String = format!("{full}_{}", cols.join("_")).chars().take(60).collect();
+        let list = cols.iter().map(|c| db.ident(c)).collect::<Vec<_>>().join(", ");
+        let sql = match db.dialect {
+            Dialect::Mysql => format!("CREATE INDEX {} ON {} ({list})", db.ident(&name), db.ident(&full)),
+            _ => format!("CREATE INDEX IF NOT EXISTS {} ON {} ({list})", db.ident(&name), db.ident(&full)),
+        };
+        if let Err(e) = db.batch(&sql) {
+            if !e.contains("Duplicate key name") {
+                return Err(e);
+            }
+        }
+    }
+    reg[&short] = json!({"slug": slug, "columns": known});
+    app.update_option_json(REGISTRY, &reg);
+    Ok(full)
+}
+
+pub fn drop_table(app: &App, slug: &str, table: &str) -> Result<(), String> {
+    let (full, _) = owned(app, slug, table)?;
+    app.db.batch(&format!("DROP TABLE IF EXISTS {}", app.db.ident(&full)))?;
+    let mut reg = app.opt_json(REGISTRY);
+    if let Some(o) = reg.as_object_mut() {
+        o.remove(&short_name(slug, table));
+    }
+    app.update_option_json(REGISTRY, &reg);
+    Ok(())
+}
+
+/// A JSON value for a column of type `ty`; None stands for NULL.
+fn to_val(ty: &str, v: &Value) -> Result<Option<Val>, String> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(match ty {
+        "int" => Val::Int(v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).or_else(|| v.as_f64().map(|f| f as i64)).ok_or_else(|| format!("{v} isn't a whole number"))?),
+        "bool" => Val::Int(match v {
+            Value::Bool(b) => *b as i64,
+            other => (other.as_i64().unwrap_or(0) != 0 || other.as_str().is_some_and(|s| s == "true" || s == "1")) as i64,
+        }),
+        "float" => Val::Real(v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).ok_or_else(|| format!("{v} isn't a number"))?),
+        "json" => Val::Text(v.to_string()),
+        "string" | "datetime" => {
+            let s = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+            if s.chars().count() > 191 {
+                return Err("a string column holds at most 191 characters; use text".into());
+            }
+            Val::Text(s)
+        }
+        _ => Val::Text(v.as_str().map(String::from).unwrap_or_else(|| v.to_string())),
+    }))
+}
+
+fn from_val(ty: &str, v: &Val) -> Value {
+    match (ty, v) {
+        (_, Val::Null) => Value::Null,
+        ("bool", Val::Int(i)) => json!(*i != 0),
+        ("json", Val::Text(s)) => serde_json::from_str(s).unwrap_or(Value::Null),
+        (_, Val::Int(i)) => json!(i),
+        (_, Val::Real(f)) => json!(f),
+        (_, Val::Text(s)) => json!(s),
+    }
+}
+
+fn col_type<'a>(cols: &'a Map<String, Value>, c: &str) -> Result<&'a str, String> {
+    if c == "id" {
+        return Ok("int");
+    }
+    cols.get(c).and_then(|t| t.as_str()).ok_or_else(|| format!("Unknown column “{c}”."))
+}
+
+/// `{"status": "paid", "total": {">=": 10}}` → SQL and parameters. Only equality and comparisons.
+fn where_clause(app: &App, cols: &Map<String, Value>, w: &Value, params: &mut Vec<Val>) -> Result<String, String> {
+    let Some(obj) = w.as_object() else { return Ok(String::new()) };
+    let mut parts = Vec::new();
+    for (c, cond) in obj {
+        let ty = col_type(cols, c)?;
+        let ident = app.db.ident(c);
+        let (op, val) = match cond {
+            Value::Object(o) if o.len() == 1 => {
+                let (k, v) = o.iter().next().unwrap();
+                (k.as_str(), v)
+            }
+            v => ("=", v),
+        };
+        let op = match op {
+            "=" | "!=" | "<" | "<=" | ">" | ">=" => op,
+            "like" => "LIKE",
+            "in" => "IN",
+            o => return Err(format!("Unknown comparison “{o}” (use =, !=, <, <=, >, >=, like, in).")),
+        };
+        if op == "IN" {
+            let items = val.as_array().ok_or("`in` needs a list")?;
+            if items.is_empty() || items.len() > 500 {
+                return Err("`in` needs 1 to 500 values".into());
+            }
+            let mut ph = Vec::new();
+            for it in items {
+                params.push(to_val(ty, it)?.ok_or("`in` values can't be null")?);
+                ph.push("?".to_string());
+            }
+            parts.push(format!("{ident} IN ({})", ph.join(", ")));
+            continue;
+        }
+        match to_val(ty, val)? {
+            None if op == "=" => parts.push(format!("{ident} IS NULL")),
+            None if op == "!=" => parts.push(format!("{ident} IS NOT NULL")),
+            None => return Err(format!("Can't compare “{c}” with null using {op}.")),
+            Some(v) => {
+                params.push(v);
+                parts.push(format!("{ident} {op} ?"));
+            }
+        }
+    }
+    Ok(if parts.is_empty() { String::new() } else { format!(" WHERE {}", parts.join(" AND ")) })
+}
+
+fn row_values(cols: &Map<String, Value>, row: &Value) -> Result<Vec<(String, Option<Val>)>, String> {
+    let obj = row.as_object().ok_or("The row must be an object of column: value.")?;
+    obj.iter().filter(|(c, _)| c.as_str() != "id").map(|(c, v)| Ok((c.clone(), to_val(col_type(cols, c)?, v).map_err(|e| format!("{c}: {e}"))?))).collect()
+}
+
+/// The structured operations plugins call (host ops `db_*`).
+pub fn plugin_op(app: &App, slug: &str, op: &Value) -> Value {
+    match plugin_op_inner(app, slug, op) {
+        Ok(v) => v,
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
+    let table = op["table"].as_str().unwrap_or("");
+    let db = &app.db;
+    let name = op["op"].as_str().unwrap_or("");
+    if name == "db_create_table" {
+        let cols = op["columns"].as_object().cloned().unwrap_or_default();
+        let idx = op["indexes"].as_array().cloned().unwrap_or_default();
+        return create_table(app, slug, table, &cols, &idx).map(|t| json!({"table": t}));
+    }
+    if name == "db_drop_table" {
+        return drop_table(app, slug, table).map(|_| json!({"ok": true}));
+    }
+    let (full, cols) = owned(app, slug, table)?;
+    let t = db.ident(&full);
+    // Writes may change what visitors see, unless the plugin says they don't (counters, logs).
+    let touched = || {
+        if op["affects_pages"] != false {
+            crate::pagecache::content_changed();
+        }
+    };
+    match name {
+        "db_insert" => {
+            let vals = row_values(&cols, &op["row"])?;
+            if vals.is_empty() {
+                return Err("Nothing to insert.".into());
+            }
+            let names = vals.iter().map(|(c, _)| db.ident(c)).collect::<Vec<_>>().join(", ");
+            let mut params = Vec::new();
+            let ph = vals
+                .into_iter()
+                .map(|(_, v)| match v {
+                    Some(v) => {
+                        params.push(v);
+                        "?".to_string()
+                    }
+                    None => "NULL".to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!("INSERT INTO {t} ({names}) VALUES ({ph})");
+            let id = if db.dialect == Dialect::Postgres {
+                db.try_rows(&format!("{sql} RETURNING id"), &params)?.first().map(|r| r.i64(0)).unwrap_or(0)
+            } else {
+                db.insert(&sql, &params)?
+            };
+            touched();
+            Ok(json!({"id": id}))
+        }
+        "db_update" => {
+            if op["where"].as_object().is_none_or(|o| o.is_empty()) {
+                return Err("db_update needs a `where` (to change every row, say so with {\"id\": {\">\": 0}}).".into());
+            }
+            let vals = row_values(&cols, &op["set"])?;
+            if vals.is_empty() {
+                return Err("Nothing to change.".into());
+            }
+            let mut params = Vec::new();
+            let set = vals
+                .into_iter()
+                .map(|(c, v)| match v {
+                    Some(v) => {
+                        params.push(v);
+                        format!("{} = ?", db.ident(&c))
+                    }
+                    None => format!("{} = NULL", db.ident(&c)),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let w = where_clause(app, &cols, &op["where"], &mut params)?;
+            let n = db.execute(&format!("UPDATE {t} SET {set}{w}"), &params)?;
+            touched();
+            Ok(json!({"updated": n}))
+        }
+        "db_delete" => {
+            if op["where"].as_object().is_none_or(|o| o.is_empty()) {
+                return Err("db_delete needs a `where` (to empty the table, use {\"id\": {\">\": 0}}).".into());
+            }
+            let mut params = Vec::new();
+            let w = where_clause(app, &cols, &op["where"], &mut params)?;
+            let n = db.execute(&format!("DELETE FROM {t}{w}"), &params)?;
+            touched();
+            Ok(json!({"deleted": n}))
+        }
+        "db_count" => {
+            let mut params = Vec::new();
+            let w = where_clause(app, &cols, &op["where"], &mut params)?;
+            Ok(json!({"value": db.try_rows(&format!("SELECT COUNT(*) FROM {t}{w}"), &params)?.first().map(|r| r.i64(0)).unwrap_or(0)}))
+        }
+        "db_select" => {
+            let mut params = Vec::new();
+            let w = where_clause(app, &cols, &op["where"], &mut params)?;
+            let order_col = op["order_by"].as_str().unwrap_or("id");
+            col_type(&cols, order_col)?;
+            let dir = if op["order"].as_str().is_some_and(|o| o.eq_ignore_ascii_case("desc")) { "DESC" } else { "ASC" };
+            let limit = op["limit"].as_i64().unwrap_or(100).clamp(1, MAX_ROWS);
+            let offset = op["offset"].as_i64().unwrap_or(0).max(0);
+            let names: Vec<String> = std::iter::once("id".to_string()).chain(cols.keys().cloned()).collect();
+            let list = names.iter().map(|c| db.ident(c)).collect::<Vec<_>>().join(", ");
+            let rows = db.try_rows(&format!("SELECT {list} FROM {t}{w} ORDER BY {} {dir} LIMIT {limit} OFFSET {offset}", db.ident(order_col)), &params)?;
+            let out: Vec<Value> = rows
+                .iter()
+                .map(|r| {
+                    let mut o = Map::new();
+                    for (i, c) in names.iter().enumerate() {
+                        let ty = if c == "id" { "int" } else { cols[c].as_str().unwrap_or("text") };
+                        o.insert(c.clone(), from_val(ty, r.0.get(i).unwrap_or(&Val::Null)));
+                    }
+                    Value::Object(o)
+                })
+                .collect();
+            Ok(json!({"rows": out}))
+        }
+        other => Err(format!("Unknown database operation “{other}”.")),
+    }
+}
+
+// ---------------------------------------------------------------- plugin data
+
+#[derive(Default)]
+pub struct PluginData {
+    pub options: Vec<String>,
+    pub tables: Vec<(String, i64)>,
+    pub meta: Vec<(&'static str, String, i64)>,
+    pub cron: usize,
+}
+
+impl PluginData {
+    pub fn is_empty(&self) -> bool {
+        self.options.is_empty() && self.tables.is_empty() && self.meta.is_empty() && self.cron == 0
+    }
+
+    pub fn summary(&self) -> String {
+        let mut p = Vec::new();
+        if !self.tables.is_empty() {
+            p.push(format!("{} table(s) ({} rows)", self.tables.len(), self.tables.iter().map(|t| t.1).sum::<i64>()));
+        }
+        if !self.options.is_empty() {
+            p.push(format!("{} setting(s)", self.options.len()));
+        }
+        if !self.meta.is_empty() {
+            p.push(format!("{} metadata value(s)", self.meta.iter().map(|m| m.2).sum::<i64>()));
+        }
+        if self.cron > 0 {
+            p.push(format!("{} scheduled task(s)", self.cron));
+        }
+        if p.is_empty() { "no data".into() } else { p.join(", ") }
+    }
+}
+
+const META_TABLES: &[(&str, &str)] = &[("posts", "{postmeta}"), ("users", "{usermeta}"), ("terms", "{termmeta}"), ("comments", "{commentmeta}")];
+
+/// What a plugin stored: options named after it, its tables, metadata keys named after it
+/// (`_my_plugin_…` too) and its scheduled tasks.
+pub fn plugin_data(app: &App, slug: &str) -> PluginData {
+    use crate::plugins::permissions::{own_hook, own_option};
+    let mut d = PluginData::default();
+    if slug.len() < 3 {
+        return d; // too short to tell its data from anyone else's
+    }
+    let pat = format!("%{}%", slug.replace('-', "_").replace('_', "\\_"));
+    let pat2 = format!("%{}%", slug.replace('_', "\\_"));
+    let like = "(option_name LIKE ?1 ESCAPE '\\' OR option_name LIKE ?2 ESCAPE '\\')";
+    d.options = app.db.rows(&format!("SELECT option_name FROM {{options}} WHERE {like}"), &crate::db::params![pat, pat2]).iter().map(|r| r.str(0)).filter(|n| own_option(slug, n.trim_start_matches('_'))).collect();
+    let reg = app.opt_json(REGISTRY);
+    for (short, e) in reg.as_object().into_iter().flatten() {
+        if e["slug"] == slug && app.db.table_exists(short) {
+            let full = app.db.t(short);
+            d.tables.push((full.clone(), app.db.query_i64(&format!("SELECT COUNT(*) FROM {}", app.db.ident(&full)), &[])));
+        }
+    }
+    for (kind, table) in META_TABLES {
+        let q = format!("SELECT meta_key, COUNT(*) FROM {table} WHERE meta_key LIKE ?1 ESCAPE '\\' OR meta_key LIKE ?2 ESCAPE '\\' GROUP BY meta_key");
+        for r in app.db.rows(&q, &crate::db::params![pat, pat2]) {
+            if own_option(slug, r.str(0).trim_start_matches('_')) {
+                d.meta.push((kind, r.str(0), r.i64(1)));
+            }
+        }
+    }
+    d.cron = crate::cron::list(app).iter().filter(|e| own_hook(slug, &e.hook)).count();
+    d
+}
+
+/// Delete everything `plugin_data` found, and the plugin's own settings in RustPress.
+pub fn remove_plugin_data(app: &App, slug: &str) -> PluginData {
+    let d = plugin_data(app, slug);
+    for (t, _) in &d.tables {
+        if let Err(e) = app.db.batch(&format!("DROP TABLE IF EXISTS {}", app.db.ident(t))) {
+            crate::logs::error("database", &format!("dropping {t}: {e}"));
+        }
+    }
+    let mut reg = app.opt_json(REGISTRY);
+    if let Some(o) = reg.as_object_mut() {
+        o.retain(|_, e| e["slug"] != slug);
+    }
+    app.update_option_json(REGISTRY, &reg);
+    for o in &d.options {
+        app.delete_option(o);
+    }
+    for (kind, key, _) in &d.meta {
+        let table = META_TABLES.iter().find(|(k, _)| k == kind).map(|(_, t)| *t).unwrap_or("{postmeta}");
+        let _ = app.db.execute(&format!("DELETE FROM {table} WHERE meta_key=?1"), &crate::db::params![key.clone()]);
+    }
+    for e in crate::cron::list(app).into_iter().filter(|e| crate::plugins::permissions::own_hook(slug, &e.hook)) {
+        crate::cron::unschedule(app, e.timestamp, &e.hook, &e.args);
+    }
+    crate::plugins::scope::save_owner_scope(app, slug, None);
+    let mut known = app.opt_json(KNOWN);
+    if let Some(a) = known.as_array_mut() {
+        a.retain(|s| s != slug);
+        app.update_option_json(KNOWN, &known);
+    }
+    crate::pagecache::content_changed();
+    crate::logs::warning("database", &format!("Removed the data of plugin {slug}: {}", d.summary()));
+    d
+}
+
+/// Remember that a plugin was active here (on activation).
+pub fn note_plugin(app: &App, slug: &str) {
+    let mut known = app.opt_json(KNOWN);
+    if !known.is_array() {
+        known = json!([]);
+    }
+    if !known.as_array().is_some_and(|a| a.iter().any(|s| s == slug)) {
+        known.as_array_mut().unwrap().push(json!(slug));
+        app.update_option_json(KNOWN, &known);
+    }
+}
+
+/// Data of plugins that are no longer installed.
+pub fn leftovers(app: &App) -> Vec<(String, PluginData)> {
+    let installed: std::collections::HashSet<String> = app.plugins.discover(app).into_iter().map(|p| p.slug).collect();
+    let mut slugs: Vec<String> = app.opt_json(KNOWN).as_array().into_iter().flatten().filter_map(|s| s.as_str().map(String::from)).collect();
+    for e in app.opt_json(REGISTRY).as_object().into_iter().flatten().map(|(_, e)| e) {
+        if let Some(s) = e["slug"].as_str() {
+            slugs.push(s.to_string());
+        }
+    }
+    slugs.sort();
+    slugs.dedup();
+    slugs.into_iter().filter(|s| !installed.contains(s)).map(|s| (s.clone(), plugin_data(app, &s))).filter(|(_, d)| !d.is_empty()).collect()
+}
+
+/// Tables with the site's prefix that neither the core nor a plugin owns (an imported site's
+/// plugins, or older versions): listed for the owner, never removed automatically.
+pub fn unknown_tables(app: &App) -> Vec<(String, i64)> {
+    schema(app).into_iter().filter(|t| t.owner == "unknown").map(|t| (t.name, t.rows)).collect()
+}

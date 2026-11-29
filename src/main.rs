@@ -13,6 +13,7 @@
 //!   rp cron     list | run                   scheduled events (rp serve runs them by itself)
 //!   rp option   get NAME | set NAME VALUE
 //!   rp user     create LOGIN EMAIL PASSWORD [ROLE]
+//!   rp db       schema [TABLE] | optimize [--revisions N] [--dry-run] | plugin-data SLUG [--remove] | leftovers
 //!   rp cleanup  [--dry-run]                  clear stale AI workspace files, old backups, trash (runs daily by itself)
 //!   rp version                               print the version
 //!   rp update   [--check]                    install the latest release; running servers switch over without downtime
@@ -73,6 +74,7 @@ mod reqcache;
 mod pagecache;
 mod minify;
 mod headless;
+mod dbtools;
 
 use std::path::PathBuf;
 
@@ -309,6 +311,54 @@ fn main() {
                 Err(e) => fail(&e),
             }
         }
+        "db" => match (pos.get(1).map(|s| s.as_str()), pos.get(2)) {
+            (Some("schema"), t) => print!("{}", dbtools::schema_text(&app, t.map(|s| s.as_str()).unwrap_or(""))),
+            (Some("optimize"), _) => {
+                let dry = has(&args, "--dry-run");
+                let keep = flag(&args, "--revisions").map(|n| n.parse::<usize>().unwrap_or_else(|_| fail("--revisions needs a number (revisions to keep per post)")));
+                let r = dbtools::optimize(&app, keep, dry);
+                if r.lines.is_empty() {
+                    println!("Nothing to clean up.");
+                }
+                for l in r.lines {
+                    println!("{}{l}", if dry { "would remove " } else { "" });
+                }
+            }
+            (Some("plugin-data"), Some(slug)) => {
+                if has(&args, "--remove") {
+                    if app.plugins.is_active(slug) {
+                        fail("Deactivate the plugin before removing its data.");
+                    }
+                    println!("Removed: {}", dbtools::remove_plugin_data(&app, slug).summary());
+                } else {
+                    let d = dbtools::plugin_data(&app, slug);
+                    println!("{slug}: {}", d.summary());
+                    for (t, n) in &d.tables {
+                        println!("  table {t} ({n} rows)");
+                    }
+                    for o in &d.options {
+                        println!("  option {o}");
+                    }
+                    for (k, key, n) in &d.meta {
+                        println!("  {k} metadata {key} ({n})");
+                    }
+                }
+            }
+            (Some("leftovers"), _) => {
+                let l = dbtools::leftovers(&app);
+                let u = dbtools::unknown_tables(&app);
+                if l.is_empty() && u.is_empty() {
+                    println!("No leftovers.");
+                }
+                for (slug, d) in l {
+                    println!("removed plugin {slug}: {} (rp db plugin-data {slug} --remove)", d.summary());
+                }
+                for (t, n) in u {
+                    println!("table {t} ({n} rows) belongs to no installed plugin or the core");
+                }
+            }
+            _ => fail("usage: rp db schema [TABLE] | optimize [--revisions N] [--dry-run] | plugin-data SLUG [--remove] | leftovers"),
+        },
         "plugin" => match (pos.get(1).map(|s| s.as_str()), pos.get(2)) {
             (Some("export"), Some(slug)) => {
                 let out = pos.get(3).cloned().unwrap_or_else(|| format!("{slug}.zip"));

@@ -386,6 +386,7 @@ impl PluginManager {
         list.sort();
         list.dedup();
         app.update_option_json("active_plugins", &json!(list));
+        crate::dbtools::note_plugin(app, slug);
         hooks::do_action(app, "activated_plugin", &[json!(slug)]);
         Ok(())
     }
@@ -771,6 +772,8 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             crate::logs::write(level, &format!("plugin:{slug}"), op["message"].as_str().unwrap_or(""));
             json!({"ok": true})
         }
+        // The plugin's own tables (declared columns, bound values; no SQL from plugins).
+        n if n.starts_with("db_") => crate::dbtools::plugin_op(app, slug, op),
         "apply_filters" => json!({"value": hooks::apply_filters(app, op["hook"].as_str().unwrap_or(""), op["value"].clone(), op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))}),
         "do_action" => json!({"output": hooks::do_action(app, op["hook"].as_str().unwrap_or(""), op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))}),
         "rest" => {

@@ -111,6 +111,10 @@ pub fn error(source: &str, msg: &str) {
     write(Level::Error, source, msg);
 }
 
+pub fn info(source: &str, msg: &str) {
+    write(Level::Info, source, msg);
+}
+
 pub fn warning(source: &str, msg: &str) {
     write(Level::Warning, source, msg);
 }

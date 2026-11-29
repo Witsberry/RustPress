@@ -60,7 +60,7 @@ pub fn own_hook(slug: &str, hook: &str) -> bool {
     own_option(slug, hook)
 }
 
-fn own_option(slug: &str, name: &str) -> bool {
+pub fn own_option(slug: &str, name: &str) -> bool {
     let a = slug.replace('-', "_");
     [slug, a.as_str()].iter().any(|s| name == *s || name.starts_with(&format!("{s}_")) || name.starts_with(&format!("{s}-")))
 }

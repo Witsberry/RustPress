@@ -503,6 +503,29 @@ impl Db {
         self.rows(q, params).iter().map(|r| r.i64(0)).collect()
     }
 
+    /// A quoted identifier (table or column name; callers check names first).
+    pub fn ident(&self, name: &str) -> String {
+        match self.dialect {
+            Dialect::Mysql => format!("`{}`", name.replace('`', "")),
+            _ => format!("\"{}\"", name.replace('"', "")),
+        }
+    }
+
+    /// Run statements without parameters as they are (maintenance such as VACUUM, which can't
+    /// run as a prepared statement or in a transaction).
+    pub fn batch(&self, sql: &str) -> Result<(), String> {
+        let _t = QueryTimer::start();
+        crate::reqcache::invalidate();
+        match &self.backend {
+            Backend::Sqlite { .. } => self.with_sqlite(|c| c.execute_batch(sql).map_err(|e| e.to_string())),
+            Backend::Mysql(pool) => {
+                use mysql::prelude::Queryable;
+                pool.get_conn().and_then(|mut c| c.query_drop(sql)).map_err(|e| e.to_string())
+            }
+            Backend::Postgres { .. } => self.with_pg(|c| c.batch_execute(sql).map_err(|e| e.to_string())),
+        }
+    }
+
     pub fn table_exists(&self, name: &str) -> bool {
         let t = self.t(name);
         let q = match self.dialect {

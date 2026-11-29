@@ -246,6 +246,9 @@ pub fn run(app: &App, dry: bool) -> Report {
 
     if app.is_installed() {
         content(app, dry, &mut r);
+        for l in crate::dbtools::clean_orphans(app, dry).lines {
+            r.add(l, 0);
+        }
     }
     r
 }
@@ -301,6 +304,7 @@ pub fn daily(app: &App) {
     }
     app.update_option(LAST_RUN, &now.to_string());
     let r = run(app, false);
+    crate::dbtools::weekly(app);
     if !r.lines.is_empty() {
         app.log(&format!("Cleanup: {} (freed {})", r.lines.join("; "), human(r.bytes)));
     }
