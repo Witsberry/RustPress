@@ -4,7 +4,7 @@
 //!   rp install  --url URL --title TITLE --user NAME --password PASS --email EMAIL [--no-sample] [--private]
 //!   rp export   OUT_DIR                     static HTML copy of the public site
 //!   rp plugin   list | activate SLUG | deactivate SLUG | export SLUG [FILE] | install FILE [--replace] [--activate]
-//!   rp theme    list | activate SLUG | export SLUG [FILE] | install FILE [--replace] [--activate] [--convert]
+//!   rp theme    list | activate SLUG | build SLUG (Tailwind) | export SLUG [FILE] | install FILE [--replace] [--activate] [--convert]
 //!   rp backup   [FILE]                       every theme and plugin in one zip
 //!   rp import   FILE.xml [--author LOGIN] [--no-attachments]   WordPress export file (WXR)
 //!   rp export-content [FILE.xml] [--content post|page|all]      WordPress export file
@@ -49,6 +49,7 @@ mod safe_mode;
 mod rest;
 mod server;
 mod shortcodes;
+mod tailwind;
 mod terms;
 mod themes;
 mod users;
@@ -175,6 +176,13 @@ fn main() {
                 Ok(()) => println!("Theme {slug} activated."),
                 Err(e) => fail(&e),
             },
+            (Some("build"), Some(slug)) => {
+                let t = themes::list(&app).into_iter().find(|t| &t.slug == slug).unwrap_or_else(|| fail("no such theme"));
+                match tailwind::build(&app, &t.dir) {
+                    Ok(m) => println!("{m}"),
+                    Err(e) => fail(&e),
+                }
+            }
             (Some("export"), Some(slug)) => {
                 let out = pos.get(3).cloned().unwrap_or_else(|| format!("{slug}.zip"));
                 match themes::package(&app, slug).and_then(|d| std::fs::write(&out, d).map_err(|e| e.to_string())) {

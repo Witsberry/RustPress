@@ -1,0 +1,32 @@
+{% extends "parts/base.html" %}
+{% block main %}
+<article class="mx-auto max-w-3xl px-5 sm:px-8 py-12 sm:py-16">
+  <header class="mb-10">
+    {% if post.type == "post" and post.categories %}<p class="text-xs uppercase tracking-wider text-muted mb-3">{% for c in post.categories %}<a href="{{ c.url }}" class="hover:text-accent">{{ c.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+    <h1 class="font-display text-4xl sm:text-5xl leading-tight text-balance">{{ post.title|safe }}</h1>
+    {% if post.type == "post" %}<p class="mt-4 text-muted">{{ post.author.name }} · <time datetime="{{ post.date_iso }}">{{ post.date }}</time></p>{% endif %}
+  </header>
+  {% if post.featured_image %}
+  <figure class="-mx-5 sm:mx-0 mb-10">
+    <img src="{{ post.featured_image.url }}"{% if post.featured_image.srcset %} srcset="{{ post.featured_image.srcset }}" sizes="(min-width: 768px) 720px, 100vw"{% endif %} alt="{{ post.featured_image.alt }}" width="{{ post.featured_image.width }}" height="{{ post.featured_image.height }}" fetchpriority="high" class="w-full sm:rounded-[--radius-card]">
+  </figure>
+  {% endif %}
+  <div class="prose-rp">
+    {% if post.password_required %}
+    <form action="{{ post.password_action }}" method="post" class="flex flex-col gap-3 max-w-sm">
+      <p>This content is password protected.</p>
+      <label>Password <input name="post_password" type="password" class="block w-full mt-1 border border-line rounded px-3 py-2"></label>
+      <button class="self-start bg-accent text-accent-ink rounded px-4 py-2">Enter</button>
+    </form>
+    {% else %}{{ post.content|safe }}{% endif %}
+  </div>
+  {% if post.tags %}<p class="mt-12 flex flex-wrap gap-2 text-sm">{% for t in post.tags %}<a href="{{ t.url }}" class="border border-line rounded-full px-3 py-1 hover:border-accent">{{ t.name }}</a>{% endfor %}</p>{% endif %}
+  {% if post_nav %}
+  <nav class="mt-16 grid sm:grid-cols-2 gap-6 border-t border-line pt-8 text-sm" aria-label="More posts">
+    <div>{% if post_nav.prev %}<p class="text-muted">Previous</p><a href="{{ post_nav.prev.url }}" class="font-display text-lg hover:text-accent">{{ post_nav.prev.title|safe }}</a>{% endif %}</div>
+    <div class="sm:text-right">{% if post_nav.next %}<p class="text-muted">Next</p><a href="{{ post_nav.next.url }}" class="font-display text-lg hover:text-accent">{{ post_nav.next.title|safe }}</a>{% endif %}</div>
+  </nav>
+  {% endif %}
+  {% if comments %}<div class="mt-16">{% include "parts/comments.html" %}</div>{% endif %}
+</article>
+{% endblock %}

@@ -172,6 +172,11 @@ pub fn render(app: &App, template: &str, ctx: &Value) -> Result<String, String> 
     });
     env.add_filter("date", |v: String, fmt: String| crate::util::parse_mysql(&v).map(|d| crate::util::php_date(&fmt, &d)).unwrap_or(v));
     env.add_filter("excerpt", |v: String, n: Option<usize>| crate::util::trim_words(&v, n.unwrap_or(55), "…"));
+    env.add_filter("striptags", |v: String| crate::util::strip_tags(&v).split_whitespace().collect::<Vec<_>>().join(" "));
+    env.add_filter("truncate", |v: String, n: Option<usize>| {
+        let n = n.unwrap_or(255);
+        if v.chars().count() <= n { v } else { format!("{}…", v.chars().take(n).collect::<String>().trim_end()) }
+    });
     let tmpl = env.get_template(template).map_err(|e| format!("{e:#}"))?;
     tmpl.render(minijinja::Value::from_serialize(ctx)).map_err(|e| format!("Template error in {template}: {e:#}"))
 }

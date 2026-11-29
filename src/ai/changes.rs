@@ -159,6 +159,9 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
             }
             copy_tree(&src, &target)?;
             let _ = std::fs::write(target.join(".rp-ai"), format!("installed by change {id}\n"));
+            if kind == "theme" && crate::tailwind::input(&target).is_some() {
+                crate::tailwind::build(app, &target)?;
+            }
             let mut msg = format!("Installed {kind} “{project}”.");
             if args["activate"].as_bool().unwrap_or(false) || undo["plugin_was_active"] == json!(true) {
                 if kind == "theme" {

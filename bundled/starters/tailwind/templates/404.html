@@ -1,0 +1,12 @@
+{% extends "parts/base.html" %}
+{% block main %}
+<div class="mx-auto max-w-2xl px-5 sm:px-8 py-24 text-center">
+  <h1 class="font-display text-5xl">Page not found</h1>
+  <p class="mt-4 text-lg text-muted">The page you were looking for isn't here. Try a search.</p>
+  <form role="search" method="get" action="{{ site.home }}" class="mt-8 flex gap-2 justify-center">
+    <label for="nf-s" class="sr-only">Search</label>
+    <input id="nf-s" type="search" name="s" class="border border-line rounded px-3 py-2 w-64 bg-surface">
+    <button class="bg-accent text-accent-ink rounded px-4 py-2">Search</button>
+  </form>
+</div>
+{% endblock %}

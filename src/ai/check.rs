@@ -127,6 +127,13 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
     if !dir.join("AGENTS.md").is_file() {
         findings.push(Finding { severity: "medium", file: "AGENTS.md".into(), line: 0, message: "Missing. Document the project for future agents and developers (see rustpress_docs topic “docs”).".into() });
     }
+    if kind == "theme" && crate::tailwind::input(dir).is_some() {
+        if let Some(app) = crate::ai::app_ref() {
+            if let Err(e) = crate::tailwind::build(&app, dir) {
+                findings.push(Finding { severity: "error", file: "tailwind.css".into(), line: 0, message: e });
+            }
+        }
+    }
     if kind == "theme" && !dir.join("templates/index.html").is_file() {
         findings.push(Finding { severity: "error", file: "templates/index.html".into(), line: 0, message: "Every theme needs templates/index.html.".into() });
     }
