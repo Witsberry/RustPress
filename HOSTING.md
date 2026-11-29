@@ -472,7 +472,7 @@ PostgreSQL database with different `table_prefix` values.
 |---------|---------|--------------|
 | `listen` | `127.0.0.1:8080` | address and port; `--listen` overrides it |
 | `database_url` | `sqlite://rp-content/database.sqlite` | `mysql://user:pass@host:3306/db`, `mariadb://…`, `postgres://user:pass@host:5432/db` |
-| `table_prefix` | `wp_` | database table prefix |
+| `table_prefix` | `rp_` | database table prefix (a WordPress database usually uses `wp_`) |
 | `content_dir` | `rp-content` | themes, plugins, uploads |
 | `secret_key` | random | signs logins and encrypts stored keys. Changing it logs everyone out |
 | `disallow_file_mods` | `false` | turn off installing and removing themes and plugins |

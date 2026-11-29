@@ -218,7 +218,15 @@ pub fn set_current_user(id: i64) {
 impl App {
     pub fn new(cfg: Config) -> crate::config::anyhow_lite::Result<AppRef> {
         crate::logs::init(&cfg.content_path(), cfg.log_max_lines);
-        let db = Db::open(&cfg.database_url, &cfg.root, &cfg.table_prefix).map_err(crate::config::anyhow_lite::err)?;
+        let mut db = Db::open(&cfg.database_url, &cfg.root, &cfg.table_prefix).map_err(crate::config::anyhow_lite::err)?;
+        // A config that never named a prefix comes from before `rp_` was the default: keep using
+        // the site's existing `wp_` tables.
+        if cfg.prefix_from_default && !db.table_exists("options") {
+            db.prefix = "wp_".into();
+            if !db.table_exists("options") {
+                db.prefix = cfg.table_prefix.clone();
+            }
+        }
         let plugins = PluginManager::new(&cfg);
         let app = Arc::new(App { cfg, db, hooks: Hooks::default(), registry: RwLock::new(Registry::default()), plugins, options: RwLock::new(None) });
         crate::defaults::register_core(&app);

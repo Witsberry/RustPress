@@ -446,7 +446,7 @@ fn dashboard(s: &Screen) -> Resp {
 /// comes from RP_DATABASE_URL or the config file was already pointed somewhere else.
 fn database_step(app: &App, req: &Req) -> Option<Resp> {
     let env_db = crate::config::env("RP_DATABASE_URL", "WP_RS_DATABASE_URL").is_some();
-    let customised = app.cfg.database_url != crate::config::default_database_url() || app.cfg.table_prefix != "wp_";
+    let customised = app.cfg.database_url != crate::config::default_database_url() || app.cfg.table_prefix != crate::config::DEFAULT_PREFIX;
     let p = &req.post;
     let posted = req.is_post() && p.str("step") == "database";
     let site_form = req.is_post() && p.has("weblog_title");
@@ -527,7 +527,7 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
 <tr><th><label for="pwd">Password</label></th><td><input name="pwd" id="pwd" type="password" class="regular-text" autocomplete="new-password"></td></tr>
 <tr><th><label for="host">Database Host</label></th><td><input name="host" id="host" type="text" class="regular-text" value="{host}"><p class="description">Add the port if it isn't the default, for example <code>localhost:3307</code>.</p></td></tr>
 </table>
-<table class="form-table"><tr><th><label for="prefix">Table Prefix</label></th><td><input name="prefix" id="prefix" type="text" class="regular-text" value="{prefix}"><p class="description">Change it to run several sites in one database.</p></td></tr></table>
+<table class="form-table"><tr><th><label for="prefix">Table Prefix</label></th><td><input name="prefix" id="prefix" type="text" class="regular-text" value="{prefix}"><p class="description">New sites use <code>rp_</code>. For an existing WordPress database, enter its prefix (usually <code>wp_</code>). Use different prefixes to run several sites in one database.</p></td></tr></table>
 <p class="step"><button type="submit" class="button button-primary" style="font-size:14px;min-height:36px">Continue</button></p></form>
 <script>(function(){{const f=document.getElementById('rp-db-fields');function u(){{const d=document.querySelector('input[name=driver]:checked');f.hidden=!d||d.value==='sqlite';}}document.querySelectorAll('input[name=driver]').forEach(r=>r.addEventListener('change',u));u();}})();</script>"#,
         sqlite = radio("sqlite", "SQLite (recommended)", "A single file in rp-content. Nothing to set up, easy to back up; right for most sites."),

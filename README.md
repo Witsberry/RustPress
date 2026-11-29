@@ -93,11 +93,12 @@ Chosen in the setup wizard, or set `database_url` in `rp-config.toml` (or `$RP_D
 | MariaDB | `mariadb://user:password@127.0.0.1:3306/wordpress` |
 | PostgreSQL | `postgres://user:password@127.0.0.1:5432/wordpress` |
 
-On MySQL/MariaDB the tables are WordPress's own (`wp_posts`, `wp_options`…, DATETIME columns,
+New sites name their tables `rp_posts`, `rp_options`… (`table_prefix`, default `rp_`). On
+MySQL/MariaDB the tables are WordPress's own layout (`wp_posts`, `wp_options`…, DATETIME columns,
 utf8mb4), so **an existing WordPress database can be used directly**: WordPress password hashes
 (`$wp$` bcrypt, phpass and md5) verify, PHP-serialized roles and options are read, and structured
 values are written back in PHP's serialized format so PHP WordPress keeps reading the database too.
-`table_prefix` in `rp-config.toml` matches `$table_prefix`.
+`table_prefix` in `rp-config.toml` matches `$table_prefix` (set it to `wp_` for a WordPress database).
 
 All four were tested with the same 76 end-to-end checks (SQLite, MySQL 8.0, MariaDB 11.8,
 PostgreSQL 16), plus a two-way test against a database installed by PHP WordPress.

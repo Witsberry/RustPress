@@ -59,6 +59,9 @@ pub struct Config {
     /// Folder the config was loaded from; every relative path is resolved against it.
     #[serde(skip)]
     pub root: PathBuf,
+    /// The config file didn't name a table prefix (older sites used `wp_` then).
+    #[serde(skip)]
+    pub prefix_from_default: bool,
 }
 
 fn default_listen() -> String {
@@ -70,8 +73,11 @@ fn default_db() -> String {
 fn default_content() -> String {
     "rp-content".into()
 }
+/// New sites use `rp_` tables; a WordPress database keeps its own prefix (usually `wp_`).
+pub const DEFAULT_PREFIX: &str = "rp_";
+
 fn default_prefix() -> String {
-    "wp_".into()
+    DEFAULT_PREFIX.into()
 }
 fn default_plugin_memory() -> u64 {
     512
@@ -101,7 +107,12 @@ impl Config {
         let mut cfg: Config = if file.exists() {
             let text = std::fs::read_to_string(&file)?;
             private_file(&file); // tighten configs written before this was done
-            toml::from_str(&text).map_err(|e| anyhow_lite::err(format!("{}: {e}", file.display())))?
+            let named_prefix = text.lines().any(|l| l.trim_start().starts_with("table_prefix"));
+            let parsed: anyhow_lite::Result<Config> = toml::from_str(&text).map_err(|e| anyhow_lite::err(format!("{}: {e}", file.display())));
+            parsed.map(|mut c| {
+                c.prefix_from_default = !named_prefix;
+                c
+            })?
         } else {
             let cfg = Config {
                 listen: default_listen(),
@@ -120,6 +131,7 @@ impl Config {
                 trusted_proxies: default_proxies(),
                 plugin_memory_mb: default_plugin_memory(),
                 root: root.to_path_buf(),
+                prefix_from_default: false,
             };
             std::fs::create_dir_all(root)?;
             let text = format!(
