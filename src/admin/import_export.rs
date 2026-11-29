@@ -39,6 +39,7 @@ pub fn import(s: &Screen) -> Resp {
                             assign_to: if p.str("authors") == "me" { Some(s.uid) } else { None },
                             create_users: p.str("authors") == "create",
                             fetch_attachments: p.has("attachments"),
+                            allow_local: false,
                         };
                         let r = crate::importer::import(app, &nodes, &opts);
                         crate::ai::audit(app, serde_json::json!({"event": "import_wxr", "user": s.uid, "summary": r.summary(), "from": base}));

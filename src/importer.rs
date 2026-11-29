@@ -112,6 +112,9 @@ pub struct Options {
     pub assign_to: Option<i64>,
     pub create_users: bool,
     pub fetch_attachments: bool,
+    /// Also download attachments from private or local addresses (an old site on this machine or
+    /// network). Only the command line offers it.
+    pub allow_local: bool,
 }
 
 fn ensure_term(app: &App, terms: &mut HashMap<(String, String), i64>, tax: &str, name: &str, slug: &str, desc: &str, parent: i64, r: &mut Report) -> Option<i64> {
@@ -174,12 +177,13 @@ impl Report {
 
 const SKIP_META: &[&str] = &["_edit_lock", "_edit_last", "_wp_old_slug", "_wp_old_date", "_encloseme", "_pingme", "_wp_attachment_metadata", "_wp_attached_file", "_wp_trash_meta_status", "_wp_trash_meta_time"];
 
-fn download(url: &str) -> Result<Vec<u8>, String> {
+fn download(url: &str, allow_local: bool) -> Result<Vec<u8>, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("not a web address".into());
     }
     // Only public addresses: an export file can name any URL, including the server's own network.
-    let resp = crate::util::public_http(60).get(url).call().map_err(|e| e.to_string())?;
+    let agent = if allow_local { ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(60)).build() } else { crate::util::public_http(60) };
+    let resp = agent.get(url).call().map_err(|e| if allow_local { e.to_string() } else { format!("{e} (for a site on this machine or network: rp import --allow-local-attachments)") })?;
     let mut data = Vec::new();
     use std::io::Read;
     resp.into_reader().take(64 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
@@ -324,7 +328,7 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
             // Imported files get the normal upload rules, whoever runs the import.
             let ext = fname.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
             let allowed = crate::media::ALLOWED.contains(&ext.as_str()) && ext != "svg";
-            match (if allowed { Ok(()) } else { Err(format!("file type .{ext} isn't imported")) }).and_then(|_| download(&url)).and_then(|data| crate::media::upload(app, &fname, &data, Some(title.trim()), 0)) {
+            match (if allowed { Ok(()) } else { Err(format!("file type .{ext} isn't imported")) }).and_then(|_| download(&url, opts.allow_local)).and_then(|data| crate::media::upload(app, &fname, &data, Some(title.trim()), 0)) {
                 Ok(id) => {
                     let _ = app.save_post(PostInput { id, author: Some(author), date: Some(date.clone()), excerpt: Some(it.raw("excerpt:encoded")), content: Some(it.raw("content:encoded")), ..Default::default() });
                     for (k, v) in &meta {

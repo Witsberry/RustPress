@@ -89,7 +89,7 @@ fn positional(args: &[String]) -> Vec<String> {
             continue;
         }
         if a.starts_with("--") {
-            skip = !matches!(a.as_str(), "--no-sample" | "--private" | "--help" | "--check" | "--version" | "--dry-run" | "--replace" | "--activate" | "--safe-mode" | "--convert" | "--no-attachments" | "--create-users");
+            skip = !matches!(a.as_str(), "--no-sample" | "--private" | "--help" | "--check" | "--version" | "--dry-run" | "--allow-local-attachments" | "--replace" | "--activate" | "--safe-mode" | "--convert" | "--no-attachments" | "--create-users");
             continue;
         }
         out.push(a.clone());
@@ -256,13 +256,13 @@ fn main() {
             }
         },
         "import" => {
-            let file = pos.get(1).cloned().unwrap_or_else(|| fail("usage: rp import FILE.xml [--author LOGIN] [--no-attachments] [--create-users]"));
+            let file = pos.get(1).cloned().unwrap_or_else(|| fail("usage: rp import FILE.xml [--author LOGIN] [--no-attachments] [--create-users] [--allow-local-attachments]"));
             let f = std::fs::File::open(&file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
             let (nodes, base) = importer::parse(std::io::BufReader::new(f)).unwrap_or_else(|e| fail(&e));
             let assign = flag(&args, "--author").map(|l| app.get_user_by("login", &l).map(|u| u.id).unwrap_or_else(|| fail(&format!("no user “{l}”"))));
             let admin = rest::plugin_acting_user(&app);
             app::set_current_user(assign.unwrap_or(admin));
-            let r = importer::import(&app, &nodes, &importer::Options { assign_to: assign, create_users: has(&args, "--create-users") || assign.is_none(), fetch_attachments: !has(&args, "--no-attachments") });
+            let r = importer::import(&app, &nodes, &importer::Options { assign_to: assign, create_users: has(&args, "--create-users") || assign.is_none(), fetch_attachments: !has(&args, "--no-attachments"), allow_local: has(&args, "--allow-local-attachments") });
             println!("{}{}", r.summary(), if base.is_empty() { String::new() } else { format!(" (from {base})") });
             for n in r.notes {
                 println!("  - {n}");

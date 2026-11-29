@@ -489,7 +489,7 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 | `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | themes |
 | `rp backup [FILE]` | zip every theme and plugin |
 | `rp cleanup [--dry-run]` | clear stale working files, old backups and trash (runs daily by itself) |
-| `rp import FILE.xml` / `rp export-content [FILE.xml]` | WordPress export files |
+| `rp import FILE.xml [--allow-local-attachments]` / `rp export-content [FILE.xml]` | WordPress export files (attachments are downloaded into the Media Library; from public addresses only unless the flag is given, for an old site on this machine or network) |
 | `rp export DIR` | the public site as static HTML |
 | `rp media regenerate` | rebuild image sizes |
 | `rp cron list \| run` | scheduled events |
