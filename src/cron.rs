@@ -271,6 +271,7 @@ pub fn start(app: crate::app::AppRef) {
             crate::app::set_ctx(crate::app::RequestCtx::default());
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_due(&app);
+                app.plugins.check_memory(&app);
                 crate::update::background_check(&app);
             }));
             }

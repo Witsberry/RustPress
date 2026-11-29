@@ -35,7 +35,11 @@ pub struct WasmPlugin {
     module: Module,
 }
 
+/// The most memory one call may use (a fresh instance per call, so nothing builds up between calls).
+const MEMORY_LIMIT: usize = 64 << 20;
+
 struct HostState {
+    limits: wasmtime::StoreLimits,
     /// Address of the App for the duration of one call (see SAFETY note in `call`).
     app: usize,
     slug: String,
@@ -57,7 +61,9 @@ impl WasmPlugin {
     pub fn call(&self, app: &App, slug: &str, request: &str) -> Result<String, String> {
         // SAFETY: the pointer is only dereferenced inside host functions, which run during
         // `wp_call` below, while `app` is borrowed by this function.
-        let mut store = Store::new(&self.engine, HostState { app: app as *const App as usize, slug: slug.to_string() });
+        let limits = wasmtime::StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT).instances(4).tables(16).build();
+        let mut store = Store::new(&self.engine, HostState { limits, app: app as *const App as usize, slug: slug.to_string() });
+        store.limiter(|s| &mut s.limits);
         store.set_fuel(FUEL_PER_CALL).map_err(|e| e.to_string())?;
         let mut linker: Linker<HostState> = Linker::new(&self.engine);
         linker

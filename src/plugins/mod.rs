@@ -406,6 +406,38 @@ impl PluginManager {
         })
     }
 
+    /// Restart plugin services whose memory keeps growing past the limit (a leak would otherwise
+    /// take the server down), and remember it so the Plugins screen can say so.
+    pub fn check_memory(&self, app: &App) {
+        let limit = app.cfg.plugin_memory_mb;
+        if limit == 0 {
+            return;
+        }
+        let over: Vec<(String, u64)> = self
+            .active
+            .read()
+            .iter()
+            .filter_map(|(slug, l)| match &l.runtime {
+                Runtime::Http(h) => h.memory_mb().filter(|mb| *mb > limit).map(|mb| (slug.clone(), mb)),
+                _ => None,
+            })
+            .collect();
+        for (slug, mb) in over {
+            let restarted = self.active.read().get(&slug).map(|l| match &l.runtime {
+                Runtime::Http(h) => h.restart(),
+                _ => Ok(()),
+            });
+            app.log(&format!("Plugin {slug} used {mb} MB (limit {limit} MB): restarted it. It may leak memory."));
+            let mut rec = app.opt_json("rp_plugin_memory");
+            if !rec.is_object() {
+                rec = serde_json::json!({});
+            }
+            let count = rec[&slug]["restarts"].as_u64().unwrap_or(0) + 1;
+            rec[&slug] = serde_json::json!({"restarts": count, "last_mb": mb, "limit_mb": limit, "at": chrono::Utc::now().timestamp(), "error": restarted.and_then(|r| r.err())});
+            app.update_option_json("rp_plugin_memory", &rec);
+        }
+    }
+
     pub fn stop_all(&self) {
         for l in self.active.read().values() {
             if let Runtime::Http(h) = &l.runtime {

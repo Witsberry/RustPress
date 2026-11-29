@@ -798,7 +798,16 @@ pub fn plugins(s: &Screen) -> Resp {
         if s.can("manage_options") {
             acts.push(format!("<span class=\"export\"><a href=\"{}\" title=\"Download as .zip\">Export</a></span>", esc_attr(&super::packages::export_url(s, "plugin", &p.slug))));
         }
-        let err = app.plugins.error(&p.slug).map(|e| format!("<div class=\"notice notice-error\" style=\"margin:6px 0 0\"><p>{}</p></div>", esc_html(&e))).unwrap_or_default();
+        let mut err = app.plugins.error(&p.slug).map(|e| format!("<div class=\"notice notice-error\" style=\"margin:6px 0 0\"><p>{}</p></div>", esc_html(&e))).unwrap_or_default();
+        let mem = &app.opt_json("rp_plugin_memory")[&p.slug];
+        if let Some(n) = mem["restarts"].as_u64() {
+            err.push_str(&format!(
+                "<div class=\"notice notice-warning\" style=\"margin:6px 0 0\"><p>Restarted {n} time{} for using too much memory (last {} MB, limit {} MB). It probably leaks memory; ask the QA Tester agent to review it.</p></div>",
+                if n == 1 { "" } else { "s" },
+                mem["last_mb"],
+                mem["limit_mb"]
+            ));
+        }
         let rt = if p.manifest.runtime.is_empty() { "stdio".to_string() } else { p.manifest.runtime.clone() };
         rows.push_str(&format!(
             "<tr class=\"{}\" x-data=\"pluginRow('{slug}', {active_js}, '{tnonce}')\" :class=\"active ? 'active' : 'inactive'\" :aria-busy=\"busy\"><th class=\"check-column\"></th><td class=\"column-primary\" style=\"width:28%\"><strong>{}</strong><span class=\"plugin-runtime {rt}\">{rt}</span> <span class=\"plugin-runtime\" title=\"What this plugin may do through the site\" style=\"{perm_style}\">{perm}</span><div class=\"row-actions\" style=\"visibility:visible\">{}</div>{dep_note}<div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td><p style=\"margin:0 0 6px\">{}</p><div style=\"color:#646970\">Version {} | By {}{}</div>{err}</td></tr>",

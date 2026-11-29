@@ -428,6 +428,7 @@ PostgreSQL database with different `table_prefix` values.
 | `safe_mode` | `false` | run without plugins, on the default theme |
 | `plugin_timeout_secs` | `10` | how long a plugin call may take |
 | `php_binary` | found on PATH | PHP program for PHP plugins |
+| `plugin_memory_mb` | `512` | a plugin service (PHP, Node, Python) using more memory than this is restarted and flagged as a likely leak; `0` turns the check off |
 | `check_updates` | `true` | look for new releases twice a day |
 | `debug` | `false` | extra diagnostics in the log |
 
@@ -485,6 +486,7 @@ The running server's process ID is in `rp.pid` in the site folder.
 | uploads fail behind nginx | raise `client_max_body_size` |
 | emails don't arrive | **Settings › Email › Send test email** shows the error; the queue retries failed mail for a few hours |
 | *No permission to replace …* when updating | the program file belongs to another user: run `sudo rp update`, or move the program into a folder the `rustpress` user owns (see [Install the program](#install-the-program-and-a-site-folder)) |
+| a plugin shows *Restarted N times for using too much memory* | it probably leaks memory. Ask the QA Tester agent to review it, or deactivate it. Plugin programs are also capped (PHP 128 MB per process, Node 256 MB heap, WebAssembly 64 MB per call) |
 | an update went wrong | go back to `rp.previous` (see [Updates](#8-updates)) |
 | an AI chat says *Stopped: the server restarted* | the server was stopped during a run (updates wait for runs, a hard stop doesn't); send a message to continue |
 | forgot the admin password | `rp user create newadmin you@example.com 'new-password' administrator --root /srv/mysite`, log in, and reset the old account |

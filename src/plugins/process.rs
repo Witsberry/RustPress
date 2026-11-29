@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Memory caps for plugin programs, so a leak fails the plugin instead of the server.
+const PHP_MEMORY: &str = "memory_limit=128M";
+const NODE_HEAP: &str = "--max-old-space-size=256";
+
 /// The command that runs a plugin's entry file, picked by its extension.
 fn command_for(info: &PluginInfo, sdk: &Path) -> Result<Vec<String>, String> {
     if let Some(c) = info.manifest.command.clone().filter(|c| !c.is_empty()) {
@@ -16,8 +20,8 @@ fn command_for(info: &PluginInfo, sdk: &Path) -> Result<Vec<String>, String> {
     let php_sdk = sdk.join("php").join("wp-plugin.php");
     Ok(match Path::new(&entry).extension().and_then(|e| e.to_str()).unwrap_or("") {
         // The SDK is prepended so classic add_filter()/add_action() code runs as is.
-        "php" => vec![php(), "-d".into(), format!("auto_prepend_file={}", php_sdk.display()), "-d".into(), "display_errors=stderr".into(), entry],
-        "js" | "mjs" | "cjs" => vec!["node".into(), entry],
+        "php" => vec![php(), "-d".into(), format!("auto_prepend_file={}", php_sdk.display()), "-d".into(), "display_errors=stderr".into(), "-d".into(), PHP_MEMORY.into(), entry],
+        "js" | "mjs" | "cjs" => vec!["node".into(), NODE_HEAP.into(), entry],
         "py" => vec!["python3".into(), entry],
         "rb" => vec!["ruby".into(), entry],
         "sh" => vec!["sh".into(), entry],
@@ -85,6 +89,8 @@ pub fn php_serve_command(info: &PluginInfo) -> Option<Vec<String>> {
         // Keep compiled PHP in memory between requests when OPcache is available.
         "-d".into(),
         "opcache.enable_cli=1".into(),
+        "-d".into(),
+        PHP_MEMORY.into(),
         "-S".into(),
         "127.0.0.1:{port}".into(),
         entry,
@@ -169,7 +175,11 @@ impl HttpPlugin {
         }
         let serve = info.manifest.serve.clone().filter(|s| !s.is_empty()).ok_or("http plugins need a `url` or a `serve` command")?;
         let port = free_port()?;
-        let args: Vec<String> = serve.iter().map(|a| a.replace("{port}", &port.to_string()).replace("{sdk}", &sdk.display().to_string())).collect();
+        let mut args: Vec<String> = serve.iter().map(|a| a.replace("{port}", &port.to_string()).replace("{sdk}", &sdk.display().to_string())).collect();
+        // Cap Node's heap unless the plugin set its own.
+        if args.first().is_some_and(|a| a == "node" || a.ends_with("/node") || a.ends_with("node.exe")) && !args.iter().any(|a| a.starts_with("--max-old-space-size")) {
+            args.insert(1, NODE_HEAP.into());
+        }
         let env = vec![
             ("WP_RS_PLUGIN".to_string(), info.slug.clone()),
             ("WP_RS_SDK".to_string(), sdk.display().to_string()),
@@ -280,6 +290,21 @@ impl HttpPlugin {
         }
     }
 
+    /// Memory used by the service and its workers, in MB (Linux; None elsewhere or when not running).
+    pub fn memory_mb(&self) -> Option<u64> {
+        let pid = self.child.lock().as_ref()?.id();
+        group_rss_mb(pid)
+    }
+
+    /// Restart a managed service (used by the memory watchdog).
+    pub fn restart(&self) -> Result<(), String> {
+        if self.spawn.is_none() {
+            return Err("an external service can't be restarted from here".into());
+        }
+        self.stop();
+        self.launch()
+    }
+
     /// Stop the service and every process it started (PHP's built-in server forks workers).
     pub fn stop(&self) {
         if let Some(mut c) = self.child.lock().take() {
@@ -335,4 +360,29 @@ impl Drop for HttpPlugin {
 fn free_port() -> Result<u16, String> {
     let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     Ok(l.local_addr().map_err(|e| e.to_string())?.port())
+}
+
+/// Resident memory of a process group (the service and the workers it forked), in MB.
+#[cfg(target_os = "linux")]
+fn group_rss_mb(pgid: u32) -> Option<u64> {
+    let page = 4096u64;
+    let mut total = 0u64;
+    for e in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else { continue };
+        // Fields after the command name (which is in parentheses and may contain spaces).
+        let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else { continue };
+        let pgrp: u32 = rest.split_whitespace().nth(2).and_then(|v| v.parse().ok()).unwrap_or(0);
+        if pgrp != pgid && pid != pgid {
+            continue;
+        }
+        let rss_pages: u64 = std::fs::read_to_string(e.path().join("statm")).ok().and_then(|s| s.split_whitespace().nth(1).and_then(|v| v.parse().ok())).unwrap_or(0);
+        total += rss_pages * page;
+    }
+    Some(total / (1 << 20))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn group_rss_mb(_pgid: u32) -> Option<u64> {
+    None
 }

@@ -42,6 +42,9 @@ pub struct Config {
     /// skipping wrapper scripts that run PHP inside a container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub php_binary: Option<String>,
+    /// A plugin service using more memory than this (MB) is restarted; 0 turns the watchdog off.
+    #[serde(default = "default_plugin_memory")]
+    pub plugin_memory_mb: u64,
     /// Look for new RustPress releases twice a day (Dashboard › Updates shows them).
     #[serde(default = "yes")]
     pub check_updates: bool,
@@ -62,6 +65,9 @@ fn default_content() -> String {
 }
 fn default_prefix() -> String {
     "wp_".into()
+}
+fn default_plugin_memory() -> u64 {
+    512
 }
 fn yes() -> bool {
     true
@@ -96,6 +102,7 @@ impl Config {
                 plugin_timeout_secs: default_plugin_timeout(),
                 php_binary: None,
                 check_updates: true,
+                plugin_memory_mb: default_plugin_memory(),
                 root: root.to_path_buf(),
             };
             std::fs::create_dir_all(root)?;
