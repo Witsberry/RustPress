@@ -216,6 +216,13 @@ pub fn run(app: &App, dry: bool) -> Report {
         r.add(format!("{} file-editor backup(s) older than 90 days", n.0), n.1);
     }
 
+    if !dry {
+        // The file cache (CGI/FastCGI): expired entries, and the oldest past 512 MB.
+        let (n, b) = crate::cache::sweep_files(512 << 20);
+        if n > 0 {
+            r.add(format!("{n} expired cache file(s)"), b);
+        }
+    }
     let (n, b) = crate::logs::prune(30, dry);
     if n > 0 {
         r.add(format!("{n} log file(s) older than 30 days"), b);

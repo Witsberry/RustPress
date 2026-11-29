@@ -1,5 +1,6 @@
 //! The shared cache: Redis, Valkey or Memcached when `cache_url` is set (rp-config.toml or
-//! $RP_CACHE_URL), otherwise memory in this process.
+//! $RP_CACHE_URL); files (`file://…`, the default when RustPress runs under a web server's CGI or
+//! FastCGI, where several processes must share it); otherwise memory in this process.
 //!
 //! * Pages: the full-page cache keeps its copies here, so several servers behind a load balancer
 //!   share them, and one counter (`page_gen`) invalidates them all at once.
@@ -46,6 +47,8 @@ type Conn = BufReader<Box<dyn Stream>>;
 
 pub struct Cache {
     remote: Option<Remote>,
+    /// A folder of files (CGI/FastCGI on shared hosting, no cache server).
+    files: Option<std::path::PathBuf>,
     /// Keys start with this, so sites sharing a server don't see each other's data.
     prefix: String,
     /// Unix time until which the remote is skipped after a failure.
@@ -68,13 +71,24 @@ static CACHE: OnceLock<Cache> = OnceLock::new();
 pub fn init(url: &str, site_secret: &str) -> Result<(), String> {
     use sha2::Digest;
     let id = hex::encode(&sha2::Sha256::digest(site_secret.as_bytes())[..4]);
+    if let Some(dir) = url.trim().strip_prefix("file://") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let _ = CACHE.set(Cache { remote: None, files: Some(dir), prefix: format!("rp:{id}:"), down_until: AtomicI64::new(0), last_warned: AtomicI64::new(0), memory: Mutex::new(Memory::default()) });
+        return Ok(());
+    }
     let remote = parse(url)?;
-    let _ = CACHE.set(Cache { remote, prefix: format!("rp:{id}:"), down_until: AtomicI64::new(0), last_warned: AtomicI64::new(0), memory: Mutex::new(Memory::default()) });
+    let _ = CACHE.set(Cache { remote, files: None, prefix: format!("rp:{id}:"), down_until: AtomicI64::new(0), last_warned: AtomicI64::new(0), memory: Mutex::new(Memory::default()) });
     Ok(())
 }
 
 pub fn get() -> &'static Cache {
-    CACHE.get_or_init(|| Cache { remote: None, prefix: "rp:".into(), down_until: AtomicI64::new(0), last_warned: AtomicI64::new(0), memory: Mutex::new(Memory::default()) })
+    CACHE.get_or_init(|| Cache { remote: None, files: None, prefix: "rp:".into(), down_until: AtomicI64::new(0), last_warned: AtomicI64::new(0), memory: Mutex::new(Memory::default()) })
 }
 
 fn parse(url: &str) -> Result<Option<Remote>, String> {
@@ -268,11 +282,14 @@ fn mc_get(c: &mut Conn, key: &str) -> Result<Option<Vec<u8>>, String> {
 
 impl Cache {
     pub fn is_shared(&self) -> bool {
-        self.remote.is_some()
+        self.remote.is_some() || self.files.is_some()
     }
 
     /// Where it is, for Site Health (no password).
     pub fn describe(&self) -> String {
+        if let Some(d) = &self.files {
+            return format!("files in {}", d.display());
+        }
         match &self.remote {
             None => "memory (this server only)".into(),
             Some(r) => format!("{} at {}:{}{}{}", if r.kind == Kind::Redis { "Redis/Valkey" } else { "Memcached" }, r.host, r.port, if r.tls { " (TLS)" } else { "" }, if r.db > 0 { format!(", database {}", r.db) } else { String::new() }),
@@ -299,6 +316,9 @@ impl Cache {
 
     pub fn get(&self, key: &str) -> Option<Vec<u8>> {
         let k = self.full(key);
+        if let Some(d) = &self.files {
+            return file_get(d, &k);
+        }
         let Some(r) = self.remote() else {
             if self.remote.is_some() {
                 return None; // down: a miss, not stale local data
@@ -335,6 +355,9 @@ impl Cache {
         }
         let ttl = if ttl == 0 { MAX_TTL } else { ttl.min(MAX_TTL) };
         let k = self.full(key);
+        if let Some(d) = &self.files {
+            return file_set(d, &k, value, ttl);
+        }
         let Some(r) = self.remote() else {
             if self.remote.is_some() {
                 return false;
@@ -368,6 +391,10 @@ impl Cache {
 
     pub fn delete(&self, key: &str) {
         let k = self.full(key);
+        if let Some(d) = &self.files {
+            let _ = std::fs::remove_file(file_path(d, &k));
+            return;
+        }
         let Some(r) = self.remote() else {
             let mut m = self.memory.lock();
             if let Some((v, _)) = m.map.remove(&k) {
@@ -390,6 +417,12 @@ impl Cache {
     /// Add `by` to a counter (created at 0) and return the new value.
     pub fn incr(&self, key: &str, by: i64) -> Option<i64> {
         let k = self.full(key);
+        if let Some(d) = &self.files {
+            let _lock = FileLock::new(&d.join(".lock"));
+            let cur = file_get(d, &k).and_then(|v| String::from_utf8(v).ok()).and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0) + by;
+            file_set(d, &k, cur.to_string().as_bytes(), MAX_TTL);
+            return Some(cur);
+        }
         let Some(r) = self.remote() else {
             if self.remote.is_some() {
                 return None;
@@ -427,6 +460,9 @@ impl Cache {
 
     /// Check the connection (Site Health, `rp cache status`).
     pub fn ping(&self) -> Result<String, String> {
+        if let Some(d) = &self.files {
+            return if d.is_dir() { Ok("ready".into()) } else { Err(format!("{} is missing", d.display())) };
+        }
         let Some(r) = &self.remote else { return Ok("in memory".into()) };
         let started = Instant::now();
         r.with(|c| match r.kind {
@@ -439,6 +475,97 @@ impl Cache {
         self.down_until.store(0, Ordering::Relaxed);
         Ok(format!("reachable ({:.1} ms)", started.elapsed().as_secs_f64() * 1000.0))
     }
+}
+
+// ------------------------------------------------------------ files
+
+/// `<dir>/ab/cdef…`: the key's SHA-256, split so no folder gets huge.
+fn file_path(dir: &std::path::Path, key: &str) -> std::path::PathBuf {
+    use sha2::Digest;
+    let h = hex::encode(sha2::Sha256::digest(key.as_bytes()));
+    dir.join(&h[..2]).join(&h[2..])
+}
+
+/// A file starts with its expiry (8 bytes, Unix seconds).
+fn file_get(dir: &std::path::Path, key: &str) -> Option<Vec<u8>> {
+    let p = file_path(dir, key);
+    let data = std::fs::read(&p).ok()?;
+    let exp = i64::from_be_bytes(data.get(..8)?.try_into().ok()?);
+    if exp <= now() {
+        let _ = std::fs::remove_file(&p);
+        return None;
+    }
+    Some(data[8..].to_vec())
+}
+
+fn file_set(dir: &std::path::Path, key: &str, value: &[u8], ttl: u64) -> bool {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let p = file_path(dir, key);
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut data = Vec::with_capacity(8 + value.len());
+    data.extend_from_slice(&(now() + ttl as i64).to_be_bytes());
+    data.extend_from_slice(value);
+    // Written aside and renamed, so readers in other processes never see half a file.
+    let tmp = p.with_extension(format!("{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    std::fs::write(&tmp, &data).is_ok() && std::fs::rename(&tmp, &p).is_ok()
+}
+
+/// An exclusive lock between processes (counters); released when dropped.
+struct FileLock(#[allow(dead_code)] Option<std::fs::File>);
+
+impl FileLock {
+    fn new(path: &std::path::Path) -> FileLock {
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok();
+        #[cfg(unix)]
+        if let Some(f) = &f {
+            use std::os::fd::AsRawFd;
+            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
+        }
+        FileLock(f)
+    }
+}
+
+/// Remove expired cache files, then the oldest while the folder is over `max_bytes`
+/// (from the daily cleanup). Returns (files removed, bytes freed).
+pub fn sweep_files(max_bytes: u64) -> (usize, u64) {
+    let Some(dir) = get().files.clone() else { return (0, 0) };
+    let mut files: Vec<(std::path::PathBuf, std::time::SystemTime, u64)> = Vec::new();
+    let (mut n, mut freed) = (0usize, 0u64);
+    for sub in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(sub.path()).into_iter().flatten().flatten() {
+            let p = f.path();
+            let Ok(meta) = f.metadata() else { continue };
+            let expired = std::fs::File::open(&p).ok().and_then(|mut fh| {
+                let mut b = [0u8; 8];
+                fh.read_exact(&mut b).ok()?;
+                Some(i64::from_be_bytes(b) <= now())
+            });
+            let stale_tmp = p.extension().is_some_and(|e| e == "tmp") && meta.modified().is_ok_and(|m| m.elapsed().unwrap_or_default() > Duration::from_secs(3600));
+            if expired.unwrap_or(true) || stale_tmp {
+                if std::fs::remove_file(&p).is_ok() {
+                    n += 1;
+                    freed += meta.len();
+                }
+            } else {
+                files.push((p, meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len()));
+            }
+        }
+    }
+    let mut total: u64 = files.iter().map(|f| f.2).sum();
+    files.sort_by_key(|f| f.1);
+    for (p, _, len) in files {
+        if total <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            total -= len;
+            n += 1;
+            freed += len;
+        }
+    }
+    (n, freed)
 }
 
 // ------------------------------------------------------------ object cache for plugins
