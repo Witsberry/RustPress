@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" width="96" height="96" alt="RustPress logo"></p>
+
 # RustPress — fast, AI-native publishing in Rust
 
 A publishing core written in Rust: posts and pages, a template hierarchy, hooks (actions and
