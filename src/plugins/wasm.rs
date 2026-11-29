@@ -171,7 +171,12 @@ fn add_wasi_stubs(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
         }
     }
     linker.func_wrap(W, "random_get", |mut c: Caller<'_, HostState>, buf: i32, len: i32| -> wasmtime::Result<i32> {
-        let mut bytes = vec![0u8; len.max(0) as usize];
+        // Check against the guest's memory before allocating anything on the host.
+        let size = memory(&mut c)?.data_size(&c) as u64;
+        if len < 0 || buf < 0 || buf as u64 + len as u64 > size {
+            return Ok(28); // EINVAL
+        }
+        let mut bytes = vec![0u8; len as usize];
         rand::Rng::fill(&mut rand::thread_rng(), &mut bytes[..]);
         memory(&mut c)?.write(&mut c, buf as usize, &bytes)?;
         Ok(0)

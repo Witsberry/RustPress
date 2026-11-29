@@ -256,7 +256,10 @@ fn route_request(app: &App, r: &RestReq) -> Result {
         .find(|pr| pr.pattern.as_ref().map(|p| p.is_match(route)).unwrap_or(false) && pr.methods.iter().any(|x| x == m || x == "ANY" || (m == "HEAD" && x == "GET")))
         .cloned();
     if let Some(pr) = plugin_route {
-        let args = json!({"method": m, "route": route, "params": r.params, "body": r.params, "headers": r.headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<Map<_, _>>()});
+        // Never hand a plugin the visitor's credentials (session cookie, authorization, nonces).
+        const PRIVATE: &[&str] = &["cookie", "authorization", "proxy-authorization", "x-rp-nonce", "x-wp-nonce", "x-wp-rs-token"];
+        let headers: Map<String, Value> = r.headers.iter().filter(|(k, _)| !PRIVATE.contains(&k.to_ascii_lowercase().as_str())).map(|(k, v)| (k.clone(), json!(v))).collect();
+        let args = json!({"method": m, "route": route, "params": r.params, "body": r.params, "headers": headers});
         return match app.plugins.call(app, &pr.source, "rest", route, &[args]) {
             Ok(reply) => {
                 let res = reply.result.unwrap_or(Value::Null);
@@ -264,7 +267,8 @@ fn route_request(app: &App, r: &RestReq) -> Result {
                 let headers = res
                     .get("headers")
                     .and_then(|h| h.as_object())
-                    .map(|h| h.iter().map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect())
+                    // Plugins can't set cookies on the site's origin or break header framing.
+                    .map(|h| h.iter().filter(|(k, _)| !k.to_ascii_lowercase().starts_with("set-cookie") && !k.contains(['\r', '\n', ':'])).map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()).replace(['\r', '\n'], " "))).collect())
                     .unwrap_or_default();
                 Ok(Out { status, data: res.get("data").cloned().unwrap_or(Value::Null), headers })
             }

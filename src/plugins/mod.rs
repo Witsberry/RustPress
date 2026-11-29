@@ -504,6 +504,13 @@ fn register(app: &App, slug: &str, d: Describe) {
     }
     for r in d.routes {
         let ns = r.namespace.trim_matches('/').to_string();
+        // Core namespaces belong to the core: a plugin route there could stand in for core
+        // routes (approvals, settings, users) and see what the admin sends them.
+        let first = ns.split('/').next().unwrap_or("").to_ascii_lowercase();
+        if ns.is_empty() || ["wp", "rp", "wp-rs", "oembed", "wp-site-health", "wp-block-editor"].contains(&first.as_str()) {
+            eprintln!("[plugins] {slug}: route namespace “{ns}” is reserved for the core; route ignored");
+            continue;
+        }
         let route = format!("/{}", r.route.trim_start_matches('/'));
         let pattern = Regex::new(&format!("^/{}{}$", regex::escape(&ns), route_regex(&route))).ok();
         reg.routes.push(PluginRoute { namespace: ns, route, methods: if r.methods.is_empty() { vec!["GET".into()] } else { r.methods }, source: slug.into(), pattern });
@@ -599,6 +606,24 @@ pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
 
 /// Operations plugins may ask the core for (WASM `host_call`, or the `wp-rs/v1` REST routes).
 pub fn host_op(app: &App, slug: &str, op: &Value) -> Value {
+    // A plugin that keeps re-triggering hooks through host calls would nest calls (each a new
+    // plugin instance) until the stack runs out; stop it well before that.
+    thread_local! { static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    struct Nest;
+    impl Drop for Nest {
+        fn drop(&mut self) {
+            DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        }
+    }
+    if DEPTH.with(|d| d.get()) >= 8 {
+        return json!({"error": "Host calls are nested too deeply (a hook keeps triggering itself)."});
+    }
+    DEPTH.with(|d| d.set(d.get() + 1));
+    let _nest = Nest;
+    host_op_inner(app, slug, op)
+}
+
+fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
     let name = op["op"].as_str().unwrap_or("");
     let perms = app.plugins.find(app, slug).map(|p| p.manifest.permissions).unwrap_or(Some(vec![]));
     match name {
@@ -639,6 +664,11 @@ pub fn host_op(app: &App, slug: &str, op: &Value) -> Value {
             }
             crate::mail::queue(app, to, op["subject"].as_str().unwrap_or(""), op["message"].as_str().unwrap_or(""), op["reply_to"].as_str());
             json!({"ok": true})
+        }
+        // Scheduled events: a plugin manages its own hooks (named after it); other plugins' and the
+        // core's need the "site" permission.
+        "cron_schedule" | "cron_unschedule" | "cron_clear" if !permissions::own_hook(slug, op["hook"].as_str().unwrap_or("")) && !permissions::has(&perms, "site") => {
+            json!({"ok": false, "error": permissions::denied(slug, "site", &format!("schedule or clear the hook “{}” (plugins manage hooks named after themselves)", op["hook"].as_str().unwrap_or("")))})
         }
         "cron_schedule" => {
             let hook = op["hook"].as_str().unwrap_or("");

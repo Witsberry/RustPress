@@ -31,8 +31,19 @@ pub const ALL: &[(&str, &str)] = &[
 /// Public settings any plugin may read.
 const PUBLIC_OPTIONS: &[&str] = &["blogname", "blogdescription", "home", "siteurl", "date_format", "time_format", "timezone_string", "gmt_offset", "start_of_week", "posts_per_page", "permalink_structure", "show_on_front", "page_on_front", "page_for_posts", "stylesheet", "template", "WPLANG", "blog_charset"];
 
-/// Options no plugin can touch through the host API, whatever it declares.
-const SECRET_OPTIONS: &[&str] = &["rp_ai", "rp_ai_usage"];
+/// Options no plugin can touch, whatever it declares: AI providers and keys, and mail (a plugin
+/// could otherwise redirect password-reset mail).
+fn secret_option(name: &str) -> bool {
+    name.starts_with("rp_ai") || name == "rp_mail" || name == "rp_mail_queue"
+}
+
+/// Options that control who can do what or what code runs: changing them needs "site".
+fn site_option(name: &str) -> bool {
+    ["active_plugins", "stylesheet", "template", "default_role", "users_can_register", "siteurl", "home", "admin_email", "cron", "permalink_structure", "recently_activated"].contains(&name)
+        || name.ends_with("_user_roles")
+        || name.starts_with("rp_")
+        || name.starts_with("theme_mods_")
+}
 
 pub fn has(perms: &Option<Vec<String>>, need: &str) -> bool {
     if need == "never" {
@@ -44,20 +55,28 @@ pub fn has(perms: &Option<Vec<String>>, need: &str) -> bool {
     }
 }
 
+/// A hook named after the plugin (`my-plugin_daily`, `my_plugin_cleanup`).
+pub fn own_hook(slug: &str, hook: &str) -> bool {
+    own_option(slug, hook)
+}
+
 fn own_option(slug: &str, name: &str) -> bool {
     let a = slug.replace('-', "_");
     [slug, a.as_str()].iter().any(|s| name == *s || name.starts_with(&format!("{s}_")) || name.starts_with(&format!("{s}-")))
 }
 
 pub fn option_allowed(perms: &Option<Vec<String>>, slug: &str, name: &str, write: bool) -> bool {
-    if SECRET_OPTIONS.contains(&name) {
+    if secret_option(name) {
         return false;
     }
-    if own_option(slug, name) {
+    if own_option(slug, name) && !site_option(name) {
         return true;
     }
     if !write && PUBLIC_OPTIONS.contains(&name) {
         return true;
+    }
+    if write && site_option(name) {
+        return has(perms, "site");
     }
     has(perms, "options")
 }

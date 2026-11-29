@@ -320,6 +320,13 @@ pub fn rustpress_routes(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             if !app.current_user_can("manage_options") {
                 return Err(forbidden("Sorry, you are not allowed to do that."));
             }
+            // A plugin (its token or a host call) gets the same option rules as the host API.
+            if let Some(slug) = crate::app::ctx().plugin {
+                let perms = app.plugins.find(app, &slug).map(|p| p.manifest.permissions).unwrap_or(Some(vec![]));
+                if !crate::plugins::permissions::option_allowed(&perms, &slug, name, r.method == "POST") {
+                    return Err(forbidden(&crate::plugins::permissions::denied(&slug, "options", &format!("access the option “{name}”"))));
+                }
+            }
             if r.method == "POST" {
                 app.update_option(name, &r.s("value").unwrap_or_default());
             }
