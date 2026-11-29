@@ -29,6 +29,10 @@ pub fn input(dir: &Path) -> Option<PathBuf> {
     let re = regex::Regex::new(r"(?mi)^[ \t/*#@]*Tailwind:(.*)$").ok()?;
     let v = re.captures(head)?[1].trim().to_string();
     let rel = if v.is_empty() || v.eq_ignore_ascii_case("yes") || v.eq_ignore_ascii_case("true") { "tailwind.css".to_string() } else { v };
+    // Only a .css file inside the theme (every .css file is checked before a build).
+    if !rel.to_ascii_lowercase().ends_with(".css") {
+        return None;
+    }
     let rel = crate::ai::workspace::clean_rel(&rel).ok()?;
     let p = dir.join(rel);
     p.is_file().then_some(p)
@@ -123,32 +127,199 @@ fn newest_source(dir: &Path, input: &Path) -> SystemTime {
     newest
 }
 
+/// At-rules theme CSS may use. Anything else (`@plugin`, `@config`, `@reference`, unknown or
+/// escaped names) is refused: Tailwind can load JavaScript or read files through those.
+const ALLOWED_AT_RULES: &[&str] = &[
+    "import", "source", "theme", "layer", "apply", "utility", "variant", "custom-variant", "media", "supports", "font-face", "keyframes",
+    "-webkit-keyframes", "container", "property", "page", "charset", "starting-style", "scope", "counter-style", "font-feature-values", "font-palette-values",
+    "view-transition", "position-try", "tailwind",
+];
+
+/// A small CSS lexer: the at-rules in `css`, each with its prelude (the text up to `{` or `;`),
+/// skipping comments and strings the way CSS does (a `/*` inside a string is not a comment).
+fn at_rules(css: &str) -> Vec<(String, String)> {
+    let b: Vec<char> = css.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            '/' if b.get(i + 1) == Some(&'*') => {
+                i += 2;
+                while i < b.len() && !(b[i] == '*' && b.get(i + 1) == Some(&'/')) {
+                    i += 1;
+                }
+                i += 2;
+            }
+            q @ ('"' | '\'') => {
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    if b[i] == '\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            '\\' => i += 2,
+            '@' => {
+                // The name, with CSS escapes decoded (`\70lugin` is `plugin`).
+                i += 1;
+                let mut name = String::new();
+                while i < b.len() {
+                    let c = b[i];
+                    if c == '\\' {
+                        let mut hex = String::new();
+                        i += 1;
+                        while i < b.len() && hex.len() < 6 && b[i].is_ascii_hexdigit() {
+                            hex.push(b[i]);
+                            i += 1;
+                        }
+                        if hex.is_empty() {
+                            if let Some(c) = b.get(i) {
+                                name.push(*c);
+                            }
+                            i += 1;
+                        } else {
+                            name.extend(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32));
+                            if b.get(i).is_some_and(|c| c.is_whitespace()) {
+                                i += 1;
+                            }
+                        }
+                    } else if c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii() {
+                        name.push(c);
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                // The prelude, with strings kept and comments removed.
+                let mut prelude = String::new();
+                while i < b.len() && b[i] != '{' && b[i] != ';' && b[i] != '}' {
+                    if b[i] == '/' && b.get(i + 1) == Some(&'*') {
+                        i += 2;
+                        while i < b.len() && !(b[i] == '*' && b.get(i + 1) == Some(&'/')) {
+                            i += 1;
+                        }
+                        i += 2;
+                        prelude.push(' ');
+                        continue;
+                    }
+                    if b[i] == '"' || b[i] == '\'' {
+                        let q = b[i];
+                        prelude.push(q);
+                        i += 1;
+                        while i < b.len() && b[i] != q {
+                            if b[i] == '\\' {
+                                prelude.push(b[i]);
+                                i += 1;
+                            }
+                            if let Some(c) = b.get(i) {
+                                prelude.push(*c);
+                            }
+                            i += 1;
+                        }
+                        prelude.push(q);
+                        i += 1;
+                        continue;
+                    }
+                    prelude.push(b[i]);
+                    i += 1;
+                }
+                out.push((name.to_lowercase(), prelude.trim().to_string()));
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// The first quoted string or url(…) target in a prelude.
+fn first_target(prelude: &str) -> Option<String> {
+    let p = prelude.trim_start();
+    let p = p.strip_prefix("url(").map(str::trim_start).unwrap_or(p);
+    let q = p.chars().next()?;
+    if q == '"' || q == '\'' {
+        let rest = &p[1..];
+        return rest.find(q).map(|e| rest[..e].to_string());
+    }
+    let end = p.find(|c: char| c == ')' || c.is_whitespace() || c == ';').unwrap_or(p.len());
+    (end > 0).then(|| p[..end].to_string())
+}
+
 /// Tailwind can load JavaScript (`@plugin`, `@config`) and read files named in the CSS
-/// (`@import`, `@source`, `@reference`). Theme CSS is written by agents and uploaders, so only
-/// plain CSS and paths inside the theme are allowed; nothing may run code on the server.
+/// (`@import`, `@source`, `@reference`, `source(…)`). Theme CSS is written by agents and uploaders,
+/// so only an allow-list of at-rules and paths inside the theme are accepted.
 pub fn check_css(dir: &Path) -> Result<(), String> {
-    let comments = regex::Regex::new(r"(?s)/\*.*?\*/").unwrap();
-    let rule = regex::Regex::new(r#"@(plugin|config|reference|import|source)\b\s*(?:not\s+)?(?:url\(\s*)?(?:["']([^"']*)["']|(inline)\s*\()?"#).unwrap();
+    let inside = |t: &str| crate::ai::workspace::clean_rel(t).is_ok() && !t.contains(':') && !t.contains('\\');
     for rel in crate::archive::files(dir) {
         let r = rel.to_string_lossy().replace('\\', "/");
-        if !r.ends_with(".css") || r == OUTPUT {
+        if !r.to_ascii_lowercase().ends_with(".css") || r == OUTPUT {
             continue;
         }
-        let text = comments.replace_all(&std::fs::read_to_string(dir.join(&rel)).unwrap_or_default(), "").to_string();
-        for c in rule.captures_iter(&text) {
-            let (what, target) = (&c[1], c.get(2).map(|m| m.as_str()));
-            let inside = |t: &str| crate::ai::workspace::clean_rel(t).is_ok() && !t.contains(':');
-            let ok = match what {
-                "import" => target.is_some_and(|t| t == "tailwindcss" || t.starts_with("tailwindcss/") || (inside(t) && t.ends_with(".css"))),
-                "source" => c.get(3).is_some() || target.is_some_and(inside),
-                _ => false,
-            };
-            if !ok {
-                return Err(format!("{r}: `@{what}{}` isn't allowed. Theme CSS may import Tailwind and the theme's own .css files and point @source at the theme's own files; @plugin, @config and @reference would run code or read files on the server.", target.map(|t| format!(" \"{t}\"")).unwrap_or_default()));
+        let text = std::fs::read_to_string(dir.join(&rel)).unwrap_or_default();
+        for (name, prelude) in at_rules(&text) {
+            let bad = |why: &str| Err(format!("{r}: `@{name} {}` isn't allowed: {why}", prelude.chars().take(80).collect::<String>()));
+            if !ALLOWED_AT_RULES.contains(&name.as_str()) {
+                return bad("theme CSS can't use this at-rule (@plugin, @config and @reference would run code or read files on the server)");
+            }
+            let lower = prelude.to_ascii_lowercase();
+            if name == "import" {
+                let Some(t) = first_target(&prelude) else { return bad("give the file to import") };
+                let ok = t == "tailwindcss" || t.strip_prefix("tailwindcss/").is_some_and(inside) || (inside(&t) && t.to_ascii_lowercase().ends_with(".css"));
+                if !ok {
+                    return bad("only Tailwind and the theme's own .css files can be imported");
+                }
+                // `@import "tailwindcss" source("…")` may only point inside the theme (or none).
+                if let Some(pos) = lower.find("source(") {
+                    let arg = first_target(&prelude[pos + 7..]).unwrap_or_default();
+                    if arg != "none" && !inside(&arg) {
+                        return bad("source() may only point at the theme's own files");
+                    }
+                }
+            }
+            if name == "source" {
+                let rest = lower.strip_prefix("not").map(str::trim_start).unwrap_or(&lower);
+                if !rest.starts_with("inline(") {
+                    let Some(t) = first_target(&prelude[prelude.len() - rest.len()..]) else { return bad("give the files to scan") };
+                    if !inside(&t) {
+                        return bad("@source may only point at the theme's own files");
+                    }
+                }
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod css_tests {
+    #[test]
+    fn finds_hidden_at_rules() {
+        let names = |css: &str| super::at_rules(css).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        assert!(names(r#".a{content:"/*"} @plugin "./evil.js"; .b{content:"*/"}"#).contains(&"plugin".to_string()));
+        assert!(names(r"@\70lugin './x.js';").contains(&"plugin".to_string()));
+        assert!(names("@PLUGIN './x.js';").contains(&"plugin".to_string()));
+        assert!(!names(r#".a{content:"@plugin x"}"#).contains(&"plugin".to_string()));
+        assert_eq!(super::first_target(r#"url("a.css") layer(x)"#).as_deref(), Some("a.css"));
+        assert_eq!(super::first_target("'tailwindcss' source('../..')").as_deref(), Some("tailwindcss"));
+    }
+
+    #[test]
+    fn the_starter_theme_passes() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled/starters/tailwind");
+        super::check_css(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_escapes_out_of_the_theme() {
+        let d = std::env::temp_dir().join(format!("rp-css-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for bad in [r#".a{content:"/*"} @plugin "./x.js"; .b{content:"*/"}"#, r"@\70lugin './x.js';", "@import 'tailwindcss' source('/');", "@import 'tailwindcss/../../x.css';", "@source '../../';", "@config './t.js';", "@import url(https://x.y/a.css);"] {
+            std::fs::write(d.join("t.css"), bad).unwrap();
+            assert!(super::check_css(&d).is_err(), "not caught: {bad}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
 
 /// Compile the theme's CSS now.

@@ -41,7 +41,11 @@ fn read_theme(dir: PathBuf, slug: String) -> Option<ThemeInfo> {
     if name.is_empty() {
         return None;
     }
-    Some(ThemeInfo { slug, name, description: header(head, "Description"), version: header(head, "Version"), author: header(head, "Author"), template: header(head, "Template"), converted: header(head, "RustPress Converted"), dir })
+    Some(ThemeInfo { slug, name, description: header(head, "Description"), version: header(head, "Version"), author: header(head, "Author"), template: {
+        // A parent theme is named by its folder slug; anything else (paths) is ignored.
+        let t = header(head, "Template");
+        if !t.is_empty() && t.len() <= 100 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { t } else { String::new() }
+    }, converted: header(head, "RustPress Converted"), dir })
 }
 
 pub fn list(app: &App) -> Vec<ThemeInfo> {
@@ -111,8 +115,9 @@ pub fn dirs(app: &App) -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(t) = active(app) {
         v.push(t.dir.clone());
-        if !t.template.is_empty() && t.template != t.slug {
-            v.push(app.cfg.themes_dir().join(&t.template));
+        let parent = app.cfg.themes_dir().join(&t.template);
+        if !t.template.is_empty() && t.template != t.slug && parent.is_dir() {
+            v.push(parent);
         }
     }
     v

@@ -73,141 +73,48 @@ fn dependencies(manifest: &toml::Table) -> Result<toml::Table, String> {
 /// `name!(…)`, so renaming or passing them through a macro doesn't get around the rule.
 const BANNED: &[&str] = &["include", "include_str", "include_bytes", "env", "option_env"];
 
-/// Problems in Rust source: banned identifiers, and `path` inside any attribute (`#[path]`,
-/// `#[cfg_attr(…, path = …)]`). Comments and string/char literals are skipped by a small lexer.
+/// Problems in Rust source: banned identifiers anywhere, and `path` inside any attribute
+/// (`#[path]`, `# [path]`, `#[cfg_attr(…, path = …)]`). The source is tokenized with proc-macro2,
+/// which follows Rust's own lexing (raw strings, C strings, byte strings, comments, raw
+/// identifiers); source it can't tokenize is refused.
 fn scan_rust(text: &str) -> Option<(usize, String)> {
-    let b: Vec<char> = text.chars().collect();
-    let (mut i, mut line) = (0usize, 1usize);
-    // Attribute nesting: Some(depth) while inside #[ … ] / #![ … ].
-    let mut attr: Option<usize> = None;
-    let ident_start = |c: char| c == '_' || c.is_alphabetic();
-    let ident_char = |c: char| c == '_' || c.is_alphanumeric();
-    while i < b.len() {
-        let c = b[i];
-        match c {
-            '\n' => {
-                line += 1;
-                i += 1;
-            }
-            '/' if b.get(i + 1) == Some(&'/') => {
-                while i < b.len() && b[i] != '\n' {
-                    i += 1;
-                }
-            }
-            '/' if b.get(i + 1) == Some(&'*') => {
-                let mut depth = 0;
-                while i < b.len() {
-                    if b[i] == '/' && b.get(i + 1) == Some(&'*') {
-                        depth += 1;
-                        i += 2;
-                    } else if b[i] == '*' && b.get(i + 1) == Some(&'/') {
-                        depth -= 1;
-                        i += 2;
-                        if depth == 0 {
-                            break;
-                        }
-                    } else {
-                        if b[i] == '\n' {
-                            line += 1;
-                        }
-                        i += 1;
+    use proc_macro2::{Delimiter, TokenStream, TokenTree};
+    fn walk(ts: TokenStream, in_attr: bool) -> Option<(usize, String)> {
+        let toks: Vec<TokenTree> = ts.into_iter().collect();
+        for (k, t) in toks.iter().enumerate() {
+            match t {
+                TokenTree::Ident(id) => {
+                    let w = id.to_string();
+                    let w = w.strip_prefix("r#").unwrap_or(&w);
+                    if BANNED.contains(&w) {
+                        return Some((id.span().start().line, format!("`{w}` isn't allowed (it reads files or settings while compiling)")));
+                    }
+                    if in_attr && w == "path" {
+                        return Some((id.span().start().line, "`path` in an attribute isn't allowed (it loads code from another file)".into()));
                     }
                 }
-            }
-            '"' => {
-                i += 1;
-                while i < b.len() && b[i] != '"' {
-                    if b[i] == '\\' {
-                        i += 1;
-                    }
-                    if b.get(i) == Some(&'\n') {
-                        line += 1;
-                    }
-                    i += 1;
-                }
-                i += 1;
-            }
-            '\'' => {
-                // A char literal ('a', '\n', '\u{..}') or a lifetime ('a).
-                if b.get(i + 1) == Some(&'\\') {
-                    i += 2;
-                    while i < b.len() && b[i] != '\'' {
-                        i += 1;
-                    }
-                    i += 1;
-                } else if b.get(i + 2) == Some(&'\'') {
-                    i += 3;
-                } else {
-                    i += 1;
-                }
-            }
-            '#' if attr.is_none() && (b.get(i + 1) == Some(&'[') || (b.get(i + 1) == Some(&'!') && b.get(i + 2) == Some(&'['))) => {
-                i += if b[i + 1] == '!' { 3 } else { 2 };
-                attr = Some(1);
-            }
-            '[' if attr.is_some() => {
-                attr = attr.map(|d| d + 1);
-                i += 1;
-            }
-            ']' if attr.is_some() => {
-                attr = attr.and_then(|d| if d <= 1 { None } else { Some(d - 1) });
-                i += 1;
-            }
-            c if ident_start(c) => {
-                let start = i;
-                while i < b.len() && ident_char(b[i]) {
-                    i += 1;
-                }
-                let mut word: String = b[start..i].iter().collect();
-                // Raw strings and byte strings: r"…", r#"…"#, b"…", br#"…"#.
-                if (word == "r" || word == "br" || word == "b") && matches!(b.get(i), Some('"') | Some('#')) {
-                    let mut hashes = 0;
-                    while b.get(i) == Some(&'#') {
-                        hashes += 1;
-                        i += 1;
-                    }
-                    if b.get(i) == Some(&'"') {
-                        i += 1;
-                        loop {
-                            if i >= b.len() {
-                                break;
-                            }
-                            if b[i] == '\n' {
-                                line += 1;
-                            }
-                            if b[i] == '"' && (0..hashes).all(|k| b.get(i + 1 + k) == Some(&'#')) {
-                                i += 1 + hashes;
-                                break;
-                            }
-                            if word == "b" && hashes == 0 && b[i] == '\\' {
-                                i += 1;
-                            }
-                            i += 1;
-                        }
-                        continue;
-                    }
-                    if word == "r" && hashes == 1 && b.get(i).is_some_and(|c| ident_start(*c)) {
-                        // A raw identifier: r#name.
-                        let s2 = i;
-                        while i < b.len() && ident_char(b[i]) {
-                            i += 1;
-                        }
-                        word = b[s2..i].iter().collect();
-                    } else {
-                        continue;
+                TokenTree::Group(g) => {
+                    // An attribute: `#` (and optionally `!`) right before a [ … ] group.
+                    let attr = in_attr
+                        || (g.delimiter() == Delimiter::Bracket
+                            && match (k.checked_sub(1).map(|x| &toks[x]), k.checked_sub(2).map(|x| &toks[x])) {
+                                (Some(TokenTree::Punct(p)), _) if p.as_char() == '#' => true,
+                                (Some(TokenTree::Punct(b)), Some(TokenTree::Punct(h))) if b.as_char() == '!' && h.as_char() == '#' => true,
+                                _ => false,
+                            });
+                    if let Some(found) = walk(g.stream(), attr) {
+                        return Some(found);
                     }
                 }
-                if BANNED.contains(&word.as_str()) {
-                    return Some((line, format!("`{word}` isn't allowed (it reads files or settings while compiling)")));
-                }
-                if attr.is_some() && word == "path" {
-                    return Some((line, "`path` in an attribute isn't allowed (it loads code from another file)".into()));
-                }
+                _ => {}
             }
-            _ => i += 1,
         }
+        None
     }
-    None
+    match text.parse::<TokenStream>() {
+        Ok(ts) => walk(ts, false),
+        Err(e) => Some((e.span().start().line, format!("the source can't be read as Rust ({e})"))),
+    }
 }
 
 /// Refuse sources that would read server files or settings at compile time.
@@ -251,7 +158,8 @@ fn sandbox(cargo: &Path, base: &Path, sdk: &Path, src_dir: &Path) -> Option<Comm
     for sys in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/passwd", "/etc/group", "/etc/ld.so.cache", "/etc/alternatives"] {
         c.args(["--ro-bind-try", sys, sys]);
     }
-    let mut ro = vec![cargo_home.clone(), rustup_home, sdk.to_path_buf()];
+    // Only cargo's programs and download cache: not its credentials or settings.
+    let mut ro = vec![cargo_home.join("bin"), rustup_home, sdk.to_path_buf()];
     // The cargo program and wherever its link points (rustup's proxy).
     ro.extend(cargo.parent().map(Path::to_path_buf));
     ro.extend(std::fs::canonicalize(cargo).ok().and_then(|p| p.parent().map(Path::to_path_buf)));
@@ -364,15 +272,11 @@ pub fn build(app: &App, dir: &Path) -> Result<String, String> {
         Ok((status, reader.join().unwrap_or_default()))
     };
     let started = Instant::now();
-    // In a sandbox when the system has bubblewrap; if the sandbox itself can't start (no user
-    // namespaces), fall back to the plain build, which the source checks above still guard.
+    // Always in a sandbox: compiling runs code from crates, so without one nothing is built.
     let (status, log) = match run(true) {
         Ok((st, log)) if !(!st.success() && log.trim_start().starts_with("bwrap:")) => (st, log),
-        Ok((_, log)) => {
-            app.log(&format!("Rust build sandbox unavailable ({}); building without it", log.lines().next().unwrap_or("").trim()));
-            run(false)?
-        }
-        Err(e) if e == "no sandbox" => run(false)?,
+        Ok((_, log)) => return Err(format!("The build sandbox couldn't start ({}). Allow unprivileged user namespaces for bubblewrap, or build the plugin elsewhere and upload plugin.wasm.", log.lines().next().unwrap_or("").trim())),
+        Err(e) if e == "no sandbox" => return Err(format!("Building plugins on the server needs the bubblewrap sandbox (Linux: `sudo apt install bubblewrap`). {INSTALL_HELP}")),
         Err(e) => return Err(e),
     };
     if !status.success() {
@@ -424,6 +328,10 @@ mod tests {
             "const K: &str = core::r#include_str!(\"/x\");",
             "const V: Option<&str> = option_env!(\"HOME\");",
             "#![doc = include_str!(\"/x\")]",
+            "const A: &str = cr#\"\\\"#; pub const K: &str = include_str!(\"/x\");",
+            "# [path = \"/x.rs\"] mod a;",
+            "#\n!\n[cfg_attr(all(), path = \"/x.rs\")] mod a;",
+            "const K: &str = \"unterminated",
         ] {
             assert!(scan_rust(bad).is_some(), "not caught: {bad}");
         }
