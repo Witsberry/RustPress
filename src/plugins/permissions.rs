@@ -1,0 +1,120 @@
+//! Plugin permissions: what a plugin may do through the site.
+//!
+//! Declared in `plugin.json` (`"permissions": ["content:read", "options"]`) or in a PHP plugin's
+//! header (`Permissions: content:read, options`). Enforced on every call a plugin makes back
+//! into the site — options and the REST API (host calls and plugin-token requests).
+//!
+//! | permission      | allows |
+//! |-----------------|--------|
+//! | (none needed)   | its own options (`<slug>_…`), public settings (site name, URLs, formats), its own REST routes |
+//! | `content:read`  | reading posts, pages, media, comments, terms through the REST API (incl. drafts) |
+//! | `content:write` | creating, changing and deleting them |
+//! | `options`       | reading and changing any site option |
+//! | `users`         | the users API |
+//! | `site`          | settings, plugins and themes APIs |
+//! | `full`          | everything (same as declaring nothing) |
+//!
+//! WebAssembly plugins are fully sandboxed, so for them this is the whole boundary. Process
+//! and HTTP plugins run as programs on the server: permissions govern what the site lets them
+//! do, but they could still reach files or the network directly — they need your trust.
+
+pub const ALL: &[(&str, &str)] = &[
+    ("content:read", "Read content"),
+    ("content:write", "Change content"),
+    ("options", "Site options"),
+    ("users", "Users"),
+    ("site", "Settings, plugins & themes"),
+];
+
+/// Public settings any plugin may read.
+const PUBLIC_OPTIONS: &[&str] = &["blogname", "blogdescription", "home", "siteurl", "date_format", "time_format", "timezone_string", "gmt_offset", "start_of_week", "posts_per_page", "permalink_structure", "show_on_front", "page_on_front", "page_for_posts", "stylesheet", "template", "WPLANG", "blog_charset"];
+
+/// Options no plugin can touch through the host API, whatever it declares.
+const SECRET_OPTIONS: &[&str] = &["rp_ai", "rp_ai_usage"];
+
+pub fn has(perms: &Option<Vec<String>>, need: &str) -> bool {
+    if need == "never" {
+        return false;
+    }
+    match perms {
+        None => true,
+        Some(p) => p.iter().any(|x| x == "full" || x == need || (need == "content:read" && x == "content:write")),
+    }
+}
+
+fn own_option(slug: &str, name: &str) -> bool {
+    let a = slug.replace('-', "_");
+    [slug, a.as_str()].iter().any(|s| name == *s || name.starts_with(&format!("{s}_")) || name.starts_with(&format!("{s}-")))
+}
+
+pub fn option_allowed(perms: &Option<Vec<String>>, slug: &str, name: &str, write: bool) -> bool {
+    if SECRET_OPTIONS.contains(&name) {
+        return false;
+    }
+    if own_option(slug, name) {
+        return true;
+    }
+    if !write && PUBLIC_OPTIONS.contains(&name) {
+        return true;
+    }
+    has(perms, "options")
+}
+
+/// The permission a REST request needs, or None for routes any plugin may call (its own).
+pub fn rest_needs(_slug: &str, method: &str, path: &str) -> Option<&'static str> {
+    let p = path.split('?').next().unwrap_or("").trim_start_matches("/rp-json").trim_start_matches("/wp-json").trim_start_matches('/');
+    let read = matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD" | "OPTIONS");
+    if p.starts_with("rp/v1/ai") {
+        return Some("never");
+    }
+    if p.starts_with("rp/v1/host") {
+        return None;
+    }
+    if p.starts_with("wp/v2/users") {
+        return Some("users");
+    }
+    if ["wp/v2/settings", "wp/v2/plugins", "wp/v2/themes", "rp/v1/options", "rp/v1/themes", "rp/v1/hooks", "wp-rs/v1/options", "wp-rs/v1/themes", "wp-rs/v1/hooks"].iter().any(|x| p.starts_with(x)) {
+        return Some("site");
+    }
+    if p.starts_with("wp/v2") || p.is_empty() {
+        return Some(if read { "content:read" } else { "content:write" });
+    }
+    None
+}
+
+pub fn denied(slug: &str, need: &str, what: &str) -> String {
+    if need == "never" {
+        return format!("Plugins can't use the AI API ({what}).");
+    }
+    format!("The plugin “{slug}” is not allowed to {what}: it needs the “{need}” permission (add it to its Permissions header or plugin.json).")
+}
+
+/// Short label for screens.
+pub fn label(perms: &Option<Vec<String>>) -> String {
+    match perms {
+        None => "Full access".into(),
+        Some(p) if p.iter().any(|x| x == "full") => "Full access".into(),
+        Some(p) if p.is_empty() => "No site access".into(),
+        Some(p) => p.iter().map(|x| ALL.iter().find(|(k, _)| k == x).map(|y| y.1.to_string()).unwrap_or_else(|| x.clone())).collect::<Vec<_>>().join(", "),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rules() {
+        let none: Option<Vec<String>> = Some(vec![]);
+        let reader = Some(vec!["content:read".to_string()]);
+        assert!(option_allowed(&none, "my-plugin", "my_plugin_color", true));
+        assert!(option_allowed(&none, "my-plugin", "blogname", false));
+        assert!(!option_allowed(&none, "my-plugin", "blogname", true));
+        assert!(!option_allowed(&none, "my-plugin", "admin_email", false));
+        assert!(!option_allowed(&None, "x", "rp_ai", false));
+        assert_eq!(rest_needs("x", "GET", "/wp/v2/posts"), Some("content:read"));
+        assert!(has(&reader, "content:read") && !has(&reader, "content:write"));
+        assert_eq!(rest_needs("x", "POST", "/wp/v2/users"), Some("users"));
+        assert_eq!(rest_needs("x", "GET", "/myplug/v1/thing"), None);
+        assert!(!has(&reader, "never") && !has(&Some(vec!["full".into()]), "never"));
+    }
+}
