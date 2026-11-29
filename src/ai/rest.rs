@@ -27,7 +27,7 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             let c = own(id)?;
             let after = r.i("after").unwrap_or(0);
             let events: Vec<_> = c["events"].as_array().into_iter().flatten().filter(|e| e["seq"].as_i64().unwrap_or(0) > after).cloned().collect();
-            ok(json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events}))
+            ok(json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "tokens_cached": c["tokens_cached"], "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events}))
         }
         ("DELETE", ["conversations", id]) => {
             own(id)?;

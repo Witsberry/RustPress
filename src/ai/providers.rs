@@ -17,6 +17,8 @@ pub struct Reply {
     pub calls: Vec<Value>,
     pub raw: Value,
     pub tokens_in: u64,
+    /// Input tokens served from the provider's prompt cache (billed far lower).
+    pub tokens_cached: u64,
     pub tokens_out: u64,
     pub stop: String,
 }
@@ -281,7 +283,8 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
         }
     }
     let tools: Vec<Value> = tools.iter().map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["schema"]})).collect();
-    let mut body = json!({"model": model, "max_tokens": 64000, "stream": true, "system": system, "messages": messages});
+    // Prompt caching: the stable prefix (tools, system, earlier turns) is cached between turns.
+    let mut body = json!({"model": model, "max_tokens": 64000, "stream": true, "cache_control": {"type": "ephemeral"}, "system": system, "messages": messages});
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
@@ -320,7 +323,8 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
         text,
         calls,
         raw,
-        tokens_in: v.pointer("/usage/input_tokens").and_then(|x| x.as_u64()).unwrap_or(0) + v.pointer("/usage/cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+        tokens_in: v.pointer("/usage/input_tokens").and_then(|x| x.as_u64()).unwrap_or(0) + v.pointer("/usage/cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0) + v.pointer("/usage/cache_creation_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+        tokens_cached: v.pointer("/usage/cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
         tokens_out: v.pointer("/usage/output_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
         stop,
     })
@@ -378,6 +382,7 @@ fn openai(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
         calls,
         raw: Value::Null,
         tokens_in: v.pointer("/usage/prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+        tokens_cached: v.pointer("/usage/prompt_tokens_details/cached_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
         tokens_out: v.pointer("/usage/completion_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
         stop: v["choices"][0]["finish_reason"].as_str().unwrap_or("").to_string(),
     })
@@ -472,6 +477,7 @@ fn gemini(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
         calls,
         raw: if parts.is_empty() { Value::Null } else { json!({"kind": "gemini", "content": parts}) },
         tokens_in: v.pointer("/usageMetadata/promptTokenCount").and_then(|x| x.as_u64()).unwrap_or(0),
+        tokens_cached: v.pointer("/usageMetadata/cachedContentTokenCount").and_then(|x| x.as_u64()).unwrap_or(0),
         tokens_out: v.pointer("/usageMetadata/candidatesTokenCount").and_then(|x| x.as_u64()).unwrap_or(0),
         stop: v.pointer("/candidates/0/finishReason").and_then(|x| x.as_str()).unwrap_or("").to_string(),
     })

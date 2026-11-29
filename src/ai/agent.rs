@@ -306,6 +306,75 @@ fn change_event(app: &App, conv: &str, result: &str) {
     }
 }
 
+/// Rough token count of a message list (4 characters ≈ 1 token).
+fn estimate_tokens(msgs: &[Value]) -> usize {
+    serde_json::to_string(msgs).map(|s| s.len() / 4).unwrap_or(0)
+}
+
+/// Keep long chats affordable: once the history passes the limit, older turns are summarised
+/// by the same model into one note and the latest turns stay word for word. Between
+/// compactions the history only grows at the end, so provider prompt caches keep hitting.
+fn compact_if_needed(app: &App, id: &str, p: &ai::Provider, model: &str) -> Result<(), String> {
+    let limit = ai::settings(app).get("compact_at").and_then(|v| v.as_u64()).unwrap_or(60_000) as usize;
+    let msgs = load(app, id).and_then(|c| c["messages"].as_array().cloned()).unwrap_or_default();
+    let before = estimate_tokens(&msgs);
+    if limit == 0 || before < limit {
+        return Ok(());
+    }
+    // Cut at the start of the second-to-last owner message (never between a tool call and its result).
+    let user_turns: Vec<usize> = msgs.iter().enumerate().filter(|(_, m)| m["role"] == "user").map(|(i, _)| i).collect();
+    let cut = match user_turns.len() {
+        0 | 1 => return Ok(()),
+        n => user_turns[n - 2],
+    };
+    let cut = if cut == 0 { user_turns.last().copied().unwrap_or(0) } else { cut };
+    if cut == 0 {
+        return Ok(());
+    }
+    set_activity(app, id, "Compacting the conversation…");
+    let clip = |s: &str, n: usize| -> String { if s.chars().count() > n { format!("{}…", s.chars().take(n).collect::<String>()) } else { s.to_string() } };
+    let mut transcript = String::new();
+    for m in &msgs[..cut] {
+        match m["role"].as_str() {
+            Some("user") => transcript.push_str(&format!("OWNER: {}\n\n", clip(m["text"].as_str().unwrap_or(""), 6000))),
+            Some("assistant") => {
+                if let Some(t) = m["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                    transcript.push_str(&format!("AGENT: {}\n", clip(t, 4000)));
+                }
+                for c in m["calls"].as_array().into_iter().flatten() {
+                    transcript.push_str(&format!("AGENT CALLED {} {}\n", c["name"].as_str().unwrap_or(""), clip(&c["args"].to_string(), 300)));
+                }
+                transcript.push('\n');
+            }
+            Some("tool") => {
+                for r in m["results"].as_array().into_iter().flatten() {
+                    transcript.push_str(&format!("RESULT {}{}: {}\n", r["name"].as_str().unwrap_or(""), if r["is_error"] == json!(true) { " (error)" } else { "" }, clip(r["content"].as_str().unwrap_or(""), 1500)));
+                }
+                transcript.push('\n');
+            }
+            _ => {}
+        }
+    }
+    let ask = format!("Compress this earlier part of a conversation between a site owner and an AI agent working on their RustPress site. The agent will continue from your summary alone, so keep every fact it needs: the owner's goals, requirements, preferences and answers; decisions and why; projects, files and paths created or changed; change IDs proposed and whether approved; problems found and how they were solved; open questions; the current plan and next steps. Drop pleasantries, repetition and raw file contents. Dense, compact notes; nothing important lost.\n\n<conversation>\n{transcript}</conversation>");
+    let r = providers::chat(p, model, "low", "You write compact, complete summaries of agent work sessions.", &[json!({"role": "user", "text": ask})], &[], &mut |_, _| {})?;
+    if r.text.trim().is_empty() {
+        return Err("the summary came back empty".into());
+    }
+    ai::add_usage(app, r.tokens_in + r.tokens_out);
+    let mut new_msgs = vec![
+        json!({"role": "user", "text": format!("[Summary of the earlier conversation — older turns were compacted to save space]\n{}", r.text.trim())}),
+        json!({"role": "assistant", "text": "Understood. Continuing from that summary.", "calls": []}),
+    ];
+    new_msgs.extend_from_slice(&msgs[cut..]);
+    let after = estimate_tokens(&new_msgs);
+    update(app, id, |c| {
+        c["messages"] = json!(new_msgs);
+        c["compactions"] = json!(c["compactions"].as_u64().unwrap_or(0) + 1);
+        push_event(c, "status", &format!("Compacted earlier messages to save tokens (~{}k → ~{}k tokens).", before / 1000, after / 1000), json!({}));
+    });
+    Ok(())
+}
+
 /// What the agent is doing right now (“Thinking…”, “Running write_file…”), shown live in the
 /// chat. A teammate's activity also shows in the chat that asked it.
 pub fn set_activity(app: &App, id: &str, text: &str) {
@@ -407,6 +476,9 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
         if limit > 0 && ai::tokens_today(app) >= limit {
             return Err(format!("Today's AI token limit ({limit}) is used up. Raise it under AI › Agents › Settings."));
         }
+        if let Err(e) = compact_if_needed(app, id, &p, &agent.model) {
+            event(app, id, "status", &format!("Could not compact the conversation: {e}"), json!({}));
+        }
         let msgs = load(app, id).and_then(|c| c["messages"].as_array().cloned()).unwrap_or_default();
         set_activity(app, id, &format!("Thinking… ({})", if agent.model.is_empty() { p.name.as_str() } else { agent.model.as_str() }));
         let mut draft = Draft::new(app, id);
@@ -421,10 +493,12 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
                 _ => return Err(e),
             },
         };
-        ai::add_usage(app, reply.tokens_in + reply.tokens_out);
+        // Cached input costs about a tenth; the daily limit counts it that way.
+        ai::add_usage(app, reply.tokens_in - reply.tokens_cached.min(reply.tokens_in) + reply.tokens_cached / 10 + reply.tokens_out);
         let calls = reply.calls.clone();
         update(app, id, |c| {
             c["draft"] = json!("");
+            c["tokens_cached"] = json!(c["tokens_cached"].as_u64().unwrap_or(0) + reply.tokens_cached);
             if let Some(m) = c["messages"].as_array_mut() {
                 m.push(json!({"role": "assistant", "text": reply.text, "calls": calls, "raw": reply.raw}));
             }
@@ -450,6 +524,16 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
             let (content, is_error) = match res {
                 Ok(t) => (t, false),
                 Err(e) => (e, true),
+            };
+            // Huge results are resent every turn; keep the start and say so.
+            let content = if content.len() > 60_000 {
+                let mut cut = 60_000;
+                while !content.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                format!("{}\n…[truncated: {} more characters. Read a smaller part if you need it.]", &content[..cut], content.len() - cut)
+            } else {
+                content
             };
             event(app, id, "tool_result", name, json!({"id": call["id"], "ok": !is_error, "preview": content.chars().take(600).collect::<String>()}));
             if !is_error {

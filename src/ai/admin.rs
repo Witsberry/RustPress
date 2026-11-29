@@ -138,7 +138,7 @@ function badge(st){{const m={{pending:'warn',applied:'ok',rejected:'bad',failed:
 function showDraft(t){{const log=$('rp-log');let d=log.querySelector('.draft');if(!t){{if(d)d.remove();return;}}if(!d){{add('<div class="msg assistant draft"></div>');d=log.querySelector('.draft');}}d.innerHTML=md(t)+'<span class="caret">▍</span>';log.scrollTop=log.scrollHeight;}}
 let runStart=0;
 function setRunning(r,act){{if(r&&!running)runStart=Date.now();running=r;$('rp-stop').hidden=!r;$('rp-send').disabled=r;const log=$('rp-log');let t=log.querySelector('.typing');if(r&&!t){{log.insertAdjacentHTML('beforeend','<div class="typing"><span class="spin"></span><span class="act"></span><span class="secs"></span></div>');t=log.querySelector('.typing');}}if(!r&&t)t.remove();if(r&&t){{if(act!==undefined)t.querySelector('.act').textContent=act||'Starting…';t.querySelector('.secs').textContent=' · '+Math.round((Date.now()-runStart)/1000)+'s';}}}}
-async function poll(){{if(!cur)return;clearTimeout(timer);try{{const c=await api('conversations/'+cur+'?after='+seq);live=true;if(running&&!c.running)ping('Agent finished',(c.title||'')+' — '+((c.events||[]).filter(e=>e.kind==='assistant').map(e=>e.text).pop()||'Done.'));(c.events||[]).forEach(e=>{{if(e.kind==='assistant'){{const dr=$('rp-log').querySelector('.draft');if(dr)dr.remove();}}render(e);seq=Math.max(seq,e.seq);}});showDraft(c.running?c.draft:'');setRunning(c.running,c.activity);if(c.tokens){{$('rp-tokens').hidden=false;$('rp-tokens').textContent=Number(c.tokens).toLocaleString()+' tokens';}}if(!c.running&&c.status!=='running')loadList();}}catch(err){{}}timer=setTimeout(poll,running?500:6000);}}
+async function poll(){{if(!cur)return;clearTimeout(timer);try{{const c=await api('conversations/'+cur+'?after='+seq);live=true;if(running&&!c.running)ping('Agent finished',(c.title||'')+' — '+((c.events||[]).filter(e=>e.kind==='assistant').map(e=>e.text).pop()||'Done.'));(c.events||[]).forEach(e=>{{if(e.kind==='assistant'){{const dr=$('rp-log').querySelector('.draft');if(dr)dr.remove();}}render(e);seq=Math.max(seq,e.seq);}});showDraft(c.running?c.draft:'');setRunning(c.running,c.activity);if(c.tokens){{$('rp-tokens').hidden=false;$('rp-tokens').textContent=Number(c.tokens).toLocaleString()+' tokens'+(c.tokens_cached?' · '+Math.round(100*c.tokens_cached/Math.max(c.tokens,1))+'% cached':'');}}if(!c.running&&c.status!=='running')loadList();}}catch(err){{}}timer=setTimeout(poll,running?500:6000);}}
 async function open(id){{cur=id;seq=0;live=false;$('rp-log').innerHTML='';const c=await api('conversations/'+id);$('rp-title').textContent=c.title;$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{render(e);seq=Math.max(seq,e.seq);}});setRunning(c.running);loadList();poll();}}
 async function newChat(){{const c=await api('conversations',{{method:'POST',json:{{agent:$('rp-agent').value}}}});await open(c.id);$('rp-text').focus();}}
 async function send(text){{if(!text.trim())return;if(!cur)await newChat();$('rp-text').value='';try{{await api('conversations/'+cur+'/messages',{{method:'POST',json:{{text}}}});setRunning(true);poll();}}catch(err){{add('<div class="notice-line err">'+esc(err.message)+'</div>');}}}}
@@ -302,6 +302,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
             }
             "save_settings" => {
                 cfg["settings"]["daily_token_limit"] = json!(p.str("daily_token_limit").parse::<u64>().unwrap_or(2_000_000));
+                cfg["settings"]["compact_at"] = json!(p.str("compact_at").parse::<u64>().unwrap_or(60_000));
                 ai::save_config(app, &cfg);
                 msg = notice("success", "Settings saved.");
             }
@@ -432,9 +433,10 @@ pub fn agents_screen(s: &Screen) -> Resp {
 
     // Settings.
     body.push_str(&format!(
-        r#"<h2>Limits</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="save_settings"><label class="f"><span>Daily token limit (all agents, 0 = no limit)</span><input type="number" name="daily_token_limit" min="0" step="10000" value="{}"></label><p style="color:#646970">Used today: {} tokens.</p><button class="button">Save</button></form>
+        r#"<h2>Limits</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="save_settings"><label class="f"><span>Daily token limit (all agents, 0 = no limit)</span><input type="number" name="daily_token_limit" min="0" step="10000" value="{}"></label><label class="f"><span>Compact a chat when its history passes (tokens, 0 = never)</span><input type="number" name="compact_at" min="0" step="5000" value="{}"><small style="color:#646970">Older turns are summarised; recent ones stay word for word. Prompt caching keeps repeat turns cheap in between.</small></label><p style="color:#646970">Used today: {} tokens.</p><button class="button">Save</button></form>
 <h2>Use these tools from other apps</h2><div class="panel"><p>Any MCP client on this server (Claude Code, Claude Desktop, IDEs) can use the same guarded tools:</p><pre style="background:#f6f7f7;padding:10px;border-radius:6px;overflow:auto">rp mcp --root {} --user {} --abilities site,content,code,deploy</pre></div>"#,
         ai::daily_limit(app),
+        ai::settings(app).get("compact_at").and_then(|v| v.as_u64()).unwrap_or(60_000),
         ai::tokens_today(app),
         esc_html(&app.cfg.root.to_string_lossy()),
         s.uid,
