@@ -10,6 +10,7 @@ pub mod cron_screen;
 pub mod import_export;
 pub mod mail_screen;
 pub mod file_editor;
+pub mod theme_options_screen;
 mod screens;
 
 pub use icons::svg;
@@ -121,6 +122,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "themes.php" => screens::themes(&s),
         "theme-install.php" => packages::theme_install(&s),
         "theme-editor.php" => file_editor::screen(&s, "theme"),
+        "theme-options.php" => theme_options_screen::screen(&s),
         "plugin-editor.php" => file_editor::screen(&s, "plugin"),
         "export.php" => packages::export(&s),
         "nav-menus.php" => appearance::menus_screen(&s),
@@ -190,7 +192,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         m.push(c);
     }
     if s.can("switch_themes") {
-        m.push(item("Appearance", "themes.php", "appearance", vec![("Themes".into(), s.url("themes.php")), ("Add New Theme".into(), s.url("theme-install.php")), ("Theme File Editor".into(), s.url("theme-editor.php")), ("Menus".into(), s.url("nav-menus.php")), ("Widgets".into(), s.url("widgets.php"))]));
+        m.push(item("Appearance", "themes.php", "appearance", vec![("Themes".into(), s.url("themes.php")), ("Theme Options".into(), s.url("theme-options.php")), ("Add New Theme".into(), s.url("theme-install.php")), ("Theme File Editor".into(), s.url("theme-editor.php")), ("Menus".into(), s.url("nav-menus.php")), ("Widgets".into(), s.url("widgets.php"))]));
     }
     if s.can("manage_options") {
         let mut ai_item = item("AI", "ai", "ai", vec![("Chat".into(), s.url("ai")), ("Agents".into(), s.url("ai/agents")), ("Skills".into(), s.url("ai/skills")), ("Changes".into(), s.url("ai/changes"))]);

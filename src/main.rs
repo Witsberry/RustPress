@@ -51,6 +51,7 @@ mod server;
 mod shortcodes;
 mod tailwind;
 mod terms;
+mod theme_options;
 mod themes;
 mod users;
 mod wxr;

@@ -31,6 +31,7 @@ const ADMIN_MAP: &[(&str, &str)] = &[
     ("themes.php", "themes"),
     ("theme-install.php", "themes/new"),
     ("theme-editor.php", "themes/editor"),
+    ("theme-options.php", "themes/options"),
     ("plugin-editor.php", "plugins/editor"),
     ("export.php", "export"),
     ("nav-menus.php", "menus"),

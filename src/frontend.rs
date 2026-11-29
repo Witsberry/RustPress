@@ -670,6 +670,19 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
         }
     }
     c.entry("theme_css").or_insert_with(|| json!(crate::themes::asset_url(app, "style.css")));
+    // Theme options (theme-options.json): `options.*` in templates, colours as CSS variables.
+    let mut options_css = String::new();
+    if let Some(t) = crate::themes::active(app) {
+        let dir = if crate::theme_options::schema(&t.dir).is_some() || t.template.is_empty() { t.dir.clone() } else { app.cfg.themes_dir().join(&t.template) };
+        // The customizer's live preview posts unsaved values; only the administrator sees them.
+        let overrides = (req.method == "POST" && req.post.str("rp_customize") == "1" && current_user_id() > 0 && app.current_user_can("manage_options") && app.verify_nonce(&req.post.str("_wpnonce"), "theme-options", current_user_id(), &crate::app::session_token()))
+            .then(|| crate::theme_options::schema(&dir).map(|s| crate::theme_options::from_form(&s, &req.post)))
+            .flatten();
+        let (opts, css) = crate::theme_options::context_with(app, &dir, &t.slug, overrides);
+        c.insert("options".into(), opts);
+        options_css = css;
+    }
+    c.insert("theme_options_css".into(), json!(options_css));
     // Converted WordPress themes use query loops and widgets anywhere in their templates.
     if crate::themes::active(app).is_some_and(|t| !t.converted.is_empty()) {
         let (recent, _) = app.query_posts(&PostQuery { per_page: 12, ..Default::default() });
@@ -701,7 +714,9 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
             o.insert("title".into(), final_title);
         }
     });
-    c.insert("wp_head".into(), json!(hooks::do_action(app, "wp_head", &[])));
+    let head = hooks::do_action(app, "wp_head", &[]);
+    let head = if options_css.is_empty() { head } else { format!("<style id=\"rp-theme-options\">{options_css}</style>\n{head}") };
+    c.insert("wp_head".into(), json!(head));
     c.insert("wp_body_open".into(), json!(hooks::do_action(app, "wp_body_open", &[])));
     c.insert("wp_footer".into(), json!(hooks::do_action(app, "wp_footer", &[])));
     let ctx_value = hooks::apply_filters(app, "template_context", Value::Object(c), &[json!(template)]);
