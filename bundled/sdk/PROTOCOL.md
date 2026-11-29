@@ -64,6 +64,7 @@ A folder with a classic PHP plugin file (a `Plugin Name:` header comment) needs 
 | `block` | block name | `[attributes, inner HTML, name]` | `result`: rendered HTML |
 | `rest` | – | `[{method, route, params, body, headers}]` | `result`: `{status, data, headers}` |
 | `admin_page` | page slug | `[{method, get, post}]` | `output`: page HTML |
+| `page` | registered path | `[{method, path, params, body, headers}]` | `result`: HTML, or `{status, body, headers}` |
 
 ## Reply
 
@@ -72,6 +73,16 @@ A folder with a classic PHP plugin file (a `Plugin Name:` header comment) needs 
 ```
 
 A non-empty `error` is logged and the hook continues as if the plugin returned nothing.
+
+## Public addresses
+
+A plugin can answer at the site root: `"pages": [{"path": "/sitemap.xml", "methods": ["GET"]}]` in
+describe (SDKs: `wp.registerPage(path, cb)`, `rp_register_page( $path, $cb )`). `{name}` matches one
+path segment and a trailing `*` the rest. Plugin addresses come before the theme's pages, so
+`/sitemap.xml` or `/robots.txt` replace the core's. Core paths (`/rp-admin`, `/rp-json`,
+`/rp-content`, `/rp-login`, `/rp-cron`, `/rp-comments`, `/rp-log`, `/wp-*`) can't be taken, and an
+address already taken by another plugin is refused (both logged). The plugin gets the request
+without the site's login cookies or credentials; it may set its own cookies, not RustPress's.
 
 ## Describe
 

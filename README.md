@@ -356,6 +356,13 @@ needs no manifest; the PHP SDK is prepended automatically and provides `add_filt
 `register_taxonomy`, `register_block_type`, `add_menu_page`/`add_options_page`, `get_option`,
 `update_option`, `get_posts`, `esc_html` & co., `WP_REST_Request`/`WP_REST_Response`/`WP_Error`.
 
+**Plugins can answer at the site root**, like an SEO plugin serving `/sitemap.xml` without a
+file on disk: `rp_register_page( '/sitemap.xml', $callback )` in PHP, `wp.registerPage(path, cb)`
+in JavaScript (`{name}` segments and a trailing `*` match). A plugin's address replaces the
+core's `/sitemap.xml` or `/robots.txt`; core paths (`/rp-admin`, `/rp-json`, `/rp-content`,
+`/rp-login`…) and addresses another plugin already holds are refused. The AI agents list every
+address in use (`list_endpoints`) before adding one, and ask you when the one they need is taken.
+
 ```php
 <?php
 /**
