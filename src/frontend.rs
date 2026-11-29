@@ -366,7 +366,19 @@ pub fn post_card(app: &App, p: &Post, full: bool) -> Value {
     let date = util::parse_mysql(&p.date);
     let password_required = !p.password.is_empty() && !crate::login::post_password_ok(app, p);
     let terms = |tax: &str| -> Value { json!(app.object_terms(p.id, tax).iter().map(|t| json!({"name": t.name, "url": app.term_link(t), "slug": t.slug})).collect::<Vec<_>>()) };
-    let featured = app.featured_image(p.id).map(|a| json!({"url": crate::media::attachment_url(app, &a), "alt": app.post_meta(a.id, "_wp_attachment_image_alt")}));
+    let featured = app.featured_image(p.id).map(|a| {
+        let mut f = json!({"url": crate::media::attachment_url(app, &a), "alt": app.post_meta(a.id, "_wp_attachment_image_alt")});
+        if let Some((set, sizes, w, h)) = crate::media::srcset(app, a.id) {
+            f["srcset"] = json!(set);
+            f["sizes"] = json!(sizes);
+            f["width"] = json!(w);
+            f["height"] = json!(h);
+        }
+        for size in ["thumbnail", "medium", "medium_large", "large"] {
+            f[size] = json!(crate::media::size_url(app, a.id, size));
+        }
+        f
+    });
     let content = if full && !password_required { app.the_content(p) } else { String::new() };
     let excerpt = if password_required {
         "<p>There is no excerpt because this is a protected post.</p>".to_string()

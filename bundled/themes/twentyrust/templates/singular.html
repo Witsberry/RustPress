@@ -10,7 +10,7 @@
     </div>
     {% endif %}
   </header>
-  {% if post.featured_image %}<figure class="post-thumbnail"><img src="{{ post.featured_image.url }}" alt="{{ post.featured_image.alt }}"></figure>{% endif %}
+  {% if post.featured_image %}<figure class="post-thumbnail"><img src="{{ post.featured_image.url }}" alt="{{ post.featured_image.alt }}"{% if post.featured_image.srcset %} srcset="{{ post.featured_image.srcset }}" sizes="(max-width: 760px) 100vw, 760px" width="{{ post.featured_image.width }}" height="{{ post.featured_image.height }}"{% endif %} fetchpriority="high"></figure>{% endif %}
   <div class="entry-content">
     {% if post.password_required %}
     <form action="{{ post.password_action }}" class="post-password-form" method="post">

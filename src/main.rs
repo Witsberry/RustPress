@@ -8,6 +8,7 @@
 //!   rp backup   [FILE]                       every theme and plugin in one zip
 //!   rp import   FILE.xml [--author LOGIN] [--no-attachments]   WordPress export file (WXR)
 //!   rp export-content [FILE.xml] [--content post|page|all]      WordPress export file
+//!   rp media    regenerate                   rebuild image sizes (after changing Settings › Media)
 //!   rp cron     list | run                   scheduled events (rp serve runs them by itself)
 //!   rp option   get NAME | set NAME VALUE
 //!   rp user     create LOGIN EMAIL PASSWORD [ROLE]
@@ -232,6 +233,21 @@ fn main() {
             std::fs::write(&out, wxr::export(&app, &flag(&args, "--content").unwrap_or_else(|| "all".into()))).unwrap_or_else(|e| fail(&e.to_string()));
             println!("Exported content to {out}");
         }
+        "media" => match pos.get(1).map(|s| s.as_str()) {
+            Some("regenerate") => {
+                let (all, _) = app.query_posts(&posts::PostQuery { post_type: vec!["attachment".into()], status: vec!["inherit".into(), "publish".into(), "private".into()], per_page: 1_000_000, ..Default::default() });
+                let images: Vec<_> = all.into_iter().filter(|p| p.mime_type.starts_with("image/")).collect();
+                let mut made = 0;
+                for p in &images {
+                    match media::regenerate(&app, p.id) {
+                        Ok(n) => made += n,
+                        Err(e) => eprintln!("  #{} {}: {e}", p.id, p.title),
+                    }
+                }
+                println!("Regenerated {made} image sizes for {} images.", images.len());
+            }
+            _ => fail("usage: rp media regenerate"),
+        },
         "backup" => {
             // Every theme and plugin in one zip.
             let out = pos.get(1).cloned().unwrap_or_else(|| format!("rustpress-backup-{}.zip", chrono::Utc::now().format("%Y-%m-%d")));

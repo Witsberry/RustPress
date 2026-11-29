@@ -64,6 +64,7 @@ pub fn upload(app: &App, filename: &str, data: &[u8], title: Option<&str>, paren
             meta["width"] = json!(size.width);
             meta["height"] = json!(size.height);
         }
+        meta["sizes"] = make_sizes(app, &dir, &name, data);
     }
     app.set_post_meta(id, "_wp_attachment_metadata", &util::php_serialize(&meta));
     hooks::do_action(app, "add_attachment", &[json!(id)]);
@@ -86,8 +87,182 @@ pub fn metadata(app: &App, id: i64) -> serde_json::Value {
 pub fn delete_files(app: &App, p: &Post) {
     let rel = app.post_meta(p.id, "_wp_attached_file");
     if !rel.is_empty() && !rel.contains("..") {
-        let _ = std::fs::remove_file(app.cfg.uploads_dir().join(rel));
+        let path = app.cfg.uploads_dir().join(&rel);
+        // The generated sizes live next to the original.
+        if let (Some(dir), Some(sizes)) = (path.parent(), metadata(app, p.id)["sizes"].as_object()) {
+            for s in sizes.values() {
+                if let Some(f) = s["file"].as_str().filter(|f| !f.contains('/') && !f.contains("..")) {
+                    let _ = std::fs::remove_file(dir.join(f));
+                }
+            }
+        }
+        let _ = std::fs::remove_file(path);
     }
+}
+
+// ------------------------------------------------------------------ image sizes
+
+/// The registered sizes (name, width, height, crop), from Settings › Media like WordPress.
+pub fn image_sizes(app: &App) -> Vec<(String, u32, u32, bool)> {
+    let n = |k: &str, d: u32| app.opt(k).parse::<u32>().unwrap_or(d);
+    let sizes = vec![
+        ("thumbnail".to_string(), n("thumbnail_size_w", 150), n("thumbnail_size_h", 150), app.opt("thumbnail_crop") != "0"),
+        ("medium".to_string(), n("medium_size_w", 300), n("medium_size_h", 300), false),
+        ("medium_large".to_string(), n("medium_large_size_w", 768), n("medium_large_size_h", 0), false),
+        ("large".to_string(), n("large_size_w", 1024), n("large_size_h", 1024), false),
+    ];
+    sizes.into_iter().filter(|(_, w, h, _)| *w > 0 || *h > 0).collect()
+}
+
+/// Resize an uploaded image into the registered sizes (only sizes smaller than the original),
+/// saved next to it as `name-WxH.ext`. Returns WordPress's `sizes` metadata.
+pub fn make_sizes(app: &App, dir: &std::path::Path, name: &str, data: &[u8]) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    let Some((stem, ext)) = name.rsplit_once('.') else { return json!({}) };
+    let ext = ext.to_ascii_lowercase();
+    let format = match ext.as_str() {
+        "jpg" | "jpeg" => image::ImageFormat::Jpeg,
+        "png" => image::ImageFormat::Png,
+        "webp" => image::ImageFormat::WebP,
+        _ => return json!({}), // GIFs may be animated; SVGs are vectors
+    };
+    // Very large images would need a lot of memory; leave them as they are.
+    if let Ok(sz) = imagesize::blob_size(data) {
+        if sz.width * sz.height > 50_000_000 {
+            return json!({});
+        }
+    }
+    let Ok(img) = image::load_from_memory_with_format(data, format) else { return json!({}) };
+    let (ow, oh) = (img.width(), img.height());
+    let mime = mime_guess::from_ext(&ext).first_or_octet_stream().to_string();
+    for (size, w, h, crop) in image_sizes(app) {
+        let (tw, th) = if crop && w > 0 && h > 0 {
+            if ow <= w && oh <= h {
+                continue;
+            }
+            (w.min(ow), h.min(oh))
+        } else {
+            // Fit inside w×h (0 = no limit), keeping the aspect ratio.
+            let sw = if w > 0 { w as f64 / ow as f64 } else { f64::INFINITY };
+            let sh = if h > 0 { h as f64 / oh as f64 } else { f64::INFINITY };
+            let s = sw.min(sh);
+            if s >= 1.0 {
+                continue;
+            }
+            (((ow as f64) * s).round().max(1.0) as u32, ((oh as f64) * s).round().max(1.0) as u32)
+        };
+        let resized = if crop && w > 0 && h > 0 { img.resize_to_fill(tw, th, image::imageops::FilterType::CatmullRom) } else { img.resize_exact(tw, th, image::imageops::FilterType::CatmullRom) };
+        let file = format!("{stem}-{tw}x{th}.{ext}");
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let ok = match format {
+            image::ImageFormat::Jpeg => resized.to_rgb8().write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 82)).is_ok(),
+            _ => resized.write_to(&mut buf, format).is_ok(),
+        };
+        if ok && std::fs::write(dir.join(&file), buf.get_ref()).is_ok() {
+            out.insert(size, json!({"file": file, "width": tw, "height": th, "mime-type": mime, "filesize": buf.get_ref().len()}));
+        }
+    }
+    serde_json::Value::Object(out)
+}
+
+/// Regenerate the sizes of one attachment (after changing Settings › Media, or for old uploads).
+pub fn regenerate(app: &App, id: i64) -> Result<usize, String> {
+    let rel = app.post_meta(id, "_wp_attached_file");
+    if rel.is_empty() || rel.contains("..") {
+        return Err("No file.".into());
+    }
+    let path = app.cfg.uploads_dir().join(&rel);
+    let data = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let dir = path.parent().ok_or("bad path")?.to_path_buf();
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mut meta = metadata(app, id);
+    if let Some(old) = meta["sizes"].as_object() {
+        for s in old.values() {
+            if let Some(f) = s["file"].as_str().filter(|f| !f.contains('/') && !f.contains("..") && *f != name) {
+                let _ = std::fs::remove_file(dir.join(f));
+            }
+        }
+    }
+    if let Ok(size) = imagesize::blob_size(&data) {
+        meta["width"] = json!(size.width);
+        meta["height"] = json!(size.height);
+    }
+    meta["file"] = json!(rel);
+    let sizes = make_sizes(app, &dir, &name, &data);
+    let n = sizes.as_object().map(|o| o.len()).unwrap_or(0);
+    meta["sizes"] = sizes;
+    app.set_post_meta(id, "_wp_attachment_metadata", &util::php_serialize(&meta));
+    Ok(n)
+}
+
+/// URL of one size of an attachment (falls back to the original).
+pub fn size_url(app: &App, id: i64, size: &str) -> String {
+    let rel = app.post_meta(id, "_wp_attached_file");
+    let meta = metadata(app, id);
+    match (meta["sizes"][size]["file"].as_str(), rel.rsplit_once('/')) {
+        (Some(f), Some((dir, _))) => app.content_url(&format!("uploads/{dir}/{f}")),
+        (Some(f), None) => app.content_url(&format!("uploads/{f}")),
+        _ => app.content_url(&format!("uploads/{rel}")),
+    }
+}
+
+/// wp_calculate_image_srcset(): every stored width of the image, plus a `sizes` hint.
+pub fn srcset(app: &App, id: i64) -> Option<(String, String, u64, u64)> {
+    let meta = metadata(app, id);
+    let (w, h) = (meta["width"].as_u64()?, meta["height"].as_u64()?);
+    let rel = app.post_meta(id, "_wp_attached_file");
+    let dir = rel.rsplit_once('/').map(|(d, _)| format!("{d}/")).unwrap_or_default();
+    let mut list = vec![(w, app.content_url(&format!("uploads/{rel}")))];
+    for (name, s) in meta["sizes"].as_object()? {
+        if name == "thumbnail" && app.opt("thumbnail_crop") != "0" {
+            continue; // cropped thumbnails have a different shape
+        }
+        if let (Some(f), Some(sw)) = (s["file"].as_str(), s["width"].as_u64()) {
+            list.push((sw, app.content_url(&format!("uploads/{dir}{f}"))));
+        }
+    }
+    if list.len() < 2 {
+        return None;
+    }
+    list.sort_by_key(|(w, _)| *w);
+    list.dedup_by_key(|(w, _)| *w);
+    let set = list.iter().map(|(w, u)| format!("{u} {w}w")).collect::<Vec<_>>().join(", ");
+    Some((set, format!("(max-width: {w}px) 100vw, {w}px"), w, h))
+}
+
+/// wp_filter_content_tags(): give content images srcset/sizes, width/height and lazy loading.
+pub fn filter_content_images(app: &App, html: &str) -> String {
+    static IMG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"<img\b[^>]*>"#).unwrap());
+    static ID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"wp-image-(\d+)"#).unwrap());
+    let mut first = true;
+    IMG.replace_all(html, |c: &regex::Captures| {
+        let tag = c[0].to_string();
+        let mut extra = String::new();
+        if !tag.contains("srcset=") {
+            if let Some(id) = ID.captures(&tag).and_then(|m| m[1].parse::<i64>().ok()) {
+                if let Some((set, sizes, w, h)) = srcset(app, id) {
+                    extra.push_str(&format!(" srcset=\"{}\" sizes=\"{}\"", util::esc_attr(&set), sizes));
+                    if !tag.contains("width=") {
+                        extra.push_str(&format!(" width=\"{w}\" height=\"{h}\""));
+                    }
+                }
+            }
+        }
+        // The first image is usually above the fold: load it right away.
+        if !tag.contains("loading=") && !first {
+            extra.push_str(" loading=\"lazy\"");
+        }
+        if !tag.contains("decoding=") {
+            extra.push_str(" decoding=\"async\"");
+        }
+        first = false;
+        if extra.is_empty() {
+            return tag;
+        }
+        let end = if tag.ends_with("/>") { tag.len() - 2 } else { tag.len() - 1 };
+        format!("{}{extra}{}", tag[..end].trim_end(), &tag[end..])
+    })
+    .to_string()
 }
 
 /// Serve a file from rp-content/uploads or a theme folder (what the web server does ).

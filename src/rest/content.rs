@@ -76,7 +76,16 @@ pub fn post_json(app: &App, p: &Post, edit: bool, embed: bool) -> Value {
         v["media_type"] = json!(if p.mime_type.starts_with("image/") { "image" } else { "file" });
         v["mime_type"] = json!(p.mime_type);
         v["source_url"] = json!(crate::media::attachment_url(app, p));
-        v["media_details"] = json!({"width": meta.get("width"), "height": meta.get("height"), "file": meta.get("file"), "filesize": meta.get("filesize"), "sizes": {}});
+        let mut sizes = serde_json::Map::new();
+        for (name, s) in meta["sizes"].as_object().into_iter().flatten() {
+            let mut s = s.clone();
+            s["source_url"] = json!(crate::media::size_url(app, p.id, name));
+            sizes.insert(name.clone(), s);
+        }
+        if !sizes.is_empty() {
+            sizes.insert("full".into(), json!({"file": meta.get("file"), "width": meta.get("width"), "height": meta.get("height"), "mime_type": p.mime_type, "source_url": crate::media::attachment_url(app, p)}));
+        }
+        v["media_details"] = json!({"width": meta.get("width"), "height": meta.get("height"), "file": meta.get("file"), "filesize": meta.get("filesize"), "sizes": sizes});
         v["post"] = if p.parent > 0 { json!(p.parent) } else { Value::Null };
     } else {
         v["content"] = json!({"rendered": if show_content { app.the_content(p) } else { String::new() }, "protected": protected});

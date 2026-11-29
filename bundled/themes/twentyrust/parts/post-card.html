@@ -1,5 +1,5 @@
 <article id="post-{{ p.id }}" class="post-card type-{{ p.type }}{% if p.sticky %} sticky{% endif %}">
-  {% if p.featured_image %}<a class="post-thumbnail" href="{{ p.url }}"><img src="{{ p.featured_image.url }}" alt="{{ p.featured_image.alt }}" loading="lazy"></a>{% endif %}
+  {% if p.featured_image %}<a class="post-thumbnail" href="{{ p.url }}"><img src="{{ p.featured_image.medium_large if p.featured_image.medium_large else p.featured_image.url }}" alt="{{ p.featured_image.alt }}"{% if p.featured_image.srcset %} srcset="{{ p.featured_image.srcset }}" sizes="(max-width: 760px) 100vw, 760px" width="{{ p.featured_image.width }}" height="{{ p.featured_image.height }}"{% endif %} loading="lazy" decoding="async"></a>{% endif %}
   <header class="entry-header">
     {% if p.sticky %}<span class="sticky-badge">Featured</span>{% endif %}
     <h2 class="entry-title"><a href="{{ p.url }}" rel="bookmark">{{ p.title|safe }}</a></h2>

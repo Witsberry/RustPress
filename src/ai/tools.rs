@@ -413,7 +413,7 @@ Context variables:
 - nav: [{title, url, current}] (home + top-level pages)
 - post (singular views): {id, type, slug, status, title (HTML, use |safe), url, content (HTML, |safe), excerpt (|safe),
   date, time, date_iso, modified, author {name, url}, categories [{name,url,slug}], tags [...], comment_count,
-  comments_open, featured_image {url, alt} or none, sticky, password_required, password_action, edit_url}
+  comments_open, featured_image {url, alt, srcset, sizes, width, height, thumbnail, medium, large} or none, sticky, password_required, password_action, edit_url}
 - posts (lists): [post...] without full content; found; pagination {current, total, prev, next}
 - archive: {title, description} on archives; search_query
 - post_nav: {prev {title,url}, next {title,url}} on single posts

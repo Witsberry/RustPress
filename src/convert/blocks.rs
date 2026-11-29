@@ -427,7 +427,7 @@ pub fn render(b: &Block, cx: &mut Ctx) -> String {
             }
             img_style.push(format!("object-fit:{}", b.attrs["scale"].as_str().unwrap_or("cover")));
             img_style.push("width:100%".into());
-            let img = format!("<img src=\"{{{{ post.featured_image.url }}}}\" alt=\"{{{{ post.featured_image.alt }}}}\" style=\"{}\" loading=\"lazy\">", esc_attr(&img_style.join(";")));
+            let img = format!("<img src=\"{{{{ post.featured_image.url }}}}\" alt=\"{{{{ post.featured_image.alt }}}}\"{{% if post.featured_image.srcset %}} srcset=\"{{{{ post.featured_image.srcset }}}}\" sizes=\"{{{{ post.featured_image.sizes }}}}\"{{% endif %}} style=\"{}\" loading=\"lazy\" decoding=\"async\">", esc_attr(&img_style.join(";")));
             let inner = if b.attrs["isLink"].as_bool().unwrap_or(false) { format!("<a href=\"{{{{ post.url }}}}\">{img}</a>") } else { img };
             format!("{{% if post and post.featured_image %}}<figure{}>{inner}</figure>{{% endif %}}", attrs_str(&class, &style))
         }
