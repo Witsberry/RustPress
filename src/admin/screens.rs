@@ -525,7 +525,8 @@ pub fn user_new(s: &Screen) -> Resp {
         if !s.check("create-user") {
             return expired(app);
         }
-        match app.insert_user(&f.str("user_login"), &f.str("email"), &f.str("pass1"), &f.str("role"), "") {
+        let weak = crate::password::problem(&f.str("pass1"), &[&f.str("user_login"), &f.str("email")]);
+        match weak.map(Err).unwrap_or_else(|| app.insert_user(&f.str("user_login"), &f.str("email"), &f.str("pass1"), &f.str("role"), "")) {
             Ok(id) => {
                 app.set_user_meta(id, "first_name", &f.str("first_name"));
                 app.set_user_meta(id, "last_name", &f.str("last_name"));
@@ -544,7 +545,7 @@ pub fn user_new(s: &Screen) -> Resp {
 <tr><th><label for="first_name">First Name</label></th><td><input name="first_name" id="first_name" type="text" class="regular-text" value="{first}"></td></tr>
 <tr><th><label for="last_name">Last Name</label></th><td><input name="last_name" id="last_name" type="text" class="regular-text" value="{last}"></td></tr>
 <tr><th><label for="url">Website</label></th><td><input name="url" id="url" type="url" class="regular-text" value="{url}"></td></tr>
-<tr><th><label for="pass1">Password</label></th><td><input name="pass1" id="pass1" type="text" class="regular-text" value="{pw}" required minlength="8" autocomplete="new-password"></td></tr>
+<tr><th><label for="pass1">Password</label></th><td><input name="pass1" id="pass1" type="password" class="regular-text" value="{pw}" required minlength="8" autocomplete="new-password"><p class="description">A strong password was generated: use the eye to see or copy it, or type your own.</p></td></tr>
 <tr><th><label for="role">Role</label></th><td><select name="role" id="role">{roles}</select></td></tr></table>
 <p class="submit"><button class="button button-primary">Add New User</button></p></form></div>"#,
         nonce = s.nonce_field("create-user"),
@@ -586,8 +587,11 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
             let (p1, p2) = (f.str("pass1"), f.str("pass2"));
             if !p1.is_empty() && p1 != p2 {
                 msg = notice("error", "<strong>Error:</strong> Passwords do not match.");
-            } else if !p1.is_empty() && p1.len() < 8 {
-                msg = notice("error", "<strong>Error:</strong> Please choose a password of at least 8 characters.");
+            } else if let Some(e) = (!p1.is_empty()).then(|| {
+                let u = app.get_user(user_id);
+                crate::password::problem(&p1, &[u.as_ref().map(|u| u.login.as_str()).unwrap_or(""), u.as_ref().map(|u| u.email.as_str()).unwrap_or("")])
+            }).flatten() {
+                msg = notice("error", &format!("<strong>Error:</strong> {}", esc_html(&e)));
             } else {
                 for k in ["first_name", "last_name", "nickname", "description"] {
                     app.set_user_meta(user_id, k, &f.str(k));

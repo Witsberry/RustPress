@@ -208,7 +208,13 @@ fn create_user(app: &App, r: &RestReq) -> Result {
         return Err(err(400, "rest_user_invalid_role", "Sorry, you are not allowed to give users that role."));
     }
     let id = app
-        .insert_user(&r.s("username").unwrap_or_default(), &r.s("email").unwrap_or_default(), &r.s("password").unwrap_or_default(), &role, &r.s("name").unwrap_or_default())
+        .insert_user(&{
+            let pw = r.s("password").unwrap_or_default();
+            if let Some(e) = crate::password::problem(&pw, &[&r.s("username").unwrap_or_default(), &r.s("email").unwrap_or_default()]) {
+                return Err(err(400, "rest_user_weak_password", &e));
+            }
+            r.s("username").unwrap_or_default()
+        }, &r.s("email").unwrap_or_default(), &r.s("password").unwrap_or_default(), &role, &r.s("name").unwrap_or_default())
         .map_err(|e| err(400, "existing_user_login", &e))?;
     for k in ["first_name", "last_name", "nickname", "description"] {
         if let Some(v) = r.s(k) {
@@ -228,6 +234,11 @@ fn update_user(app: &App, r: &RestReq, id: Option<i64>) -> Result {
             return Err(forbidden("Sorry, you are not allowed to edit roles of this user."));
         }
         app.set_user_role(u.id, &role);
+    }
+    if let Some(pw) = r.s("password").filter(|p| !p.is_empty()) {
+        if let Some(e) = crate::password::problem(&pw, &[&u.login, &u.email]) {
+            return Err(err(400, "rest_user_weak_password", &e));
+        }
     }
     app.update_user_fields(u.id, r.s("email").as_deref(), r.s("url").as_deref(), r.s("name").as_deref(), r.s("password").as_deref()).map_err(|e| err(400, "rest_user_invalid", &e))?;
     for k in ["first_name", "last_name", "nickname", "description"] {

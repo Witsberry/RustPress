@@ -81,6 +81,7 @@ mod dbtools;
 mod cache;
 mod brand;
 mod cgi;
+mod password;
 
 use std::path::PathBuf;
 

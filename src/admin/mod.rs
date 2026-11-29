@@ -286,8 +286,9 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
 <div id="adminmenuwrap"><ul id="adminmenu">{menu_html}</ul></div>
 <div id="wpcontent"><div class="wrap-notices">{notices}</div>{body}
 <p style="color:#646970;margin:40px 2px 0;font-size:12px">Thank you for creating with {PRODUCT} {VERSION} · {db}</p></div>
-{admin_footer}</body></html>"#,
+{admin_footer}{pwjs}</body></html>"#,
         admin_footer = hooks::do_action(app, "admin_footer", &[]),
+        pwjs = crate::password::script(),
         fav = crate::brand::favicon_link(),
         logo = crate::brand::logo_img(20),
         dashboard = esc_attr(&s.url("")),
@@ -661,9 +662,10 @@ pub fn install_page(app: &App, req: &Req) -> Resp {
 
 fn install_frame(body: &str) -> Resp {
     Resp::html(format!(
-        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>{PRODUCT} &rsaquo; Installation</title>{}<style>{CSS} body{{padding:0 12px}} .install-wrap h1{{border-bottom:1px solid #dcdcde;padding-bottom:7px;font-size:24px;font-weight:400}}</style></head><body><div class=\"install-wrap\"><div class=\"install-logo\">{}</div>{body}</div></body></html>",
+        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>{PRODUCT} &rsaquo; Installation</title>{}<style>{CSS} body{{padding:0 12px}} .install-wrap h1{{border-bottom:1px solid #dcdcde;padding-bottom:7px;font-size:24px;font-weight:400}}</style></head><body><div class=\"install-wrap\"><div class=\"install-logo\">{}</div>{body}</div>{}</body></html>",
         crate::brand::favicon_link(),
-        crate::brand::logo_img(84)
+        crate::brand::logo_img(84),
+        crate::password::script()
     ))
 }
 

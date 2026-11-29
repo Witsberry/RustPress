@@ -30,7 +30,7 @@ code{background:#f0f0f1;padding:2px 4px;word-break:break-all}
 
 fn page(app: &App, title: &str, body: &str, status: u16) -> Resp {
     let html = format!(
-        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex, nofollow\"><title>{} &lsaquo; {} &#8212; {}</title><style>{LOGIN_CSS}</style>{}{}</head><body class=\"login\"><div id=\"login\"><h1 class=\"login-logo\"><a href=\"{}\" title=\"{}\">{}</a></h1>{body}<p id=\"backtoblog\"><a href=\"{}\">&larr; Go to {}</a></p></div></body></html>",
+        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex, nofollow\"><title>{} &lsaquo; {} &#8212; {}</title><style>{LOGIN_CSS}</style>{}{}</head><body class=\"login\"><div id=\"login\"><h1 class=\"login-logo\"><a href=\"{}\" title=\"{}\">{}</a></h1>{body}<p id=\"backtoblog\"><a href=\"{}\">&larr; Go to {}</a></p></div>{pwjs}</body></html>",
         esc_html(title),
         esc_html(&app.blogname()),
         crate::app::PRODUCT,
@@ -41,6 +41,7 @@ fn page(app: &App, title: &str, body: &str, status: u16) -> Resp {
         crate::brand::logo_img(84),
         esc_attr(&app.home_url("/")),
         esc_html(&app.blogname()),
+        pwjs = crate::password::script(),
     );
     Resp::html(html).with_status(status).header("X-Frame-Options", "SAMEORIGIN").header("Cache-Control", "no-store")
 }
@@ -204,8 +205,8 @@ fn register(app: &App, req: &Req) -> Resp {
         } else {
             vec![]
         };
-        if pass.len() < 8 {
-            error = "<strong>Error:</strong> Please choose a password of at least 8 characters.".into();
+        if let Some(e) = crate::password::problem(&pass, &[&login, &email]) {
+            error = format!("<strong>Error:</strong> {}", util::esc_html(&e));
         } else if let Some(e) = plugin_errors.first() {
             error = format!("<strong>Error:</strong> {}", util::esc_html(e));
         } else {
@@ -283,8 +284,8 @@ fn reset_password(app: &App, req: &Req) -> Resp {
     let mut error = String::new();
     if req.is_post() {
         let (p1, p2) = (req.post.str("pass1"), req.post.str("pass2"));
-        if p1.len() < 8 {
-            error = "Please choose a password of at least 8 characters.".into();
+        if let Some(e) = crate::password::problem(&p1, &[&user.login, &user.email]) {
+            error = e;
         } else if p1 != p2 {
             error = "The passwords do not match.".into();
         } else {

@@ -123,8 +123,8 @@ pub fn install(app: &App, input: &InstallInput) -> Result<i64, String> {
     if input.title.trim().is_empty() {
         return Err("Please provide a site title.".into());
     }
-    if input.admin_password.len() < 8 {
-        return Err("Please choose a password of at least 8 characters.".into());
+    if let Some(e) = crate::password::problem(&input.admin_password, &[&input.admin_user, &input.admin_email, &input.title]) {
+        return Err(e);
     }
     app.db.create_schema()?;
     let url = input.url.trim_end_matches('/').to_string();
