@@ -34,6 +34,9 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
         ("GET", ["conversations"]) => ok(json!(agent::list(app, uid))),
         ("POST", ["conversations"]) => ok(agent::create(app, uid, &r.s("agent").unwrap_or_default()).map_err(bad)?),
         ("GET", ["conversations", id]) => {
+            if crate::cgi::is_cgi() {
+                agent::check_stuck(app, id);
+            }
             let c = own(id)?;
             let after = r.i("after").unwrap_or(0);
             let events: Vec<_> = c["events"].as_array().into_iter().flatten().filter(|e| e["seq"].as_i64().unwrap_or(0) > after).cloned().collect();

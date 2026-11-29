@@ -229,6 +229,10 @@ pub fn install_latest(app: Option<&App>) -> Result<Option<String>, String> {
     }
     let bytes = download(&r)?;
     replace(&bytes, &r.version)?;
+    // FastCGI processes of this site finish their requests and start again on the new program.
+    if let Some(a) = app {
+        crate::cgi::bump_state(a);
+    }
     Ok(Some(r.version))
 }
 
@@ -292,6 +296,13 @@ pub fn cli(root: &Path, check_only: bool) {
     let bytes = download(&r).unwrap_or_else(|e| crate::fail(&e));
     let exe = replace(&bytes, &r.version).unwrap_or_else(|e| crate::fail(&e));
     println!("Installed RustPress {} at {}.", r.version, exe.display());
+    // A site served through CGI/FastCGI: its processes start again on the new program.
+    if let Ok(cfg) = crate::config::Config::load_or_create(root) {
+        let state = cfg.content_path().join("cache").join("state");
+        if state.parent().is_some_and(|d| d.is_dir()) {
+            let _ = std::fs::write(&state, b"");
+        }
+    }
     if cfg!(windows) {
         println!("Restart the RustPress service to start using it.");
         return;

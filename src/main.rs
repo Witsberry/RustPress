@@ -15,6 +15,8 @@
 //!   rp user     create LOGIN EMAIL PASSWORD [ROLE] | app-password LOGIN NAME
 //!   rp cache    status | flush               the cache (memory, or Redis/Valkey/Memcached from cache_url)
 //!   rp db       schema [TABLE] | optimize [--revisions N] [--dry-run] | plugin-data SLUG [--remove] | leftovers
+//!   rp cgi      [--fcgi-listen ADDR]          run under a web server: FastCGI (mod_fcgid, LiteSpeed, nginx, Caddy) or CGI
+//!   rp cgi-setup --public DIR                  write .htaccess and the start script for shared hosting
 //!   rp cleanup  [--dry-run]                  clear stale AI workspace files, old backups, trash (runs daily by itself)
 //!   rp version                               print the version
 //!   rp update   [--check]                    install the latest release; running servers switch over without downtime
@@ -78,6 +80,7 @@ mod headless;
 mod dbtools;
 mod cache;
 mod brand;
+mod cgi;
 
 use std::path::PathBuf;
 
@@ -130,11 +133,27 @@ fn main() {
         Ok(c) => c,
         Err(e) => fail(&e.to_string()),
     };
-    let listen = flag(&args, "--listen").unwrap_or_else(|| cfg.listen.clone());
+    // --listen, then $RP_LISTEN, then $PORT (container platforms: all interfaces), then the config.
+    let listen = flag(&args, "--listen")
+        .or_else(|| std::env::var("RP_LISTEN").ok().filter(|l| !l.is_empty()))
+        .or_else(|| std::env::var("PORT").ok().filter(|p| p.parse::<u16>().is_ok()).map(|p| format!("0.0.0.0:{p}")))
+        .unwrap_or_else(|| cfg.listen.clone());
     if has(&args, "--safe-mode") {
         safe_mode::enable_global();
     }
-    if let Err(e) = cache::init(&cfg.cache_url, &cfg.secret_key) {
+    // Under a web server (CGI/FastCGI) several processes share one cache: files unless a cache
+    // server is configured. Commands on such a site use the same files, so their changes (a
+    // scheduled post published by `rp cron run`) reach the cached pages too.
+    let mut cgi_mode = (cmd == "cgi").then(|| cgi::detect(flag(&args, "--fcgi-listen")).unwrap_or_else(|e| fail(&e)));
+    let file_cache = cfg.content_path().join("cache").join("objects");
+    let cache_url = if !cfg.cache_url.is_empty() {
+        cfg.cache_url.clone()
+    } else if cgi_mode.is_some() || (cmd != "serve" && file_cache.is_dir()) {
+        format!("file://{}", file_cache.display())
+    } else {
+        String::new()
+    };
+    if let Err(e) = cache::init(&cache_url, &cfg.secret_key) {
         fail(&format!("cache_url: {e}"));
     }
     let app = match app::App::new(cfg) {
@@ -155,12 +174,43 @@ fn main() {
                 println!("{} {}", if dry { "Would free" } else { "Freed" }, housekeeping::human(r.bytes));
             }
         }
+        "cgi-setup" => {
+            let public = flag(&args, "--public").unwrap_or_else(|| fail("usage: rp cgi-setup --public /path/to/public_html [--force]"));
+            match cgi::setup(&app, std::path::Path::new(&public), has(&args, "--force")) {
+                Ok(lines) => {
+                    for l in lines {
+                        println!("{l}");
+                    }
+                    println!("Next: open your site's address to finish the setup wizard. Details: HOSTING.md › Shared hosting.");
+                }
+                Err(e) => fail(&e),
+            }
+        }
+        // Background work after a CGI response (started by `rp cgi`, detached).
+        "cgi-tick" => cgi::background(&app),
+        "ai-run" => {
+            let id = pos.get(1).cloned().unwrap_or_else(|| fail("usage: rp ai-run CONVERSATION --user ID"));
+            let user = flag(&args, "--user").and_then(|u| u.parse().ok()).unwrap_or_else(|| fail("--user ID is needed"));
+            ai::set_app(&app);
+            if let Err(e) = ai::agent::run_worker(&app, &id, user) {
+                fail(&e);
+            }
+        }
+        "cgi" => match cgi_mode.take() {
+            Some(cgi::Mode::Cgi) => cgi::run_cgi(&app),
+            Some(mode) => {
+                if let Err(e) = cgi::run_fastcgi(&app, mode) {
+                    fail(&e);
+                }
+            }
+            None => unreachable!(),
+        },
         "serve" => {
             let rt = tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads(64).build().unwrap();
             ai::init(&app);
             headless::register(&app);
             cron::start(app.clone());
-            if let Err(e) = rt.block_on(server::serve(app.clone(), &listen, flag(&args, "--listen").is_some())) {
+            if let Err(e) = rt.block_on(server::serve(app.clone(), &listen, flag(&args, "--listen").is_some() || std::env::var_os("RP_LISTEN").is_some() || std::env::var_os("PORT").is_some())) {
                 fail(&format!("server error: {e}"));
             }
         }
@@ -261,7 +311,7 @@ fn main() {
             }
         },
         "cron" => match pos.get(1).map(|s| s.as_str()) {
-            Some("run") => println!("Ran {} due event(s).", cron::run_due(&app)),
+            Some("run") => println!("Ran {} due event(s).", cgi::cron_job(&app)),
             _ => {
                 for e in cron::list(&app) {
                     println!("{:<12} {:<40} {:<11} {}", cron::relative(e.timestamp), e.hook, e.schedule.as_deref().unwrap_or("once"), e.args);

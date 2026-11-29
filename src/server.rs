@@ -138,7 +138,7 @@ async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<Socke
     // Behind a trusted reverse proxy (`trusted_proxies`, default this machine), the visitor is the
     // address the proxy added last to X-Forwarded-For. From anyone else the header is ignored.
     let peer = addr.ip().to_canonical();
-    let trusted = app.cfg.trusted_proxies.iter().any(|p| p.parse::<std::net::IpAddr>().is_ok_and(|ip| ip == peer));
+    let trusted = crate::util::ip_trusted(&app.cfg.trusted_proxies, peer);
     let forwarded = trusted.then(|| headers.get("x-forwarded-for").and_then(|v| v.rsplit(',').next()).map(|v| v.trim().to_string())).flatten();
     let remote = forwarded.filter(|v| v.parse::<std::net::IpAddr>().is_ok()).unwrap_or_else(|| addr.ip().to_string());
     let resp = tokio::task::spawn_blocking(move || {
@@ -204,6 +204,14 @@ static HANDOVER: tokio::sync::Notify = tokio::sync::Notify::const_new();
 /// Restart the server in place (same program, same arguments) without refusing any request:
 /// used when the setup wizard changes the database and after an update from the admin.
 pub fn restart_soon() {
+    // Under a web server there's no listening socket to hand over: mark the state, and FastCGI
+    // processes finish their requests and are started anew (CGI starts fresh every request).
+    if crate::cgi::is_cgi() {
+        if let Some(app) = crate::ai::app_ref() {
+            crate::cgi::bump_state(&app);
+        }
+        return;
+    }
     #[cfg(unix)]
     {
         let _ = std::thread::spawn(|| {

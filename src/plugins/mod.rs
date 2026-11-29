@@ -238,6 +238,7 @@ pub struct PluginManager {
 impl PluginManager {
     pub fn new(cfg: &Config) -> PluginManager {
         process::init_php(cfg.php_binary.as_deref());
+        wasm::set_cache_dir(cfg.content_path().join("cache").join("wasm"));
         PluginManager {
             plugins_dir: cfg.plugins_dir(),
             sdk_dir: cfg.root.join("sdk"),
@@ -303,6 +304,7 @@ impl PluginManager {
                 let entry = m.entry.clone().unwrap_or_else(|| "plugin.js".into());
                 Ok(Runtime::Wasm(wasm::WasmPlugin::load_js(&self.engine, &info.dir.join(entry))?))
             }
+            "http" if crate::cgi::is_plain() => Err("This plugin is a service that has to keep running (runtime \"http\"); under plain CGI nothing keeps running between requests. Use FastCGI or `rp serve`, or a JavaScript (\"js\") version of the plugin.".into()),
             "http" => Ok(Runtime::Http(process::HttpPlugin::start(info, &self.sdk_dir, self.timeout)?)),
             "stdio" | "" => {
                 // PHP plugins stay running in the background (PHP's built-in server) and are
@@ -323,8 +325,20 @@ impl PluginManager {
 
     /// Start a plugin, ask what it wants and register it. Used on boot and on activation.
     fn load(&self, app: &App, info: PluginInfo) -> Result<(), String> {
+        // Under plain CGI (a new process per request) a plugin's registrations are kept on disk
+        // and reused until its files change, instead of asking the plugin on every request.
+        let stamp = crate::cgi::is_plain().then(|| describe_stamp(&info));
         let runtime = self.start(&info)?;
         let slug = info.slug.clone();
+        if let Some(stamp) = &stamp {
+            if let Some(d) = read_describe_cache(app, &slug, stamp) {
+                let loaded = Arc::new(Loaded { info, runtime, token: crate::util::random_token(40) });
+                self.active.write().insert(slug.clone(), loaded);
+                register(app, &slug, d);
+                self.errors.write().remove(&slug);
+                return Ok(());
+            }
+        }
         let loaded = Arc::new(Loaded { info, runtime, token: crate::util::random_token(40) });
         self.active.write().insert(slug.clone(), loaded);
         let reply = match self.call(app, &slug, "describe", "", &[]) {
@@ -334,10 +348,14 @@ impl PluginManager {
                 return Err(format!("describe failed: {e}"));
             }
         };
-        let d: Describe = serde_json::from_value(reply.result.unwrap_or(json!({}))).map_err(|e| {
+        let raw = reply.result.unwrap_or(json!({}));
+        let d: Describe = serde_json::from_value(raw.clone()).map_err(|e| {
             self.unload(app, &slug);
             format!("describe returned an unexpected shape: {e}")
         })?;
+        if let Some(stamp) = &stamp {
+            write_describe_cache(app, &slug, stamp, &raw);
+        }
         register(app, &slug, d);
         self.errors.write().remove(&slug);
         Ok(())
@@ -403,6 +421,7 @@ impl PluginManager {
         list.dedup();
         app.update_option_json("active_plugins", &json!(list));
         crate::dbtools::note_plugin(app, slug);
+        crate::cgi::bump_state(app);
         hooks::do_action(app, "activated_plugin", &[json!(slug)]);
         Ok(())
     }
@@ -417,6 +436,7 @@ impl PluginManager {
         list.retain(|s| s != slug);
         app.update_option_json("active_plugins", &json!(list));
         hooks::do_action(app, "deactivated_plugin", &[json!(slug)]);
+        crate::cgi::bump_state(app);
     }
 
     /// A plugin as a zip (`slug/…`), for download, backup or another site.
@@ -438,6 +458,7 @@ impl PluginManager {
             return Err(format!("This plugin is required by {}, so it can't be deleted.", deps.into_iter().map(|(n, _)| n).collect::<Vec<_>>().join(", ")));
         }
         let info = self.find(app, slug).ok_or("Plugin not found.")?;
+        crate::cgi::bump_state(app);
         if info.dir == self.plugins_dir {
             std::fs::remove_file(self.plugins_dir.join(format!("{slug}.php"))).map_err(|e| e.to_string())
         } else {
@@ -866,6 +887,64 @@ pub fn write_bundled_plugins(app: &App) {
 }
 
 /// The SDK is refreshed on every start so it always matches the running core.
+/// What a plugin's registrations depend on: its files (names, sizes, times), the SDK and this
+/// version of RustPress.
+fn describe_stamp(info: &PluginInfo) -> String {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(env!("CARGO_PKG_VERSION"));
+    for (path, _) in BUNDLED_SDK {
+        h.update(path);
+    }
+    let mut files: Vec<(String, u64, u128)> = Vec::new();
+    let mut stack = vec![info.dir.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            if files.len() > 5000 {
+                break;
+            }
+            let p = e.path();
+            let Ok(m) = e.metadata() else { continue };
+            if m.is_dir() {
+                if !e.file_name().to_string_lossy().starts_with('.') && e.file_name() != "node_modules" {
+                    stack.push(p);
+                }
+            } else {
+                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+                files.push((p.to_string_lossy().to_string(), m.len(), t));
+            }
+        }
+    }
+    files.sort();
+    for (p, l, t) in files {
+        h.update(format!("{p}|{l}|{t}\n"));
+    }
+    hex::encode(h.finalize())
+}
+
+fn describe_cache_path(app: &App, slug: &str) -> std::path::PathBuf {
+    app.cfg.content_path().join("cache").join("plugins").join(format!("{slug}.json"))
+}
+
+fn read_describe_cache(app: &App, slug: &str, stamp: &str) -> Option<Describe> {
+    let v: Value = serde_json::from_slice(&std::fs::read(describe_cache_path(app, slug)).ok()?).ok()?;
+    if v["stamp"] != stamp {
+        return None;
+    }
+    serde_json::from_value(v["describe"].clone()).ok()
+}
+
+fn write_describe_cache(app: &App, slug: &str, stamp: &str, describe: &Value) {
+    let p = describe_cache_path(app, slug);
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, json!({"stamp": stamp, "describe": describe}).to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &p);
+    }
+}
+
 pub fn ensure_bundled(app: &App) {
     for (path, text) in BUNDLED_SDK {
         let dest = app.cfg.root.join(path);

@@ -161,10 +161,26 @@ pub fn recover_interrupted(app: &App) {
 }
 
 pub fn is_running(id: &str) -> bool {
-    RUNNING.lock().contains_key(id)
+    if RUNNING.lock().contains_key(id) {
+        return true;
+    }
+    // A worker process (CGI/FastCGI hosting) holds its chat's lock while it runs.
+    crate::ai::app_ref().is_some_and(|app| crate::cgi::try_lock(&worker_file(&app, id, "lock")).is_none())
+}
+
+/// `rp-content/ai/running/<id>.lock` (held by a worker) and `.stop` (asks it to stop).
+fn worker_file(app: &App, id: &str, ext: &str) -> std::path::PathBuf {
+    crate::ai::ai_dir(app).join("running").join(format!("{}.{ext}", id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect::<String>()))
 }
 
 pub fn cancel(id: &str) -> bool {
+    if let Some(app) = crate::ai::app_ref() {
+        if crate::cgi::try_lock(&worker_file(&app, id, "lock")).is_none() {
+            let p = worker_file(&app, id, "stop");
+            let _ = std::fs::write(p, b"");
+            return true;
+        }
+    }
     let child = CHILDREN.lock().get(id).cloned();
     if let Some(c) = child {
         cancel(&c);
@@ -178,6 +194,9 @@ pub fn cancel(id: &str) -> bool {
 
 /// Send a message and start the agent in the background.
 pub fn send(app: &AppRef, id: &str, user: i64, text: &str) -> Result<(), String> {
+    if crate::cgi::is_plain() {
+        return Err("AI agents need RustPress to keep running, and on this host it runs as plain CGI (a new program for every request), so a chat would stop as soon as the page loads. Run RustPress with FastCGI or `rp serve`, or build with the agents on your own computer and import the result here (Plugins/Themes › Upload). See HOSTING.md › Shared hosting.".into());
+    }
     let text = text.trim();
     if text.is_empty() {
         return Err("Write a message first.".into());
@@ -190,6 +209,9 @@ pub fn send(app: &AppRef, id: &str, user: i64, text: &str) -> Result<(), String>
         return Err("This conversation belongs to someone else.".into());
     }
     let agent = ai::agent(app, c["agent"].as_str().unwrap_or("")).ok_or("This chat's agent was deleted. Start a new chat.")?;
+    if is_running(id) {
+        return Err("The agent is still working. Wait for it or press Stop.".into());
+    }
     let flag = Arc::new(AtomicBool::new(false));
     {
         let mut r = RUNNING.lock();
@@ -211,6 +233,18 @@ pub fn send(app: &AppRef, id: &str, user: i64, text: &str) -> Result<(), String>
         }
         c["status"] = json!("running");
     });
+    // Under a web server (CGI/FastCGI) the request's process may end with the page, or the next
+    // poll may reach another process: the turn runs in its own background process.
+    if crate::cgi::is_cgi() {
+        RUNNING.lock().remove(id);
+        return spawn_worker(app, id, user).map_err(|e| {
+            update(app, id, |c| {
+                push_event(c, "error", &format!("Could not start the agent: {e}"), json!({}));
+                c["status"] = json!("error");
+            });
+            e
+        });
+    }
     let app = app.clone();
     let id = id.to_string();
     std::thread::spawn(move || {
@@ -232,6 +266,86 @@ pub fn send(app: &AppRef, id: &str, user: i64, text: &str) -> Result<(), String>
         RUNNING.lock().remove(&id);
     });
     Ok(())
+}
+
+/// Start `rp ai-run` for this chat, detached from the request (its own session, no inherited
+/// request data in its environment).
+fn spawn_worker(app: &AppRef, id: &str, user: i64) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(crate::update::current_exe());
+    cmd.args(["ai-run", id, "--user", &user.to_string(), "--root"]).arg(&app.cfg.root);
+    cmd.env_clear();
+    for (k, v) in std::env::vars() {
+        if ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TZ", "USER"].contains(&k.as_str()) || k.starts_with("RP_") {
+            cmd.env(k, v);
+        }
+    }
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe; nothing else runs between fork and exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// `rp ai-run ID --user N`: one turn of a chat, in its own process (CGI/FastCGI hosting).
+pub fn run_worker(app: &AppRef, id: &str, user: i64) -> Result<(), String> {
+    let Some(_lock) = crate::cgi::try_lock(&worker_file(app, id, "lock")) else {
+        return Err("This chat is already running.".into());
+    };
+    let stop = worker_file(app, id, "stop");
+    let _ = std::fs::remove_file(&stop);
+    let c = load(app, id).ok_or("No such conversation.")?;
+    let agent = ai::agent(app, c["agent"].as_str().unwrap_or("")).ok_or("This chat's agent was deleted.")?;
+    let flag = Arc::new(AtomicBool::new(false));
+    RUNNING.lock().insert(id.to_string(), flag.clone());
+    // Stop asked from another process: a file appears.
+    {
+        let (flag, stop) = (flag.clone(), stop.clone());
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if stop.exists() {
+                flag.store(true, Ordering::SeqCst);
+                return;
+            }
+        });
+    }
+    crate::app::set_ctx(crate::app::RequestCtx { user_id: user, is_admin: true, ..Default::default() });
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(app, id, user, &agent, &flag)));
+    let err = match res {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(e),
+        Err(_) => Some("The agent stopped unexpectedly.".to_string()),
+    };
+    update(app, id, |c| {
+        if let Some(e) = &err {
+            push_event(c, "error", e, json!({}));
+        }
+        c["status"] = json!(if err.is_some() { "error" } else { "idle" });
+        c["activity"] = json!("");
+        c["draft"] = json!("");
+    });
+    RUNNING.lock().remove(id);
+    let _ = std::fs::remove_file(&stop);
+    Ok(())
+}
+
+/// A chat marked running whose run is gone (its process was stopped): say so, so it can go on.
+pub fn check_stuck(app: &App, id: &str) {
+    if load(app, id).is_some_and(|c| c["status"] == "running") && !is_running(id) {
+        update(app, id, |c| {
+            if c["status"] == "running" {
+                c["status"] = json!("idle");
+                push_event(c, "status", "Stopped: the agent's process ended before it finished (the host may limit background work). Send a message to continue.", json!({}));
+            }
+        });
+    }
 }
 
 pub fn system_prompt(app: &App, agent: &Agent) -> String {

@@ -194,6 +194,8 @@ pub fn run_due(app: &App) -> usize {
             Some(g) => g,
             None => return 0, // another run is in progress
         };
+        // …or in another process (several FastCGI processes, a cron job, a worker).
+        let Some(_file_lock) = crate::cgi::try_lock(&app.cfg.content_path().join("cache").join("cron.lock")) else { return 0 };
         let t = now();
         let mut cron = load(app);
         let due: Vec<Event> = list_from(&cron).into_iter().filter(|e| e.timestamp <= t).take(100).collect();
