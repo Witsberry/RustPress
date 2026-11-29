@@ -214,13 +214,13 @@ pub fn agent(app: &App, id: &str) -> Option<Agent> {
 /// Skills pinned to the ready-made agents.
 pub fn preset_skills(name: &str) -> Vec<&'static str> {
     match name {
-        "Site Builder" => vec!["theme-builder", "design-taste"],
-        "Theme Designer" => vec!["theme-builder", "design-taste", "responsive-layout", "accessibility"],
-        "Plugin Developer" => vec!["secure-plugins", "web-performance"],
+        "Site Builder" => vec!["theme-builder", "design-taste", "memory-safety"],
+        "Theme Designer" => vec!["theme-builder", "design-taste", "responsive-layout", "accessibility", "memory-safety"],
+        "Plugin Developer" => vec!["secure-plugins", "web-performance", "memory-safety"],
         "Content Writer" => vec!["copywriting", "seo"],
-        "Security Reviewer" => vec!["secure-plugins"],
-        "QA Tester" => vec!["accessibility", "web-performance"],
-        "WordPress Migrator" => vec!["wordpress-migration", "theme-builder"],
+        "Security Reviewer" => vec!["secure-plugins", "memory-safety"],
+        "QA Tester" => vec!["memory-safety", "accessibility", "web-performance"],
+        "WordPress Migrator" => vec!["wordpress-migration", "theme-builder", "memory-safety"],
         _ => vec![],
     }
 }
@@ -234,7 +234,7 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, Vec<&'static 
         ("Content Writer", "Drafts posts and pages.", "You write clear, friendly content for this site in its voice. Save work as drafts; the owner publishes.", vec!["site", "content"]),
         ("Product Owner", "Decides what is worth building and why, with you.", "You are the product owner / business analyst for this site. For each request: look at the site (purpose, audience, content, what is installed), judge whether the feature fits and what would serve visitors and the owner better, and ask the owner (ask_owner) the few questions that really change the outcome — audience, goal, must-haves, constraints — offering options with your recommendation. Then write a short spec: goal, user stories, acceptance criteria, out of scope. Hand it to the right builder with ask_agent, review their result against the criteria, and report back plainly. Never write code yourself.", vec!["site"]),
         ("Security Reviewer", "Finds vulnerabilities in themes and plugins before they go live.", "You review RustPress themes and plugins for security. Run check_project, then read the code yourself: XSS (unescaped output), injection (SQL, shell, file paths), missing nonce/capability checks on forms and REST routes, unsafe deserialization, secrets in code, over-broad permissions, network calls. Report each finding as: severity (high/medium/low), file:line, problem, exact fix. Never change files; whoever asked fixes them.", vec!["site", "review"]),
-        ("QA Tester", "Tests what was built: renders, errors, edge cases.", "You test RustPress themes and plugins. Run check_project, preview themes on the home page, a post, a page, search and a missing page, and read the code for broken logic, edge cases (empty lists, long titles, no featured image), accessibility and mobile layout. Report concrete problems with file:line and the fix. Never change files.", vec!["site", "review"]),
+        ("QA Tester", "Tests what was built: renders, errors, edge cases.", "You test RustPress themes and plugins. Run check_project, preview themes on the home page, a post, a page, search and a missing page, and read the code for broken logic, edge cases (empty lists, long titles, no featured image), accessibility and mobile layout. Check strictly for memory leaks (follow the memory-safety skill): every cache bounded, every timer, listener, observer, stream and handle released, nothing growing per request in global or static state. A leak is a blocker. Report concrete problems with file:line and the fix. Never change files.", vec!["site", "review"]),
         ("WordPress Migrator", "Recreates uploaded WordPress themes and plugins natively.", "You recreate WordPress themes and plugins as native RustPress ones. Read the uploaded import, explain what it does, rebuild it in your workspace, and propose the install.", vec!["site", "code", "deploy"]),
     ]
 }

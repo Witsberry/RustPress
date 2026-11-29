@@ -75,6 +75,80 @@ fn lint(cmd: &str, args: &[&str], file: &Path) -> Option<String> {
     }
 }
 
+/// Memory-leak patterns (see the memory-safety skill). Plugins keep running between requests, so
+/// state that only grows is a blocker there; in theme scripts it lives for one page view.
+fn leaks(rel: &str, ext: &str, text: &str, kind: &str) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let line_of = |needle: &str| text.lines().position(|l| l.contains(needle)).map(|i| i + 1).unwrap_or(0);
+    let grow_sev = if kind == "plugin" { "high" } else { "medium" };
+    let mut push = |sev: &'static str, line: usize, msg: String| out.push(Finding { severity: sev, file: rel.to_string(), line, message: format!("Memory leak: {msg}") });
+    match ext {
+        "js" | "mjs" | "cjs" => {
+            if text.contains("setInterval(") && !text.contains("clearInterval(") {
+                push("medium", line_of("setInterval("), "setInterval is never cleared. Keep the id and clearInterval it when the work or the page part goes away (one interval per service, never one per request).".into());
+            }
+            for obs in ["IntersectionObserver", "MutationObserver", "ResizeObserver", "PerformanceObserver"] {
+                if text.contains(&format!("new {obs}")) && !text.contains(".disconnect(") {
+                    push("medium", line_of(&format!("new {obs}")), format!("{obs} is never disconnected. Call observer.disconnect() (or unobserve) when done."));
+                }
+            }
+            if text.contains("createObjectURL(") && !text.contains("revokeObjectURL(") {
+                push("low", line_of("createObjectURL("), "object URLs are never revoked. Call URL.revokeObjectURL() when the URL is no longer shown.".into());
+            }
+            let decl = Regex::new(r"^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:new\s+(?:Map|Set|WeakRef)\s*\(\s*\)|\[\s*\]|\{\s*\})\s*;?\s*$").unwrap();
+            for (i, l) in text.lines().enumerate() {
+                let Some(c) = decl.captures(l) else { continue };
+                let n = regex::escape(&c[1]);
+                let grows = Regex::new(&format!(r"\b{n}\s*(?:\.(?:set|add|push|unshift)\s*\(|\[[^\]]+\]\s*=[^=])")).unwrap().is_match(text);
+                let trimmed = Regex::new(&format!(r"\b{n}\s*(?:\.(?:delete|clear|shift|pop|splice)\s*\(|\.(?:size|length)\s*(?:>|>=|===?)|\.length\s*=)|\bdelete\s+{n}\[")).unwrap().is_match(text);
+                // Reassigning it (a reset) also bounds it; the declaration itself doesn't count.
+                let reset = Regex::new(&format!(r"\b{n}\s*=[^=>]")).unwrap().find_iter(text).count() > 1;
+                let shrinks = trimmed || reset;
+                if grows && !shrinks {
+                    push(grow_sev, i + 1, format!("`{}` is a module-level collection that only grows. Bound it (a maximum size with eviction, e.g. drop the oldest entry) or keep the data in request scope.", &c[1]));
+                }
+            }
+        }
+        "php" => {
+            let decl = Regex::new(r"static\s+\$(\w+)\s*=\s*(?:array\(\s*\)|\[\s*\])").unwrap();
+            for c in decl.captures_iter(text) {
+                let n = &c[1];
+                let grows = Regex::new(&format!(r"\${n}\s*\[[^\]]*\]\s*=[^=>]")).unwrap().is_match(text);
+                let bounded = text.contains(&format!("count(${n})")) || text.contains(&format!("array_shift(${n})")) || text.contains(&format!("unset(${n}")) || text.contains(&format!("array_slice(${n}"));
+                if grows && !bounded {
+                    push(grow_sev, line_of(&format!("${n}")), format!("static `${n}` keeps growing. PHP plugins stay loaded between requests, so cap it (`if (count(${n}) > 500) array_shift(${n});`) or don't keep it static."));
+                }
+            }
+            if Regex::new(r#"\$GLOBALS\s*\[\s*['"]\w+['"]\s*\]\s*\[\s*\]\s*="#).unwrap().is_match(text) {
+                push(grow_sev, line_of("$GLOBALS"), "appends to a $GLOBALS array, which survives between requests in RustPress. Keep request data local.".into());
+            }
+            if text.contains("fopen(") && !text.contains("fclose(") {
+                push("low", line_of("fopen("), "fopen() without fclose(). Close every handle, on error paths too.".into());
+            }
+        }
+        "py" => {
+            for pat in ["lru_cache(maxsize=None)", "@cache\n", "@functools.cache\n"] {
+                let needle = pat.trim_end_matches("\n");
+                if (pat.ends_with("\n") && text.lines().any(|l| l.trim() == needle)) || (!pat.ends_with("\n") && text.contains(needle)) {
+                    push(grow_sev, line_of(needle), format!("`{needle}` caches without a limit. Use lru_cache(maxsize=N) with a real N."));
+                }
+            }
+            let decl = Regex::new(r"^([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:\[\s*\]|\{\s*\}|dict\(\)|list\(\)|set\(\))\s*$").unwrap();
+            for (i, l) in text.lines().enumerate() {
+                let Some(c) = decl.captures(l) else { continue };
+                let n = regex::escape(&c[1]);
+                let grows = Regex::new(&format!(r"\b{n}\s*(?:\.(?:append|add|extend|update|setdefault)\s*\(|\[[^\]]+\]\s*=[^=])")).unwrap().is_match(text);
+                let shrinks = Regex::new(&format!(r"\b{n}\s*\.(?:pop|popitem|clear|remove|discard)\s*\(|\bdel\s+{n}\[|len\(\s*{n}\s*\)")).unwrap().is_match(text);
+                if grows && !shrinks {
+                    push(grow_sev, i + 1, format!("module-level `{}` only grows. Bound it or keep the data per request.", &c[1]));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 pub fn check_dir(dir: &Path, kind: &str) -> Report {
     let files = workspace::walk(dir, 2000);
     let compiled: Vec<(&[&str], Regex, &str, &str)> = rules().into_iter().filter_map(|(e, p, s, m)| Regex::new(p).ok().map(|r| (e, r, s, m))).collect();
@@ -120,6 +194,9 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
                 }
             }
         }
+        if !rel.contains("node_modules/") && !rel.contains("vendor/") {
+            findings.extend(leaks(rel, &ext, &text, kind));
+        }
         if ext == "php" && kind == "plugin" && text.contains("Plugin Name:") && !text.contains("Permissions:") {
             findings.push(Finding { severity: "medium", file: rel.clone(), line: 0, message: "No Permissions header: the plugin gets full access. Declare only what it needs.".into() });
         }
@@ -163,9 +240,15 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("p.php"), "<?php\n/**\n * Plugin Name: X\n */\necho $_GET['q'];\neval($x);\n").unwrap();
         std::fs::write(d.join("a.js"), "el.innerHTML = location.hash;\n").unwrap();
+        std::fs::write(d.join("svc.js"), "const seen = new Map();\nconst ok = new Map();\nexport function h(r) { seen.set(r.id, r); ok.set(r.id, 1); if (ok.size > 100) ok.delete(ok.keys().next().value); }\nsetInterval(tick, 1000);\n").unwrap();
+        std::fs::write(d.join("cache.php"), "<?php\nfunction c($k) { static $memo = []; $memo[$k] = time(); return $memo[$k]; }\n").unwrap();
+        std::fs::write(d.join("m.py"), "from functools import lru_cache\nhits = []\n@lru_cache(maxsize=None)\ndef f(x):\n    hits.append(x)\n    return x\n").unwrap();
         let r = super::check_dir(&d, "plugin");
         let t = r.text();
         assert!(t.contains("eval()") && t.contains("XSS") && t.contains("Permissions") && t.contains("AGENTS.md"), "{t}");
+        // Leaks: the unbounded map, the static PHP array, the uncapped cache and list, the timer.
+        assert!(t.contains("`seen` is a module-level collection") && !t.contains("`ok` is a module-level"), "{t}");
+        assert!(t.contains("static `$memo`") && t.contains("lru_cache(maxsize=None)") && t.contains("module-level `hits`") && t.contains("setInterval is never cleared"), "{t}");
         let _ = std::fs::remove_dir_all(d);
     }
 }
