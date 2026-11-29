@@ -134,6 +134,22 @@ pub struct Describe {
     /// Public addresses at the site root, e.g. {"path": "/sitemap.xml", "methods": ["GET"]}.
     #[serde(default)]
     pub pages: Vec<PageDecl>,
+    /// Tools for the site's AI agents and MCP clients.
+    #[serde(default)]
+    pub ai_tools: Vec<AiToolDecl>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct AiToolDecl {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub input_schema: Option<Value>,
+    #[serde(default)]
+    pub risk: String,
+    #[serde(default)]
+    pub ability: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -573,6 +589,22 @@ fn register(app: &App, slug: &str, d: Describe) {
             continue;
         }
         reg.pages.push(crate::app::PluginPage { path, methods: if pg.methods.is_empty() { vec!["GET".into()] } else { pg.methods.iter().map(|m| m.to_uppercase()).collect() }, source: slug.into() });
+    }
+    for t in d.ai_tools {
+        let ok_name = !t.name.is_empty() && t.name.len() <= 40 && t.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        let name = format!("{}__{}", slug.replace('-', "_").to_ascii_lowercase(), t.name);
+        if !ok_name || name.len() > 64 || t.description.trim().is_empty() {
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("AI tool “{}” needs a name (a-z, 0-9, _) and a description; ignored", t.name));
+            continue;
+        }
+        let schema = t.input_schema.filter(|s| s.is_object() && s.to_string().len() < 20_000).unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+        let risk = match t.risk.as_str() {
+            "read" | "draft" => t.risk.clone(),
+            _ => "ask".to_string(), // anything that changes the site waits for the owner
+        };
+        let ability = if t.ability == "site" { "site" } else { "content" }.to_string();
+        reg.ai_tools.retain(|x| x.name != name);
+        reg.ai_tools.push(crate::app::PluginAiTool { name, tool: t.name, description: t.description.chars().take(1000).collect(), schema, risk, ability, source: slug.into() });
     }
     for r in d.routes {
         let ns = r.namespace.trim_matches('/').to_string();

@@ -548,7 +548,7 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
     }
     let system = system_prompt(app, agent);
     let ctx = rc(agent, user, id);
-    let defs = tools::definitions(&ctx.abilities);
+    let defs = tools::definitions(app, &ctx.abilities);
     for step in 0..agent.max_steps {
         if stop.load(Ordering::SeqCst) {
             event(app, id, "status", "Stopped.", json!({}));

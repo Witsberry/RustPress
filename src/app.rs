@@ -120,10 +120,28 @@ pub struct PluginPage {
     pub source: String,
 }
 
+/// A tool a plugin offers the site's AI agents and MCP clients (`my_shop__create_product`).
+#[derive(Clone, Debug, Serialize)]
+pub struct PluginAiTool {
+    /// Exposed name: `<slug with _>__<tool>`.
+    pub name: String,
+    /// The plugin's own name for it.
+    pub tool: String,
+    pub description: String,
+    pub schema: Value,
+    /// read (runs at once), draft (runs at once; may only create drafts or workspace data),
+    /// ask (becomes a proposal the owner approves).
+    pub risk: String,
+    /// The agent ability needed: content or site.
+    pub ability: String,
+    pub source: String,
+}
+
 /// Registered post types, taxonomies, shortcodes, dynamic blocks, admin pages, routes and public addresses.
 #[derive(Default)]
 pub struct Registry {
     pub pages: Vec<PluginPage>,
+    pub ai_tools: Vec<PluginAiTool>,
     pub post_types: Vec<PostType>,
     pub taxonomies: Vec<Taxonomy>,
     pub shortcodes: HashMap<String, Callback>,
@@ -173,6 +191,7 @@ impl Registry {
         self.admin_pages.retain(|p| p.source != source);
         self.routes.retain(|r| r.source != source);
         self.pages.retain(|r| r.source != source);
+        self.ai_tools.retain(|r| r.source != source);
     }
 }
 

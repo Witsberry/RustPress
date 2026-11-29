@@ -256,6 +256,14 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
             app.save_post(input)?;
             Ok((if c["kind"] == "publish_content" { format!("Published “{}”.", p.title) } else { format!("Updated “{}”.", p.title) }, undo))
         }
+        "plugin_tool" => {
+            let (slug, tool) = (args["slug"].as_str().unwrap_or(""), args["tool"].as_str().unwrap_or(""));
+            if !app.registry.read().ai_tools.iter().any(|t| t.source == slug && t.tool == tool) {
+                return Err(format!("The plugin “{slug}” no longer offers {tool}."));
+            }
+            let out = crate::ai::tools::call_plugin_tool(app, slug, tool, &args["args"], user, c["agent"].as_str().unwrap_or(""))?;
+            Ok((out.chars().take(4000).collect(), json!({})))
+        }
         other => Err(format!("Unknown change kind “{other}”.")),
     })();
     c["decided_by"] = json!(user);
