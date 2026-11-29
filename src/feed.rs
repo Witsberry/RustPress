@@ -36,7 +36,9 @@ pub fn posts_rss(app: &App, posts: &[Post], title: &str, link: &str) -> Resp {
         let author = app.get_user(p.author).map(|u| u.display_name).unwrap_or_default();
         let cats: String = app.object_terms(p.id, "category").iter().chain(app.object_terms(p.id, "post_tag").iter()).map(|t| format!("<category>{}</category>", cdata(&t.name))).collect();
         let permalink = app.permalink(p);
-        let content = if full && p.password.is_empty() { format!("<content:encoded>{}</content:encoded>", cdata(&app.the_content(p))) } else { String::new() };
+        let content = if full && p.password.is_empty() { format!("<content:encoded>{}</content:encoded>", cdata(&crate::hooks::filter_str(app, "the_content_feed", &app.the_content(p), &[]))) } else { String::new() };
+        // rss2_item: plugins add elements to each item (media:content, custom fields…).
+        let content = format!("{content}{}", crate::hooks::do_action(app, "rss2_item", &[serde_json::json!(p.id)]));
         items.push_str(&format!(
             "<item><title>{}</title><link>{}</link><dc:creator>{}</dc:creator><pubDate>{}</pubDate>{cats}<guid isPermaLink=\"false\">{}</guid><description>{}</description>{content}<comments>{}#comments</comments><slash:comments>{}</slash:comments></item>\n",
             esc_html(&util::decode_entities(&util::strip_tags(&app.the_title(p)))),

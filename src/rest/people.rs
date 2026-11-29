@@ -101,6 +101,7 @@ fn create_comment(app: &App, r: &RestReq) -> Result {
         parent: r.i("parent").unwrap_or(0),
         ip: String::new(),
         agent: r.header("user-agent"),
+        fields: serde_json::Value::Null,
     };
     let id = app.submit_comment(c).map_err(|e| err(400, "rest_comment_failed", &util::strip_tags(&e)))?;
     if let Some(s) = r.s("status") {

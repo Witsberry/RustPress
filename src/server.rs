@@ -93,6 +93,10 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
         resp
     };
     set_ctx(RequestCtx::default());
+    // shutdown: the response is ready (plugins tidy up; output is ignored).
+    if app.hooks.has("shutdown") {
+        let _ = crate::hooks::do_action(app, "shutdown", &[serde_json::json!(path)]);
+    }
     crate::reqcache::end();
     crate::plugins::scope::end_request();
     resp

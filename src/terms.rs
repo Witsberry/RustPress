@@ -288,7 +288,16 @@ impl App {
     }
 
     /// get_term_link()
+    /// get_term_link(), with the `term_link` filter.
     pub fn term_link(&self, t: &Term) -> String {
+        let link = self.term_link_raw(t);
+        if !self.hooks.has("term_link") {
+            return link;
+        }
+        hooks::filter_str(self, "term_link", &link, &[json!({"id": t.term_id, "taxonomy": t.taxonomy, "slug": t.slug})])
+    }
+
+    fn term_link_raw(&self, t: &Term) -> String {
         let pretty = !self.opt("permalink_structure").is_empty();
         let tax = self.taxonomy(&t.taxonomy);
         if !pretty {

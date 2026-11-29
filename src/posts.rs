@@ -85,7 +85,8 @@ pub struct PostInput {
 }
 
 /// A WP_Query-like request.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PostQuery {
     pub post_type: Vec<String>,
     pub status: Vec<String>,
@@ -176,6 +177,17 @@ impl App {
 
     pub fn set_post_meta(&self, id: i64, key: &str, value: &str) {
         self.db.update_meta(MetaType::Post, id, key, value);
+        // Not for the core's own bookkeeping keys (they start with _ and change constantly).
+        if !key.starts_with('_') && self.hooks.has("updated_post_meta") {
+            hooks::do_action(self, "updated_post_meta", &[json!(id), json!(key), json!(value)]);
+        }
+    }
+
+    pub fn delete_post_meta(&self, id: i64, key: &str) {
+        self.db.delete_meta(MetaType::Post, id, key);
+        if !key.starts_with('_') && self.hooks.has("deleted_post_meta") {
+            hooks::do_action(self, "deleted_post_meta", &[json!(id), json!(key)]);
+        }
     }
 
     /// WP_Query: returns the page of posts and the total number found.
@@ -501,6 +513,10 @@ impl App {
             hooks::do_action(self, &format!("{}_{}", post.status, post.post_type), &[json!(id), pj.clone()]);
         }
         hooks::do_action(self, &format!("save_post_{}", post.post_type), &[json!(id), pj.clone(), json!(existing.is_some())]);
+        if let Some(before) = &existing {
+            // post_updated: the post before and after the change.
+            hooks::do_action(self, "post_updated", &[json!(id), pj.clone(), json!({"id": before.id, "title": before.title, "status": before.status, "slug": before.name, "content": before.content})]);
+        }
         hooks::do_action(self, "save_post", &[json!(id), pj.clone(), json!(existing.is_some())]);
         hooks::do_action(self, "wp_insert_post", &[json!(id), pj, json!(existing.is_some())]);
         Ok(id)
@@ -601,7 +617,21 @@ impl App {
     }
 
     /// get_permalink()
+    /// get_permalink(), with the `post_link` / `page_link` / `post_type_link` filters.
     pub fn permalink(&self, p: &Post) -> String {
+        let link = self.permalink_raw(p);
+        let hook = match p.post_type.as_str() {
+            "post" => "post_link",
+            "page" => "page_link",
+            _ => "post_type_link",
+        };
+        if !self.hooks.has(hook) {
+            return link;
+        }
+        hooks::filter_str(self, hook, &link, &[json!({"id": p.id, "type": p.post_type, "slug": p.name, "status": p.status, "parent": p.parent})])
+    }
+
+    fn permalink_raw(&self, p: &Post) -> String {
         let structure = self.opt("permalink_structure");
         let pretty = !structure.is_empty();
         let link = match p.post_type.as_str() {
@@ -646,7 +676,7 @@ impl App {
                 }
             }
         };
-        hooks::filter_str(self, if p.post_type == "page" { "page_link" } else { "post_link" }, &link, &[json!(p.id)])
+        link
     }
 
     /// Post title for display: the_title filter, "Protected:" / "Private:" prefixes.

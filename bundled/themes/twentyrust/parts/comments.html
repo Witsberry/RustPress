@@ -33,6 +33,7 @@
         <p class="comment-form-email"><label for="email">Email{% if comments.require_name_email %} <span class="required">*</span>{% endif %}</label><input id="email" name="email" type="email" maxlength="100" autocomplete="email"{% if comments.require_name_email %} required{% endif %}></p>
         <p class="comment-form-url"><label for="url">Website</label><input id="url" name="url" type="url" maxlength="200" autocomplete="url"></p>
       {% endif %}
+      {{ comments.form_extra|safe }}
       <p class="comment-form-comment"><label for="comment">Comment <span class="required">*</span></label><textarea id="comment" name="comment" rows="6" maxlength="65525" required></textarea></p>
       <p class="form-submit"><button type="submit" class="submit">Post Comment</button>
         <input type="hidden" name="comment_post_ID" value="{{ post.id }}"><input type="hidden" name="comment_parent" id="comment_parent" value="{{ comments.reply_to_id }}"></p>

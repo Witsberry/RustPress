@@ -231,6 +231,25 @@ pub fn visible(app: &App, p: &Post) -> bool {
 
 /// Handle a public request (the counterpart of index.php → wp-blog-header.php).
 pub fn handle(app: &App, req: &Req) -> Resp {
+    let r = handle_page(app, req);
+    // wp_headers: plugins may add HTTP headers to pages (not cookies: those stay the core's).
+    if !app.hooks.has("wp_headers") {
+        return r;
+    }
+    let extra = hooks::apply_filters(app, "wp_headers", json!({}), &[json!(req.path)]);
+    let mut r = r;
+    if let Some(m) = extra.as_object() {
+        for (k, v) in m {
+            let name_ok = !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !k.eq_ignore_ascii_case("set-cookie") && !k.eq_ignore_ascii_case("content-security-policy");
+            if let (true, Some(v)) = (name_ok, v.as_str()) {
+                r = r.header(k, &v.replace(['\r', '\n'], " "));
+            }
+        }
+    }
+    r
+}
+
+fn handle_page(app: &App, req: &Req) -> Resp {
     set_query(Value::Null);
     app.publish_due_posts();
     match req.path.as_str() {
@@ -243,6 +262,8 @@ pub fn handle(app: &App, req: &Req) -> Resp {
     }
     let r = resolve(app, req);
     hooks::do_action(app, "parse_request", &[json!(req.path)]);
+    // wp: the request is understood (which page, which kind).
+    hooks::do_action(app, "wp", &[json!(view_name(&r.view)), json!(req.path)]);
     if r.feed {
         return feed_for(app, req, &r);
     }
@@ -496,6 +517,16 @@ fn admin_bar(app: &App, edit: Option<(i64, &str)>) -> String {
     }
     let edit_link = edit.filter(|(id, _)| app.current_user_can_for("edit_post", *id)).map(|(id, label)| format!("<a href=\"{}\">{}Edit {}</a>", esc_attr(&app.admin_url(&format!("post.php?post={id}&action=edit"))), crate::admin::svg("edit", 14), esc_html(label))).unwrap_or_default();
     let logout = crate::login::logout_url(app);
+    // admin_bar_menu: plugins add toolbar links ([{"title", "href"}]).
+    let extra_links: String = if app.hooks.has("admin_bar_menu") {
+        hooks::apply_filters(app, "admin_bar_menu", json!([]), &[])
+            .as_array()
+            .map(|a| a.iter().filter_map(|i| Some(format!("<a href=\"{}\">{}</a>", esc_attr(&util::esc_url(i["href"].as_str()?)), esc_html(i["title"].as_str()?)))).collect())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let edit_link = format!("{edit_link}{extra_links}");
     format!(
         r#"<style>#wpadminbar{{position:sticky;top:0;z-index:99999;display:flex;align-items:center;justify-content:space-between;gap:12px;height:32px;padding:0 12px;background:#1d2327;color:#f0f0f1;font:13px/32px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow-x:auto;white-space:nowrap}}#wpadminbar a{{color:#f0f0f1;text-decoration:none;margin-right:16px;display:inline-flex;align-items:center;gap:5px}}#wpadminbar a:hover{{color:#72aee6}}</style><div id="wpadminbar" role="navigation" aria-label="Toolbar"><div><a href="{dash}">{i_home}{site}</a><a href="{new}">{i_plus}New</a>{edit_link}</div><div><a href="{profile}">Howdy, {name}</a><a href="{logout}">Log Out</a></div></div>"#,
         dash = esc_attr(&app.admin_url("")),
@@ -559,7 +590,10 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
                 c.insert("post_nav".into(), post_nav(app, p));
             }
             if pt.map(|x| x.supports.iter().any(|s| s == "comments")).unwrap_or(false) && (app.comments_open(p) || p.comment_count > 0) && p.password.is_empty() {
-                c.insert("comments".into(), comments_ctx(app, req, p));
+                let mut cc = comments_ctx(app, req, p);
+                // Fields plugins add to the comment form (captcha, consent…): {{ comments.form_extra|safe }}.
+                cc["form_extra"] = json!(hooks::do_action(app, "comment_form", &[json!(p.id)]));
+                c.insert("comments".into(), cc);
             }
             hooks::do_action(app, "the_post", &[json!(p.id)]);
         }
@@ -573,6 +607,16 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
         }
         _ => {
             let (q, archive_title, base) = listing_query(app, req, r);
+            // pre_get_posts: plugins may change the main query (post types, per page, order…).
+            let q = if app.hooks.has("pre_get_posts") {
+                let v = hooks::apply_filters(app, "pre_get_posts", serde_json::to_value(&q).unwrap_or_default(), &[json!(view_name(&r.view))]);
+                serde_json::from_value::<crate::posts::PostQuery>(v).ok().map(|mut nq| {
+                    nq.per_page = nq.per_page.clamp(1, 200); // a plugin can't make one page unbounded
+                    nq
+                }).unwrap_or(q)
+            } else {
+                q
+            };
             let (posts, total) = app.query_posts(&q);
             let per = q.per_page.max(1);
             let pages = (total + per - 1) / per;
@@ -829,6 +873,7 @@ fn post_comment(app: &App, req: &Req) -> Resp {
         parent: p.i64("comment_parent"),
         ip: req.remote.clone(),
         agent: req.user_agent(),
+        fields: json!(p.0.iter().filter(|(k, _)| !["comment_post_ID", "author", "email", "url", "comment", "comment_parent"].contains(&k.as_str())).map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>()),
     };
     let email = c.email.clone();
     let author = c.author.clone();
@@ -856,4 +901,16 @@ fn robots(app: &App) -> Resp {
         out.push_str(&format!("Sitemap: {}\n", app.home_url("/sitemap.xml")));
     }
     Resp::new(200, "text/plain; charset=UTF-8", hooks::filter_str(app, "robots_txt", &out, &[]))
+}
+
+/// The kind of listing, for hooks (home, category, tag, taxonomy, author, date, search, archive…).
+fn view_name(v: &View) -> &'static str {
+    match v {
+        View::Single(_) => "single",
+        View::Author(_) => "author",
+        View::Date(..) => "date",
+        View::Search(_) => "search",
+        View::NotFound => "404",
+        _ => "archive",
+    }
 }

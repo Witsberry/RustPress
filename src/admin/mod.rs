@@ -284,7 +284,8 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
 <div id="adminmenuwrap"><ul id="adminmenu">{menu_html}</ul></div>
 <div id="wpcontent"><div class="wrap-notices">{notices}</div>{body}
 <p style="color:#646970;margin:40px 2px 0;font-size:12px">Thank you for creating with {PRODUCT} {VERSION} · {db}</p></div>
-</body></html>"#,
+{admin_footer}</body></html>"#,
+        admin_footer = hooks::do_action(app, "admin_footer", &[]),
         title = esc_html(title),
         site = esc_html(&app.blogname()),
         i_menu = svg("menu", 22),

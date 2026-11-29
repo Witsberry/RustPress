@@ -260,6 +260,7 @@ pub fn start(app: crate::app::AppRef) {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     hooks::do_action_plugins(&app, "plugins_loaded", &[]);
                     hooks::do_action_plugins(&app, "init", &[]);
+                    hooks::do_action_plugins(&app, "wp_loaded", &[]);
                     run_due(&app);
                 }));
             }

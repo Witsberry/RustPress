@@ -114,6 +114,51 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
 The token is also accepted by every REST route (`Authorization: Bearer …`), acting as the site's
 first administrator. WASM plugins use the `wp.host_call` import for the same operations.
 
+## Hooks
+
+Filters (change and return a value) and actions (do something, may print HTML), with WordPress's
+names and arguments where they exist. A plugin can also fire its own hooks for other plugins
+(`apply_filters` / `do_action` host calls); any name works.
+
+* **Request:** `plugins_loaded`, `init`, `wp_loaded`, `parse_request`, `wp`, `template_redirect`,
+  `template_include`, `template_context`, `wp_headers` (filter: extra HTTP headers, no cookies),
+  `shutdown`.
+* **Queries and links:** `pre_get_posts` (filter: the main query, e.g. `per_page`, `post_type`,
+  `orderby`), `the_post`, `post_link`, `page_link`, `post_type_link`, `term_link`, `author_link`.
+* **Output:** `wp_head`, `wp_body_open`, `wp_footer`, `the_content`, `the_title`, `the_excerpt`,
+  `get_the_excerpt`, `excerpt_length`, `excerpt_more`, `body_class`, `document_title`,
+  `pre_get_document_title`, `render_block`, `dynamic_sidebar`, `show_sidebar`, `wp_nav_menu_objects`,
+  `comment_text`, `robots_txt`, `wp_sitemaps_enabled`, `wp_sitemaps_urls`, `the_content_feed`,
+  `rss2_item`.
+* **Posts and data:** `wp_insert_post_data`, `transition_post_status`, `save_post`, `save_post_{type}`,
+  `wp_insert_post`, `post_updated`, `trashed_post`, `untrashed_post`, `before_delete_post`,
+  `deleted_post`, `updated_post_meta`, `deleted_post_meta`, `set_object_terms`, `created_term`,
+  `created_{taxonomy}`, `edited_term`, `delete_term`.
+* **Comments:** `preprocess_comment` (filter: change or refuse with `{"error"}`), `comment_form`
+  (fields), `pre_comment_approved`, `pre_comment_content`, `comment_post`, `wp_insert_comment`,
+  `edit_comment`, `wp_set_comment_status`, `deleted_comment`, `comments_open`.
+* **Users and login:** `authenticate` (filter after the password is right: return `{"error"}` to
+  refuse, e.g. a second factor; gets the other form fields, never the password), `login_form`,
+  `login_message`, `login_head`, `wp_login`, `wp_login_failed`, `wp_logout`, `login_redirect`,
+  `register_form`, `registration_errors`, `user_register`, `profile_update`, `delete_user`,
+  `user_has_cap`, `retrieve_password_key`, `after_password_reset`.
+* **Media:** `wp_handle_upload_prefilter` (refuse or rename), `upload_mimes` (allow more types,
+  never ones that run as code), `wp_generate_attachment_metadata`, `add_attachment`,
+  `delete_attachment`, `wp_get_attachment_url`.
+* **Settings:** `pre_update_option_{name}`, `update_option_{name}`, `option_{name}`,
+  `added_option`, `updated_option`, `deleted_option`.
+* **REST:** `rest_api_init`, `rest_prepare_{type}`, `rest_insert_{type}`,
+  `rest_authentication_errors` (deny only: return a reason string), `rest_allow_anonymous_comments`.
+* **Admin:** `admin_init`, `admin_head`, `admin_footer`, `admin_notices`, `admin_bar_menu`
+  (filter: `[{"title", "href"}]` toolbar links), `wp_dashboard_setup`.
+* **Other:** `wp_mail`, `wp_mail_from`, `wp_mail_from_name`, `wp_mail_failed`, `cron_schedules`,
+  `activated_plugin`, `deactivated_plugin`, `switch_theme`, `upgrader_process_complete`,
+  `import_end`, `rp_page_cacheable`.
+
+On purpose, plugins can't replace or rewrite other routes' API responses (`rest_pre_dispatch`,
+`rest_post_dispatch`): that would let one plugin change what the admin sees, approvals included.
+Plugins add their own routes instead.
+
 ## Media storage plugins (S3, R2, a CDN)
 
 A plugin can keep media somewhere else. Remote storage mirrors the uploads folder's relative

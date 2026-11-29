@@ -19,7 +19,30 @@ pub fn upload(app: &App, filename: &str, data: &[u8], title: Option<&str>, paren
         None => (original.clone(), String::new()),
     };
     let unfiltered = app.user_can(current_user_id(), "unfiltered_upload", None) || crate::app::ctx().plugin.is_some();
-    if !ALLOWED.contains(&ext.as_str()) && !unfiltered {
+    // wp_handle_upload_prefilter: plugins may refuse an upload ({"error": "…"}) or rename it.
+    let (_original, stem, ext) = if app.hooks.has("wp_handle_upload_prefilter") {
+        let v = hooks::apply_filters(app, "wp_handle_upload_prefilter", json!({"name": original, "size": data.len(), "type": mime_guess::from_ext(&ext).first_or_octet_stream().to_string()}), &[]);
+        if let Some(e) = v["error"].as_str().filter(|e| !e.is_empty()) {
+            return Err(e.to_string());
+        }
+        let name = v["name"].as_str().map(|n| std::path::Path::new(n).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()).filter(|n| !n.is_empty()).unwrap_or(original);
+        let (st, ex) = match name.rsplit_once('.') {
+            Some((s, e)) => (s.to_string(), e.to_lowercase()),
+            None => (name.clone(), String::new()),
+        };
+        (name, st, ex)
+    } else {
+        (original, stem, ext)
+    };
+    // upload_mimes: plugins may allow more file types, never ones that run as code.
+    let extra_types: Vec<String> = if app.hooks.has("upload_mimes") {
+        hooks::apply_filters(app, "upload_mimes", json!([]), &[]).as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim_start_matches('.').to_ascii_lowercase())).collect()).unwrap_or_default()
+    } else {
+        vec![]
+    };
+    const NEVER: &[&str] = &["php", "phtml", "phar", "php3", "php4", "php5", "php7", "pht", "phps", "cgi", "pl", "py", "sh", "exe", "dll", "jsp", "asp", "aspx", "htaccess", "html", "htm", "xhtml", "js", "mjs"];
+    let plugin_allowed = extra_types.iter().any(|t| *t == ext) && !NEVER.contains(&ext.as_str());
+    if !ALLOWED.contains(&ext.as_str()) && !unfiltered && !plugin_allowed {
         return Err("Sorry, you are not allowed to upload this file type.".into());
     }
     if ext == "svg" && !unfiltered {
@@ -66,6 +89,15 @@ pub fn upload(app: &App, filename: &str, data: &[u8], title: Option<&str>, paren
         }
         meta["sizes"] = make_sizes(app, &dir, &name, data);
     }
+    // wp_generate_attachment_metadata: plugins may change the stored metadata (extra sizes, EXIF…).
+    let meta = if app.hooks.has("wp_generate_attachment_metadata") {
+        match hooks::apply_filters(app, "wp_generate_attachment_metadata", meta.clone(), &[json!(id)]) {
+            v @ serde_json::Value::Object(_) => v,
+            _ => meta,
+        }
+    } else {
+        meta
+    };
     app.set_post_meta(id, "_wp_attachment_metadata", &util::php_serialize(&meta));
     // The file and every generated size, with paths, so a storage plugin (S3, R2…) can copy them.
     let files = attachment_files(app, id);
@@ -124,10 +156,11 @@ pub fn rewrite_media_urls(app: &App, html: &str) -> String {
 /// wp_get_attachment_url()
 pub fn attachment_url(app: &App, p: &Post) -> String {
     let rel = app.post_meta(p.id, "_wp_attached_file");
-    if rel.is_empty() {
-        return p.guid.clone();
+    let url = if rel.is_empty() { p.guid.clone() } else { app.content_url(&format!("uploads/{rel}")) };
+    if !app.hooks.has("wp_get_attachment_url") {
+        return url;
     }
-    app.content_url(&format!("uploads/{rel}"))
+    hooks::filter_str(app, "wp_get_attachment_url", &url, &[json!(p.id)])
 }
 
 pub fn metadata(app: &App, id: i64) -> serde_json::Value {

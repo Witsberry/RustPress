@@ -265,13 +265,19 @@ fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result
             input.terms.push((t.name.clone(), ids));
         }
     }
+    // Custom fields: a value sets the field, null deletes it (as in WordPress's REST API).
+    let mut meta_deletes: Vec<String> = Vec::new();
     if let Some(Value::Object(meta)) = r.params.get("meta") {
-        input.meta = meta.iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect();
+        input.meta = meta.iter().filter(|(k, v)| !k.starts_with('_') && !v.is_null()).map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect();
+        meta_deletes = meta.iter().filter(|(k, v)| !k.starts_with('_') && v.is_null()).map(|(k, _)| k.clone()).collect();
     }
     if let Some(t) = r.s("template") {
         input.meta.push(("_wp_page_template".into(), t));
     }
     let new_id = app.save_post(input).map_err(|e| crate::rest::client_error(400, "rest_cannot_create", &e))?;
+    for k in meta_deletes {
+        app.delete_post_meta(new_id, &k);
+    }
     let p = app.get_post(new_id).unwrap_or_default();
     hooks::do_action(app, &format!("rest_insert_{post_type}"), &[json!(new_id), json!(existing.is_none())]);
     let v = post_json(app, &p, true, false);

@@ -441,11 +441,11 @@ impl App {
     }
 
     pub fn author_url(&self, u: &User) -> String {
-        if self.opt("permalink_structure").is_empty() {
-            self.home_url(&format!("/?author={}", u.id))
-        } else {
-            self.home_url(&format!("/author/{}/", u.nicename))
+        let link = if self.opt("permalink_structure").is_empty() { self.home_url(&format!("/?author={}", u.id)) } else { self.home_url(&format!("/author/{}/", u.nicename)) };
+        if !self.hooks.has("author_link") {
+            return link;
         }
+        crate::hooks::filter_str(self, "author_link", &link, &[serde_json::json!(u.id), serde_json::json!(u.nicename)])
     }
 
     /// Initials avatar (no remote avatar service is contacted).

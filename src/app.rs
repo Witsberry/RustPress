@@ -6,7 +6,7 @@ use crate::hooks::{self, Callback, Hooks};
 use crate::plugins::PluginManager;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -340,6 +340,13 @@ impl App {
             m.insert(name.to_string(), value.clone());
         }
         if old.as_deref() != Some(value.as_str()) {
+            // added_option / updated_option for every setting except the core's bookkeeping.
+            if !crate::pagecache::option_is_internal(name) {
+                let generic = if old.is_none() { "added_option" } else { "updated_option" };
+                if self.hooks.has(generic) {
+                    hooks::do_action(self, generic, &[json!(name), old.clone().map(Value::String).unwrap_or(Value::Null), Value::String(value.clone())]);
+                }
+            }
             hooks::do_action(self, &format!("update_option_{name}"), &[old.map(Value::String).unwrap_or(Value::Null), Value::String(value)]);
         }
     }
@@ -351,6 +358,9 @@ impl App {
     pub fn delete_option(&self, name: &str) {
         if !crate::pagecache::option_is_internal(name) {
             crate::pagecache::content_changed();
+            if self.hooks.has("deleted_option") {
+                hooks::do_action(self, "deleted_option", &[json!(name)]);
+            }
         }
         let _ = self.db.execute("DELETE FROM {options} WHERE option_name=?1", &params![name]);
         if let Some(m) = self.options.write().as_mut() {

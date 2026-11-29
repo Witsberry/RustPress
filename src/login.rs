@@ -112,6 +112,18 @@ fn login(app: &App, req: &Req) -> Resp {
             Some(wait) => Err(crate::throttle::wait_message(wait)),
             None => app.authenticate(&user_login, &req.post.str("pwd")),
         };
+        // authenticate: plugins may add a second factor or a policy once the password is right.
+        // They get the other form fields (a code from login_form), never the password.
+        let result = result.and_then(|user| {
+            if !app.hooks.has("authenticate") {
+                return Ok(user);
+            }
+            let v = hooks::apply_filters(app, "authenticate", json!({"user": user.id, "login": user.login}), &[form_fields(req, &["pwd"])]);
+            match v["error"].as_str().filter(|e| !e.is_empty()) {
+                Some(e) => Err(format!("<strong>Error:</strong> {}", util::esc_html(e))),
+                None => Ok(user),
+            }
+        });
         if result.is_err() {
             crate::throttle::failed("login", &req.remote, &user_login);
         }
@@ -150,11 +162,13 @@ fn login(app: &App, req: &Req) -> Resp {
     if !error.is_empty() {
         messages.push_str(&format!("<div id=\"login_error\">{error}</div>"));
     }
+    let messages = hooks::filter_str(app, "login_message", &messages, &[]);
+    let extra = hooks::do_action(app, "login_form", &[]);
     let body = format!(
         r#"{messages}<form name="loginform" id="loginform" action="{action}" method="post">
 <p><label for="user_login">Username or Email Address</label><input type="text" name="log" id="user_login" autocomplete="username" value="{login}" size="20" autocapitalize="off" required autofocus></p>
 <div class="user-pass-wrap"><label for="user_pass">Password</label><input type="password" name="pwd" id="user_pass" autocomplete="current-password" size="20" required></div>
-<p class="forgetmenot"><input name="rememberme" type="checkbox" id="rememberme" value="forever"> <label for="rememberme">Remember Me</label></p>
+{extra}<p class="forgetmenot"><input name="rememberme" type="checkbox" id="rememberme" value="forever"> <label for="rememberme">Remember Me</label></p>
 <p class="submit"><input type="submit" name="wp-submit" id="wp-submit" class="button-primary" value="Log In"><input type="hidden" name="redirect_to" value="{redirect}"></p>
 </form>{nav}"#,
         action = esc_attr(&app.site_url("/rp-login")),
@@ -182,8 +196,16 @@ fn register(app: &App, req: &Req) -> Resp {
     let (login, email) = (req.post.str("user_login"), req.post.str("user_email"));
     if req.is_post() {
         let pass = req.post.str("user_pass");
+        // registration_errors: plugins may refuse a sign-up (captcha, domains, invitations…).
+        let plugin_errors: Vec<String> = if app.hooks.has("registration_errors") {
+            hooks::apply_filters(app, "registration_errors", json!([]), &[json!(login), json!(email), form_fields(req, &["user_pass"])]).as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect()).unwrap_or_default()
+        } else {
+            vec![]
+        };
         if pass.len() < 8 {
             error = "<strong>Error:</strong> Please choose a password of at least 8 characters.".into();
+        } else if let Some(e) = plugin_errors.first() {
+            error = format!("<strong>Error:</strong> {}", util::esc_html(e));
         } else {
             let role = app.opt("default_role");
             match app.insert_user(&login, &email, &pass, if role.is_empty() { "subscriber" } else { &role }, "") {
@@ -198,7 +220,8 @@ fn register(app: &App, req: &Req) -> Resp {
 <p><label for="user_login">Username</label><input type="text" name="user_login" id="user_login" value="{login}" autocomplete="username" required></p>
 <p><label for="user_email">Email</label><input type="email" name="user_email" id="user_email" value="{email}" autocomplete="email" required></p>
 <p><label for="user_pass">Password</label><input type="password" name="user_pass" id="user_pass" autocomplete="new-password" minlength="8" required></p>
-<p class="submit"><input type="submit" class="button-primary" value="Register"></p></form>{nav}"#,
+{extra}<p class="submit"><input type="submit" class="button-primary" value="Register"></p></form>{nav}"#,
+        extra = hooks::do_action(app, "register_form", &[]),
         action = esc_attr(&app.site_url("/rp-login?action=register")),
         login = esc_attr(&login),
         email = esc_attr(&email),
@@ -304,4 +327,15 @@ fn post_pass(app: &App, req: &Req) -> Resp {
     let to = safe_redirect(app, &req.post.str("redirect_to"));
     let cookie = format!("{}={}; Path=/; Max-Age=864000; HttpOnly; SameSite=Lax", postpass_cookie(app), util::hmac_hex(&app.cfg.secret_key, &pass));
     Resp::redirect(&to).cookie(&cookie)
+}
+
+/// The posted form fields for plugins, without the named secret ones (passwords).
+fn form_fields(req: &Req, secret: &[&str]) -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    for (k, v) in req.post.0.iter() {
+        if !secret.contains(&k.as_str()) && !k.starts_with("_") {
+            m.insert(k.clone(), json!(v));
+        }
+    }
+    serde_json::Value::Object(m)
 }

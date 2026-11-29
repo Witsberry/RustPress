@@ -159,6 +159,8 @@ fn deliver(app: &App, to: &str, subject: &str, body: &str, reply_to: Option<&str
     }
     let from_email = s["from_email"].as_str().filter(|e| e.contains('@')).map(String::from).unwrap_or_else(|| format!("rustpress@{}", site_host(app)));
     let from_name = s["from_name"].as_str().filter(|n| !n.is_empty()).map(String::from).unwrap_or_else(|| app.blogname());
+    let from_email = crate::hooks::filter_str(app, "wp_mail_from", &from_email, &[]);
+    let from_name = crate::hooks::filter_str(app, "wp_mail_from_name", &from_name, &[]);
     let from: Mailbox = format!("{} <{}>", from_name.replace(['<', '>', '"'], ""), from_email).parse().map_err(|e| format!("Invalid sender address: {e}"))?;
     let mut b = Message::builder().from(from).subject(subject).header(ContentType::TEXT_PLAIN);
     let mut any = false;

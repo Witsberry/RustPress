@@ -69,6 +69,8 @@ pub struct NewComment {
     pub parent: i64,
     pub ip: String,
     pub agent: String,
+    /// Other fields the form sent (from plugins' comment_form fields: captcha, consent…).
+    pub fields: serde_json::Value,
 }
 
 impl App {
@@ -122,6 +124,18 @@ impl App {
 
     /// wp_handle_comment_submission() + wp_new_comment(): returns the comment id.
     pub fn submit_comment(&self, mut c: NewComment) -> Result<i64, String> {
+        // preprocess_comment: plugins may change a comment or refuse it ({"error": "…"}: spam, captcha).
+        if self.hooks.has("preprocess_comment") {
+            let v = hooks::apply_filters(self, "preprocess_comment", json!({"post_id": c.post_id, "author": c.author, "email": c.email, "url": c.url, "content": c.content, "parent": c.parent, "ip": c.ip, "agent": c.agent}), &[c.fields.clone()]);
+            if let Some(e) = v["error"].as_str().filter(|e| !e.is_empty()) {
+                return Err(e.to_string());
+            }
+            for (field, slot) in [("author", &mut c.author), ("email", &mut c.email), ("url", &mut c.url), ("content", &mut c.content)] {
+                if let Some(s) = v[field].as_str() {
+                    *slot = s.to_string();
+                }
+            }
+        }
         let post = self.get_post(c.post_id).ok_or("Sorry, comments are not allowed on this item.")?;
         if !self.comments_open(&post) {
             return Err("Sorry, comments are closed for this item.".into());

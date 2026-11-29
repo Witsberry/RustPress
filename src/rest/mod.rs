@@ -177,6 +177,15 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
         }
     }
     set_ctx(c);
+    // rest_authentication_errors: plugins may refuse API requests (a string is the reason). They
+    // can deny, never grant: core and plugin permission checks still apply to whatever passes.
+    if app.hooks.has("rest_authentication_errors") {
+        let v = crate::hooks::apply_filters(app, "rest_authentication_errors", Value::Null, &[json!({"route": route, "method": req.method, "user": crate::app::current_user_id()})]);
+        if let Some(reason) = v.as_str().filter(|r| !r.is_empty()).or_else(|| v["message"].as_str()) {
+            let status = if crate::app::current_user_id() > 0 { 403 } else { 401 };
+            return to_resp(err(status, "rest_forbidden", reason));
+        }
+    }
     let mut params = Map::new();
     for (k, v) in req.get.0.iter().chain(req.post.0.iter()) {
         let key = k.trim_end_matches("[]").to_string();
