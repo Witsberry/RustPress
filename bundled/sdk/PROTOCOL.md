@@ -78,6 +78,15 @@ Plugin REST routes are served at `/rp-json/<namespace><route>`; admin pages at
 
 ## Calling the core
 
+On the front end, `context.query` describes the page being rendered: `url`, `is` (home,
+front_page, single, page, singular, archive, search, 404, paged), `title`, `template`,
+`status`, `post` (id, type, slug, title, url, excerpt, date, modified, author, categories,
+tags, featured_image), `archive` (title, description), `search` and `paged`. It is null in the
+admin and in REST calls.
+
+A plugin REST route may answer with a non-JSON body: return the body as a string and set
+`headers: {"Content-Type": "application/xml"}` (or text/plain, text/csv…).
+
 `POST {api.base}rp/v1/host` with `Authorization: Bearer {api.token}` and one operation:
 
 * `{"op": "get_option", "name": "blogname"}` → `{"value": "…"}`

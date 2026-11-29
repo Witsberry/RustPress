@@ -202,6 +202,17 @@ fn pick_fields(v: &Value, fields: &str) -> Value {
 }
 
 fn to_resp(o: Out) -> Resp {
+    // A route that sets a non-JSON Content-Type and returns a string (XML, text, CSV…) sends it as is.
+    let ct = o.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.clone());
+    if let (Some(ct), Some(body)) = (&ct, o.data.as_str()) {
+        if !ct.contains("json") {
+            let mut r = Resp::new(o.status, ct, body.as_bytes().to_vec());
+            for (k, v) in o.headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("content-type")) {
+                r = r.header(k, v);
+            }
+            return r;
+        }
+    }
     let mut r = Resp::json(o.status, &o.data)
         .header("Access-Control-Expose-Headers", "X-WP-Total, X-WP-TotalPages, Link")
         .header("X-Robots-Tag", "noindex")

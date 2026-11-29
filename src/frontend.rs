@@ -214,6 +214,7 @@ pub fn visible(app: &App, p: &Post) -> bool {
 
 /// Handle a public request (the counterpart of index.php → wp-blog-header.php).
 pub fn handle(app: &App, req: &Req) -> Resp {
+    set_query(Value::Null);
     app.publish_due_posts();
     match req.path.as_str() {
         "/robots.txt" => return robots(app),
@@ -239,6 +240,19 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         Ok((status, html)) => Resp::html(preview_banner(app, html)).with_status(status),
         Err(e) => Resp::html(format!("<!doctype html><title>Theme error</title><h1>Theme error</h1><pre>{}</pre>", esc_html(&e))).with_status(500),
     }
+}
+
+thread_local! {
+    static QUERY: std::cell::RefCell<Value> = const { std::cell::RefCell::new(Value::Null) };
+}
+
+/// The page being rendered on this thread (null outside front-end rendering).
+pub fn current_query() -> Value {
+    QUERY.with(|q| q.borrow().clone())
+}
+
+pub fn set_query(v: Value) {
+    QUERY.with(|q| *q.borrow_mut() = v);
 }
 
 /// Render a front-end path as the current user would see it (used by agents to check themes).
@@ -628,10 +642,34 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     let template = hooks::filter_str(app, "template_include", &template, &[]);
 
     c.insert("site".into(), json!({"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "lang": "en-US"}));
-    c.insert("page_title".into(), json!(hooks::filter_str(app, "document_title", &title_parts.join(" – "), &[])));
+    // What plugins see as `context.query` while this page renders (SEO, analytics…).
+    let post = c.get("post").cloned().unwrap_or(Value::Null);
+    set_query(json!({
+        "url": current_url,
+        "is": is.clone(),
+        "title": Value::Null,
+        "template": template,
+        "status": status,
+        "post": if post.is_null() { Value::Null } else { json!({"id": post["id"], "type": post["type"], "slug": post["slug"], "title": post["title"], "url": post["url"], "excerpt": post["excerpt"], "date": post["date_iso"], "modified": post["modified"], "author": post["author"], "categories": post["categories"], "tags": post["tags"], "featured_image": post["featured_image"]}) },
+        "archive": c.get("archive").cloned().unwrap_or(Value::Null),
+        "search": c.get("search_query").cloned().unwrap_or(Value::Null),
+        "paged": r.paged,
+    }));
+    // pre_get_document_title short-circuits; document_title filters the built title.
+    let pre = hooks::filter_str(app, "pre_get_document_title", "", &[]);
+    let page_title = if pre.trim().is_empty() { hooks::filter_str(app, "document_title", &title_parts.join(" – "), &[]) } else { pre };
+    c.insert("page_title".into(), json!(page_title));
     c.insert("stylesheet_url".into(), json!(crate::themes::asset_url(app, "style.css")));
     c.insert("theme_url".into(), json!(crate::themes::asset_url(app, "")));
     c.insert("theme_uri".into(), json!(crate::themes::asset_url(app, "").trim_end_matches('/')));
+    // Tailwind themes: rebuild the compiled CSS if a template changed, then link it.
+    if let Some(t) = crate::themes::active(app) {
+        if crate::tailwind::input(&t.dir).is_some() {
+            crate::tailwind::ensure_built(app, &t.dir);
+            c.insert("theme_css".into(), json!(format!("{}?v={}", crate::themes::asset_url(app, crate::tailwind::OUTPUT), std::fs::metadata(t.dir.join(crate::tailwind::OUTPUT)).and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0))));
+        }
+    }
+    c.entry("theme_css").or_insert_with(|| json!(crate::themes::asset_url(app, "style.css")));
     // Converted WordPress themes use query loops and widgets anywhere in their templates.
     if crate::themes::active(app).is_some_and(|t| !t.converted.is_empty()) {
         let (recent, _) = app.query_posts(&PostQuery { per_page: 12, ..Default::default() });
@@ -657,6 +695,12 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     c.insert("year".into(), json!(chrono::Utc::now().format("%Y").to_string()));
     c.insert("generator".into(), json!(format!("{PRODUCT} {VERSION}")));
     // Actions that print markup run last, so plugins see the finished query.
+    let final_title = c.get("page_title").cloned().unwrap_or(Value::Null);
+    QUERY.with(|q| {
+        if let Some(o) = q.borrow_mut().as_object_mut() {
+            o.insert("title".into(), final_title);
+        }
+    });
     c.insert("wp_head".into(), json!(hooks::do_action(app, "wp_head", &[])));
     c.insert("wp_body_open".into(), json!(hooks::do_action(app, "wp_body_open", &[])));
     c.insert("wp_footer".into(), json!(hooks::do_action(app, "wp_footer", &[])));

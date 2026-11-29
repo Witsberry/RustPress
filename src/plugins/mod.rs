@@ -429,6 +429,8 @@ fn context(app: &App, l: &Loaded) -> Value {
         "is_admin": ctx().is_admin,
         "api": {"base": app.rest_url("/"), "token": l.token},
         "version": crate::app::VERSION,
+        // The page being rendered (front end only): url, is.*, title, post, archive, search, paged.
+        "query": crate::frontend::current_query(),
     })
 }
 

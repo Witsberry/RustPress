@@ -97,6 +97,9 @@ pub fn comments_rss(app: &App, post: Option<&Post>) -> Resp {
 const SITEMAP_PAGE: i64 = 2000;
 
 pub fn sitemap_index(app: &App) -> Resp {
+    if !crate::hooks::filter_bool(app, "wp_sitemaps_enabled", true, &[]) {
+        return Resp::text(404, "Not found");
+    }
     if app.opt("blog_public") == "0" {
         return Resp::text(404, "Sitemaps are disabled while search engines are discouraged.");
     }
@@ -118,6 +121,9 @@ pub fn sitemap_index(app: &App) -> Resp {
 }
 
 pub fn sitemap_page(app: &App, path: &str) -> Resp {
+    if !crate::hooks::filter_bool(app, "wp_sitemaps_enabled", true, &[]) {
+        return Resp::text(404, "Not found");
+    }
     let name = path.trim_start_matches("/sitemap-").trim_end_matches(".xml");
     let (kind, rest) = name.split_once('-').unwrap_or(("", ""));
     let (sub, page) = rest.rsplit_once('-').unwrap_or((rest, "1"));
@@ -131,6 +137,10 @@ pub fn sitemap_page(app: &App, path: &str) -> Resp {
         "users" => app.users(None, None, -1, 0).0.iter().filter(|u| app.user_post_count(u.id) > 0).map(|u| (app.author_url(u), None)).collect(),
         _ => return Resp::text(404, "Not found"),
     };
+    // Plugins may add, drop or change entries: [{"loc", "lastmod"}], with the sitemap's kind and subtype.
+    let list = serde_json::json!(urls.iter().map(|(u, m)| serde_json::json!({"loc": u, "lastmod": m})).collect::<Vec<_>>());
+    let list = crate::hooks::apply_filters(app, "wp_sitemaps_urls", list.clone(), &[serde_json::json!(kind), serde_json::json!(sub)]);
+    let urls: Vec<(String, Option<String>)> = list.as_array().map(|a| a.iter().filter_map(|e| Some((e["loc"].as_str()?.to_string(), e["lastmod"].as_str().map(String::from)))).collect()).unwrap_or(urls);
     let body: String = urls
         .iter()
         .map(|(u, m)| format!("<url><loc>{}</loc>{}</url>", esc_html(u), m.as_ref().map(|m| format!("<lastmod>{m}</lastmod>")).unwrap_or_default()))

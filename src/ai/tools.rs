@@ -50,7 +50,7 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "convert_import", ability: "code", risk: "draft", description: "Convert an uploaded WordPress theme into a RustPress theme project in your workspace (block themes convert fully; classic PHP themes keep their CSS and assets on starter templates). Then read CONVERSION.md, preview, refine and propose_install.", schema: || obj(json!({"import": {"type": "string"}, "project": {"type": "string", "description": "new project name, lowercase-with-dashes"}}), &["import", "project"]) },
         Tool { name: "check_project", ability: "code", risk: "read", description: "Check a workspace project: syntax (PHP, JS, JSON, templates), a security scan (XSS, injection, shell, secrets, unsafe data), missing permissions/docs and oversized files. Run it before propose_install and fix every error and high finding.", schema: || obj(json!({"project": {"type": "string"}}), &["project"]) },
         Tool { name: "list_projects", ability: "code", risk: "read", description: "List your workspace projects (themes and plugins being built).", schema: || obj(json!({}), &[]) },
-        Tool { name: "create_project", ability: "code", risk: "draft", description: "Start a workspace project. A theme starts as a copy of the starter theme (or `from_theme`, an installed theme slug); a plugin starts as a PHP plugin skeleton. The project name becomes the installed folder name.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "project": {"type": "string", "description": "lowercase-with-dashes"}, "name": {"type": "string", "description": "Display name"}, "from_theme": {"type": "string"}}), &["kind", "project"]) },
+        Tool { name: "create_project", ability: "code", risk: "draft", description: "Start a workspace project. A theme starts from the Tailwind starter (default: design tokens, responsive layout, compiled CSS) or, with `from_theme`, as a copy of an installed theme; a plugin starts as a PHP plugin skeleton. The project name becomes the installed folder name.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "project": {"type": "string", "description": "lowercase-with-dashes"}, "name": {"type": "string", "description": "Display name"}, "from_theme": {"type": "string"}}), &["kind", "project"]) },
         Tool { name: "list_files", ability: "code", risk: "read", description: "List the files of a workspace project.", schema: || obj(json!({"project": {"type": "string"}}), &["project"]) },
         Tool { name: "read_file", ability: "code", risk: "read", description: "Read a file in a workspace project.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}}), &["project", "path"]) },
         Tool { name: "write_file", ability: "code", risk: "draft", description: "Create or replace a text file in a workspace project (whole content).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "string"}}), &["project", "path", "content"]) },
@@ -253,6 +253,9 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             }
             let path = a_str(args, "path");
             let path = if path.is_empty() { "/".to_string() } else { path };
+            if crate::tailwind::input(&d).is_some() {
+                crate::tailwind::build(app, &d).map_err(|e| format!("The theme's Tailwind CSS failed to build: {e}"))?;
+            }
             let html = crate::themes::with_preview(&project, || crate::frontend::render_path(app, &path));
             let link = app.admin_url(&format!("ai/preview?project={project}"));
             match html {
@@ -466,6 +469,13 @@ The PHP SDK is prepended automatically and provides: add_filter, add_action, add
 register_rest_route, register_post_type, register_taxonomy, register_block_type, add_menu_page, add_options_page,
 get_option, update_option, get_posts, esc_html, esc_attr, esc_url, wp_strip_all_tags, WP_REST_Request, WP_REST_Response, WP_Error.
 Hooks that print (wp_footer, wp_head, admin_notices) echo their markup. Filters return the new value.
+The page being rendered is available while hooks run: rp_query() (url, is.*, title, post{id,type,title,url,excerpt,
+featured_image…}, archive, search, paged) and WordPress helpers is_singular(), is_front_page(), is_home(), is_archive(),
+is_search(), is_404(), get_queried_object_id(), get_post_type(), wp_get_canonical_url(), wp_get_document_title().
+Title: filters pre_get_document_title (replace) and document_title (adjust). robots.txt: filter robots_txt.
+Sitemaps: core serves /sitemap.xml; adjust entries with wp_sitemaps_urls (list of {loc, lastmod}; args kind, subtype)
+or switch it off with wp_sitemaps_enabled = false and serve your own from a REST route.
+REST routes may return XML/text: return a string body and set headers {"Content-Type": "application/xml"}.
 Large WordPress plugins built on internals ($wpdb, WP_Query, wp_enqueue_script) do not run; write self-contained code.
 
 Other languages add a plugin.json: { "name": "My Plugin", "runtime": "stdio", "entry": "main.py" } (or runtime "http" / "wasm").
