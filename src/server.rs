@@ -381,7 +381,9 @@ fn legacy_redirect(req: &crate::http::Req) -> Option<String> {
     }
     if let Some(rest) = p.strip_prefix("/rp-admin/").filter(|r| r.ends_with(".php")) {
         let (screen, _) = crate::routes::admin_screen(rest);
-        return Some(format!("{}/{}", crate::routes::ADMIN, crate::routes::clean_admin(&format!("{screen}{q}"))));
+        let to = format!("{}/{}", crate::routes::ADMIN, crate::routes::clean_admin(&format!("{screen}{q}")));
+        // A screen without a clean address is served where it is (never a redirect to itself).
+        return (to != format!("{p}{q}")).then_some(to);
     }
     if p == "/wp-sitemap.xml" {
         return Some(crate::routes::SITEMAP.into());

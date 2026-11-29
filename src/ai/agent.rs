@@ -363,6 +363,7 @@ Your instructions from the site owner:\n{instr}\n\n\
 - Secure (secure-plugins skill): nothing that could run code from input; the OWASP Top 10 checked for every file; sanitise input early, escape output late, permission checks on forms and REST routes, prepared queries, no SSRF or open redirects.\n\
 - No memory leaks, ever (memory-safety skill): bounded caches, nothing accumulated per request in global or static state, every timer, listener, observer, stream and handle released on every path. PHP, Node and Python plugins keep running between requests, so a leak grows until the plugin is restarted.\n\
 - Correct on edge cases: empty lists, missing images, long titles, errors from host calls, no JavaScript.\n\
+- Admin screens belong in the menu: add them with add_menu_page / add_submenu_page / add_options_page (registerAdminPage in JS), never hand-built menu HTML or links, so the menu opens the right group and marks the right item on every screen, including add and edit sub-screens. Check that on each screen you add.\n\
 - Fast and accessible: nothing heavy on every page, responsive, keyboard and screen-reader friendly.\n\
 - Modular: small, loosely coupled files, one concern each. Every project has an AGENTS.md (rustpress_docs topic “docs”): dense, compressed, complete; update it with every change.\n\
 - Themes: follow the theme-builder skill even when not asked: Tailwind starter, every changeable text, image and colour as a theme option (images from the Media Library), content from the site, never hard-coded copy or images, no generic AI look.\n\n\

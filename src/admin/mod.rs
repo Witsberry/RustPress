@@ -162,7 +162,6 @@ struct MenuItem {
     title: String,
     url: String,
     icon: &'static str,
-    file: String,
     subs: Vec<(String, String)>,
     badge: i64,
 }
@@ -170,7 +169,7 @@ struct MenuItem {
 fn menu(s: &Screen) -> Vec<MenuItem> {
     let app = s.app;
     let mut m = Vec::new();
-    let item = |title: &str, file: &str, icon: &'static str, subs: Vec<(String, String)>| MenuItem { title: title.into(), url: s.url(file), icon, file: file.into(), subs, badge: 0 };
+    let item = |title: &str, file: &str, icon: &'static str, subs: Vec<(String, String)>| MenuItem { title: title.into(), url: s.url(file), icon, subs, badge: 0 };
     if s.can("edit_posts") {
         if s.can("manage_options") {
             let mut d = item("Dashboard", "index.php", "dashboard", vec![("Home".into(), s.url("index.php")), ("Updates".into(), s.url("update-core.php"))]);
@@ -196,7 +195,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
             "page" => "page",
             _ => "folder",
         };
-        m.push(MenuItem { title: pt.label.clone(), url: s.url(&format!("edit.php{q}")), icon, file: format!("edit.php{q}"), subs, badge: 0 });
+        m.push(MenuItem { title: pt.label.clone(), url: s.url(&format!("edit.php{q}")), icon, subs, badge: 0 });
         if pt.name == "post" && s.can("upload_files") {
             m.push(item("Media", "upload.php", "media", vec![("Library".into(), s.url("upload.php")), ("Add New Media File".into(), s.url("media-new.php"))]));
         }
@@ -248,27 +247,110 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
     m
 }
 
+/// A URL as (path, query pairs), without scheme and host.
+fn url_parts(u: &str) -> (String, Vec<(String, String)>) {
+    let u = u.replace("&amp;", "&");
+    let rest = match u.split_once("://") {
+        Some((_, r)) => r.find('/').map(|i| r[i..].to_string()).unwrap_or_else(|| "/".into()),
+        None => u.to_string(),
+    };
+    let (path, query) = rest.split_once('?').unwrap_or((&rest, ""));
+    let path = path.trim_end_matches('/').to_string();
+    let q = query.split('&').filter(|p| !p.is_empty()).map(|p| {
+        let (k, v) = p.split_once('=').unwrap_or((p, ""));
+        (k.to_string(), crate::util::url_decode(v))
+    }).collect();
+    (path, q)
+}
+
+/// Query arguments that pick a different screen (Posts vs Pages, Categories vs Tags, a plugin's
+/// page): they must agree on both sides. Others (paged, s, orderby, day…) only narrow a screen.
+const SCREEN_ARGS: &[&str] = &["post_type", "taxonomy", "page"];
+
+/// How well `item` (a menu link) describes `target` (an address): None if it doesn't, else a
+/// score (more matching arguments and a longer path win).
+fn menu_score(item: &(String, Vec<(String, String)>), target: &(String, Vec<(String, String)>)) -> Option<usize> {
+    if item.0 != target.0 {
+        return None;
+    }
+    let get = |q: &[(String, String)], k: &str| q.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone());
+    for (k, v) in &item.1 {
+        if get(&target.1, k).as_deref() != Some(v.as_str()) {
+            return None;
+        }
+    }
+    for k in SCREEN_ARGS {
+        if get(&target.1, k).is_some() && get(&item.1, k).is_none() {
+            // `post_type=post` is what a plain Posts link means.
+            if !(*k == "post_type" && get(&target.1, k).as_deref() == Some("post")) {
+                return None;
+            }
+        }
+    }
+    Some(item.1.len() * 1000 + item.0.len())
+}
+
+/// Which menu group and item are the current screen. One rule for every screen, the core's and
+/// plugins': the best-matching link for the address; else for the screen's parent page (the
+/// `active` it declares: Edit User → Users); else the group whose address is the longest prefix
+/// of the current one. Returns (group, (group, item)) indexes.
+fn menu_current(items: &[MenuItem], current: &str, parent: &str) -> (Option<usize>, Option<(usize, usize)>) {
+    for target in [current, parent] {
+        let t = url_parts(target);
+        let mut best: Option<(usize, (usize, usize))> = None;
+        for (gi, item) in items.iter().enumerate() {
+            // The group's own link counts as its first item when it has no sub-items.
+            let links: Vec<&String> = if item.subs.is_empty() { vec![&item.url] } else { item.subs.iter().map(|(_, u)| u).collect() };
+            for (si, u) in links.into_iter().enumerate() {
+                if let Some(sc) = menu_score(&url_parts(u), &t) {
+                    if best.is_none_or(|(b, _)| sc > b) {
+                        best = Some((sc, (gi, si)));
+                    }
+                }
+            }
+        }
+        if let Some((_, (g, si))) = best {
+            return (Some(g), (!items[g].subs.is_empty()).then_some((g, si)));
+        }
+    }
+    // A screen deeper than any link (…/users/5/sessions): the longest matching prefix.
+    let (path, _) = url_parts(current);
+    let mut best: Option<(usize, usize)> = None;
+    for (gi, item) in items.iter().enumerate() {
+        for u in std::iter::once(&item.url).chain(item.subs.iter().map(|(_, u)| u)) {
+            let (p, _) = url_parts(u);
+            if p.len() > crate::routes::ADMIN.len() && path.starts_with(&format!("{p}/")) && best.is_none_or(|(l, _)| p.len() > l) {
+                best = Some((p.len(), gi));
+            }
+        }
+    }
+    (best.map(|(_, g)| g), None)
+}
+
 /// The admin page frame: toolbar, menu, notices and content.
 pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
     let app = s.app;
     let user = app.get_user(s.uid).unwrap_or_default();
     let current_url = s.req.full_path();
+    let items = menu(s);
+    let (cur_group, cur_sub) = menu_current(&items, &current_url, &s.url(active));
     let mut menu_html = String::new();
-    for item in menu(s) {
-        let is_current = item.file == active || item.subs.iter().any(|(_, u)| u.ends_with(active)) || (active.starts_with(&item.file) && item.file.len() > 4);
+    for (gi, item) in items.iter().enumerate() {
+        let is_current = cur_group == Some(gi);
         menu_html.push_str(&format!(
-            "<li class=\"{}\"><a href=\"{}\"><span class=\"icon\" aria-hidden=\"true\">{}</span><span>{}{}</span></a>",
+            "<li class=\"{}\"><a href=\"{}\"{}><span class=\"icon\" aria-hidden=\"true\">{}</span><span>{}{}</span></a>",
             if is_current { "current" } else { "" },
             esc_attr(&item.url),
+            if is_current && (item.subs.is_empty() || cur_sub == Some((gi, 0))) { " aria-current=\"page\"" } else { "" },
             svg(item.icon, 20),
             esc_html(&item.title),
             if item.badge > 0 { format!("<span class=\"awaiting\">{}</span>", item.badge) } else { String::new() }
         ));
         if !item.subs.is_empty() {
             menu_html.push_str("<ul class=\"sub\">");
-            for (t, u) in &item.subs {
-                let cur = u.ends_with(&current_url) || u.trim_end_matches('/').ends_with(&current_url.trim_end_matches('/').replace(crate::routes::ADMIN, ""));
-                menu_html.push_str(&format!("<li><a href=\"{}\"{}>{}</a></li>", esc_attr(u), if cur { " class=\"current\"" } else { "" }, esc_html(t)));
+            for (si, (t, u)) in item.subs.iter().enumerate() {
+                let cur = cur_sub == Some((gi, si));
+                menu_html.push_str(&format!("<li><a href=\"{}\"{}>{}</a></li>", esc_attr(u), if cur { " class=\"current\" aria-current=\"page\"" } else { "" }, esc_html(t)));
             }
             menu_html.push_str("</ul>");
         }
@@ -691,4 +773,39 @@ fn safe_mode_toggle(s: &Screen) -> Resp {
     let cookie = if on { format!("{}=1; Path=/; HttpOnly; SameSite=Lax{secure}", crate::safe_mode::COOKIE) } else { format!("{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}", crate::safe_mode::COOKIE) };
     crate::ai::audit(s.app, json!({"event": if on { "safe_mode_on" } else { "safe_mode_off" }, "user": s.uid}));
     Resp::redirect(&s.url(if on { "plugins.php" } else { "" })).cookie(&cookie)
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::{menu_current, MenuItem};
+
+    fn item(url: &str, subs: &[&str]) -> MenuItem {
+        MenuItem { title: String::new(), url: format!("http://x/rp-admin/{url}"), icon: "", subs: subs.iter().map(|s| (String::new(), format!("http://x/rp-admin/{s}"))).collect(), badge: 0 }
+    }
+
+    #[test]
+    fn marks_the_right_group_and_item() {
+        let m = vec![
+            item("", &["", "updates"]),
+            item("posts", &["posts", "posts/new", "terms?taxonomy=category"]),
+            item("posts?post_type=page", &["posts?post_type=page", "posts/new?post_type=page"]),
+            item("users", &["users", "users/new", "profile"]),
+            item("page?page=shop", &[]),
+        ];
+        let at = |cur: &str, parent: &str| menu_current(&m, &format!("/rp-admin/{cur}"), &format!("http://x/rp-admin/{parent}"));
+        assert_eq!(at("users/new", "users"), (Some(3), Some((3, 1))));
+        assert_eq!(at("users", "users"), (Some(3), Some((3, 0))));
+        assert_eq!(at("users?paged=2&s=bob", "users"), (Some(3), Some((3, 0))));
+        // Pages aren't Posts.
+        assert_eq!(at("posts?post_type=page", "posts"), (Some(2), Some((2, 0))));
+        assert_eq!(at("posts/new?post_type=page", "posts"), (Some(2), Some((2, 1))));
+        assert_eq!(at("posts?post_type=post", "posts"), (Some(1), Some((1, 0))));
+        // A screen with no link of its own: its parent (Edit User → Users).
+        assert_eq!(at("user-edit?user_id=5", "users"), (Some(3), Some((3, 0))));
+        // Deeper than any link: the closest group.
+        assert_eq!(at("users/5/sessions", "nowhere"), (Some(3), None));
+        // A plugin's page.
+        assert_eq!(at("page?page=shop", "page?page=shop"), (Some(4), None));
+        assert_eq!(at("updates", ""), (Some(0), Some((0, 1))));
+    }
 }
