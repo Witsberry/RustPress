@@ -10,7 +10,7 @@ server to run a site: SQLite is built in.
 4. [Host it on a server](#4-host-it-on-a-server) (Linux with systemd, HTTPS with Caddy or nginx)
 5. [Docker](#5-docker)
 6. [Windows and macOS servers](#6-windows-and-macos-servers)
-7. [After setup](#7-after-setup): email, site address, AI agents, optional programs
+7. [After setup](#7-after-setup): moving from WordPress, email, site address, AI agents, logs, optional programs
 8. [Updates](#8-updates): from the admin or `rp update`, without downtime
 9. [Backups](#9-backups)
 10. [Several sites on one server](#10-several-sites-on-one-server)
@@ -256,6 +256,32 @@ and load it with `launchctl load ~/Library/LaunchAgents/com.rustpress.mysite.pli
 
 ## 7. After setup
 
+### Moving content from WordPress
+
+1. In WordPress: **Tools › Export › All content**, and download the `.xml` file.
+2. Here: **Tools › Import**, upload it (a `.zip` of it works too), choose what happens to authors,
+   and keep *Download and import file attachments* on. If the old site runs on this computer or
+   your local network (`localhost`, `192.168.…`), also tick *The old site is on this computer or
+   my local network*; otherwise downloads only go to public addresses.
+3. The import runs in the background with a progress bar; you can leave the page. Posts, pages,
+   comments, categories, tags, custom fields, menus, featured images and authors come across, and
+   attachments land in the Media Library with thumbnails, with the links in your content
+   updated. Running it again is safe: what's already there is skipped.
+
+From the shell (handy for big sites, or over SSH):
+
+```sh
+rp import export.xml --root /srv/mysite
+rp import export.xml --author admin --root /srv/mysite          # everything to one user
+rp import export.xml --no-attachments --root /srv/mysite        # content only
+rp import export.xml --allow-local-attachments --root /srv/mysite   # old site on this machine or LAN
+rp export-content site.xml --root /srv/mysite                   # the other way round
+```
+
+To move a whole WordPress site with its users, passwords and settings instead, point the setup
+wizard (or `database_url`) at its MySQL/MariaDB database. Themes: Appearance › Add New Theme
+converts WordPress theme zips.
+
 ### Email
 
 Password resets, comment notices and plugin mail go out in the background. Set up sending under
@@ -310,7 +336,7 @@ None of these are needed for a normal site. Install them only for what you use:
 | Tailwind themes (the AI theme builder) | nothing: the Tailwind tool is downloaded once and checked. Offline servers: install `tailwindcss` yourself or set `RP_TAILWIND` |
 | AI agents through Claude Code or Gemini CLI | that program, logged in as the user RustPress runs as. They run with only RustPress's tools (no shell or file access) and none of the server's environment. Codex CLI is not offered: it always keeps a shell that could read the site's secrets; use the OpenAI provider instead |
 
-| building Rust → WebAssembly plugins on the server (AI agents, `rp plugin build`) | Rust for the user RustPress runs as: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh`, then `rustup target add wasm32-unknown-unknown` (about 1 GB) |
+| building Rust → WebAssembly plugins on the server (AI agents, `rp plugin build`) | Rust for the user RustPress runs as: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh`, then `rustup target add wasm32-unknown-unknown` (about 1 GB), and the bubblewrap sandbox (`sudo apt install bubblewrap`); builds are refused without it |
 
 Running a WebAssembly plugin needs nothing; only building one from Rust source needs Rust. You can
 also build plugins on another computer and upload them with `plugin.wasm` included.
