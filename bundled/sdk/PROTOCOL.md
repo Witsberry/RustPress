@@ -114,6 +114,26 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
 The token is also accepted by every REST route (`Authorization: Bearer …`), acting as the site's
 first administrator. WASM plugins use the `wp.host_call` import for the same operations.
 
+## Media storage plugins (S3, R2, a CDN)
+
+A plugin can keep media somewhere else. Remote storage mirrors the uploads folder's relative
+paths (`2026/11/photo.jpg`, `2026/11/photo-300x200.jpg`).
+
+* `add_attachment` (action) gets `[id, files]` after an upload and its sizes are made: `files` is
+  `{"id", "uploads_dir", "uploads_url", "mime_type", "files": [{"file": "2026/11/photo.jpg", "path":
+  "/srv/site/rp-content/uploads/2026/11/photo.jpg"}, …]}`. Copy each file.
+* `delete_attachment` (action) gets the same `[id, files]` before the files are deleted. Remove
+  the copies.
+* `rp_media_url_base` (option): once every file is copied, set it to the remote address (e.g.
+  `https://media.example.com/uploads`). The core then addresses all uploads there: attachment and
+  size URLs, srcset, and links already inside posts, with no plugin call per page. Clear it to
+  serve from this server again. Local files can be deleted after the switch.
+* For existing media: list attachments with `rest` (`GET /wp/v2/media?per_page=100&page=N`), copy
+  their files (`RP_UPLOADS_DIR` is in the environment of PHP, Node and Python plugins), working in
+  batches from a scheduled event, then set `rp_media_url_base`.
+* Storage plugins need network access and the files, so they run as PHP, Node or Python
+  (`stdio`/`http`), not in the sandbox. Keep the access keys in the plugin's own options.
+
 ## WebAssembly ABI
 
 Exports: `memory`, `wp_alloc(len: i32) -> i32`, `wp_call(ptr: i32, len: i32) -> i64` (returns

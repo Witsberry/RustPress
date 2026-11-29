@@ -67,8 +67,58 @@ pub fn upload(app: &App, filename: &str, data: &[u8], title: Option<&str>, paren
         meta["sizes"] = make_sizes(app, &dir, &name, data);
     }
     app.set_post_meta(id, "_wp_attachment_metadata", &util::php_serialize(&meta));
-    hooks::do_action(app, "add_attachment", &[json!(id)]);
+    // The file and every generated size, with paths, so a storage plugin (S3, R2…) can copy them.
+    let files = attachment_files(app, id);
+    hooks::do_action(app, "add_attachment", &[json!(id), files]);
     Ok(id)
+}
+
+/// An attachment's files: the original and its generated sizes, as paths relative to the uploads
+/// folder (`2026/11/photo.jpg`) and on disk, plus the uploads folder and its public address.
+/// Remote storage keeps the same relative paths, so switching `rp_media_url_base` just works.
+pub fn attachment_files(app: &App, id: i64) -> serde_json::Value {
+    let rel = app.post_meta(id, "_wp_attached_file");
+    if rel.is_empty() || rel.contains("..") {
+        return json!({"files": []});
+    }
+    let uploads = app.cfg.uploads_dir();
+    let dir_rel = rel.rsplit_once('/').map(|(d, _)| format!("{d}/")).unwrap_or_default();
+    let mut files = vec![rel.clone()];
+    if let Some(sizes) = metadata(app, id)["sizes"].as_object() {
+        for s in sizes.values() {
+            if let Some(f) = s["file"].as_str().filter(|f| !f.contains('/') && !f.contains("..")) {
+                let r = format!("{dir_rel}{f}");
+                if !files.contains(&r) {
+                    files.push(r);
+                }
+            }
+        }
+    }
+    json!({
+        "id": id,
+        "uploads_dir": uploads.to_string_lossy(),
+        "uploads_url": local_uploads_url(app),
+        "mime_type": app.get_post(id).map(|p| p.mime_type).unwrap_or_default(),
+        "files": files.iter().map(|r| json!({"file": r, "path": uploads.join(r).to_string_lossy()})).collect::<Vec<_>>(),
+    })
+}
+
+/// The uploads folder's address on this server (whatever `rp_media_url_base` says).
+pub fn local_uploads_url(app: &App) -> String {
+    app.site_url(&format!("{}/uploads/", crate::routes::CONTENT))
+}
+
+/// Links to this server's uploads in content, rewritten to `rp_media_url_base` once media lives
+/// elsewhere (S3, R2, a CDN). One string replacement per page, no plugin calls.
+pub fn rewrite_media_urls(app: &App, html: &str) -> String {
+    let base = app.opt("rp_media_url_base");
+    if base.trim().is_empty() {
+        return html.to_string();
+    }
+    let base = format!("{}/", base.trim().trim_end_matches('/'));
+    let local = local_uploads_url(app);
+    let relative = format!("{}/uploads/", crate::routes::CONTENT);
+    html.replace(&local, &base).replace(&format!("\"{relative}"), &format!("\"{base}")).replace(&format!("'{relative}"), &format!("'{base}"))
 }
 
 /// wp_get_attachment_url()
@@ -85,6 +135,8 @@ pub fn metadata(app: &App, id: i64) -> serde_json::Value {
 }
 
 pub fn delete_files(app: &App, p: &Post) {
+    // Storage plugins remove their copies (same files list as add_attachment).
+    hooks::do_action(app, "delete_attachment", &[json!(p.id), attachment_files(app, p.id)]);
     let rel = app.post_meta(p.id, "_wp_attached_file");
     if !rel.is_empty() && !rel.contains("..") {
         let path = app.cfg.uploads_dir().join(&rel);

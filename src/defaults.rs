@@ -131,6 +131,7 @@ pub fn register_core(app: &App) {
     });
     h.add_native("the_content", 11, "do_shortcode", |app, a| json!(crate::shortcodes::do_shortcode(app, &s(&a[0]))));
     h.add_native("the_content", 12, "wp_filter_content_tags", |app, a| json!(crate::media::filter_content_images(app, &s(&a[0]))));
+    h.add_native("the_content", 99, "rp_media_url_base", |app, a| json!(crate::media::rewrite_media_urls(app, &s(&a[0]))));
     h.add_native("the_title", 10, "wptexturize", |_, a| json!(util::wptexturize(&s(&a[0]))));
     h.add_native("the_excerpt", 10, "wptexturize", |_, a| json!(util::wptexturize(&s(&a[0]))));
     h.add_native("the_excerpt", 10, "wpautop", |_, a| json!(util::wpautop(&s(&a[0]))));

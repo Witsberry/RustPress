@@ -30,6 +30,10 @@ fn command_for(info: &PluginInfo, sdk: &Path) -> Result<Vec<String>, String> {
 }
 
 fn env_for(cmd: &mut Command, info: &PluginInfo, sdk: &Path) {
+    // Where uploads live, for storage plugins (S3, R2…) that copy them.
+    if let Some(app) = crate::ai::app_ref() {
+        cmd.env("RP_UPLOADS_DIR", app.cfg.uploads_dir()).env("RP_UPLOADS_URL", crate::media::local_uploads_url(&app));
+    }
     cmd.current_dir(&info.dir).env("WP_RS_PLUGIN", &info.slug).env("WP_RS_SDK", sdk).env("WP_RS_PLUGIN_DIR", &info.dir).env("RP_PLUGIN", &info.slug).env("RP_SDK", sdk).env("RP_PLUGIN_DIR", &info.dir);
 }
 
@@ -189,6 +193,11 @@ impl HttpPlugin {
             // PHP's built-in server answers several requests at once with workers.
             ("PHP_CLI_SERVER_WORKERS".to_string(), "4".to_string()),
         ];
+        let mut env = env;
+        if let Some(app) = crate::ai::app_ref() {
+            env.push(("RP_UPLOADS_DIR".into(), app.cfg.uploads_dir().to_string_lossy().to_string()));
+            env.push(("RP_UPLOADS_URL".into(), crate::media::local_uploads_url(&app)));
+        }
         let plugin = HttpPlugin { url: Mutex::new(format!("http://127.0.0.1:{port}/")), child: Mutex::new(None), agent, spawn: Some((args, info.dir.clone(), env, port)) };
         plugin.launch()?;
         Ok(plugin)

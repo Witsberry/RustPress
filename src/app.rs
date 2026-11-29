@@ -174,6 +174,9 @@ pub struct App {
     pub plugins: PluginManager,
     options: RwLock<Option<HashMap<String, String>>>,
     installed: std::sync::atomic::AtomicBool,
+    /// When the options were read from the database (re-read when older than 2 seconds, so changes
+    /// from the command line or another program sharing the database show up).
+    options_at: parking_lot::Mutex<Option<std::time::Instant>>,
 }
 
 pub type AppRef = Arc<App>;
@@ -229,7 +232,7 @@ impl App {
             }
         }
         let plugins = PluginManager::new(&cfg);
-        let app = Arc::new(App { cfg, db, hooks: Hooks::default(), registry: RwLock::new(Registry::default()), plugins, options: RwLock::new(None), installed: Default::default() });
+        let app = Arc::new(App { cfg, db, hooks: Hooks::default(), registry: RwLock::new(Registry::default()), plugins, options: RwLock::new(None), installed: Default::default(), options_at: parking_lot::Mutex::new(None) });
         crate::defaults::register_core(&app);
         crate::plugins::ensure_bundled(&app);
         if app.is_installed() {
@@ -276,6 +279,7 @@ impl App {
             }
         }
         *self.options.write() = Some(map);
+        *self.options_at.lock() = Some(std::time::Instant::now());
     }
 
     pub fn reload_options(&self) {
@@ -284,7 +288,8 @@ impl App {
 
     /// get_option(): raw string value, with the `option_{name}` filter applied.
     pub fn option(&self, name: &str) -> Option<String> {
-        if self.options.read().is_none() {
+        let stale = self.options_at.lock().is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(2));
+        if self.options.read().is_none() || stale {
             self.load_options();
         }
         let v = self.options.read().as_ref().and_then(|m| m.get(name).cloned());
@@ -382,7 +387,15 @@ impl App {
     }
 
     pub fn content_url(&self, path: &str) -> String {
-        self.site_url(&format!("{}/{}", crate::routes::CONTENT, path.trim_start_matches('/')))
+        let path = path.trim_start_matches('/');
+        // Media moved to other storage (S3, R2, a CDN): uploads are addressed there.
+        if let Some(rest) = path.strip_prefix("uploads/") {
+            let base = self.opt("rp_media_url_base");
+            if !base.trim().is_empty() {
+                return format!("{}/{rest}", base.trim().trim_end_matches('/'));
+            }
+        }
+        self.site_url(&format!("{}/{}", crate::routes::CONTENT, path))
     }
 
     pub fn blogname(&self) -> String {
