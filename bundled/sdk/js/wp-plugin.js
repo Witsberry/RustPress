@@ -1,0 +1,160 @@
+// RustPress plugin SDK for JavaScript (Node 18+). No dependencies.
+//
+//   const wp = require(process.env.WP_RS_SDK + '/js/wp-plugin.js')();
+//   wp.addFilter('the_title', (title) => title.toUpperCase());
+//   wp.addShortcode('now', () => new Date().toISOString());
+//   wp.registerRestRoute('demo/v1', '/hello/{name}', { methods: 'GET', callback: (req) => ({ hi: req.params.name }) });
+//   wp.run();   // stdio or HTTP, whichever the core asked for
+'use strict';
+
+module.exports = function createPlugin() {
+  const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, blocks: {}, activate: [], deactivate: [] };
+  let ctx = {};
+
+  const add = (type) => (hook, cb, priority = 10, acceptedArgs = 1) => state.filters.push({ type, hook, cb, priority, acceptedArgs });
+
+  async function host(op) {
+    const base = (ctx.api && ctx.api.base) || process.env.WP_RS_API;
+    const token = (ctx.api && ctx.api.token) || process.env.WP_RS_TOKEN;
+    if (!base || !token) return null;
+    const res = await fetch(base.replace(/\/$/, '') + '/rp/v1/host', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify(op),
+    });
+    return res.json();
+  }
+
+  function routeRegex(route) {
+    return new RegExp('^' + route.replace(/\{([A-Za-z_]\w*)\}/g, '(?<$1>[^/]+)') + '$');
+  }
+
+  function describe() {
+    const decl = (type) => state.filters.filter((f) => f.type === type).map((f) => ({ hook: f.hook, priority: f.priority, accepted_args: f.acceptedArgs }));
+    return {
+      filters: decl('filter'),
+      actions: decl('action'),
+      shortcodes: Object.keys(state.shortcodes),
+      blocks: Object.keys(state.blocks),
+      routes: state.routes.map((r) => ({ namespace: r.namespace, route: r.route, methods: r.methods })),
+      post_types: state.postTypes,
+      taxonomies: state.taxonomies,
+      admin_pages: Object.values(state.adminPages).map(({ slug, title, menu_title, capability }) => ({ slug, title, menu_title, capability })),
+    };
+  }
+
+  async function handle(req) {
+    ctx = req.context || {};
+    const args = req.args || [];
+    const sorted = (type) => state.filters.filter((f) => f.type === type && f.hook === req.hook).sort((a, b) => a.priority - b.priority);
+    switch (req.kind) {
+      case 'describe':
+        return { result: describe() };
+      case 'filter': {
+        let value = args[0];
+        for (const f of sorted('filter')) value = await f.cb(...[value, ...args.slice(1)].slice(0, Math.max(1, f.acceptedArgs)));
+        return { result: value };
+      }
+      case 'action': {
+        let output = '';
+        for (const f of sorted('action')) {
+          const r = await f.cb(...args.slice(0, f.acceptedArgs));
+          if (typeof r === 'string') output += r;
+        }
+        return { output };
+      }
+      case 'shortcode': {
+        const cb = state.shortcodes[req.hook];
+        if (!cb) return { error: 'unknown shortcode ' + req.hook };
+        return { result: String(await cb(args[0] || {}, args[1], req.hook)) };
+      }
+      case 'block': {
+        const cb = state.blocks[req.hook];
+        return cb ? { result: String(await cb(args[0] || {}, args[1] || '')) } : { error: 'unknown block' };
+      }
+      case 'admin_page': {
+        const p = state.adminPages[req.hook];
+        return p ? { output: String(await p.callback(args[0] || {})) } : { error: 'unknown admin page' };
+      }
+      case 'rest': {
+        const r = args[0] || {};
+        for (const route of state.routes) {
+          if (!route.methods.includes((r.method || 'GET').toUpperCase())) continue;
+          const m = routeRegex('/' + route.namespace + route.route).exec(r.route || '');
+          if (!m) continue;
+          const request = { method: r.method, route: r.route, params: Object.assign({}, r.params, m.groups || {}), body: r.body, headers: r.headers || {} };
+          if (route.permission_callback && (await route.permission_callback(request)) !== true) {
+            return { result: { status: 403, data: { code: 'rest_forbidden', message: 'Sorry, you are not allowed to do that.' } } };
+          }
+          const out = await route.callback(request);
+          if (out && out.__response) return { result: { status: out.status, data: out.data, headers: out.headers || {} } };
+          return { result: { status: 200, data: out } };
+        }
+        return { result: { status: 404, data: { code: 'rest_no_route', message: 'No route was found matching the URL and request method.' } } };
+      }
+      case 'activate':
+      case 'deactivate':
+        for (const cb of state[req.kind]) await cb();
+        return { result: true };
+    }
+    return { error: 'unknown request kind ' + req.kind };
+  }
+
+  async function safeHandle(raw) {
+    try {
+      return await handle(JSON.parse(raw || '{"kind":"describe"}'));
+    } catch (e) {
+      return { error: String((e && e.stack) || e) };
+    }
+  }
+
+  return {
+    addFilter: add('filter'),
+    addAction: add('action'),
+    addShortcode: (tag, cb) => { state.shortcodes[tag] = cb; },
+    registerBlockType: (name, render) => { state.blocks[name] = render; },
+    registerRestRoute: (namespace, route, opts) => {
+      const methods = [].concat(opts.methods || 'GET').flatMap((m) => String(m).split(',')).map((m) => m.trim().toUpperCase());
+      state.routes.push({ namespace: namespace.replace(/^\/|\/$/g, ''), route: '/' + route.replace(/^\//, ''), methods, callback: opts.callback, permission_callback: opts.permission_callback });
+    },
+    registerPostType: (name, args = {}) => state.postTypes.push(Object.assign({ name, label: name[0].toUpperCase() + name.slice(1) + 's', public: true }, args)),
+    registerTaxonomy: (name, objectTypes, args = {}) => state.taxonomies.push(Object.assign({ name, label: name, object_types: [].concat(objectTypes) }, args)),
+    addMenuPage: (slug, title, callback, capability = 'manage_options') => { state.adminPages[slug] = { slug, title, menu_title: title, capability, callback }; },
+    onActivate: (cb) => state.activate.push(cb),
+    onDeactivate: (cb) => state.deactivate.push(cb),
+    response: (data, status = 200, headers = {}) => ({ __response: true, data, status, headers }),
+    context: () => ctx,
+    api: async (method, path, body) => { const r = await host({ op: 'rest', method, path, body }); return r && r.data; },
+    getOption: async (name) => { const r = await host({ op: 'get_option', name }); return r && r.value; },
+    updateOption: async (name, value) => host({ op: 'update_option', name, value }),
+    log: (message) => host({ op: 'log', message: String(message) }),
+    // Scheduled events (wp-cron): the hook runs as an action.
+    scheduleEvent: async (timestamp, recurrence, hook, args = []) => { const r = await host({ op: 'cron_schedule', timestamp: Math.floor(timestamp), recurrence, hook, args }); return !!(r && r.ok); },
+    scheduleSingleEvent: async (timestamp, hook, args = []) => { const r = await host({ op: 'cron_schedule', timestamp: Math.floor(timestamp), hook, args }); return !!(r && r.ok); },
+    nextScheduled: async (hook, args = []) => { const r = await host({ op: 'cron_next', hook, args }); return r && r.value; },
+    clearScheduledHook: async (hook, args = null) => { const r = await host({ op: 'cron_clear', hook, args }); return (r && r.value) || 0; },
+    esc: (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c])),
+
+    run() {
+      if (process.env.WP_RS_MODE === 'http') {
+        const http = require('http');
+        const port = Number(process.env.PORT || 0);
+        http
+          .createServer((req, res) => {
+            let body = '';
+            req.on('data', (c) => (body += c));
+            req.on('end', async () => {
+              const reply = await safeHandle(body);
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(reply));
+            });
+          })
+          .listen(port, '127.0.0.1');
+      } else {
+        let input = '';
+        process.stdin.on('data', (c) => (input += c));
+        process.stdin.on('end', async () => process.stdout.write('\n' + JSON.stringify(await safeHandle(input)) + '\n'));
+      }
+    },
+  };
+};

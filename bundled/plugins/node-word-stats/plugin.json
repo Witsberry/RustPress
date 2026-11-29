@@ -1,0 +1,8 @@
+{
+  "name": "Word Stats (Node.js)",
+  "version": "1.0.0",
+  "description": "A Node.js plugin served over HTTP: a [word_count] shortcode and a REST route /rp-json/stats/v1/words that reads every post back through the core's API.",
+  "author": "RustPress examples",
+  "runtime": "http",
+  "serve": ["node", "server.js"]
+}

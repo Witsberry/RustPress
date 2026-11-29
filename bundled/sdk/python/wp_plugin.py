@@ -1,0 +1,162 @@
+"""RustPress plugin SDK for Python 3 (standard library only).
+
+    import os, sys; sys.path.insert(0, os.environ["WP_RS_SDK"] + "/python")
+    import wp_plugin as wp
+
+    @wp.filter("the_title")
+    def shout(title):
+        return title.upper()
+
+    @wp.shortcode("hello")
+    def hello(atts, content, tag):
+        return "Hello " + atts.get("name", "world")
+
+    wp.run()
+"""
+import html
+import json
+import os
+import re
+import sys
+import urllib.request
+
+_state = {"filters": [], "shortcodes": {}, "routes": [], "post_types": [], "taxonomies": []}
+context = {}
+
+
+def add_filter(hook, cb, priority=10, accepted_args=1, kind="filter"):
+    _state["filters"].append({"type": kind, "hook": hook, "cb": cb, "priority": priority, "args": accepted_args})
+
+
+def add_action(hook, cb, priority=10, accepted_args=1):
+    add_filter(hook, cb, priority, accepted_args, "action")
+
+
+def filter(hook, priority=10, accepted_args=1):
+    def deco(fn):
+        add_filter(hook, fn, priority, accepted_args)
+        return fn
+    return deco
+
+
+def action(hook, priority=10, accepted_args=1):
+    def deco(fn):
+        add_action(hook, fn, priority, accepted_args)
+        return fn
+    return deco
+
+
+def shortcode(tag):
+    def deco(fn):
+        _state["shortcodes"][tag] = fn
+        return fn
+    return deco
+
+
+def rest_route(namespace, route, methods=("GET",)):
+    def deco(fn):
+        _state["routes"].append({"namespace": namespace.strip("/"), "route": "/" + route.lstrip("/"), "methods": [m.upper() for m in methods], "cb": fn})
+        return fn
+    return deco
+
+
+def register_post_type(name, **args):
+    _state["post_types"].append(dict({"name": name, "label": name.title() + "s"}, **args))
+
+
+def esc_html(s):
+    return html.escape(str(s), quote=True)
+
+
+def host(op):
+    base = context.get("api", {}).get("base") or os.environ.get("WP_RS_API")
+    token = context.get("api", {}).get("token") or os.environ.get("WP_RS_TOKEN")
+    if not base or not token:
+        return None
+    req = urllib.request.Request(base.rstrip("/") + "/rp/v1/host", data=json.dumps(op).encode(),
+                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read())
+
+
+def api(method, path, body=None):
+    r = host({"op": "rest", "method": method, "path": path, "body": body})
+    return r and r.get("data")
+
+
+def schedule_event(timestamp, recurrence, hook, args=None):
+    """Run the action `hook` every `recurrence` (hourly, twicedaily, daily, weekly)."""
+    r = host({"op": "cron_schedule", "timestamp": int(timestamp), "recurrence": recurrence, "hook": hook, "args": list(args or [])})
+    return bool(r and r.get("ok"))
+
+
+def schedule_single_event(timestamp, hook, args=None):
+    r = host({"op": "cron_schedule", "timestamp": int(timestamp), "hook": hook, "args": list(args or [])})
+    return bool(r and r.get("ok"))
+
+
+def next_scheduled(hook, args=None):
+    r = host({"op": "cron_next", "hook": hook, "args": list(args or [])})
+    return r and r.get("value")
+
+
+def clear_scheduled_hook(hook, args=None):
+    r = host({"op": "cron_clear", "hook": hook, "args": None if args is None else list(args)})
+    return (r or {}).get("value", 0)
+
+
+def get_option(name):
+    r = host({"op": "get_option", "name": name})
+    return r and r.get("value")
+
+
+def _describe():
+    decl = lambda t: [{"hook": f["hook"], "priority": f["priority"], "accepted_args": f["args"]} for f in _state["filters"] if f["type"] == t]
+    return {"filters": decl("filter"), "actions": decl("action"), "shortcodes": list(_state["shortcodes"]),
+            "routes": [{"namespace": r["namespace"], "route": r["route"], "methods": r["methods"]} for r in _state["routes"]],
+            "post_types": _state["post_types"], "taxonomies": _state["taxonomies"]}
+
+
+def handle(req):
+    global context
+    context = req.get("context") or {}
+    kind, hook, args = req.get("kind"), req.get("hook"), req.get("args") or []
+    hs = sorted([f for f in _state["filters"] if f["hook"] == hook], key=lambda f: f["priority"])
+    if kind == "describe":
+        return {"result": _describe()}
+    if kind == "filter":
+        value = args[0] if args else None
+        for f in hs:
+            if f["type"] == "filter":
+                value = f["cb"](*([value] + args[1:])[: max(1, f["args"])])
+        return {"result": value}
+    if kind == "action":
+        out = ""
+        for f in hs:
+            if f["type"] == "action":
+                r = f["cb"](*args[: f["args"]])
+                out += r if isinstance(r, str) else ""
+        return {"output": out}
+    if kind == "shortcode":
+        cb = _state["shortcodes"].get(hook)
+        return {"result": str(cb(args[0] or {}, args[1] if len(args) > 1 else None, hook))} if cb else {"error": "unknown shortcode"}
+    if kind == "rest":
+        r = args[0] if args else {}
+        for route in _state["routes"]:
+            pattern = "^/" + route["namespace"] + re.sub(r"\{(\w+)\}", r"(?P<\1>[^/]+)", route["route"]) + "$"
+            m = re.match(pattern, r.get("route", ""))
+            if m and r.get("method", "GET").upper() in route["methods"]:
+                params = dict(r.get("params") or {}, **m.groupdict())
+                return {"result": {"status": 200, "data": route["cb"](dict(r, params=params))}}
+        return {"result": {"status": 404, "data": {"code": "rest_no_route"}}}
+    if kind in ("activate", "deactivate"):
+        return {"result": True}
+    return {"error": "unknown request kind %s" % kind}
+
+
+def run():
+    try:
+        reply = handle(json.loads(sys.stdin.read() or '{"kind":"describe"}'))
+    except Exception as e:  # noqa: BLE001 - every failure becomes a reply
+        reply = {"error": "%s: %s" % (type(e).__name__, e)}
+    sys.stdout.write("\n" + json.dumps(reply) + "\n")

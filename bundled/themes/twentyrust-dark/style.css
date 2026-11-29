@@ -1,0 +1,18 @@
+/*
+Theme Name: Twenty Rust Dark
+Description: A dark child theme of Twenty Rust. It only changes colours; every template comes from the parent theme.
+Template: twentyrust
+Version: 1.0.0
+Author: RustPress
+*/
+@import url("../twentyrust/style.css");
+:root {
+  --bg: #15171a;
+  --surface: #1d2024;
+  --text: #e8e6e1;
+  --muted: #9aa0a8;
+  --line: #2e3238;
+  --accent: #f08a4b;
+  --accent-ink: #15171a;
+}
+.comment-form input[type=text], .comment-form input[type=email], .comment-form input[type=url], .comment-form textarea, .search-form input { background: #121417; border-color: #3a3f46; color: var(--text); }

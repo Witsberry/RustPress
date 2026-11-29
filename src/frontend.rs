@@ -1,0 +1,761 @@
+//! The public site: request parsing (class-wp.php, class-wp-rewrite.php), the main query and
+//! template rendering (template-loader.php), feeds, sitemaps and comment posting.
+
+use crate::app::{ctx, current_user_id, App, PRODUCT, VERSION};
+use crate::comments::{CommentQuery, NewComment};
+use crate::hooks;
+use crate::http::{Req, Resp};
+use crate::posts::{Post, PostQuery};
+use crate::terms::{Term, TermQuery};
+use crate::users::User;
+use crate::util::{self, esc_attr, esc_html};
+use regex::Regex;
+use serde_json::{json, Value};
+
+#[derive(Debug, Clone)]
+pub enum View {
+    Home,
+    FrontPage(Post),
+    PostsPage(Post),
+    Single(Post),
+    Term(Term),
+    Author(User),
+    Date(i32, Option<u32>, Option<u32>),
+    Search(String),
+    TypeArchive(String),
+    NotFound,
+}
+
+#[derive(Debug, Clone)]
+pub struct Resolved {
+    pub view: View,
+    pub paged: i64,
+    pub feed: bool,
+}
+
+/// WP::parse_request() + WP_Query: what does this URL ask for?
+pub fn resolve(app: &App, req: &Req) -> Resolved {
+    let g = &req.get;
+    let mut paged = g.i64("paged").max(1);
+    let mut feed = g.has("feed");
+    let can_preview = |p: &Post| app.current_user_can_for("edit_post", p.id);
+
+    // Plain query arguments work with every permalink structure.
+    if g.has("p") || g.has("page_id") || g.has("attachment_id") {
+        let id = [g.i64("p"), g.i64("page_id"), g.i64("attachment_id")].into_iter().find(|i| *i > 0).unwrap_or(0);
+        return Resolved { view: app.get_post(id).filter(|p| visible(app, p) || can_preview(p)).map(View::Single).unwrap_or(View::NotFound), paged, feed };
+    }
+    if let Some(s) = g.get("s") {
+        return Resolved { view: View::Search(s.to_string()), paged, feed };
+    }
+    if g.has("cat") {
+        return Resolved { view: app.get_term_in(g.i64("cat"), "category").map(View::Term).unwrap_or(View::NotFound), paged, feed };
+    }
+    if let Some(t) = g.get("tag") {
+        return Resolved { view: app.get_term_by("slug", t, "post_tag").map(View::Term).unwrap_or(View::NotFound), paged, feed };
+    }
+    if g.has("author") {
+        return Resolved { view: app.get_user(g.i64("author")).map(View::Author).unwrap_or(View::NotFound), paged, feed };
+    }
+    if let Some(m) = g.get("m") {
+        let y = m.get(0..4).and_then(|x| x.parse().ok()).unwrap_or(0);
+        let mo = m.get(4..6).and_then(|x| x.parse().ok());
+        let d = m.get(6..8).and_then(|x| x.parse().ok());
+        return Resolved { view: View::Date(y, mo, d), paged, feed };
+    }
+    if let Some(pt) = g.get("post_type") {
+        if app.post_type(pt).is_some() {
+            return Resolved { view: View::TypeArchive(pt.to_string()), paged, feed };
+        }
+    }
+    for tx in app.registry.read().taxonomies.clone() {
+        if let Some(slug) = g.get(&tx.name) {
+            return Resolved { view: app.get_term_by("slug", slug, &tx.name).map(View::Term).unwrap_or(View::NotFound), paged, feed };
+        }
+    }
+
+    // Pretty permalinks.
+    let mut path = req.path.clone();
+    if !path.ends_with('/') {
+        path.push('/');
+    }
+    static FEED: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"^(.*/)feed/(?:rss2/|atom/|rss/)?$").unwrap());
+    static PAGED: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"^(.*/)page/(\d+)/$").unwrap());
+    if let Some(c) = FEED.captures(&path.clone()) {
+        feed = true;
+        path = c[1].to_string();
+    }
+    if let Some(c) = PAGED.captures(&path.clone()) {
+        paged = c[2].parse().unwrap_or(1);
+        path = c[1].to_string();
+    }
+    let segs: Vec<String> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).map(String::from).collect();
+    if segs.is_empty() {
+        let front = app.opt_i64("page_on_front", 0);
+        if app.opt("show_on_front") == "page" && front > 0 && !feed {
+            if let Some(p) = app.get_post(front).filter(|p| p.status == "publish") {
+                return Resolved { view: View::FrontPage(p), paged, feed };
+            }
+        }
+        return Resolved { view: View::Home, paged, feed };
+    }
+    if segs[0] == "comments" && segs.len() == 1 && feed {
+        return Resolved { view: View::Home, paged, feed: true }; // the comments feed; see `render`
+    }
+    let cat_base = { let b = app.opt("category_base"); if b.is_empty() { "category".to_string() } else { b.trim_matches('/').to_string() } };
+    let tag_base = { let b = app.opt("tag_base"); if b.is_empty() { "tag".to_string() } else { b.trim_matches('/').to_string() } };
+    if segs[0] == cat_base && segs.len() > 1 {
+        return Resolved { view: app.get_term_by("slug", segs.last().unwrap(), "category").map(View::Term).unwrap_or(View::NotFound), paged, feed };
+    }
+    if segs[0] == tag_base && segs.len() == 2 {
+        return Resolved { view: app.get_term_by("slug", &segs[1], "post_tag").map(View::Term).unwrap_or(View::NotFound), paged, feed };
+    }
+    if segs[0] == "author" && segs.len() == 2 {
+        return Resolved { view: app.get_user_by("slug", &segs[1]).map(View::Author).unwrap_or(View::NotFound), paged, feed };
+    }
+    if segs[0] == "search" && segs.len() == 2 {
+        return Resolved { view: View::Search(segs[1].clone()), paged, feed };
+    }
+    let reg_tax = app.registry.read().taxonomies.clone();
+    for tx in reg_tax.iter().filter(|t| t.source != "core") {
+        if segs[0] == tx.rewrite_slug && segs.len() > 1 {
+            return Resolved { view: app.get_term_by("slug", segs.last().unwrap(), &tx.name).map(View::Term).unwrap_or(View::NotFound), paged, feed };
+        }
+    }
+    let reg_pt = app.registry.read().post_types.clone();
+    for pt in reg_pt.iter().filter(|p| p.source != "core" && p.public) {
+        if segs[0] == pt.rewrite_slug {
+            if segs.len() == 1 {
+                return Resolved { view: View::TypeArchive(pt.name.clone()), paged, feed };
+            }
+            let p = if pt.hierarchical { app.get_page_by_path(&segs[1..].join("/"), &pt.name) } else { app.get_post_by_name(&segs[1], &pt.name) };
+            return Resolved { view: p.filter(|p| visible(app, p) || can_preview(p)).map(View::Single).unwrap_or(View::NotFound), paged, feed };
+        }
+    }
+    // The post permalink structure.
+    let structure = app.opt("permalink_structure");
+    if !structure.is_empty() {
+        if let Some(p) = match_structure(app, &structure, &path) {
+            if visible(app, &p) || can_preview(&p) {
+                return Resolved { view: View::Single(p), paged, feed };
+            }
+        }
+    }
+    // Pages, by path; the posts page shows the blog.
+    if let Some(p) = app.get_page_by_path(&segs.join("/"), "page") {
+        if visible(app, &p) || can_preview(&p) {
+            if app.opt("show_on_front") == "page" && app.opt_i64("page_for_posts", 0) == p.id {
+                return Resolved { view: View::PostsPage(p), paged, feed };
+            }
+            return Resolved { view: View::Single(p), paged, feed };
+        }
+    }
+    // Date archives.
+    static DATE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"^/(\d{4})/(?:(\d{1,2})/)?(?:(\d{1,2})/)?$").unwrap());
+    if let Some(c) = DATE.captures(&path) {
+        let y = c[1].parse().unwrap_or(0);
+        return Resolved { view: View::Date(y, c.get(2).and_then(|m| m.as_str().parse().ok()), c.get(3).and_then(|m| m.as_str().parse().ok())), paged, feed };
+    }
+    Resolved { view: View::NotFound, paged, feed }
+}
+
+fn match_structure(app: &App, structure: &str, path: &str) -> Option<Post> {
+    let mut re = String::from("^");
+    let mut names = Vec::new();
+    let tag = Regex::new(r"%([a-z_]+)%").unwrap();
+    let mut last = 0;
+    for c in tag.captures_iter(structure) {
+        let m = c.get(0).unwrap();
+        re.push_str(&regex::escape(&structure[last..m.start()]));
+        let (pat, name) = match &c[1] {
+            "year" => (r"(\d{4})", "year"),
+            "monthnum" => (r"(\d{1,2})", "monthnum"),
+            "day" => (r"(\d{1,2})", "day"),
+            "hour" | "minute" | "second" => (r"(\d{1,2})", "time"),
+            "post_id" => (r"(\d+)", "post_id"),
+            "postname" => (r"([^/]+)", "postname"),
+            "category" => (r"(.+?)", "category"),
+            "author" => (r"([^/]+)", "author"),
+            _ => (r"([^/]+)", "other"),
+        };
+        re.push_str(pat);
+        names.push(name);
+        last = m.end();
+    }
+    re.push_str(&regex::escape(structure[last..].trim_end_matches('/')));
+    re.push_str("/?$");
+    let caps = Regex::new(&re).ok()?.captures(path)?;
+    let get = |n: &str| names.iter().position(|x| *x == n).and_then(|i| caps.get(i + 1)).map(|m| m.as_str().to_string());
+    let post = if let Some(id) = get("post_id") {
+        app.get_post(id.parse().ok()?)
+    } else {
+        app.get_post_by_name(&util::url_decode(&get("postname")?), "post")
+    }?;
+    if post.post_type != "post" {
+        return None;
+    }
+    if let Some(y) = get("year") {
+        if !post.date.starts_with(&y) {
+            return None;
+        }
+    }
+    Some(post)
+}
+
+/// Can the current visitor see this post?
+pub fn visible(app: &App, p: &Post) -> bool {
+    match p.status.as_str() {
+        "publish" => p.post_type != "revision",
+        "private" => app.current_user_can_for("read_post", p.id),
+        "inherit" => p.post_type == "attachment",
+        _ => false,
+    }
+}
+
+/// Handle a public request (the counterpart of index.php → wp-blog-header.php).
+pub fn handle(app: &App, req: &Req) -> Resp {
+    app.publish_due_posts();
+    match req.path.as_str() {
+        "/robots.txt" => return robots(app),
+        "/sitemap.xml" => return crate::feed::sitemap_index(app),
+        "/rp-comments" => return post_comment(app, req),
+        "/favicon.ico" => return Resp::new(204, "image/x-icon", Vec::new()),
+        p if p.starts_with("/sitemap-") && p.ends_with(".xml") => return crate::feed::sitemap_page(app, p),
+        _ => {}
+    }
+    let r = resolve(app, req);
+    hooks::do_action(app, "parse_request", &[json!(req.path)]);
+    if r.feed {
+        return feed_for(app, req, &r);
+    }
+    // Canonical redirect for the front page set as a static page.
+    if let View::Single(p) = &r.view {
+        if p.post_type == "page" && app.opt("show_on_front") == "page" && app.opt_i64("page_on_front", 0) == p.id && req.path != "/" && !ctx().export {
+            return Resp::redirect(&app.home_url("/")).with_status(301);
+        }
+    }
+    hooks::do_action(app, "template_redirect", &[]);
+    match render(app, req, &r) {
+        Ok((status, html)) => Resp::html(preview_banner(app, html)).with_status(status),
+        Err(e) => Resp::html(format!("<!doctype html><title>Theme error</title><h1>Theme error</h1><pre>{}</pre>", esc_html(&e))).with_status(500),
+    }
+}
+
+/// Render a front-end path as the current user would see it (used by agents to check themes).
+pub fn render_path(app: &App, path: &str) -> Result<(u16, String), String> {
+    let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+    let req = Req::new("GET", &path, Default::default(), Vec::new(), "127.0.0.1");
+    let r = resolve(app, &req);
+    render(app, &req, &r)
+}
+
+/// A bar telling administrators they are looking at an unpublished AI theme.
+fn preview_banner(app: &App, html: String) -> String {
+    let Some(p) = crate::themes::preview_project(app) else { return html };
+    let bar = format!(
+        "<div style=\"position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:100000;background:#1d2327;color:#fff;font:14px/1.4 system-ui,sans-serif;padding:10px 16px;border-radius:999px;box-shadow:0 4px 16px rgba(0,0,0,.3)\">Previewing AI draft theme <b>{}</b> · only you see this · <a style=\"color:#72aee6\" href=\"{}\">Exit preview</a></div>",
+        esc_html(&p),
+        esc_attr(&app.admin_url("ai/preview?project=off"))
+    );
+    match html.rfind("</body>") {
+        Some(i) => format!("{}{bar}{}", &html[..i], &html[i..]),
+        None => html + &bar,
+    }
+}
+
+fn feed_for(app: &App, req: &Req, r: &Resolved) -> Resp {
+    if req.path.starts_with("/comments/") {
+        return crate::feed::comments_rss(app, None);
+    }
+    match &r.view {
+        View::Single(p) => crate::feed::comments_rss(app, Some(p)),
+        View::NotFound => Resp::text(404, "Not found"),
+        _ => {
+            let (q, title, link) = listing_query(app, req, r);
+            let q = PostQuery { per_page: app.opt_i64("posts_per_rss", 10), page: 1, ..q };
+            let (posts, _) = app.query_posts(&q);
+            crate::feed::posts_rss(app, &posts, &title, &link)
+        }
+    }
+}
+
+/// The query, archive title and base URL of a listing view.
+fn listing_query(app: &App, req: &Req, r: &Resolved) -> (PostQuery, String, String) {
+    let per_page = app.opt_i64("posts_per_page", 10);
+    let base = PostQuery { per_page, page: r.paged, ..Default::default() };
+    match &r.view {
+        View::Term(t) => {
+            let tax = app.taxonomy(&t.taxonomy);
+            let types = app.registry.read().post_types.iter().filter(|p| p.taxonomies.contains(&t.taxonomy) || tax.as_ref().map(|x| x.object_types.contains(&p.name)).unwrap_or(false)).map(|p| p.name.clone()).collect::<Vec<_>>();
+            let mut ids = vec![t.term_taxonomy_id];
+            if tax.as_ref().map(|x| x.hierarchical).unwrap_or(false) {
+                // Children's posts show in a parent category, as WordPress does.
+                for (_, c) in app.terms_tree(&t.taxonomy) {
+                    if is_descendant(app, &c, t.term_id) {
+                        ids.push(c.term_taxonomy_id);
+                    }
+                }
+            }
+            let label = tax.map(|x| x.singular).unwrap_or_default();
+            (PostQuery { tax: vec![ids], post_type: if types.is_empty() { vec!["post".into()] } else { types }, ..base }, format!("{label}: <span>{}</span>", esc_html(&t.name)), app.term_link(t))
+        }
+        View::Author(u) => (PostQuery { author: Some(u.id), ..base }, format!("Author: <span>{}</span>", esc_html(&u.display_name)), app.author_url(u)),
+        View::Date(y, m, d) => {
+            let label = match (m, d) {
+                (Some(m), Some(d)) => util::parse_mysql(&format!("{y:04}-{m:02}-{d:02} 00:00:00")).map(|dt| util::php_date(&app.opt("date_format"), &dt)).unwrap_or_default(),
+                (Some(m), None) => util::parse_mysql(&format!("{y:04}-{m:02}-01 00:00:00")).map(|dt| util::php_date("F Y", &dt)).unwrap_or_default(),
+                _ => y.to_string(),
+            };
+            let link = match (m, d) {
+                (Some(m), Some(d)) => app.home_url(&format!("/{y:04}/{m:02}/{d:02}/")),
+                (Some(m), None) => app.home_url(&format!("/{y:04}/{m:02}/")),
+                _ => app.home_url(&format!("/{y:04}/")),
+            };
+            let link = if app.opt("permalink_structure").is_empty() { app.home_url(&format!("/?m={y:04}{}{}", m.map(|m| format!("{m:02}")).unwrap_or_default(), d.map(|d| format!("{d:02}")).unwrap_or_default())) } else { link };
+            (PostQuery { year: Some(*y), month: *m, day: *d, ..base }, format!("{}: <span>{label}</span>", if d.is_some() { "Day" } else if m.is_some() { "Month" } else { "Year" }), link)
+        }
+        View::Search(s) => (
+            PostQuery { search: Some(s.clone()), post_type: searchable_types(app), ..base },
+            format!("Search Results for “{}”", esc_html(s)),
+            util::add_query_arg(&app.home_url("/"), "s", s),
+        ),
+        View::TypeArchive(pt) => {
+            let label = app.post_type(pt).map(|p| p.label).unwrap_or_default();
+            let link = app.post_type(pt).map(|p| if app.opt("permalink_structure").is_empty() { app.home_url(&format!("/?post_type={}", p.name)) } else { app.home_url(&format!("/{}/", p.rewrite_slug)) }).unwrap_or_default();
+            (PostQuery { post_type: vec![pt.clone()], ..base }, format!("Archives: <span>{}</span>", esc_html(&label)), link)
+        }
+        View::PostsPage(p) => (PostQuery { sticky_first: r.paged == 1, ..base }, app.the_title(p), app.permalink(p)),
+        _ => {
+            let _ = req;
+            (PostQuery { sticky_first: r.paged == 1, ..base }, app.blogname(), app.home_url("/"))
+        }
+    }
+}
+
+fn is_descendant(app: &App, t: &Term, ancestor: i64) -> bool {
+    let mut parent = t.parent;
+    let mut guard = 0;
+    while parent > 0 && guard < 20 {
+        if parent == ancestor {
+            return true;
+        }
+        parent = app.get_term_in(parent, &t.taxonomy).map(|p| p.parent).unwrap_or(0);
+        guard += 1;
+    }
+    false
+}
+
+fn searchable_types(app: &App) -> Vec<String> {
+    app.registry.read().post_types.iter().filter(|p| p.public && p.name != "attachment").map(|p| p.name.clone()).collect()
+}
+
+fn paged_url(app: &App, base: &str, n: i64) -> String {
+    if n <= 1 {
+        return base.to_string();
+    }
+    if app.opt("permalink_structure").is_empty() || base.contains('?') {
+        util::add_query_arg(base, "paged", &n.to_string())
+    } else {
+        format!("{}/page/{n}/", base.trim_end_matches('/'))
+    }
+}
+
+/// A post as templates see it.
+pub fn post_card(app: &App, p: &Post, full: bool) -> Value {
+    let author = app.get_user(p.author);
+    let date = util::parse_mysql(&p.date);
+    let password_required = !p.password.is_empty() && !crate::login::post_password_ok(app, p);
+    let terms = |tax: &str| -> Value { json!(app.object_terms(p.id, tax).iter().map(|t| json!({"name": t.name, "url": app.term_link(t), "slug": t.slug})).collect::<Vec<_>>()) };
+    let featured = app.featured_image(p.id).map(|a| json!({"url": crate::media::attachment_url(app, &a), "alt": app.post_meta(a.id, "_wp_attachment_image_alt")}));
+    let content = if full && !password_required { app.the_content(p) } else { String::new() };
+    let excerpt = if password_required {
+        "<p>There is no excerpt because this is a protected post.</p>".to_string()
+    } else {
+        hooks::filter_str(app, "the_excerpt", &app.the_excerpt(p), &[])
+    };
+    json!({
+        "id": p.id,
+        "type": p.post_type,
+        "slug": p.name,
+        "status": p.status,
+        "title": app.the_title(p),
+        "url": app.permalink(p),
+        "content": content,
+        "excerpt": excerpt,
+        "date": date.map(|d| util::php_date(&app.opt("date_format"), &d)).unwrap_or_default(),
+        "time": date.map(|d| util::php_date(&app.opt("time_format"), &d)).unwrap_or_default(),
+        "date_iso": util::rest_date(&p.date),
+        "modified": p.modified,
+        "author": {"name": author.as_ref().map(|u| u.display_name.clone()).unwrap_or_default(), "url": author.as_ref().map(|u| app.author_url(u)).unwrap_or_default()},
+        "categories": terms("category"),
+        "tags": terms("post_tag"),
+        "comment_count": p.comment_count,
+        "comments_open": app.comments_open(p),
+        "featured_image": featured,
+        "sticky": p.post_type == "post" && app.is_sticky(p.id),
+        "password_required": password_required,
+        "password_action": app.site_url("/rp-login?action=postpass"),
+        "edit_url": if app.current_user_can_for("edit_post", p.id) && !ctx().export { app.admin_url(&format!("post.php?post={}&action=edit", p.id)) } else { String::new() },
+    })
+}
+
+fn sidebar(app: &App) -> Value {
+    let (recent, _) = app.query_posts(&PostQuery { per_page: 5, ..Default::default() });
+    let (cats, _) = app.get_terms("category", &TermQuery { hide_empty: true, ..Default::default() });
+    let (comments, _) = app.query_comments(&CommentQuery { status: "approve".into(), limit: 5, ..Default::default() });
+    let months: Vec<(String, i64)> = app
+        .db
+        .rows("SELECT substr(post_date,1,7) AS m, COUNT(*) FROM {posts} WHERE post_type='post' AND post_status='publish' GROUP BY substr(post_date,1,7) ORDER BY m DESC LIMIT 12", &[])
+        .iter()
+        .map(|r| (r.str(0), r.i64(1)))
+        .collect();
+    let pretty = !app.opt("permalink_structure").is_empty();
+    json!({
+        "recent_posts": recent.iter().map(|p| json!({"title": app.the_title(p), "url": app.permalink(p)})).collect::<Vec<_>>(),
+        "categories": cats.iter().map(|t| json!({"name": t.name, "url": app.term_link(t), "count": t.count})).collect::<Vec<_>>(),
+        "recent_comments": comments.iter().filter_map(|c| app.get_post(c.post_id).map(|p| json!({"author": c.author, "post_title": app.the_title(&p), "url": app.comment_link(c)}))).collect::<Vec<_>>(),
+        "archives": months.iter().filter_map(|(m, _)| {
+            let dt = util::parse_mysql(&format!("{m}-01 00:00:00"))?;
+            let url = if pretty { app.home_url(&format!("/{}/", m.replace('-', "/"))) } else { app.home_url(&format!("/?m={}", m.replace('-', ""))) };
+            Some(json!({"label": util::php_date("F Y", &dt), "url": url}))
+        }).collect::<Vec<_>>(),
+        "extra": hooks::do_action(app, "dynamic_sidebar", &[json!("sidebar-1")]),
+    })
+}
+
+fn nav(app: &App, current_url: &str) -> Value {
+    // The menu assigned to the "primary" location, or (like wp_page_menu) a list of pages.
+    if let Some(tree) = crate::menus::tree_for_location(app, "primary", current_url) {
+        return hooks::apply_filters(app, "wp_nav_menu_objects", tree, &[]);
+    }
+    let (pages, _) = app.query_posts(&PostQuery { post_type: vec!["page".into()], parent: Some(0), per_page: 8, orderby: "menu_order".into(), order: "ASC".into(), ..Default::default() });
+    let mut items = vec![json!({"title": "Home", "url": app.home_url("/"), "current": current_url == app.home_url("/")})];
+    for p in pages {
+        if app.opt("show_on_front") == "page" && app.opt_i64("page_on_front", 0) == p.id {
+            continue;
+        }
+        let url = app.permalink(&p);
+        items.push(json!({"title": app.the_title(&p), "url": url, "current": url == current_url}));
+    }
+    hooks::apply_filters(app, "wp_nav_menu_objects", json!(items), &[])
+}
+
+fn admin_bar(app: &App, edit: Option<(i64, &str)>) -> String {
+    let uid = current_user_id();
+    let Some(u) = app.get_user(uid) else { return String::new() };
+    if app.user_meta(uid, "show_admin_bar_front") == "false" || ctx().export {
+        return String::new();
+    }
+    let edit_link = edit.filter(|(id, _)| app.current_user_can_for("edit_post", *id)).map(|(id, label)| format!("<a href=\"{}\">{}Edit {}</a>", esc_attr(&app.admin_url(&format!("post.php?post={id}&action=edit"))), crate::admin::svg("edit", 14), esc_html(label))).unwrap_or_default();
+    let logout = crate::login::logout_url(app);
+    format!(
+        r#"<style>#wpadminbar{{position:sticky;top:0;z-index:99999;display:flex;align-items:center;justify-content:space-between;gap:12px;height:32px;padding:0 12px;background:#1d2327;color:#f0f0f1;font:13px/32px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow-x:auto;white-space:nowrap}}#wpadminbar a{{color:#f0f0f1;text-decoration:none;margin-right:16px;display:inline-flex;align-items:center;gap:5px}}#wpadminbar a:hover{{color:#72aee6}}</style><div id="wpadminbar" role="navigation" aria-label="Toolbar"><div><a href="{dash}">{i_home}{site}</a><a href="{new}">{i_plus}New</a>{edit_link}</div><div><a href="{profile}">Howdy, {name}</a><a href="{logout}">Log Out</a></div></div>"#,
+        dash = esc_attr(&app.admin_url("")),
+        i_home = crate::admin::svg("home", 14),
+        i_plus = crate::admin::svg("plus", 14),
+        site = esc_html(&app.blogname()),
+        new = esc_attr(&app.admin_url("post-new.php")),
+        profile = esc_attr(&app.admin_url("profile.php")),
+        name = esc_html(&u.display_name),
+        logout = esc_attr(&logout),
+    )
+}
+
+/// Run the template hierarchy and render the page.
+pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), String> {
+    let mut status = 200;
+    let mut c = serde_json::Map::new();
+    let mut candidates: Vec<String> = Vec::new();
+    let mut body_class: Vec<String> = Vec::new();
+    let mut title_parts: Vec<String> = Vec::new();
+    let mut is = json!({"home": false, "front_page": false, "single": false, "page": false, "singular": false, "archive": false, "search": false, "404": false, "paged": r.paged > 1});
+    let mut current_url = app.home_url(&req.path);
+    let mut edit: Option<(i64, String)> = None;
+    let mut show_sidebar = true;
+
+    match &r.view {
+        View::FrontPage(p) | View::Single(p) => {
+            let pt = app.post_type(&p.post_type);
+            let card = post_card(app, p, true);
+            current_url = app.permalink(p);
+            is["singular"] = json!(true);
+            if matches!(r.view, View::FrontPage(_)) {
+                is["front_page"] = json!(true);
+                candidates.push("front-page".into());
+                body_class.push("home".into());
+            }
+            if p.post_type == "page" {
+                is["page"] = json!(true);
+                let tpl = app.post_meta(p.id, "_wp_page_template");
+                if !tpl.is_empty() && tpl != "default" {
+                    candidates.push(tpl.trim_end_matches(".html").to_string());
+                }
+                candidates.extend([format!("page-{}", p.name), format!("page-{}", p.id), "page".into()]);
+                body_class.extend(["page".into(), format!("page-id-{}", p.id)]);
+                show_sidebar = false;
+            } else {
+                is["single"] = json!(true);
+                if p.post_type == "attachment" {
+                    candidates.push("attachment".into());
+                }
+                candidates.extend([format!("single-{}-{}", p.post_type, p.name), format!("single-{}", p.post_type), "single".into()]);
+                body_class.extend(["single".into(), format!("single-{}", p.post_type), format!("postid-{}", p.id)]);
+            }
+            candidates.extend(["singular".into(), "index".into()]);
+            if !matches!(r.view, View::FrontPage(_)) {
+                title_parts.push(util::strip_tags(&app.the_title(p)));
+            }
+            edit = Some((p.id, pt.as_ref().map(|x| x.singular.clone()).unwrap_or_else(|| "Post".into())));
+            c.insert("post".into(), card);
+            if p.post_type == "post" {
+                c.insert("post_nav".into(), post_nav(app, p));
+            }
+            if pt.map(|x| x.supports.iter().any(|s| s == "comments")).unwrap_or(false) && (app.comments_open(p) || p.comment_count > 0) && p.password.is_empty() {
+                c.insert("comments".into(), comments_ctx(app, req, p));
+            }
+            hooks::do_action(app, "the_post", &[json!(p.id)]);
+        }
+        View::NotFound => {
+            status = 404;
+            is["404"] = json!(true);
+            candidates.extend(["404".into(), "index".into()]);
+            body_class.push("error404".into());
+            title_parts.push("Page not found".into());
+            c.insert("posts".into(), json!([]));
+        }
+        _ => {
+            let (q, archive_title, base) = listing_query(app, req, r);
+            let (posts, total) = app.query_posts(&q);
+            let per = q.per_page.max(1);
+            let pages = (total + per - 1) / per;
+            if r.paged > 1 && posts.is_empty() {
+                status = 404;
+            }
+            current_url = base.clone();
+            c.insert("posts".into(), json!(posts.iter().map(|p| post_card(app, p, false)).collect::<Vec<_>>()));
+            c.insert("found".into(), json!(total));
+            c.insert(
+                "pagination".into(),
+                json!({"current": r.paged, "total": pages,
+                    "prev": if r.paged > 1 { json!(paged_url(app, &base, r.paged - 1)) } else { Value::Null },
+                    "next": if r.paged < pages { json!(paged_url(app, &base, r.paged + 1)) } else { Value::Null }}),
+            );
+            match &r.view {
+                View::Home | View::PostsPage(_) => {
+                    is["home"] = json!(true);
+                    if matches!(r.view, View::Home) {
+                        is["front_page"] = json!(true);
+                        candidates.push("front-page".into());
+                    } else {
+                        title_parts.push(util::strip_tags(&archive_title));
+                    }
+                    candidates.extend(["home".into(), "index".into()]);
+                    body_class.extend(["home".into(), "blog".into()]);
+                }
+                View::Search(s) => {
+                    is["search"] = json!(true);
+                    candidates.extend(["search".into(), "index".into()]);
+                    body_class.push("search".into());
+                    c.insert("search_query".into(), json!(s));
+                    title_parts.push(format!("Search Results for “{s}”"));
+                }
+                other => {
+                    is["archive"] = json!(true);
+                    match other {
+                        View::Term(t) => {
+                            let kind = match t.taxonomy.as_str() {
+                                "category" => "category".to_string(),
+                                "post_tag" => "tag".to_string(),
+                                _ => "taxonomy".to_string(),
+                            };
+                            if kind == "taxonomy" {
+                                candidates.extend([format!("taxonomy-{}-{}", t.taxonomy, t.slug), format!("taxonomy-{}", t.taxonomy), "taxonomy".into()]);
+                            } else {
+                                candidates.extend([format!("{kind}-{}", t.slug), format!("{kind}-{}", t.term_id), kind.clone()]);
+                            }
+                            body_class.extend(["archive".into(), kind, format!("term-{}", t.slug)]);
+                            if !t.description.is_empty() {
+                                c.insert("archive_description".into(), json!(util::wpautop(&t.description)));
+                            }
+                        }
+                        View::Author(u) => {
+                            candidates.extend([format!("author-{}", u.nicename), format!("author-{}", u.id), "author".into()]);
+                            body_class.extend(["archive".into(), "author".into()]);
+                        }
+                        View::Date(..) => {
+                            candidates.push("date".into());
+                            body_class.extend(["archive".into(), "date".into()]);
+                        }
+                        View::TypeArchive(pt) => {
+                            candidates.push(format!("archive-{pt}"));
+                            body_class.extend(["archive".into(), format!("post-type-archive-{pt}")]);
+                        }
+                        _ => {}
+                    }
+                    candidates.extend(["archive".into(), "index".into()]);
+                    title_parts.push(util::strip_tags(&archive_title));
+                    let description = c.get("archive_description").cloned().unwrap_or(Value::Null);
+                    c.insert("archive".into(), json!({"title": archive_title, "description": description}));
+                }
+            }
+        }
+    }
+    if r.paged > 1 {
+        title_parts.push(format!("Page {}", r.paged));
+        body_class.push("paged".into());
+    }
+    if current_user_id() > 0 && !ctx().export {
+        body_class.push("logged-in".into());
+        body_class.push("admin-bar".into());
+    }
+    title_parts.push(app.blogname());
+    if is["front_page"] == json!(true) && !app.opt("blogdescription").is_empty() {
+        title_parts.push(app.opt("blogdescription"));
+    }
+    let template = crate::themes::locate(app, &candidates).ok_or("The active theme has no index template.")?;
+    let template = hooks::filter_str(app, "template_include", &template, &[]);
+
+    c.insert("site".into(), json!({"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "lang": "en-US"}));
+    c.insert("page_title".into(), json!(hooks::filter_str(app, "document_title", &title_parts.join(" – "), &[])));
+    c.insert("stylesheet_url".into(), json!(crate::themes::asset_url(app, "style.css")));
+    c.insert("theme_url".into(), json!(crate::themes::asset_url(app, "")));
+    c.insert("theme_uri".into(), json!(crate::themes::asset_url(app, "").trim_end_matches('/')));
+    // Converted WordPress themes use query loops and widgets anywhere in their templates.
+    if crate::themes::active(app).is_some_and(|t| !t.converted.is_empty()) {
+        let (recent, _) = app.query_posts(&PostQuery { per_page: 12, ..Default::default() });
+        c.insert("latest_posts".into(), json!(recent.iter().map(|p| post_card(app, p, false)).collect::<Vec<_>>()));
+        if !c.contains_key("sidebar") {
+            c.insert("sidebar".into(), sidebar(app));
+        }
+    }
+    c.insert("nav".into(), nav(app, &current_url));
+    c.insert("footer_nav".into(), crate::menus::tree_for_location(app, "footer", &current_url).unwrap_or(Value::Null));
+    c.insert("is".into(), is);
+    c.insert("show_sidebar".into(), json!(hooks::filter_bool(app, "show_sidebar", show_sidebar, &[])));
+    if show_sidebar {
+        c.insert("sidebar".into(), sidebar(app));
+        // Widgets chosen in Appearance › Widgets replace the built-in sidebar.
+        if crate::widgets::is_configured(app, "sidebar-1") {
+            c.insert("sidebar_html".into(), json!(crate::widgets::render(app, "sidebar-1")));
+        }
+    }
+    c.entry("search_query").or_insert(json!(""));
+    c.insert("body_class".into(), json!(hooks::filter_str(app, "body_class", &body_class.join(" "), &[])));
+    c.insert("admin_bar".into(), json!(admin_bar(app, edit.as_ref().map(|(i, l)| (*i, l.as_str())))));
+    c.insert("year".into(), json!(chrono::Utc::now().format("%Y").to_string()));
+    c.insert("generator".into(), json!(format!("{PRODUCT} {VERSION}")));
+    // Actions that print markup run last, so plugins see the finished query.
+    c.insert("wp_head".into(), json!(hooks::do_action(app, "wp_head", &[])));
+    c.insert("wp_body_open".into(), json!(hooks::do_action(app, "wp_body_open", &[])));
+    c.insert("wp_footer".into(), json!(hooks::do_action(app, "wp_footer", &[])));
+    let ctx_value = hooks::apply_filters(app, "template_context", Value::Object(c), &[json!(template)]);
+    let html = crate::themes::render(app, &template, &ctx_value)?;
+    Ok((status, html))
+}
+
+fn post_nav(app: &App, p: &Post) -> Value {
+    let one = |cmp: &str, order: &str| -> Value {
+        let id = app.db.query_i64(
+            &format!("SELECT ID FROM {{posts}} WHERE post_type='post' AND post_status='publish' AND (post_date {cmp} ?1 OR (post_date = ?1 AND ID {cmp} ?2)) ORDER BY post_date {order}, ID {order} LIMIT 1"),
+            &crate::db::params![p.date, p.id],
+        );
+        app.get_post(id).map(|x| json!({"title": app.the_title(&x), "url": app.permalink(&x)})).unwrap_or(Value::Null)
+    };
+    json!({"prev": one("<", "DESC"), "next": one(">", "ASC")})
+}
+
+fn comments_ctx(app: &App, req: &Req, p: &Post) -> Value {
+    let (mut list, _) = app.query_comments(&CommentQuery { post_id: Some(p.id), status: "approve".into(), order: "ASC".into(), ..Default::default() });
+    // Visitors see their own comment while it waits for moderation (cookie set on submit).
+    if let Some(mine) = req.cookie("comment_author_email").filter(|e| !e.is_empty()) {
+        let (held, _) = app.query_comments(&CommentQuery { post_id: Some(p.id), status: "hold".into(), author_email: Some(mine), order: "ASC".into(), ..Default::default() });
+        list.extend(held);
+        list.sort_by(|a, b| a.date_gmt.cmp(&b.date_gmt).then(a.id.cmp(&b.id)));
+    }
+    let threaded = app.opt_bool("thread_comments");
+    let max_depth = if threaded { app.opt_i64("thread_comments_depth", 5) } else { 1 };
+    // Order as a thread: children right after their parent.
+    let mut ordered: Vec<(i64, &crate::comments::Comment)> = Vec::new();
+    fn walk<'a>(all: &'a [crate::comments::Comment], parent: i64, depth: i64, max: i64, out: &mut Vec<(i64, &'a crate::comments::Comment)>) {
+        for c in all.iter().filter(|c| c.parent == parent) {
+            out.push((depth.min(max - 1), c));
+            walk(all, c.id, depth + 1, max, out);
+        }
+    }
+    walk(&list, 0, 0, max_depth.max(1), &mut ordered);
+    for c in &list {
+        if !ordered.iter().any(|(_, o)| o.id == c.id) {
+            ordered.push((0, c));
+        }
+    }
+    let uid = current_user_id();
+    let user = app.get_user(uid);
+    let reply_to = req.get.i64("replytocom");
+    json!({
+        "count": list.iter().filter(|c| c.approved == "1").count(),
+        "open": app.comments_open(p),
+        "max_depth": max_depth,
+        "list": ordered.iter().map(|(depth, c)| json!({
+            "id": c.id,
+            "depth": if threaded { *depth } else { 0 },
+            "author": c.author,
+            "author_url": c.author_url,
+            "avatar": app.avatar(&c.author_email, &c.author, 40),
+            "date": util::parse_mysql(&c.date).map(|d| format!("{} at {}", util::php_date(&app.opt("date_format"), &d), util::php_date(&app.opt("time_format"), &d))).unwrap_or_default(),
+            "date_iso": util::rest_date(&c.date),
+            "content": app.comment_text(c),
+            "pending": c.approved == "0",
+        })).collect::<Vec<_>>(),
+        "action": app.site_url("/rp-comments"),
+        "user_name": user.as_ref().map(|u| u.display_name.clone()),
+        "logout_url": crate::login::logout_url(app),
+        "login_url": app.site_url(&format!("/rp-login?redirect_to={}", util::url_encode(&app.permalink(p)))),
+        "must_log_in": uid == 0 && app.opt_bool("comment_registration"),
+        "require_name_email": app.opt_bool("require_name_email"),
+        "reply_to": if reply_to > 0 { app.get_comment(reply_to).map(|c| json!(c.author)).unwrap_or(Value::Null) } else { Value::Null },
+        "reply_to_id": reply_to.max(0),
+    })
+}
+
+/// /rp-comments: comment form submissions
+fn post_comment(app: &App, req: &Req) -> Resp {
+    if !req.is_post() {
+        return Resp::text(405, "Method not allowed").header("Allow", "POST");
+    }
+    let p = &req.post;
+    let c = NewComment {
+        post_id: p.i64("comment_post_ID"),
+        author: p.str("author"),
+        email: p.str("email"),
+        url: p.str("url"),
+        content: p.str("comment"),
+        parent: p.i64("comment_parent"),
+        ip: req.remote.clone(),
+        agent: req.user_agent(),
+    };
+    let email = c.email.clone();
+    let author = c.author.clone();
+    match app.submit_comment(c) {
+        Ok(id) => {
+            let link = app.get_comment(id).map(|c| app.comment_link(&c)).unwrap_or_else(|| app.home_url("/"));
+            let mut r = Resp::redirect(&link);
+            if current_user_id() == 0 {
+                // Remember the commenter (the "comment cookies" WordPress sets).
+                r = r.cookie(&format!("comment_author_email={}; Path=/; Max-Age=31536000; SameSite=Lax", util::url_encode(&email))).cookie(&format!("comment_author={}; Path=/; Max-Age=31536000; SameSite=Lax", util::url_encode(&author)));
+            }
+            r
+        }
+        Err(e) => crate::login::die(app, "Comment Submission Failure", &format!("<p>{e}</p><p><a href=\"javascript:history.back()\">« Back</a></p>"), 400),
+    }
+}
+
+fn robots(app: &App) -> Resp {
+    let mut out = String::from("User-agent: *\n");
+    if app.opt("blog_public") == "0" {
+        out.push_str("Disallow: /\n");
+    } else {
+        out.push_str("Disallow: /rp-admin/\n\n");
+        out.push_str(&format!("Sitemap: {}\n", app.home_url("/sitemap.xml")));
+    }
+    Resp::new(200, "text/plain; charset=UTF-8", hooks::filter_str(app, "robots_txt", &out, &[]))
+}

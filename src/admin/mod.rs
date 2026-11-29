@@ -1,0 +1,494 @@
+//! The administration screens (/rp-admin): dashboard, posts and pages, media, comments,
+//! categories and tags, appearance, plugins, users, settings, tools and plugin-added pages.
+
+mod ajax;
+mod appearance;
+mod editor;
+pub mod icons;
+pub mod packages;
+pub mod cron_screen;
+pub mod import_export;
+mod screens;
+
+pub use icons::svg;
+
+use crate::app::{current_user_id, session_token, App, PRODUCT, VERSION};
+use crate::hooks;
+use crate::http::{Req, Resp};
+use crate::posts::PostQuery;
+use crate::util::{self, esc_attr, esc_html};
+use serde_json::json;
+
+pub const CSS: &str = include_str!("admin.css");
+const ADMIN_JS: &str = include_str!("admin.js");
+const ALPINE_JS: &str = include_str!("vendor/alpine.min.js");
+
+/// Version tag for script URLs, so browsers fetch new scripts after an update.
+fn asset_ver() -> String {
+    crate::util::sha256_hex(format!("{}{}", ADMIN_JS.len(), crate::app::VERSION).as_bytes())[..8].to_string()
+}
+
+/// Context for one admin screen.
+pub struct Screen<'a> {
+    pub app: &'a App,
+    pub req: &'a Req,
+    pub uid: i64,
+}
+
+impl Screen<'_> {
+    pub fn can(&self, cap: &str) -> bool {
+        self.app.current_user_can(cap)
+    }
+    pub fn can_for(&self, cap: &str, id: i64) -> bool {
+        self.app.current_user_can_for(cap, id)
+    }
+    pub fn nonce(&self, action: &str) -> String {
+        self.app.create_nonce(action, self.uid, &session_token())
+    }
+    /// wp_nonce_field()
+    pub fn nonce_field(&self, action: &str) -> String {
+        format!("<input type=\"hidden\" name=\"_wpnonce\" value=\"{}\">", self.nonce(action))
+    }
+    /// check_admin_referer()
+    pub fn check(&self, action: &str) -> bool {
+        self.app.verify_nonce(&self.req.param("_wpnonce"), action, self.uid, &session_token())
+    }
+    pub fn url(&self, path: &str) -> String {
+        self.app.admin_url(path)
+    }
+    /// An admin URL with a nonce, for GET actions (trash, activate…).
+    pub fn action_url(&self, path: &str, action: &str) -> String {
+        util::add_query_arg(&self.url(path), "_wpnonce", &self.nonce(action))
+    }
+}
+
+pub fn die_forbidden(app: &App) -> Resp {
+    crate::login::die(app, "Sorry, you are not allowed to access this page.", "<p>Sorry, you are not allowed to access this page.</p>", 403)
+}
+
+pub fn expired(app: &App) -> Resp {
+    crate::login::die(app, "Something went wrong.", "<p>The link you followed has expired. <a href=\"javascript:history.back()\">Please try again.</a></p>", 403)
+}
+
+/// Route a /rp-admin/ request.
+pub fn handle(app: &App, req: &Req) -> Resp {
+    // Scripts and admin-ajax.php answer before the login check (admin-ajax has its own rules).
+    match req.path.as_str() {
+        "/rp-admin/js/alpine.min.js" => return Resp::new(200, "application/javascript; charset=UTF-8", ALPINE_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
+        "/rp-admin/js/admin.js" => return Resp::new(200, "application/javascript; charset=UTF-8", ADMIN_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
+        "/rp-admin/ajax" | "/rp-admin/admin-ajax.php" => return ajax::handle(app, req),
+        _ => {}
+    }
+    let uid = current_user_id();
+    if uid == 0 {
+        let to = format!("{}?redirect_to={}&reauth=1", crate::routes::LOGIN, util::url_encode(&req.full_path()));
+        return Resp::redirect(&app.site_url(&to));
+    }
+    let s = Screen { app, req, uid };
+    let (file, _) = crate::routes::admin_screen(req.path.trim_start_matches(crate::routes::ADMIN));
+    let file = file.as_str();
+    // Subscribers only get their profile, as in WordPress.
+    if !s.can("edit_posts") && !matches!(file, "profile.php" | "index.php") {
+        return die_forbidden(app);
+    }
+    hooks::do_action(app, "admin_init", &[]);
+    let resp = match file {
+        "index.php" => {
+            if !s.can("edit_posts") {
+                return Resp::redirect(&s.url("profile.php"));
+            }
+            dashboard(&s)
+        }
+        "edit.php" => editor::list(&s),
+        "post-new.php" => editor::edit(&s, None),
+        "post.php" => editor::post_php(&s),
+        "upload.php" => screens::media_library(&s),
+        "media-new.php" => screens::media_new(&s),
+        "edit-comments.php" => screens::comments(&s),
+        "comment.php" => screens::comment_action(&s),
+        "edit-tags.php" => screens::terms(&s),
+        "term.php" => screens::term_edit(&s),
+        "users.php" => screens::users(&s),
+        "user-new.php" => screens::user_new(&s),
+        "user-edit.php" => screens::profile(&s, req.param("user_id").parse().unwrap_or(uid)),
+        "profile.php" => screens::profile(&s, uid),
+        "themes.php" => screens::themes(&s),
+        "theme-install.php" => packages::theme_install(&s),
+        "export.php" => packages::export(&s),
+        "nav-menus.php" => appearance::menus_screen(&s),
+        "widgets.php" => appearance::widgets_screen(&s),
+        "plugins.php" => screens::plugins(&s),
+        "plugin-install.php" => screens::plugin_install(&s),
+        "options-general.php" | "options-writing.php" | "options-reading.php" | "options-discussion.php" | "options-media.php" | "options-permalink.php" | "options.php" => screens::settings(&s, file),
+        "tools.php" | "site-health.php" => screens::tools(&s),
+        "cron.php" => cron_screen::screen(&s),
+        "import.php" => import_export::import(&s),
+        "export-content.php" => import_export::export(&s),
+        "admin.php" => screens::plugin_page(&s),
+        "safe-mode" => safe_mode_toggle(&s),
+        "ai" => crate::ai::admin::chat(&s),
+        "ai/agents" => crate::ai::admin::agents_screen(&s),
+        "ai/changes" => crate::ai::admin::changes_screen(&s),
+        "ai/skills" => crate::ai::admin::skills_screen(&s),
+        "ai/preview" => crate::ai::admin::preview(&s),
+        "install.php" => Resp::redirect(&s.url("")),
+        _ => crate::login::die(app, "Not found", "<p>This admin screen does not exist.</p>", 404),
+    };
+    resp.header("X-Frame-Options", "SAMEORIGIN").header("Cache-Control", "no-store")
+}
+
+struct MenuItem {
+    title: String,
+    url: String,
+    icon: &'static str,
+    file: String,
+    subs: Vec<(String, String)>,
+    badge: i64,
+}
+
+fn menu(s: &Screen) -> Vec<MenuItem> {
+    let app = s.app;
+    let mut m = Vec::new();
+    let item = |title: &str, file: &str, icon: &'static str, subs: Vec<(String, String)>| MenuItem { title: title.into(), url: s.url(file), icon, file: file.into(), subs, badge: 0 };
+    if s.can("edit_posts") {
+        m.push(item("Dashboard", "index.php", "dashboard", vec![]));
+    }
+    for pt in app.registry.read().post_types.iter().filter(|p| p.show_ui && p.name != "attachment") {
+        let cap = if pt.name == "page" { "edit_pages" } else { "edit_posts" };
+        if !s.can(cap) {
+            continue;
+        }
+        let q = if pt.name == "post" { String::new() } else { format!("?post_type={}", pt.name) };
+        let mut subs = vec![(format!("All {}", pt.label), s.url(&format!("edit.php{q}"))), ("Add New".to_string(), s.url(&format!("post-new.php{q}")))];
+        for tx in app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)) {
+            let extra = if pt.name == "post" { String::new() } else { format!("&post_type={}", pt.name) };
+            subs.push((tx.label.clone(), s.url(&format!("edit-tags.php?taxonomy={}{extra}", tx.name))));
+        }
+        let icon: &'static str = match pt.name.as_str() {
+            "post" => "post",
+            "page" => "page",
+            _ => "folder",
+        };
+        m.push(MenuItem { title: pt.label.clone(), url: s.url(&format!("edit.php{q}")), icon, file: format!("edit.php{q}"), subs, badge: 0 });
+        if pt.name == "post" && s.can("upload_files") {
+            m.push(item("Media", "upload.php", "media", vec![("Library".into(), s.url("upload.php")), ("Add New Media File".into(), s.url("media-new.php"))]));
+        }
+    }
+    if s.can("moderate_comments") {
+        let held = app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_approved='0'", &[]);
+        let mut c = item("Comments", "edit-comments.php", "comments", vec![]);
+        c.badge = held;
+        m.push(c);
+    }
+    if s.can("switch_themes") {
+        m.push(item("Appearance", "themes.php", "appearance", vec![("Themes".into(), s.url("themes.php")), ("Add New Theme".into(), s.url("theme-install.php")), ("Menus".into(), s.url("nav-menus.php")), ("Widgets".into(), s.url("widgets.php"))]));
+    }
+    if s.can("manage_options") {
+        let mut ai_item = item("AI", "ai", "ai", vec![("Chat".into(), s.url("ai")), ("Agents".into(), s.url("ai/agents")), ("Skills".into(), s.url("ai/skills")), ("Changes".into(), s.url("ai/changes"))]);
+        ai_item.badge = crate::ai::changes::pending_count(app) as i64;
+        m.push(ai_item);
+    }
+    if s.can("activate_plugins") {
+        let mut subs = vec![("Installed Plugins".to_string(), s.url("plugins.php"))];
+        if s.can("install_plugins") && !app.cfg.disallow_file_mods {
+            subs.push(("Add New Plugin".to_string(), s.url("plugin-install.php")));
+        }
+        for p in app.registry.read().admin_pages.iter() {
+            if s.can(&p.capability) {
+                subs.push((p.menu_title.clone(), s.url(&format!("admin.php?page={}", p.slug))));
+            }
+        }
+        m.push(item("Plugins", "plugins.php", "plugins", subs));
+    }
+    if s.can("list_users") {
+        m.push(item("Users", "users.php", "users", vec![("All Users".into(), s.url("users.php")), ("Add New User".into(), s.url("user-new.php")), ("Profile".into(), s.url("profile.php"))]));
+    } else {
+        m.push(item("Profile", "profile.php", "user", vec![]));
+    }
+    if s.can("manage_options") {
+        m.push(item("Tools", "tools.php", "tools", vec![("Site Health".into(), s.url("tools.php")), ("Scheduled tasks".into(), s.url("cron.php")), ("Import".into(), s.url("import.php")), ("Export".into(), s.url("export-content.php"))]));
+        m.push(item(
+            "Settings",
+            "options-general.php",
+            "settings",
+            ["General", "Writing", "Reading", "Discussion", "Media", "Permalinks"].iter().map(|n| (n.to_string(), s.url(&format!("options-{}.php", if *n == "Permalinks" { "permalink".to_string() } else { n.to_lowercase() })))).collect(),
+        ));
+    }
+    m
+}
+
+/// The admin page frame: toolbar, menu, notices and content.
+pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
+    let app = s.app;
+    let user = app.get_user(s.uid).unwrap_or_default();
+    let current_url = s.req.full_path();
+    let mut menu_html = String::new();
+    for item in menu(s) {
+        let is_current = item.file == active || item.subs.iter().any(|(_, u)| u.ends_with(active)) || (active.starts_with(&item.file) && item.file.len() > 4);
+        menu_html.push_str(&format!(
+            "<li class=\"{}\"><a href=\"{}\"><span class=\"icon\" aria-hidden=\"true\">{}</span><span>{}{}</span></a>",
+            if is_current { "current" } else { "" },
+            esc_attr(&item.url),
+            svg(item.icon, 20),
+            esc_html(&item.title),
+            if item.badge > 0 { format!("<span class=\"awaiting\">{}</span>", item.badge) } else { String::new() }
+        ));
+        if !item.subs.is_empty() {
+            menu_html.push_str("<ul class=\"sub\">");
+            for (t, u) in &item.subs {
+                let cur = u.ends_with(&current_url) || u.trim_end_matches('/').ends_with(&current_url.trim_end_matches('/').replace(crate::routes::ADMIN, ""));
+                menu_html.push_str(&format!("<li><a href=\"{}\"{}>{}</a></li>", esc_attr(u), if cur { " class=\"current\"" } else { "" }, esc_html(t)));
+            }
+            menu_html.push_str("</ul>");
+        }
+        menu_html.push_str("</li>");
+    }
+    let mut notices = hooks::do_action(app, "admin_notices", &[]);
+    if crate::safe_mode::active() {
+        let off = if crate::safe_mode::global() { "Restart without <code>--safe-mode</code> (or set <code>safe_mode = false</code>) to turn it off.".to_string() } else { format!("<a href=\"{}\">Turn off safe mode</a>", esc_attr(&s.url("safe-mode?on=0"))) };
+        notices.insert_str(0, &notice("warning", &format!("<b>Safe mode is on.</b> Plugins are off and the default theme is used{}. {off}", if crate::safe_mode::global() { "" } else { " — only for you" })));
+    }
+    let html = format!(
+        r#"<!DOCTYPE html><html lang="en-US"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} &lsaquo; {site} &#8212; {PRODUCT}</title><style>{CSS}</style>{head}</head>
+<body class="wp-admin" x-data="{{ menu: false }}" :class="menu && 'menu-open'" @keydown.escape="menu = false">
+<div id="wpadminbar"><div class="ab-left"><button id="menu-toggle" aria-label="Menu" :aria-expanded="menu" @click="menu = !menu">{i_menu}</button><a href="{home}">{i_home}<span>{site}</span></a><a href="{new}">{i_plus}<span>New</span></a></div><div class="ab-right"><a href="{profile}">{i_user}<span>Howdy, {name}</span></a><a href="{logout}">{i_logout}<span>Log Out</span></a></div></div>
+<div id="adminmenuwrap"><ul id="adminmenu">{menu_html}</ul></div>
+<div id="wpcontent"><div class="wrap-notices">{notices}</div>{body}
+<p style="color:#646970;margin:40px 2px 0;font-size:12px">Thank you for creating with {PRODUCT} {VERSION} · {db}</p></div>
+</body></html>"#,
+        title = esc_html(title),
+        site = esc_html(&app.blogname()),
+        i_menu = svg("menu", 22),
+        i_home = svg("home", 16),
+        i_plus = svg("plus", 16),
+        i_user = svg("user", 16),
+        i_logout = svg("logout", 16),
+        head = format!(
+            "<script>var wpApiSettings={};var rpAdmin={};var ajaxurl={};</script><script defer src=\"{}\"></script><script defer src=\"{}\"></script>{}",
+            json!({"root": app.rest_url("/"), "nonce": s.nonce("wp_rest"), "versionString": "wp/v2/"}).to_string().replace("</", "<\\/"),
+            json!({"ajaxUrl": s.url("admin-ajax.php"), "restRoot": app.rest_url("/"), "restNonce": s.nonce("wp_rest")}).to_string().replace("</", "<\\/"),
+            json!(s.url("admin-ajax.php")),
+            esc_attr(&format!("{}?ver={}", s.url("js/admin.js"), asset_ver())),
+            esc_attr(&format!("{}?ver={}", s.url("js/alpine.min.js"), asset_ver())),
+            hooks::do_action(app, "admin_head", &[])
+        ),
+        home = esc_attr(&app.home_url("/")),
+        new = esc_attr(&s.url("post-new.php")),
+        profile = esc_attr(&s.url("profile.php")),
+        name = esc_html(&user.display_name),
+        logout = esc_attr(&crate::login::logout_url(app)),
+        db = esc_html(&format!("{:?}", app.db.dialect)),
+    );
+    Resp::html(html)
+}
+
+/// A notice from `?message=` style redirects.
+pub fn notice(kind: &str, text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    format!("<div class=\"notice notice-{kind}\"><p>{text}</p></div>")
+}
+
+pub fn pagination(s: &Screen, total: i64, per: i64, page: i64) -> String {
+    let pages = (total + per - 1) / per.max(1);
+    let mut out = format!("<div class=\"tablenav-pages\"><span>{total} item{}</span>", if total == 1 { "" } else { "s" });
+    if pages > 1 {
+        let link = |n: i64| -> String {
+            let mut params: Vec<(String, String)> = s.req.get.0.iter().filter(|(k, _)| k != "paged").cloned().collect();
+            params.push(("paged".into(), n.to_string()));
+            let qs = params.iter().map(|(k, v)| format!("{}={}", util::url_encode(k), util::url_encode(v))).collect::<Vec<_>>().join("&");
+            format!("{}?{qs}", s.req.path)
+        };
+        if page > 1 {
+            out.push_str(&format!("<a href=\"{}\">‹</a>", esc_attr(&link(page - 1))));
+        }
+        out.push_str(&format!("<span>{page} of {pages}</span>"));
+        if page < pages {
+            out.push_str(&format!("<a href=\"{}\">›</a>", esc_attr(&link(page + 1))));
+        }
+    }
+    out.push_str("</div>");
+    out
+}
+
+fn dashboard(s: &Screen) -> Resp {
+    let app = s.app;
+    let count = |t: &str| app.count_posts(t).iter().find(|(st, _)| st == "publish").map(|(_, n)| *n).unwrap_or(0);
+    let comments = app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_approved='1'", &[]);
+    let held = app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_approved='0'", &[]);
+    let theme = crate::themes::active(app).map(|t| t.name).unwrap_or_default();
+    let mut html = String::from("<div class=\"wrap\"><h1>Dashboard</h1>");
+    if s.req.get.str("welcome") != "0" && s.can("manage_options") {
+        html.push_str(&format!(
+            "<div class=\"welcome-panel\"><h2>Welcome to {PRODUCT}!</h2><p>Fast, AI-native publishing, built in Rust. Your content, users, themes and the REST API work the way you know — and plugins can be written in PHP, JavaScript, Python or WebAssembly.</p><div class=\"welcome-columns\"><div><h3>Author rich content</h3><p><a href=\"{}\">Write your first blog post</a><br><a href=\"{}\">Add an About page</a></p></div><div><h3>Customize your site</h3><p><a href=\"{}\">Choose a theme</a><br><a href=\"{}\">View your site</a></p></div><div><h3>Extend it in any language</h3><p><a href=\"{}\">Manage plugins</a><br><a href=\"{}\">Browse the REST API</a></p></div></div></div>",
+            esc_attr(&s.url("post-new.php")),
+            esc_attr(&s.url("post-new.php?post_type=page")),
+            esc_attr(&s.url("themes.php")),
+            esc_attr(&app.home_url("/")),
+            esc_attr(&s.url("plugins.php")),
+            esc_attr(&app.rest_url("/")),
+        ));
+    }
+    html.push_str("<div id=\"dashboard-widgets\"><div>");
+    html.push_str(&format!(
+        "<div class=\"postbox at-a-glance\"><h2 class=\"hndle\">At a Glance</h2><div class=\"inside\"><ul><li>{i_post}<a href=\"{}\">{} Posts</a></li><li>{i_page}<a href=\"{}\">{} Pages</a></li><li>{i_comments}<a href=\"{}\">{} Comments</a></li><li>{i_clock}<a href=\"{}\">{} in moderation</a></li></ul><p>{PRODUCT} {VERSION} running the <a href=\"{}\">{}</a> theme on {}.</p></div></div>",
+        esc_attr(&s.url("edit.php")),
+        count("post"),
+        esc_attr(&s.url("edit.php?post_type=page")),
+        count("page"),
+        esc_attr(&s.url("edit-comments.php")),
+        comments,
+        esc_attr(&s.url("edit-comments.php?comment_status=moderated")),
+        held,
+        esc_attr(&s.url("themes.php")),
+        esc_html(&theme),
+        esc_html(&app.db.description.split(" at ").next().unwrap_or("").to_string()),
+        i_post = svg("post", 18),
+        i_page = svg("page", 18),
+        i_comments = svg("comments", 18),
+        i_clock = svg("clock", 18),
+    ));
+    let (recent, _) = app.query_posts(&PostQuery { per_page: 5, ..Default::default() });
+    let (scheduled, _) = app.query_posts(&PostQuery { per_page: 5, status: vec!["future".into()], order: "ASC".into(), ..Default::default() });
+    let (rc, _) = app.query_comments(&crate::comments::CommentQuery { status: "all".into(), limit: 5, ..Default::default() });
+    let fmt = |p: &crate::posts::Post| util::parse_mysql(&p.date).map(|d| util::php_date("M jS, g:i a", &d)).unwrap_or_default();
+    html.push_str("<div class=\"postbox\"><h2 class=\"hndle\">Activity</h2><div class=\"inside\">");
+    if !scheduled.is_empty() {
+        html.push_str("<div class=\"activity-block\"><h3>Publishing Soon</h3><ul>");
+        for p in &scheduled {
+            html.push_str(&format!("<li><span style=\"color:#646970\">{}</span> &nbsp;<a href=\"{}\">{}</a></li>", fmt(p), esc_attr(&s.url(&format!("post.php?post={}&action=edit", p.id))), esc_html(&p.title)));
+        }
+        html.push_str("</ul></div>");
+    }
+    html.push_str("<div class=\"activity-block\"><h3>Recently Published</h3><ul>");
+    for p in &recent {
+        html.push_str(&format!("<li><span style=\"color:#646970\">{}</span> &nbsp;<a href=\"{}\">{}</a></li>", fmt(p), esc_attr(&s.url(&format!("post.php?post={}&action=edit", p.id))), esc_html(&p.title)));
+    }
+    html.push_str("</ul></div><div class=\"activity-block\"><h3>Recent Comments</h3><ul>");
+    for c in &rc {
+        let title = app.get_post(c.post_id).map(|p| p.title).unwrap_or_default();
+        html.push_str(&format!(
+            "<li>From <b>{}</b> on <a href=\"{}\">{}</a>{}<br><span style=\"color:#50575e\">{}</span></li>",
+            esc_html(&c.author),
+            esc_attr(&app.comment_link(c)),
+            esc_html(&title),
+            if c.approved == "0" { " <em>[Pending]</em>" } else { "" },
+            esc_html(&util::trim_words(&c.content, 20, "…"))
+        ));
+    }
+    html.push_str("</ul></div></div></div></div><div>");
+    // Quick Draft
+    let (drafts, _) = app.query_posts(&PostQuery { per_page: 3, status: vec!["draft".into()], author: Some(s.uid), ..Default::default() });
+    let draft_list: Vec<serde_json::Value> = drafts
+        .iter()
+        .map(|d| json!({"id": d.id, "title": if d.title.is_empty() { "(no title)".to_string() } else { d.title.clone() }, "date": fmt(d), "edit_link": s.url(&format!("post.php?post={}&action=edit", d.id))}))
+        .collect();
+    // Without JavaScript the form still posts to post.php; with Alpine it saves in the background.
+    html.push_str(&format!(
+        r#"<div class="postbox" x-data="quickDraft('{nonce_raw}', {drafts_json})"><h2 class="hndle">Quick Draft</h2><div class="inside"><form method="post" action="{action}" @submit.prevent="save()">{nonce}<input type="hidden" name="action" value="quickdraft">
+<p><label for="qd-title">Title</label><br><input id="qd-title" name="post_title" type="text" class="large-text" x-model="title"></p>
+<p><label for="qd-content">Content</label><br><textarea id="qd-content" name="content" rows="4" class="large-text" placeholder="What’s on your mind?" x-model="content"></textarea></p>
+<p class="qd-actions"><button class="button button-primary" :disabled="saving"><span x-show="!saving">Save Draft</span><span x-show="saving" x-cloak>Saving…</span></button>
+<span class="qd-saved" x-show="saved" x-cloak x-transition>Draft saved.</span><span class="ajax-error" x-show="error" x-text="error" x-cloak></span></p></form>
+<template x-if="drafts.length"><div><h3 style="font-size:14px;font-weight:400">Your Recent Drafts</h3><ul style="list-style:none;padding:0"><template x-for="d in drafts" :key="d.id"><li><a :href="d.edit_link" x-text="d.title"></a> <span style="color:#646970" x-text="d.date"></span></li></template></ul></div></template>"#,
+        nonce_raw = s.nonce("add-post"),
+        drafts_json = esc_attr(&serde_json::Value::Array(draft_list).to_string()),
+        action = esc_attr(&s.url("post.php")),
+        nonce = s.nonce_field("add-post"),
+    ));
+    html.push_str("</div></div>");
+    let plugins: Vec<String> = crate::plugins::active_slugs(app).iter().map(|slug| format!("{slug} <span class=\"plugin-runtime {0}\">{0}</span>", app.plugins.runtime_name(slug).unwrap_or("error"))).collect();
+    html.push_str(&format!(
+        "<div class=\"postbox\"><h2 class=\"hndle\">{PRODUCT} Engine</h2><div class=\"inside\"><p><b>Database:</b> {}<br><b>Server version:</b> {}<br><b>Active plugins:</b> {}<br><b>REST API:</b> <a href=\"{}\">{}</a></p></div></div>",
+        esc_html(&app.db.description),
+        esc_html(&app.db.server_version()),
+        if plugins.is_empty() { "none".to_string() } else { plugins.join(", ") },
+        esc_attr(&app.rest_url("/")),
+        esc_html(&app.rest_url("/")),
+    ));
+    html.push_str(&hooks::do_action(app, "wp_dashboard_setup", &[]));
+    html.push_str("</div></div></div>");
+    page(s, "Dashboard", "index.php", &html)
+}
+
+/// wp-admin/install.php: the famous five-minute installation.
+pub fn install_page(app: &App, req: &Req) -> Resp {
+    let mut error = String::new();
+    let host = req.header("host");
+    let scheme = if req.header("x-forwarded-proto") == "https" { "https" } else { "http" };
+    let url = if host.is_empty() { "http://127.0.0.1:8080".to_string() } else { format!("{scheme}://{host}") };
+    if req.is_post() {
+        let p = &req.post;
+        if p.str("admin_password") != p.str("admin_password2") {
+            error = "Your passwords do not match. Please try again.".into();
+        } else {
+            let input = crate::install::InstallInput {
+                url: url.clone(),
+                title: p.str("weblog_title"),
+                admin_user: p.str("user_name"),
+                admin_password: p.str("admin_password"),
+                admin_email: p.str("admin_email"),
+                public: p.has("blog_public"),
+                sample_content: true,
+            };
+            match crate::install::install(app, &input) {
+                Ok(_) => {
+                    let body = format!(
+                        "<h1>Success!</h1><p>{PRODUCT} has been installed. Thank you, and enjoy!</p><table class=\"form-table\"><tr><th>Username</th><td>{}</td></tr><tr><th>Password</th><td><em>Your chosen password.</em></td></tr><tr><th>Database</th><td>{}</td></tr></table><p class=\"step\"><a href=\"/rp-login\" class=\"button button-primary\">Log In</a></p>",
+                        esc_html(&input.admin_user),
+                        esc_html(&app.db.description)
+                    );
+                    return install_frame(&body);
+                }
+                Err(e) => error = e,
+            }
+        }
+    }
+    let p = &req.post;
+    let err_html = if error.is_empty() { String::new() } else { format!("<div class=\"notice notice-error\"><p><strong>Error:</strong> {}</p></div>", esc_html(&error)) };
+    let body = format!(
+        r#"<h1>Welcome</h1><p>Welcome to the famous five-minute installation process. Just fill in the information below and you’ll be on your way to using the most extendable publishing platform, rebuilt in Rust.</p>
+{err_html}<h2>Information needed</h2><p>Please provide the following information. Don’t worry, you can always change these settings later.</p>
+<form method="post" action="/rp-admin/install"><table class="form-table">
+<tr><th><label for="weblog_title">Site Title</label></th><td><input name="weblog_title" id="weblog_title" type="text" class="regular-text" value="{title}" required></td></tr>
+<tr><th><label for="user_login">Username</label></th><td><input name="user_name" id="user_login" type="text" class="regular-text" value="{user}" required><p class="description">Usernames can have only alphanumeric characters, spaces, underscores, hyphens, periods, and the @ symbol.</p></td></tr>
+<tr><th><label for="pass1">Password</label></th><td><input name="admin_password" id="pass1" type="password" class="regular-text" minlength="8" autocomplete="new-password" required><p class="description"><strong>Important:</strong> You will need this password to log in. Please store it in a secure location.</p></td></tr>
+<tr><th><label for="pass2">Repeat Password</label></th><td><input name="admin_password2" id="pass2" type="password" class="regular-text" minlength="8" autocomplete="new-password" required></td></tr>
+<tr><th><label for="admin_email">Your Email</label></th><td><input name="admin_email" id="admin_email" type="email" class="regular-text" value="{email}" required><p class="description">Double-check your email address before continuing.</p></td></tr>
+<tr><th>Search engine visibility</th><td><label><input name="blog_public" type="checkbox" value="1" checked> Allow search engines to index this site</label></td></tr>
+<tr><th>Database</th><td>{db}<p class="description">Set <code>database_url</code> in <code>rp-config.toml</code> (or <code>RP_DATABASE_URL</code>) to use MySQL, MariaDB or PostgreSQL instead.</p></td></tr>
+</table><p class="step"><button type="submit" class="button button-primary" style="font-size:14px;min-height:36px">Install {PRODUCT}</button></p></form>"#,
+        title = esc_attr(&p.str("weblog_title")),
+        user = esc_attr(&p.str("user_name")),
+        email = esc_attr(&p.str("admin_email")),
+        db = esc_html(&app.db.description),
+    );
+    install_frame(&body)
+}
+
+fn install_frame(body: &str) -> Resp {
+    Resp::html(format!(
+        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>{PRODUCT} &rsaquo; Installation</title><style>{CSS} body{{padding:0 12px}} .install-wrap h1{{border-bottom:1px solid #dcdcde;padding-bottom:7px;font-size:24px;font-weight:400}}</style></head><body><div class=\"install-wrap\"><div class=\"install-logo\">R</div>{body}</div></body></html>"
+    ))
+}
+
+pub fn json_attr(v: &serde_json::Value) -> String {
+    esc_attr(&v.to_string())
+}
+
+pub fn _unused() -> serde_json::Value {
+    json!(null)
+}
+
+/// safe-mode?on=1|0 — turn safe mode on or off for this administrator (a cookie).
+fn safe_mode_toggle(s: &Screen) -> Resp {
+    if !s.can("manage_options") {
+        return die_forbidden(s.app);
+    }
+    let on = s.req.get.str("on") != "0";
+    let secure = if s.app.opt("home").starts_with("https://") { "; Secure" } else { "" };
+    let cookie = if on { format!("{}=1; Path=/; HttpOnly; SameSite=Lax{secure}", crate::safe_mode::COOKIE) } else { format!("{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}", crate::safe_mode::COOKIE) };
+    crate::ai::audit(s.app, json!({"event": if on { "safe_mode_on" } else { "safe_mode_off" }, "user": s.uid}));
+    Resp::redirect(&s.url(if on { "plugins.php" } else { "" })).cookie(&cookie)
+}

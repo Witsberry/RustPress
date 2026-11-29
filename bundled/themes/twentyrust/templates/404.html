@@ -1,0 +1,8 @@
+{% extends "parts/base.html" %}
+{% block main %}
+  <section class="error-404 not-found">
+    <h1 class="page-title">Page not found</h1>
+    <p>It looks like nothing was found at this location. Maybe try a search?</p>
+    <form role="search" method="get" action="{{ site.home }}" class="search-form"><input type="search" name="s" placeholder="Search…"><button type="submit">Search</button></form>
+  </section>
+{% endblock %}

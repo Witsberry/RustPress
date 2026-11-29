@@ -1,0 +1,38 @@
+{% extends "parts/base.html" %}
+{% block main %}
+<article id="post-{{ post.id }}" class="entry type-{{ post.type }}">
+  <header class="entry-header">
+    <h1 class="entry-title">{{ post.title|safe }}</h1>
+    {% if post.type == "post" %}
+    <div class="entry-meta">
+      <time datetime="{{ post.date_iso }}">{{ post.date }}</time>
+      <span class="byline">by <a href="{{ post.author.url }}">{{ post.author.name }}</a></span>
+    </div>
+    {% endif %}
+  </header>
+  {% if post.featured_image %}<figure class="post-thumbnail"><img src="{{ post.featured_image.url }}" alt="{{ post.featured_image.alt }}"></figure>{% endif %}
+  <div class="entry-content">
+    {% if post.password_required %}
+    <form action="{{ post.password_action }}" class="post-password-form" method="post">
+      <p>This content is password protected. To view it please enter your password below:</p>
+      <p><label>Password: <input name="post_password" type="password" size="20"></label> <button type="submit">Enter</button></p>
+      <input type="hidden" name="redirect_to" value="{{ post.url }}">
+    </form>
+    {% else %}{{ post.content|safe }}{% endif %}
+  </div>
+  {% if post.type == "post" %}
+  <footer class="entry-footer">
+    {% if post.categories %}<span class="cat-links">Posted in {% for c in post.categories %}<a href="{{ c.url }}" rel="category tag">{{ c.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</span>{% endif %}
+    {% if post.tags %}<span class="tags-links">Tagged {% for t in post.tags %}<a href="{{ t.url }}" rel="tag">{{ t.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</span>{% endif %}
+    {% if post.edit_url %}<a class="post-edit-link" href="{{ post.edit_url }}">Edit</a>{% endif %}
+  </footer>
+  {% elif post.edit_url %}<footer class="entry-footer"><a class="post-edit-link" href="{{ post.edit_url }}">Edit</a></footer>{% endif %}
+</article>
+{% if post_nav and (post_nav.prev or post_nav.next) %}
+<nav class="post-navigation" aria-label="Posts">
+  {% if post_nav.prev %}<a class="nav-previous" href="{{ post_nav.prev.url }}"><span>Previous</span>{{ post_nav.prev.title|safe }}</a>{% else %}<span></span>{% endif %}
+  {% if post_nav.next %}<a class="nav-next" href="{{ post_nav.next.url }}"><span>Next</span>{{ post_nav.next.title|safe }}</a>{% endif %}
+</nav>
+{% endif %}
+{% if comments %}{% include "parts/comments.html" %}{% endif %}
+{% endblock %}

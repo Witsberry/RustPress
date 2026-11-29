@@ -1,0 +1,370 @@
+//! Themes (theme.php, template-loader.php, template.php).
+//!
+//! A theme is a folder in `rp-content/themes/` with a `style.css` header and Jinja-style HTML
+//! templates in `templates/` (partials in `parts/`). Child themes name a parent with
+//! `Template:` and override only the files they contain. Templates are chosen with the
+//! WordPress template hierarchy (single-{type}-{slug} → single-{type} → single → singular → index…).
+
+use crate::app::App;
+use crate::hooks;
+use regex::Regex;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ThemeInfo {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub author: String,
+    pub template: String,
+    pub dir: PathBuf,
+    /// "block" or "classic" when converted from a WordPress theme.
+    pub converted: String,
+}
+
+fn header(text: &str, name: &str) -> String {
+    let re = Regex::new(&format!(r"(?mi)^[ \t/*#@]*{}:(.*)$", regex::escape(name))).unwrap();
+    re.captures(text).map(|c| c[1].trim().to_string()).unwrap_or_default()
+}
+
+fn read_theme(dir: PathBuf, slug: String) -> Option<ThemeInfo> {
+    let css = std::fs::read_to_string(dir.join("style.css")).ok()?;
+    let mut cut = css.len().min(8192);
+    while !css.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let head = &css[..cut];
+    let name = header(head, "Theme Name");
+    if name.is_empty() {
+        return None;
+    }
+    Some(ThemeInfo { slug, name, description: header(head, "Description"), version: header(head, "Version"), author: header(head, "Author"), template: header(head, "Template"), converted: header(head, "RustPress Converted"), dir })
+}
+
+pub fn list(app: &App) -> Vec<ThemeInfo> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(app.cfg.themes_dir()) else { return out };
+    for e in rd.flatten() {
+        if let Some(t) = read_theme(e.path(), e.file_name().to_string_lossy().to_string()) {
+            out.push(t);
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+thread_local! {
+    static PREVIEW: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Render with a workspace theme instead of the active one (agents checking their work).
+pub fn with_preview<T>(project: &str, f: impl FnOnce() -> T) -> T {
+    let prev = PREVIEW.with(|p| p.replace(Some(project.to_string())));
+    let out = f();
+    PREVIEW.with(|p| *p.borrow_mut() = prev);
+    out
+}
+
+pub const PREVIEW_COOKIE: &str = "rp_preview_theme";
+
+/// The workspace theme being previewed: set for agent checks, or by an administrator's
+/// preview cookie. Visitors never see previews.
+pub fn preview_project(app: &App) -> Option<String> {
+    if let Some(p) = PREVIEW.with(|p| p.borrow().clone()) {
+        return Some(p);
+    }
+    if crate::app::ctx().export || crate::app::current_user_id() == 0 {
+        return None;
+    }
+    let c = crate::app::REQUEST_COOKIES.with(|c| c.borrow().get(PREVIEW_COOKIE).cloned())?;
+    if c.is_empty() || !app.current_user_can("manage_options") {
+        return None;
+    }
+    Some(c)
+}
+
+fn preview_theme(app: &App) -> Option<ThemeInfo> {
+    let p = preview_project(app)?;
+    let dir = crate::ai::workspace::project_dir(app, &p).ok()?;
+    read_theme(dir, p)
+}
+
+pub fn active(app: &App) -> Option<ThemeInfo> {
+    if crate::safe_mode::active() {
+        if let Some(t) = list(app).into_iter().find(|t| t.slug == DEFAULT_THEME) {
+            return Some(t);
+        }
+    }
+    if let Some(t) = preview_theme(app) {
+        return Some(t);
+    }
+    let slug = app.opt("stylesheet");
+    let all = list(app);
+    all.iter().find(|t| t.slug == slug).cloned().or_else(|| all.iter().find(|t| t.slug == DEFAULT_THEME).cloned())
+}
+
+/// The active theme folder, then its parent (child themes inherit what they don't override).
+pub fn dirs(app: &App) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(t) = active(app) {
+        v.push(t.dir.clone());
+        if !t.template.is_empty() && t.template != t.slug {
+            v.push(app.cfg.themes_dir().join(&t.template));
+        }
+    }
+    v
+}
+
+/// switch_theme()
+pub fn switch(app: &App, slug: &str) -> Result<(), String> {
+    let t = list(app).into_iter().find(|t| t.slug == slug).ok_or("The requested theme does not exist.")?;
+    let old = app.opt("stylesheet");
+    app.update_option("stylesheet", &t.slug);
+    app.update_option("template", if t.template.is_empty() { &t.slug } else { &t.template });
+    app.update_option("current_theme", &t.name);
+    hooks::do_action(app, "switch_theme", &[json!(t.name), json!(old)]);
+    Ok(())
+}
+
+/// locate_template(): the first candidate that exists in the theme (or its parent).
+pub fn locate(app: &App, candidates: &[String]) -> Option<String> {
+    let dirs = dirs(app);
+    for c in candidates {
+        let file = format!("templates/{c}.html");
+        if dirs.iter().any(|d| d.join(&file).exists()) {
+            return Some(file);
+        }
+    }
+    None
+}
+
+/// The URL of a file in the active theme (get_stylesheet_directory_uri / get_template_directory_uri).
+pub fn asset_url(app: &App, file: &str) -> String {
+    if let Some(t) = preview_theme(app) {
+        if t.dir.join(file).exists() || t.template.is_empty() {
+            return app.content_url(&format!("ai-workspace/{}/{file}", t.slug));
+        }
+        return app.content_url(&format!("themes/{}/{file}", t.template));
+    }
+    if let Some(t) = active(app) {
+        if t.dir.join(file).exists() || t.template.is_empty() {
+            return app.content_url(&format!("themes/{}/{file}", t.slug));
+        }
+        return app.content_url(&format!("themes/{}/{file}", t.template));
+    }
+    String::new()
+}
+
+pub fn render(app: &App, template: &str, ctx: &Value) -> Result<String, String> {
+    let dirs = dirs(app);
+    let mut env = minijinja::Environment::new();
+    env.set_loader(move |name: &str| {
+        for d in &dirs {
+            let p = d.join(name);
+            if p.exists() {
+                return std::fs::read_to_string(p).map(Some).map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e.to_string()));
+            }
+        }
+        Ok(None)
+    });
+    env.add_filter("date", |v: String, fmt: String| crate::util::parse_mysql(&v).map(|d| crate::util::php_date(&fmt, &d)).unwrap_or(v));
+    env.add_filter("excerpt", |v: String, n: Option<usize>| crate::util::trim_words(&v, n.unwrap_or(55), "…"));
+    let tmpl = env.get_template(template).map_err(|e| format!("{e:#}"))?;
+    tmpl.render(minijinja::Value::from_serialize(ctx)).map_err(|e| format!("Template error in {template}: {e:#}"))
+}
+
+pub const DEFAULT_THEME: &str = "twentyrust";
+
+macro_rules! bundle {
+    ($($path:literal),* $(,)?) => { &[$(($path, include_str!(concat!("../bundled/themes/", $path)))),*] };
+}
+
+const BUNDLED: &[(&str, &str)] = bundle!(
+    "twentyrust/style.css",
+    "twentyrust/templates/index.html",
+    "twentyrust/templates/singular.html",
+    "twentyrust/templates/archive.html",
+    "twentyrust/templates/search.html",
+    "twentyrust/templates/404.html",
+    "twentyrust/parts/base.html",
+    "twentyrust/parts/post-card.html",
+    "twentyrust/parts/comments.html",
+    "twentyrust/parts/sidebar.html",
+    "twentyrust/parts/pagination.html",
+    "twentyrust-dark/style.css",
+);
+
+/// Write the bundled themes when they are missing (the default theme must always exist).
+/// Write the bundled themes, and update them when RustPress ships newer versions. A record of
+/// what was written (`.rustpress-bundled.json`) tells untouched files from ones the site owner
+/// edited; edited files are kept as `<file>.bak` before being replaced.
+pub fn ensure_bundled(app: &App) {
+    let record_path = app.cfg.themes_dir().join(".rustpress-bundled.json");
+    let mut record: serde_json::Map<String, Value> = std::fs::read_to_string(&record_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut changed = false;
+    for (path, text) in BUNDLED {
+        let dest = app.cfg.themes_dir().join(path);
+        let shipped = crate::util::sha256_hex(text.as_bytes());
+        let theme = path.split('/').next().unwrap_or("");
+        if theme != DEFAULT_THEME && record.get(&format!("!deleted/{theme}")).is_some() {
+            continue; // deleted by the owner; only the default theme is always restored
+        }
+        match std::fs::read(&dest) {
+            Err(_) => {
+                if let Some(d) = dest.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                let _ = std::fs::write(&dest, text);
+            }
+            Ok(current) => {
+                let current_hash = crate::util::sha256_hex(&current);
+                if current_hash == shipped {
+                    // Already up to date.
+                } else {
+                    let untouched = record.get(*path).and_then(|v| v.as_str()) == Some(current_hash.as_str());
+                    if !untouched {
+                        let _ = std::fs::write(dest.with_extension(format!("{}.bak", dest.extension().and_then(|e| e.to_str()).unwrap_or(""))), &current);
+                    }
+                    let _ = std::fs::write(&dest, text);
+                    app.log(&format!("theme file {path} updated{}", if untouched { "" } else { " (your version was saved as .bak)" }));
+                }
+            }
+        }
+        if record.get(*path).and_then(|v| v.as_str()) != Some(shipped.as_str()) {
+            record.insert(path.to_string(), json!(shipped));
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = std::fs::write(&record_path, serde_json::to_string_pretty(&Value::Object(record)).unwrap_or_default());
+    }
+}
+
+// ------------------------------------------------------------------ packages
+
+/// A theme as a zip (`slug/…`), for download, backup or another site.
+pub fn package(app: &App, slug: &str) -> Result<Vec<u8>, String> {
+    let t = list(app).into_iter().find(|t| t.slug == slug).ok_or("No such theme.")?;
+    crate::archive::pack(&[(t.slug.clone(), t.dir.clone())])
+}
+
+pub struct Installed {
+    pub slug: String,
+    pub name: String,
+    pub replaced: bool,
+    pub warning: Option<String>,
+}
+
+/// Install a theme from an uploaded zip. The folder is checked before it is moved into place.
+pub fn install_upload(app: &App, filename: &str, data: &[u8], replace: bool) -> Result<Installed, String> {
+    install_upload_opts(app, filename, data, replace, false)
+}
+
+/// Install a theme zip; with `convert`, a WordPress theme is converted on the way in.
+pub fn install_upload_opts(app: &App, filename: &str, data: &[u8], replace: bool, convert: bool) -> Result<Installed, String> {
+    if app.cfg.disallow_file_mods {
+        return Err("Installing themes is turned off on this site (disallow_file_mods in rp-config.toml).".into());
+    }
+    if !filename.to_ascii_lowercase().ends_with(".zip") && !data.starts_with(b"PK\x03\x04") {
+        return Err("Upload a theme as a .zip file.".into());
+    }
+    let themes_dir = app.cfg.themes_dir();
+    std::fs::create_dir_all(&themes_dir).map_err(|e| e.to_string())?;
+    let staging = themes_dir.join(format!(".installing-{}", crate::util::random_token(10)));
+    let result = (|| -> Result<Installed, String> {
+        let (root, top) = crate::archive::unpack(data, &staging)?;
+        let stem = std::path::Path::new(filename).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let stem = stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').trim_end_matches(['-', '.']).to_string();
+        let slug = crate::ai::workspace::slug(&top.unwrap_or(stem));
+        if slug.is_empty() {
+            return Err("Could not work out a folder name for this theme.".into());
+        }
+        let Some(info) = read_theme(root.clone(), slug.clone()) else {
+            return Err("No theme found in the upload: it needs a style.css with a “Theme Name:” header.".into());
+        };
+        let index = std::fs::read_to_string(root.join("templates/index.html")).unwrap_or_default();
+        let wordpress = root.join("index.php").is_file() || root.join("functions.php").is_file() || root.join("theme.json").is_file() || (index.contains("<!-- wp:") && !index.contains("{{") && !index.contains("{%"));
+        if wordpress || (info.template.is_empty() && index.is_empty()) {
+            if wordpress && convert {
+                let conv = staging.join("converted");
+                let starter = themes_dir.join(DEFAULT_THEME);
+                let report = crate::convert::convert_theme(&root, &conv, &starter)?;
+                let target = themes_dir.join(&slug);
+                let mut replaced = false;
+                if target.exists() {
+                    if !replace {
+                        return Err(format!("A theme folder named “{slug}” already exists. Tick “Replace the existing theme” to update it."));
+                    }
+                    std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+                    replaced = true;
+                }
+                std::fs::rename(&conv, &target).map_err(|e| format!("Could not move the theme into place: {e}"))?;
+                let warning = Some(format!(
+                    "Converted from a WordPress {} theme. {}",
+                    report.kind,
+                    if report.notes.is_empty() { "Nothing was left out.".to_string() } else { format!("Notes: {}", report.notes.join(" ")) }
+                ));
+                return Ok(Installed { slug, name: report.name, replaced, warning });
+            }
+            if wordpress {
+                return Err("This is a WordPress theme (PHP or block templates), which RustPress themes don't use. Tick “Convert WordPress themes” to convert it automatically, or upload it in AI › Chat and an agent can rebuild it.".into());
+            }
+            return Err("The theme has no templates/index.html.".into());
+        }
+        let target = themes_dir.join(&slug);
+        let mut replaced = false;
+        if target.exists() {
+            if !replace {
+                return Err(format!("A theme folder named “{slug}” already exists. Tick “Replace the existing theme” to update it."));
+            }
+            std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+            replaced = true;
+        }
+        std::fs::rename(&root, &target).map_err(|e| format!("Could not move the theme into place: {e}"))?;
+        let warning = if !info.template.is_empty() && !themes_dir.join(&info.template).join("style.css").is_file() {
+            Some(format!("This is a child theme of “{}”, which is not installed. Install the parent theme too.", info.template))
+        } else {
+            None
+        };
+        Ok(Installed { slug, name: info.name, replaced, warning })
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    if let Ok(i) = &result {
+        crate::hooks::do_action(app, "upgrader_process_complete", &[json!({"type": "theme", "action": if i.replaced { "update" } else { "install" }, "themes": [i.slug]})]);
+        app.log(&format!("theme {} installed from upload", i.slug));
+    }
+    result
+}
+
+/// delete_theme(): not the active theme, its parent, or the default theme.
+pub fn delete(app: &App, slug: &str) -> Result<(), String> {
+    if app.cfg.disallow_file_mods {
+        return Err("Deleting themes is turned off on this site (disallow_file_mods in rp-config.toml).".into());
+    }
+    let t = list(app).into_iter().find(|t| t.slug == slug).ok_or("No such theme.")?;
+    if slug == DEFAULT_THEME {
+        return Err("The default theme is needed as a fallback and can't be deleted.".into());
+    }
+    if app.opt("stylesheet") == slug {
+        return Err("This is the active theme. Activate another theme first.".into());
+    }
+    if app.opt("template") == slug {
+        return Err("The active theme is a child of this theme, so it can't be deleted.".into());
+    }
+    let children: Vec<String> = list(app).into_iter().filter(|c| c.template == slug).map(|c| c.name).collect();
+    if !children.is_empty() {
+        return Err(format!("{} {} built on this theme. Delete {} first.", children.join(", "), if children.len() == 1 { "is" } else { "are" }, if children.len() == 1 { "it" } else { "them" }));
+    }
+    std::fs::remove_dir_all(&t.dir).map_err(|e| e.to_string())?;
+    // Remember it, so a bundled theme isn't put back at the next start.
+    let record_path = app.cfg.themes_dir().join(".rustpress-bundled.json");
+    let mut record: serde_json::Map<String, Value> = std::fs::read_to_string(&record_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    record.insert(format!("!deleted/{slug}"), json!(true));
+    let _ = std::fs::write(&record_path, serde_json::to_string_pretty(&Value::Object(record)).unwrap_or_default());
+    hooks::do_action(app, "deleted_theme", &[json!(slug)]);
+    app.log(&format!("theme {slug} deleted"));
+    Ok(())
+}

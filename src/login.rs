@@ -1,0 +1,282 @@
+//! /rp-login: log in, log out, register, lost password, reset password, post passwords.
+
+use crate::app::{current_user_id, App};
+use crate::hooks;
+use crate::http::{Req, Resp};
+use crate::posts::Post;
+use crate::util::{self, esc_attr, esc_html};
+use serde_json::json;
+
+pub const LOGIN_CSS: &str = r#"
+*{box-sizing:border-box}body{margin:0;background:#f0f0f1;color:#3c434a;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen-Sans,Ubuntu,Cantarell,"Helvetica Neue",sans-serif;min-height:100vh}
+#login{width:320px;max-width:calc(100% - 32px);padding:8% 0 0;margin:auto}
+.login-logo{display:flex;justify-content:center;margin:0 auto 25px}
+.login-logo a{display:flex;align-items:center;justify-content:center;width:84px;height:84px;border-radius:50%;background:#1d2327;color:#fff;font:700 34px/1 Georgia,serif;text-decoration:none;letter-spacing:-1px}
+.login form{margin-top:20px;padding:26px 24px 34px;font-weight:400;overflow:hidden;background:#fff;border:1px solid #c3c4c7;box-shadow:0 1px 3px rgba(0,0,0,.04)}
+.login label{font-size:14px;line-height:1.5;display:inline-block;margin-bottom:3px}
+.login input[type=text],.login input[type=password],.login input[type=email]{width:100%;font-size:24px;line-height:1.33;padding:3px 5px;margin:2px 6px 16px 0;min-height:40px;border:1px solid #8c8f94;border-radius:4px;background:#fff;color:#2c3338}
+.login input:focus{border-color:#2271b1;box-shadow:0 0 0 1px #2271b1;outline:2px solid transparent}
+.forgetmenot{float:left;margin-bottom:0;font-size:12px}.forgetmenot label{font-size:12px}
+.submit{float:right}.submit:after{content:"";display:table;clear:both}
+.button-primary{background:#2271b1;border:1px solid #2271b1;color:#fff;border-radius:3px;cursor:pointer;font-size:13px;line-height:2.15384615;min-height:32px;padding:0 12px;text-decoration:none}
+.button-primary:hover{background:#135e96;border-color:#135e96}
+.message,.notice,#login_error{border-left:4px solid #72aee6;padding:12px;margin:0 0 20px;background:#fff;box-shadow:0 1px 1px rgba(0,0,0,.04);word-wrap:break-word}
+#login_error{border-left-color:#d63638}.message.success{border-left-color:#00a32a}
+#nav,#backtoblog{font-size:13px;padding:0 24px;margin:24px 0 0}#backtoblog{margin:16px 0}
+#nav a,#backtoblog a{text-decoration:none;color:#50575e}#nav a:hover,#backtoblog a:hover{color:#135e96}
+.description{font-size:12px;color:#646970}
+code{background:#f0f0f1;padding:2px 4px;word-break:break-all}
+"#;
+
+fn page(app: &App, title: &str, body: &str, status: u16) -> Resp {
+    let html = format!(
+        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex, nofollow\"><title>{} &lsaquo; {} &#8212; {}</title><style>{LOGIN_CSS}</style>{}</head><body class=\"login\"><div id=\"login\"><h1 class=\"login-logo\"><a href=\"{}\" title=\"{}\">{}</a></h1>{body}<p id=\"backtoblog\"><a href=\"{}\">&larr; Go to {}</a></p></div></body></html>",
+        esc_html(title),
+        esc_html(&app.blogname()),
+        crate::app::PRODUCT,
+        hooks::do_action(app, "login_head", &[]),
+        esc_attr(&app.home_url("/")),
+        esc_attr(&app.blogname()),
+        esc_html(&app.blogname().chars().next().unwrap_or('R').to_uppercase().to_string()),
+        esc_attr(&app.home_url("/")),
+        esc_html(&app.blogname()),
+    );
+    Resp::html(html).with_status(status).header("X-Frame-Options", "SAMEORIGIN").header("Cache-Control", "no-store")
+}
+
+/// wp_die(): a simple error page.
+pub fn die(app: &App, title: &str, message: &str, status: u16) -> Resp {
+    let html = format!(
+        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{} &lsaquo; {}</title><style>body{{background:#f0f0f1;font:14px/1.5 -apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#3c434a}}#error-page{{background:#fff;max-width:700px;margin:2em auto;padding:1em 2em;box-shadow:0 1px 1px rgba(0,0,0,.04);border:1px solid #c3c4c7}}h1{{border-bottom:1px solid #dcdcde;font-size:24px;font-weight:400;padding-bottom:7px}}a{{color:#2271b1}}</style></head><body id=\"error-page\"><h1>{}</h1>{message}</body></html>",
+        esc_html(title),
+        esc_html(&app.blogname()),
+        esc_html(title)
+    );
+    Resp::html(html).with_status(status)
+}
+
+pub fn logout_url(app: &App) -> String {
+    app.site_url("/rp-login?action=logout")
+}
+
+fn nav(app: &App, current: &str) -> String {
+    let mut links = Vec::new();
+    if current != "login" {
+        links.push(format!("<a href=\"{}\">Log in</a>", esc_attr(&app.site_url("/rp-login"))));
+    }
+    if current != "register" && app.opt_bool("users_can_register") {
+        links.push(format!("<a href=\"{}\">Register</a>", esc_attr(&app.site_url("/rp-login?action=register"))));
+    }
+    if current != "lostpassword" {
+        links.push(format!("<a href=\"{}\">Lost your password?</a>", esc_attr(&app.site_url("/rp-login?action=lostpassword"))));
+    }
+    format!("<p id=\"nav\">{}</p>", links.join(" | "))
+}
+
+fn safe_redirect(app: &App, to: &str) -> String {
+    // wp_safe_redirect(): only this site.
+    let home = app.home_url("/");
+    let site = app.site_url("/");
+    if to.starts_with('/') && !to.starts_with("//") || to.starts_with(&home) || to.starts_with(&site) {
+        to.to_string()
+    } else {
+        app.admin_url("")
+    }
+}
+
+pub fn handle(app: &App, req: &Req) -> Resp {
+    let action = req.param("action");
+    match action.as_str() {
+        "logout" => logout(app, req),
+        "register" => register(app, req),
+        "lostpassword" | "retrievepassword" => lost_password(app, req),
+        "rp" | "resetpass" => reset_password(app, req),
+        "postpass" => post_pass(app, req),
+        _ => login(app, req),
+    }
+}
+
+fn login(app: &App, req: &Req) -> Resp {
+    let redirect_to = req.param("redirect_to");
+    let mut error = String::new();
+    let mut user_login = String::new();
+    if req.is_post() {
+        user_login = req.post.str("log");
+        match app.authenticate(&user_login, &req.post.str("pwd")) {
+            Ok(user) => {
+                let cookie = app.create_session(user.id, req.post.has("rememberme"), &req.remote, &req.user_agent());
+                hooks::do_action(app, "wp_login", &[json!(user.login), json!(user.id)]);
+                let default = if app.user_can(user.id, "edit_posts", None) { app.admin_url("") } else { app.admin_url("profile.php") };
+                let to = if redirect_to.is_empty() { default } else { safe_redirect(app, &redirect_to) };
+                let to = hooks::filter_str(app, "login_redirect", &to, &[json!(redirect_to), json!(user.id)]);
+                return Resp::redirect(&to).cookie(&cookie);
+            }
+            Err(e) => error = e,
+        }
+    } else if current_user_id() > 0 && !req.get.has("reauth") {
+        return Resp::redirect(&if redirect_to.is_empty() { app.admin_url("") } else { safe_redirect(app, &redirect_to) });
+    }
+    let mut messages = String::new();
+    if req.get.str("loggedout") == "true" {
+        messages.push_str("<p class=\"message\">You are now logged out.</p>");
+    }
+    if req.get.str("checkemail") == "registered" {
+        messages.push_str("<p class=\"message success\">Registration complete. You can now log in.</p>");
+    }
+    if req.get.str("password") == "changed" {
+        messages.push_str("<p class=\"message success\">Your password has been reset. You can now log in.</p>");
+    }
+    if req.get.str("checkemail") == "confirm" {
+        messages.push_str("<p class=\"message\">Check the site's server log for your password reset link (this site has no mail server configured).</p>");
+    }
+    if !error.is_empty() {
+        messages.push_str(&format!("<div id=\"login_error\">{error}</div>"));
+    }
+    let body = format!(
+        r#"{messages}<form name="loginform" id="loginform" action="{action}" method="post">
+<p><label for="user_login">Username or Email Address</label><input type="text" name="log" id="user_login" autocomplete="username" value="{login}" size="20" autocapitalize="off" required autofocus></p>
+<div class="user-pass-wrap"><label for="user_pass">Password</label><input type="password" name="pwd" id="user_pass" autocomplete="current-password" size="20" required></div>
+<p class="forgetmenot"><input name="rememberme" type="checkbox" id="rememberme" value="forever"> <label for="rememberme">Remember Me</label></p>
+<p class="submit"><input type="submit" name="wp-submit" id="wp-submit" class="button-primary" value="Log In"><input type="hidden" name="redirect_to" value="{redirect}"></p>
+</form>{nav}"#,
+        action = esc_attr(&app.site_url("/rp-login")),
+        login = esc_attr(&user_login),
+        redirect = esc_attr(&redirect_to),
+        nav = nav(app, "login")
+    );
+    page(app, "Log In", &body, if error.is_empty() { 200 } else { 200 })
+}
+
+fn logout(app: &App, req: &Req) -> Resp {
+    let mut r = Resp::redirect(&app.site_url("/rp-login?loggedout=true"));
+    if let Some((uid, token)) = app.validate_cookie(req) {
+        r = r.cookie(&app.destroy_session(uid, &token));
+        hooks::do_action(app, "wp_logout", &[json!(uid)]);
+    }
+    r
+}
+
+fn register(app: &App, req: &Req) -> Resp {
+    if !app.opt_bool("users_can_register") {
+        return Resp::redirect(&app.site_url("/rp-login?registration=disabled"));
+    }
+    let mut error = String::new();
+    let (login, email) = (req.post.str("user_login"), req.post.str("user_email"));
+    if req.is_post() {
+        let pass = req.post.str("user_pass");
+        if pass.len() < 8 {
+            error = "<strong>Error:</strong> Please choose a password of at least 8 characters.".into();
+        } else {
+            let role = app.opt("default_role");
+            match app.insert_user(&login, &email, &pass, if role.is_empty() { "subscriber" } else { &role }, "") {
+                Ok(_) => return Resp::redirect(&app.site_url("/rp-login?checkemail=registered")),
+                Err(e) => error = format!("<strong>Error:</strong> {e}"),
+            }
+        }
+    }
+    let err = if error.is_empty() { String::new() } else { format!("<div id=\"login_error\">{error}</div>") };
+    let body = format!(
+        r#"<p class="message">Register For This Site</p>{err}<form name="registerform" id="registerform" action="{action}" method="post">
+<p><label for="user_login">Username</label><input type="text" name="user_login" id="user_login" value="{login}" autocomplete="username" required></p>
+<p><label for="user_email">Email</label><input type="email" name="user_email" id="user_email" value="{email}" autocomplete="email" required></p>
+<p><label for="user_pass">Password</label><input type="password" name="user_pass" id="user_pass" autocomplete="new-password" minlength="8" required></p>
+<p class="submit"><input type="submit" class="button-primary" value="Register"></p></form>{nav}"#,
+        action = esc_attr(&app.site_url("/rp-login?action=register")),
+        login = esc_attr(&login),
+        email = esc_attr(&email),
+        nav = nav(app, "register")
+    );
+    page(app, "Registration Form", &body, 200)
+}
+
+fn lost_password(app: &App, req: &Req) -> Resp {
+    let mut error = String::new();
+    if req.is_post() {
+        let who = req.post.str("user_login");
+        let user = if who.contains('@') { app.get_user_by("email", &who) } else { app.get_user_by("login", &who) };
+        match user {
+            Some(u) => {
+                // get_password_reset_key(): store a hash of the key, hand out the key.
+                let key = util::random_token(20);
+                let stored = format!("{}:{}", chrono::Utc::now().timestamp(), crate::users::hash_password(&key));
+                let _ = app.db.execute("UPDATE {users} SET user_activation_key=?1 WHERE ID=?2", &crate::db::params![stored, u.id]);
+                let link = app.site_url(&format!("/rp-login?action=rp&key={key}&login={}", util::url_encode(&u.login)));
+                app.log(&format!("Password reset requested for {}: {link}", u.login));
+                hooks::do_action(app, "retrieve_password_key", &[json!(u.login), json!(link)]);
+                return Resp::redirect(&app.site_url("/rp-login?checkemail=confirm"));
+            }
+            None => error = "<strong>Error:</strong> There is no account with that username or email address.".into(),
+        }
+    }
+    let err = if error.is_empty() { String::new() } else { format!("<div id=\"login_error\">{error}</div>") };
+    let body = format!(
+        r#"<p class="message">Please enter your username or email address. You will receive a link to create a new password.</p>{err}<form name="lostpasswordform" id="lostpasswordform" action="{action}" method="post">
+<p><label for="user_login">Username or Email Address</label><input type="text" name="user_login" id="user_login" autocomplete="username" required></p>
+<p class="submit"><input type="submit" class="button-primary" value="Get New Password"></p></form>{nav}"#,
+        action = esc_attr(&app.site_url("/rp-login?action=lostpassword")),
+        nav = nav(app, "lostpassword")
+    );
+    page(app, "Lost Password", &body, 200)
+}
+
+fn reset_password(app: &App, req: &Req) -> Resp {
+    let (key, login) = (req.param("key"), req.param("login"));
+    let user = app.get_user_by("login", &login);
+    let valid = user.as_ref().map(|u| {
+        let (ts, hash) = u.activation_key.split_once(':').unwrap_or(("0", ""));
+        let fresh = chrono::Utc::now().timestamp() - ts.parse::<i64>().unwrap_or(0) < 86400;
+        fresh && !hash.is_empty() && crate::users::check_password(&key, hash)
+    });
+    let Some(user) = user.filter(|_| valid == Some(true)) else {
+        return page(app, "Password Reset", &format!("<div id=\"login_error\">Your password reset link appears to be invalid. Please request a new link below.</div>{}", nav(app, "rp")), 200);
+    };
+    let mut error = String::new();
+    if req.is_post() {
+        let (p1, p2) = (req.post.str("pass1"), req.post.str("pass2"));
+        if p1.len() < 8 {
+            error = "Please choose a password of at least 8 characters.".into();
+        } else if p1 != p2 {
+            error = "The passwords do not match.".into();
+        } else {
+            app.set_password(user.id, &p1);
+            hooks::do_action(app, "after_password_reset", &[json!(user.id)]);
+            return Resp::redirect(&app.site_url("/rp-login?password=changed"));
+        }
+    }
+    let err = if error.is_empty() { String::new() } else { format!("<div id=\"login_error\"><strong>Error:</strong> {error}</div>") };
+    let body = format!(
+        r#"<p class="message">Enter your new password below.</p>{err}<form name="resetpassform" action="{action}" method="post">
+<p><label for="pass1">New password</label><input type="password" name="pass1" id="pass1" autocomplete="new-password" minlength="8" required></p>
+<p><label for="pass2">Confirm new password</label><input type="password" name="pass2" id="pass2" autocomplete="new-password" required></p>
+<input type="hidden" name="key" value="{key}"><input type="hidden" name="login" value="{login}">
+<p class="submit"><input type="submit" class="button-primary" value="Save Password"></p></form>{nav}"#,
+        action = esc_attr(&app.site_url("/rp-login?action=resetpass")),
+        key = esc_attr(&key),
+        login = esc_attr(&login),
+        nav = nav(app, "rp")
+    );
+    page(app, "Reset Password", &body, 200)
+}
+
+fn postpass_cookie(app: &App) -> String {
+    format!("rp-postpass_{}", &util::sha256_hex(app.opt("siteurl").as_bytes())[..32])
+}
+
+/// post_password_required() inverted: the visitor entered this post's password.
+pub fn post_password_ok(app: &App, p: &Post) -> bool {
+    if p.password.is_empty() {
+        return true;
+    }
+    if crate::app::ctx().export {
+        return false;
+    }
+    let cookie = crate::app::REQUEST_COOKIES.with(|c| c.borrow().get(&postpass_cookie(app)).cloned());
+    cookie.map(|v| v == util::hmac_hex(&app.cfg.secret_key, &p.password)).unwrap_or(false)
+}
+
+fn post_pass(app: &App, req: &Req) -> Resp {
+    let pass = req.post.str("post_password");
+    let to = safe_redirect(app, &req.post.str("redirect_to"));
+    let cookie = format!("{}={}; Path=/; Max-Age=864000; HttpOnly; SameSite=Lax", postpass_cookie(app), util::hmac_hex(&app.cfg.secret_key, &pass));
+    Resp::redirect(&to).cookie(&cookie)
+}

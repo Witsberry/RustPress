@@ -1,0 +1,396 @@
+//! wp/v2 posts, pages, media, custom post types, revisions and terms.
+
+use super::{created, err, forbidden, no_route, ok, paged, RestReq, Result};
+use crate::app::{current_user_id, App};
+use crate::hooks;
+use crate::posts::{Post, PostInput, PostQuery};
+use crate::terms::{Term, TermQuery};
+use crate::util;
+use serde_json::{json, Map, Value};
+
+pub fn posts_route(app: &App, r: &RestReq, post_type: &str, seg: &[&str], id: Option<i64>) -> Result {
+    match (r.method.as_str(), seg.len(), seg.get(4).copied()) {
+        ("GET" | "HEAD", 3, _) => list_posts(app, r, post_type),
+        ("POST", 3, _) if post_type == "attachment" => upload_media(app, r),
+        ("POST", 3, _) => save_post(app, r, post_type, None),
+        ("GET" | "HEAD", 4, _) => get_post(app, r, id, post_type),
+        ("POST" | "PUT" | "PATCH", 4, _) => save_post(app, r, post_type, id),
+        ("DELETE", 4, _) => delete_post(app, r, id, post_type),
+        ("GET", 5, Some("revisions")) => revisions(app, id),
+        _ => Err(no_route()),
+    }
+}
+
+pub fn terms_route(app: &App, r: &RestReq, taxonomy: &str, seg: &[&str], id: Option<i64>) -> Result {
+    // Private taxonomies (navigation menus) are only for people who may edit the theme.
+    if app.taxonomy(taxonomy).map(|t| !t.public).unwrap_or(false) && !app.current_user_can("edit_theme_options") {
+        return Err(forbidden("Sorry, you are not allowed to view menus."));
+    }
+    match (r.method.as_str(), seg.len()) {
+        ("GET" | "HEAD", 3) => list_terms(app, r, taxonomy),
+        ("POST", 3) => save_term(app, r, taxonomy, None),
+        ("GET" | "HEAD", 4) => app.get_term_in(id.unwrap_or(0), taxonomy).map(|t| ok(term_json(app, &t))).unwrap_or_else(|| Err(err(404, "rest_term_invalid", "Term does not exist."))),
+        ("POST" | "PUT" | "PATCH", 4) => save_term(app, r, taxonomy, id),
+        ("DELETE", 4) => delete_term(app, r, id, taxonomy),
+        _ => Err(no_route()),
+    }
+}
+
+fn can_read(app: &App, p: &Post) -> bool {
+    match p.status.as_str() {
+        "publish" => true,
+        "inherit" => p.post_type == "attachment" || app.get_post(p.parent).map(|pp| can_read(app, &pp)).unwrap_or(false),
+        "private" => app.current_user_can_for("read_post", p.id),
+        _ => app.current_user_can_for("edit_post", p.id),
+    }
+}
+
+pub fn post_json(app: &App, p: &Post, edit: bool, embed: bool) -> Value {
+    let pt = app.post_type(&p.post_type);
+    let rest_base = pt.as_ref().map(|x| x.rest_base.clone()).unwrap_or_else(|| p.post_type.clone());
+    let protected = !p.password.is_empty();
+    let show_content = !protected || edit;
+    let mut v = json!({
+        "id": p.id,
+        "date": util::rest_date(&p.date),
+        "date_gmt": util::rest_date(&p.date_gmt),
+        "guid": {"rendered": p.guid},
+        "modified": util::rest_date(&p.modified),
+        "modified_gmt": util::rest_date(&p.modified_gmt),
+        "slug": p.name,
+        "status": p.status,
+        "type": p.post_type,
+        "link": app.permalink(p),
+        "title": {"rendered": app.the_title(p)},
+        "author": p.author,
+        "comment_status": p.comment_status,
+        "ping_status": p.ping_status,
+        "template": app.post_meta(p.id, "_wp_page_template"),
+        "meta": {},
+    });
+    if p.post_type == "attachment" {
+        let meta = crate::media::metadata(app, p.id);
+        v["description"] = json!({"rendered": util::wpautop(&p.content)});
+        v["caption"] = json!({"rendered": util::wpautop(&p.excerpt)});
+        v["alt_text"] = json!(app.post_meta(p.id, "_wp_attachment_image_alt"));
+        v["media_type"] = json!(if p.mime_type.starts_with("image/") { "image" } else { "file" });
+        v["mime_type"] = json!(p.mime_type);
+        v["source_url"] = json!(crate::media::attachment_url(app, p));
+        v["media_details"] = json!({"width": meta.get("width"), "height": meta.get("height"), "file": meta.get("file"), "filesize": meta.get("filesize"), "sizes": {}});
+        v["post"] = if p.parent > 0 { json!(p.parent) } else { Value::Null };
+    } else {
+        v["content"] = json!({"rendered": if show_content { app.the_content(p) } else { String::new() }, "protected": protected});
+        v["excerpt"] = json!({"rendered": if show_content { hooks::filter_str(app, "the_excerpt", &app.the_excerpt(p), &[]) } else { String::new() }, "protected": protected});
+        v["featured_media"] = json!(app.post_meta(p.id, "_thumbnail_id").parse::<i64>().unwrap_or(0));
+        if pt.as_ref().map(|x| x.hierarchical).unwrap_or(false) {
+            v["parent"] = json!(p.parent);
+            v["menu_order"] = json!(p.menu_order);
+        }
+        if p.post_type == "post" {
+            v["sticky"] = json!(app.is_sticky(p.id));
+            v["format"] = json!("standard");
+        }
+        let taxes: Vec<crate::app::Taxonomy> = app
+            .registry
+            .read()
+            .taxonomies
+            .iter()
+            .filter(|t| t.object_types.contains(&p.post_type) || pt.as_ref().map(|x| x.taxonomies.contains(&t.name)).unwrap_or(false))
+            .cloned()
+            .collect();
+        for t in &taxes {
+            v[&t.rest_base] = json!(app.object_terms(p.id, &t.name).iter().map(|x| x.term_id).collect::<Vec<_>>());
+        }
+    }
+    if edit {
+        v["title"]["raw"] = json!(p.title);
+        if p.post_type != "attachment" {
+            v["content"]["raw"] = json!(p.content);
+            v["content"]["block_version"] = json!(if crate::blocks::has_blocks(&p.content) { 1 } else { 0 });
+            v["excerpt"]["raw"] = json!(p.excerpt);
+            v["password"] = json!(p.password);
+        }
+        let meta: Map<String, Value> = app.db.get_all_meta(crate::db::MetaType::Post, p.id).into_iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k, json!(v))).collect();
+        v["meta"] = Value::Object(meta);
+    }
+    let self_link = app.rest_url(&format!("wp/v2/{rest_base}/{}", p.id));
+    v["_links"] = json!({
+        "self": [{"href": self_link}],
+        "collection": [{"href": app.rest_url(&format!("wp/v2/{rest_base}"))}],
+        "author": [{"embeddable": true, "href": app.rest_url(&format!("wp/v2/users/{}", p.author))}],
+        "replies": [{"embeddable": true, "href": app.rest_url(&format!("wp/v2/comments?post={}", p.id))}],
+        "version-history": [{"count": app.revisions(p.id).len(), "href": format!("{self_link}/revisions")}],
+    });
+    if embed {
+        let mut emb = Map::new();
+        if let Some(u) = app.get_user(p.author) {
+            emb.insert("author".into(), json!([super::people::user_json(app, &u, false)]));
+        }
+        if let Some(a) = app.featured_image(p.id) {
+            emb.insert("wp:featuredmedia".into(), json!([post_json(app, &a, false, false)]));
+        }
+        if p.post_type == "post" {
+            let terms: Vec<Value> = ["category", "post_tag"].iter().map(|t| json!(app.object_terms(p.id, t).iter().map(|x| term_json(app, x)).collect::<Vec<_>>())).collect();
+            emb.insert("wp:term".into(), json!(terms));
+        }
+        v["_embedded"] = Value::Object(emb);
+    }
+    hooks::apply_filters(app, &format!("rest_prepare_{}", p.post_type), v, &[json!(p.id)])
+}
+
+fn list_posts(app: &App, r: &RestReq, post_type: &str) -> Result {
+    let (page, per) = r.page();
+    let mut q = PostQuery { post_type: vec![post_type.into()], per_page: per, page, ..Default::default() };
+    let status: Vec<String> = r.s("status").map(|s| s.split(',').map(|x| x.trim().to_string()).collect()).unwrap_or_else(|| vec![if post_type == "attachment" { "inherit".into() } else { "publish".into() }]);
+    if status.iter().any(|s| s != "publish" && s != "inherit") && !app.current_user_can(if post_type == "page" { "edit_pages" } else { "edit_posts" }) {
+        return Err(err(if current_user_id() > 0 { 403 } else { 400 }, "rest_invalid_param", "Status is forbidden."));
+    }
+    q.status = status;
+    q.search = r.s("search");
+    q.author = r.i("author");
+    q.parent = r.i("parent");
+    q.name = r.s("slug");
+    q.include = r.ids("include").unwrap_or_default();
+    q.exclude = r.ids("exclude").unwrap_or_default();
+    if let Some(o) = r.s("orderby") {
+        q.orderby = if o == "include" { "id".into() } else { o };
+    }
+    if let Some(o) = r.s("order") {
+        q.order = o;
+    }
+    if post_type == "attachment" {
+        if let Some(mt) = r.s("media_type") {
+            q.mime_prefix = Some(format!("{mt}/"));
+        }
+        if let Some(mt) = r.s("mime_type") {
+            q.mime_prefix = Some(mt);
+        }
+    }
+    if r.b("sticky") == Some(true) {
+        let s = app.sticky_posts();
+        q.include = if s.is_empty() { vec![-1] } else { s };
+    }
+    for t in app.registry.read().taxonomies.clone() {
+        if let Some(ids) = r.ids(&t.rest_base) {
+            q.tax.push(ids.iter().filter_map(|id| app.get_term_in(*id, &t.name)).map(|t| t.term_taxonomy_id).collect());
+        }
+    }
+    let (posts, total) = app.query_posts(&q);
+    let edit = r.edit_context();
+    let embed = r.params.contains_key("_embed");
+    let data: Vec<Value> = posts.iter().filter(|p| can_read(app, p)).map(|p| post_json(app, p, edit && app.current_user_can_for("edit_post", p.id), embed)).collect();
+    paged(json!(data), total, per)
+}
+
+fn get_post(app: &App, r: &RestReq, id: Option<i64>, post_type: &str) -> Result {
+    let p = id.and_then(|i| app.get_post(i)).filter(|p| p.post_type == post_type).ok_or_else(|| err(404, "rest_post_invalid_id", "Invalid post ID."))?;
+    if !can_read(app, &p) {
+        return Err(forbidden("Sorry, you are not allowed to view this post."));
+    }
+    if r.edit_context() && !app.current_user_can_for("edit_post", p.id) {
+        return Err(forbidden("Sorry, you are not allowed to edit this post."));
+    }
+    if !p.password.is_empty() && r.s("password").as_deref() == Some(p.password.as_str()) {
+        let mut v = post_json(app, &p, false, false);
+        v["content"]["rendered"] = json!(app.the_content(&p));
+        return ok(v);
+    }
+    ok(post_json(app, &p, r.edit_context(), r.params.contains_key("_embed")))
+}
+
+fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result {
+    let is_page = post_type == "page";
+    let existing = match id {
+        Some(i) => Some(app.get_post(i).filter(|p| p.post_type == post_type).ok_or_else(|| err(404, "rest_post_invalid_id", "Invalid post ID."))?),
+        None => None,
+    };
+    match &existing {
+        Some(p) if !app.current_user_can_for("edit_post", p.id) => return Err(forbidden("Sorry, you are not allowed to edit this post.")),
+        None if !app.current_user_can(if is_page { "edit_pages" } else { "edit_posts" }) => return Err(forbidden("Sorry, you are not allowed to create posts as this user.")),
+        _ => {}
+    }
+    let status = r.s("status");
+    if let Some(s) = &status {
+        if (s == "publish" || s == "future" || s == "private") && !app.current_user_can(if is_page { "publish_pages" } else { "publish_posts" }) {
+            return Err(forbidden("Sorry, you are not allowed to publish posts in this post type."));
+        }
+    }
+    if let Some(a) = r.i("author") {
+        if a != current_user_id() && !app.current_user_can(if is_page { "edit_others_pages" } else { "edit_others_posts" }) {
+            return Err(forbidden("Sorry, you are not allowed to create posts as this user."));
+        }
+    }
+    let offset = app.gmt_offset();
+    let mut input = PostInput {
+        id: id.unwrap_or(0),
+        post_type: Some(post_type.into()),
+        title: r.text("title"),
+        content: r.text("content"),
+        excerpt: r.text("excerpt"),
+        status: status.or_else(|| if existing.is_none() { Some("draft".into()) } else { None }),
+        name: r.s("slug"),
+        author: r.i("author"),
+        parent: r.i("parent"),
+        menu_order: r.i("menu_order"),
+        comment_status: r.s("comment_status"),
+        ping_status: r.s("ping_status"),
+        password: r.s("password"),
+        date: r.s("date").or_else(|| r.s("date_gmt").and_then(|d| util::parse_mysql(&d)).map(|d| util::mysql(&(d + chrono::Duration::seconds((offset * 3600.0) as i64))))),
+        featured_media: r.i("featured_media"),
+        sticky: r.b("sticky"),
+        ..Default::default()
+    };
+    for t in app.registry.read().taxonomies.clone() {
+        if let Some(ids) = r.ids(&t.rest_base) {
+            input.terms.push((t.name.clone(), ids));
+        }
+    }
+    if let Some(Value::Object(meta)) = r.params.get("meta") {
+        input.meta = meta.iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect();
+    }
+    if let Some(t) = r.s("template") {
+        input.meta.push(("_wp_page_template".into(), t));
+    }
+    let new_id = app.save_post(input).map_err(|e| err(400, "rest_cannot_create", &e))?;
+    let p = app.get_post(new_id).unwrap_or_default();
+    hooks::do_action(app, &format!("rest_insert_{post_type}"), &[json!(new_id), json!(existing.is_none())]);
+    let v = post_json(app, &p, true, false);
+    if existing.is_none() {
+        let mut o = created(v)?;
+        let base = app.post_type(post_type).map(|x| x.rest_base).unwrap_or_default();
+        o.headers.push(("Location".into(), app.rest_url(&format!("wp/v2/{base}/{new_id}"))));
+        Ok(o)
+    } else {
+        ok(v)
+    }
+}
+
+fn delete_post(app: &App, r: &RestReq, id: Option<i64>, post_type: &str) -> Result {
+    let p = id.and_then(|i| app.get_post(i)).filter(|p| p.post_type == post_type).ok_or_else(|| err(404, "rest_post_invalid_id", "Invalid post ID."))?;
+    let own_media = post_type == "attachment" && app.current_user_can("upload_files") && p.author == current_user_id();
+    if !app.current_user_can_for("delete_post", p.id) && !own_media && !(post_type == "attachment" && app.current_user_can("edit_others_posts")) {
+        return Err(forbidden("Sorry, you are not allowed to delete this post."));
+    }
+    let force = r.b("force").unwrap_or(false) || post_type == "attachment";
+    let previous = post_json(app, &p, true, false);
+    if force {
+        app.delete_post(p.id, true);
+        ok(json!({"deleted": true, "previous": previous}))
+    } else {
+        if p.status == "trash" {
+            return Err(err(410, "rest_already_trashed", "The post has already been deleted."));
+        }
+        app.trash_post(p.id);
+        ok(post_json(app, &app.get_post(p.id).unwrap_or(p), true, false))
+    }
+}
+
+fn revisions(app: &App, id: Option<i64>) -> Result {
+    let p = id.and_then(|i| app.get_post(i)).ok_or_else(|| err(404, "rest_post_invalid_parent", "Invalid post parent ID."))?;
+    if !app.current_user_can_for("edit_post", p.id) {
+        return Err(forbidden("Sorry, you are not allowed to view revisions of this post."));
+    }
+    let list: Vec<Value> = app
+        .revisions(p.id)
+        .iter()
+        .rev()
+        .map(|rv| {
+            json!({"id": rv.id, "author": rv.author, "date": util::rest_date(&rv.date), "date_gmt": util::rest_date(&rv.date_gmt), "parent": p.id, "slug": rv.name,
+                "title": {"rendered": rv.title, "raw": rv.title}, "content": {"rendered": util::wpautop(&rv.content), "raw": rv.content}, "excerpt": {"rendered": rv.excerpt, "raw": rv.excerpt}})
+        })
+        .collect();
+    ok(json!(list))
+}
+
+fn upload_media(app: &App, r: &RestReq) -> Result {
+    if !app.current_user_can("upload_files") {
+        return Err(forbidden("Sorry, you are not allowed to upload media on this site."));
+    }
+    let (name, data) = if let Some(f) = r.files.first() {
+        (f.filename.clone(), f.data.clone())
+    } else {
+        // Raw body with `Content-Disposition: attachment; filename="photo.jpg"`.
+        let cd = r.header("content-disposition");
+        let name = cd.split("filename=").nth(1).map(|s| s.trim_matches(|c| c == '"' || c == '\'' || c == ' ').to_string()).unwrap_or_default();
+        if name.is_empty() || r.raw_body.is_empty() {
+            return Err(err(400, "rest_upload_no_data", "No data supplied."));
+        }
+        (name, r.raw_body.clone())
+    };
+    let id = crate::media::upload(app, &name, &data, r.text("title").as_deref(), r.i("post").unwrap_or(0)).map_err(|e| err(400, "rest_upload_unknown_error", &e))?;
+    if let Some(alt) = r.s("alt_text") {
+        app.set_post_meta(id, "_wp_attachment_image_alt", &alt);
+    }
+    if r.text("caption").is_some() || r.text("description").is_some() {
+        let _ = app.save_post(PostInput { id, excerpt: r.text("caption"), content: r.text("description"), ..Default::default() });
+    }
+    created(post_json(app, &app.get_post(id).unwrap_or_default(), true, false))
+}
+
+pub fn term_json(app: &App, t: &Term) -> Value {
+    let tax = app.taxonomy(&t.taxonomy);
+    let base = tax.as_ref().map(|x| x.rest_base.clone()).unwrap_or_default();
+    let mut v = json!({"id": t.term_id, "count": t.count, "description": t.description, "link": app.term_link(t), "name": t.name, "slug": t.slug, "taxonomy": t.taxonomy, "meta": []});
+    if tax.map(|x| x.hierarchical).unwrap_or(false) {
+        v["parent"] = json!(t.parent);
+    }
+    v["_links"] = json!({"self": [{"href": app.rest_url(&format!("wp/v2/{base}/{}", t.term_id))}], "collection": [{"href": app.rest_url(&format!("wp/v2/{base}"))}]});
+    v
+}
+
+fn list_terms(app: &App, r: &RestReq, taxonomy: &str) -> Result {
+    let (page, per) = r.page();
+    let mut q = TermQuery {
+        hide_empty: r.b("hide_empty").unwrap_or(false),
+        parent: r.i("parent"),
+        search: r.s("search"),
+        include: r.ids("include").unwrap_or_default(),
+        slug: r.s("slug"),
+        orderby: r.s("orderby").unwrap_or_else(|| "name".into()),
+        order: r.s("order").unwrap_or_else(|| "asc".into()),
+        limit: per,
+        offset: (page - 1) * per,
+    };
+    if let Some(post) = r.i("post") {
+        let ids: Vec<i64> = app.object_terms(post, taxonomy).iter().map(|t| t.term_id).collect();
+        q.include = if ids.is_empty() { vec![-1] } else { ids };
+    }
+    let (terms, total) = app.get_terms(taxonomy, &q);
+    paged(json!(terms.iter().map(|t| term_json(app, t)).collect::<Vec<_>>()), total, per)
+}
+
+fn save_term(app: &App, r: &RestReq, taxonomy: &str, id: Option<i64>) -> Result {
+    let cap = if taxonomy == "post_tag" && id.is_none() { "edit_posts" } else { "manage_categories" };
+    if !app.current_user_can(cap) {
+        return Err(forbidden("Sorry, you are not allowed to create terms in this taxonomy."));
+    }
+    let t = match id {
+        Some(i) => app.update_term(i, taxonomy, r.s("name").as_deref(), r.s("slug").as_deref(), r.s("description").as_deref(), r.i("parent")),
+        None => app.insert_term(&r.s("name").unwrap_or_default(), taxonomy, &r.s("slug").unwrap_or_default(), &r.s("description").unwrap_or_default(), r.i("parent").unwrap_or(0)),
+    };
+    match t {
+        Ok(t) if id.is_none() => created(term_json(app, &t)),
+        Ok(t) => ok(term_json(app, &t)),
+        Err(e) => {
+            let (msg, existing) = e.split_once('|').map(|(m, id)| (m.to_string(), id.parse::<i64>().ok())).unwrap_or((e.clone(), None));
+            let mut o = err(400, if existing.is_some() { "term_exists" } else { "rest_cannot_create" }, &msg);
+            if let Some(eid) = existing {
+                o.data["data"]["term_id"] = json!(eid);
+            }
+            Err(o)
+        }
+    }
+}
+
+fn delete_term(app: &App, r: &RestReq, id: Option<i64>, taxonomy: &str) -> Result {
+    if !app.current_user_can("manage_categories") {
+        return Err(forbidden("Sorry, you are not allowed to delete this term."));
+    }
+    let t = id.and_then(|i| app.get_term_in(i, taxonomy)).ok_or_else(|| err(404, "rest_term_invalid", "Term does not exist."))?;
+    if r.b("force") != Some(true) {
+        return Err(err(501, "rest_trash_not_supported", "Terms do not support trashing. Set 'force=true' to delete."));
+    }
+    let previous = term_json(app, &t);
+    app.delete_term(t.term_id, taxonomy).map_err(|e| err(400, "rest_cannot_delete", &e))?;
+    ok(json!({"deleted": true, "previous": previous}))
+}

@@ -1,0 +1,318 @@
+//! RustPress — WordPress core rebuilt in Rust.
+//!
+//!   rp serve    [--root DIR] [--listen 127.0.0.1:8080] [--safe-mode]
+//!   rp install  --url URL --title TITLE --user NAME --password PASS --email EMAIL [--no-sample] [--private]
+//!   rp export   OUT_DIR                     static HTML copy of the public site
+//!   rp plugin   list | activate SLUG | deactivate SLUG | export SLUG [FILE] | install FILE [--replace] [--activate]
+//!   rp theme    list | activate SLUG | export SLUG [FILE] | install FILE [--replace] [--activate] [--convert]
+//!   rp backup   [FILE]                       every theme and plugin in one zip
+//!   rp import   FILE.xml [--author LOGIN] [--no-attachments]   WordPress export file (WXR)
+//!   rp export-content [FILE.xml] [--content post|page|all]      WordPress export file
+//!   rp cron     list | run                   scheduled events (rp serve runs them by itself)
+//!   rp option   get NAME | set NAME VALUE
+//!   rp user     create LOGIN EMAIL PASSWORD [ROLE]
+//!   rp mcp      --user ID [--abilities site,content,code,deploy]   the site's AI tools as an MCP server (stdio)
+//!
+//! The site folder (rp-config.toml, rp-content/) is --root, $RP_ROOT or the current folder.
+//! The database is chosen in wp-config.toml (`database_url`) or $RP_DATABASE_URL:
+//! SQLite (default), MySQL, MariaDB or PostgreSQL. MySQL/MariaDB use WordPress-compatible tables,
+//! so an existing WordPress database works as-is.
+
+mod admin;
+mod ai;
+mod app;
+mod archive;
+mod auth;
+mod blocks;
+mod comments;
+mod convert;
+mod cron;
+mod config;
+mod db;
+mod defaults;
+mod export;
+mod feed;
+mod frontend;
+mod hooks;
+mod importer;
+mod http;
+mod install;
+mod login;
+mod media;
+mod menus;
+mod plugins;
+mod posts;
+mod routes;
+mod safe_mode;
+mod rest;
+mod server;
+mod shortcodes;
+mod terms;
+mod themes;
+mod users;
+mod wxr;
+mod widgets;
+mod util;
+
+use std::path::PathBuf;
+
+fn flag(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+fn has(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+fn positional(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut skip = false;
+    for a in args.iter().skip(1) {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if a.starts_with("--") {
+            skip = !matches!(a.as_str(), "--no-sample" | "--private" | "--help" | "--replace" | "--activate" | "--safe-mode" | "--convert" | "--no-attachments" | "--create-users");
+            continue;
+        }
+        out.push(a.clone());
+    }
+    out
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let pos = positional(&args);
+    let cmd = pos.first().cloned().unwrap_or_else(|| "serve".into());
+    if cmd == "help" || has(&args, "--help") {
+        println!("{}", include_str!("main.rs").lines().take_while(|l| l.starts_with("//!")).map(|l| l.trim_start_matches("//!").trim_start_matches(' ')).collect::<Vec<_>>().join("\n"));
+        return;
+    }
+    let root = flag(&args, "--root").or_else(|| config::env("RP_ROOT", "WP_RS_ROOT")).map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap());
+    let cfg = match config::Config::load_or_create(&root) {
+        Ok(c) => c,
+        Err(e) => fail(&e.to_string()),
+    };
+    let listen = flag(&args, "--listen").unwrap_or_else(|| cfg.listen.clone());
+    if has(&args, "--safe-mode") {
+        safe_mode::enable_global();
+    }
+    let app = match app::App::new(cfg) {
+        Ok(a) => a,
+        Err(e) => fail(&format!("could not start: {e}")),
+    };
+    match cmd.as_str() {
+        "serve" => {
+            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads(64).build().unwrap();
+            if !app.is_installed() {
+                eprintln!("Not installed yet: open http://{listen}/rp-admin/install to set up the site.");
+            }
+            ai::init(&app);
+            cron::start(app.clone());
+            if let Err(e) = rt.block_on(server::serve(app.clone(), &listen)) {
+                fail(&format!("server error: {e}"));
+            }
+        }
+        "install" => {
+            let input = install::InstallInput {
+                url: flag(&args, "--url").unwrap_or_else(|| format!("http://{listen}")),
+                title: flag(&args, "--title").unwrap_or_else(|| "My Site".into()),
+                admin_user: flag(&args, "--user").unwrap_or_else(|| "admin".into()),
+                admin_password: flag(&args, "--password").unwrap_or_else(|| fail("--password is required (at least 8 characters)")),
+                admin_email: flag(&args, "--email").unwrap_or_else(|| "admin@example.com".into()),
+                public: !has(&args, "--private"),
+                sample_content: !has(&args, "--no-sample"),
+            };
+            match install::install(&app, &input) {
+                Ok(id) => println!("Installed. Administrator #{id} “{}”. Log in at {}/rp-login", input.admin_user, input.url.trim_end_matches('/')),
+                Err(e) => fail(&e),
+            }
+        }
+        "export" => {
+            let out = pos.get(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("dist"));
+            match export::export(&app, &out) {
+                Ok(n) => println!("Exported {n} files to {}", out.display()),
+                Err(e) => fail(&e),
+            }
+        }
+        "demo" => {
+            // Build a throwaway demo site (SQLite, sample content) and export it as static HTML.
+            let out = pos.get(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("dist"));
+            let demo_root = std::env::temp_dir().join(format!("rustpress-demo-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&demo_root);
+            let mut cfg = match config::Config::load_or_create(&demo_root) {
+                Ok(c) => c,
+                Err(e) => fail(&e.to_string()),
+            };
+            cfg.database_url = "sqlite://rp-content/database.sqlite".into();
+            let demo = app::App::new(cfg).unwrap_or_else(|e| fail(&e.to_string()));
+            let input = install::InstallInput {
+                url: "http://localhost".into(),
+                title: "RustPress".into(),
+                admin_user: "admin".into(),
+                admin_password: util::random_token(16),
+                admin_email: "admin@example.com".into(),
+                public: true,
+                sample_content: true,
+            };
+            install::install(&demo, &input).unwrap_or_else(|e| fail(&e));
+            install::demo_content(&demo).unwrap_or_else(|e| fail(&e));
+            if out.exists() {
+                let _ = std::fs::remove_dir_all(&out);
+            }
+            match export::export(&demo, &out) {
+                Ok(n) => println!("Demo site exported: {n} files in {}", out.display()),
+                Err(e) => fail(&e),
+            }
+            demo.plugins.stop_all();
+            let _ = std::fs::remove_dir_all(&demo_root);
+        }
+        "theme" => match (pos.get(1).map(|s| s.as_str()), pos.get(2)) {
+            (Some("activate"), Some(slug)) => match themes::switch(&app, slug) {
+                Ok(()) => println!("Theme {slug} activated."),
+                Err(e) => fail(&e),
+            },
+            (Some("export"), Some(slug)) => {
+                let out = pos.get(3).cloned().unwrap_or_else(|| format!("{slug}.zip"));
+                match themes::package(&app, slug).and_then(|d| std::fs::write(&out, d).map_err(|e| e.to_string())) {
+                    Ok(()) => println!("Exported theme {slug} to {out}"),
+                    Err(e) => fail(&e),
+                }
+            }
+            (Some("install"), Some(file)) => {
+                let data = std::fs::read(file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
+                match themes::install_upload_opts(&app, file, &data, has(&args, "--replace"), has(&args, "--convert")) {
+                    Ok(i) => {
+                        println!("Theme “{}” {} as {}.", i.name, if i.replaced { "updated" } else { "installed" }, i.slug);
+                        if let Some(w) = i.warning {
+                            eprintln!("Warning: {w}");
+                        }
+                        if has(&args, "--activate") {
+                            themes::switch(&app, &i.slug).unwrap_or_else(|e| fail(&e));
+                            println!("Activated.");
+                        }
+                    }
+                    Err(e) => fail(&e),
+                }
+            }
+            _ => {
+                let active = app.opt("stylesheet");
+                for t in themes::list(&app) {
+                    println!("{:<24} {:<8} {}", t.slug, if t.slug == active { "active" } else { "" }, t.name);
+                }
+            }
+        },
+        "cron" => match pos.get(1).map(|s| s.as_str()) {
+            Some("run") => println!("Ran {} due event(s).", cron::run_due(&app)),
+            _ => {
+                for e in cron::list(&app) {
+                    println!("{:<12} {:<40} {:<11} {}", cron::relative(e.timestamp), e.hook, e.schedule.as_deref().unwrap_or("once"), e.args);
+                }
+            }
+        },
+        "import" => {
+            let file = pos.get(1).cloned().unwrap_or_else(|| fail("usage: rp import FILE.xml [--author LOGIN] [--no-attachments] [--create-users]"));
+            let f = std::fs::File::open(&file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
+            let (nodes, base) = importer::parse(std::io::BufReader::new(f)).unwrap_or_else(|e| fail(&e));
+            let assign = flag(&args, "--author").map(|l| app.get_user_by("login", &l).map(|u| u.id).unwrap_or_else(|| fail(&format!("no user “{l}”"))));
+            let admin = rest::plugin_acting_user(&app);
+            app::set_current_user(assign.unwrap_or(admin));
+            let r = importer::import(&app, &nodes, &importer::Options { assign_to: assign, create_users: has(&args, "--create-users") || assign.is_none(), fetch_attachments: !has(&args, "--no-attachments") });
+            println!("{}{}", r.summary(), if base.is_empty() { String::new() } else { format!(" (from {base})") });
+            for n in r.notes {
+                println!("  - {n}");
+            }
+        }
+        "export-content" => {
+            let out = pos.get(1).cloned().unwrap_or_else(|| "export.xml".into());
+            let admin = rest::plugin_acting_user(&app);
+            app::set_current_user(admin);
+            std::fs::write(&out, wxr::export(&app, &flag(&args, "--content").unwrap_or_else(|| "all".into()))).unwrap_or_else(|e| fail(&e.to_string()));
+            println!("Exported content to {out}");
+        }
+        "backup" => {
+            // Every theme and plugin in one zip.
+            let out = pos.get(1).cloned().unwrap_or_else(|| format!("rustpress-backup-{}.zip", chrono::Utc::now().format("%Y-%m-%d")));
+            let pdir = app.cfg.plugins_dir();
+            let mut items: Vec<(String, PathBuf)> = themes::list(&app).into_iter().map(|t| (format!("themes/{}", t.slug), t.dir)).collect();
+            for p in app.plugins.discover(&app) {
+                let src = if p.dir == pdir { pdir.join(format!("{}.php", p.slug)) } else { p.dir.clone() };
+                items.push((format!("plugins/{}", p.slug), src));
+            }
+            match archive::pack(&items).and_then(|d| std::fs::write(&out, d).map_err(|e| e.to_string())) {
+                Ok(()) => println!("Backed up {} themes and plugins to {out}", items.len()),
+                Err(e) => fail(&e),
+            }
+        }
+        "plugin" => match (pos.get(1).map(|s| s.as_str()), pos.get(2)) {
+            (Some("export"), Some(slug)) => {
+                let out = pos.get(3).cloned().unwrap_or_else(|| format!("{slug}.zip"));
+                match app.plugins.package(&app, slug).and_then(|d| std::fs::write(&out, d).map_err(|e| e.to_string())) {
+                    Ok(()) => println!("Exported plugin {slug} to {out}"),
+                    Err(e) => fail(&e),
+                }
+            }
+            (Some("install"), Some(file)) => {
+                let data = std::fs::read(file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
+                match app.plugins.install_upload(&app, file, &data, has(&args, "--replace")) {
+                    Ok(i) => {
+                        println!("Plugin “{}” {} as {}.", i.name, if i.replaced { "updated" } else { "installed" }, i.slug);
+                        if let Some(w) = i.warning {
+                            eprintln!("Warning: {w}");
+                        }
+                        if has(&args, "--activate") {
+                            app.plugins.activate(&app, &i.slug).unwrap_or_else(|e| fail(&e));
+                            println!("Activated.");
+                        }
+                    }
+                    Err(e) => fail(&e),
+                }
+            }
+            (Some("activate"), Some(slug)) => match app.plugins.activate(&app, slug) {
+                Ok(()) => println!("Plugin {slug} activated."),
+                Err(e) => fail(&e),
+            },
+            (Some("deactivate"), Some(slug)) => {
+                app.plugins.can_deactivate(&app, slug).unwrap_or_else(|e| fail(&e));
+                app.plugins.deactivate(&app, slug);
+                println!("Plugin {slug} deactivated.");
+            }
+            _ => {
+                for p in app.plugins.discover(&app) {
+                    println!("{:<24} {:<8} {:<6} {}", p.slug, if p.active { "active" } else { "inactive" }, p.manifest.runtime, p.manifest.name);
+                }
+            }
+        },
+        "mcp" => {
+            // MCP server over stdio for command-line agents and other MCP clients.
+            let user = flag(&args, "--user").and_then(|u| u.parse().ok());
+            ai::init(&app);
+            if let Err(e) = ai::mcp::serve(&app, flag(&args, "--conversation"), user, flag(&args, "--abilities")) {
+                fail(&e);
+            }
+        }
+        "option" => match (pos.get(1).map(|s| s.as_str()), pos.get(2), pos.get(3)) {
+            (Some("get"), Some(name), _) => println!("{}", app.opt(name)),
+            (Some("set"), Some(name), Some(value)) => {
+                app.update_option(name, value);
+                println!("Updated {name}.");
+            }
+            _ => fail("usage: rp option get NAME | set NAME VALUE"),
+        },
+        "user" => match (pos.get(1).map(|s| s.as_str()), pos.get(2), pos.get(3), pos.get(4)) {
+            (Some("create"), Some(login), Some(email), Some(pass)) => match app.insert_user(login, email, pass, pos.get(5).map(|s| s.as_str()).unwrap_or("subscriber"), "") {
+                Ok(id) => println!("Created user #{id}."),
+                Err(e) => fail(&e),
+            },
+            _ => fail("usage: rp user create LOGIN EMAIL PASSWORD [ROLE]"),
+        },
+        other => fail(&format!("unknown command “{other}”; try `rp help`")),
+    }
+    app.plugins.stop_all();
+}
+
+fn fail(msg: &str) -> ! {
+    eprintln!("Error: {msg}");
+    std::process::exit(1);
+}

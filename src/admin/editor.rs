@@ -1,0 +1,551 @@
+//! Posts screens: the list (edit.php) and the editor (post.php / post-new.php).
+
+use super::{expired, notice, page, pagination, Screen};
+use crate::http::Resp;
+use crate::posts::{Post, PostInput, PostQuery, STATUSES};
+use crate::terms::TermQuery;
+use crate::util::{self, esc_attr, esc_html};
+use serde_json::json;
+
+
+fn post_type_of(s: &Screen) -> String {
+    let t = s.req.param("post_type");
+    if t.is_empty() {
+        "post".into()
+    } else {
+        t
+    }
+}
+
+fn edit_link(s: &Screen, id: i64) -> String {
+    s.url(&format!("post.php?post={id}&action=edit"))
+}
+
+/// edit.php
+pub fn list(s: &Screen) -> Resp {
+    let app = s.app;
+    let pt_name = post_type_of(s);
+    let Some(pt) = app.post_type(&pt_name) else { return crate::login::die(app, "Invalid post type.", "<p>Invalid post type.</p>", 400) };
+    let cap = if pt.name == "page" { "edit_pages" } else { "edit_posts" };
+    if !s.can(cap) {
+        return super::die_forbidden(app);
+    }
+    let q = if pt.name == "post" { String::new() } else { format!("post_type={}", pt.name) };
+    let base = |extra: &str| -> String {
+        let parts: Vec<&str> = [q.as_str(), extra].into_iter().filter(|x| !x.is_empty()).collect();
+        if parts.is_empty() {
+            s.url("edit.php")
+        } else {
+            s.url(&format!("edit.php?{}", parts.join("&")))
+        }
+    };
+    // Bulk actions.
+    let mut message = String::new();
+    if s.req.is_post() && !s.req.param("bulk_action").is_empty() {
+        if !s.check("bulk-posts") {
+            return expired(app);
+        }
+        let ids = s.req.post.all_i64("post");
+        let mut n = 0;
+        for id in &ids {
+            let ok = match s.req.param("bulk_action").as_str() {
+                "trash" if s.can_for("delete_post", *id) => app.trash_post(*id),
+                "untrash" if s.can_for("delete_post", *id) => app.untrash_post(*id),
+                "delete" if s.can_for("delete_post", *id) => app.delete_post(*id, true),
+                "publish" if s.can_for("edit_post", *id) && s.can("publish_posts") => app.save_post(PostInput { id: *id, status: Some("publish".into()), ..Default::default() }).is_ok(),
+                "draft" if s.can_for("edit_post", *id) => app.save_post(PostInput { id: *id, status: Some("draft".into()), ..Default::default() }).is_ok(),
+                _ => false,
+            };
+            n += ok as usize;
+        }
+        message = format!("{n} item{} updated.", if n == 1 { "" } else { "s" });
+    }
+    match s.req.get.str("message").as_str() {
+        "trashed" => message = "1 item moved to the Trash.".into(),
+        "untrashed" => message = "1 item restored from the Trash.".into(),
+        "deleted" => message = "1 item permanently deleted.".into(),
+        _ => {}
+    }
+    let status = s.req.get.str("post_status");
+    let paged = s.req.get.i64("paged").max(1);
+    let per = 20;
+    let search = s.req.get.str("s");
+    let mut query = PostQuery { post_type: vec![pt.name.clone()], per_page: per, page: paged, status: if status.is_empty() { vec!["any".into()] } else { vec![status.clone()] }, ..Default::default() };
+    if !search.is_empty() {
+        query.search = Some(search.clone());
+    }
+    if s.req.get.has("author") {
+        query.author = Some(s.req.get.i64("author"));
+    }
+    if pt.hierarchical && status.is_empty() && search.is_empty() {
+        query.orderby = "menu_order".into();
+        query.order = "ASC".into();
+    }
+    if !s.can(if pt.name == "page" { "edit_others_pages" } else { "edit_others_posts" }) {
+        query.author = Some(s.uid);
+    }
+    let (posts, total) = app.query_posts(&query);
+    let counts = app.count_posts(&pt.name);
+    let all: i64 = counts.iter().filter(|(st, _)| st != "trash" && st != "auto-draft" && st != "inherit").map(|(_, n)| n).sum();
+    let mut views = vec![format!("<li><a href=\"{}\"{}>All <span class=\"count\">({all})</span></a></li>", esc_attr(&base("")), if status.is_empty() { " class=\"current\"" } else { "" })];
+    for (st, label) in STATUSES {
+        if let Some((_, n)) = counts.iter().find(|(x, _)| x == st) {
+            views.push(format!("<li> | <a href=\"{}\"{}>{label} <span class=\"count\">({n})</span></a></li>", esc_attr(&base(&format!("post_status={st}"))), if status == *st { " class=\"current\"" } else { "" }));
+        }
+    }
+    let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)).cloned().collect();
+    let list_nonce = s.nonce("bulk-posts");
+    let mut rows = String::new();
+    for p in &posts {
+        let author = app.get_user(p.author).map(|u| u.display_name).unwrap_or_default();
+        let title = if p.title.is_empty() { "(no title)".to_string() } else { p.title.clone() };
+        let depth = if pt.hierarchical { app.post_ancestors(p).len() } else { 0 };
+        let state = match p.status.as_str() {
+            "draft" => " — <span class=\"post-state\">Draft</span>",
+            "pending" => " — <span class=\"post-state\">Pending</span>",
+            "private" => " — <span class=\"post-state\">Private</span>",
+            "future" => " — <span class=\"post-state\">Scheduled</span>",
+            _ => "",
+        };
+        let extra_state = if app.opt("show_on_front") == "page" && app.opt_i64("page_on_front", 0) == p.id {
+            " — <span class=\"post-state\">Front Page</span>"
+        } else if app.opt_i64("page_for_posts", 0) == p.id && app.opt("show_on_front") == "page" {
+            " — <span class=\"post-state\">Posts Page</span>"
+        } else if p.post_type == "post" && app.is_sticky(p.id) {
+            " — <span class=\"post-state\">Sticky</span>"
+        } else if !p.password.is_empty() {
+            " — <span class=\"post-state\">Password protected</span>"
+        } else {
+            ""
+        };
+        let mut actions = Vec::new();
+        if p.status == "trash" {
+            if s.can_for("delete_post", p.id) {
+                actions.push(format!("<span class=\"untrash\"><a href=\"{}\">Restore</a></span>", esc_attr(&s.action_url(&format!("post.php?post={}&action=untrash", p.id), &format!("untrash-post_{}", p.id)))));
+                actions.push(format!("<span class=\"delete\"><a href=\"{}\">Delete Permanently</a></span>", esc_attr(&s.action_url(&format!("post.php?post={}&action=delete", p.id), &format!("delete-post_{}", p.id)))));
+            }
+        } else {
+            if s.can_for("edit_post", p.id) {
+                actions.push(format!("<span class=\"edit\"><a href=\"{}\">Edit</a></span>", esc_attr(&edit_link(s, p.id))));
+            }
+            if s.can_for("delete_post", p.id) {
+                actions.push(format!("<span class=\"trash\"><a href=\"{}\" @click.prevent=\"trash()\">Trash</a></span>", esc_attr(&s.action_url(&format!("post.php?post={}&action=trash", p.id), &format!("trash-post_{}", p.id)))));
+            }
+            let view = if p.status == "publish" { "View" } else { "Preview" };
+            actions.push(format!("<span class=\"view\"><a href=\"{}\">{view}</a></span>", esc_attr(&app.permalink(p))));
+        }
+        let mut cols = String::new();
+        for t in &taxes {
+            let names: Vec<String> = app.object_terms(p.id, &t.name).iter().map(|x| format!("<a href=\"{}\">{}</a>", esc_attr(&base(&format!("{}={}", if t.name == "category" { "category_name" } else { &t.name }, x.slug))), esc_html(&x.name))).collect();
+            cols.push_str(&format!("<td class=\"column-categories\">{}</td>", if names.is_empty() { "—".into() } else { names.join(", ") }));
+        }
+        let date = util::parse_mysql(&p.date).map(|d| format!("{}<br>{}", if p.status == "publish" { "Published" } else if p.status == "future" { "Scheduled" } else { "Last Modified" }, util::php_date("Y/m/d \\a\\t g:i a", &d))).unwrap_or_default();
+        rows.push_str(&format!(
+            "<tr id=\"post-{id}\" x-data=\"postRow({id}, '{row_nonce}')\" :class=\"gone && 'is-trashed'\"><th class=\"check-column\"><input type=\"checkbox\" name=\"post[]\" value=\"{id}\" aria-label=\"Select {t}\"></th><td class=\"column-title column-primary\"><strong>{pad}<a class=\"row-title\" href=\"{edit}\">{t}</a>{state}{extra_state}</strong><div class=\"row-actions\">{actions}</div><div class=\"trashed-note\" x-show=\"undo\" x-cloak>Moved to the Trash. <a href=\"#\" @click.prevent=\"restore()\">Undo</a></div><div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td class=\"column-author\">{author}</td>{cols}<td class=\"column-comments\">{cc}</td><td class=\"column-date\">{date}</td></tr>",
+            id = p.id,
+            t = esc_html(&title),
+            pad = "— ".repeat(depth),
+            edit = esc_attr(&edit_link(s, p.id)),
+            actions = actions.join(" | "),
+            author = esc_html(&author),
+            cc = p.comment_count,
+            row_nonce = list_nonce,
+        ));
+    }
+    if rows.is_empty() {
+        rows = format!("<tr><td colspan=\"{}\">No {} found.</td></tr>", 5 + taxes.len(), esc_html(&pt.label.to_lowercase()));
+    }
+    let tax_heads: String = taxes.iter().map(|t| format!("<th class=\"column-categories\">{}</th>", esc_html(&t.label))).collect();
+    let bulk = if status == "trash" {
+        "<option value=\"untrash\">Restore</option><option value=\"delete\">Delete permanently</option>"
+    } else {
+        "<option value=\"publish\">Publish</option><option value=\"draft\">Move to Draft</option><option value=\"trash\">Move to Trash</option>"
+    };
+    let body = format!(
+        r#"<div class="wrap"><h1>{label}</h1> <a href="{new}" class="page-title-action">Add New {singular}</a><hr class="wp-header-end">{msg}
+<ul class="subsubsub">{views}</ul>
+<form method="get" class="search-box">{pt_hidden}<label class="screen-reader-text" for="post-search-input">Search</label><input type="search" id="post-search-input" name="s" value="{search}"><button class="button">Search {label}</button></form>
+<form method="post">{nonce}<div class="tablenav"><div class="actions"><select name="bulk_action" aria-label="Bulk actions"><option value="">Bulk actions</option>{bulk}</select><button class="button">Apply</button></div>{pager}</div>
+<table class="wp-list-table"><thead><tr><td class="check-column"><input type="checkbox" onclick="document.querySelectorAll('input[name=&quot;post[]&quot;]').forEach(c=>c.checked=this.checked)" aria-label="Select all"></td><th class="column-title column-primary">Title</th><th class="column-author">Author</th>{tax_heads}<th class="column-comments"><span title="Comments" aria-label="Comments">{i_comments}</span></th><th class="column-date">Date</th></tr></thead><tbody>{rows}</tbody></table></form></div>"#,
+        label = esc_html(&pt.label),
+        singular = esc_html(&pt.singular),
+        new = esc_attr(&s.url(&format!("post-new.php{}", if q.is_empty() { String::new() } else { format!("?{q}") }))),
+        msg = notice("success", &message),
+        views = views.join(""),
+        pt_hidden = if pt.name == "post" { String::new() } else { format!("<input type=\"hidden\" name=\"post_type\" value=\"{}\">", esc_attr(&pt.name)) },
+        search = esc_attr(&search),
+        nonce = s.nonce_field("bulk-posts"),
+        i_comments = super::svg("comments", 18),
+        pager = pagination(s, total, per, paged),
+    );
+    page(s, &pt.label, &format!("edit.php{}", if q.is_empty() { String::new() } else { format!("?{q}") }), &body)
+}
+
+/// post.php: save, trash, restore, delete, or show the editor.
+pub fn post_php(s: &Screen) -> Resp {
+    let app = s.app;
+    let id = s.req.param("post").parse::<i64>().unwrap_or(0);
+    let action = s.req.param("action");
+    if s.req.is_post() && action == "quickdraft" {
+        if !s.check("add-post") || !s.can("edit_posts") {
+            return expired(app);
+        }
+        let r = app.save_post(PostInput { post_type: Some("post".into()), title: Some(s.req.post.str("post_title")), content: Some(s.req.post.str("content")), status: Some("draft".into()), ..Default::default() });
+        return Resp::redirect(&match r {
+            Ok(_) => s.url("index.php"),
+            Err(_) => s.url("index.php"),
+        });
+    }
+    if s.req.is_post() && action == "editpost" {
+        return save(s, id);
+    }
+    let Some(p) = app.get_post(id) else { return crate::login::die(app, "Invalid post ID.", "<p>You attempted to edit an item that doesn’t exist. Perhaps it was deleted?</p>", 404) };
+    let list_url = s.url(&format!("edit.php{}", if p.post_type == "post" { String::new() } else { format!("?post_type={}", p.post_type) }));
+    let back = |msg: &str| Resp::redirect(&util::add_query_arg(&list_url, "message", msg));
+    match action.as_str() {
+        "trash" => {
+            if !s.check(&format!("trash-post_{id}")) {
+                return expired(app);
+            }
+            if !s.can_for("delete_post", id) {
+                return super::die_forbidden(app);
+            }
+            app.trash_post(id);
+            back("trashed")
+        }
+        "untrash" => {
+            if !s.check(&format!("untrash-post_{id}")) {
+                return expired(app);
+            }
+            if !s.can_for("delete_post", id) {
+                return super::die_forbidden(app);
+            }
+            app.untrash_post(id);
+            back("untrashed")
+        }
+        "delete" => {
+            if !s.check(&format!("delete-post_{id}")) {
+                return expired(app);
+            }
+            if !s.can_for("delete_post", id) {
+                return super::die_forbidden(app);
+            }
+            let is_media = p.post_type == "attachment";
+            app.delete_post(id, true);
+            if is_media {
+                Resp::redirect(&s.url("upload.php?deleted=1"))
+            } else {
+                back("deleted")
+            }
+        }
+        _ => {
+            if p.post_type == "attachment" {
+                return super::screens::media_edit(s, &p);
+            }
+            edit(s, Some(p))
+        }
+    }
+}
+
+fn save(s: &Screen, id: i64) -> Resp {
+    let app = s.app;
+    let f = &s.req.post;
+    if !s.check(&format!("update-post_{id}")) {
+        return expired(app);
+    }
+    let pt_name = if id > 0 { app.get_post(id).map(|p| p.post_type).unwrap_or_default() } else { f.str("post_type") };
+    let Some(pt) = app.post_type(&pt_name) else { return expired(app) };
+    let is_page = pt.name == "page";
+    if id > 0 && !s.can_for("edit_post", id) || id == 0 && !s.can(if is_page { "edit_pages" } else { "edit_posts" }) {
+        return super::die_forbidden(app);
+    }
+    let mut status = f.str("post_status");
+    let can_publish = s.can(if is_page { "publish_pages" } else { "publish_posts" });
+    if (status == "publish" || status == "private" || status == "future") && !can_publish {
+        status = "pending".into();
+    }
+    let visibility = f.str("visibility");
+    if visibility == "private" && status == "publish" {
+        status = "private".into();
+    }
+    let mut input = PostInput {
+        id,
+        post_type: Some(pt.name.clone()),
+        title: Some(f.str("post_title")),
+        content: Some(f.str("content")),
+        excerpt: if f.has("excerpt") { Some(f.str("excerpt")) } else { None },
+        status: Some(status),
+        name: if f.has("post_name") { Some(f.str("post_name")) } else { None },
+        comment_status: Some(if f.has("comment_status") { "open".into() } else { "closed".into() }),
+        ping_status: Some(if f.has("ping_status") { "open".into() } else { "closed".into() }),
+        password: Some(if visibility == "password" { f.str("post_password") } else { String::new() }),
+        date: Some(f.str("post_date")).filter(|d| !d.is_empty()),
+        featured_media: if f.has("_thumbnail_id") { Some(f.i64("_thumbnail_id")) } else { None },
+        sticky: if pt.name == "post" { Some(f.has("sticky")) } else { None },
+        ..Default::default()
+    };
+    if f.has("post_author") && s.can(if is_page { "edit_others_pages" } else { "edit_others_posts" }) {
+        input.author = Some(f.i64("post_author"));
+    }
+    if pt.hierarchical {
+        input.parent = Some(f.i64("parent_id"));
+        input.menu_order = Some(f.i64("menu_order"));
+    }
+    if f.has("page_template") {
+        input.meta.push(("_wp_page_template".into(), f.str("page_template")));
+    }
+    let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)).cloned().collect();
+    for t in taxes {
+        if t.hierarchical {
+            if f.has(&format!("tax_present_{}", t.name)) {
+                input.terms.push((t.name.clone(), f.all_i64(&format!("tax_input_{}", t.name))));
+            }
+        } else if f.has(&format!("tax_input_{}", t.name)) {
+            input.terms.push((t.name.clone(), app.term_ids_from_names(&f.str(&format!("tax_input_{}", t.name)), &t.name)));
+        }
+    }
+    // Custom fields (postmeta) edited in the "Custom Fields" box.
+    for (i, k) in f.all("meta_key").iter().enumerate() {
+        let k = k.trim();
+        if !k.is_empty() && !k.starts_with('_') {
+            input.meta.push((k.to_string(), f.all("meta_value").get(i).cloned().unwrap_or_default()));
+        }
+    }
+    match app.save_post(input) {
+        Ok(new_id) => Resp::redirect(&util::add_query_arg(&edit_link(s, new_id), "message", if id == 0 { "6" } else { "1" })),
+        Err(e) => crate::login::die(app, "Could not save", &format!("<p>{}</p>", esc_html(&e)), 400),
+    }
+}
+
+/// The editor screen.
+pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
+    let app = s.app;
+    let pt_name = existing.as_ref().map(|p| p.post_type.clone()).unwrap_or_else(|| post_type_of(s));
+    let Some(pt) = app.post_type(&pt_name) else { return crate::login::die(app, "Invalid post type.", "<p>Invalid post type.</p>", 400) };
+    let is_page = pt.name == "page";
+    match &existing {
+        Some(p) if !s.can_for("edit_post", p.id) => return super::die_forbidden(app),
+        None if !s.can(if is_page { "edit_pages" } else { "edit_posts" }) => return super::die_forbidden(app),
+        _ => {}
+    }
+    let p = existing.clone().unwrap_or(Post { post_type: pt.name.clone(), status: "draft".into(), comment_status: if is_page || app.opt("default_comment_status") == "closed" { "closed".into() } else { "open".into() }, ping_status: "open".into(), author: s.uid, ..Default::default() });
+    let id = p.id;
+    let message = match s.req.get.str("message").as_str() {
+        "1" => format!("{} updated. <a href=\"{}\">View {}</a>", esc_html(&pt.singular), esc_attr(&app.permalink(&p)), esc_html(&pt.singular.to_lowercase())),
+        "6" => format!("{} saved. <a href=\"{}\">View {}</a>", esc_html(&pt.singular), esc_attr(&app.permalink(&p)), esc_html(&pt.singular.to_lowercase())),
+        _ => String::new(),
+    };
+    let images: Vec<serde_json::Value> = app
+        .query_posts(&PostQuery { post_type: vec!["attachment".into()], status: vec!["inherit".into()], mime_prefix: Some("image/".into()), per_page: 200, ..Default::default() })
+        .0
+        .iter()
+        .map(|a| json!({"id": a.id, "title": if a.title.is_empty() { a.name.clone() } else { a.title.clone() }, "url": crate::media::attachment_url(app, a), "alt": app.post_meta(a.id, "_wp_attachment_image_alt")}))
+        .collect();
+    let can_publish = s.can(if is_page { "publish_pages" } else { "publish_posts" });
+    let primary_label = if p.status == "publish" || p.status == "private" || p.status == "future" { "Update" } else if can_publish { "Publish" } else { "Submit for Review" };
+    let visibility = if p.status == "private" { "private" } else if !p.password.is_empty() { "password" } else { "public" };
+    let date_value = if p.date.is_empty() || p.date.starts_with("0000") { String::new() } else { p.date.replace(' ', "T").chars().take(16).collect() };
+
+    // Sidebar boxes.
+    let mut side = String::new();
+    side.push_str(&format!(
+        r#"<div class="postbox"><h2 class="hndle">Publish</h2><div class="inside">
+<p>Status: <b>{status_label}</b></p>
+<label for="post_status_select">Status</label><select id="post_status_select" @change="$refs.status.value = $event.target.value"><option value="draft"{d}>Draft</option><option value="pending"{pe}>Pending Review</option>{pub_opt}</select>
+<label for="visibility">Visibility</label><select name="visibility" id="visibility" x-model="visibility"><option value="public"{vp}>Public</option><option value="password"{vw}>Password protected</option><option value="private"{vr}>Private</option></select>
+<div id="pw-row" x-show="visibility === 'password'" style="display:{pwd}"><label for="post_password">Password</label><input type="text" name="post_password" id="post_password" value="{pw}"></div>
+<label for="post_date">Publish date</label><input type="datetime-local" name="post_date" id="post_date" value="{date}"><p class="description" style="color:#646970;margin:2px 0">Leave empty to publish immediately; a future date schedules it.</p>
+{sticky}
+<div id="major-publishing-actions"><div>{trash}</div><div style="display:flex;gap:6px">{preview}<button type="submit" name="post_status_submit" value="draft" class="button" @click="$refs.status.value = 'draft'">Save Draft</button><button type="submit" name="post_status_submit" value="{primary_status}" class="button button-primary" @click="$refs.status.value = '{primary_status}'">{primary_label}</button></div></div>
+</div></div>"#,
+        status_label = STATUSES.iter().find(|(st, _)| *st == p.status).map(|(_, l)| *l).unwrap_or("Draft"),
+        d = sel(&p.status, "draft"),
+        pe = sel(&p.status, "pending"),
+        pub_opt = if can_publish { format!("<option value=\"publish\"{}>Published</option>", if p.status == "publish" || p.status == "private" || p.status == "future" { " selected" } else { "" }) } else { String::new() },
+        vp = sel(visibility, "public"),
+        vw = sel(visibility, "password"),
+        vr = sel(visibility, "private"),
+        pwd = if visibility == "password" { "block" } else { "none" },
+        pw = esc_attr(&p.password),
+        date = esc_attr(&date_value),
+        sticky = if pt.name == "post" { format!("<p><label style=\"font-weight:400\"><input type=\"checkbox\" name=\"sticky\" value=\"1\"{}> Stick to the top of the blog</label></p>", if app.is_sticky(id) { " checked" } else { "" }) } else { String::new() },
+        trash = if id > 0 && s.can_for("delete_post", id) { format!("<a class=\"submitdelete\" href=\"{}\">Move to Trash</a>", esc_attr(&s.action_url(&format!("post.php?post={id}&action=trash"), &format!("trash-post_{id}")))) } else { String::new() },
+        preview = if id > 0 { format!("<a class=\"button\" href=\"{}\" target=\"_blank\">{}</a>", esc_attr(&if p.status == "publish" { app.permalink(&p) } else { app.home_url(&format!("/?p={id}&preview=true")) }), if p.status == "publish" { "View" } else { "Preview" }) } else { String::new() },
+        primary_status = if can_publish { "publish" } else { "pending" },
+    ));
+    if id > 0 {
+        side.push_str(&format!(
+            "<div class=\"postbox\"><h2 class=\"hndle\">Permalink</h2><div class=\"inside\"><label for=\"post_name\">URL slug</label><input type=\"text\" name=\"post_name\" id=\"post_name\" value=\"{}\"><p style=\"word-break:break-all;margin-top:6px\"><a href=\"{}\" target=\"_blank\">{}</a></p></div></div>",
+            esc_attr(&p.name),
+            esc_attr(&app.permalink(&p)),
+            esc_html(&app.permalink(&p))
+        ));
+    }
+    let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)).cloned().collect();
+    for t in &taxes {
+        let current: Vec<i64> = app.object_terms(id, &t.name).iter().map(|x| x.term_id).collect();
+        if t.hierarchical {
+            let current = if id == 0 && t.name == "category" { vec![app.opt_i64("default_category", 1)] } else { current };
+            let items: String = app
+                .terms_tree(&t.name)
+                .iter()
+                .map(|(depth, term)| format!("<li style=\"margin-left:{}px\"><label><input type=\"checkbox\" name=\"tax_input_{}[]\" value=\"{}\"{}> {}</label></li>", depth * 16, t.name, term.term_id, if current.contains(&term.term_id) { " checked" } else { "" }, esc_html(&term.name)))
+                .collect();
+            side.push_str(&format!(
+                "<div class=\"postbox\"><h2 class=\"hndle\">{}</h2><div class=\"inside\"><input type=\"hidden\" name=\"tax_present_{}\" value=\"1\"><ul class=\"categorychecklist\">{}</ul>{}</div></div>",
+                esc_html(&t.label),
+                t.name,
+                if items.is_empty() { "<li>None yet.</li>".into() } else { items },
+                if s.can("manage_categories") { format!("<p><a href=\"{}\">+ Add New {}</a></p>", esc_attr(&s.url(&format!("edit-tags.php?taxonomy={}", t.name))), esc_html(&t.singular)) } else { String::new() }
+            ));
+        } else {
+            let names: Vec<String> = app.object_terms(id, &t.name).iter().map(|x| x.name.clone()).collect();
+            let (popular, _) = app.get_terms(&t.name, &TermQuery { orderby: "count".into(), order: "desc".into(), limit: 10, hide_empty: true, ..Default::default() });
+            side.push_str(&format!(
+                "<div class=\"postbox\"><h2 class=\"hndle\">{}</h2><div class=\"inside\"><label for=\"tax_input_{n}\">Separate with commas</label><input type=\"text\" name=\"tax_input_{n}\" id=\"tax_input_{n}\" value=\"{}\">{}</div></div>",
+                esc_html(&t.label),
+                esc_attr(&names.join(", ")),
+                if popular.is_empty() { String::new() } else { format!("<p style=\"color:#646970\">Most used: {}</p>", popular.iter().map(|x| esc_html(&x.name)).collect::<Vec<_>>().join(", ")) },
+                n = t.name
+            ));
+        }
+    }
+    if pt.supports.iter().any(|x| x == "thumbnail") {
+        let current = app.post_meta(id, "_thumbnail_id").parse::<i64>().unwrap_or(0);
+        let opts: String = images.iter().map(|i| format!("<option value=\"{}\"{}>{}</option>", i["id"], if i["id"] == json!(current) { " selected" } else { "" }, esc_html(i["title"].as_str().unwrap_or("")))).collect();
+        let preview = images.iter().find(|i| i["id"] == json!(current)).map(|i| format!("<img src=\"{}\" alt=\"\" style=\"max-width:100%;margin-top:8px\">", esc_attr(i["url"].as_str().unwrap_or("")))).unwrap_or_default();
+        side.push_str(&format!(
+            "<div class=\"postbox\"><h2 class=\"hndle\">Featured image</h2><div class=\"inside\"><select name=\"_thumbnail_id\" aria-label=\"Featured image\"><option value=\"0\">None</option>{opts}</select>{preview}<p><a href=\"{}\">Upload new media</a></p></div></div>",
+            esc_attr(&s.url("media-new.php"))
+        ));
+    }
+    if pt.hierarchical {
+        let (all, _) = app.query_posts(&PostQuery { post_type: vec![pt.name.clone()], status: vec!["publish".into(), "draft".into(), "private".into(), "pending".into()], per_page: -1, orderby: "title".into(), order: "ASC".into(), exclude: if id > 0 { vec![id] } else { vec![] }, ..Default::default() });
+        let parents: String = all.iter().map(|x| format!("<option value=\"{}\"{}>{}</option>", x.id, if x.id == p.parent { " selected" } else { "" }, esc_html(&x.title))).collect();
+        let current_tpl = app.post_meta(id, "_wp_page_template");
+        let templates = theme_templates(app);
+        let tpl_opts: String = templates.iter().map(|t| format!("<option value=\"{t}\"{}>{t}</option>", if *t == current_tpl { " selected" } else { "" })).collect();
+        side.push_str(&format!(
+            "<div class=\"postbox\"><h2 class=\"hndle\">{} Attributes</h2><div class=\"inside\"><label for=\"parent_id\">Parent</label><select name=\"parent_id\" id=\"parent_id\"><option value=\"0\">(no parent)</option>{parents}</select><label for=\"page_template\">Template</label><select name=\"page_template\" id=\"page_template\"><option value=\"default\">Default template</option>{tpl_opts}</select><label for=\"menu_order\">Order</label><input type=\"number\" name=\"menu_order\" id=\"menu_order\" value=\"{}\" class=\"small-text\"></div></div>",
+            esc_html(&pt.singular),
+            p.menu_order
+        ));
+    }
+    if s.can(if is_page { "edit_others_pages" } else { "edit_others_posts" }) {
+        let (users, _) = app.users(None, None, -1, 0);
+        let opts: String = users.iter().filter(|u| app.user_can(u.id, "edit_posts", None)).map(|u| format!("<option value=\"{}\"{}>{}</option>", u.id, if u.id == p.author { " selected" } else { "" }, esc_html(&u.display_name))).collect();
+        side.push_str(&format!("<div class=\"postbox\"><h2 class=\"hndle\">Author</h2><div class=\"inside\"><select name=\"post_author\" aria-label=\"Author\">{opts}</select></div></div>"));
+    }
+    if pt.supports.iter().any(|x| x == "comments") {
+        side.push_str(&format!(
+            "<div class=\"postbox\"><h2 class=\"hndle\">Discussion</h2><div class=\"inside\"><label style=\"font-weight:400\"><input type=\"checkbox\" name=\"comment_status\" value=\"open\"{}> Allow comments</label><label style=\"font-weight:400\"><input type=\"checkbox\" name=\"ping_status\" value=\"open\"{}> Allow pingbacks &amp; trackbacks</label></div></div>",
+            if p.comment_status == "open" { " checked" } else { "" },
+            if p.ping_status == "open" { " checked" } else { "" }
+        ));
+    }
+    if id > 0 {
+        let revs = app.revisions(id);
+        if !revs.is_empty() {
+            side.push_str(&format!("<div class=\"postbox\"><h2 class=\"hndle\">Revisions</h2><div class=\"inside\"><p>{} earlier version{} saved.</p></div></div>", revs.len(), if revs.len() == 1 { "" } else { "s" }));
+        }
+    }
+
+    // Main column.
+    let excerpt_box = if pt.supports.iter().any(|x| x == "excerpt") {
+        format!("<div class=\"postbox\" style=\"margin-top:20px\"><h2 class=\"hndle\">Excerpt</h2><div class=\"inside\"><textarea name=\"excerpt\" rows=\"3\" class=\"large-text\" aria-label=\"Excerpt\">{}</textarea><p style=\"color:#646970\">Excerpts are optional hand-crafted summaries of your content.</p></div></div>", esc_html(&p.excerpt))
+    } else {
+        String::new()
+    };
+    let custom_fields: String = app
+        .db
+        .get_all_meta(crate::db::MetaType::Post, id)
+        .into_iter()
+        .filter(|(k, _)| !k.starts_with('_'))
+        .chain(std::iter::once((String::new(), String::new())))
+        .map(|(k, v)| format!("<tr><td><input type=\"text\" name=\"meta_key[]\" value=\"{}\" placeholder=\"Name\" style=\"width:100%\"></td><td><textarea name=\"meta_value[]\" rows=\"1\" style=\"width:100%\" placeholder=\"Value\">{}</textarea></td></tr>", esc_attr(&k), esc_html(&v)))
+        .collect();
+    let body = format!(
+        r#"<div class="wrap"><h1>{heading}</h1>{new_link}<hr class="wp-header-end">{msg}
+<form name="post" id="post" method="post" action="{action}" x-data="blockEditor" x-init="visibility = '{visibility}'" @submit="beforeSubmit()">{nonce}
+<input type="hidden" name="action" value="editpost"><input type="hidden" name="post" value="{id}"><input type="hidden" name="post_type" value="{pt}">
+<input type="hidden" name="post_status" id="post_status_hidden" x-ref="status" value="{status}">
+<div id="poststuff"><div class="main">
+<div id="titlediv"><label class="screen-reader-text" for="title">Add title</label><input type="text" name="post_title" id="title" value="{title}" placeholder="Add title" autocomplete="off"></div>
+<div class="editor-toolbar"><span style="color:#646970">Blocks: paragraph, heading, list, quote, image, code, shortcode, HTML</span><button type="button" class="button" @click="toggleCode()" x-text="codeMode ? 'Visual editor' : 'Code editor'">Code editor</button></div>
+<textarea name="content" id="content" x-ref="content" hidden>{content}</textarea>
+<noscript><p class="notice notice-warning" style="padding:8px 12px">The block editor needs JavaScript. You can still edit the raw content below.</p><textarea name="content" rows="18" class="large-text">{content}</textarea></noscript>
+<div x-show="!codeMode" x-cloak>
+<div class="blocks">
+<template x-for="(b, i) in blocks" :key="b.id">
+<div class="block" :data-block="b.id">
+<div class="block-head">
+<select aria-label="Block type" x-model="b.type"><template x-for="(label, key) in types" :key="key"><option :value="key" x-text="label" :selected="key === b.type"></option></template></select>
+<select x-show="b.type === 'heading'" aria-label="Heading level" x-model.number="b.level"><option value="2">H2</option><option value="3">H3</option><option value="4">H4</option></select>
+<label x-show="b.type === 'list'" class="block-opt"><input type="checkbox" x-model="b.ordered"> numbered</label>
+<span class="block-tools"><button type="button" title="Move up" aria-label="Move up" @click="move(i, -1)" x-html="icons.up"></button><button type="button" title="Move down" aria-label="Move down" @click="move(i, 1)" x-html="icons.down"></button><button type="button" title="Remove block" aria-label="Remove block" @click="remove(i)" x-html="icons.close"></button></span>
+</div>
+<div class="block-body">
+<template x-if="b.type === 'paragraph' || b.type === 'heading' || b.type === 'quote'">
+<div contenteditable="true" :class="b.type === 'heading' ? 'h' + (b.level || 2) : (b.type === 'quote' ? 'quote' : '')" :data-placeholder="b.type === 'heading' ? 'Heading' : (b.type === 'quote' ? 'Add quote' : 'Start writing…')" x-init="$el.innerHTML = b.text || ''" @input="b.text = $el.innerHTML.replace(/<br>$/, '')" @keydown="keydown($event, b, i)"></div>
+</template>
+<template x-if="b.type === 'list' || b.type === 'code' || b.type === 'shortcode' || b.type === 'html'">
+<textarea x-model="b.text" :rows="b.type === 'shortcode' ? 2 : (b.type === 'list' ? 4 : 6)" :placeholder="b.type === 'list' ? 'One item per line' : (b.type === 'shortcode' ? '[shortcode attr=&quot;value&quot;]' : (b.type === 'code' ? 'Write code…' : '<p>Custom HTML</p>'))" :aria-label="types[b.type]"></textarea>
+</template>
+<template x-if="b.type === 'image'">
+<div><img class="img-preview" x-show="b.src" :src="b.src" alt="">
+<div class="row"><select aria-label="Choose from Media Library" @change="pickImage(b, $event.target.value)"><option value="">Choose from Media Library…</option><template x-for="m in images" :key="m.id"><option :value="m.id" x-text="m.title" :selected="m.id === b.mediaId"></option></template></select>
+<input type="text" x-model="b.src" @input="b.mediaId = 0" placeholder="or paste an image URL" style="flex:1" aria-label="Image URL"></div>
+<div class="row"><input type="text" x-model="b.alt" placeholder="Alternative text" style="flex:1" aria-label="Alternative text"><input type="text" x-model="b.caption" placeholder="Caption" style="flex:1" aria-label="Caption"></div></div>
+</template>
+<template x-if="b.type === 'separator'"><hr></template>
+</div></div>
+</template>
+</div>
+<div class="inserter"><span>Add block:</span>{inserter}</div></div>
+<textarea id="code-editor" x-show="codeMode" x-cloak x-model="code" aria-label="Code editor"></textarea>
+{excerpt_box}
+<div class="postbox"><h2 class="hndle">Custom Fields</h2><div class="inside"><table style="width:100%">{custom_fields}</table></div></div>
+</div><div class="side">{side}</div></div></form></div>
+<script type="application/json" id="media-data">{media}</script><script>window.RP_ICONS={icons_json};</script>"#,
+        heading = if id == 0 { format!("Add New {}", esc_html(&pt.singular)) } else { format!("Edit {}", esc_html(&pt.singular)) },
+        new_link = if id > 0 { format!(" <a href=\"{}\" class=\"page-title-action\">Add New {}</a>", esc_attr(&s.url(&format!("post-new.php{}", if pt.name == "post" { String::new() } else { format!("?post_type={}", pt.name) }))), esc_html(&pt.singular)) } else { String::new() },
+        msg = notice("success", &message),
+        action = esc_attr(&s.url("post.php")),
+        nonce = s.nonce_field(&format!("update-post_{id}")),
+        pt = esc_attr(&pt.name),
+        status = esc_attr(if p.status.is_empty() { "draft" } else { &p.status }),
+        title = esc_attr(&p.title),
+        content = esc_html(&p.content),
+        media = serde_json::to_string(&images).unwrap_or_default().replace("</", "<\\/"),
+        icons_json = super::icons::editor_json(),
+        visibility = visibility,
+        inserter = [("paragraph", "Paragraph"), ("heading", "Heading"), ("list", "List"), ("quote", "Quote"), ("image", "Image"), ("code", "Code"), ("shortcode", "Shortcode"), ("separator", "Separator"), ("html", "HTML")].iter().map(|(k, label)| format!("<button type=\"button\" class=\"button button-icon\" @click=\"add('{k}')\">{}{label}</button>", super::svg(k, 16))).collect::<String>(),
+    );
+    let active = format!("edit.php{}", if pt.name == "post" { String::new() } else { format!("?post_type={}", pt.name) });
+    page(s, &if id == 0 { format!("Add New {}", pt.singular) } else { format!("Edit {}", pt.singular) }, &active, &body)
+}
+
+fn sel(a: &str, b: &str) -> &'static str {
+    if a == b {
+        " selected"
+    } else {
+        ""
+    }
+}
+
+/// Page templates the active theme offers (templates/page-*.html that aren't slug-specific).
+fn theme_templates(app: &crate::app::App) -> Vec<String> {
+    let mut out = Vec::new();
+    for d in crate::themes::dirs(app) {
+        if let Ok(rd) = std::fs::read_dir(d.join("templates")) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with("template-") && name.ends_with(".html") && !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}

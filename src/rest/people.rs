@@ -1,0 +1,251 @@
+//! wp/v2 comments and users.
+
+use super::{created, err, forbidden, no_route, ok, paged, RestReq, Result};
+use crate::app::{current_user_id, App};
+use crate::comments::{Comment, CommentQuery, NewComment};
+use crate::hooks;
+use crate::users::User;
+use crate::util;
+use serde_json::{json, Value};
+
+pub fn comments_route(app: &App, r: &RestReq, seg: &[&str], id: Option<i64>) -> Result {
+    match (r.method.as_str(), seg.len()) {
+        ("GET" | "HEAD", 3) => list_comments(app, r),
+        ("POST", 3) => create_comment(app, r),
+        ("GET" | "HEAD", 4) => get_comment(app, r, id),
+        ("POST" | "PUT" | "PATCH", 4) => update_comment(app, r, id),
+        ("DELETE", 4) => delete_comment(app, r, id),
+        _ => Err(no_route()),
+    }
+}
+
+pub fn users_route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
+    let me = seg.get(3) == Some(&"me");
+    let id = if me { Some(current_user_id()) } else { seg.get(3).and_then(|s| s.parse().ok()) };
+    match (r.method.as_str(), seg.len()) {
+        ("GET" | "HEAD", 3) => list_users(app, r),
+        ("POST", 3) => create_user(app, r),
+        ("GET" | "HEAD", 4) => get_user(app, r, id, me),
+        ("POST" | "PUT" | "PATCH", 4) => update_user(app, r, id),
+        ("DELETE", 4) => delete_user(app, r, id),
+        _ => Err(no_route()),
+    }
+}
+
+fn comment_json(app: &App, c: &Comment, edit: bool) -> Value {
+    let mut v = json!({
+        "id": c.id, "post": c.post_id, "parent": c.parent, "author": c.user_id, "author_name": c.author, "author_url": c.author_url,
+        "date": util::rest_date(&c.date), "date_gmt": util::rest_date(&c.date_gmt),
+        "content": {"rendered": app.comment_text(c)}, "link": app.comment_link(c),
+        "status": match c.approved.as_str() { "1" => "approved", "0" => "hold", other => other },
+        "type": c.comment_type,
+        "author_avatar_urls": {},
+        "meta": [],
+        "_links": {"self": [{"href": app.rest_url(&format!("wp/v2/comments/{}", c.id))}], "up": [{"embeddable": true, "post_type": "post", "href": app.rest_url(&format!("wp/v2/posts/{}", c.post_id))}]},
+    });
+    if edit {
+        v["author_email"] = json!(c.author_email);
+        v["author_ip"] = json!(c.author_ip);
+        v["author_user_agent"] = json!(c.agent);
+        v["content"]["raw"] = json!(c.content);
+    }
+    v
+}
+
+fn list_comments(app: &App, r: &RestReq) -> Result {
+    let (page, per) = r.page();
+    let moderator = app.current_user_can("moderate_comments");
+    let status = r.s("status").unwrap_or_else(|| "approve".into());
+    if status != "approve" && status != "approved" && !moderator {
+        return Err(forbidden("Query parameter not permitted: status"));
+    }
+    let q = CommentQuery {
+        post_id: r.i("post"),
+        status,
+        parent: r.i("parent"),
+        search: r.s("search"),
+        author_email: if moderator { r.s("author_email") } else { None },
+        user_id: r.i("author"),
+        limit: per,
+        offset: (page - 1) * per,
+        order: r.s("order").unwrap_or_else(|| "desc".into()),
+    };
+    let (list, total) = app.query_comments(&q);
+    let visible: Vec<Value> = list
+        .iter()
+        .filter(|c| moderator || app.get_post(c.post_id).map(|p| p.status == "publish" && p.password.is_empty()).unwrap_or(false))
+        .map(|c| comment_json(app, c, r.edit_context() && moderator))
+        .collect();
+    paged(json!(visible), total, per)
+}
+
+fn get_comment(app: &App, r: &RestReq, id: Option<i64>) -> Result {
+    let c = id.and_then(|i| app.get_comment(i)).ok_or_else(|| err(404, "rest_comment_invalid_id", "Invalid comment ID."))?;
+    let moderator = app.current_user_can("moderate_comments");
+    if c.approved != "1" && !moderator {
+        return Err(forbidden("Sorry, you are not allowed to read this comment."));
+    }
+    ok(comment_json(app, &c, r.edit_context() && moderator))
+}
+
+fn create_comment(app: &App, r: &RestReq) -> Result {
+    if current_user_id() == 0 && !hooks::filter_bool(app, "rest_allow_anonymous_comments", false, &[]) {
+        return Err(err(401, "rest_comment_login_required", "Sorry, you must be logged in to comment."));
+    }
+    let c = NewComment {
+        post_id: r.i("post").unwrap_or(0),
+        author: r.s("author_name").unwrap_or_default(),
+        email: r.s("author_email").unwrap_or_default(),
+        url: r.s("author_url").unwrap_or_default(),
+        content: r.text("content").unwrap_or_default(),
+        parent: r.i("parent").unwrap_or(0),
+        ip: String::new(),
+        agent: r.header("user-agent"),
+    };
+    let id = app.submit_comment(c).map_err(|e| err(400, "rest_comment_failed", &util::strip_tags(&e)))?;
+    if let Some(s) = r.s("status") {
+        if app.current_user_can("moderate_comments") {
+            app.set_comment_status(id, if s == "approved" { "approve" } else { &s });
+        }
+    }
+    created(comment_json(app, &app.get_comment(id).unwrap_or_default(), true))
+}
+
+fn update_comment(app: &App, r: &RestReq, id: Option<i64>) -> Result {
+    let c = id.and_then(|i| app.get_comment(i)).ok_or_else(|| err(404, "rest_comment_invalid_id", "Invalid comment ID."))?;
+    if !app.current_user_can("moderate_comments") {
+        return Err(forbidden("Sorry, you are not allowed to edit this comment."));
+    }
+    app.update_comment(c.id, r.text("content").as_deref(), r.s("author_name").as_deref(), r.s("author_email").as_deref(), r.s("author_url").as_deref());
+    if let Some(s) = r.s("status") {
+        app.set_comment_status(c.id, if s == "approved" { "approve" } else { &s });
+    }
+    ok(comment_json(app, &app.get_comment(c.id).unwrap_or_default(), true))
+}
+
+fn delete_comment(app: &App, r: &RestReq, id: Option<i64>) -> Result {
+    let c = id.and_then(|i| app.get_comment(i)).ok_or_else(|| err(404, "rest_comment_invalid_id", "Invalid comment ID."))?;
+    if !app.current_user_can("moderate_comments") {
+        return Err(forbidden("Sorry, you are not allowed to delete this comment."));
+    }
+    let previous = comment_json(app, &c, true);
+    if r.b("force") == Some(true) {
+        app.delete_comment(c.id, true);
+        ok(json!({"deleted": true, "previous": previous}))
+    } else {
+        app.set_comment_status(c.id, "trash");
+        ok(comment_json(app, &app.get_comment(c.id).unwrap_or_default(), true))
+    }
+}
+
+pub fn user_json(app: &App, u: &User, edit: bool) -> Value {
+    let mut v = json!({
+        "id": u.id, "name": u.display_name, "url": u.url, "description": app.user_meta(u.id, "description"), "link": app.author_url(u), "slug": u.nicename,
+        "avatar_urls": {}, "meta": [],
+        "_links": {"self": [{"href": app.rest_url(&format!("wp/v2/users/{}", u.id))}], "collection": [{"href": app.rest_url("wp/v2/users")}]},
+    });
+    if edit {
+        v["username"] = json!(u.login);
+        v["email"] = json!(u.email);
+        v["first_name"] = json!(app.user_meta(u.id, "first_name"));
+        v["last_name"] = json!(app.user_meta(u.id, "last_name"));
+        v["nickname"] = json!(app.user_meta(u.id, "nickname"));
+        v["registered_date"] = json!(util::rest_date(&u.registered));
+        v["roles"] = json!(app.user_roles(u.id));
+        v["capabilities"] = serde_json::Value::Object(app.user_caps(u.id).into_iter().map(|c| (c, json!(true))).collect());
+    }
+    v
+}
+
+fn list_users(app: &App, r: &RestReq) -> Result {
+    let (page, per) = r.page();
+    let can_list = app.current_user_can("list_users");
+    let (mut users, _) = app.users(r.s("roles").as_deref().filter(|_| can_list), r.s("search").as_deref(), -1, 0);
+    // Without list_users, only people who have published something are public (as in WordPress).
+    if !can_list {
+        users.retain(|u| app.user_post_count(u.id) > 0);
+    } else if r.s("who").as_deref() == Some("authors") {
+        users.retain(|u| app.user_can(u.id, "edit_posts", None));
+    }
+    if let Some(slug) = r.s("slug") {
+        users.retain(|u| u.nicename == slug);
+    }
+    if let Some(inc) = r.ids("include") {
+        users.retain(|u| inc.contains(&u.id));
+    }
+    let total = users.len() as i64;
+    let data: Vec<Value> = users.iter().skip(((page - 1) * per) as usize).take(per as usize).map(|u| user_json(app, u, r.edit_context() && can_list)).collect();
+    paged(json!(data), total, per)
+}
+
+fn get_user(app: &App, r: &RestReq, id: Option<i64>, me: bool) -> Result {
+    if me && current_user_id() == 0 {
+        return Err(err(401, "rest_not_logged_in", "You are not currently logged in."));
+    }
+    let u = id.and_then(|i| app.get_user(i)).ok_or_else(|| err(404, "rest_user_invalid_id", "Invalid user ID."))?;
+    let own = u.id == current_user_id();
+    if !own && !app.current_user_can("list_users") && app.user_post_count(u.id) == 0 {
+        return Err(forbidden("Sorry, you are not allowed to list users."));
+    }
+    ok(user_json(app, &u, (r.edit_context() || me) && (own || app.current_user_can("edit_users"))))
+}
+
+fn role_param(r: &RestReq) -> Option<String> {
+    match r.params.get("roles") {
+        Some(Value::Array(a)) => a.first().and_then(|v| v.as_str()).map(String::from),
+        Some(Value::String(s)) => s.split(',').next().map(|x| x.trim().to_string()),
+        _ => None,
+    }
+}
+
+fn create_user(app: &App, r: &RestReq) -> Result {
+    if !app.current_user_can("create_users") {
+        return Err(forbidden("Sorry, you are not allowed to create new users."));
+    }
+    let role = role_param(r).filter(|r| !r.is_empty()).unwrap_or_else(|| app.opt("default_role"));
+    if !app.role_names().iter().any(|(k, _)| *k == role) {
+        return Err(err(400, "rest_user_invalid_role", "Sorry, you are not allowed to give users that role."));
+    }
+    let id = app
+        .insert_user(&r.s("username").unwrap_or_default(), &r.s("email").unwrap_or_default(), &r.s("password").unwrap_or_default(), &role, &r.s("name").unwrap_or_default())
+        .map_err(|e| err(400, "existing_user_login", &e))?;
+    for k in ["first_name", "last_name", "nickname", "description"] {
+        if let Some(v) = r.s(k) {
+            app.set_user_meta(id, k, &v);
+        }
+    }
+    created(user_json(app, &app.get_user(id).unwrap_or_default(), true))
+}
+
+fn update_user(app: &App, r: &RestReq, id: Option<i64>) -> Result {
+    let u = id.and_then(|i| app.get_user(i)).ok_or_else(|| err(404, "rest_user_invalid_id", "Invalid user ID."))?;
+    if !app.user_can(current_user_id(), "edit_user", Some(u.id)) {
+        return Err(forbidden("Sorry, you are not allowed to edit this user."));
+    }
+    if let Some(role) = role_param(r) {
+        if !app.current_user_can("promote_users") || u.id == current_user_id() {
+            return Err(forbidden("Sorry, you are not allowed to edit roles of this user."));
+        }
+        app.set_user_role(u.id, &role);
+    }
+    app.update_user_fields(u.id, r.s("email").as_deref(), r.s("url").as_deref(), r.s("name").as_deref(), r.s("password").as_deref()).map_err(|e| err(400, "rest_user_invalid", &e))?;
+    for k in ["first_name", "last_name", "nickname", "description"] {
+        if let Some(v) = r.s(k) {
+            app.set_user_meta(u.id, k, &v);
+        }
+    }
+    ok(user_json(app, &app.get_user(u.id).unwrap_or_default(), true))
+}
+
+fn delete_user(app: &App, r: &RestReq, id: Option<i64>) -> Result {
+    let u = id.and_then(|i| app.get_user(i)).ok_or_else(|| err(404, "rest_user_invalid_id", "Invalid user ID."))?;
+    if !app.current_user_can("delete_users") {
+        return Err(forbidden("Sorry, you are not allowed to delete this user."));
+    }
+    if r.b("force") != Some(true) {
+        return Err(err(501, "rest_trash_not_supported", "Users do not support trashing. Set 'force=true' to delete."));
+    }
+    let previous = user_json(app, &u, true);
+    app.delete_user(u.id, r.i("reassign"));
+    ok(json!({"deleted": true, "previous": previous}))
+}

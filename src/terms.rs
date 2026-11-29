@@ -1,0 +1,310 @@
+//! Taxonomies and terms: categories, tags and custom taxonomies (taxonomy.php).
+
+use crate::app::App;
+use crate::db::{params, MetaType, Row, Val};
+use crate::hooks;
+use crate::util;
+use serde::Serialize;
+use serde_json::json;
+
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct Term {
+    pub term_id: i64,
+    pub name: String,
+    pub slug: String,
+    pub term_group: i64,
+    pub term_taxonomy_id: i64,
+    pub taxonomy: String,
+    pub description: String,
+    pub parent: i64,
+    pub count: i64,
+}
+
+const SELECT: &str = "SELECT t.term_id, t.name, t.slug, t.term_group, tt.term_taxonomy_id, tt.taxonomy, tt.description, tt.parent, tt.count FROM {terms} t JOIN {term_taxonomy} tt ON tt.term_id=t.term_id";
+
+fn row(r: &Row) -> Term {
+    Term {
+        term_id: r.i64(0),
+        name: r.str(1),
+        slug: r.str(2),
+        term_group: r.i64(3),
+        term_taxonomy_id: r.i64(4),
+        taxonomy: r.str(5),
+        description: r.str(6),
+        parent: r.i64(7),
+        count: r.i64(8),
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct TermQuery {
+    pub hide_empty: bool,
+    pub parent: Option<i64>,
+    pub search: Option<String>,
+    pub include: Vec<i64>,
+    pub slug: Option<String>,
+    pub orderby: String,
+    pub order: String,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+impl App {
+    fn term_query(&self, sql: &str, p: &[Val]) -> Vec<Term> {
+        self.db.rows(sql, p).iter().map(row).collect()
+    }
+
+    pub fn get_term(&self, term_id: i64) -> Option<Term> {
+        self.term_query(&format!("{SELECT} WHERE t.term_id=?1 ORDER BY tt.term_taxonomy_id LIMIT 1"), &params![term_id]).into_iter().next()
+    }
+
+    pub fn get_term_in(&self, term_id: i64, taxonomy: &str) -> Option<Term> {
+        self.term_query(&format!("{SELECT} WHERE t.term_id=?1 AND tt.taxonomy=?2"), &params![term_id, taxonomy]).into_iter().next()
+    }
+
+    pub fn get_term_by_tt(&self, tt_id: i64) -> Option<Term> {
+        self.term_query(&format!("{SELECT} WHERE tt.term_taxonomy_id=?1"), &params![tt_id]).into_iter().next()
+    }
+
+    /// get_term_by(): `slug`, `name` or `id`.
+    pub fn get_term_by(&self, field: &str, value: &str, taxonomy: &str) -> Option<Term> {
+        let col = match field {
+            "slug" => "t.slug",
+            "name" => "t.name",
+            "id" | "term_id" => return value.parse().ok().and_then(|id| self.get_term_in(id, taxonomy)),
+            _ => return None,
+        };
+        self.term_query(&format!("{SELECT} WHERE LOWER({col})=LOWER(?1) AND tt.taxonomy=?2 ORDER BY t.term_id LIMIT 1"), &params![value, taxonomy]).into_iter().next()
+    }
+
+    /// get_terms()
+    pub fn get_terms(&self, taxonomy: &str, q: &TermQuery) -> (Vec<Term>, i64) {
+        let mut terms = self.term_query(&format!("{SELECT} WHERE tt.taxonomy=?1"), &params![taxonomy]);
+        if q.hide_empty {
+            terms.retain(|t| t.count > 0);
+        }
+        if let Some(p) = q.parent {
+            terms.retain(|t| t.parent == p);
+        }
+        if let Some(s) = q.search.as_ref().filter(|s| !s.is_empty()) {
+            let s = s.to_lowercase();
+            terms.retain(|t| t.name.to_lowercase().contains(&s) || t.slug.contains(&s));
+        }
+        if !q.include.is_empty() {
+            terms.retain(|t| q.include.contains(&t.term_id));
+        }
+        if let Some(s) = &q.slug {
+            terms.retain(|t| &t.slug == s);
+        }
+        match q.orderby.as_str() {
+            "count" => terms.sort_by_key(|t| t.count),
+            "id" | "term_id" => terms.sort_by_key(|t| t.term_id),
+            "slug" => terms.sort_by(|a, b| a.slug.cmp(&b.slug)),
+            _ => terms.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+        }
+        if q.order.eq_ignore_ascii_case("desc") {
+            terms.reverse();
+        }
+        let total = terms.len() as i64;
+        let limit = if q.limit <= 0 { usize::MAX } else { q.limit as usize };
+        (terms.into_iter().skip(q.offset.max(0) as usize).take(limit).collect(), total)
+    }
+
+    /// Terms ordered as a tree (parents first, children indented) for admin lists.
+    pub fn terms_tree(&self, taxonomy: &str) -> Vec<(usize, Term)> {
+        let (all, _) = self.get_terms(taxonomy, &TermQuery::default());
+        fn walk(all: &[Term], parent: i64, depth: usize, out: &mut Vec<(usize, Term)>) {
+            for t in all.iter().filter(|t| t.parent == parent) {
+                out.push((depth, t.clone()));
+                if depth < 10 {
+                    walk(all, t.term_id, depth + 1, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&all, 0, 0, &mut out);
+        // Orphans whose parent is gone.
+        for t in &all {
+            if !out.iter().any(|(_, o)| o.term_id == t.term_id) {
+                out.push((0, t.clone()));
+            }
+        }
+        out
+    }
+
+    /// wp_insert_term()
+    pub fn insert_term(&self, name: &str, taxonomy: &str, slug: &str, description: &str, parent: i64) -> Result<Term, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A name is required for this term.".into());
+        }
+        if self.taxonomy(taxonomy).is_none() {
+            return Err("Invalid taxonomy.".into());
+        }
+        if let Some(existing) = self.get_term_by("name", name, taxonomy) {
+            if existing.parent == parent {
+                return Err(format!("A term with the name provided already exists in this taxonomy.|{}", existing.term_id));
+            }
+        }
+        let base = util::sanitize_title(if slug.is_empty() { name } else { slug });
+        let mut s = base.clone();
+        let mut n = 2;
+        while self.get_term_by("slug", &s, taxonomy).is_some() {
+            s = format!("{base}-{n}");
+            n += 1;
+        }
+        let term_id = self.db.insert("INSERT INTO {terms} (name, slug) VALUES (?1, ?2)", &params![name, s]).map_err(|e| e.to_string())?;
+        self.db
+            .insert("INSERT INTO {term_taxonomy} (term_id, taxonomy, description, parent, count) VALUES (?1,?2,?3,?4,0)", &params![term_id, taxonomy, description, parent])
+            .map_err(|e| e.to_string())?;
+        hooks::do_action(self, "created_term", &[json!(term_id), json!(taxonomy)]);
+        hooks::do_action(self, &format!("created_{taxonomy}"), &[json!(term_id)]);
+        self.get_term_in(term_id, taxonomy).ok_or_else(|| "Could not insert term.".into())
+    }
+
+    pub fn update_term(&self, term_id: i64, taxonomy: &str, name: Option<&str>, slug: Option<&str>, description: Option<&str>, parent: Option<i64>) -> Result<Term, String> {
+        let t = self.get_term_in(term_id, taxonomy).ok_or("Term does not exist.")?;
+        let name = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or(t.name.clone());
+        let mut new_slug = slug.map(util::sanitize_title).filter(|s| !s.is_empty()).unwrap_or(t.slug.clone());
+        if new_slug != t.slug && self.get_term_by("slug", &new_slug, taxonomy).is_some() {
+            return Err(format!("The slug “{new_slug}” is already in use by another term."));
+        }
+        if new_slug.is_empty() {
+            new_slug = util::sanitize_title(&name);
+        }
+        let parent = parent.unwrap_or(t.parent);
+        if parent == term_id {
+            return Err("A term cannot be its own parent.".into());
+        }
+        let _ = self.db.execute("UPDATE {terms} SET name=?1, slug=?2 WHERE term_id=?3", &params![name, new_slug, term_id]);
+        let _ = self.db.execute(
+            "UPDATE {term_taxonomy} SET description=?1, parent=?2 WHERE term_id=?3 AND taxonomy=?4",
+            &params![description.unwrap_or(&t.description), parent, term_id, taxonomy],
+        );
+        hooks::do_action(self, "edited_term", &[json!(term_id), json!(taxonomy)]);
+        self.get_term_in(term_id, taxonomy).ok_or_else(|| "Term vanished.".into())
+    }
+
+    /// wp_delete_term(): posts left without a category get the default one.
+    pub fn delete_term(&self, term_id: i64, taxonomy: &str) -> Result<(), String> {
+        let t = self.get_term_in(term_id, taxonomy).ok_or("Term does not exist.")?;
+        if taxonomy == "category" && term_id == self.opt_i64("default_category", 1) {
+            return Err("The default category cannot be deleted.".into());
+        }
+        let objects: Vec<i64> = self.db.col_i64("SELECT object_id FROM {term_relationships} WHERE term_taxonomy_id=?1", &params![t.term_taxonomy_id]);
+        let _ = self.db.execute("DELETE FROM {term_relationships} WHERE term_taxonomy_id=?1", &params![t.term_taxonomy_id]);
+        let _ = self.db.execute("UPDATE {term_taxonomy} SET parent=?1 WHERE parent=?2 AND taxonomy=?3", &params![t.parent, term_id, taxonomy]);
+        let _ = self.db.execute("DELETE FROM {term_taxonomy} WHERE term_taxonomy_id=?1", &params![t.term_taxonomy_id]);
+        let still_used = self.db.query_i64("SELECT COUNT(*) FROM {term_taxonomy} WHERE term_id=?1", &params![term_id]);
+        if still_used == 0 {
+            let _ = self.db.execute("DELETE FROM {terms} WHERE term_id=?1", &params![term_id]);
+            self.db.delete_all_meta(MetaType::Term, term_id);
+        }
+        if taxonomy == "category" {
+            let def = self.opt_i64("default_category", 1);
+            for o in objects {
+                if self.object_terms(o, "category").is_empty() {
+                    self.set_object_terms(o, "category", &[def]);
+                }
+            }
+        }
+        hooks::do_action(self, "delete_term", &[json!(term_id), json!(taxonomy)]);
+        Ok(())
+    }
+
+    pub fn object_terms(&self, object_id: i64, taxonomy: &str) -> Vec<Term> {
+        self.term_query(
+            &format!("{SELECT} JOIN {{term_relationships}} tr ON tr.term_taxonomy_id=tt.term_taxonomy_id WHERE tr.object_id=?1 AND tt.taxonomy=?2 ORDER BY t.name"),
+            &params![object_id, taxonomy],
+        )
+    }
+
+    pub fn object_tt_ids(&self, object_id: i64) -> Vec<i64> {
+        self.db.col_i64("SELECT term_taxonomy_id FROM {term_relationships} WHERE object_id=?1", &params![object_id])
+    }
+
+    /// wp_set_object_terms() with term ids (replaces the current set).
+    pub fn set_object_terms(&self, object_id: i64, taxonomy: &str, term_ids: &[i64]) {
+        let old: Vec<i64> = self.object_terms(object_id, taxonomy).iter().map(|t| t.term_taxonomy_id).collect();
+        let _ = self.db.execute(
+            "DELETE FROM {term_relationships} WHERE object_id=?1 AND term_taxonomy_id IN (SELECT term_taxonomy_id FROM {term_taxonomy} WHERE taxonomy=?2)",
+            &params![object_id, taxonomy],
+        );
+        let mut new = Vec::new();
+        for id in term_ids {
+            if let Some(t) = self.get_term_in(*id, taxonomy) {
+                if self.db.query_i64("SELECT COUNT(*) FROM {term_relationships} WHERE object_id=?1 AND term_taxonomy_id=?2", &params![object_id, t.term_taxonomy_id]) == 0 {
+                    let _ = self.db.execute("INSERT INTO {term_relationships} (object_id, term_taxonomy_id, term_order) VALUES (?1, ?2, 0)", &params![object_id, t.term_taxonomy_id]);
+                }
+                new.push(t.term_taxonomy_id);
+            }
+        }
+        for tt in old.iter().chain(new.iter()) {
+            self.update_term_count(*tt);
+        }
+        hooks::do_action(self, "set_object_terms", &[json!(object_id), json!(term_ids), json!(taxonomy)]);
+    }
+
+    /// Tag-style input: names separated by commas, created when missing.
+    pub fn term_ids_from_names(&self, names: &str, taxonomy: &str) -> Vec<i64> {
+        names
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .filter_map(|n| self.get_term_by("name", n, taxonomy).or_else(|| self.insert_term(n, taxonomy, "", "", 0).ok()).map(|t| t.term_id))
+            .collect()
+    }
+
+    /// _update_post_term_count(): published objects only.
+    pub fn update_term_count(&self, tt_id: i64) {
+        let n = self.db.query_i64(
+            "SELECT COUNT(*) FROM {term_relationships} tr JOIN {posts} p ON p.ID=tr.object_id WHERE tr.term_taxonomy_id=?1 AND p.post_status='publish'",
+            &params![tt_id],
+        );
+        let _ = self.db.execute("UPDATE {term_taxonomy} SET count=?1 WHERE term_taxonomy_id=?2", &params![n, tt_id]);
+    }
+
+    pub fn recount_all_terms(&self) {
+        let ids: Vec<i64> = self.db.col_i64("SELECT term_taxonomy_id FROM {term_taxonomy}", &[]);
+        for id in ids {
+            self.update_term_count(id);
+        }
+    }
+
+    /// get_term_link()
+    pub fn term_link(&self, t: &Term) -> String {
+        let pretty = !self.opt("permalink_structure").is_empty();
+        let tax = self.taxonomy(&t.taxonomy);
+        if !pretty {
+            return match t.taxonomy.as_str() {
+                "category" => self.home_url(&format!("/?cat={}", t.term_id)),
+                "post_tag" => self.home_url(&format!("/?tag={}", t.slug)),
+                other => self.home_url(&format!("/?{other}={}", t.slug)),
+            };
+        }
+        let base = match t.taxonomy.as_str() {
+            "category" => {
+                let b = self.opt("category_base");
+                if b.is_empty() { "category".to_string() } else { b.trim_matches('/').to_string() }
+            }
+            "post_tag" => {
+                let b = self.opt("tag_base");
+                if b.is_empty() { "tag".to_string() } else { b.trim_matches('/').to_string() }
+            }
+            _ => tax.map(|x| x.rewrite_slug).unwrap_or_else(|| t.taxonomy.clone()),
+        };
+        // Hierarchical terms include their ancestors' slugs.
+        let mut slugs = vec![t.slug.clone()];
+        let mut parent = t.parent;
+        while parent > 0 && slugs.len() < 10 {
+            match self.get_term_in(parent, &t.taxonomy) {
+                Some(p) => {
+                    slugs.insert(0, p.slug.clone());
+                    parent = p.parent;
+                }
+                None => break,
+            }
+        }
+        self.home_url(&format!("/{base}/{}/", slugs.join("/")))
+    }
+}

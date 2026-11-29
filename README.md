@@ -1,0 +1,256 @@
+# RustPress — fast, AI-native publishing in Rust
+
+A publishing core written in Rust: posts and pages, a template hierarchy, hooks (actions and
+filters), roles and capabilities, a REST API and admin screens — with a plugin system that
+accepts plugins in **any language** (WebAssembly, PHP, JavaScript, Python, or any HTTP service),
+and **AI agents built into the admin** that build themes, plugins and content behind approvals.
+
+The database layout is WordPress's own, so an existing WordPress database can be used as-is.
+
+## Quick start
+
+```sh
+cargo build --release
+./target/release/rp serve --root mysite          # then open http://127.0.0.1:8080/rp-admin/install
+# or install from the command line:
+./target/release/rp install --root mysite --url http://127.0.0.1:8080 \
+    --title "My Site" --user admin --password 'choose-a-password' --email you@example.com
+./target/release/rp serve --root mysite
+```
+
+`npm run build` compiles the server and exports a static demo site to `dist/`.
+
+### Commands
+
+| command | what it does |
+|---------|--------------|
+| `rp serve [--listen ADDR]` | run the site (front end, `/rp-admin/`, `/rp-login`, `/rp-json/`) |
+| `rp install --url … --title … --user … --password … --email …` | the five-minute install, from the shell |
+| `rp export DIR` | write the public site as static HTML (needs pretty permalinks) |
+| `rp demo DIR` | build a throwaway demo site and export it |
+| `rp plugin list \| activate SLUG \| deactivate SLUG` | manage plugins |
+| `rp option get NAME \| set NAME VALUE` | read or change a setting |
+| `rp user create LOGIN EMAIL PASSWORD [ROLE]` | add a user |
+| `rp mcp --user ID [--abilities site,content,code,deploy]` | the site's AI tools as an MCP server (stdio) |
+
+The site folder (`--root`, `$RP_ROOT`, or the current folder) holds `rp-config.toml` (created
+on first run with fresh secret keys), `rp-content/` (themes, plugins, uploads, AI workspace) and
+`sdk/`. Sites made before the rename keep working: `rp-config.toml` is still read, and the
+`content_dir` it names is used.
+
+### Addresses
+
+| what | URL |
+|------|-----|
+| admin | `/rp-admin/` — clean screen names: `/rp-admin/themes`, `/rp-admin/posts`, `/rp-admin/settings/reading`, `/rp-admin/ai` … |
+| log in | `/rp-login` |
+| REST API | `/rp-json/` (`wp/v2` routes keep their standard shapes; `/wp-json/` also answers, for existing API clients) |
+| files | `/rp-content/…` (`/wp-content/…` links in old content still resolve) |
+| sitemap, comments, cron | `/sitemap.xml`, `/rp-comments`, `/rp-cron` |
+
+Old `/wp-admin/*.php` and `/wp-login.php` links redirect to the new addresses.
+
+## Databases
+
+Set `database_url` in `rp-config.toml`, or `$RP_DATABASE_URL`:
+
+| database | `database_url` |
+|----------|----------------|
+| SQLite (default) | `sqlite://rp-content/database.sqlite` |
+| MySQL | `mysql://user:password@127.0.0.1:3306/wordpress` |
+| MariaDB | `mariadb://user:password@127.0.0.1:3306/wordpress` |
+| PostgreSQL | `postgres://user:password@127.0.0.1:5432/wordpress` |
+
+On MySQL/MariaDB the tables are WordPress's own (`wp_posts`, `wp_options`…, DATETIME columns,
+utf8mb4), so **an existing WordPress database can be used directly**: WordPress password hashes
+(`$wp$` bcrypt, phpass and md5) verify, PHP-serialized roles and options are read, and structured
+values are written back in PHP's serialized format so PHP WordPress keeps reading the database too.
+`table_prefix` in `rp-config.toml` matches `$table_prefix`.
+
+All four were tested with the same 76 end-to-end checks (SQLite, MySQL 8.0, MariaDB 11.8,
+PostgreSQL 16), plus a two-way test against a database installed by PHP WordPress.
+
+## What's included
+
+* **Content**: posts, pages (hierarchical), attachments, revisions (25 kept), sticky posts,
+  password-protected and private posts, scheduled posts (published on time), trash and restore,
+  custom fields, custom post types and taxonomies (from plugins).
+* **Taxonomies**: categories (hierarchical), tags, custom taxonomies; counts; term links.
+* **Comments**: threaded, moderation rules (manual approval, previously-approved authors,
+  registration required, closing old posts), spam/trash, comment feeds.
+* **Users**: the five roles with WordPress's capabilities and meta-capability mapping, profiles,
+  application passwords, server-side login sessions, nonces, password reset, registration.
+* **Front end**: pretty permalinks (all WordPress structure tags) and plain links, archives by
+  category, tag, author, date and post type, search, pagination, RSS 2 feeds, XML sitemaps,
+  robots.txt, `the_content` pipeline (blocks → texturize → autop → shortcodes).
+* **Blocks and shortcodes**: block-comment parsing with dynamic blocks (`core/latest-posts`,
+  `core/categories`, `core/search`…), shortcodes `[gallery]`, `[caption]`, `[audio]`, `[video]`,
+  plus any registered by plugins.
+* **Menus and widgets**: Appearance › Menus (pages, posts, categories, tags and custom links,
+  nested items, theme locations) and Appearance › Widgets (block widgets: search, recent posts,
+  recent comments, archives, categories, tag cloud, text, HTML). Stored exactly like WordPress
+  (`nav_menu` terms and `nav_menu_item` posts; `sidebars_widgets` and `widget_block`).
+* **Themes**: `style.css` header, Jinja-style HTML templates, the template hierarchy, child
+  themes. Bundled: *Twenty Rust* and its dark child theme.
+* **Admin** (`/rp-admin/`): dashboard, posts/pages lists with bulk actions, a block editor
+  (paragraph, heading, list, quote, image, code, shortcode, HTML, plus a code editor), media
+  library and uploads, comments moderation, categories/tags, users, profile and application
+  passwords, themes, plugins, all settings screens, Site Health with a hooks inspector, and
+  pages added by plugins. Interactions run on Alpine.js (bundled, no CDN) talking to
+  `/rp-admin/ajax`: uploads with progress bars and drag and drop, plugin installs with
+  progress, activating plugins, moderating comments, trashing posts (with undo), Quick Draft and
+  adding categories without reloading. Every screen still works with JavaScript off. Plugins can
+  add their own `wp_ajax_{action}` / `wp_ajax_nopriv_{action}` handlers.
+* **REST API** (`/rp-json/`): `wp/v2` posts, pages, media, custom post types, revisions,
+  categories, tags, custom taxonomies, comments, users, settings, types, taxonomies, statuses,
+  search, plugins, themes — with WordPress's parameters, response fields, `_embed`, `_fields`,
+  `_envelope` and `X-WP-Total` headers. Auth: cookie + `X-WP-Nonce`, application passwords
+  (Basic), plugin tokens (Bearer).
+
+## AI agents
+
+**AI** in the admin menu: a chat where agents build themes, plugins and content for the site.
+
+* **Providers** (AI › Agents): Claude, OpenAI, Gemini, any OpenAI-compatible endpoint
+  (OpenRouter, Groq, Ollama and LM Studio for local models), or **Claude Code** installed on the
+  server — no API key, it uses its own login. Keys are stored encrypted with the site's secret key
+  and never shown again. Each agent picks a model and an optional fallback model.
+* **Agents** get abilities: *read the site*, *write content*, *build themes & plugins*,
+  *propose installs*. Ready-made: Site Builder, Theme Designer, Plugin Developer, Content
+  Writer, WordPress Migrator.
+* **Chat** shows every step: the tools an agent calls, their results, and approval cards.
+  Upload a WordPress theme or plugin `.zip` and an agent can study it and rebuild it natively.
+
+Guard rails:
+
+* Only administrators run agents, and an agent never has more rights than the person using it.
+* Agents write only in `rp-content/ai-workspace/<project>/` (checked paths, text files only,
+  size limits). There is no tool for configuration, raw SQL, users, secrets or other plugins'
+  files; core is compiled Rust.
+* Anything that changes the live site — installing, activating, editing or publishing content —
+  is a **change** a person approves after seeing the diff. Applying keeps a snapshot, so every
+  change can be **rolled back** (AI › Changes).
+* Workspace themes can be **previewed** privately (only administrators see the preview).
+* Uploaded files, posts and comments are treated as data, never as instructions.
+* Every tool call goes to an audit log (`rp-content/ai/audit.log`, shown under AI › Changes);
+  a daily token limit stops runaway agents.
+
+Claude Code and other MCP clients reach the same guarded tools through `rp mcp`: chats started
+with Claude Code run it with its built-in shell and file tools turned off, and without the server
+owner's personal Claude Code setup. Gemini CLI and Codex CLI work the same way (beta).
+
+Working as a team:
+
+* **Teammates.** Agents see each other and hand sub-tasks over (`ask_agent`), up to two levels
+  deep, without loops. The chat links each hand-off. Ready-made roles include a **Product Owner**
+  (shapes features, asks you the questions that matter, writes acceptance criteria), a **Security
+  Reviewer** and a **QA Tester** (read-only). When reviewers exist, builders must get their review
+  before proposing an install.
+* **Questions.** Agents ask you for choices (one marked *Recommended*, e.g. which language a plugin
+  should be written in), information or permission, then wait for your answer.
+* **Checks.** `check_project` lints PHP, JavaScript, JSON and templates and scans for XSS,
+  injection, shell use, unsafe deserialization, hard-coded secrets, missing permissions and
+  oversized files. An install with errors or high findings can't be proposed.
+* **Docs.** Every project carries a compressed `AGENTS.md` (files, hooks, data, permissions,
+  decisions, changelog) kept up to date, so the next agent or developer understands it.
+* **Live.** Replies stream in; an activity line shows what the agent is doing (thinking summary,
+  the tool it runs, the teammate it waits for). Browser notifications (opt-in) call you back when
+  an agent needs you or finishes while you are on another tab.
+
+## Safety nets
+
+* **Plugin permissions.** A plugin declares what it needs (`Permissions: content:read, options`
+  header, or `"permissions"` in `plugin.json`): `content:read`, `content:write`, `options`,
+  `users`, `site`. Without them it can only use its own options, public settings and its own REST
+  routes. Plugins that declare nothing keep full access and are labelled so. WebAssembly plugins
+  are fully sandboxed; process and HTTP plugins still run as programs on the server.
+* **Auto-rollback.** After a change goes live, the site is checked; if a page fails, or the site
+  answers with server errors three times within 15 minutes, the change is rolled back by itself.
+* **Safe mode.** `/rp-admin/safe-mode?on=1` turns plugins off and uses the default theme for you
+  only; `rp serve --safe-mode` (or `safe_mode = true`) does it for everyone.
+
+## Moving themes and plugins
+
+* **Export:** Themes and Plugins screens have *Export* per item and *Export all*; AI › Changes
+  downloads workspace projects. `rp theme export SLUG`, `rp plugin export SLUG`, `rp backup`.
+* **Install:** Appearance › Add New Theme, Plugins › Add New Plugin, or
+  `rp theme install FILE.zip`, `rp plugin install FILE.zip` (`--replace`, `--activate`).
+* **From WordPress:** theme zips convert on upload (`--convert` on the command line). Block themes
+  convert fully — `theme.json` styles and fonts, templates, parts, patterns, query loops,
+  navigation; classic PHP themes keep their stylesheet and assets on starter templates. Each
+  conversion writes `CONVERSION.md` with what was left out; an agent can refine the rest
+  (`convert_import`).
+
+## Plugins in any language
+
+A plugin is a folder in `rp-content/plugins/`. Every runtime speaks the same JSON protocol
+(`sdk/PROTOCOL.md`): the core sends `{"kind","hook","args","context"}` and the plugin answers
+`{"result","output","error"}`.
+
+| runtime | how it runs | good for |
+|---------|-------------|----------|
+| `wasm` | WebAssembly module inside the core (wasmtime, sandboxed, fuel-limited, fresh instance per call) | Rust, C, Zig, AssemblyScript… |
+| `stdio` | a program started per request: JSON on stdin, JSON on stdout | PHP, Python, Node, Ruby, binaries |
+| `http` | a long-running service; an external `url`, or a `serve` command the core starts | busy plugins, any web stack |
+
+**Installing:** Plugins › Add New Plugin uploads a `.zip` (or a single `.php` file), unpacks it
+safely into `rp-content/plugins/` and can activate it straight away; `POST /rp-json/wp/v2/plugins`
+does the same (multipart field `pluginzip`, `status=active`). Set `disallow_file_mods = true` in
+`rp-config.toml` to turn installing and removing off. Large WordPress plugins built on WordPress
+internals (WooCommerce, Yoast, Elementor) install but won't activate; the installer says so.
+
+**Speed:** a plugin is only called for the hooks, shortcodes and routes it registered. PHP plugins
+are kept running in the background (PHP's built-in server, started once and restarted if it
+dies), so a call costs a couple of milliseconds instead of starting PHP each time. Set
+`RP_PHP_PER_CALL=1` to go back to one PHP process per call. RustPress picks a real PHP program
+on its own and skips wrapper scripts (some dev tools run `php` inside a container, where a
+background server can't be reached); set `php_binary = "/usr/bin/php"` in `rp-config.toml` or
+`RP_PHP` to choose one. Plugin services stop with the server, even if it is killed.
+
+**PHP plugins work the classic way.** A folder with a PHP file carrying a `Plugin Name:` header
+needs no manifest; the PHP SDK is prepended automatically and provides `add_filter`,
+`add_action`, `add_shortcode`, `register_rest_route`, `register_post_type`,
+`register_taxonomy`, `register_block_type`, `add_menu_page`/`add_options_page`, `get_option`,
+`update_option`, `get_posts`, `esc_html` & co., `WP_REST_Request`/`WP_REST_Response`/`WP_Error`.
+
+```php
+<?php
+/**
+ * Plugin Name: Thanks
+ */
+add_filter( 'the_content', function ( $content ) {
+    return $content . '<p>Thanks for reading!</p>';
+} );
+```
+
+Other languages add a `plugin.json`:
+
+```json
+{ "name": "My Plugin", "runtime": "stdio", "entry": "main.py" }
+```
+
+SDKs (written to `sdk/` beside `rp-config.toml`): PHP, JavaScript (Node), Python, Rust (WASM).
+Plugins call back into the site with their token: `POST /rp-json/rp/v1/host` with
+`get_option`, `update_option`, `rest`, `apply_filters`, `do_action` or `log`.
+
+Bundled examples: **Hello PHP** (classic PHP: reading time, `[hello]`, footer note, admin notice,
+settings page, REST route), **WebAssembly Hello** (hand-written WAT), **Word Stats** (Node.js
+over HTTP, calls the REST API back), **Simple Books** (custom post type and taxonomy in PHP).
+`examples/plugins/reading-time-wasm` is a Rust plugin built with the Rust SDK
+(`cargo build --release --target wasm32-unknown-unknown`).
+
+## Not in this version
+
+Multisite, the full Gutenberg editor (this one edits flat blocks and opens nested layouts in the
+code editor), image resizing to thumbnail sizes, the Customizer, WXR import/export, translations (English only), XML-RPC, pingbacks/trackbacks, outgoing email (password
+reset links are written to the server log), and running unmodified PHP plugins that rely on
+WordPress internals beyond the SDK's functions.
+
+## Layout
+
+```
+src/            the core (one module per WordPress area: posts, terms, comments, users, auth,
+                hooks, plugins, themes, frontend, feed, rest/, admin/, db, install…)
+bundled/        default theme, example plugins and SDKs (embedded in the binary)
+examples/       a Rust → WebAssembly plugin
+```

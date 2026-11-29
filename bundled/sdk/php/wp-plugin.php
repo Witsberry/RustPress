@@ -1,0 +1,829 @@
+<?php
+/**
+ * RustPress plugin SDK for PHP.
+ *
+ * Prepended automatically to PHP plugins (php -d auto_prepend_file=...), so a plugin written
+ * the classic way — add_filter(), add_action(), add_shortcode(), register_rest_route(),
+ * register_post_type(), add_menu_page() — runs against the Rust core unchanged.
+ *
+ * How it works: the core starts PHP with one JSON request (stdin, or the HTTP body when the
+ * plugin is served with `php -S`). The plugin file runs and registers its callbacks; when it
+ * finishes, this SDK runs the callbacks the request asks for and prints one JSON reply.
+ */
+
+if ( defined( 'WP_RS_SDK_LOADED' ) ) {
+	return;
+}
+define( 'WP_RS_SDK_LOADED', true );
+define( 'ABSPATH', __DIR__ . '/' );
+define( 'WPINC', 'wp-includes' );
+if ( ! defined( 'MINUTE_IN_SECONDS' ) ) {
+	define( 'MINUTE_IN_SECONDS', 60 );
+	define( 'HOUR_IN_SECONDS', 3600 );
+	define( 'DAY_IN_SECONDS', 86400 );
+}
+
+$GLOBALS['__wprs'] = array(
+	'filters'     => array(),
+	'shortcodes'  => array(),
+	'routes'      => array(),
+	'post_types'  => array(),
+	'taxonomies'  => array(),
+	'admin_pages' => array(),
+	'blocks'      => array(),
+	'activate'    => array(),
+	'deactivate'  => array(),
+	'actions'     => array(),
+	'options'     => array(),
+);
+
+$__wprs_raw = ( PHP_SAPI === 'cli-server' ) ? file_get_contents( 'php://input' ) : stream_get_contents( STDIN );
+$GLOBALS['__wprs_request'] = json_decode( (string) $__wprs_raw, true ) ?: array( 'kind' => 'describe', 'args' => array(), 'context' => array() );
+unset( $__wprs_raw );
+
+// Anything the plugin prints while loading is discarded; replies are JSON only.
+ob_start();
+
+function __wprs_ctx( $key = null, $default = null ) {
+	$c = $GLOBALS['__wprs_request']['context'] ?? array();
+	if ( null === $key ) {
+		return $c;
+	}
+	$v = $c;
+	foreach ( explode( '.', $key ) as $k ) {
+		if ( ! is_array( $v ) || ! array_key_exists( $k, $v ) ) {
+			return $default;
+		}
+		$v = $v[ $k ];
+	}
+	return $v;
+}
+
+/* ------------------------------------------------------------------ scheduled events (wp-cron) */
+
+/** Run `$hook` (an action) every `$recurrence` (hourly, twicedaily, daily, weekly) from `$timestamp`. */
+function wp_schedule_event( $timestamp, $recurrence, $hook, $args = array(), $wp_error = false ) {
+	$r = __wprs_host( array( 'op' => 'cron_schedule', 'timestamp' => (int) $timestamp, 'recurrence' => $recurrence, 'hook' => $hook, 'args' => array_values( (array) $args ) ) );
+	return ! empty( $r['ok'] ) ? true : ( $wp_error ? new WP_Error( 'schedule_event_false', $r['error'] ?? 'Could not schedule the event.' ) : false );
+}
+
+/** Run `$hook` once at `$timestamp`. */
+function wp_schedule_single_event( $timestamp, $hook, $args = array(), $wp_error = false ) {
+	$r = __wprs_host( array( 'op' => 'cron_schedule', 'timestamp' => (int) $timestamp, 'hook' => $hook, 'args' => array_values( (array) $args ) ) );
+	return ! empty( $r['ok'] ) ? true : ( $wp_error ? new WP_Error( 'schedule_event_false', $r['error'] ?? 'Could not schedule the event.' ) : false );
+}
+
+/** Timestamp of the next run of `$hook` with these args, or false. */
+function wp_next_scheduled( $hook, $args = array() ) {
+	$r = __wprs_host( array( 'op' => 'cron_next', 'hook' => $hook, 'args' => array_values( (array) $args ) ) );
+	return isset( $r['value'] ) && null !== $r['value'] ? (int) $r['value'] : false;
+}
+
+function wp_unschedule_event( $timestamp, $hook, $args = array() ) {
+	$r = __wprs_host( array( 'op' => 'cron_unschedule', 'timestamp' => (int) $timestamp, 'hook' => $hook, 'args' => array_values( (array) $args ) ) );
+	return ! empty( $r['ok'] );
+}
+
+/** Remove every scheduled `$hook` event (with these args; all of them when `$args` is null). */
+function wp_clear_scheduled_hook( $hook, $args = null ) {
+	$r = __wprs_host( array( 'op' => 'cron_clear', 'hook' => $hook, 'args' => null === $args ? null : array_values( (array) $args ) ) );
+	return (int) ( $r['value'] ?? 0 );
+}
+
+function wp_unschedule_hook( $hook ) {
+	return wp_clear_scheduled_hook( $hook, null );
+}
+
+function wp_get_schedules() {
+	$r = __wprs_host( array( 'op' => 'cron_schedules' ) );
+	return $r['value'] ?? array();
+}
+
+/* ------------------------------------------------------------------ hooks */
+
+function add_filter( $hook, $callback, $priority = 10, $accepted_args = 1 ) {
+	$GLOBALS['__wprs']['filters'][ $hook ][] = array( 'cb' => $callback, 'priority' => (int) $priority, 'args' => (int) $accepted_args, 'type' => 'filter' );
+	return true;
+}
+
+function add_action( $hook, $callback, $priority = 10, $accepted_args = 1 ) {
+	$GLOBALS['__wprs']['filters'][ $hook ][] = array( 'cb' => $callback, 'priority' => (int) $priority, 'args' => (int) $accepted_args, 'type' => 'action' );
+	return true;
+}
+
+function remove_filter( $hook, $callback, $priority = 10 ) {
+	if ( empty( $GLOBALS['__wprs']['filters'][ $hook ] ) ) {
+		return false;
+	}
+	foreach ( $GLOBALS['__wprs']['filters'][ $hook ] as $i => $h ) {
+		if ( $h['cb'] === $callback && $h['priority'] === (int) $priority ) {
+			unset( $GLOBALS['__wprs']['filters'][ $hook ][ $i ] );
+			return true;
+		}
+	}
+	return false;
+}
+
+function remove_action( $hook, $callback, $priority = 10 ) {
+	return remove_filter( $hook, $callback, $priority );
+}
+
+function has_filter( $hook, $callback = false ) {
+	return ! empty( $GLOBALS['__wprs']['filters'][ $hook ] );
+}
+
+function has_action( $hook, $callback = false ) {
+	return has_filter( $hook, $callback );
+}
+
+function __wprs_sorted( $hook ) {
+	$list = $GLOBALS['__wprs']['filters'][ $hook ] ?? array();
+	usort( $list, function ( $a, $b ) {
+		return $a['priority'] <=> $b['priority'];
+	} );
+	return $list;
+}
+
+/**
+ * Runs this plugin's own callbacks. To run a hook across the whole site (core and every
+ * plugin) use wp_rs_apply_filters() / wp_rs_do_action().
+ */
+function apply_filters( $hook, $value, ...$args ) {
+	foreach ( __wprs_sorted( $hook ) as $h ) {
+		$value = call_user_func_array( $h['cb'], array_slice( array_merge( array( $value ), $args ), 0, max( 1, $h['args'] ) ) );
+	}
+	return $value;
+}
+
+function wp_rs_apply_filters( $hook, $value, ...$args ) {
+	$r = __wprs_host( array( 'op' => 'apply_filters', 'hook' => $hook, 'value' => $value, 'args' => $args ) );
+	return ( is_array( $r ) && array_key_exists( 'value', $r ) ) ? $r['value'] : $value;
+}
+
+function wp_rs_do_action( $hook, ...$args ) {
+	$r = __wprs_host( array( 'op' => 'do_action', 'hook' => $hook, 'args' => $args ) );
+	return $r['output'] ?? '';
+}
+
+function do_action( $hook, ...$args ) {
+	foreach ( __wprs_sorted( $hook ) as $h ) {
+		call_user_func_array( $h['cb'], array_slice( $args, 0, max( 0, $h['args'] ) ) );
+	}
+}
+
+function __wprs_is_dispatching() {
+	return ! empty( $GLOBALS['__wprs_dispatching'] );
+}
+
+/* ------------------------------------------------------------------ registrations */
+
+function add_shortcode( $tag, $callback ) {
+	$GLOBALS['__wprs']['shortcodes'][ $tag ] = $callback;
+}
+
+function shortcode_atts( $pairs, $atts, $shortcode = '' ) {
+	$atts = (array) $atts;
+	$out  = array();
+	foreach ( $pairs as $name => $default ) {
+		$out[ $name ] = array_key_exists( $name, $atts ) ? $atts[ $name ] : $default;
+	}
+	return $out;
+}
+
+function register_rest_route( $namespace, $route, $args = array(), $override = false ) {
+	$list = isset( $args['callback'] ) ? array( $args ) : $args;
+	foreach ( $list as $a ) {
+		$methods = $a['methods'] ?? 'GET';
+		if ( is_string( $methods ) ) {
+			$methods = array_map( 'trim', explode( ',', $methods ) );
+		}
+		$GLOBALS['__wprs']['routes'][] = array(
+			'namespace' => trim( $namespace, '/' ),
+			'route'     => '/' . ltrim( $route, '/' ),
+			'methods'   => array_map( 'strtoupper', $methods ),
+			'callback'  => $a['callback'] ?? null,
+			'permission_callback' => $a['permission_callback'] ?? null,
+		);
+	}
+	return true;
+}
+
+function register_post_type( $name, $args = array() ) {
+	$labels = $args['labels'] ?? array();
+	$GLOBALS['__wprs']['post_types'][] = array(
+		'name'         => $name,
+		'label'        => $args['label'] ?? ( $labels['name'] ?? ucfirst( $name ) . 's' ),
+		'singular'     => $labels['singular_name'] ?? ucfirst( $name ),
+		'public'       => (bool) ( $args['public'] ?? false ),
+		'hierarchical' => (bool) ( $args['hierarchical'] ?? false ),
+		'show_ui'      => (bool) ( $args['show_ui'] ?? ( $args['public'] ?? false ) ),
+		'rest_base'    => $args['rest_base'] ?? $name,
+		'supports'     => $args['supports'] ?? array( 'title', 'editor' ),
+		'taxonomies'   => $args['taxonomies'] ?? array(),
+		'has_archive'  => (bool) ( $args['has_archive'] ?? false ),
+		'rewrite_slug' => is_array( $args['rewrite'] ?? null ) ? ( $args['rewrite']['slug'] ?? $name ) : $name,
+		'menu_icon'    => $args['menu_icon'] ?? '',
+	);
+	return (object) array( 'name' => $name );
+}
+
+function register_taxonomy( $name, $object_type, $args = array() ) {
+	$labels = $args['labels'] ?? array();
+	$GLOBALS['__wprs']['taxonomies'][] = array(
+		'name'         => $name,
+		'label'        => $args['label'] ?? ( $labels['name'] ?? ucfirst( $name ) ),
+		'singular'     => $labels['singular_name'] ?? ucfirst( $name ),
+		'object_types' => (array) $object_type,
+		'hierarchical' => (bool) ( $args['hierarchical'] ?? false ),
+		'public'       => (bool) ( $args['public'] ?? true ),
+		'rest_base'    => $args['rest_base'] ?? $name,
+		'rewrite_slug' => is_array( $args['rewrite'] ?? null ) ? ( $args['rewrite']['slug'] ?? $name ) : $name,
+	);
+	return true;
+}
+
+function register_block_type( $name, $args = array() ) {
+	if ( isset( $args['render_callback'] ) ) {
+		$GLOBALS['__wprs']['blocks'][ $name ] = $args['render_callback'];
+	}
+	return true;
+}
+
+function add_menu_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '', $icon = '', $position = null ) {
+	$GLOBALS['__wprs']['admin_pages'][ $menu_slug ] = array( 'slug' => $menu_slug, 'title' => $page_title, 'menu_title' => $menu_title, 'capability' => $capability, 'cb' => $callback );
+	return 'toplevel_page_' . $menu_slug;
+}
+function add_submenu_page( $parent, $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
+	return add_menu_page( $page_title, $menu_title, $capability, $menu_slug, $callback );
+}
+function add_options_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
+	return add_menu_page( $page_title, $menu_title, $capability, $menu_slug, $callback );
+}
+function add_management_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
+	return add_menu_page( $page_title, $menu_title, $capability, $menu_slug, $callback );
+}
+
+function register_activation_hook( $file, $callback ) {
+	$GLOBALS['__wprs']['activate'][] = $callback;
+}
+function register_deactivation_hook( $file, $callback ) {
+	$GLOBALS['__wprs']['deactivate'][] = $callback;
+}
+
+/* ------------------------------------------------------------------ calling the core */
+
+/** One host operation: get_option, update_option, apply_filters, do_action, rest, log. */
+function __wprs_host( $op ) {
+	$base  = __wprs_ctx( 'api.base', getenv( 'WP_RS_API' ) );
+	$token = __wprs_ctx( 'api.token', getenv( 'WP_RS_TOKEN' ) );
+	if ( ! $base || ! $token ) {
+		return null;
+	}
+	$ctx = stream_context_create( array( 'http' => array(
+		'method'        => 'POST',
+		'header'        => "Content-Type: application/json\r\nAuthorization: Bearer " . $token . "\r\n",
+		'content'       => json_encode( $op ),
+		'timeout'       => 10,
+		'ignore_errors' => true,
+	) ) );
+	$res = @file_get_contents( rtrim( $base, '/' ) . '/rp/v1/host', false, $ctx );
+	return false === $res ? null : json_decode( $res, true );
+}
+
+/** Call any REST route of the site, e.g. wp_rs_api('GET', '/wp/v2/posts?per_page=3'). */
+function wp_rs_api( $method, $path, $body = null ) {
+	$r = __wprs_host( array( 'op' => 'rest', 'method' => $method, 'path' => $path, 'body' => $body ) );
+	return $r['data'] ?? null;
+}
+
+function get_option( $name, $default = false ) {
+	if ( array_key_exists( $name, $GLOBALS['__wprs']['options'] ) ) {
+		return $GLOBALS['__wprs']['options'][ $name ];
+	}
+	if ( 'blogname' === $name ) {
+		return __wprs_ctx( 'site.name', $default );
+	}
+	if ( 'blogdescription' === $name ) {
+		return __wprs_ctx( 'site.description', $default );
+	}
+	if ( 'home' === $name ) {
+		return rtrim( __wprs_ctx( 'site.home', '' ), '/' );
+	}
+	if ( 'siteurl' === $name ) {
+		return rtrim( __wprs_ctx( 'site.url', '' ), '/' );
+	}
+	$r = __wprs_host( array( 'op' => 'get_option', 'name' => $name ) );
+	$v = $r['value'] ?? null;
+	if ( null === $v ) {
+		$v = $default;
+	} elseif ( is_string( $v ) && ( '{' === substr( $v, 0, 1 ) || '[' === substr( $v, 0, 1 ) ) ) {
+		$d = json_decode( $v, true );
+		$v = ( null === $d ) ? $v : $d;
+	}
+	$GLOBALS['__wprs']['options'][ $name ] = $v;
+	return $v;
+}
+
+function update_option( $name, $value, $autoload = null ) {
+	$GLOBALS['__wprs']['options'][ $name ] = $value;
+	$r = __wprs_host( array( 'op' => 'update_option', 'name' => $name, 'value' => is_scalar( $value ) ? (string) $value : json_encode( $value ) ) );
+	return ! empty( $r['ok'] );
+}
+function add_option( $name, $value = '' ) {
+	return false === get_option( $name, false ) ? update_option( $name, $value ) : false;
+}
+function delete_option( $name ) {
+	return update_option( $name, '' );
+}
+
+function get_posts( $args = array() ) {
+	$q = array( 'per_page' => $args['numberposts'] ?? $args['posts_per_page'] ?? 5 );
+	if ( ! empty( $args['s'] ) ) {
+		$q['search'] = $args['s'];
+	}
+	$type = $args['post_type'] ?? 'post';
+	$base = 'page' === $type ? 'pages' : ( 'post' === $type ? 'posts' : $type );
+	$list = wp_rs_api( 'GET', '/wp/v2/' . $base . '?' . http_build_query( $q ) );
+	return array_map( '__wprs_post_object', is_array( $list ) ? $list : array() );
+}
+
+function get_post( $id = null ) {
+	if ( null === $id ) {
+		return null;
+	}
+	$p = wp_rs_api( 'GET', '/wp/v2/posts/' . (int) $id );
+	if ( ! is_array( $p ) || isset( $p['code'] ) ) {
+		$p = wp_rs_api( 'GET', '/wp/v2/pages/' . (int) $id );
+	}
+	return ( is_array( $p ) && ! isset( $p['code'] ) ) ? __wprs_post_object( $p ) : null;
+}
+
+function __wprs_post_object( $p ) {
+	return (object) array(
+		'ID'           => $p['id'] ?? 0,
+		'post_title'   => $p['title']['rendered'] ?? '',
+		'post_content' => $p['content']['raw'] ?? ( $p['content']['rendered'] ?? '' ),
+		'post_excerpt' => $p['excerpt']['rendered'] ?? '',
+		'post_name'    => $p['slug'] ?? '',
+		'post_type'    => $p['type'] ?? 'post',
+		'post_status'  => $p['status'] ?? 'publish',
+		'post_date'    => str_replace( 'T', ' ', $p['date'] ?? '' ),
+		'guid'         => $p['link'] ?? '',
+	);
+}
+
+function get_permalink( $post = 0 ) {
+	$p = is_object( $post ) ? $post : get_post( $post );
+	return $p ? $p->guid : '';
+}
+
+/* ------------------------------------------------------------------ context helpers */
+
+function get_current_user_id() {
+	return (int) __wprs_ctx( 'user.id', 0 );
+}
+function is_user_logged_in() {
+	return get_current_user_id() > 0;
+}
+function current_user_can( $capability, ...$args ) {
+	$roles = (array) __wprs_ctx( 'user.roles', array() );
+	if ( in_array( 'administrator', $roles, true ) ) {
+		return true;
+	}
+	$map = array(
+		'editor'      => array( 'read', 'edit_posts', 'publish_posts', 'edit_others_posts', 'edit_pages', 'moderate_comments', 'manage_categories', 'upload_files' ),
+		'author'      => array( 'read', 'edit_posts', 'publish_posts', 'upload_files' ),
+		'contributor' => array( 'read', 'edit_posts' ),
+		'subscriber'  => array( 'read' ),
+	);
+	foreach ( $roles as $r ) {
+		if ( in_array( $capability, $map[ $r ] ?? array(), true ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+function is_admin() {
+	return (bool) __wprs_ctx( 'is_admin', false );
+}
+function home_url( $path = '' ) {
+	return rtrim( __wprs_ctx( 'site.home', '' ), '/' ) . '/' . ltrim( $path, '/' );
+}
+function site_url( $path = '' ) {
+	return rtrim( __wprs_ctx( 'site.url', '' ), '/' ) . '/' . ltrim( $path, '/' );
+}
+function admin_url( $path = '' ) {
+	return site_url( 'rp-admin/' . ltrim( $path, '/' ) );
+}
+function rest_url( $path = '' ) {
+	return rtrim( __wprs_ctx( 'api.base', '' ), '/' ) . '/' . ltrim( $path, '/' );
+}
+function get_bloginfo( $show = '' ) {
+	switch ( $show ) {
+		case 'description':
+			return __wprs_ctx( 'site.description', '' );
+		case 'url':
+		case 'wpurl':
+			return rtrim( __wprs_ctx( 'site.home', '' ), '/' );
+		case 'version':
+			return __wprs_ctx( 'version', '' );
+		case 'language':
+			return __wprs_ctx( 'site.language', 'en-US' );
+		case 'charset':
+			return 'UTF-8';
+		default:
+			return __wprs_ctx( 'site.name', '' );
+	}
+}
+function bloginfo( $show = '' ) {
+	echo esc_html( get_bloginfo( $show ) );
+}
+function plugin_dir_path( $file ) {
+	return rtrim( dirname( $file ), '/' ) . '/';
+}
+function plugin_basename( $file ) {
+	return basename( dirname( $file ) ) . '/' . basename( $file );
+}
+function plugins_url( $path = '', $plugin = '' ) {
+	return site_url( 'wp-content/plugins/' . getenv( 'WP_RS_PLUGIN' ) . '/' . ltrim( $path, '/' ) );
+}
+function current_time( $type = 'mysql', $gmt = 0 ) {
+	return 'timestamp' === $type || 'U' === $type ? time() : gmdate( 'mysql' === $type ? 'Y-m-d H:i:s' : $type );
+}
+function date_i18n( $format, $timestamp = false ) {
+	return gmdate( $format, $timestamp ?: time() );
+}
+function wp_date( $format, $timestamp = null ) {
+	return gmdate( $format, $timestamp ?? time() );
+}
+function error_log_rs( $message ) {
+	__wprs_host( array( 'op' => 'log', 'message' => (string) $message ) );
+}
+
+/* ------------------------------------------------------------------ formatting */
+
+function esc_html( $text ) {
+	return htmlspecialchars( (string) $text, ENT_QUOTES, 'UTF-8' );
+}
+function esc_attr( $text ) {
+	return esc_html( $text );
+}
+function esc_textarea( $text ) {
+	return esc_html( $text );
+}
+function esc_url( $url ) {
+	$url = trim( (string) $url );
+	return preg_match( '#^(javascript|data|vbscript):#i', $url ) ? '' : esc_attr( $url );
+}
+function esc_url_raw( $url ) {
+	return preg_match( '#^(javascript|data|vbscript):#i', trim( (string) $url ) ) ? '' : trim( (string) $url );
+}
+function esc_js( $text ) {
+	return addslashes( (string) $text );
+}
+function __( $text, $domain = 'default' ) {
+	return $text;
+}
+function _x( $text, $context, $domain = 'default' ) {
+	return $text;
+}
+function _e( $text, $domain = 'default' ) {
+	echo $text;
+}
+function esc_html__( $text, $domain = 'default' ) {
+	return esc_html( $text );
+}
+function esc_html_e( $text, $domain = 'default' ) {
+	echo esc_html( $text );
+}
+function esc_attr__( $text, $domain = 'default' ) {
+	return esc_attr( $text );
+}
+function _n( $single, $plural, $number, $domain = 'default' ) {
+	return 1 === (int) $number ? $single : $plural;
+}
+function number_format_i18n( $number, $decimals = 0 ) {
+	return number_format( (float) $number, $decimals );
+}
+function absint( $n ) {
+	return abs( (int) $n );
+}
+function sanitize_text_field( $str ) {
+	return trim( preg_replace( '/[\r\n\t ]+/', ' ', strip_tags( (string) $str ) ) );
+}
+function sanitize_key( $key ) {
+	return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $key ) );
+}
+function sanitize_title( $title ) {
+	$t = strtolower( trim( preg_replace( '/[^A-Za-z0-9]+/', '-', strip_tags( (string) $title ) ), '-' ) );
+	return $t;
+}
+function sanitize_email( $email ) {
+	return filter_var( $email, FILTER_SANITIZE_EMAIL );
+}
+function is_email( $email ) {
+	return false !== filter_var( $email, FILTER_VALIDATE_EMAIL );
+}
+function wp_strip_all_tags( $text, $remove_breaks = false ) {
+	$text = trim( strip_tags( preg_replace( '@<(script|style)[^>]*?>.*?</\\1>@si', '', (string) $text ) ) );
+	return $remove_breaks ? preg_replace( '/[\r\n\t ]+/', ' ', $text ) : $text;
+}
+function wp_kses_post( $html ) {
+	return preg_replace( array( '@<(script|style|iframe)[^>]*?>.*?</\\1>@si', '/\son\w+\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)/i' ), '', (string) $html );
+}
+function wp_trim_words( $text, $num_words = 55, $more = null ) {
+	$more  = null === $more ? '&hellip;' : $more;
+	$words = preg_split( '/\s+/', wp_strip_all_tags( $text ), -1, PREG_SPLIT_NO_EMPTY );
+	return count( $words ) > $num_words ? implode( ' ', array_slice( $words, 0, $num_words ) ) . $more : implode( ' ', $words );
+}
+function wpautop( $text ) {
+	$paras = preg_split( '/\n\s*\n/', trim( (string) $text ) );
+	return implode( "\n", array_map( function ( $p ) {
+		return '<p>' . nl2br( trim( $p ) ) . '</p>';
+	}, array_filter( $paras, 'strlen' ) ) );
+}
+function wp_json_encode( $data, $options = 0, $depth = 512 ) {
+	return json_encode( $data, $options, $depth );
+}
+function selected( $a, $b = true, $echo = true ) {
+	$r = ( (string) $a === (string) $b ) ? " selected='selected'" : '';
+	if ( $echo ) {
+		echo $r;
+	}
+	return $r;
+}
+function checked( $a, $b = true, $echo = true ) {
+	$r = ( (string) $a === (string) $b ) ? " checked='checked'" : '';
+	if ( $echo ) {
+		echo $r;
+	}
+	return $r;
+}
+function wp_remote_get( $url, $args = array() ) {
+	$body = @file_get_contents( $url );
+	return false === $body ? new WP_Error( 'http_request_failed', 'Request failed' ) : array( 'body' => $body, 'response' => array( 'code' => 200 ) );
+}
+function wp_remote_retrieve_body( $response ) {
+	return is_array( $response ) ? ( $response['body'] ?? '' ) : '';
+}
+function is_wp_error( $thing ) {
+	return $thing instanceof WP_Error;
+}
+function wp_die( $message = '', $title = '', $args = array() ) {
+	throw new RuntimeException( is_string( $message ) ? $message : 'wp_die' );
+}
+function __return_true() {
+	return true;
+}
+function __return_false() {
+	return false;
+}
+function __return_empty_string() {
+	return '';
+}
+function rest_ensure_response( $response ) {
+	return $response instanceof WP_REST_Response ? $response : new WP_REST_Response( $response );
+}
+
+class WP_Error {
+	public $errors = array();
+	public $error_data = array();
+	public function __construct( $code = '', $message = '', $data = '' ) {
+		if ( $code ) {
+			$this->errors[ $code ][] = $message;
+			$this->error_data[ $code ] = $data;
+		}
+	}
+	public function get_error_code() {
+		$c = array_keys( $this->errors );
+		return $c[0] ?? '';
+	}
+	public function get_error_message() {
+		$c = $this->get_error_code();
+		return $this->errors[ $c ][0] ?? '';
+	}
+	public function get_error_data() {
+		return $this->error_data[ $this->get_error_code() ] ?? null;
+	}
+}
+
+class WP_REST_Request {
+	private $data;
+	private $url_params;
+	public function __construct( $data, $url_params = array() ) {
+		$this->data       = $data;
+		$this->url_params = $url_params;
+	}
+	public function get_method() {
+		return $this->data['method'] ?? 'GET';
+	}
+	public function get_route() {
+		return $this->data['route'] ?? '';
+	}
+	public function get_params() {
+		$body = is_array( $this->data['body'] ?? null ) ? $this->data['body'] : array();
+		return array_merge( (array) ( $this->data['params'] ?? array() ), $body, $this->url_params );
+	}
+	public function get_param( $key ) {
+		$p = $this->get_params();
+		return $p[ $key ] ?? null;
+	}
+	public function get_url_params() {
+		return $this->url_params;
+	}
+	public function get_query_params() {
+		return (array) ( $this->data['params'] ?? array() );
+	}
+	public function get_json_params() {
+		return is_array( $this->data['body'] ?? null ) ? $this->data['body'] : array();
+	}
+	public function get_body() {
+		return is_string( $this->data['body'] ?? null ) ? $this->data['body'] : json_encode( $this->data['body'] ?? null );
+	}
+	public function get_header( $key ) {
+		$h = array_change_key_case( (array) ( $this->data['headers'] ?? array() ) );
+		return $h[ strtolower( $key ) ] ?? null;
+	}
+	public function offsetGet( $key ) {
+		return $this->get_param( $key );
+	}
+}
+
+class WP_REST_Response {
+	public $data;
+	public $status;
+	public $headers;
+	public function __construct( $data = null, $status = 200, $headers = array() ) {
+		$this->data    = $data;
+		$this->status  = $status;
+		$this->headers = $headers;
+	}
+	public function set_status( $code ) {
+		$this->status = $code;
+	}
+	public function header( $key, $value ) {
+		$this->headers[ $key ] = $value;
+	}
+	public function get_data() {
+		return $this->data;
+	}
+}
+
+/* ------------------------------------------------------------------ dispatch */
+
+function __wprs_route_regex( $route ) {
+	$r = preg_replace( '/\{([a-zA-Z_]\w*)\}/', '(?P<$1>[^/]+)', $route );
+	return '#^' . $r . '$#';
+}
+
+function __wprs_describe() {
+	$s       = $GLOBALS['__wprs'];
+	$filters = array();
+	$actions = array();
+	foreach ( $s['filters'] as $hook => $list ) {
+		foreach ( $list as $h ) {
+			$entry = array( 'hook' => $hook, 'priority' => $h['priority'], 'accepted_args' => $h['args'] );
+			if ( 'action' === $h['type'] ) {
+				$actions[ $hook . '|' . $h['priority'] ] = $entry;
+			} else {
+				$filters[ $hook . '|' . $h['priority'] ] = $entry;
+			}
+		}
+	}
+	$routes = array();
+	foreach ( $s['routes'] as $r ) {
+		$routes[] = array( 'namespace' => $r['namespace'], 'route' => $r['route'], 'methods' => $r['methods'] );
+	}
+	$pages = array();
+	foreach ( $s['admin_pages'] as $p ) {
+		$pages[] = array( 'slug' => $p['slug'], 'title' => $p['title'], 'menu_title' => $p['menu_title'], 'capability' => $p['capability'] );
+	}
+	return array(
+		'filters'     => array_values( $filters ),
+		'actions'     => array_values( $actions ),
+		'shortcodes'  => array_keys( $s['shortcodes'] ),
+		'blocks'      => array_keys( $s['blocks'] ),
+		'routes'      => $routes,
+		'post_types'  => $s['post_types'],
+		'taxonomies'  => $s['taxonomies'],
+		'admin_pages' => $pages,
+	);
+}
+
+function __wprs_handle( $req ) {
+	$kind = $req['kind'] ?? 'describe';
+	$hook = $req['hook'] ?? '';
+	$args = $req['args'] ?? array();
+	$s    = $GLOBALS['__wprs'];
+	switch ( $kind ) {
+		case 'describe':
+			return array( 'result' => __wprs_describe() );
+
+		case 'filter':
+			$value = $args[0] ?? null;
+			foreach ( __wprs_sorted( $hook ) as $h ) {
+				if ( 'filter' !== $h['type'] ) {
+					continue;
+				}
+				$call  = array_slice( array_merge( array( $value ), array_slice( $args, 1 ) ), 0, max( 1, $h['args'] ) );
+				$value = call_user_func_array( $h['cb'], $call );
+			}
+			return array( 'result' => $value );
+
+		case 'action':
+			ob_start();
+			foreach ( __wprs_sorted( $hook ) as $h ) {
+				if ( 'action' === $h['type'] ) {
+					call_user_func_array( $h['cb'], array_slice( $args, 0, max( 0, $h['args'] ) ) );
+				}
+			}
+			return array( 'result' => null, 'output' => ob_get_clean() );
+
+		case 'shortcode':
+			if ( empty( $s['shortcodes'][ $hook ] ) ) {
+				return array( 'error' => "unknown shortcode $hook" );
+			}
+			ob_start();
+			$out     = call_user_func( $s['shortcodes'][ $hook ], (array) ( $args[0] ?? array() ), $args[1] ?? null, $hook );
+			$printed = ob_get_clean();
+			return array( 'result' => $printed . (string) $out );
+
+		case 'block':
+			if ( empty( $s['blocks'][ $hook ] ) ) {
+				return array( 'error' => "unknown block $hook" );
+			}
+			ob_start();
+			$out = call_user_func( $s['blocks'][ $hook ], (array) ( $args[0] ?? array() ), (string) ( $args[1] ?? '' ) );
+			return array( 'result' => ob_get_clean() . (string) $out );
+
+		case 'admin_page':
+			if ( empty( $s['admin_pages'][ $hook ]['cb'] ) ) {
+				return array( 'error' => "unknown admin page $hook" );
+			}
+			if ( ! empty( $args[0]['post'] ) ) {
+				$_POST = (array) $args[0]['post'];
+			}
+			$_GET = (array) ( $args[0]['get'] ?? array() );
+			$_SERVER['REQUEST_METHOD'] = $args[0]['method'] ?? 'GET';
+			ob_start();
+			call_user_func( $s['admin_pages'][ $hook ]['cb'] );
+			return array( 'output' => ob_get_clean() );
+
+		case 'rest':
+			$r = (array) ( $args[0] ?? array() );
+			foreach ( $s['routes'] as $route ) {
+				$full = '/' . $route['namespace'] . $route['route'];
+				if ( ! in_array( strtoupper( $r['method'] ?? 'GET' ), $route['methods'], true ) && ! in_array( 'ANY', $route['methods'], true ) ) {
+					continue;
+				}
+				if ( ! preg_match( __wprs_route_regex( $full ), $r['route'] ?? '', $m ) ) {
+					continue;
+				}
+				$url_params = array_filter( $m, 'is_string', ARRAY_FILTER_USE_KEY );
+				$request    = new WP_REST_Request( $r, $url_params );
+				if ( $route['permission_callback'] && true !== call_user_func( $route['permission_callback'], $request ) ) {
+					return array( 'result' => array( 'status' => 403, 'data' => array( 'code' => 'rest_forbidden', 'message' => 'Sorry, you are not allowed to do that.', 'data' => array( 'status' => 403 ) ) ) );
+				}
+				$res = call_user_func( $route['callback'], $request );
+				if ( $res instanceof WP_Error ) {
+					$d = $res->get_error_data();
+					return array( 'result' => array( 'status' => $d['status'] ?? 400, 'data' => array( 'code' => $res->get_error_code(), 'message' => $res->get_error_message(), 'data' => $d ) ) );
+				}
+				$res = rest_ensure_response( $res );
+				return array( 'result' => array( 'status' => $res->status, 'data' => $res->data, 'headers' => $res->headers ) );
+			}
+			return array( 'result' => array( 'status' => 404, 'data' => array( 'code' => 'rest_no_route', 'message' => 'No route was found matching the URL and request method.' ) ) );
+
+		case 'activate':
+		case 'deactivate':
+			foreach ( $s[ $kind ] as $cb ) {
+				call_user_func( $cb );
+			}
+			return array( 'result' => true );
+	}
+	return array( 'error' => "unknown request kind $kind" );
+}
+
+register_shutdown_function( function () {
+	$fatal = error_get_last();
+	while ( ob_get_level() > 0 ) {
+		ob_end_clean();
+	}
+	if ( $fatal && in_array( $fatal['type'], array( E_ERROR, E_PARSE, E_COMPILE_ERROR, E_CORE_ERROR ), true ) ) {
+		$reply = array( 'error' => 'PHP fatal error: ' . $fatal['message'] . ' in ' . basename( $fatal['file'] ) . ':' . $fatal['line'] );
+	} else {
+		$GLOBALS['__wprs_dispatching'] = true;
+		try {
+			$reply = __wprs_handle( $GLOBALS['__wprs_request'] );
+		} catch ( Throwable $e ) {
+			while ( ob_get_level() > 0 ) {
+				ob_end_clean();
+			}
+			$reply = array( 'error' => get_class( $e ) . ': ' . $e->getMessage() );
+		}
+	}
+	if ( PHP_SAPI === 'cli-server' ) {
+		header( 'Content-Type: application/json' );
+	}
+	echo "\n" . json_encode( $reply, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR ) . "\n";
+} );

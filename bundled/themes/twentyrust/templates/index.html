@@ -1,0 +1,13 @@
+{% extends "parts/base.html" %}
+{% block main %}
+  {% if archive %}
+  <header class="page-header">
+    <h1 class="page-title">{{ archive.title|safe }}</h1>
+    {% if archive.description %}<div class="archive-description">{{ archive.description|safe }}</div>{% endif %}
+  </header>
+  {% endif %}
+  {% for p in posts %}{% include "parts/post-card.html" %}{% else %}
+  <section class="no-results"><h2>Nothing here yet</h2><p>It looks like nothing was found at this location.</p></section>
+  {% endfor %}
+  {% include "parts/pagination.html" %}
+{% endblock %}

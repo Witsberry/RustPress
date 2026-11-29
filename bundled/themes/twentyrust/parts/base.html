@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="{{ site.lang }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ page_title }}</title>
+<link rel="stylesheet" href="{{ stylesheet_url }}">
+{{ wp_head|safe }}
+</head>
+<body class="{{ body_class }}">
+{{ admin_bar|safe }}
+{{ wp_body_open|safe }}
+<a class="skip-link screen-reader-text" href="#content">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <div class="branding">
+      {% if is.front_page %}<h1 class="site-title"><a href="{{ site.home }}">{{ site.name }}</a></h1>
+      {% else %}<p class="site-title"><a href="{{ site.home }}">{{ site.name }}</a></p>{% endif %}
+      {% if site.description %}<p class="site-description">{{ site.description }}</p>{% endif %}
+    </div>
+    <nav class="main-nav" aria-label="Primary">
+      <input type="checkbox" id="nav-toggle" class="nav-toggle" aria-label="Open menu">
+      <label for="nav-toggle" class="nav-toggle-label"><span></span><span></span><span></span></label>
+      <ul>
+        {% for item in nav %}<li class="menu-item{% if item.current %} current-menu-item{% endif %}{% if item.current_ancestor %} current-menu-ancestor{% endif %}{% if item.children %} menu-item-has-children{% endif %}{% if item.classes %} {{ item.classes }}{% endif %}"><a href="{{ item.url }}"{% if item.target %} target="{{ item.target }}" rel="noopener"{% endif %}{% if item.current %} aria-current="page"{% endif %}>{{ item.title }}</a>{% if item.children %}<ul class="sub-menu">{% for child in item.children %}<li class="menu-item{% if child.current %} current-menu-item{% endif %}"><a href="{{ child.url }}"{% if child.target %} target="{{ child.target }}" rel="noopener"{% endif %}>{{ child.title }}</a>{% if child.children %}<ul class="sub-menu">{% for g in child.children %}<li class="menu-item"><a href="{{ g.url }}">{{ g.title }}</a></li>{% endfor %}</ul>{% endif %}</li>{% endfor %}</ul>{% endif %}</li>{% endfor %}
+      </ul>
+    </nav>
+  </div>
+</header>
+<div id="content" class="wrap site-content{% if show_sidebar %} has-sidebar{% endif %}">
+  <main class="site-main">
+    {% block main %}{% endblock %}
+  </main>
+  {% if show_sidebar %}{% include "parts/sidebar.html" %}{% endif %}
+</div>
+<footer class="site-footer">
+  <div class="wrap">
+    {% if footer_nav %}<nav class="footer-nav" aria-label="Footer"><ul>{% for item in footer_nav %}<li><a href="{{ item.url }}">{{ item.title }}</a></li>{% endfor %}</ul></nav>{% endif %}
+    {{ wp_footer|safe }}
+    <p class="site-info">&copy; {{ year }} {{ site.name }} · Powered by {{ generator }}</p>
+  </div>
+</footer>
+</body>
+</html>

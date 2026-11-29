@@ -1,0 +1,269 @@
+//! Comments and moderation (comment.php, wp-comments-post.php).
+
+use crate::app::{current_user_id, App};
+use crate::db::{params, MetaType, Row, Val};
+use crate::hooks;
+use crate::util;
+use serde::Serialize;
+use serde_json::{json, Value};
+
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct Comment {
+    pub id: i64,
+    pub post_id: i64,
+    pub author: String,
+    pub author_email: String,
+    pub author_url: String,
+    pub author_ip: String,
+    pub date: String,
+    pub date_gmt: String,
+    pub content: String,
+    pub approved: String,
+    pub agent: String,
+    pub comment_type: String,
+    pub parent: i64,
+    pub user_id: i64,
+}
+
+const COLS: &str = "comment_ID, comment_post_ID, comment_author, comment_author_email, comment_author_url, comment_author_IP, comment_date, comment_date_gmt, comment_content, comment_approved, comment_agent, comment_type, comment_parent, user_id";
+
+fn row(r: &Row) -> Comment {
+    Comment {
+        id: r.i64(0),
+        post_id: r.i64(1),
+        author: r.str(2),
+        author_email: r.str(3),
+        author_url: r.str(4),
+        author_ip: r.str(5),
+        date: r.str(6),
+        date_gmt: r.str(7),
+        content: r.str(8),
+        approved: r.str(9),
+        agent: r.str(10),
+        comment_type: r.str(11),
+        parent: r.i64(12),
+        user_id: r.i64(13),
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CommentQuery {
+    pub post_id: Option<i64>,
+    /// "approve" (1), "hold" (0), "spam", "trash" or "all".
+    pub status: String,
+    pub parent: Option<i64>,
+    pub search: Option<String>,
+    pub author_email: Option<String>,
+    pub user_id: Option<i64>,
+    pub limit: i64,
+    pub offset: i64,
+    pub order: String,
+}
+
+pub struct NewComment {
+    pub post_id: i64,
+    pub author: String,
+    pub email: String,
+    pub url: String,
+    pub content: String,
+    pub parent: i64,
+    pub ip: String,
+    pub agent: String,
+}
+
+impl App {
+    pub fn get_comment(&self, id: i64) -> Option<Comment> {
+        self.db.row(&format!("SELECT {COLS} FROM {{comments}} WHERE comment_ID=?1"), &params![id]).map(|r| row(&r))
+    }
+
+    pub fn query_comments(&self, q: &CommentQuery) -> (Vec<Comment>, i64) {
+        let mut wh: Vec<String> = Vec::new();
+        let mut args: Vec<Val> = Vec::new();
+        if let Some(p) = q.post_id {
+            wh.push("comment_post_ID=?".into());
+            args.push(Val::Int(p));
+        }
+        match q.status.as_str() {
+            "approve" | "approved" | "1" | "" => wh.push("comment_approved='1'".into()),
+            "hold" | "0" => wh.push("comment_approved='0'".into()),
+            "spam" => wh.push("comment_approved='spam'".into()),
+            "trash" => wh.push("comment_approved='trash'".into()),
+            _ => wh.push("comment_approved IN ('0','1')".into()),
+        }
+        if let Some(p) = q.parent {
+            wh.push("comment_parent=?".into());
+            args.push(Val::Int(p));
+        }
+        if let Some(s) = q.search.as_ref().filter(|s| !s.is_empty()) {
+            wh.push("(LOWER(comment_content) LIKE ? OR LOWER(comment_author) LIKE ? OR LOWER(comment_author_email) LIKE ?)".into());
+            let like = format!("%{}%", s.to_lowercase());
+            args.extend([Val::Text(like.clone()), Val::Text(like.clone()), Val::Text(like)]);
+        }
+        if let Some(e) = &q.author_email {
+            wh.push("comment_author_email=?".into());
+            args.push(Val::Text(e.clone()));
+        }
+        if let Some(u) = q.user_id {
+            wh.push("user_id=?".into());
+            args.push(Val::Int(u));
+        }
+        let w = if wh.is_empty() { "1=1".into() } else { wh.join(" AND ") };
+        let order = if q.order.eq_ignore_ascii_case("asc") { "ASC" } else { "DESC" };
+        let total: i64 = self.db.query_i64(&format!("SELECT COUNT(*) FROM {} WHERE {w}", self.db.t("comments")), &args);
+        let limit = if q.limit <= 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.limit, q.offset.max(0)) };
+        let sql = format!("SELECT {COLS} FROM {} WHERE {w} ORDER BY comment_date_gmt {order}, comment_ID {order}{limit}", self.db.t("comments"));
+        let list = self.db.rows(&sql, &args).iter().map(row).collect();
+        (list, total)
+    }
+
+    pub fn comment_counts(&self) -> Vec<(String, i64)> {
+        self.db.rows("SELECT comment_approved, COUNT(*) FROM {comments} GROUP BY comment_approved", &[]).iter().map(|r| (r.str(0), r.i64(1))).collect()
+    }
+
+    /// wp_handle_comment_submission() + wp_new_comment(): returns the comment id.
+    pub fn submit_comment(&self, mut c: NewComment) -> Result<i64, String> {
+        let post = self.get_post(c.post_id).ok_or("Sorry, comments are not allowed on this item.")?;
+        if !self.comments_open(&post) {
+            return Err("Sorry, comments are closed for this item.".into());
+        }
+        if post.status != "publish" && !self.current_user_can_for("read_post", post.id) {
+            return Err("Sorry, comments are not allowed on this item.".into());
+        }
+        let uid = current_user_id();
+        if let Some(u) = self.get_user(uid) {
+            c.author = u.display_name.clone();
+            c.email = u.email.clone();
+            c.url = u.url.clone();
+        } else {
+            if self.opt_bool("comment_registration") {
+                return Err("Sorry, you must be logged in to comment.".into());
+            }
+            if self.opt_bool("require_name_email") && (c.author.trim().is_empty() || c.email.trim().is_empty()) {
+                return Err("<strong>Error:</strong> Please fill the required fields.".into());
+            }
+            if !c.email.is_empty() && !util::is_email(&c.email) {
+                return Err("<strong>Error:</strong> Please enter a valid email address.".into());
+            }
+        }
+        if c.content.trim().is_empty() {
+            return Err("<strong>Error:</strong> Please type your comment text.".into());
+        }
+        if c.content.len() > 65525 {
+            return Err("<strong>Error:</strong> Your comment is too long.".into());
+        }
+        let content = hooks::filter_str(self, "pre_comment_content", &c.content, &[]);
+        let content = if self.user_can(uid, "unfiltered_html", None) { content } else { util::kses(&content) };
+        // Duplicate detection (wp_allow_comment).
+        let dup = self.db.query_i64(
+            "SELECT COUNT(*) FROM {comments} WHERE comment_post_ID=?1 AND comment_content=?2 AND (comment_author=?3 OR comment_author_email=?4)",
+            &params![c.post_id, content, c.author, c.email],
+        );
+        if dup > 0 {
+            return Err("Duplicate comment detected; it looks as though you’ve already said that!".into());
+        }
+        let approved = self.comment_approval(uid, &c.email);
+        let approved = hooks::filter_str(self, "pre_comment_approved", &approved, &[json!({"comment_author": c.author, "comment_content": content})]);
+        let now_local = util::mysql(&util::now_local(self.gmt_offset()));
+        let now_gmt = util::mysql(&util::now_gmt());
+        let id = self
+            .db
+            .insert(
+                "INSERT INTO {comments} (comment_post_ID, comment_author, comment_author_email, comment_author_url, comment_author_IP, comment_date, comment_date_gmt, comment_content, comment_approved, comment_agent, comment_type, comment_parent, user_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'comment',?11,?12)",
+                &params![c.post_id, c.author.trim(), c.email.trim(), util::esc_url(&c.url), c.ip, now_local, now_gmt, content, approved, c.agent, c.parent, uid],
+            )
+            .map_err(|e| e.to_string())?;
+        self.update_comment_count(c.post_id);
+        hooks::do_action(self, "comment_post", &[json!(id), json!(approved)]);
+        hooks::do_action(self, "wp_insert_comment", &[json!(id), serde_json::to_value(self.get_comment(id)).unwrap_or(Value::Null)]);
+        Ok(id)
+    }
+
+    /// wp_allow_comment()/check_comment(): "1" approved, "0" held for moderation.
+    fn comment_approval(&self, uid: i64, email: &str) -> String {
+        if uid > 0 && self.user_can(uid, "moderate_comments", None) {
+            return "1".into();
+        }
+        if self.opt_bool("comment_moderation") {
+            return "0".into();
+        }
+        if self.opt_bool("comment_previously_approved") {
+            let ok = !email.is_empty() && self.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_author_email=?1 AND comment_approved='1'", &params![email]) > 0;
+            if !ok && uid == 0 {
+                return "0".into();
+            }
+        }
+        "1".into()
+    }
+
+    pub fn comments_open(&self, p: &crate::posts::Post) -> bool {
+        let mut open = p.comment_status == "open";
+        let days = self.opt_i64("close_comments_days_old", 14);
+        if open && self.opt_bool("close_comments_for_old_posts") && p.post_type == "post" {
+            if let Some(d) = util::parse_mysql(&p.date_gmt) {
+                open = (util::now_gmt() - d).num_days() < days;
+            }
+        }
+        hooks::filter_bool(self, "comments_open", open, &[json!(p.id)])
+    }
+
+    /// wp_set_comment_status(): approve, hold, spam, trash.
+    pub fn set_comment_status(&self, id: i64, status: &str) -> bool {
+        let Some(c) = self.get_comment(id) else { return false };
+        let v = match status {
+            "approve" | "1" => "1",
+            "hold" | "0" | "unapprove" => "0",
+            "spam" => "spam",
+            "trash" => "trash",
+            _ => return false,
+        };
+        if v == "trash" || v == "spam" {
+            self.db.update_meta(MetaType::Comment, id, "_wp_trash_meta_status", &c.approved);
+        }
+        let _ = self.db.execute("UPDATE {comments} SET comment_approved=?1 WHERE comment_ID=?2", &params![v, id]);
+        self.update_comment_count(c.post_id);
+        hooks::do_action(self, "wp_set_comment_status", &[json!(id), json!(status)]);
+        true
+    }
+
+    pub fn untrash_comment(&self, id: i64) -> bool {
+        let prev = self.db.get_meta(MetaType::Comment, id, "_wp_trash_meta_status").unwrap_or_else(|| "0".into());
+        self.set_comment_status(id, if prev == "1" { "approve" } else { "hold" })
+    }
+
+    pub fn update_comment(&self, id: i64, content: Option<&str>, author: Option<&str>, email: Option<&str>, url: Option<&str>) -> bool {
+        let Some(c) = self.get_comment(id) else { return false };
+        let _ = self.db.execute(
+            "UPDATE {comments} SET comment_content=?1, comment_author=?2, comment_author_email=?3, comment_author_url=?4 WHERE comment_ID=?5",
+            &params![content.unwrap_or(&c.content), author.unwrap_or(&c.author), email.unwrap_or(&c.author_email), url.unwrap_or(&c.author_url), id],
+        );
+        hooks::do_action(self, "edit_comment", &[json!(id)]);
+        true
+    }
+
+    pub fn delete_comment(&self, id: i64, force: bool) -> bool {
+        let Some(c) = self.get_comment(id) else { return false };
+        if !force && c.approved != "trash" && c.approved != "spam" {
+            return self.set_comment_status(id, "trash");
+        }
+        let _ = self.db.execute("UPDATE {comments} SET comment_parent=?1 WHERE comment_parent=?2", &params![c.parent, id]);
+        let _ = self.db.execute("DELETE FROM {comments} WHERE comment_ID=?1", &params![id]);
+        self.db.delete_all_meta(MetaType::Comment, id);
+        self.update_comment_count(c.post_id);
+        hooks::do_action(self, "deleted_comment", &[json!(id)]);
+        true
+    }
+
+    pub fn update_comment_count(&self, post_id: i64) {
+        let n = self.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_post_ID=?1 AND comment_approved='1'", &params![post_id]);
+        let _ = self.db.execute("UPDATE {posts} SET comment_count=?1 WHERE ID=?2", &params![n, post_id]);
+    }
+
+    pub fn comment_text(&self, c: &Comment) -> String {
+        let t = hooks::filter_str(self, "comment_text", &c.content, &[json!(c.id)]);
+        util::wpautop(&util::wptexturize(&t))
+    }
+
+    pub fn comment_link(&self, c: &Comment) -> String {
+        self.get_post(c.post_id).map(|p| format!("{}#comment-{}", self.permalink(&p), c.id)).unwrap_or_default()
+    }
+}

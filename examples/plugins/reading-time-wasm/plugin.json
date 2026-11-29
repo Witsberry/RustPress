@@ -1,0 +1,8 @@
+{
+  "name": "Reading Time (Rust → WebAssembly)",
+  "version": "0.1.0",
+  "description": "Shows an estimated reading time under post titles and adds a [word_total] shortcode. Written in Rust with the wp-plugin SDK.",
+  "author": "RustPress examples",
+  "runtime": "wasm",
+  "entry": "plugin.wasm"
+}

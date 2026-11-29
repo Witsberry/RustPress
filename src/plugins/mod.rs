@@ -1,0 +1,678 @@
+//! The plugin system.
+//!
+//! A plugin is a folder in `rp-content/plugins/`. It can be written in any language:
+//!
+//! * **wasm**  – a WebAssembly module run in-process by wasmtime (sandboxed, fuel-limited).
+//! * **stdio** – any program (PHP, Node, Python, a binary…) started per call; it reads one JSON
+//!   request on stdin and prints one JSON reply. PHP plugins get the bundled SDK prepended, so
+//!   classic `add_filter()` / `add_action()` / `add_shortcode()` code works unchanged.
+//! * **http**  – a long-running service (any language) that answers JSON requests over HTTP;
+//!   either an external `url` or a `serve` command the core starts and stops.
+//!
+//! Every runtime speaks the same protocol (see `PROTOCOL.md`):
+//! request `{"kind", "hook", "args", "context"}` → reply `{"result", "output", "error"}`.
+//! Kinds: describe, activate, deactivate, filter, action, shortcode, block, rest, admin_page.
+
+pub mod installer;
+pub mod permissions;
+pub mod process;
+pub mod wasm;
+
+use crate::app::{current_user_id, ctx, AdminPage, App, PluginRoute, PostType, Taxonomy};
+use crate::config::Config;
+use crate::hooks::{self, Callback, HookKind};
+use parking_lot::RwLock;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Manifest {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub plugin_uri: String,
+    /// wasm | stdio | http
+    #[serde(default)]
+    pub runtime: String,
+    /// Main file: `plugin.php`, `index.js`, `main.py`, `plugin.wasm`, `plugin.wat`…
+    #[serde(default)]
+    pub entry: Option<String>,
+    /// Explicit command for stdio plugins, e.g. ["python3", "main.py"].
+    #[serde(default)]
+    pub command: Option<Vec<String>>,
+    /// An external HTTP endpoint for http plugins.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// A command that serves the plugin over HTTP; `{port}` is replaced with a free port.
+    #[serde(default)]
+    pub serve: Option<Vec<String>>,
+    /// What the plugin may do through the site (see `permissions`). `None` = not declared:
+    /// full access, as plugins had before permissions existed.
+    #[serde(default)]
+    pub permissions: Option<Vec<String>>,
+    /// Plugins this one needs (slugs), from a `Requires Plugins:` header or `requires_plugins`.
+    #[serde(default, alias = "requires_plugins")]
+    pub requires: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PluginInfo {
+    pub slug: String,
+    pub dir: PathBuf,
+    pub manifest: Manifest,
+    pub active: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct HookDecl {
+    pub hook: String,
+    #[serde(default = "ten")]
+    pub priority: i32,
+    #[serde(default = "one")]
+    pub accepted_args: usize,
+}
+fn ten() -> i32 {
+    10
+}
+fn one() -> usize {
+    1
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct RouteDecl {
+    pub namespace: String,
+    pub route: String,
+    #[serde(default)]
+    pub methods: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct AdminPageDecl {
+    pub slug: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub menu_title: String,
+    #[serde(default)]
+    pub capability: String,
+}
+
+/// What a plugin tells the core it wants, in answer to `describe`.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct Describe {
+    #[serde(default)]
+    pub filters: Vec<HookDecl>,
+    #[serde(default)]
+    pub actions: Vec<HookDecl>,
+    #[serde(default)]
+    pub shortcodes: Vec<String>,
+    #[serde(default)]
+    pub blocks: Vec<String>,
+    #[serde(default)]
+    pub routes: Vec<RouteDecl>,
+    #[serde(default)]
+    pub post_types: Vec<PostType>,
+    #[serde(default)]
+    pub taxonomies: Vec<Taxonomy>,
+    #[serde(default)]
+    pub admin_pages: Vec<AdminPageDecl>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct Reply {
+    #[serde(default)]
+    pub result: Option<Value>,
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+pub enum Runtime {
+    Wasm(wasm::WasmPlugin),
+    Stdio(process::StdioPlugin),
+    Http(process::HttpPlugin),
+}
+
+pub struct Loaded {
+    pub info: PluginInfo,
+    pub runtime: Runtime,
+    pub token: String,
+}
+
+pub struct PluginManager {
+    plugins_dir: PathBuf,
+    sdk_dir: PathBuf,
+    timeout: u64,
+    engine: wasmtime::Engine,
+    active: RwLock<HashMap<String, Arc<Loaded>>>,
+    errors: RwLock<HashMap<String, String>>,
+}
+
+impl PluginManager {
+    pub fn new(cfg: &Config) -> PluginManager {
+        process::init_php(cfg.php_binary.as_deref());
+        PluginManager {
+            plugins_dir: cfg.plugins_dir(),
+            sdk_dir: cfg.root.join("sdk"),
+            timeout: cfg.plugin_timeout_secs,
+            engine: wasm::engine(),
+            active: RwLock::new(HashMap::new()),
+            errors: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn sdk_dir(&self) -> &Path {
+        &self.sdk_dir
+    }
+
+    /// get_plugins(): every plugin folder (and single-file PHP plugin) found on disk.
+    pub fn discover(&self, app: &App) -> Vec<PluginInfo> {
+        let active = active_slugs(app);
+        let mut out = Vec::new();
+        let Ok(rd) = std::fs::read_dir(&self.plugins_dir) else { return out };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let path = e.path();
+            let slug = e.file_name().to_string_lossy().trim_end_matches(".php").to_string();
+            if slug.starts_with('.') {
+                continue;
+            }
+            let manifest = if path.is_dir() { read_manifest(&path) } else if path.extension().map(|x| x == "php").unwrap_or(false) { php_header_manifest(&path) } else { None };
+            if let Some(m) = manifest {
+                out.push(PluginInfo {
+                    slug: slug.clone(),
+                    dir: if path.is_dir() { path.clone() } else { self.plugins_dir.clone() },
+                    active: active.contains(&slug),
+                    error: self.errors.read().get(&slug).cloned(),
+                    manifest: m,
+                });
+            }
+        }
+        out
+    }
+
+    pub fn find(&self, app: &App, slug: &str) -> Option<PluginInfo> {
+        self.discover(app).into_iter().find(|p| p.slug == slug)
+    }
+
+    pub fn is_active(&self, slug: &str) -> bool {
+        self.active.read().contains_key(slug)
+    }
+
+    pub fn slug_for_token(&self, token: &str) -> Option<String> {
+        self.active.read().values().find(|l| l.token == token).map(|l| l.info.slug.clone())
+    }
+
+    fn start(&self, info: &PluginInfo) -> Result<Runtime, String> {
+        let m = &info.manifest;
+        match m.runtime.as_str() {
+            "wasm" => {
+                let entry = m.entry.clone().unwrap_or_else(|| "plugin.wasm".into());
+                Ok(Runtime::Wasm(wasm::WasmPlugin::load(&self.engine, &info.dir.join(entry))?))
+            }
+            "http" => Ok(Runtime::Http(process::HttpPlugin::start(info, &self.sdk_dir, self.timeout)?)),
+            "stdio" | "" => {
+                // PHP plugins stay running in the background (PHP's built-in server) and are
+                // reused for every call; other programs, or PHP if that fails, run per call.
+                if let Some(serve) = process::php_serve_command(info) {
+                    let mut persistent = info.clone();
+                    persistent.manifest.serve = Some(serve);
+                    match process::HttpPlugin::start(&persistent, &self.sdk_dir, self.timeout) {
+                        Ok(h) => return Ok(Runtime::Http(h)),
+                        Err(e) => eprintln!("[plugins] {}: persistent PHP failed ({e}); running per call", info.slug),
+                    }
+                }
+                Ok(Runtime::Stdio(process::StdioPlugin::new(info, &self.sdk_dir, self.timeout)?))
+            }
+            other => Err(format!("Unknown plugin runtime “{other}”. Use wasm, stdio or http.")),
+        }
+    }
+
+    /// Start a plugin, ask what it wants and register it. Used on boot and on activation.
+    fn load(&self, app: &App, info: PluginInfo) -> Result<(), String> {
+        let runtime = self.start(&info)?;
+        let slug = info.slug.clone();
+        let loaded = Arc::new(Loaded { info, runtime, token: crate::util::random_token(40) });
+        self.active.write().insert(slug.clone(), loaded);
+        let reply = match self.call(app, &slug, "describe", "", &[]) {
+            Ok(r) => r,
+            Err(e) => {
+                self.unload(app, &slug);
+                return Err(format!("describe failed: {e}"));
+            }
+        };
+        let d: Describe = serde_json::from_value(reply.result.unwrap_or(json!({}))).map_err(|e| {
+            self.unload(app, &slug);
+            format!("describe returned an unexpected shape: {e}")
+        })?;
+        register(app, &slug, d);
+        self.errors.write().remove(&slug);
+        Ok(())
+    }
+
+    fn unload(&self, app: &App, slug: &str) {
+        app.hooks.remove_source(slug);
+        app.registry.write().remove_source(slug);
+        if let Some(l) = self.active.write().remove(slug) {
+            if let Runtime::Http(h) = &l.runtime {
+                h.stop();
+            }
+        }
+    }
+
+    /// Load every plugin listed in `active_plugins` (wp-settings.php does the same).
+    pub fn load_active(&self, app: &App) {
+        let wanted = active_slugs(app);
+        let found = self.discover(app);
+        for slug in wanted {
+            match found.iter().find(|p| p.slug == slug) {
+                Some(info) => {
+                    if let Err(e) = self.load(app, info.clone()) {
+                        app.log(&format!("plugin {slug} could not load: {e}"));
+                        self.errors.write().insert(slug.clone(), e);
+                    }
+                }
+                None => app.log(&format!("active plugin {slug} is missing from rp-content/plugins")),
+            }
+        }
+    }
+
+    /// activate_plugin()
+    /// Installed plugins that list `slug` in their requirements (with whether each is active).
+    pub fn dependents(&self, app: &App, slug: &str) -> Vec<(String, bool)> {
+        self.discover(app).into_iter().filter(|p| p.manifest.requires.iter().any(|r| r == slug)).map(|p| (p.manifest.name.clone(), p.active)).collect()
+    }
+
+    /// A plugin can't be turned off while an active plugin needs it.
+    pub fn can_deactivate(&self, app: &App, slug: &str) -> Result<(), String> {
+        let active: Vec<String> = self.dependents(app, slug).into_iter().filter(|(_, a)| *a).map(|(n, _)| n).collect();
+        if active.is_empty() { Ok(()) } else { Err(format!("This plugin is required by {}. Deactivate {} first.", active.join(", "), if active.len() == 1 { "it" } else { "them" })) }
+    }
+
+    pub fn activate(&self, app: &App, slug: &str) -> Result<(), String> {
+        if self.is_active(slug) {
+            return Ok(());
+        }
+        let info = self.find(app, slug).ok_or("Plugin file does not exist.")?;
+        // Required plugins must be installed and active first.
+        let missing: Vec<String> = info.manifest.requires.iter().filter(|r| !self.is_active(r)).map(|r| if self.find(app, r).is_some() { format!("{r} (installed, not active)") } else { format!("{r} (not installed)") }).collect();
+        if !missing.is_empty() {
+            return Err(format!("This plugin requires: {}. Install and activate {} first.", missing.join(", "), if missing.len() == 1 { "it" } else { "them" }));
+        }
+        if let Err(e) = self.load(app, info) {
+            self.errors.write().insert(slug.to_string(), e.clone());
+            return Err(e);
+        }
+        let _ = self.call(app, slug, "activate", "", &[]);
+        let mut list = active_slugs(app);
+        list.push(slug.to_string());
+        list.sort();
+        list.dedup();
+        app.update_option_json("active_plugins", &json!(list));
+        hooks::do_action(app, "activated_plugin", &[json!(slug)]);
+        Ok(())
+    }
+
+    /// deactivate_plugins()
+    pub fn deactivate(&self, app: &App, slug: &str) {
+        if self.is_active(slug) {
+            let _ = self.call(app, slug, "deactivate", "", &[]);
+        }
+        self.unload(app, slug);
+        let mut list = active_slugs(app);
+        list.retain(|s| s != slug);
+        app.update_option_json("active_plugins", &json!(list));
+        hooks::do_action(app, "deactivated_plugin", &[json!(slug)]);
+    }
+
+    /// A plugin as a zip (`slug/…`), for download, backup or another site.
+    pub fn package(&self, app: &App, slug: &str) -> Result<Vec<u8>, String> {
+        let info = self.find(app, slug).ok_or("Plugin not found.")?;
+        let src = if info.dir == self.plugins_dir { self.plugins_dir.join(format!("{slug}.php")) } else { info.dir.clone() };
+        crate::archive::pack(&[(slug.to_string(), src)])
+    }
+
+    pub fn delete(&self, app: &App, slug: &str) -> Result<(), String> {
+        if app.cfg.disallow_file_mods {
+            return Err("Removing plugins is turned off on this site (disallow_file_mods in rp-config.toml).".into());
+        }
+        if self.is_active(slug) {
+            return Err("Deactivate the plugin before deleting it.".into());
+        }
+        let deps = self.dependents(app, slug);
+        if !deps.is_empty() {
+            return Err(format!("This plugin is required by {}, so it can't be deleted.", deps.into_iter().map(|(n, _)| n).collect::<Vec<_>>().join(", ")));
+        }
+        let info = self.find(app, slug).ok_or("Plugin not found.")?;
+        if info.dir == self.plugins_dir {
+            std::fs::remove_file(self.plugins_dir.join(format!("{slug}.php"))).map_err(|e| e.to_string())
+        } else {
+            std::fs::remove_dir_all(&info.dir).map_err(|e| e.to_string())
+        }
+    }
+
+    pub fn call_hook(&self, app: &App, slug: &str, kind: HookKind, hook: &str, args: &[Value]) -> Result<Reply, String> {
+        self.call(app, slug, kind.as_str(), hook, args)
+    }
+
+    /// Send one request to a plugin and wait for its reply.
+    pub fn call(&self, app: &App, slug: &str, kind: &str, hook: &str, args: &[Value]) -> Result<Reply, String> {
+        if crate::safe_mode::active() {
+            return Err("safe mode: plugins are off".into());
+        }
+        let loaded = self.active.read().get(slug).cloned().ok_or_else(|| format!("plugin {slug} is not active"))?;
+        let rest = json!({
+            "hook": hook,
+            "args": args,
+            "context": context(app, &loaded),
+        })
+        .to_string();
+        // `kind` must come first: tiny WASM plugins peek at it without a JSON parser.
+        let body = format!("{{\"kind\":{},{}", json!(kind), &rest[1..]);
+        let text = match &loaded.runtime {
+            Runtime::Wasm(w) => w.call(app, slug, &body)?,
+            Runtime::Stdio(p) => p.call(&body, &loaded.token, &app.rest_url("/"))?,
+            Runtime::Http(h) => h.call(&body, &loaded.token)?,
+        };
+        let reply: Reply = serde_json::from_str(text.trim()).map_err(|e| format!("invalid JSON reply ({e}): {}", text.chars().take(300).collect::<String>()))?;
+        if let Some(err) = reply.error.clone().filter(|e| !e.is_empty()) {
+            return Err(err);
+        }
+        Ok(reply)
+    }
+
+    pub fn error(&self, slug: &str) -> Option<String> {
+        self.errors.read().get(slug).cloned()
+    }
+
+    pub fn runtime_name(&self, slug: &str) -> Option<&'static str> {
+        self.active.read().get(slug).map(|l| match l.runtime {
+            Runtime::Wasm(_) => "wasm",
+            Runtime::Stdio(_) => "stdio",
+            Runtime::Http(_) => "http",
+        })
+    }
+
+    pub fn stop_all(&self) {
+        for l in self.active.read().values() {
+            if let Runtime::Http(h) = &l.runtime {
+                h.stop();
+            }
+        }
+    }
+}
+
+pub fn active_slugs(app: &App) -> Vec<String> {
+    app.opt_json("active_plugins").as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
+/// The context every plugin request carries: who is asking, and how to call back.
+fn context(app: &App, l: &Loaded) -> Value {
+    let uid = current_user_id();
+    json!({
+        "plugin": l.info.slug,
+        "site": {"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "url": app.site_url("/"), "language": "en-US"},
+        "user": {"id": uid, "roles": if uid > 0 { json!(app.user_roles(uid)) } else { json!([]) }},
+        "is_admin": ctx().is_admin,
+        "api": {"base": app.rest_url("/"), "token": l.token},
+        "version": crate::app::VERSION,
+    })
+}
+
+fn register(app: &App, slug: &str, d: Describe) {
+    for f in &d.filters {
+        app.hooks.add(&f.hook, f.priority, f.accepted_args, Callback::Plugin(slug.into()), slug, &format!("{slug}: filter"));
+    }
+    for a in &d.actions {
+        app.hooks.add(&a.hook, a.priority, a.accepted_args.max(1), Callback::Plugin(slug.into()), slug, &format!("{slug}: action"));
+    }
+    let mut reg = app.registry.write();
+    for s in d.shortcodes {
+        reg.shortcodes.insert(s, Callback::Plugin(slug.into()));
+    }
+    for b in d.blocks {
+        reg.blocks.insert(b, Callback::Plugin(slug.into()));
+    }
+    for mut pt in d.post_types {
+        pt.source = slug.into();
+        reg.register_post_type(pt);
+    }
+    for mut tx in d.taxonomies {
+        tx.source = slug.into();
+        reg.register_taxonomy(tx);
+    }
+    for p in d.admin_pages {
+        reg.admin_pages.push(AdminPage {
+            title: if p.title.is_empty() { p.slug.clone() } else { p.title.clone() },
+            menu_title: if p.menu_title.is_empty() { if p.title.is_empty() { p.slug.clone() } else { p.title.clone() } } else { p.menu_title },
+            capability: if p.capability.is_empty() { "manage_options".into() } else { p.capability },
+            slug: p.slug,
+            source: slug.into(),
+        });
+    }
+    for r in d.routes {
+        let ns = r.namespace.trim_matches('/').to_string();
+        let route = format!("/{}", r.route.trim_start_matches('/'));
+        let pattern = Regex::new(&format!("^/{}{}$", regex::escape(&ns), route_regex(&route))).ok();
+        reg.routes.push(PluginRoute { namespace: ns, route, methods: if r.methods.is_empty() { vec!["GET".into()] } else { r.methods }, source: slug.into(), pattern });
+    }
+}
+
+/// `/items/(?P<id>\d+)` keeps working as written; `{id}` and `:id` become named groups.
+fn route_regex(route: &str) -> String {
+    let braces = Regex::new(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}").unwrap();
+    let colon = Regex::new(r":([a-zA-Z_][a-zA-Z0-9_]*)").unwrap();
+    let r = braces.replace_all(route, "(?P<$1>[^/]+)").to_string();
+    if r.contains("(?P<") {
+        r
+    } else {
+        colon.replace_all(&r, "(?P<$1>[^/]+)").to_string()
+    }
+}
+
+pub fn read_manifest(dir: &Path) -> Option<Manifest> {
+    if let Ok(text) = std::fs::read_to_string(dir.join("plugin.json")) {
+        let mut m: Manifest = serde_json::from_str(&text).ok()?;
+        if m.name.is_empty() {
+            m.name = dir.file_name()?.to_string_lossy().to_string();
+        }
+        if m.runtime.is_empty() {
+            m.runtime = guess_runtime(m.entry.as_deref().unwrap_or(""));
+        }
+        return Some(m);
+    }
+    // A classic PHP plugin folder: the first .php file with a "Plugin Name:" header.
+    let mut php: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x == "php").unwrap_or(false)).collect();
+    php.sort();
+    for p in php {
+        if let Some(m) = php_header_manifest(&p) {
+            return Some(m);
+        }
+    }
+    // A bare WebAssembly module.
+    for name in ["plugin.wasm", "plugin.wat"] {
+        if dir.join(name).exists() {
+            return Some(Manifest { name: dir.file_name()?.to_string_lossy().to_string(), runtime: "wasm".into(), entry: Some(name.into()), ..Default::default() });
+        }
+    }
+    None
+}
+
+fn guess_runtime(entry: &str) -> String {
+    if entry.ends_with(".wasm") || entry.ends_with(".wat") {
+        "wasm".into()
+    } else {
+        "stdio".into()
+    }
+}
+
+/// get_plugin_data(): read the standard header comment of a PHP plugin.
+pub fn php_header_manifest(file: &Path) -> Option<Manifest> {
+    let text = std::fs::read(file).ok()?;
+    let mut m = php_header_manifest_from_bytes(&text)?;
+    m.entry = Some(file.file_name()?.to_string_lossy().to_string());
+    Some(m)
+}
+
+pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
+    let head = String::from_utf8_lossy(&text[..text.len().min(8192)]).to_string();
+    let field = |name: &str| -> String {
+        let re = Regex::new(&format!(r"(?mi)^[ \t/*#@]*{}:(.*)$", regex::escape(name))).unwrap();
+        re.captures(&head).map(|c| c[1].trim().trim_end_matches("*/").trim().to_string()).unwrap_or_default()
+    };
+    let name = field("Plugin Name");
+    if name.is_empty() {
+        return None;
+    }
+    Some(Manifest {
+        name,
+        version: field("Version"),
+        description: field("Description"),
+        author: field("Author"),
+        plugin_uri: field("Plugin URI"),
+        runtime: "stdio".into(),
+        entry: None,
+        command: None,
+        url: None,
+        serve: None,
+        requires: field("Requires Plugins").split(',').map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
+        permissions: if Regex::new(r"(?mi)^[ \t/*#@]*Permissions:").unwrap().is_match(&head) {
+            // Declared (possibly empty, or "none"): only what is listed.
+            Some(field("Permissions").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty() && x != "none").collect())
+        } else {
+            None
+        },
+    })
+}
+
+/// Operations plugins may ask the core for (WASM `host_call`, or the `wp-rs/v1` REST routes).
+pub fn host_op(app: &App, slug: &str, op: &Value) -> Value {
+    let name = op["op"].as_str().unwrap_or("");
+    let perms = app.plugins.find(app, slug).map(|p| p.manifest.permissions).unwrap_or(Some(vec![]));
+    match name {
+        "get_option" => {
+            let n = op["name"].as_str().unwrap_or("");
+            if !permissions::option_allowed(&perms, slug, n, false) {
+                return json!({"error": permissions::denied(slug, "options", &format!("read the option “{n}”"))});
+            }
+            json!({"value": app.option(n)})
+        }
+        "update_option" => {
+            let n = op["name"].as_str().unwrap_or("");
+            if !permissions::option_allowed(&perms, slug, n, true) {
+                return json!({"error": permissions::denied(slug, "options", &format!("change the option “{n}”"))});
+            }
+            let v = match &op["value"] {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            app.update_option(n, &v);
+            json!({"ok": true})
+        }
+        "cron_schedule" => {
+            let hook = op["hook"].as_str().unwrap_or("");
+            let ts = op["timestamp"].as_i64().unwrap_or_else(crate::cron::now);
+            let args = op.get("args").cloned().filter(|a| a.is_array()).unwrap_or(json!([]));
+            if crate::cron::list(app).len() > 2000 {
+                return json!({"error": "Too many scheduled events."});
+            }
+            let r = match op["recurrence"].as_str().filter(|r| !r.is_empty()) {
+                Some(rec) => crate::cron::schedule_event(app, ts, rec, hook, &args),
+                None => crate::cron::schedule_single(app, ts, hook, &args),
+            };
+            match r {
+                Ok(()) => json!({"ok": true}),
+                Err(e) => json!({"ok": false, "error": e}),
+            }
+        }
+        "cron_next" => json!({"value": crate::cron::next_scheduled(app, op["hook"].as_str().unwrap_or(""), &op.get("args").cloned().filter(|a| a.is_array()).unwrap_or(json!([])))}),
+        "cron_unschedule" => json!({"ok": crate::cron::unschedule(app, op["timestamp"].as_i64().unwrap_or(0), op["hook"].as_str().unwrap_or(""), &op.get("args").cloned().filter(|a| a.is_array()).unwrap_or(json!([])))}),
+        "cron_clear" => json!({"value": crate::cron::clear_hook(app, op["hook"].as_str().unwrap_or(""), &op.get("args").cloned().unwrap_or(Value::Null))}),
+        "cron_schedules" => json!({"value": crate::cron::schedules(app)}),
+        "log" => {
+            app.log(&format!("[{slug}] {}", op["message"].as_str().unwrap_or("")));
+            json!({"ok": true})
+        }
+        "apply_filters" => json!({"value": hooks::apply_filters(app, op["hook"].as_str().unwrap_or(""), op["value"].clone(), op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))}),
+        "do_action" => json!({"output": hooks::do_action(app, op["hook"].as_str().unwrap_or(""), op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))}),
+        "rest" => {
+            let method = op["method"].as_str().unwrap_or("GET");
+            let path = op["path"].as_str().unwrap_or("/");
+            if let Some(need) = permissions::rest_needs(slug, method, path) {
+                if !permissions::has(&perms, need) {
+                    return json!({"status": 403, "data": {"code": "rest_plugin_permission", "message": permissions::denied(slug, need, &format!("{method} {path}"))}});
+                }
+            }
+            let body = op.get("body").cloned().unwrap_or(Value::Null);
+            let prev = ctx();
+            let mut c = prev.clone();
+            c.plugin = Some(slug.to_string());
+            if c.user_id <= 0 {
+                c.user_id = crate::rest::plugin_acting_user(app);
+            }
+            crate::app::set_ctx(c);
+            let (status, data, _) = crate::rest::internal_request(app, method, path, body);
+            crate::app::set_ctx(prev);
+            json!({"status": status, "data": data})
+        }
+        _ => json!({"error": format!("unknown host operation “{name}”")}),
+    }
+}
+
+// ------------------------------------------------------------------ bundled files
+
+macro_rules! bundle {
+    ($($path:literal),* $(,)?) => { &[$(($path, include_str!(concat!("../../bundled/", $path)))),*] };
+}
+
+/// Example plugins shipped with the core, written on install.
+const BUNDLED_PLUGINS: &[(&str, &str)] = bundle!(
+    "plugins/hello-php/hello-php.php",
+    "plugins/wasm-hello/plugin.json",
+    "plugins/wasm-hello/plugin.wat",
+    "plugins/node-word-stats/plugin.json",
+    "plugins/node-word-stats/server.js",
+    "plugins/simple-books/simple-books.php",
+);
+
+/// SDKs plugin authors include (the PHP one is prepended to PHP plugins automatically).
+const BUNDLED_SDK: &[(&str, &str)] = bundle!("sdk/php/wp-plugin.php", "sdk/js/wp-plugin.js", "sdk/python/wp_plugin.py", "sdk/rust/Cargo.toml", "sdk/rust/src/lib.rs", "sdk/PROTOCOL.md",);
+
+pub fn write_bundled_plugins(app: &App) {
+    for (path, text) in BUNDLED_PLUGINS {
+        let dest = app.cfg.content_path().join(path);
+        if !dest.exists() {
+            if let Some(d) = dest.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = std::fs::write(dest, text);
+        }
+    }
+}
+
+/// The SDK is refreshed on every start so it always matches the running core.
+pub fn ensure_bundled(app: &App) {
+    for (path, text) in BUNDLED_SDK {
+        let dest = app.cfg.root.join(path);
+        if let Some(d) = dest.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if std::fs::read_to_string(&dest).map(|t| t != *text).unwrap_or(true) {
+            let _ = std::fs::write(dest, text);
+        }
+    }
+    let _ = std::fs::create_dir_all(app.cfg.plugins_dir());
+}

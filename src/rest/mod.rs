@@ -1,0 +1,301 @@
+//! The REST API (rest-api.php, class-wp-rest-server.php and the wp/v2 controllers).
+//!
+//! Same routes, parameters, response shapes and pagination headers as WordPress, so existing
+//! API clients and headless front ends keep working. Authentication: login cookie + X-RP-Nonce (X-WP-Nonce accepted),
+//! application passwords (HTTP Basic) or a plugin token (Bearer).
+
+mod content;
+mod people;
+mod site;
+
+use crate::app::{ctx, set_ctx, App};
+use crate::http::{Req, Resp, UploadedFile};
+use crate::hooks;
+use serde_json::{json, Map, Value};
+
+pub use content::post_json;
+
+pub struct RestReq {
+    pub method: String,
+    pub route: String,
+    pub params: Map<String, Value>,
+    pub headers: Vec<(String, String)>,
+    pub files: Vec<UploadedFile>,
+    pub raw_body: Vec<u8>,
+}
+
+impl RestReq {
+    pub fn s(&self, k: &str) -> Option<String> {
+        match self.params.get(k)? {
+            Value::String(s) => Some(s.clone()),
+            Value::Null => None,
+            other => Some(other.to_string()),
+        }
+    }
+    pub fn i(&self, k: &str) -> Option<i64> {
+        match self.params.get(k)? {
+            Value::Number(n) => n.as_i64(),
+            Value::String(s) => s.trim().parse().ok(),
+            Value::Bool(b) => Some(*b as i64),
+            _ => None,
+        }
+    }
+    pub fn b(&self, k: &str) -> Option<bool> {
+        match self.params.get(k)? {
+            Value::Bool(b) => Some(*b),
+            Value::Number(n) => Some(n.as_i64().unwrap_or(0) != 0),
+            Value::String(s) => Some(matches!(s.as_str(), "1" | "true" | "yes")),
+            _ => None,
+        }
+    }
+    /// A list of ids from `1,2,3`, `[1,2]` or repeated `x[]=` parameters.
+    pub fn ids(&self, k: &str) -> Option<Vec<i64>> {
+        match self.params.get(k)? {
+            Value::Array(a) => Some(a.iter().filter_map(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).collect()),
+            Value::Number(n) => n.as_i64().map(|i| vec![i]),
+            Value::String(s) => Some(s.split(',').filter_map(|x| x.trim().parse().ok()).collect()),
+            _ => None,
+        }
+    }
+    /// `title` may be a string or `{"raw": "..."}`.
+    pub fn text(&self, k: &str) -> Option<String> {
+        match self.params.get(k)? {
+            Value::Object(o) => o.get("raw").and_then(|v| v.as_str()).map(String::from),
+            Value::String(s) => Some(s.clone()),
+            _ => None,
+        }
+    }
+    pub fn header(&self, k: &str) -> String {
+        self.headers.iter().find(|(h, _)| h.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone()).unwrap_or_default()
+    }
+    pub fn page(&self) -> (i64, i64) {
+        let per = self.i("per_page").unwrap_or(10).clamp(1, 100);
+        (self.i("page").unwrap_or(1).max(1), per)
+    }
+    pub fn edit_context(&self) -> bool {
+        self.s("context").as_deref() == Some("edit")
+    }
+}
+
+pub struct Out {
+    pub status: u16,
+    pub data: Value,
+    pub headers: Vec<(String, String)>,
+}
+
+pub type Result = std::result::Result<Out, Out>;
+
+pub fn ok(data: Value) -> Result {
+    Ok(Out { status: 200, data, headers: vec![] })
+}
+pub fn created(data: Value) -> Result {
+    Ok(Out { status: 201, data, headers: vec![] })
+}
+pub fn err(status: u16, code: &str, message: &str) -> Out {
+    Out { status, data: json!({"code": code, "message": message, "data": {"status": status}}), headers: vec![] }
+}
+pub fn no_route() -> Out {
+    err(404, "rest_no_route", "No route was found matching the URL and request method.")
+}
+pub fn forbidden(message: &str) -> Out {
+    let status = if crate::app::current_user_id() > 0 { 403 } else { 401 };
+    err(status, "rest_forbidden", message)
+}
+pub fn paged(data: Value, total: i64, per: i64) -> Result {
+    let pages = if total == 0 { 0 } else { (total + per - 1) / per };
+    Ok(Out { status: 200, data, headers: vec![("X-WP-Total".into(), total.to_string()), ("X-WP-TotalPages".into(), pages.to_string())] })
+}
+
+/// The administrator that plugin tokens act as.
+pub fn plugin_acting_user(app: &App) -> i64 {
+    app.db.col_i64("SELECT ID FROM {users} ORDER BY ID", &[]).into_iter().find(|id| app.user_roles(*id).iter().any(|r| r == "administrator")).unwrap_or(1)
+}
+
+/// Serve /rp-json/… (also /wp-json/ for WordPress API clients, or ?rest_route=…).
+pub fn handle(app: &App, req: &Req) -> Resp {
+    let route = if req.get.has("rest_route") { req.get.str("rest_route") } else { req.path.trim_start_matches("/rp-json").trim_start_matches("/wp-json").to_string() };
+    let route = if route.is_empty() { "/".to_string() } else { route };
+    let mut c = ctx();
+    let auth = req.header("authorization").to_string();
+    if let Some(token) = auth.strip_prefix("Bearer ") {
+        match app.plugins.slug_for_token(token.trim()) {
+            Some(slug) => {
+                c.user_id = plugin_acting_user(app);
+                c.plugin = Some(slug);
+            }
+            None => return to_resp(err(401, "rest_invalid_token", "The plugin token is not valid.")),
+        }
+    } else if let Some(basic) = auth.strip_prefix("Basic ") {
+        use base64::Engine;
+        let decoded = base64::engine::general_purpose::STANDARD.decode(basic.trim()).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
+        let (login, pass) = decoded.split_once(':').unwrap_or(("", ""));
+        match app.check_app_password(login, pass) {
+            Some(uid) => c.user_id = uid,
+            None => return to_resp(err(401, "incorrect_password", "The provided password is an invalid application password.")),
+        }
+    } else if c.user_id > 0 {
+        // Cookie authentication needs a nonce (CSRF protection), as in WordPress.
+        let nonce = if !req.header("x-rp-nonce").is_empty() { req.header("x-rp-nonce").to_string() } else if !req.header("x-wp-nonce").is_empty() { req.header("x-wp-nonce").to_string() } else { req.param("_wpnonce") };
+        if nonce.is_empty() {
+            c.user_id = 0;
+        } else if !app.verify_nonce(&nonce, "wp_rest", c.user_id, &crate::app::session_token()) {
+            return to_resp(err(403, "rest_cookie_invalid_nonce", "Cookie check failed"));
+        }
+    }
+    set_ctx(c);
+    let mut params = Map::new();
+    for (k, v) in req.get.0.iter().chain(req.post.0.iter()) {
+        let key = k.trim_end_matches("[]").to_string();
+        if k.ends_with("[]") {
+            let entry = params.entry(key).or_insert_with(|| json!([]));
+            if let Value::Array(a) = entry {
+                a.push(json!(v));
+            }
+        } else {
+            params.insert(key, json!(v));
+        }
+    }
+    if let Some(Value::Object(body)) = req.json() {
+        params.extend(body);
+    }
+    params.remove("rest_route");
+    let method = match req.header("x-http-method-override") {
+        "" => req.method.clone(),
+        m => m.to_uppercase(),
+    };
+    let ct = req.header("content-type");
+    let rr = RestReq {
+        method,
+        route,
+        params,
+        headers: req.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        files: req.files.clone(),
+        // A file sent as the raw body (Content-Disposition: attachment; filename=…) is kept
+        // whatever content type the client claims.
+        raw_body: if req.header("content-disposition").contains("filename=") || !(ct.starts_with("multipart/") || ct.contains("json") || ct.contains("urlencoded")) { req.body.clone() } else { vec![] },
+    };
+    let mut out = match route_request(app, &rr) {
+        Ok(o) | Err(o) => o,
+    };
+    if let Some(Value::String(fields)) = rr.params.get("_fields") {
+        out.data = pick_fields(&out.data, fields);
+    }
+    if rr.params.contains_key("_envelope") {
+        out.data = json!({"body": out.data, "status": out.status, "headers": out.headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<Map<_, _>>()});
+        out.status = 200;
+    }
+    to_resp(out)
+}
+
+fn pick_fields(v: &Value, fields: &str) -> Value {
+    let keys: Vec<&str> = fields.split(',').map(str::trim).collect();
+    let pick = |o: &Value| -> Value {
+        match o {
+            Value::Object(m) => Value::Object(m.iter().filter(|(k, _)| keys.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()),
+            other => other.clone(),
+        }
+    };
+    match v {
+        Value::Array(a) => Value::Array(a.iter().map(pick).collect()),
+        other => pick(other),
+    }
+}
+
+fn to_resp(o: Out) -> Resp {
+    let mut r = Resp::json(o.status, &o.data)
+        .header("Access-Control-Expose-Headers", "X-WP-Total, X-WP-TotalPages, Link")
+        .header("X-Robots-Tag", "noindex")
+        .header("Cache-Control", "no-cache, must-revalidate, max-age=0");
+    for (k, v) in o.headers {
+        r = r.header(&k, &v);
+    }
+    r
+}
+
+/// Call a route from inside the server (plugins' `rest` host operation).
+pub fn internal_request(app: &App, method: &str, path: &str, body: Value) -> (u16, Value, Vec<(String, String)>) {
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    let mut params = Map::new();
+    for (k, v) in form_urlencoded::parse(query.as_bytes()) {
+        params.insert(k.trim_end_matches("[]").to_string(), json!(v.to_string()));
+    }
+    if let Value::Object(b) = body {
+        params.extend(b);
+    }
+    let route = format!("/{}", route.trim_start_matches("/rp-json").trim_start_matches("/wp-json").trim_start_matches('/'));
+    let rr = RestReq { method: method.to_uppercase(), route, params, headers: vec![], files: vec![], raw_body: vec![] };
+    match route_request(app, &rr) {
+        Ok(o) | Err(o) => (o.status, o.data, o.headers),
+    }
+}
+
+fn route_request(app: &App, r: &RestReq) -> Result {
+    hooks::do_action(app, "rest_api_init", &[]);
+    let route = r.route.trim_end_matches('/');
+    let route = if route.is_empty() { "/" } else { route };
+    let m = r.method.as_str();
+    if route == "/" {
+        return ok(site::index(app));
+    }
+    // Plugin routes first: a plugin may add its own namespace.
+    let plugin_route = app
+        .registry
+        .read()
+        .routes
+        .iter()
+        .find(|pr| pr.pattern.as_ref().map(|p| p.is_match(route)).unwrap_or(false) && pr.methods.iter().any(|x| x == m || x == "ANY" || (m == "HEAD" && x == "GET")))
+        .cloned();
+    if let Some(pr) = plugin_route {
+        let args = json!({"method": m, "route": route, "params": r.params, "body": r.params, "headers": r.headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<Map<_, _>>()});
+        return match app.plugins.call(app, &pr.source, "rest", route, &[args]) {
+            Ok(reply) => {
+                let res = reply.result.unwrap_or(Value::Null);
+                let status = res.get("status").and_then(|s| s.as_u64()).unwrap_or(200) as u16;
+                let headers = res
+                    .get("headers")
+                    .and_then(|h| h.as_object())
+                    .map(|h| h.iter().map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect())
+                    .unwrap_or_default();
+                Ok(Out { status, data: res.get("data").cloned().unwrap_or(Value::Null), headers })
+            }
+            Err(e) => Err(err(500, "rest_plugin_error", &e)),
+        };
+    }
+    // A plugin (its token, or a host call) only reaches what its permissions allow.
+    if let Some(slug) = ctx().plugin {
+        if let Some(need) = crate::plugins::permissions::rest_needs(&slug, m, route) {
+            let perms = app.plugins.find(app, &slug).map(|p| p.manifest.permissions).unwrap_or(Some(vec![]));
+            if !crate::plugins::permissions::has(&perms, need) {
+                return Err(err(403, "rest_plugin_permission", &crate::plugins::permissions::denied(&slug, need, &format!("{m} {route}"))));
+            }
+        }
+    }
+    let seg: Vec<&str> = route.trim_start_matches('/').split('/').collect();
+    if seg[0] == "rp" && seg.get(1) == Some(&"v1") && seg.get(2) == Some(&"ai") {
+        return crate::ai::rest::route(app, r, &seg[3..]);
+    }
+    if (seg[0] == "rp" || seg[0] == "wp-rs") && seg.get(1) == Some(&"v1") {
+        return site::rustpress_routes(app, r, &seg[2..]);
+    }
+    if seg[0] != "wp" || seg.get(1) != Some(&"v2") {
+        return Err(no_route());
+    }
+    let base = seg.get(2).copied().unwrap_or("");
+    if base.is_empty() {
+        return ok(site::namespace_index(app, "wp/v2"));
+    }
+    let id_of = |i: usize| -> Option<i64> { seg.get(i).and_then(|s| s.parse().ok()) };
+    let pt = app.registry.read().post_types.iter().find(|p| p.rest_base == base && (p.public || p.show_ui || p.name == "attachment")).cloned();
+    if let Some(pt) = pt {
+        return content::posts_route(app, r, &pt.name, &seg, id_of(3));
+    }
+    let tax = app.registry.read().taxonomies.iter().find(|t| t.rest_base == base).cloned();
+    if let Some(tax) = tax {
+        return content::terms_route(app, r, &tax.name, &seg, id_of(3));
+    }
+    match base {
+        "comments" => people::comments_route(app, r, &seg, id_of(3)),
+        "users" => people::users_route(app, r, &seg),
+        _ => site::site_route(app, r, &seg),
+    }
+}

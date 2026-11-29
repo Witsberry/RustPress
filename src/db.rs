@@ -1,0 +1,721 @@
+//! Database layer (the counterpart of wpdb) with three backends behind one small API:
+//!
+//! * SQLite (built in; the default — a single file, nothing to install)
+//! * MySQL and MariaDB (WordPress's own table layout, DATETIME columns and all)
+//! * PostgreSQL
+//!
+//! Queries are written once with `{posts}`-style table placeholders and `?` / `?N` parameters;
+//! they are translated to each backend's placeholder style. Values cross the boundary as `Val`.
+
+use parking_lot::Mutex;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Val {
+    Null,
+    Int(i64),
+    Real(f64),
+    Text(String),
+}
+
+impl From<i64> for Val {
+    fn from(v: i64) -> Val {
+        Val::Int(v)
+    }
+}
+impl From<i32> for Val {
+    fn from(v: i32) -> Val {
+        Val::Int(v as i64)
+    }
+}
+impl From<u32> for Val {
+    fn from(v: u32) -> Val {
+        Val::Int(v as i64)
+    }
+}
+impl From<usize> for Val {
+    fn from(v: usize) -> Val {
+        Val::Int(v as i64)
+    }
+}
+impl From<bool> for Val {
+    fn from(v: bool) -> Val {
+        Val::Int(v as i64)
+    }
+}
+impl From<f64> for Val {
+    fn from(v: f64) -> Val {
+        Val::Real(v)
+    }
+}
+impl From<&str> for Val {
+    fn from(v: &str) -> Val {
+        Val::Text(v.to_string())
+    }
+}
+impl From<String> for Val {
+    fn from(v: String) -> Val {
+        Val::Text(v)
+    }
+}
+impl From<&String> for Val {
+    fn from(v: &String) -> Val {
+        Val::Text(v.clone())
+    }
+}
+impl<T: Into<Val>> From<Option<T>> for Val {
+    fn from(v: Option<T>) -> Val {
+        v.map(Into::into).unwrap_or(Val::Null)
+    }
+}
+
+/// Anything that can be a query parameter (borrowed, so values are not moved).
+pub trait ToVal {
+    fn to_val(&self) -> Val;
+}
+macro_rules! to_val_via_from {
+    ($($t:ty),*) => { $(impl ToVal for $t { fn to_val(&self) -> Val { Val::from(self.clone()) } })* };
+}
+to_val_via_from!(i64, i32, u32, usize, bool, f64, String);
+impl ToVal for str {
+    fn to_val(&self) -> Val {
+        Val::Text(self.to_string())
+    }
+}
+impl ToVal for Val {
+    fn to_val(&self) -> Val {
+        self.clone()
+    }
+}
+impl<T: ToVal + ?Sized> ToVal for &T {
+    fn to_val(&self) -> Val {
+        (**self).to_val()
+    }
+}
+impl<T: ToVal> ToVal for Option<T> {
+    fn to_val(&self) -> Val {
+        self.as_ref().map(|v| v.to_val()).unwrap_or(Val::Null)
+    }
+}
+
+/// `params![a, b]` → `Vec<Val>`.
+#[macro_export]
+macro_rules! params {
+    () => { Vec::<$crate::db::Val>::new() };
+    ($($x:expr),+ $(,)?) => { vec![$($crate::db::ToVal::to_val(&$x)),+] };
+}
+pub use crate::params;
+
+/// One result row; columns are read by position.
+#[derive(Clone, Debug)]
+pub struct Row(pub Vec<Val>);
+
+impl Row {
+    pub fn i64(&self, i: usize) -> i64 {
+        match self.0.get(i) {
+            Some(Val::Int(v)) => *v,
+            Some(Val::Real(v)) => *v as i64,
+            Some(Val::Text(s)) => s.trim().parse().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    pub fn str(&self, i: usize) -> String {
+        self.opt_str(i).unwrap_or_default()
+    }
+    pub fn opt_str(&self, i: usize) -> Option<String> {
+        match self.0.get(i) {
+            Some(Val::Text(s)) => Some(s.clone()),
+            Some(Val::Int(v)) => Some(v.to_string()),
+            Some(Val::Real(v)) => Some(v.to_string()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialect {
+    Sqlite,
+    Mysql,
+    Postgres,
+}
+
+enum Backend {
+    Sqlite { path: PathBuf, pool: Mutex<Vec<rusqlite::Connection>> },
+    Mysql(mysql::Pool),
+    Postgres { url: String, pool: Mutex<Vec<postgres::Client>> },
+}
+
+pub struct Db {
+    backend: Backend,
+    pub dialect: Dialect,
+    pub prefix: String,
+    /// What the admin's "Site Health" shows (no password).
+    pub description: String,
+}
+
+pub const TABLES: &[&str] = &[
+    "posts", "postmeta", "users", "usermeta", "terms", "term_taxonomy", "term_relationships", "termmeta", "comments", "commentmeta", "options", "links",
+];
+
+/// Auto-increment key of each table (Postgres needs it for RETURNING).
+fn primary_key(table: &str) -> Option<&'static str> {
+    Some(match table {
+        "posts" | "users" => "ID",
+        "postmeta" | "termmeta" | "commentmeta" => "meta_id",
+        "usermeta" => "umeta_id",
+        "terms" => "term_id",
+        "term_taxonomy" => "term_taxonomy_id",
+        "comments" => "comment_ID",
+        "options" => "option_id",
+        "links" => "link_id",
+        _ => return None,
+    })
+}
+
+impl Db {
+    /// Open a database from a URL: `sqlite://path`, `mysql://…`, `mariadb://…`, `postgres://…`.
+    /// A plain path means SQLite.
+    pub fn open(url: &str, root: &std::path::Path, prefix: &str) -> Result<Db, String> {
+        let lower = url.to_ascii_lowercase();
+        if lower.starts_with("mysql://") || lower.starts_with("mariadb://") {
+            let url = format!("mysql://{}", url.split_once("://").unwrap().1);
+            let opts = mysql::Opts::from_url(&url).map_err(|e| format!("database URL: {e}"))?;
+            let host = opts.get_ip_or_hostname().to_string();
+            let name = opts.get_db_name().unwrap_or("").to_string();
+            let builder = mysql::OptsBuilder::from_opts(opts).init(vec![
+                // WordPress relaxes the SQL mode the same way (wpdb::set_sql_mode).
+                "SET SESSION sql_mode = ''",
+                "SET NAMES utf8mb4",
+            ]);
+            let pool = mysql::Pool::new(builder).map_err(|e| format!("could not connect to MySQL/MariaDB: {e}"))?;
+            let kind = if lower.starts_with("mariadb") { "MariaDB" } else { "MySQL" };
+            return Ok(Db { backend: Backend::Mysql(pool), dialect: Dialect::Mysql, prefix: prefix.into(), description: format!("{kind} at {host}, database {name}") });
+        }
+        if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
+            let client = postgres::Client::connect(url, postgres::NoTls).map_err(|e| format!("could not connect to PostgreSQL: {e}"))?;
+            let cfg: postgres::Config = url.parse().map_err(|e| format!("database URL: {e}"))?;
+            let host = cfg.get_hosts().first().map(|h| format!("{h:?}")).unwrap_or_default();
+            return Ok(Db {
+                backend: Backend::Postgres { url: url.to_string(), pool: Mutex::new(vec![client]) },
+                dialect: Dialect::Postgres,
+                prefix: prefix.into(),
+                description: format!("PostgreSQL at {host}, database {}", cfg.get_dbname().unwrap_or("")),
+            });
+        }
+        let rel = url.strip_prefix("sqlite://").unwrap_or(url);
+        let path = if std::path::Path::new(rel).is_absolute() { PathBuf::from(rel) } else { root.join(rel) };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let db = Db {
+            description: format!("SQLite file {}", path.display()),
+            backend: Backend::Sqlite { path, pool: Mutex::new(Vec::new()) },
+            dialect: Dialect::Sqlite,
+            prefix: prefix.into(),
+        };
+        db.with_sqlite(|c| c.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string()))?;
+        Ok(db)
+    }
+
+    fn with_sqlite<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> Result<T, String>) -> Result<T, String> {
+        let Backend::Sqlite { path, pool } = &self.backend else { return Err("not sqlite".into()) };
+        let existing = pool.lock().pop();
+        let conn = match existing {
+            Some(c) => c,
+            None => {
+                let c = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+                c.busy_timeout(std::time::Duration::from_secs(10)).ok();
+                c
+            }
+        };
+        let r = f(&conn);
+        let mut p = pool.lock();
+        if p.len() < 16 {
+            p.push(conn);
+        }
+        r
+    }
+
+    fn with_pg<T>(&self, f: impl FnOnce(&mut postgres::Client) -> Result<T, String>) -> Result<T, String> {
+        let Backend::Postgres { url, pool } = &self.backend else { return Err("not postgres".into()) };
+        let existing = pool.lock().pop();
+        let mut client = match existing.filter(|c| !c.is_closed()) {
+            Some(c) => c,
+            None => postgres::Client::connect(url, postgres::NoTls).map_err(|e| e.to_string())?,
+        };
+        let r = f(&mut client);
+        let mut p = pool.lock();
+        if p.len() < 16 && !client.is_closed() {
+            p.push(client);
+        }
+        r
+    }
+
+    /// Table name with the configured prefix: `t("posts")` → `wp_posts`.
+    pub fn t(&self, name: &str) -> String {
+        format!("{}{}", self.prefix, name)
+    }
+
+    /// Replace `{posts}`-style placeholders with prefixed table names.
+    pub fn sql(&self, q: &str) -> String {
+        let mut out = q.to_string();
+        for t in TABLES {
+            out = out.replace(&format!("{{{t}}}"), &self.t(t));
+        }
+        out
+    }
+
+    /// Placeholders and the few functions that differ between backends.
+    fn translate(&self, q: &str, params: &[Val]) -> (String, Vec<Val>) {
+        let q = self.sql(q);
+        let q = match self.dialect {
+            Dialect::Mysql => q.replace("RANDOM()", "RAND()"),
+            _ => q,
+        };
+        let chars: Vec<char> = q.chars().collect();
+        let mut out = String::with_capacity(q.len() + 16);
+        let mut ordered = Vec::new();
+        let mut seq = 0usize;
+        let mut in_str = false;
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '\'' {
+                in_str = !in_str;
+                out.push(c);
+                i += 1;
+                continue;
+            }
+            if c == '?' && !in_str {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let idx = if j > i + 1 {
+                    chars[i + 1..j].iter().collect::<String>().parse::<usize>().unwrap_or(1) - 1
+                } else {
+                    seq += 1;
+                    seq - 1
+                };
+                match self.dialect {
+                    Dialect::Sqlite => out.push_str(&format!("?{}", idx + 1)),
+                    Dialect::Postgres => out.push_str(&format!("${}", idx + 1)),
+                    Dialect::Mysql => {
+                        out.push('?');
+                        ordered.push(params.get(idx).cloned().unwrap_or(Val::Null));
+                    }
+                }
+                i = j;
+                continue;
+            }
+            out.push(c);
+            i += 1;
+        }
+        let params = if self.dialect == Dialect::Mysql { ordered } else { params.to_vec() };
+        (out, params)
+    }
+
+    /// Run a query and return its rows.
+    pub fn try_rows(&self, q: &str, params: &[Val]) -> Result<Vec<Row>, String> {
+        let (sql, params) = self.translate(q, params);
+        match &self.backend {
+            Backend::Sqlite { .. } => self.with_sqlite(|c| {
+                let mut st = c.prepare(&sql).map_err(|e| format!("{e} in {sql}"))?;
+                let n = st.column_count();
+                let rows = st
+                    .query_map(rusqlite::params_from_iter(params.iter()), |r| {
+                        let mut v = Vec::with_capacity(n);
+                        for i in 0..n {
+                            v.push(match r.get_ref(i)? {
+                                rusqlite::types::ValueRef::Null => Val::Null,
+                                rusqlite::types::ValueRef::Integer(x) => Val::Int(x),
+                                rusqlite::types::ValueRef::Real(x) => Val::Real(x),
+                                rusqlite::types::ValueRef::Text(t) => Val::Text(String::from_utf8_lossy(t).to_string()),
+                                rusqlite::types::ValueRef::Blob(b) => Val::Text(String::from_utf8_lossy(b).to_string()),
+                            });
+                        }
+                        Ok(Row(v))
+                    })
+                    .map_err(|e| e.to_string())?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+            }),
+            Backend::Mysql(pool) => {
+                use mysql::prelude::Queryable;
+                let mut c = pool.get_conn().map_err(|e| e.to_string())?;
+                let rows: Vec<mysql::Row> = c.exec(&sql, mysql_params(&params)).map_err(|e| format!("{e} in {sql}"))?;
+                Ok(rows.into_iter().map(|r| Row(r.unwrap().into_iter().map(from_mysql).collect())).collect())
+            }
+            Backend::Postgres { .. } => self.with_pg(|c| {
+                let boxed = pg_params(&params);
+                let refs: Vec<&(dyn postgres::types::ToSql + Sync)> = boxed.iter().map(|b| b.as_ref()).collect();
+                let rows = c.query(&sql, &refs).map_err(|e| format!("{e} in {sql}"))?;
+                Ok(rows.iter().map(from_pg).collect())
+            }),
+        }
+    }
+
+    /// Like `try_rows`, logging failures and returning no rows.
+    pub fn rows(&self, q: &str, params: &[Val]) -> Vec<Row> {
+        self.try_rows(q, params).unwrap_or_else(|e| {
+            eprintln!("[db] {e}");
+            Vec::new()
+        })
+    }
+
+    pub fn row(&self, q: &str, params: &[Val]) -> Option<Row> {
+        self.rows(q, params).into_iter().next()
+    }
+
+    /// Run a statement; returns the number of affected rows.
+    pub fn execute(&self, q: &str, params: &[Val]) -> Result<u64, String> {
+        let (sql, params) = self.translate(q, params);
+        let r = match &self.backend {
+            Backend::Sqlite { .. } => self.with_sqlite(|c| c.execute(&sql, rusqlite::params_from_iter(params.iter())).map(|n| n as u64).map_err(|e| format!("{e} in {sql}"))),
+            Backend::Mysql(pool) => {
+                use mysql::prelude::Queryable;
+                let mut c = pool.get_conn().map_err(|e| e.to_string())?;
+                c.exec_drop(&sql, mysql_params(&params)).map_err(|e| format!("{e} in {sql}"))?;
+                Ok(c.affected_rows())
+            }
+            Backend::Postgres { .. } => self.with_pg(|c| {
+                let boxed = pg_params(&params);
+                let refs: Vec<&(dyn postgres::types::ToSql + Sync)> = boxed.iter().map(|b| b.as_ref()).collect();
+                c.execute(&sql, &refs).map_err(|e| format!("{e} in {sql}"))
+            }),
+        };
+        if let Err(e) = &r {
+            eprintln!("[db] {e}");
+        }
+        r
+    }
+
+    /// Run an INSERT; returns the new row's id.
+    pub fn insert(&self, q: &str, params: &[Val]) -> Result<i64, String> {
+        match &self.backend {
+            Backend::Sqlite { .. } => {
+                let (sql, params) = self.translate(q, params);
+                self.with_sqlite(|c| {
+                    c.execute(&sql, rusqlite::params_from_iter(params.iter())).map_err(|e| format!("{e} in {sql}"))?;
+                    Ok(c.last_insert_rowid())
+                })
+            }
+            Backend::Mysql(pool) => {
+                use mysql::prelude::Queryable;
+                let (sql, params) = self.translate(q, params);
+                let mut c = pool.get_conn().map_err(|e| e.to_string())?;
+                c.exec_drop(&sql, mysql_params(&params)).map_err(|e| format!("{e} in {sql}"))?;
+                Ok(c.last_insert_id() as i64)
+            }
+            Backend::Postgres { .. } => {
+                let table = q.split("INSERT INTO {").nth(1).and_then(|r| r.split('}').next()).unwrap_or("");
+                let q = match primary_key(table) {
+                    Some(pk) => format!("{q} RETURNING {pk}"),
+                    None => q.to_string(),
+                };
+                let (sql, params) = self.translate(&q, params);
+                self.with_pg(|c| {
+                    let boxed = pg_params(&params);
+                    let refs: Vec<&(dyn postgres::types::ToSql + Sync)> = boxed.iter().map(|b| b.as_ref()).collect();
+                    let rows = c.query(&sql, &refs).map_err(|e| format!("{e} in {sql}"))?;
+                    Ok(rows.first().and_then(|r| r.try_get::<_, i64>(0).ok()).unwrap_or(0))
+                })
+            }
+        }
+    }
+
+    pub fn query_i64(&self, q: &str, params: &[Val]) -> i64 {
+        self.row(q, params).map(|r| r.i64(0)).unwrap_or(0)
+    }
+
+    pub fn query_string(&self, q: &str, params: &[Val]) -> Option<String> {
+        self.row(q, params).and_then(|r| r.opt_str(0))
+    }
+
+    /// The first column of every row, as integers.
+    pub fn col_i64(&self, q: &str, params: &[Val]) -> Vec<i64> {
+        self.rows(q, params).iter().map(|r| r.i64(0)).collect()
+    }
+
+    pub fn table_exists(&self, name: &str) -> bool {
+        let t = self.t(name);
+        let q = match self.dialect {
+            Dialect::Sqlite => "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
+            Dialect::Mysql => "SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?1",
+            Dialect::Postgres => "SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=?1",
+        };
+        self.try_rows(q, &[Val::Text(t)]).map(|r| !r.is_empty()).unwrap_or(false)
+    }
+
+    /// dbDelta(): create every WordPress table that does not exist yet.
+    pub fn create_schema(&self) -> Result<(), String> {
+        let schema = match self.dialect {
+            Dialect::Sqlite => SCHEMA_SQLITE,
+            Dialect::Mysql => SCHEMA_MYSQL,
+            Dialect::Postgres => SCHEMA_POSTGRES,
+        };
+        for stmt in self.sql(schema).split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let r = match &self.backend {
+                Backend::Sqlite { .. } => self.with_sqlite(|c| c.execute_batch(stmt).map_err(|e| e.to_string())),
+                Backend::Mysql(pool) => {
+                    use mysql::prelude::Queryable;
+                    pool.get_conn().and_then(|mut c| c.query_drop(stmt)).map_err(|e| e.to_string())
+                }
+                Backend::Postgres { .. } => self.with_pg(|c| c.batch_execute(stmt).map_err(|e| e.to_string())),
+            };
+            r.map_err(|e| format!("{e} in {stmt}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn server_version(&self) -> String {
+        let q = match self.dialect {
+            Dialect::Sqlite => "SELECT sqlite_version()",
+            Dialect::Mysql => "SELECT VERSION()",
+            Dialect::Postgres => "SHOW server_version",
+        };
+        self.query_string(q, &[]).unwrap_or_default()
+    }
+
+    /// Case-insensitive equality for any backend.
+    pub fn ieq(&self, col: &str, ph: &str) -> String {
+        format!("LOWER({col}) = LOWER({ph})")
+    }
+}
+
+impl rusqlite::ToSql for Val {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        use rusqlite::types::{ToSqlOutput, Value};
+        Ok(match self {
+            Val::Null => ToSqlOutput::Owned(Value::Null),
+            Val::Int(i) => ToSqlOutput::Owned(Value::Integer(*i)),
+            Val::Real(f) => ToSqlOutput::Owned(Value::Real(*f)),
+            Val::Text(s) => ToSqlOutput::Owned(Value::Text(s.clone())),
+        })
+    }
+}
+
+fn mysql_params(params: &[Val]) -> mysql::Params {
+    if params.is_empty() {
+        return mysql::Params::Empty;
+    }
+    mysql::Params::Positional(
+        params
+            .iter()
+            .map(|v| match v {
+                Val::Null => mysql::Value::NULL,
+                Val::Int(i) => mysql::Value::Int(*i),
+                Val::Real(f) => mysql::Value::Double(*f),
+                Val::Text(s) => mysql::Value::Bytes(s.as_bytes().to_vec()),
+            })
+            .collect(),
+    )
+}
+
+fn from_mysql(v: mysql::Value) -> Val {
+    match v {
+        mysql::Value::NULL => Val::Null,
+        mysql::Value::Int(i) => Val::Int(i),
+        mysql::Value::UInt(u) => Val::Int(u as i64),
+        mysql::Value::Float(f) => Val::Real(f as f64),
+        mysql::Value::Double(f) => Val::Real(f),
+        mysql::Value::Bytes(b) => Val::Text(String::from_utf8_lossy(&b).to_string()),
+        // DATETIME columns come back as dates; WordPress code expects "Y-m-d H:i:s".
+        mysql::Value::Date(y, m, d, h, i, s, _) => Val::Text(format!("{y:04}-{m:02}-{d:02} {h:02}:{i:02}:{s:02}")),
+        mysql::Value::Time(neg, d, h, i, s, _) => Val::Text(format!("{}{:02}:{i:02}:{s:02}", if neg { "-" } else { "" }, d * 24 + h as u32)),
+    }
+}
+
+fn pg_params(params: &[Val]) -> Vec<Box<dyn postgres::types::ToSql + Sync>> {
+    params
+        .iter()
+        .map(|v| -> Box<dyn postgres::types::ToSql + Sync> {
+            match v {
+                Val::Null => Box::new(Option::<String>::None),
+                Val::Int(i) => Box::new(*i),
+                Val::Real(f) => Box::new(*f),
+                Val::Text(s) => Box::new(s.clone()),
+            }
+        })
+        .collect()
+}
+
+fn from_pg(r: &postgres::Row) -> Row {
+    use postgres::types::Type;
+    let mut v = Vec::with_capacity(r.len());
+    for (i, col) in r.columns().iter().enumerate() {
+        let t = col.type_();
+        let val = if *t == Type::INT8 {
+            r.try_get::<_, Option<i64>>(i).ok().flatten().map(Val::Int)
+        } else if *t == Type::INT4 {
+            r.try_get::<_, Option<i32>>(i).ok().flatten().map(|x| Val::Int(x as i64))
+        } else if *t == Type::INT2 {
+            r.try_get::<_, Option<i16>>(i).ok().flatten().map(|x| Val::Int(x as i64))
+        } else if *t == Type::BOOL {
+            r.try_get::<_, Option<bool>>(i).ok().flatten().map(|x| Val::Int(x as i64))
+        } else if *t == Type::FLOAT8 {
+            r.try_get::<_, Option<f64>>(i).ok().flatten().map(Val::Real)
+        } else if *t == Type::FLOAT4 {
+            r.try_get::<_, Option<f32>>(i).ok().flatten().map(|x| Val::Real(x as f64))
+        } else {
+            r.try_get::<_, Option<String>>(i).ok().flatten().map(Val::Text)
+        };
+        v.push(val.unwrap_or(Val::Null));
+    }
+    Row(v)
+}
+
+/// The WordPress 7.x single-site schema, translated to SQLite types.
+const SCHEMA_SQLITE: &str = r#"
+CREATE TABLE IF NOT EXISTS {termmeta} (meta_id INTEGER PRIMARY KEY AUTOINCREMENT, term_id INTEGER NOT NULL DEFAULT 0, meta_key TEXT DEFAULT NULL, meta_value TEXT);
+CREATE INDEX IF NOT EXISTS {termmeta}_term_id ON {termmeta}(term_id);
+CREATE TABLE IF NOT EXISTS {terms} (term_id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '', slug TEXT NOT NULL DEFAULT '', term_group INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS {terms}_slug ON {terms}(slug);
+CREATE TABLE IF NOT EXISTS {term_taxonomy} (term_taxonomy_id INTEGER PRIMARY KEY AUTOINCREMENT, term_id INTEGER NOT NULL DEFAULT 0, taxonomy TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', parent INTEGER NOT NULL DEFAULT 0, count INTEGER NOT NULL DEFAULT 0, UNIQUE(term_id, taxonomy));
+CREATE INDEX IF NOT EXISTS {term_taxonomy}_taxonomy ON {term_taxonomy}(taxonomy);
+CREATE TABLE IF NOT EXISTS {term_relationships} (object_id INTEGER NOT NULL DEFAULT 0, term_taxonomy_id INTEGER NOT NULL DEFAULT 0, term_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (object_id, term_taxonomy_id));
+CREATE INDEX IF NOT EXISTS {term_relationships}_tt ON {term_relationships}(term_taxonomy_id);
+CREATE TABLE IF NOT EXISTS {commentmeta} (meta_id INTEGER PRIMARY KEY AUTOINCREMENT, comment_id INTEGER NOT NULL DEFAULT 0, meta_key TEXT DEFAULT NULL, meta_value TEXT);
+CREATE INDEX IF NOT EXISTS {commentmeta}_comment_id ON {commentmeta}(comment_id);
+CREATE TABLE IF NOT EXISTS {comments} (comment_ID INTEGER PRIMARY KEY AUTOINCREMENT, comment_post_ID INTEGER NOT NULL DEFAULT 0, comment_author TEXT NOT NULL DEFAULT '', comment_author_email TEXT NOT NULL DEFAULT '', comment_author_url TEXT NOT NULL DEFAULT '', comment_author_IP TEXT NOT NULL DEFAULT '', comment_date TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', comment_date_gmt TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', comment_content TEXT NOT NULL DEFAULT '', comment_karma INTEGER NOT NULL DEFAULT 0, comment_approved TEXT NOT NULL DEFAULT '1', comment_agent TEXT NOT NULL DEFAULT '', comment_type TEXT NOT NULL DEFAULT 'comment', comment_parent INTEGER NOT NULL DEFAULT 0, user_id INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS {comments}_post ON {comments}(comment_post_ID);
+CREATE INDEX IF NOT EXISTS {comments}_approved_date ON {comments}(comment_approved, comment_date_gmt);
+CREATE INDEX IF NOT EXISTS {comments}_parent ON {comments}(comment_parent);
+CREATE TABLE IF NOT EXISTS {links} (link_id INTEGER PRIMARY KEY AUTOINCREMENT, link_url TEXT NOT NULL DEFAULT '', link_name TEXT NOT NULL DEFAULT '', link_image TEXT NOT NULL DEFAULT '', link_target TEXT NOT NULL DEFAULT '', link_description TEXT NOT NULL DEFAULT '', link_visible TEXT NOT NULL DEFAULT 'Y', link_owner INTEGER NOT NULL DEFAULT 1, link_rating INTEGER NOT NULL DEFAULT 0, link_updated TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', link_rel TEXT NOT NULL DEFAULT '', link_notes TEXT NOT NULL DEFAULT '', link_rss TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS {options} (option_id INTEGER PRIMARY KEY AUTOINCREMENT, option_name TEXT NOT NULL DEFAULT '' UNIQUE, option_value TEXT NOT NULL DEFAULT '', autoload TEXT NOT NULL DEFAULT 'yes');
+CREATE TABLE IF NOT EXISTS {postmeta} (meta_id INTEGER PRIMARY KEY AUTOINCREMENT, post_id INTEGER NOT NULL DEFAULT 0, meta_key TEXT DEFAULT NULL, meta_value TEXT);
+CREATE INDEX IF NOT EXISTS {postmeta}_post_id ON {postmeta}(post_id);
+CREATE INDEX IF NOT EXISTS {postmeta}_meta_key ON {postmeta}(meta_key);
+CREATE TABLE IF NOT EXISTS {posts} (ID INTEGER PRIMARY KEY AUTOINCREMENT, post_author INTEGER NOT NULL DEFAULT 0, post_date TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', post_date_gmt TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', post_content TEXT NOT NULL DEFAULT '', post_title TEXT NOT NULL DEFAULT '', post_excerpt TEXT NOT NULL DEFAULT '', post_status TEXT NOT NULL DEFAULT 'publish', comment_status TEXT NOT NULL DEFAULT 'open', ping_status TEXT NOT NULL DEFAULT 'open', post_password TEXT NOT NULL DEFAULT '', post_name TEXT NOT NULL DEFAULT '', to_ping TEXT NOT NULL DEFAULT '', pinged TEXT NOT NULL DEFAULT '', post_modified TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', post_modified_gmt TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', post_content_filtered TEXT NOT NULL DEFAULT '', post_parent INTEGER NOT NULL DEFAULT 0, guid TEXT NOT NULL DEFAULT '', menu_order INTEGER NOT NULL DEFAULT 0, post_type TEXT NOT NULL DEFAULT 'post', post_mime_type TEXT NOT NULL DEFAULT '', comment_count INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS {posts}_name ON {posts}(post_name);
+CREATE INDEX IF NOT EXISTS {posts}_type_status_date ON {posts}(post_type, post_status, post_date, ID);
+CREATE INDEX IF NOT EXISTS {posts}_parent ON {posts}(post_parent);
+CREATE INDEX IF NOT EXISTS {posts}_author ON {posts}(post_author);
+CREATE TABLE IF NOT EXISTS {users} (ID INTEGER PRIMARY KEY AUTOINCREMENT, user_login TEXT NOT NULL DEFAULT '', user_pass TEXT NOT NULL DEFAULT '', user_nicename TEXT NOT NULL DEFAULT '', user_email TEXT NOT NULL DEFAULT '', user_url TEXT NOT NULL DEFAULT '', user_registered TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', user_activation_key TEXT NOT NULL DEFAULT '', user_status INTEGER NOT NULL DEFAULT 0, display_name TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS {users}_login ON {users}(user_login);
+CREATE INDEX IF NOT EXISTS {users}_nicename ON {users}(user_nicename);
+CREATE INDEX IF NOT EXISTS {users}_email ON {users}(user_email);
+CREATE TABLE IF NOT EXISTS {usermeta} (umeta_id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL DEFAULT 0, meta_key TEXT DEFAULT NULL, meta_value TEXT);
+CREATE INDEX IF NOT EXISTS {usermeta}_user_id ON {usermeta}(user_id);
+CREATE INDEX IF NOT EXISTS {usermeta}_meta_key ON {usermeta}(meta_key)
+"#;
+
+/// WordPress's own MySQL/MariaDB schema (wp-admin/includes/schema.php), so an existing
+/// WordPress database can be used as is.
+const SCHEMA_MYSQL: &str = r#"
+CREATE TABLE IF NOT EXISTS {termmeta} (meta_id bigint(20) unsigned NOT NULL auto_increment, term_id bigint(20) unsigned NOT NULL default '0', meta_key varchar(255) default NULL, meta_value longtext, PRIMARY KEY (meta_id), KEY term_id (term_id), KEY meta_key (meta_key(191))) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS {terms} (term_id bigint(20) unsigned NOT NULL auto_increment, name varchar(200) NOT NULL default '', slug varchar(200) NOT NULL default '', term_group bigint(10) NOT NULL default 0, PRIMARY KEY (term_id), KEY slug (slug(191)), KEY name (name(191))) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS {term_taxonomy} (term_taxonomy_id bigint(20) unsigned NOT NULL auto_increment, term_id bigint(20) unsigned NOT NULL default 0, taxonomy varchar(32) NOT NULL default '', description longtext NOT NULL, parent bigint(20) unsigned NOT NULL default 0, count bigint(20) NOT NULL default 0, PRIMARY KEY (term_taxonomy_id), UNIQUE KEY term_id_taxonomy (term_id,taxonomy), KEY taxonomy (taxonomy)) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS {term_relationships} (object_id bigint(20) unsigned NOT NULL default 0, term_taxonomy_id bigint(20) unsigned NOT NULL default 0, term_order int(11) NOT NULL default 0, PRIMARY KEY (object_id,term_taxonomy_id), KEY term_taxonomy_id (term_taxonomy_id)) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS {commentmeta} (meta_id bigint(20) unsigned NOT NULL auto_increment, comment_id bigint(20) unsigned NOT NULL default '0', meta_key varchar(255) default NULL, meta_value longtext, PRIMARY KEY (meta_id), KEY comment_id (comment_id), KEY meta_key (meta_key(191))) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS {comments} (comment_ID bigint(20) unsigned NOT NULL auto_increment, comment_post_ID bigint(20) unsigned NOT NULL default '0', comment_author tinytext NOT NULL, comment_author_email varchar(100) NOT NULL default '', comment_author_url varchar(200) NOT NULL default '', comment_author_IP varchar(100) NOT NULL default '', comment_date datetime NOT NULL default '0000-00-00 00:00:00', comment_date_gmt datetime NOT NULL default '0000-00-00 00:00:00', comment_content text NOT NULL, comment_karma int(11) NOT NULL default '0', comment_approved varchar(20) NOT NULL default '1', comment_agent varchar(255) NOT NULL default '', comment_type varchar(20) NOT NULL default 'comment', comment_parent bigint(20) unsigned NOT NULL default '0', user_id bigint(20) unsigned NOT NULL default '0', PRIMARY KEY (comment_ID), KEY comment_post_ID (comment_post_ID), KEY comment_approved_date_gmt (comment_approved,comment_date_gmt), KEY comment_date_gmt (comment_date_gmt), KEY comment_parent (comment_parent), KEY comment_author_email (comment_author_email(10))) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS {links} (link_id bigint(20) unsigned NOT NULL auto_increment, link_url varchar(255) NOT NULL default '', link_name varchar(255) NOT NULL default '', link_image varchar(255) NOT NULL default '', link_target varchar(25) NOT NULL default '', link_description varchar(255) NOT NULL default '', link_visible varchar(20) NOT NULL default 'Y', link_owner bigint(20) unsigned NOT NULL default '1', link_rating int(11) NOT NULL default '0', link_updated datetime NOT NULL default '0000-00-00 00:00:00', link_rel varchar(255) NOT NULL default '', link_notes mediumtext NOT NULL, link_rss varchar(255) NOT NULL default '', PRIMARY KEY (link_id), KEY link_visible (link_visible)) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS {options} (option_id bigint(20) unsigned NOT NULL auto_increment, option_name varchar(191) NOT NULL default '', option_value longtext NOT NULL, autoload varchar(20) NOT NULL default 'yes', PRIMARY KEY (option_id), UNIQUE KEY option_name (option_name), KEY autoload (autoload)) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS {postmeta} (meta_id bigint(20) unsigned NOT NULL auto_increment, post_id bigint(20) unsigned NOT NULL default '0', meta_key varchar(255) default NULL, meta_value longtext, PRIMARY KEY (meta_id), KEY post_id (post_id), KEY meta_key (meta_key(191))) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS {posts} (ID bigint(20) unsigned NOT NULL auto_increment, post_author bigint(20) unsigned NOT NULL default '0', post_date datetime NOT NULL default '0000-00-00 00:00:00', post_date_gmt datetime NOT NULL default '0000-00-00 00:00:00', post_content longtext NOT NULL, post_title text NOT NULL, post_excerpt text NOT NULL, post_status varchar(20) NOT NULL default 'publish', comment_status varchar(20) NOT NULL default 'open', ping_status varchar(20) NOT NULL default 'open', post_password varchar(255) NOT NULL default '', post_name varchar(200) NOT NULL default '', to_ping text NOT NULL, pinged text NOT NULL, post_modified datetime NOT NULL default '0000-00-00 00:00:00', post_modified_gmt datetime NOT NULL default '0000-00-00 00:00:00', post_content_filtered longtext NOT NULL, post_parent bigint(20) unsigned NOT NULL default '0', guid varchar(255) NOT NULL default '', menu_order int(11) NOT NULL default '0', post_type varchar(20) NOT NULL default 'post', post_mime_type varchar(100) NOT NULL default '', comment_count bigint(20) NOT NULL default '0', PRIMARY KEY (ID), KEY post_name (post_name(191)), KEY type_status_date (post_type,post_status,post_date,ID), KEY post_parent (post_parent), KEY post_author (post_author)) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS {users} (ID bigint(20) unsigned NOT NULL auto_increment, user_login varchar(60) NOT NULL default '', user_pass varchar(255) NOT NULL default '', user_nicename varchar(50) NOT NULL default '', user_email varchar(100) NOT NULL default '', user_url varchar(100) NOT NULL default '', user_registered datetime NOT NULL default '0000-00-00 00:00:00', user_activation_key varchar(255) NOT NULL default '', user_status int(11) NOT NULL default '0', display_name varchar(250) NOT NULL default '', PRIMARY KEY (ID), KEY user_login_key (user_login), KEY user_nicename (user_nicename), KEY user_email (user_email)) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS {usermeta} (umeta_id bigint(20) unsigned NOT NULL auto_increment, user_id bigint(20) unsigned NOT NULL default '0', meta_key varchar(255) default NULL, meta_value longtext, PRIMARY KEY (umeta_id), KEY user_id (user_id), KEY meta_key (meta_key(191))) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+"#;
+
+/// The same layout for PostgreSQL. Every integer is BIGINT so values round-trip as i64;
+/// dates stay text in WordPress's "Y-m-d H:i:s" form.
+const SCHEMA_POSTGRES: &str = r#"
+CREATE TABLE IF NOT EXISTS {termmeta} (meta_id BIGSERIAL PRIMARY KEY, term_id BIGINT NOT NULL DEFAULT 0, meta_key VARCHAR(255) DEFAULT NULL, meta_value TEXT);
+CREATE INDEX IF NOT EXISTS {termmeta}_term_id ON {termmeta}(term_id);
+CREATE TABLE IF NOT EXISTS {terms} (term_id BIGSERIAL PRIMARY KEY, name VARCHAR(200) NOT NULL DEFAULT '', slug VARCHAR(200) NOT NULL DEFAULT '', term_group BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS {terms}_slug ON {terms}(slug);
+CREATE TABLE IF NOT EXISTS {term_taxonomy} (term_taxonomy_id BIGSERIAL PRIMARY KEY, term_id BIGINT NOT NULL DEFAULT 0, taxonomy VARCHAR(32) NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', parent BIGINT NOT NULL DEFAULT 0, count BIGINT NOT NULL DEFAULT 0, UNIQUE(term_id, taxonomy));
+CREATE INDEX IF NOT EXISTS {term_taxonomy}_taxonomy ON {term_taxonomy}(taxonomy);
+CREATE TABLE IF NOT EXISTS {term_relationships} (object_id BIGINT NOT NULL DEFAULT 0, term_taxonomy_id BIGINT NOT NULL DEFAULT 0, term_order BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (object_id, term_taxonomy_id));
+CREATE INDEX IF NOT EXISTS {term_relationships}_tt ON {term_relationships}(term_taxonomy_id);
+CREATE TABLE IF NOT EXISTS {commentmeta} (meta_id BIGSERIAL PRIMARY KEY, comment_id BIGINT NOT NULL DEFAULT 0, meta_key VARCHAR(255) DEFAULT NULL, meta_value TEXT);
+CREATE INDEX IF NOT EXISTS {commentmeta}_comment_id ON {commentmeta}(comment_id);
+CREATE TABLE IF NOT EXISTS {comments} (comment_ID BIGSERIAL PRIMARY KEY, comment_post_ID BIGINT NOT NULL DEFAULT 0, comment_author TEXT NOT NULL DEFAULT '', comment_author_email VARCHAR(100) NOT NULL DEFAULT '', comment_author_url VARCHAR(200) NOT NULL DEFAULT '', comment_author_IP VARCHAR(100) NOT NULL DEFAULT '', comment_date VARCHAR(19) NOT NULL DEFAULT '0000-00-00 00:00:00', comment_date_gmt VARCHAR(19) NOT NULL DEFAULT '0000-00-00 00:00:00', comment_content TEXT NOT NULL DEFAULT '', comment_karma BIGINT NOT NULL DEFAULT 0, comment_approved VARCHAR(20) NOT NULL DEFAULT '1', comment_agent VARCHAR(255) NOT NULL DEFAULT '', comment_type VARCHAR(20) NOT NULL DEFAULT 'comment', comment_parent BIGINT NOT NULL DEFAULT 0, user_id BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS {comments}_post ON {comments}(comment_post_ID);
+CREATE INDEX IF NOT EXISTS {comments}_approved_date ON {comments}(comment_approved, comment_date_gmt);
+CREATE INDEX IF NOT EXISTS {comments}_parent ON {comments}(comment_parent);
+CREATE TABLE IF NOT EXISTS {links} (link_id BIGSERIAL PRIMARY KEY, link_url VARCHAR(255) NOT NULL DEFAULT '', link_name VARCHAR(255) NOT NULL DEFAULT '', link_image VARCHAR(255) NOT NULL DEFAULT '', link_target VARCHAR(25) NOT NULL DEFAULT '', link_description VARCHAR(255) NOT NULL DEFAULT '', link_visible VARCHAR(20) NOT NULL DEFAULT 'Y', link_owner BIGINT NOT NULL DEFAULT 1, link_rating BIGINT NOT NULL DEFAULT 0, link_updated VARCHAR(19) NOT NULL DEFAULT '0000-00-00 00:00:00', link_rel VARCHAR(255) NOT NULL DEFAULT '', link_notes TEXT NOT NULL DEFAULT '', link_rss VARCHAR(255) NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS {options} (option_id BIGSERIAL PRIMARY KEY, option_name VARCHAR(191) NOT NULL DEFAULT '' UNIQUE, option_value TEXT NOT NULL DEFAULT '', autoload VARCHAR(20) NOT NULL DEFAULT 'yes');
+CREATE TABLE IF NOT EXISTS {postmeta} (meta_id BIGSERIAL PRIMARY KEY, post_id BIGINT NOT NULL DEFAULT 0, meta_key VARCHAR(255) DEFAULT NULL, meta_value TEXT);
+CREATE INDEX IF NOT EXISTS {postmeta}_post_id ON {postmeta}(post_id);
+CREATE INDEX IF NOT EXISTS {postmeta}_meta_key ON {postmeta}(meta_key);
+CREATE TABLE IF NOT EXISTS {posts} (ID BIGSERIAL PRIMARY KEY, post_author BIGINT NOT NULL DEFAULT 0, post_date VARCHAR(19) NOT NULL DEFAULT '0000-00-00 00:00:00', post_date_gmt VARCHAR(19) NOT NULL DEFAULT '0000-00-00 00:00:00', post_content TEXT NOT NULL DEFAULT '', post_title TEXT NOT NULL DEFAULT '', post_excerpt TEXT NOT NULL DEFAULT '', post_status VARCHAR(20) NOT NULL DEFAULT 'publish', comment_status VARCHAR(20) NOT NULL DEFAULT 'open', ping_status VARCHAR(20) NOT NULL DEFAULT 'open', post_password VARCHAR(255) NOT NULL DEFAULT '', post_name VARCHAR(200) NOT NULL DEFAULT '', to_ping TEXT NOT NULL DEFAULT '', pinged TEXT NOT NULL DEFAULT '', post_modified VARCHAR(19) NOT NULL DEFAULT '0000-00-00 00:00:00', post_modified_gmt VARCHAR(19) NOT NULL DEFAULT '0000-00-00 00:00:00', post_content_filtered TEXT NOT NULL DEFAULT '', post_parent BIGINT NOT NULL DEFAULT 0, guid VARCHAR(255) NOT NULL DEFAULT '', menu_order BIGINT NOT NULL DEFAULT 0, post_type VARCHAR(20) NOT NULL DEFAULT 'post', post_mime_type VARCHAR(100) NOT NULL DEFAULT '', comment_count BIGINT NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS {posts}_name ON {posts}(post_name);
+CREATE INDEX IF NOT EXISTS {posts}_type_status_date ON {posts}(post_type, post_status, post_date, ID);
+CREATE INDEX IF NOT EXISTS {posts}_parent ON {posts}(post_parent);
+CREATE INDEX IF NOT EXISTS {posts}_author ON {posts}(post_author);
+CREATE TABLE IF NOT EXISTS {users} (ID BIGSERIAL PRIMARY KEY, user_login VARCHAR(60) NOT NULL DEFAULT '', user_pass VARCHAR(255) NOT NULL DEFAULT '', user_nicename VARCHAR(50) NOT NULL DEFAULT '', user_email VARCHAR(100) NOT NULL DEFAULT '', user_url VARCHAR(100) NOT NULL DEFAULT '', user_registered VARCHAR(19) NOT NULL DEFAULT '0000-00-00 00:00:00', user_activation_key VARCHAR(255) NOT NULL DEFAULT '', user_status BIGINT NOT NULL DEFAULT 0, display_name VARCHAR(250) NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS {users}_login ON {users}(user_login);
+CREATE INDEX IF NOT EXISTS {users}_nicename ON {users}(user_nicename);
+CREATE INDEX IF NOT EXISTS {users}_email ON {users}(user_email);
+CREATE TABLE IF NOT EXISTS {usermeta} (umeta_id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL DEFAULT 0, meta_key VARCHAR(255) DEFAULT NULL, meta_value TEXT);
+CREATE INDEX IF NOT EXISTS {usermeta}_user_id ON {usermeta}(user_id);
+CREATE INDEX IF NOT EXISTS {usermeta}_meta_key ON {usermeta}(meta_key)
+"#;
+
+/// Generic metadata API shared by posts, users, terms and comments
+/// (get_metadata / update_metadata / delete_metadata).
+#[derive(Clone, Copy)]
+pub enum MetaType {
+    Post,
+    User,
+    Term,
+    Comment,
+}
+
+impl MetaType {
+    fn table(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            MetaType::Post => ("postmeta", "post_id", "meta_id"),
+            MetaType::User => ("usermeta", "user_id", "umeta_id"),
+            MetaType::Term => ("termmeta", "term_id", "meta_id"),
+            MetaType::Comment => ("commentmeta", "comment_id", "meta_id"),
+        }
+    }
+}
+
+impl Db {
+    pub fn get_meta(&self, mt: MetaType, id: i64, key: &str) -> Option<String> {
+        let (t, col, idc) = mt.table();
+        self.query_string(&format!("SELECT meta_value FROM {{{t}}} WHERE {col}=?1 AND meta_key=?2 ORDER BY {idc} LIMIT 1"), &params![id, key])
+    }
+
+    pub fn get_all_meta(&self, mt: MetaType, id: i64) -> Vec<(String, String)> {
+        let (t, col, idc) = mt.table();
+        self.rows(&format!("SELECT meta_key, meta_value FROM {{{t}}} WHERE {col}=?1 ORDER BY {idc}"), &params![id]).iter().map(|r| (r.str(0), r.str(1))).collect()
+    }
+
+    pub fn update_meta(&self, mt: MetaType, id: i64, key: &str, value: &str) {
+        let (t, col, _) = mt.table();
+        let exists = self.query_i64(&format!("SELECT COUNT(*) FROM {{{t}}} WHERE {col}=?1 AND meta_key=?2"), &params![id, key]) > 0;
+        if exists {
+            let _ = self.execute(&format!("UPDATE {{{t}}} SET meta_value=?1 WHERE {col}=?2 AND meta_key=?3"), &params![value, id, key]);
+        } else {
+            let _ = self.insert(&format!("INSERT INTO {{{t}}} ({col}, meta_key, meta_value) VALUES (?1, ?2, ?3)"), &params![id, key, value]);
+        }
+    }
+
+    pub fn delete_meta(&self, mt: MetaType, id: i64, key: &str) {
+        let (t, col, _) = mt.table();
+        let _ = self.execute(&format!("DELETE FROM {{{t}}} WHERE {col}=?1 AND meta_key=?2"), &params![id, key]);
+    }
+
+    pub fn delete_all_meta(&self, mt: MetaType, id: i64) {
+        let (t, col, _) = mt.table();
+        let _ = self.execute(&format!("DELETE FROM {{{t}}} WHERE {col}=?1"), &params![id]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn placeholders() {
+        let db = Db { backend: Backend::Sqlite { path: PathBuf::new(), pool: Mutex::new(vec![]) }, dialect: Dialect::Mysql, prefix: "wp_".into(), description: String::new() };
+        let (sql, p) = db.translate("SELECT * FROM {posts} WHERE a=?2 AND b=?1 AND c='?' AND d=?2", &params![1i64, "x"]);
+        assert_eq!(sql, "SELECT * FROM wp_posts WHERE a=? AND b=? AND c='?' AND d=?");
+        assert_eq!(p, vec![Val::Text("x".into()), Val::Int(1), Val::Text("x".into())]);
+        let db = Db { dialect: Dialect::Postgres, ..db };
+        let (sql, _) = db.translate("x=? AND y=?", &params![1i64, 2i64]);
+        assert_eq!(sql, "x=$1 AND y=$2");
+    }
+}

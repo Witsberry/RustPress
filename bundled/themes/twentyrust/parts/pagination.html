@@ -1,0 +1,7 @@
+{% if pagination.total > 1 %}
+<nav class="pagination" aria-label="Posts">
+  {% if pagination.next %}<a class="prev" href="{{ pagination.next }}">← Older posts</a>{% else %}<span></span>{% endif %}
+  <span class="page-count">Page {{ pagination.current }} of {{ pagination.total }}</span>
+  {% if pagination.prev %}<a class="next" href="{{ pagination.prev }}">Newer posts →</a>{% else %}<span></span>{% endif %}
+</nav>
+{% endif %}

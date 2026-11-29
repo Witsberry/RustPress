@@ -1,0 +1,16 @@
+<article id="post-{{ p.id }}" class="post-card type-{{ p.type }}{% if p.sticky %} sticky{% endif %}">
+  {% if p.featured_image %}<a class="post-thumbnail" href="{{ p.url }}"><img src="{{ p.featured_image.url }}" alt="{{ p.featured_image.alt }}" loading="lazy"></a>{% endif %}
+  <header class="entry-header">
+    {% if p.sticky %}<span class="sticky-badge">Featured</span>{% endif %}
+    <h2 class="entry-title"><a href="{{ p.url }}" rel="bookmark">{{ p.title|safe }}</a></h2>
+    {% if p.type == "post" %}
+    <div class="entry-meta">
+      <time datetime="{{ p.date_iso }}">{{ p.date }}</time>
+      <span class="byline">by <a href="{{ p.author.url }}">{{ p.author.name }}</a></span>
+      {% if p.comment_count %}<a class="comments-link" href="{{ p.url }}#comments">{{ p.comment_count }} comment{% if p.comment_count != 1 %}s{% endif %}</a>{% endif %}
+    </div>
+    {% endif %}
+  </header>
+  <div class="entry-summary">{{ p.excerpt|safe }}</div>
+  <a class="read-more" href="{{ p.url }}">Continue reading<span class="screen-reader-text"> {{ p.title|safe }}</span> →</a>
+</article>

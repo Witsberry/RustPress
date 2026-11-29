@@ -1,0 +1,474 @@
+//! Users, roles and capabilities (user.php, class-wp-user.php, class-wp-roles.php, capabilities.php)
+//! and the password scheme of pluggable.php.
+
+use crate::app::{current_user_id, App};
+use crate::db::{params, MetaType, Row};
+use crate::hooks;
+use crate::util;
+use serde::Serialize;
+use serde_json::{json, Value};
+
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct User {
+    pub id: i64,
+    pub login: String,
+    #[serde(skip)]
+    pub pass: String,
+    pub nicename: String,
+    pub email: String,
+    pub url: String,
+    pub registered: String,
+    #[serde(skip)]
+    pub activation_key: String,
+    pub display_name: String,
+}
+
+const COLS: &str = "ID, user_login, user_pass, user_nicename, user_email, user_url, user_registered, user_activation_key, display_name";
+
+fn row(r: &Row) -> User {
+    User {
+        id: r.i64(0),
+        login: r.str(1),
+        pass: r.str(2),
+        nicename: r.str(3),
+        email: r.str(4),
+        url: r.str(5),
+        registered: r.str(6),
+        activation_key: r.str(7),
+        display_name: r.str(8),
+    }
+}
+
+/// The default roles (populate_roles_160 … populate_roles_300).
+pub fn default_roles() -> Value {
+    let sub = vec!["read", "level_0"];
+    let mut contributor = sub.clone();
+    contributor.extend(["edit_posts", "delete_posts", "level_1"]);
+    let mut author = contributor.clone();
+    author.extend(["upload_files", "edit_published_posts", "publish_posts", "delete_published_posts", "level_2"]);
+    let mut editor = author.clone();
+    editor.extend([
+        "moderate_comments", "manage_categories", "manage_links", "unfiltered_html", "edit_others_posts", "edit_pages", "edit_others_pages",
+        "edit_published_pages", "publish_pages", "delete_pages", "delete_others_pages", "delete_published_pages", "delete_others_posts",
+        "delete_private_posts", "edit_private_posts", "read_private_posts", "delete_private_pages", "edit_private_pages", "read_private_pages",
+        "level_3", "level_4", "level_5", "level_6", "level_7",
+    ]);
+    let mut admin = editor.clone();
+    admin.extend([
+        "switch_themes", "edit_themes", "activate_plugins", "edit_plugins", "edit_users", "edit_files", "manage_options", "import", "delete_users",
+        "create_users", "unfiltered_upload", "edit_dashboard", "update_plugins", "delete_plugins", "install_plugins", "update_themes",
+        "install_themes", "update_core", "list_users", "remove_users", "promote_users", "edit_theme_options", "delete_themes", "export",
+        "level_8", "level_9", "level_10",
+    ]);
+    let caps = |v: Vec<&str>| -> Value { Value::Object(v.into_iter().map(|c| (c.to_string(), Value::Bool(true))).collect()) };
+    json!({
+        "administrator": {"name": "Administrator", "capabilities": caps(admin)},
+        "editor": {"name": "Editor", "capabilities": caps(editor)},
+        "author": {"name": "Author", "capabilities": caps(author)},
+        "contributor": {"name": "Contributor", "capabilities": caps(contributor)},
+        "subscriber": {"name": "Subscriber", "capabilities": caps(sub)},
+    })
+}
+
+/// wp_hash_password(): bcrypt over a base64 HMAC-SHA384 pre-hash, prefixed `$wp`,
+/// exactly as WordPress 6.8+ stores it, so password hashes move between the two.
+pub fn hash_password(password: &str) -> String {
+    let pre = prehash(password);
+    let h = bcrypt::hash(pre, 10).unwrap_or_default();
+    // PHP writes $2y$; the bcrypt crate writes $2b$. Both verify the same way.
+    format!("$wp{}", h.replacen("$2b$", "$2y$", 1))
+}
+
+fn prehash(password: &str) -> String {
+    use base64::Engine;
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<sha2::Sha384>::new_from_slice(b"wp-sha384").unwrap();
+    mac.update(password.trim().as_bytes());
+    base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
+}
+
+/// wp_check_password(): the `$wp` scheme, plain bcrypt, phpass portable hashes and old md5.
+pub fn check_password(password: &str, hash: &str) -> bool {
+    if hash.len() <= 32 {
+        use md5::{Digest, Md5};
+        return hex::encode(Md5::digest(password.as_bytes())) == hash;
+    }
+    if let Some(rest) = hash.strip_prefix("$wp") {
+        return bcrypt::verify(prehash(password), &rest.replacen("$2y$", "$2b$", 1)).unwrap_or(false);
+    }
+    if hash.starts_with("$P$") || hash.starts_with("$H$") {
+        return phpass_check(password, hash);
+    }
+    if hash.starts_with("$2") {
+        return bcrypt::verify(password, &hash.replacen("$2y$", "$2b$", 1)).unwrap_or(false);
+    }
+    false
+}
+
+/// The portable phpass hash used by WordPress before 6.8.
+fn phpass_check(password: &str, setting: &str) -> bool {
+    use md5::{Digest, Md5};
+    const ITOA: &[u8] = b"./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let s = setting.as_bytes();
+    if s.len() != 34 {
+        return false;
+    }
+    let count_log2 = match ITOA.iter().position(|&c| c == s[3]) {
+        Some(p) if (7..=30).contains(&p) => p,
+        _ => return false,
+    };
+    let salt = &setting[4..12];
+    let mut hash = Md5::digest(format!("{salt}{password}").as_bytes()).to_vec();
+    for _ in 0..(1u64 << count_log2) {
+        let mut m = Md5::new();
+        m.update(&hash);
+        m.update(password.as_bytes());
+        hash = m.finalize().to_vec();
+    }
+    let mut out = setting[..12].to_string();
+    let mut i = 0;
+    let count = 16;
+    while i < count {
+        let mut value = hash[i] as u32;
+        i += 1;
+        out.push(ITOA[(value & 0x3f) as usize] as char);
+        if i < count {
+            value |= (hash[i] as u32) << 8;
+        }
+        out.push(ITOA[((value >> 6) & 0x3f) as usize] as char);
+        if i >= count {
+            break;
+        }
+        i += 1;
+        if i < count {
+            value |= (hash[i] as u32) << 16;
+        }
+        out.push(ITOA[((value >> 12) & 0x3f) as usize] as char);
+        if i >= count {
+            break;
+        }
+        i += 1;
+        out.push(ITOA[((value >> 18) & 0x3f) as usize] as char);
+    }
+    out == setting
+}
+
+impl App {
+    pub fn get_user(&self, id: i64) -> Option<User> {
+        if id <= 0 {
+            return None;
+        }
+        self.db.row(&format!("SELECT {COLS} FROM {{users}} WHERE ID=?1"), &params![id]).map(|r| row(&r))
+    }
+
+    pub fn get_user_by(&self, field: &str, value: &str) -> Option<User> {
+        let col = match field {
+            "login" => "user_login",
+            "email" => "user_email",
+            "slug" | "nicename" => "user_nicename",
+            _ => return None,
+        };
+        self.db.row(&format!("SELECT {COLS} FROM {{users}} WHERE LOWER({col})=LOWER(?1) ORDER BY ID LIMIT 1"), &params![value]).map(|r| row(&r))
+    }
+
+    pub fn users(&self, role: Option<&str>, search: Option<&str>, limit: i64, offset: i64) -> (Vec<User>, i64) {
+        let mut ids: Vec<i64> = self.db.col_i64("SELECT ID FROM {users} ORDER BY user_login", &[]);
+        if let Some(role) = role.filter(|r| !r.is_empty()) {
+            ids.retain(|id| self.user_roles(*id).iter().any(|r| r == role));
+        }
+        let mut users: Vec<User> = ids.into_iter().filter_map(|id| self.get_user(id)).collect();
+        if let Some(s) = search.filter(|s| !s.is_empty()) {
+            let s = s.to_lowercase();
+            users.retain(|u| u.login.to_lowercase().contains(&s) || u.email.to_lowercase().contains(&s) || u.display_name.to_lowercase().contains(&s));
+        }
+        let total = users.len() as i64;
+        let users = users.into_iter().skip(offset.max(0) as usize).take(if limit < 0 { usize::MAX } else { limit as usize }).collect();
+        (users, total)
+    }
+
+    pub fn user_meta(&self, id: i64, key: &str) -> String {
+        self.db.get_meta(MetaType::User, id, key).unwrap_or_default()
+    }
+
+    pub fn set_user_meta(&self, id: i64, key: &str, value: &str) {
+        self.db.update_meta(MetaType::User, id, key, value)
+    }
+
+    pub fn roles(&self) -> Value {
+        let r = self.opt_json(&format!("{}user_roles", self.db.prefix));
+        if r.is_object() {
+            r
+        } else {
+            default_roles()
+        }
+    }
+
+    pub fn role_names(&self) -> Vec<(String, String)> {
+        self.roles()
+            .as_object()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v["name"].as_str().unwrap_or(k).to_string())).collect())
+            .unwrap_or_default()
+    }
+
+    /// Roles are stored like WordPress: usermeta `{prefix}capabilities` = {"editor": true}.
+    pub fn user_roles(&self, id: i64) -> Vec<String> {
+        let raw = self.user_meta(id, &format!("{}capabilities", self.db.prefix));
+        // JSON (RustPress) or PHP-serialized (an existing WordPress database).
+        util::maybe_unserialize(&raw)
+            .as_object()
+            .map(|m| m.iter().filter(|(_, v)| crate::util::truthy(v)).map(|(k, _)| k.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn set_user_role(&self, id: i64, role: &str) {
+        let caps = if role.is_empty() { json!({}) } else { json!({ role: true }) };
+        self.set_user_meta(id, &format!("{}capabilities", self.db.prefix), &util::php_serialize(&caps));
+        let level = self.roles()[role]["capabilities"]
+            .as_object()
+            .map(|c| (0..=10).rev().find(|l| c.contains_key(&format!("level_{l}"))).unwrap_or(0))
+            .unwrap_or(0);
+        self.set_user_meta(id, &format!("{}user_level", self.db.prefix), &level.to_string());
+    }
+
+    /// All primitive capabilities a user has through their roles.
+    pub fn user_caps(&self, id: i64) -> Vec<String> {
+        let roles = self.roles();
+        let mut caps = Vec::new();
+        for r in self.user_roles(id) {
+            if let Some(m) = roles[&r]["capabilities"].as_object() {
+                caps.extend(m.iter().filter(|(_, v)| crate::util::truthy(v)).map(|(k, _)| k.clone()));
+            }
+            caps.push(r);
+        }
+        caps.sort();
+        caps.dedup();
+        caps
+    }
+
+    /// user_can(): maps meta capabilities (edit_post, delete_post…) to primitive ones (map_meta_cap).
+    pub fn user_can(&self, user_id: i64, cap: &str, object_id: Option<i64>) -> bool {
+        if user_id <= 0 {
+            return false;
+        }
+        let required: Vec<String> = self.map_meta_cap(user_id, cap, object_id);
+        let caps = self.user_caps(user_id);
+        let allowed = required.iter().all(|r| r != "do_not_allow" && caps.iter().any(|c| c == r));
+        hooks::filter_bool(self, "user_has_cap", allowed, &[json!(user_id), json!(cap), json!(object_id)])
+    }
+
+    pub fn current_user_can(&self, cap: &str) -> bool {
+        self.user_can(current_user_id(), cap, None)
+    }
+
+    pub fn current_user_can_for(&self, cap: &str, object_id: i64) -> bool {
+        self.user_can(current_user_id(), cap, Some(object_id))
+    }
+
+    fn map_meta_cap(&self, user_id: i64, cap: &str, object_id: Option<i64>) -> Vec<String> {
+        let post_caps = |verb: &str, id: i64| -> Vec<String> {
+            let Some(p) = self.get_post(id) else { return vec!["do_not_allow".into()] };
+            let plural = if p.post_type == "page" { "pages" } else { "posts" };
+            if p.post_type == "attachment" && verb == "edit" {
+                return vec!["upload_files".into()];
+            }
+            let own = p.author == user_id;
+            let mut req = Vec::new();
+            if own {
+                if p.status == "publish" {
+                    req.push(format!("{verb}_published_{plural}"));
+                } else if p.status == "private" {
+                    req.push(format!("{verb}_private_{plural}"));
+                } else {
+                    req.push(format!("{verb}_{plural}"));
+                }
+            } else {
+                req.push(format!("{verb}_others_{plural}"));
+                if p.status == "publish" {
+                    req.push(format!("{verb}_published_{plural}"));
+                } else if p.status == "private" {
+                    req.push(format!("{verb}_private_{plural}"));
+                }
+            }
+            req
+        };
+        match (cap, object_id) {
+            ("edit_post" | "edit_page", Some(id)) => post_caps("edit", id),
+            ("delete_post" | "delete_page", Some(id)) => post_caps("delete", id),
+            ("read_post" | "read_page", Some(id)) => match self.get_post(id) {
+                Some(p) if p.status == "private" && p.author != user_id => vec![if p.post_type == "page" { "read_private_pages" } else { "read_private_posts" }.into()],
+                Some(_) => vec!["read".into()],
+                None => vec!["do_not_allow".into()],
+            },
+            ("publish_post", Some(id)) => match self.get_post(id) {
+                Some(p) if p.post_type == "page" => vec!["publish_pages".into()],
+                Some(_) => vec!["publish_posts".into()],
+                None => vec!["do_not_allow".into()],
+            },
+            ("edit_user", Some(id)) | ("delete_user", Some(id)) | ("promote_user", Some(id)) => {
+                if id == user_id && cap == "edit_user" {
+                    vec!["read".into()]
+                } else {
+                    vec![format!("{}s", cap)]
+                }
+            }
+            ("edit_comment", Some(id)) => {
+                let post = self.get_comment(id).map(|c| c.post_id).unwrap_or(0);
+                let mut v = post_caps("edit", post);
+                v.push("moderate_comments".into());
+                v.retain(|c| c == "moderate_comments");
+                v
+            }
+            ("upload_files", _) => vec!["upload_files".into()],
+            ("manage_terms" | "edit_terms" | "delete_terms" | "assign_terms", _) => vec![if cap == "assign_terms" { "edit_posts" } else { "manage_categories" }.into()],
+            _ => vec![cap.to_string()],
+        }
+    }
+
+    /// wp_insert_user(): create a user; returns the new id.
+    pub fn insert_user(&self, login: &str, email: &str, password: &str, role: &str, display_name: &str) -> Result<i64, String> {
+        let login = util::sanitize_user(login);
+        if login.is_empty() {
+            return Err("Please enter a username.".into());
+        }
+        if login.len() > 60 {
+            return Err("Username may not be longer than 60 characters.".into());
+        }
+        if self.get_user_by("login", &login).is_some() {
+            return Err("Sorry, that username already exists!".into());
+        }
+        if !util::is_email(email) {
+            return Err("The email address is not correct.".into());
+        }
+        if self.get_user_by("email", email).is_some() {
+            return Err("This email address is already registered.".into());
+        }
+        if password.is_empty() {
+            return Err("Please enter a password.".into());
+        }
+        let nicename = util::sanitize_title(&login);
+        let display = if display_name.is_empty() { login.clone() } else { display_name.to_string() };
+        let now = util::mysql(&util::now_gmt());
+        let id = self
+            .db
+            .insert(
+                "INSERT INTO {users} (user_login, user_pass, user_nicename, user_email, user_registered, display_name) VALUES (?1,?2,?3,?4,?5,?6)",
+                &params![login, hash_password(password), nicename, email, now, display],
+            )
+            .map_err(|e| e.to_string())?;
+        for (k, v) in [("nickname", login.as_str()), ("first_name", ""), ("last_name", ""), ("description", ""), ("rich_editing", "true"), ("admin_color", "fresh"), ("show_admin_bar_front", "true")] {
+            self.set_user_meta(id, k, v);
+        }
+        self.set_user_role(id, role);
+        hooks::do_action(self, "user_register", &[json!(id)]);
+        Ok(id)
+    }
+
+    pub fn update_user_fields(&self, id: i64, email: Option<&str>, url: Option<&str>, display_name: Option<&str>, password: Option<&str>) -> Result<(), String> {
+        if let Some(e) = email {
+            if !util::is_email(e) {
+                return Err("The email address is not correct.".into());
+            }
+            if self.get_user_by("email", e).map(|u| u.id != id).unwrap_or(false) {
+                return Err("This email address is already registered.".into());
+            }
+            let _ = self.db.execute("UPDATE {users} SET user_email=?1 WHERE ID=?2", &params![e, id]);
+        }
+        if let Some(u) = url {
+            let _ = self.db.execute("UPDATE {users} SET user_url=?1 WHERE ID=?2", &params![u, id]);
+        }
+        if let Some(d) = display_name.filter(|d| !d.is_empty()) {
+            let _ = self.db.execute("UPDATE {users} SET display_name=?1 WHERE ID=?2", &params![d, id]);
+        }
+        if let Some(p) = password.filter(|p| !p.is_empty()) {
+            self.set_password(id, p);
+        }
+        hooks::do_action(self, "profile_update", &[json!(id)]);
+        Ok(())
+    }
+
+    /// wp_set_password(): also signs the user out everywhere.
+    pub fn set_password(&self, id: i64, password: &str) {
+        let _ = self.db.execute("UPDATE {users} SET user_pass=?1, user_activation_key='' WHERE ID=?2", &params![hash_password(password), id]);
+        self.db.delete_meta(MetaType::User, id, "session_tokens");
+    }
+
+    /// wp_delete_user(): posts are reassigned or deleted.
+    pub fn delete_user(&self, id: i64, reassign: Option<i64>) {
+        hooks::do_action(self, "delete_user", &[json!(id)]);
+        match reassign {
+            Some(to) => {
+                let _ = self.db.execute("UPDATE {posts} SET post_author=?1 WHERE post_author=?2", &params![to, id]);
+            }
+            None => {
+                let ids: Vec<i64> = self.db.col_i64("SELECT ID FROM {posts} WHERE post_author=?1", &params![id]);
+                for p in ids {
+                    self.delete_post(p, true);
+                }
+            }
+        }
+        let _ = self.db.execute("DELETE FROM {users} WHERE ID=?1", &params![id]);
+        self.db.delete_all_meta(MetaType::User, id);
+    }
+
+    /// wp_authenticate(): login or email plus password.
+    pub fn authenticate(&self, login: &str, password: &str) -> Result<User, String> {
+        let login = login.trim();
+        if login.is_empty() || password.is_empty() {
+            return Err("<strong>Error:</strong> The username and password fields are required.".into());
+        }
+        let user = if login.contains('@') { self.get_user_by("email", login) } else { self.get_user_by("login", login) };
+        let Some(user) = user else {
+            hooks::do_action(self, "wp_login_failed", &[json!(login)]);
+            return Err(format!("<strong>Error:</strong> The username <strong>{}</strong> is not registered on this site.", util::esc_html(login)));
+        };
+        if !check_password(password, &user.pass) {
+            hooks::do_action(self, "wp_login_failed", &[json!(login)]);
+            return Err(format!("<strong>Error:</strong> The password you entered for the username <strong>{}</strong> is incorrect.", util::esc_html(&user.login)));
+        }
+        // Upgrade old hashes to the current scheme on login, as WordPress does.
+        if !user.pass.starts_with("$wp") {
+            let _ = self.db.execute("UPDATE {users} SET user_pass=?1 WHERE ID=?2", &params![hash_password(password), user.id]);
+        }
+        Ok(user)
+    }
+
+    pub fn user_post_count(&self, id: i64) -> i64 {
+        self.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_author=?1 AND post_type='post' AND post_status='publish'", &params![id])
+    }
+
+    pub fn author_url(&self, u: &User) -> String {
+        if self.opt("permalink_structure").is_empty() {
+            self.home_url(&format!("/?author={}", u.id))
+        } else {
+            self.home_url(&format!("/author/{}/", u.nicename))
+        }
+    }
+
+    /// Initials avatar (no remote avatar service is contacted).
+    pub fn avatar(&self, email: &str, name: &str, size: u32) -> String {
+        let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
+        format!(
+            r#"<span class="avatar" style="width:{size}px;height:{size}px;line-height:{size}px;background:{};font-size:{}px" aria-hidden="true">{}</span>"#,
+            util::avatar_color(email),
+            size / 2,
+            util::esc_html(&initial)
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn password_roundtrip() {
+        let h = hash_password("correct horse");
+        assert!(h.starts_with("$wp$2y$"));
+        assert!(check_password("correct horse", &h));
+        assert!(!check_password("wrong", &h));
+    }
+    #[test]
+    fn phpass_known_vector() {
+        // phpass portable hash of "test12345" generated by WordPress's class-phpass.php.
+        assert!(phpass_check("test12345", "$P$9IQRaTwmfeRo7ud9Fh4E2PdI0S3r.L0"));
+    }
+}

@@ -1,0 +1,200 @@
+//! wp-admin/admin-ajax.php: the admin's background requests (WordPress's admin-ajax).
+//!
+//! Every request is a POST with `action` and a nonce; the answer is
+//! `{"success": true|false, "data": …}` like wp_send_json_success / wp_send_json_error.
+//! Plugins add their own actions with `add_action('wp_ajax_{action}')` (signed-in users) or
+//! `wp_ajax_nopriv_{action}` (visitors); what they print is sent back.
+
+use super::{svg, Screen};
+use crate::app::{current_user_id, App};
+use crate::http::{Req, Resp};
+use crate::posts::PostInput;
+use crate::util;
+use serde_json::{json, Value};
+
+fn success(data: Value) -> Resp {
+    Resp::json(200, &json!({"success": true, "data": data})).header("Cache-Control", "no-store")
+}
+
+fn failure(status: u16, message: &str) -> Resp {
+    Resp::json(status, &json!({"success": false, "data": {"message": message}})).header("Cache-Control", "no-store")
+}
+
+pub fn handle(app: &App, req: &Req) -> Resp {
+    let action = req.param("action");
+    if action.is_empty() {
+        return Resp::text(400, "0");
+    }
+    let uid = current_user_id();
+    if uid == 0 {
+        // Visitors only reach actions a plugin opened to them.
+        let hook = format!("wp_ajax_nopriv_{action}");
+        if app.hooks.has(&hook) {
+            return plugin_action(app, req, &hook);
+        }
+        return Resp::text(400, "0");
+    }
+    let s = Screen { app, req, uid };
+    if !req.is_post() {
+        return failure(405, "Use POST.");
+    }
+    let nonce_ok = |name: &str| {
+        let n = if req.param("_ajax_nonce").is_empty() { req.param("_wpnonce") } else { req.param("_ajax_nonce") };
+        app.verify_nonce(&n, name, uid, &crate::app::session_token())
+    };
+    match action.as_str() {
+        "upload-attachment" => {
+            if !nonce_ok("media-form") {
+                return failure(403, "The link you followed has expired.");
+            }
+            if !s.can("upload_files") {
+                return failure(403, "Sorry, you are not allowed to upload files.");
+            }
+            let Some(f) = req.files.first() else { return failure(400, "No file was uploaded.") };
+            match crate::media::upload(app, &f.filename, &f.data, None, req.post.i64("post_id")) {
+                Ok(id) => {
+                    let a = app.get_post(id).unwrap_or_default();
+                    let url = crate::media::attachment_url(app, &a);
+                    success(json!({"id": id, "title": a.title, "filename": f.filename, "url": url, "mime": a.mime_type, "is_image": a.mime_type.starts_with("image/"), "edit_link": s.url(&format!("post.php?post={id}&action=edit"))}))
+                }
+                Err(e) => failure(400, &e),
+            }
+        }
+        "install-plugin" => {
+            if !nonce_ok("plugin-upload") {
+                return failure(403, "The link you followed has expired.");
+            }
+            if !s.can("install_plugins") {
+                return failure(403, "Sorry, you are not allowed to install plugins on this site.");
+            }
+            let Some(f) = req.files.iter().find(|f| f.field == "pluginzip") else { return failure(400, "Please choose a plugin file to upload.") };
+            match app.plugins.install_upload(app, &f.filename, &f.data, req.post.has("replace")) {
+                Err(e) => failure(400, &e),
+                Ok(done) => {
+                    let mut activated = false;
+                    let mut activation_error = Value::Null;
+                    if req.post.has("activate") {
+                        match app.plugins.activate(app, &done.slug) {
+                            Ok(()) => activated = true,
+                            Err(e) => activation_error = json!(e),
+                        }
+                    }
+                    success(json!({"slug": done.slug, "name": done.name, "replaced": done.replaced, "warning": done.warning, "activated": activated, "activation_error": activation_error, "plugins_url": s.url("plugins.php")}))
+                }
+            }
+        }
+        "toggle-plugin" => {
+            if !nonce_ok("toggle-plugin") {
+                return failure(403, "The link you followed has expired.");
+            }
+            if !s.can("activate_plugins") {
+                return failure(403, "Sorry, you are not allowed to manage plugins for this site.");
+            }
+            let slug = req.post.str("plugin");
+            if req.post.str("status") == "active" {
+                if let Err(e) = app.plugins.activate(app, &slug) {
+                    return failure(400, &format!("Plugin could not be activated: {e}"));
+                }
+            } else {
+                if let Err(e) = app.plugins.can_deactivate(app, &slug) {
+                    return failure(400, &e);
+                }
+                app.plugins.deactivate(app, &slug);
+            }
+            success(json!({"plugin": slug, "active": app.plugins.is_active(&slug)}))
+        }
+        "moderate-comment" => {
+            if !nonce_ok("moderate-comments") {
+                return failure(403, "The link you followed has expired.");
+            }
+            if !s.can("moderate_comments") {
+                return failure(403, "Sorry, you are not allowed to moderate comments.");
+            }
+            let id = req.post.i64("id");
+            if app.get_comment(id).is_none() {
+                return failure(404, "Invalid comment ID.");
+            }
+            match req.post.str("status").as_str() {
+                "remove" => {
+                    app.delete_comment(id, true);
+                }
+                "untrash" => {
+                    app.untrash_comment(id);
+                }
+                other => {
+                    if !app.set_comment_status(id, other) {
+                        return failure(400, "Unknown status.");
+                    }
+                }
+            }
+            let status = app.get_comment(id).map(|c| c.approved).unwrap_or_else(|| "removed".into());
+            let pending = app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_approved='0'", &[]);
+            success(json!({"id": id, "status": status, "pending": pending}))
+        }
+        "trash-post" | "untrash-post" => {
+            if !nonce_ok("bulk-posts") {
+                return failure(403, "The link you followed has expired.");
+            }
+            let id = req.post.i64("id");
+            if !s.can_for("delete_post", id) {
+                return failure(403, "Sorry, you are not allowed to move this item to the Trash.");
+            }
+            let ok = if action == "trash-post" { app.trash_post(id) } else { app.untrash_post(id) };
+            if !ok {
+                return failure(400, "Nothing changed.");
+            }
+            success(json!({"id": id, "status": app.get_post(id).map(|p| p.status).unwrap_or_default()}))
+        }
+        "save-draft" => {
+            if !nonce_ok("add-post") {
+                return failure(403, "The link you followed has expired.");
+            }
+            if !s.can("edit_posts") {
+                return failure(403, "Sorry, you are not allowed to create posts.");
+            }
+            let title = req.post.str("post_title");
+            let content = req.post.str("content");
+            if title.trim().is_empty() && content.trim().is_empty() {
+                return failure(400, "Write a title or some content first.");
+            }
+            match app.save_post(PostInput { post_type: Some("post".into()), title: Some(title), content: Some(content), status: Some("draft".into()), ..Default::default() }) {
+                Ok(id) => {
+                    let p = app.get_post(id).unwrap_or_default();
+                    let date = util::parse_mysql(&p.date).map(|d| util::php_date("M jS, g:i a", &d)).unwrap_or_default();
+                    success(json!({"id": id, "title": if p.title.is_empty() { "(no title)".to_string() } else { p.title }, "date": date, "edit_link": s.url(&format!("post.php?post={id}&action=edit"))}))
+                }
+                Err(e) => failure(400, &e),
+            }
+        }
+        "add-term" => {
+            if !nonce_ok("add-tag") {
+                return failure(403, "The link you followed has expired.");
+            }
+            if !s.can("manage_categories") {
+                return failure(403, "Sorry, you are not allowed to add terms.");
+            }
+            let tax = req.post.str("taxonomy");
+            match app.insert_term(&req.post.str("tag-name"), &tax, &req.post.str("slug"), &req.post.str("description"), req.post.i64("parent").max(0)) {
+                Ok(t) => success(json!({"id": t.term_id, "name": t.name, "slug": t.slug, "description": t.description, "count": t.count, "parent": t.parent, "edit_link": s.url(&format!("term.php?taxonomy={}&tag_ID={}", t.taxonomy, t.term_id)), "view_link": app.term_link(&t)})),
+                Err(e) => failure(400, e.split('|').next().unwrap_or("")),
+            }
+        }
+        "icons" => success(json!({"up": svg("up", 16), "down": svg("down", 16), "close": svg("close", 16)})),
+        other => {
+            let hook = format!("wp_ajax_{other}");
+            if app.hooks.has(&hook) {
+                plugin_action(app, req, &hook)
+            } else {
+                Resp::text(400, "0")
+            }
+        }
+    }
+}
+
+/// Run a plugin's wp_ajax_* action and send back what it printed.
+fn plugin_action(app: &App, req: &Req, hook: &str) -> Resp {
+    let params: serde_json::Map<String, Value> = req.get.0.iter().chain(req.post.0.iter()).filter(|(k, _)| k != "_wpnonce" && k != "_ajax_nonce").map(|(k, v)| (k.clone(), json!(v))).collect();
+    let out = crate::hooks::do_action(app, hook, &[Value::Object(params)]);
+    let ct = if out.trim_start().starts_with('{') || out.trim_start().starts_with('[') { "application/json; charset=UTF-8" } else { "text/html; charset=UTF-8" };
+    Resp::new(200, ct, out).header("Cache-Control", "no-store")
+}

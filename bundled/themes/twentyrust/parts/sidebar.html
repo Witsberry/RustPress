@@ -1,0 +1,30 @@
+{% if sidebar_html %}<aside class="sidebar" aria-label="Sidebar">{{ sidebar_html|safe }}</aside>{% else %}<aside class="sidebar" aria-label="Sidebar">
+  <section class="widget widget_search">
+    <form role="search" method="get" action="{{ site.home }}" class="search-form">
+      <label class="screen-reader-text" for="s">Search for:</label>
+      <input type="search" id="s" name="s" value="{{ search_query }}" placeholder="Search…">
+      <button type="submit">Search</button>
+    </form>
+  </section>
+  {% if sidebar.recent_posts %}
+  <section class="widget"><h2 class="widget-title">Recent Posts</h2><ul>
+    {% for r in sidebar.recent_posts %}<li><a href="{{ r.url }}">{{ r.title|safe }}</a></li>{% endfor %}
+  </ul></section>
+  {% endif %}
+  {% if sidebar.recent_comments %}
+  <section class="widget"><h2 class="widget-title">Recent Comments</h2><ul>
+    {% for c in sidebar.recent_comments %}<li>{{ c.author }} on <a href="{{ c.url }}">{{ c.post_title|safe }}</a></li>{% endfor %}
+  </ul></section>
+  {% endif %}
+  {% if sidebar.archives %}
+  <section class="widget"><h2 class="widget-title">Archives</h2><ul>
+    {% for a in sidebar.archives %}<li><a href="{{ a.url }}">{{ a.label }}</a></li>{% endfor %}
+  </ul></section>
+  {% endif %}
+  {% if sidebar.categories %}
+  <section class="widget"><h2 class="widget-title">Categories</h2><ul>
+    {% for c in sidebar.categories %}<li><a href="{{ c.url }}">{{ c.name }}</a> <span class="count">{{ c.count }}</span></li>{% endfor %}
+  </ul></section>
+  {% endif %}
+  {{ sidebar.extra|safe }}
+</aside>{% endif %}

@@ -1,0 +1,149 @@
+//! HTTP server and front controller: every request goes through `dispatch`, which plays the
+//! part of the front end, /rp-login, /rp-admin, /rp-json and the web server's static files.
+
+use crate::app::{set_ctx, App, AppRef, RequestCtx, REQUEST_COOKIES, SESSION_TOKEN};
+use crate::http::{Req, Resp};
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::response::Response;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+
+const MAX_BODY: usize = 256 << 20;
+
+/// Route one request. Runs on a worker thread; everything inside is synchronous.
+pub fn dispatch(app: &App, req: Req) -> Resp {
+    let (uid, token) = if app.is_installed() { app.validate_cookie(&req).unwrap_or((0, String::new())) } else { (0, String::new()) };
+    set_ctx(RequestCtx { user_id: uid, is_admin: req.path.starts_with(crate::routes::ADMIN), export: false, plugin: None, safe: false });
+    if uid > 0 && req.cookie(crate::safe_mode::COOKIE).is_some_and(|v| v == "1") && app.current_user_can("manage_options") {
+        crate::app::set_ctx(RequestCtx { safe: true, ..crate::app::ctx() });
+    }
+    SESSION_TOKEN.with(|t| *t.borrow_mut() = token);
+    REQUEST_COOKIES.with(|c| *c.borrow_mut() = req.cookies().clone());
+
+    let path = req.path.clone();
+    let resp = if let Some(to) = legacy_redirect(&req) {
+        Resp::redirect(&to).with_status(301)
+    } else if path.starts_with("/rp-content/") || path.starts_with("/wp-content/") {
+        crate::media::serve_static(app, &path).unwrap_or_else(|| Resp::text(404, "Not found"))
+    } else if !app.is_installed() {
+        if path == "/rp-admin/install" {
+            crate::admin::install_page(app, &req)
+        } else {
+            Resp::redirect("/rp-admin/install")
+        }
+    } else if path == "/rp-json" || path.starts_with("/rp-json/") || path == "/wp-json" || path.starts_with("/wp-json/") || req.get.has("rest_route") {
+        crate::rest::handle(app, &req)
+    } else if path == crate::routes::LOGIN {
+        crate::login::handle(app, &req)
+    } else if path == crate::routes::ADMIN || path.starts_with("/rp-admin/") {
+        crate::admin::handle(app, &req)
+    } else if path == crate::routes::CRON || path == "/wp-cron.php" {
+        let n = crate::cron::run_due(app);
+        Resp::text(200, &format!("{n} event(s) run"))
+    } else if path == "/xmlrpc.php" {
+        Resp::text(405, "XML-RPC is not supported; use the REST API at /rp-json/.")
+    } else {
+        crate::frontend::handle(app, &req)
+    };
+    crate::ai::changes::record_status(app, resp.status);
+    set_ctx(RequestCtx::default());
+    resp.header("X-Powered-By", crate::app::PRODUCT)
+}
+
+async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let bytes = match axum::body::to_bytes(body, MAX_BODY).await {
+        Ok(b) => b.to_vec(),
+        Err(_) => return to_axum(Resp::text(413, "Request too large")),
+    };
+    let mut headers = HashMap::new();
+    for (k, v) in parts.headers.iter() {
+        if let Ok(v) = v.to_str() {
+            headers
+                .entry(k.as_str().to_ascii_lowercase())
+                .and_modify(|e: &mut String| {
+                    e.push_str(if k == "cookie" { "; " } else { ", " });
+                    e.push_str(v)
+                })
+                .or_insert_with(|| v.to_string());
+        }
+    }
+    let pq = parts.uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into());
+    let method = parts.method.as_str().to_string();
+    let remote = addr.ip().to_string();
+    let resp = tokio::task::spawn_blocking(move || {
+        let req = Req::new(&method, &pq, headers, bytes, &remote);
+        let head = req.method == "HEAD";
+        let mut r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch(&app, req))).unwrap_or_else(|_| Resp::text(500, "Internal error"));
+        if head {
+            r.body.clear();
+        }
+        r
+    })
+    .await
+    .unwrap_or_else(|_| Resp::text(500, "Internal error"));
+    to_axum(resp)
+}
+
+fn to_axum(r: Resp) -> Response {
+    let mut b = Response::builder().status(r.status);
+    for (k, v) in &r.headers {
+        b = b.header(k.as_str(), v.as_str());
+    }
+    b.body(Body::from(r.body)).unwrap_or_else(|_| Response::new(Body::from("bad response")))
+}
+
+pub async fn serve(app: AppRef, listen: &str) -> std::io::Result<()> {
+    let router = axum::Router::new().fallback(handler).with_state(app.clone());
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    eprintln!("{} {} listening on http://{}", crate::app::PRODUCT, crate::app::VERSION, listener.local_addr()?);
+    eprintln!("Database: {}", app.db.description);
+    let shutdown_app = app.clone();
+    axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(async move {
+            // Ctrl+C or a stop signal (systemd, docker, `kill`): stop plugin services first.
+            #[cfg(unix)]
+            {
+                let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal handler");
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {},
+                    _ = term.recv() => {},
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = tokio::signal::ctrl_c().await;
+            eprintln!("Stopping…");
+            shutdown_app.plugins.stop_all();
+        })
+        .await
+}
+
+/// Old WordPress-style addresses (bookmarks, links in content) → the RustPress ones.
+fn legacy_redirect(req: &crate::http::Req) -> Option<String> {
+    if req.method != "GET" && req.method != "HEAD" {
+        return None;
+    }
+    let q = if req.query.is_empty() { String::new() } else { format!("?{}", req.query) };
+    let p = req.path.as_str();
+    if p == "/wp-login.php" {
+        return Some(format!("{}{q}", crate::routes::LOGIN));
+    }
+    if p == "/wp-admin" || p == "/wp-admin/" {
+        return Some(format!("{}/", crate::routes::ADMIN));
+    }
+    if let Some(rest) = p.strip_prefix("/wp-admin/") {
+        return Some(format!("{}/{}", crate::routes::ADMIN, crate::routes::clean_admin(&format!("{rest}{q}"))));
+    }
+    if let Some(rest) = p.strip_prefix("/rp-admin/").filter(|r| r.ends_with(".php")) {
+        let (screen, _) = crate::routes::admin_screen(rest);
+        return Some(format!("{}/{}", crate::routes::ADMIN, crate::routes::clean_admin(&format!("{screen}{q}"))));
+    }
+    if p == "/wp-sitemap.xml" {
+        return Some(crate::routes::SITEMAP.into());
+    }
+    if let Some(rest) = p.strip_prefix("/wp-sitemap-") {
+        return Some(format!("{}{rest}", crate::routes::SITEMAP_PREFIX));
+    }
+    None
+}

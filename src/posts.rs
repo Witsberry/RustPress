@@ -1,0 +1,681 @@
+//! Posts, pages, attachments and custom post types (post.php, class-wp-query.php, link-template.php).
+
+use crate::app::{current_user_id, App};
+use crate::db::{params, MetaType, Row, Val};
+use crate::hooks;
+use crate::util;
+use serde::Serialize;
+use serde_json::{json, Value};
+
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct Post {
+    pub id: i64,
+    pub author: i64,
+    pub date: String,
+    pub date_gmt: String,
+    pub content: String,
+    pub title: String,
+    pub excerpt: String,
+    pub status: String,
+    pub comment_status: String,
+    pub ping_status: String,
+    pub password: String,
+    pub name: String,
+    pub modified: String,
+    pub modified_gmt: String,
+    pub parent: i64,
+    pub guid: String,
+    pub menu_order: i64,
+    pub post_type: String,
+    pub mime_type: String,
+    pub comment_count: i64,
+}
+
+const COLS: &str = "ID, post_author, post_date, post_date_gmt, post_content, post_title, post_excerpt, post_status, comment_status, ping_status, post_password, post_name, post_modified, post_modified_gmt, post_parent, guid, menu_order, post_type, post_mime_type, comment_count";
+
+fn row(r: &Row) -> Post {
+    Post {
+        id: r.i64(0),
+        author: r.i64(1),
+        date: r.str(2),
+        date_gmt: r.str(3),
+        content: r.str(4),
+        title: r.str(5),
+        excerpt: r.str(6),
+        status: r.str(7),
+        comment_status: r.str(8),
+        ping_status: r.str(9),
+        password: r.str(10),
+        name: r.str(11),
+        modified: r.str(12),
+        modified_gmt: r.str(13),
+        parent: r.i64(14),
+        guid: r.str(15),
+        menu_order: r.i64(16),
+        post_type: r.str(17),
+        mime_type: r.str(18),
+        comment_count: r.i64(19),
+    }
+}
+
+/// Fields for wp_insert_post(); `None` keeps the stored value on update.
+#[derive(Clone, Debug, Default)]
+pub struct PostInput {
+    pub id: i64,
+    pub post_type: Option<String>,
+    pub title: Option<String>,
+    pub content: Option<String>,
+    pub excerpt: Option<String>,
+    pub status: Option<String>,
+    pub name: Option<String>,
+    pub author: Option<i64>,
+    pub parent: Option<i64>,
+    pub menu_order: Option<i64>,
+    pub comment_status: Option<String>,
+    pub ping_status: Option<String>,
+    pub password: Option<String>,
+    pub date: Option<String>,
+    pub mime_type: Option<String>,
+    pub guid: Option<String>,
+    /// taxonomy → term ids
+    pub terms: Vec<(String, Vec<i64>)>,
+    pub meta: Vec<(String, String)>,
+    pub featured_media: Option<i64>,
+    pub sticky: Option<bool>,
+}
+
+/// A WP_Query-like request.
+#[derive(Clone, Debug)]
+pub struct PostQuery {
+    pub post_type: Vec<String>,
+    pub status: Vec<String>,
+    pub include: Vec<i64>,
+    pub exclude: Vec<i64>,
+    pub name: Option<String>,
+    pub parent: Option<i64>,
+    pub author: Option<i64>,
+    pub search: Option<String>,
+    /// term_taxonomy ids; a post must have at least one of each group.
+    pub tax: Vec<Vec<i64>>,
+    pub year: Option<i32>,
+    pub month: Option<u32>,
+    pub day: Option<u32>,
+    pub mime_prefix: Option<String>,
+    pub per_page: i64,
+    pub page: i64,
+    pub orderby: String,
+    pub order: String,
+    pub sticky_first: bool,
+    pub meta_key: Option<(String, Option<String>)>,
+}
+
+impl Default for PostQuery {
+    fn default() -> Self {
+        PostQuery {
+            post_type: vec!["post".into()],
+            status: vec!["publish".into()],
+            include: vec![],
+            exclude: vec![],
+            name: None,
+            parent: None,
+            author: None,
+            search: None,
+            tax: vec![],
+            year: None,
+            month: None,
+            day: None,
+            mime_prefix: None,
+            per_page: 10,
+            page: 1,
+            orderby: "date".into(),
+            order: "DESC".into(),
+            sticky_first: false,
+            meta_key: None,
+        }
+    }
+}
+
+pub const STATUSES: &[(&str, &str)] = &[("publish", "Published"), ("future", "Scheduled"), ("draft", "Draft"), ("pending", "Pending"), ("private", "Private"), ("trash", "Trash")];
+
+impl App {
+    pub fn get_post(&self, id: i64) -> Option<Post> {
+        if id <= 0 {
+            return None;
+        }
+        self.db.row(&format!("SELECT {COLS} FROM {{posts}} WHERE ID=?1"), &params![id]).map(|r| row(&r))
+    }
+
+    pub fn get_post_by_name(&self, name: &str, post_type: &str) -> Option<Post> {
+        self.db
+            .row(&format!("SELECT {COLS} FROM {{posts}} WHERE post_name=?1 AND post_type=?2 AND post_status<>'trash' ORDER BY ID LIMIT 1"), &params![name, post_type])
+            .map(|r| row(&r))
+    }
+
+    /// get_page_by_path(): `parent/child` slugs.
+    pub fn get_page_by_path(&self, path: &str, post_type: &str) -> Option<Post> {
+        let parts: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+        let mut parent = 0;
+        let mut found = None;
+        for part in parts {
+            let p = self
+                .db
+                .row(
+                    &format!("SELECT {COLS} FROM {{posts}} WHERE post_name=?1 AND post_type=?2 AND post_parent=?3 AND post_status<>'trash' ORDER BY ID LIMIT 1"),
+                    &params![util::url_decode(part), post_type, parent],
+                )
+                .map(|r| row(&r))?;
+            parent = p.id;
+            found = Some(p);
+        }
+        found
+    }
+
+    pub fn post_meta(&self, id: i64, key: &str) -> String {
+        self.db.get_meta(MetaType::Post, id, key).unwrap_or_default()
+    }
+
+    pub fn set_post_meta(&self, id: i64, key: &str, value: &str) {
+        self.db.update_meta(MetaType::Post, id, key, value);
+    }
+
+    /// WP_Query: returns the page of posts and the total number found.
+    pub fn query_posts(&self, q: &PostQuery) -> (Vec<Post>, i64) {
+        let mut wh = Vec::new();
+        let mut args: Vec<Val> = Vec::new();
+        let mut push = |w: String, a: Vec<Val>, wh: &mut Vec<String>| {
+            wh.push(w);
+            args.extend(a);
+        };
+        if !q.post_type.is_empty() && !q.post_type.iter().any(|t| t == "any") {
+            let ph = q.post_type.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            push(format!("p.post_type IN ({ph})"), q.post_type.iter().map(|s| Val::Text(s.clone())).collect(), &mut wh);
+        } else {
+            push("p.post_type NOT IN ('revision','nav_menu_item')".into(), vec![], &mut wh);
+        }
+        if !q.status.is_empty() && !q.status.iter().any(|s| s == "any") {
+            let ph = q.status.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            push(format!("p.post_status IN ({ph})"), q.status.iter().map(|s| Val::Text(s.clone())).collect(), &mut wh);
+        } else if q.status.iter().any(|s| s == "any") {
+            push("p.post_status NOT IN ('trash','auto-draft')".into(), vec![], &mut wh);
+        }
+        if !q.include.is_empty() {
+            push(format!("p.ID IN ({})", q.include.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")), vec![], &mut wh);
+        }
+        if !q.exclude.is_empty() {
+            push(format!("p.ID NOT IN ({})", q.exclude.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")), vec![], &mut wh);
+        }
+        if let Some(n) = &q.name {
+            push("p.post_name = ?".into(), vec![Val::Text(n.clone())], &mut wh);
+        }
+        if let Some(p) = q.parent {
+            push("p.post_parent = ?".into(), vec![Val::Int(p)], &mut wh);
+        }
+        if let Some(a) = q.author {
+            push("p.post_author = ?".into(), vec![Val::Int(a)], &mut wh);
+        }
+        if let Some(s) = q.search.as_ref().filter(|s| !s.trim().is_empty()) {
+            for term in s.split_whitespace() {
+                let like = format!("%{}%", term.to_lowercase());
+                push("(LOWER(p.post_title) LIKE ? OR LOWER(p.post_content) LIKE ? OR LOWER(p.post_excerpt) LIKE ?)".into(), vec![Val::Text(like.clone()), Val::Text(like.clone()), Val::Text(like)], &mut wh);
+            }
+        }
+        for group in &q.tax {
+            if group.is_empty() {
+                push("1=0".into(), vec![], &mut wh);
+                continue;
+            }
+            push(
+                format!(
+                    "p.ID IN (SELECT object_id FROM {} WHERE term_taxonomy_id IN ({}))",
+                    self.db.t("term_relationships"),
+                    group.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
+                ),
+                vec![],
+                &mut wh,
+            );
+        }
+        if let Some(y) = q.year {
+            push("substr(p.post_date,1,4) = ?".into(), vec![Val::Text(format!("{y:04}"))], &mut wh);
+        }
+        if let Some(m) = q.month {
+            push("substr(p.post_date,6,2) = ?".into(), vec![Val::Text(format!("{m:02}"))], &mut wh);
+        }
+        if let Some(d) = q.day {
+            push("substr(p.post_date,9,2) = ?".into(), vec![Val::Text(format!("{d:02}"))], &mut wh);
+        }
+        if let Some(m) = &q.mime_prefix {
+            push("p.post_mime_type LIKE ?".into(), vec![Val::Text(format!("{m}%"))], &mut wh);
+        }
+        if let Some((k, v)) = &q.meta_key {
+            match v {
+                Some(v) => push(
+                    format!("p.ID IN (SELECT post_id FROM {} WHERE meta_key=? AND meta_value=?)", self.db.t("postmeta")),
+                    vec![Val::Text(k.clone()), Val::Text(v.clone())],
+                    &mut wh,
+                ),
+                None => push(format!("p.ID IN (SELECT post_id FROM {} WHERE meta_key=?)", self.db.t("postmeta")), vec![Val::Text(k.clone())], &mut wh),
+            }
+        }
+        let where_sql = if wh.is_empty() { "1=1".to_string() } else { wh.join(" AND ") };
+        let order = if q.order.eq_ignore_ascii_case("asc") { "ASC" } else { "DESC" };
+        let col = match q.orderby.as_str() {
+            "title" => "p.post_title",
+            "modified" => "p.post_modified",
+            "menu_order" => "p.menu_order",
+            "id" | "ID" => "p.ID",
+            "name" | "slug" => "p.post_name",
+            "comment_count" => "p.comment_count",
+            "author" => "p.post_author",
+            "parent" => "p.post_parent",
+            "rand" => "RANDOM()",
+            _ => "p.post_date",
+        };
+        let mut order_sql = format!("{col} {order}, p.ID {order}");
+        if q.sticky_first {
+            let sticky = self.sticky_posts();
+            if !sticky.is_empty() {
+                order_sql = format!("(p.ID IN ({})) DESC, {order_sql}", sticky.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","));
+            }
+        }
+        let total: i64 = self.db.query_i64(&format!("SELECT COUNT(*) FROM {} p WHERE {where_sql}", self.db.t("posts")), &args);
+        let limit = if q.per_page < 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.per_page, (q.page.max(1) - 1) * q.per_page) };
+        let sql = format!("SELECT {} FROM {} p WHERE {where_sql} ORDER BY {order_sql}{limit}", COLS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>().join(", "), self.db.t("posts"));
+        let posts = self.db.rows(&sql, &args).iter().map(row).collect();
+        (posts, total)
+    }
+
+    pub fn count_posts(&self, post_type: &str) -> Vec<(String, i64)> {
+        self.db.rows("SELECT post_status, COUNT(*) FROM {posts} WHERE post_type=?1 GROUP BY post_status", &params![post_type]).iter().map(|r| (r.str(0), r.i64(1))).collect()
+    }
+
+    pub fn sticky_posts(&self) -> Vec<i64> {
+        self.opt_json("sticky_posts").as_array().map(|a| a.iter().filter_map(|v| v.as_i64()).collect()).unwrap_or_default()
+    }
+
+    pub fn is_sticky(&self, id: i64) -> bool {
+        self.sticky_posts().contains(&id)
+    }
+
+    fn set_sticky(&self, id: i64, on: bool) {
+        let mut s = self.sticky_posts();
+        s.retain(|x| *x != id);
+        if on {
+            s.push(id);
+        }
+        self.update_option_json("sticky_posts", &json!(s));
+    }
+
+    /// wp_unique_post_slug()
+    pub fn unique_slug(&self, slug: &str, id: i64, post_type: &str, parent: i64) -> String {
+        let base = if slug.is_empty() { "untitled".to_string() } else { slug.to_string() };
+        let reserved = ["rp-admin", "rp-json", "rp-content", "rp-login", "rp-comments", "rp-cron", "wp-admin", "wp-json", "wp-content", "wp-includes", "sitemap.xml", "feed", "page", "embed", "category", "tag", "author", "search", "comments"];
+        let hierarchical = self.post_type(post_type).map(|p| p.hierarchical).unwrap_or(false);
+        let mut candidate = base.clone();
+        let mut n = 2;
+        loop {
+            let taken = if hierarchical {
+                self.db.query_i64(
+                    "SELECT COUNT(*) FROM {posts} WHERE post_name=?1 AND post_type=?2 AND ID<>?3 AND post_parent=?4 AND post_status NOT IN ('trash','auto-draft')",
+                    &params![candidate, post_type, id, parent],
+                )
+            } else {
+                self.db.query_i64(
+                    "SELECT COUNT(*) FROM {posts} WHERE post_name=?1 AND post_type=?2 AND ID<>?3 AND post_status NOT IN ('trash','auto-draft')",
+                    &params![candidate, post_type, id],
+                )
+            };
+            if taken == 0 && !reserved.contains(&candidate.as_str()) && !(candidate.len() == 4 && candidate.chars().all(|c| c.is_ascii_digit()) && post_type == "post") {
+                return candidate;
+            }
+            candidate = format!("{base}-{n}");
+            n += 1;
+        }
+    }
+
+    /// wp_insert_post() / wp_update_post().
+    pub fn save_post(&self, input: PostInput) -> Result<i64, String> {
+        let existing = if input.id > 0 { Some(self.get_post(input.id).ok_or("Invalid post ID.")?) } else { None };
+        let mut p = existing.clone().unwrap_or(Post {
+            post_type: "post".into(),
+            status: "draft".into(),
+            comment_status: if self.opt("default_comment_status") == "closed" { "closed".into() } else { "open".into() },
+            ping_status: if self.opt("default_ping_status") == "closed" { "closed".into() } else { "open".into() },
+            author: current_user_id().max(0),
+            ..Default::default()
+        });
+        if let Some(v) = input.post_type {
+            p.post_type = v;
+        }
+        if existing.is_none() && p.post_type == "page" {
+            p.comment_status = "closed".into();
+            p.ping_status = "closed".into();
+        }
+        if let Some(v) = input.title {
+            p.title = v;
+        }
+        if let Some(v) = input.content {
+            p.content = v;
+        }
+        if let Some(v) = input.excerpt {
+            p.excerpt = v;
+        }
+        if let Some(v) = input.status {
+            p.status = v;
+        }
+        if let Some(v) = input.author {
+            p.author = v;
+        }
+        if let Some(v) = input.parent {
+            p.parent = v;
+        }
+        if let Some(v) = input.menu_order {
+            p.menu_order = v;
+        }
+        if let Some(v) = input.comment_status {
+            p.comment_status = v;
+        }
+        if let Some(v) = input.ping_status {
+            p.ping_status = v;
+        }
+        if let Some(v) = input.password {
+            p.password = v;
+        }
+        if let Some(v) = input.mime_type {
+            p.mime_type = v;
+        }
+        if !STATUSES.iter().any(|(s, _)| *s == p.status) && !["inherit", "auto-draft"].contains(&p.status.as_str()) {
+            return Err(format!("Invalid post status: {}", p.status));
+        }
+        if self.post_type(&p.post_type).is_none() && !["revision", "attachment"].contains(&p.post_type.as_str()) {
+            return Err(format!("Invalid post type: {}", p.post_type));
+        }
+        // Content filtering for users who may not post unfiltered HTML (kses_init_filters).
+        if !self.user_can(current_user_id(), "unfiltered_html", None) && crate::app::ctx().plugin.is_none() && current_user_id() > 0 {
+            p.content = util::kses(&p.content);
+            p.title = util::kses(&p.title);
+            p.excerpt = util::kses(&p.excerpt);
+        }
+        let data = hooks::apply_filters(self, "wp_insert_post_data", json!({"post_title": p.title, "post_content": p.content, "post_excerpt": p.excerpt, "post_status": p.status, "post_type": p.post_type}), &[]);
+        if let Some(o) = data.as_object() {
+            p.title = o.get("post_title").and_then(|v| v.as_str()).unwrap_or(&p.title).to_string();
+            p.content = o.get("post_content").and_then(|v| v.as_str()).unwrap_or(&p.content).to_string();
+            p.excerpt = o.get("post_excerpt").and_then(|v| v.as_str()).unwrap_or(&p.excerpt).to_string();
+            p.status = o.get("post_status").and_then(|v| v.as_str()).unwrap_or(&p.status).to_string();
+        }
+
+        // Dates: given local date, or now; publishing in the future means "future".
+        let offset = self.gmt_offset();
+        let now_local = util::now_local(offset);
+        let date_given = input.date.as_deref().and_then(util::parse_mysql);
+        if let Some(d) = date_given {
+            p.date = util::mysql(&d);
+        } else if p.date.is_empty() || p.date.starts_with("0000") || (existing.as_ref().map(|e| e.status == "draft" || e.status == "pending").unwrap_or(false) && p.status == "publish") {
+            p.date = util::mysql(&now_local);
+        }
+        let local = util::parse_mysql(&p.date).unwrap_or(now_local);
+        p.date_gmt = util::mysql(&(local - chrono::Duration::seconds((offset * 3600.0) as i64)));
+        if p.status == "publish" && local > now_local + chrono::Duration::seconds(30) {
+            p.status = "future".into();
+        }
+        if p.status == "future" && local <= now_local {
+            p.status = "publish".into();
+        }
+        p.modified = util::mysql(&now_local);
+        p.modified_gmt = util::mysql(&util::now_gmt());
+
+        // Slug
+        let wanted = input.name.clone().map(|n| util::sanitize_title(&n)).unwrap_or_else(|| p.name.clone());
+        let wanted = if wanted.is_empty() && p.status != "draft" && p.status != "auto-draft" { util::sanitize_title(&p.title) } else { wanted };
+        if !wanted.is_empty() || p.status == "publish" {
+            p.name = self.unique_slug(&wanted, p.id, &p.post_type, p.parent);
+        }
+
+        let old_status = existing.as_ref().map(|e| e.status.clone()).unwrap_or_else(|| "new".into());
+        let id = if let Some(e) = &existing {
+            // Keep a revision of the previous version (wp_save_post_revision).
+            if (e.content != p.content || e.title != p.title || e.excerpt != p.excerpt) && !["attachment", "revision"].contains(&p.post_type.as_str()) && e.status != "auto-draft" {
+                self.save_revision(e);
+            }
+            self.db
+                .execute(
+                    "UPDATE {posts} SET post_author=?1, post_date=?2, post_date_gmt=?3, post_content=?4, post_title=?5, post_excerpt=?6, post_status=?7, comment_status=?8, ping_status=?9, post_password=?10, post_name=?11, post_modified=?12, post_modified_gmt=?13, post_parent=?14, menu_order=?15, post_type=?16, post_mime_type=?17 WHERE ID=?18",
+                    &params![p.author, p.date, p.date_gmt, p.content, p.title, p.excerpt, p.status, p.comment_status, p.ping_status, p.password, p.name, p.modified, p.modified_gmt, p.parent, p.menu_order, p.post_type, p.mime_type, e.id],
+                )
+                .map_err(|e| e.to_string())?;
+            e.id
+        } else {
+            let id = self
+                .db
+                .insert(
+                    "INSERT INTO {posts} (post_author, post_date, post_date_gmt, post_content, post_title, post_excerpt, post_status, comment_status, ping_status, post_password, post_name, post_modified, post_modified_gmt, post_parent, menu_order, post_type, post_mime_type, guid) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,'')",
+                    &params![p.author, p.date, p.date_gmt, p.content, p.title, p.excerpt, p.status, p.comment_status, p.ping_status, p.password, p.name, p.modified, p.modified_gmt, p.parent, p.menu_order, p.post_type, p.mime_type],
+                )
+                .map_err(|e| e.to_string())?;
+            let guid = input.guid.clone().unwrap_or_else(|| {
+                let base = self.opt("home");
+                if p.post_type == "page" {
+                    format!("{base}/?page_id={id}")
+                } else {
+                    format!("{base}/?p={id}")
+                }
+            });
+            let _ = self.db.execute("UPDATE {posts} SET guid=?1 WHERE ID=?2", &params![guid, id]);
+            id
+        };
+
+        // Terms: posts always have at least the default category.
+        let mut terms = input.terms.clone();
+        if p.post_type == "post" && existing.is_none() && !terms.iter().any(|(t, ids)| t == "category" && !ids.is_empty()) {
+            let def = self.opt_i64("default_category", 1);
+            if let Some(tt) = self.get_term(def) {
+                terms.retain(|(t, _)| t != "category");
+                terms.push(("category".into(), vec![tt.term_id]));
+            }
+        }
+        for (tax, ids) in &terms {
+            let ids = if tax == "category" && ids.is_empty() { vec![self.opt_i64("default_category", 1)] } else { ids.clone() };
+            self.set_object_terms(id, tax, &ids);
+        }
+        for (k, v) in &input.meta {
+            self.set_post_meta(id, k, v);
+        }
+        if let Some(fm) = input.featured_media {
+            if fm > 0 {
+                self.set_post_meta(id, "_thumbnail_id", &fm.to_string());
+            } else {
+                self.db.delete_meta(MetaType::Post, id, "_thumbnail_id");
+            }
+        }
+        if let Some(s) = input.sticky {
+            self.set_sticky(id, s);
+        }
+
+        let post = self.get_post(id).unwrap_or_default();
+        let pj = serde_json::to_value(&post).unwrap_or(Value::Null);
+        if old_status != post.status {
+            hooks::do_action(self, "transition_post_status", &[json!(post.status), json!(old_status), pj.clone()]);
+            hooks::do_action(self, &format!("{}_{}", post.status, post.post_type), &[json!(id), pj.clone()]);
+        }
+        hooks::do_action(self, &format!("save_post_{}", post.post_type), &[json!(id), pj.clone(), json!(existing.is_some())]);
+        hooks::do_action(self, "save_post", &[json!(id), pj.clone(), json!(existing.is_some())]);
+        hooks::do_action(self, "wp_insert_post", &[json!(id), pj, json!(existing.is_some())]);
+        Ok(id)
+    }
+
+    fn save_revision(&self, prev: &Post) {
+        let name = format!("{}-revision-v1", prev.id);
+        let _ = self.db.insert(
+            "INSERT INTO {posts} (post_author, post_date, post_date_gmt, post_content, post_title, post_excerpt, post_status, comment_status, ping_status, post_name, post_modified, post_modified_gmt, post_parent, post_type, guid) VALUES (?1,?2,?3,?4,?5,?6,'inherit','closed','closed',?7,?2,?3,?8,'revision','')",
+            &params![prev.author, prev.modified, prev.modified_gmt, prev.content, prev.title, prev.excerpt, name, prev.id],
+        );
+        // Keep the newest 25 revisions.
+        // (Selected first: MySQL can't LIMIT inside an IN subquery on the same table.)
+        let old = self.db.col_i64("SELECT ID FROM {posts} WHERE post_type='revision' AND post_parent=?1 ORDER BY ID DESC LIMIT 1000 OFFSET 25", &params![prev.id]);
+        for id in old {
+            let _ = self.db.execute("DELETE FROM {posts} WHERE ID=?1", &params![id]);
+        }
+    }
+
+    pub fn revisions(&self, id: i64) -> Vec<Post> {
+        let q = PostQuery { post_type: vec!["revision".into()], status: vec!["inherit".into()], parent: Some(id), per_page: -1, orderby: "id".into(), ..Default::default() };
+        self.query_posts(&q).0
+    }
+
+    /// wp_trash_post()
+    pub fn trash_post(&self, id: i64) -> bool {
+        let Some(p) = self.get_post(id) else { return false };
+        if p.status == "trash" {
+            return false;
+        }
+        self.set_post_meta(id, "_wp_trash_meta_status", &p.status);
+        self.set_post_meta(id, "_wp_trash_meta_time", &chrono::Utc::now().timestamp().to_string());
+        let _ = self.db.execute("UPDATE {posts} SET post_status='trash' WHERE ID=?1", &params![id]);
+        hooks::do_action(self, "trashed_post", &[json!(id)]);
+        true
+    }
+
+    pub fn untrash_post(&self, id: i64) -> bool {
+        let prev = self.post_meta(id, "_wp_trash_meta_status");
+        let prev = if prev.is_empty() { "draft".to_string() } else { prev };
+        let _ = self.db.execute("UPDATE {posts} SET post_status=?1 WHERE ID=?2", &params![prev, id]);
+        self.db.delete_meta(MetaType::Post, id, "_wp_trash_meta_status");
+        self.db.delete_meta(MetaType::Post, id, "_wp_trash_meta_time");
+        hooks::do_action(self, "untrashed_post", &[json!(id)]);
+        true
+    }
+
+    /// wp_delete_post(): move to trash unless `force`.
+    pub fn delete_post(&self, id: i64, force: bool) -> bool {
+        let Some(p) = self.get_post(id) else { return false };
+        if !force && p.status != "trash" && p.post_type != "attachment" && self.opt_i64("empty_trash_days", 30) > 0 {
+            return self.trash_post(id);
+        }
+        hooks::do_action(self, "before_delete_post", &[json!(id)]);
+        if p.post_type == "attachment" {
+            crate::media::delete_files(self, &p);
+        }
+        for r in self.revisions(id) {
+            let _ = self.db.execute("DELETE FROM {posts} WHERE ID=?1", &params![r.id]);
+        }
+        // Children of a deleted page move up a level.
+        let _ = self.db.execute("UPDATE {posts} SET post_parent=?1 WHERE post_parent=?2 AND post_type<>'revision'", &params![p.parent, id]);
+        let tts: Vec<i64> = self.object_tt_ids(id);
+        let _ = self.db.execute("DELETE FROM {term_relationships} WHERE object_id=?1", &params![id]);
+        for tt in tts {
+            self.update_term_count(tt);
+        }
+        let _ = self.db.execute("DELETE FROM {comments} WHERE comment_post_ID=?1", &params![id]);
+        self.db.delete_all_meta(MetaType::Post, id);
+        let _ = self.db.execute("DELETE FROM {posts} WHERE ID=?1", &params![id]);
+        self.set_sticky(id, false);
+        hooks::do_action(self, "deleted_post", &[json!(id)]);
+        true
+    }
+
+    /// Publish scheduled posts whose time has come (wp-cron's publish_future_post).
+    pub fn publish_due_posts(&self) {
+        let now = util::mysql(&util::now_gmt());
+        let ids: Vec<i64> = self.db.col_i64("SELECT ID FROM {posts} WHERE post_status='future' AND post_date_gmt<=?1", &params![now]);
+        for id in ids {
+            let _ = self.save_post(PostInput { id, status: Some("publish".into()), ..Default::default() });
+        }
+    }
+
+    pub fn post_ancestors(&self, p: &Post) -> Vec<Post> {
+        let mut out = Vec::new();
+        let mut parent = p.parent;
+        while parent > 0 && out.len() < 20 {
+            match self.get_post(parent) {
+                Some(pp) => {
+                    parent = pp.parent;
+                    out.push(pp);
+                }
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// get_permalink()
+    pub fn permalink(&self, p: &Post) -> String {
+        let structure = self.opt("permalink_structure");
+        let pretty = !structure.is_empty();
+        let link = match p.post_type.as_str() {
+            "page" => {
+                if self.opt("show_on_front") == "page" && self.opt_i64("page_on_front", 0) == p.id {
+                    self.home_url("/")
+                } else if pretty && !p.name.is_empty() {
+                    let mut parts: Vec<String> = self.post_ancestors(p).iter().rev().map(|a| a.name.clone()).collect();
+                    parts.push(p.name.clone());
+                    self.home_url(&format!("/{}/", parts.join("/")))
+                } else {
+                    self.home_url(&format!("/?page_id={}", p.id))
+                }
+            }
+            "post" => {
+                if pretty && !p.name.is_empty() && !["draft", "pending", "auto-draft"].contains(&p.status.as_str()) {
+                    let d = util::parse_mysql(&p.date).unwrap_or_else(util::now_gmt);
+                    let cat = self.object_terms(p.id, "category").first().map(|t| t.slug.clone()).unwrap_or_else(|| "uncategorized".into());
+                    let author = self.get_user(p.author).map(|u| u.nicename).unwrap_or_default();
+                    let path = structure
+                        .replace("%year%", &util::php_date("Y", &d))
+                        .replace("%monthnum%", &util::php_date("m", &d))
+                        .replace("%day%", &util::php_date("d", &d))
+                        .replace("%hour%", &util::php_date("H", &d))
+                        .replace("%minute%", &util::php_date("i", &d))
+                        .replace("%second%", &util::php_date("s", &d))
+                        .replace("%postname%", &p.name)
+                        .replace("%post_id%", &p.id.to_string())
+                        .replace("%category%", &cat)
+                        .replace("%author%", &author);
+                    self.home_url(&path)
+                } else {
+                    self.home_url(&format!("/?p={}", p.id))
+                }
+            }
+            "attachment" => self.home_url(&format!("/?attachment_id={}", p.id)),
+            other => {
+                let pt = self.post_type(other);
+                match pt {
+                    Some(pt) if pretty && !p.name.is_empty() => self.home_url(&format!("/{}/{}/", pt.rewrite_slug, p.name)),
+                    _ => self.home_url(&format!("/?post_type={other}&p={}", p.id)),
+                }
+            }
+        };
+        hooks::filter_str(self, if p.post_type == "page" { "page_link" } else { "post_link" }, &link, &[json!(p.id)])
+    }
+
+    /// Post title for display: the_title filter, "Protected:" / "Private:" prefixes.
+    pub fn the_title(&self, p: &Post) -> String {
+        let mut t = if p.title.is_empty() { String::new() } else { p.title.clone() };
+        if !p.password.is_empty() {
+            t = format!("Protected: {t}");
+        } else if p.status == "private" {
+            t = format!("Private: {t}");
+        }
+        hooks::filter_str(self, "the_title", &t, &[json!(p.id)])
+    }
+
+    /// Post content for display (the_content filter: blocks, shortcodes, wpautop…).
+    pub fn the_content(&self, p: &Post) -> String {
+        hooks::filter_str(self, "the_content", &p.content, &[json!(p.id)])
+    }
+
+    /// get_the_excerpt(): the manual excerpt, or the first 55 words of the content.
+    pub fn the_excerpt(&self, p: &Post) -> String {
+        let text = if p.excerpt.trim().is_empty() {
+            let content = crate::blocks::strip_block_comments(&crate::shortcodes::strip_shortcodes(self, &p.content));
+            let len = hooks::apply_filters(self, "excerpt_length", json!(55), &[]).as_u64().unwrap_or(55) as usize;
+            let more = hooks::filter_str(self, "excerpt_more", " […]", &[]);
+            util::trim_words(&content, len, &more)
+        } else {
+            p.excerpt.clone()
+        };
+        hooks::filter_str(self, "get_the_excerpt", &text, &[json!(p.id)])
+    }
+
+    pub fn featured_image(&self, post_id: i64) -> Option<Post> {
+        let id: i64 = self.post_meta(post_id, "_thumbnail_id").parse().ok()?;
+        self.get_post(id).filter(|a| a.post_type == "attachment")
+    }
+}

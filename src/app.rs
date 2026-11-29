@@ -1,0 +1,364 @@
+//! The application object: config, database, hooks, registries and plugins in one place.
+
+use crate::config::Config;
+use crate::db::{params, Db};
+use crate::hooks::{self, Callback, Hooks};
+use crate::plugins::PluginManager;
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub const VERSION: &str = "0.1.0";
+/// The WordPress release whose behaviour this build follows.
+pub const DB_VERSION: i64 = 64486;
+pub const PRODUCT: &str = "RustPress";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PostType {
+    pub name: String,
+    pub label: String,
+    #[serde(default)]
+    pub singular: String,
+    #[serde(default = "yes")]
+    pub public: bool,
+    #[serde(default)]
+    pub hierarchical: bool,
+    #[serde(default = "yes")]
+    pub show_ui: bool,
+    #[serde(default)]
+    pub rest_base: String,
+    #[serde(default = "default_supports")]
+    pub supports: Vec<String>,
+    #[serde(default)]
+    pub taxonomies: Vec<String>,
+    #[serde(default)]
+    pub has_archive: bool,
+    #[serde(default)]
+    pub rewrite_slug: String,
+    #[serde(default)]
+    pub menu_icon: String,
+    #[serde(default)]
+    pub source: String,
+}
+
+fn yes() -> bool {
+    true
+}
+fn default_supports() -> Vec<String> {
+    vec!["title".into(), "editor".into(), "author".into(), "excerpt".into(), "thumbnail".into(), "comments".into()]
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Taxonomy {
+    pub name: String,
+    pub label: String,
+    #[serde(default)]
+    pub singular: String,
+    #[serde(default)]
+    pub object_types: Vec<String>,
+    #[serde(default)]
+    pub hierarchical: bool,
+    #[serde(default = "yes")]
+    pub public: bool,
+    #[serde(default)]
+    pub rest_base: String,
+    #[serde(default)]
+    pub rewrite_slug: String,
+    #[serde(default)]
+    pub source: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AdminPage {
+    pub slug: String,
+    pub title: String,
+    pub menu_title: String,
+    pub capability: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PluginRoute {
+    pub namespace: String,
+    pub route: String,
+    pub methods: Vec<String>,
+    pub source: String,
+    #[serde(skip)]
+    pub pattern: Option<regex::Regex>,
+}
+
+/// Registered post types, taxonomies, shortcodes, dynamic blocks, admin pages and routes.
+#[derive(Default)]
+pub struct Registry {
+    pub post_types: Vec<PostType>,
+    pub taxonomies: Vec<Taxonomy>,
+    pub shortcodes: HashMap<String, Callback>,
+    pub blocks: HashMap<String, Callback>,
+    pub admin_pages: Vec<AdminPage>,
+    pub routes: Vec<PluginRoute>,
+}
+
+impl Registry {
+    pub fn post_type(&self, name: &str) -> Option<PostType> {
+        self.post_types.iter().find(|p| p.name == name).cloned()
+    }
+    pub fn taxonomy(&self, name: &str) -> Option<Taxonomy> {
+        self.taxonomies.iter().find(|t| t.name == name).cloned()
+    }
+    pub fn register_post_type(&mut self, mut pt: PostType) {
+        if pt.singular.is_empty() {
+            pt.singular = pt.label.trim_end_matches('s').to_string();
+        }
+        if pt.rest_base.is_empty() {
+            pt.rest_base = pt.name.clone();
+        }
+        if pt.rewrite_slug.is_empty() {
+            pt.rewrite_slug = pt.name.clone();
+        }
+        self.post_types.retain(|p| p.name != pt.name);
+        self.post_types.push(pt);
+    }
+    pub fn register_taxonomy(&mut self, mut tx: Taxonomy) {
+        if tx.singular.is_empty() {
+            tx.singular = tx.label.trim_end_matches('s').to_string();
+        }
+        if tx.rest_base.is_empty() {
+            tx.rest_base = tx.name.clone();
+        }
+        if tx.rewrite_slug.is_empty() {
+            tx.rewrite_slug = tx.name.clone();
+        }
+        self.taxonomies.retain(|t| t.name != tx.name);
+        self.taxonomies.push(tx);
+    }
+    pub fn remove_source(&mut self, source: &str) {
+        self.post_types.retain(|p| p.source != source);
+        self.taxonomies.retain(|t| t.source != source);
+        self.shortcodes.retain(|_, c| !matches!(c, Callback::Plugin(s) if s == source));
+        self.blocks.retain(|_, c| !matches!(c, Callback::Plugin(s) if s == source));
+        self.admin_pages.retain(|p| p.source != source);
+        self.routes.retain(|r| r.source != source);
+    }
+}
+
+pub struct App {
+    pub cfg: Config,
+    pub db: Db,
+    pub hooks: Hooks,
+    pub registry: RwLock<Registry>,
+    pub plugins: PluginManager,
+    options: RwLock<Option<HashMap<String, String>>>,
+}
+
+pub type AppRef = Arc<App>;
+
+/// Per-request state, kept on the worker thread that serves the request.
+#[derive(Clone, Default)]
+pub struct RequestCtx {
+    pub user_id: i64,
+    pub is_admin: bool,
+    /// Rendering for a static export: links become root-relative.
+    pub export: bool,
+    /// Acting on behalf of a plugin (its token authenticated the call).
+    pub plugin: Option<String>,
+    /// Safe mode for this request (an administrator's safe-mode cookie).
+    pub safe: bool,
+}
+
+thread_local! {
+    static CTX: RefCell<RequestCtx> = RefCell::new(RequestCtx::default());
+    /// Cookies of the request being served (post passwords, comment authors).
+    pub static REQUEST_COOKIES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// The login session token of the request (nonces are tied to it).
+    pub static SESSION_TOKEN: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+pub fn session_token() -> String {
+    SESSION_TOKEN.with(|t| t.borrow().clone())
+}
+
+pub fn ctx() -> RequestCtx {
+    CTX.with(|c| c.borrow().clone())
+}
+pub fn set_ctx(c: RequestCtx) {
+    CTX.with(|x| *x.borrow_mut() = c);
+}
+pub fn current_user_id() -> i64 {
+    CTX.with(|c| c.borrow().user_id)
+}
+pub fn set_current_user(id: i64) {
+    CTX.with(|c| c.borrow_mut().user_id = id);
+}
+
+impl App {
+    pub fn new(cfg: Config) -> crate::config::anyhow_lite::Result<AppRef> {
+        let db = Db::open(&cfg.database_url, &cfg.root, &cfg.table_prefix).map_err(crate::config::anyhow_lite::err)?;
+        let plugins = PluginManager::new(&cfg);
+        let app = Arc::new(App { cfg, db, hooks: Hooks::default(), registry: RwLock::new(Registry::default()), plugins, options: RwLock::new(None) });
+        crate::defaults::register_core(&app);
+        crate::plugins::ensure_bundled(&app);
+        if app.is_installed() {
+            app.db.create_schema().map_err(crate::config::anyhow_lite::err)?; // add any table that is missing
+            crate::themes::ensure_bundled(&app);
+            if crate::safe_mode::global() || app.cfg.safe_mode || crate::config::env("RP_SAFE_MODE", "WP_RS_SAFE_MODE").is_some() {
+                crate::safe_mode::enable_global();
+                eprintln!("Safe mode: plugins are not loaded and the default theme is used.");
+            } else {
+                app.plugins.load_active(&app);
+            }
+            hooks::do_action(&app, "plugins_loaded", &[]);
+            hooks::do_action(&app, "init", &[]);
+        }
+        Ok(app)
+    }
+
+    pub fn is_installed(&self) -> bool {
+        self.db.table_exists("options") && self.db.table_exists("users") && self.db.query_i64("SELECT COUNT(*) FROM {users}", &[]) > 0
+    }
+
+    pub fn log(&self, msg: &str) {
+        let line = format!("[{}] {msg}", chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"));
+        eprintln!("{line}");
+        if self.cfg.debug {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.cfg.content_path().join("debug.log")) {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- options
+
+    fn load_options(&self) {
+        let mut map = HashMap::new();
+        if self.db.table_exists("options") {
+            for r in self.db.rows("SELECT option_name, option_value FROM {options}", &[]) {
+                map.insert(r.str(0), r.str(1));
+            }
+        }
+        *self.options.write() = Some(map);
+    }
+
+    pub fn reload_options(&self) {
+        *self.options.write() = None;
+    }
+
+    /// get_option(): raw string value, with the `option_{name}` filter applied.
+    pub fn option(&self, name: &str) -> Option<String> {
+        if self.options.read().is_none() {
+            self.load_options();
+        }
+        let v = self.options.read().as_ref().and_then(|m| m.get(name).cloned());
+        let hook = format!("option_{name}");
+        if self.hooks.has(&hook) {
+            return match hooks::apply_filters(self, &hook, v.map(Value::String).unwrap_or(Value::Null), &[Value::String(name.into())]) {
+                Value::String(s) => Some(s),
+                Value::Null => None,
+                other => Some(other.to_string()),
+            };
+        }
+        v
+    }
+
+    pub fn opt(&self, name: &str) -> String {
+        self.option(name).unwrap_or_default()
+    }
+
+    pub fn opt_i64(&self, name: &str, default: i64) -> i64 {
+        self.option(name).and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+    }
+
+    pub fn opt_bool(&self, name: &str) -> bool {
+        matches!(self.opt(name).as_str(), "1" | "true" | "yes" | "open")
+    }
+
+    /// An option holding structured data: JSON (how RustPress stores it) or PHP-serialized
+    /// (how an existing WordPress database stores it).
+    pub fn opt_json(&self, name: &str) -> Value {
+        self.option(name).map(|v| crate::util::maybe_unserialize(&v)).unwrap_or(Value::Null)
+    }
+
+    /// update_option() (adds it when missing). Fires `update_option_{name}`.
+    pub fn update_option(&self, name: &str, value: &str) {
+        let old = self.option(name);
+        let value = crate::hooks::filter_str(self, &format!("pre_update_option_{name}"), value, &[]);
+        let exists = self.db.query_i64("SELECT COUNT(*) FROM {options} WHERE option_name=?1", &params![name]) > 0;
+        if exists {
+            let _ = self.db.execute("UPDATE {options} SET option_value=?1 WHERE option_name=?2", &params![value, name]);
+        } else {
+            let _ = self.db.insert("INSERT INTO {options} (option_name, option_value, autoload) VALUES (?1, ?2, 'yes')", &params![name, value]);
+        }
+        if let Some(m) = self.options.write().as_mut() {
+            m.insert(name.to_string(), value.clone());
+        }
+        if old.as_deref() != Some(value.as_str()) {
+            hooks::do_action(self, &format!("update_option_{name}"), &[old.map(Value::String).unwrap_or(Value::Null), Value::String(value)]);
+        }
+    }
+
+    pub fn update_option_json(&self, name: &str, value: &Value) {
+        self.update_option(name, &crate::util::php_serialize(value));
+    }
+
+    pub fn delete_option(&self, name: &str) {
+        let _ = self.db.execute("DELETE FROM {options} WHERE option_name=?1", &params![name]);
+        if let Some(m) = self.options.write().as_mut() {
+            m.remove(name);
+        }
+    }
+
+    pub fn all_options(&self) -> Vec<(String, String)> {
+        if self.options.read().is_none() {
+            self.load_options();
+        }
+        let mut v: Vec<_> = self.options.read().as_ref().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    pub fn gmt_offset(&self) -> f64 {
+        self.opt("gmt_offset").parse().unwrap_or(0.0)
+    }
+
+    // ---------------------------------------------------------------- URLs
+
+    /// home_url(): the public address of the site plus `path`.
+    pub fn home_url(&self, path: &str) -> String {
+        let base = if ctx().export { String::new() } else { self.opt("home").trim_end_matches('/').to_string() };
+        let path = if path.is_empty() { "/" } else { path };
+        format!("{base}{}{path}", if path.starts_with('/') { "" } else { "/" })
+    }
+
+    /// site_url(): where the software itself (/rp-admin, /rp-login) is served.
+    pub fn site_url(&self, path: &str) -> String {
+        let base = if ctx().export { String::new() } else { self.opt("siteurl").trim_end_matches('/').to_string() };
+        format!("{base}{}{path}", if path.starts_with('/') { "" } else { "/" })
+    }
+
+    pub fn admin_url(&self, path: &str) -> String {
+        let p = crate::routes::clean_admin(path);
+        self.site_url(&format!("{}/{p}", crate::routes::ADMIN))
+    }
+
+    pub fn rest_url(&self, path: &str) -> String {
+        self.site_url(&format!("{}/{}", crate::routes::REST, path.trim_start_matches('/')))
+    }
+
+    pub fn content_url(&self, path: &str) -> String {
+        self.site_url(&format!("{}/{}", crate::routes::CONTENT, path.trim_start_matches('/')))
+    }
+
+    pub fn blogname(&self) -> String {
+        self.opt("blogname")
+    }
+
+    pub fn post_type(&self, name: &str) -> Option<PostType> {
+        self.registry.read().post_type(name)
+    }
+    pub fn taxonomy(&self, name: &str) -> Option<Taxonomy> {
+        self.registry.read().taxonomy(name)
+    }
+}

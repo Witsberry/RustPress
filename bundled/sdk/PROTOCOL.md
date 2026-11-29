@@ -1,0 +1,96 @@
+# RustPress plugin protocol
+
+A plugin is a folder in `wp-content/plugins/`. It can be written in **any language**. The core
+talks to every plugin with the same JSON messages; only the transport differs.
+
+## Runtimes
+
+| runtime | how it runs | good for |
+|---------|-------------|----------|
+| `stdio` | the core starts the program for each request, writes the request to stdin and reads one JSON reply from stdout | PHP, Python, Ruby, shell, compiled binaries; simple plugins |
+| `http`  | a long-running service; the core POSTs the request to it. Either an external `url`, or a `serve` command the core starts (with `{port}` / `$PORT`) and stops | busy plugins, any web stack (PHP with `php -S`, Node, Go, Python…) |
+| `wasm`  | a WebAssembly module run inside the core by wasmtime, sandboxed with a fuel limit | fast, safe plugins in Rust, C, Zig, AssemblyScript, TinyGo… |
+
+## Manifest: `plugin.json`
+
+```json
+{
+  "name": "My Plugin",
+  "version": "1.0.0",
+  "description": "What it does.",
+  "author": "You",
+  "runtime": "stdio",
+  "entry": "main.py"
+}
+```
+
+* `stdio`: `entry` is run by extension (`.php` → php with the SDK prepended, `.js` → node,
+  `.py` → python3, `.rb` → ruby, otherwise executed directly), or give `"command": [...]`.
+* `http`: `"url": "http://127.0.0.1:9000/"` or `"serve": ["node", "server.js"]`.
+* `wasm`: `"entry": "plugin.wasm"` (a `.wat` text module works too).
+
+A folder with a classic PHP plugin file (a `Plugin Name:` header comment) needs no manifest.
+
+## Request
+
+```json
+{"kind": "filter", "hook": "the_content", "args": ["<p>Hello</p>", 12],
+ "context": {"plugin": "my-plugin", "site": {"name": "…", "home": "…", "url": "…"},
+             "user": {"id": 1, "roles": ["administrator"]}, "is_admin": false,
+             "api": {"base": "http://site/rp-json/", "token": "…"}, "version": "0.1.0"}}
+```
+
+`kind` is always the first key.
+
+| kind | hook | args | reply `result` / `output` |
+|------|------|------|---------------------------|
+| `describe` | – | – | `result`: what the plugin registers (below) |
+| `activate` / `deactivate` | – | – | anything |
+| `filter` | hook name | `[value, ...extra]` | `result`: the filtered value (`null` keeps it unchanged) |
+| `action` | hook name | `[...args]` | `output`: HTML to print where the action fires (`wp_head`, `wp_footer`, `admin_notices`, …) |
+| `shortcode` | tag | `[attributes, content or null, tag]` | `result`: replacement HTML |
+| `block` | block name | `[attributes, inner HTML, name]` | `result`: rendered HTML |
+| `rest` | – | `[{method, route, params, body, headers}]` | `result`: `{status, data, headers}` |
+| `admin_page` | page slug | `[{method, get, post}]` | `output`: page HTML |
+
+## Reply
+
+```json
+{"result": "<p>Hello</p><p>Thanks!</p>", "output": null, "error": null}
+```
+
+A non-empty `error` is logged and the hook continues as if the plugin returned nothing.
+
+## Describe
+
+```json
+{"filters": [{"hook": "the_content", "priority": 10, "accepted_args": 1}],
+ "actions": [{"hook": "wp_footer", "priority": 10, "accepted_args": 1}],
+ "shortcodes": ["hello"], "blocks": ["acme/notice"],
+ "routes": [{"namespace": "acme/v1", "route": "/items/{id}", "methods": ["GET"]}],
+ "post_types": [{"name": "book", "label": "Books", "public": true, "supports": ["title", "editor"]}],
+ "taxonomies": [{"name": "genre", "label": "Genres", "object_types": ["book"], "hierarchical": true}],
+ "admin_pages": [{"slug": "acme", "title": "Acme Settings", "capability": "manage_options"}]}
+```
+
+Plugin REST routes are served at `/rp-json/<namespace><route>`; admin pages at
+`/rp-admin/page?page=<slug>`.
+
+## Calling the core
+
+`POST {api.base}rp/v1/host` with `Authorization: Bearer {api.token}` and one operation:
+
+* `{"op": "get_option", "name": "blogname"}` → `{"value": "…"}`
+* `{"op": "update_option", "name": "x", "value": "y"}`
+* `{"op": "rest", "method": "GET", "path": "/wp/v2/posts?per_page=3", "body": null}` → `{"status", "data"}`
+* `{"op": "apply_filters", "hook": "…", "value": …, "args": []}` / `{"op": "do_action", …}`
+* `{"op": "log", "message": "…"}`
+
+The token is also accepted by every REST route (`Authorization: Bearer …`), acting as the site's
+first administrator. WASM plugins use the `wp.host_call` import for the same operations.
+
+## WebAssembly ABI
+
+Exports: `memory`, `wp_alloc(len: i32) -> i32`, `wp_call(ptr: i32, len: i32) -> i64` (returns
+`ptr << 32 | len` of the reply). Imports from module `wp`: `host_call(ptr, len) -> i64`,
+`log(ptr, len)`. See `sdk/rust` for a ready-made Rust crate (`cargo build --target wasm32-unknown-unknown`).

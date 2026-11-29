@@ -1,0 +1,326 @@
+// RustPress admin behaviour, written as Alpine.js components.
+// Every component talks to wp-admin/admin-ajax.php and answers {success, data}.
+document.addEventListener('alpine:init', () => {
+  const cfg = window.rpAdmin || {};
+
+  // POST to admin-ajax.php; resolves to `data` or throws with the server's message.
+  const ajax = async (action, fields = {}) => {
+    const body = new FormData();
+    body.append('action', action);
+    for (const [k, v] of Object.entries(fields)) body.append(k, v);
+    const res = await fetch(cfg.ajaxUrl, { method: 'POST', body, credentials: 'same-origin' });
+    const json = await res.json().catch(() => ({ success: false, data: { message: 'Unexpected answer from the server.' } }));
+    if (!json.success) throw new Error((json.data && json.data.message) || 'Request failed.');
+    return json.data;
+  };
+
+  // Upload with progress (fetch can't report upload progress; XMLHttpRequest can).
+  const upload = (action, fields, onProgress) =>
+    new Promise((resolve, reject) => {
+      const body = new FormData();
+      body.append('action', action);
+      for (const [k, v] of Object.entries(fields)) body.append(k, v);
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', cfg.ajaxUrl);
+      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round((e.loaded / e.total) * 100));
+      xhr.onload = () => {
+        let json;
+        try { json = JSON.parse(xhr.responseText); } catch (_) { json = { success: false, data: { message: 'Unexpected answer from the server.' } }; }
+        json.success ? resolve(json.data) : reject(new Error((json.data && json.data.message) || 'Upload failed.'));
+      };
+      xhr.onerror = () => reject(new Error('The connection was lost during the upload.'));
+      xhr.send(body);
+    });
+
+  window.rpAjax = ajax;
+
+  // Media › Add New: drag and drop, several files at once, a progress bar each.
+  Alpine.data('mediaUploader', (nonce) => ({
+    items: [],
+    dragging: false,
+    pick(e) { this.add(e.target.files); e.target.value = ''; },
+    drop(e) { this.dragging = false; this.add(e.dataTransfer.files); },
+    add(files) {
+      for (const file of files) {
+        const item = Alpine.reactive({ name: file.name, size: file.size, progress: 0, state: 'uploading', error: '', result: null });
+        this.items.unshift(item);
+        upload('upload-attachment', { _ajax_nonce: nonce, 'async-upload': file }, (p) => (item.progress = p))
+          .then((data) => { item.progress = 100; item.state = 'done'; item.result = data; })
+          .catch((err) => { item.state = 'error'; item.error = err.message; });
+      }
+    },
+    size(n) { return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; },
+  }));
+
+  // Plugins › Add New: upload a .zip with a progress bar.
+  Alpine.data('pluginUploader', (nonce) => ({
+    file: null,
+    activate: true,
+    replace: false,
+    progress: 0,
+    state: 'idle',
+    message: '',
+    warning: '',
+    result: null,
+    choose(e) { this.file = e.target.files[0] || null; this.state = 'idle'; this.message = ''; },
+    async send() {
+      if (!this.file) return;
+      this.state = 'uploading'; this.progress = 0; this.message = ''; this.warning = '';
+      const fields = { _ajax_nonce: nonce, pluginzip: this.file };
+      if (this.activate) fields.activate = '1';
+      if (this.replace) fields.replace = '1';
+      try {
+        const data = await upload('install-plugin', fields, (p) => (this.progress = p));
+        this.result = data;
+        this.state = 'done';
+        this.warning = data.warning || '';
+        this.message = `Plugin “${data.name}” ${data.replaced ? 'updated' : 'installed'} successfully.` +
+          (data.activated ? ' It is now active.' : data.activation_error ? ` It could not be activated: ${data.activation_error}` : '');
+      } catch (err) {
+        this.state = 'error';
+        this.message = err.message;
+      }
+    },
+  }));
+
+  // Plugins list: activate / deactivate without reloading.
+  Alpine.data('pluginRow', (slug, active, nonce) => ({
+    active, busy: false, error: '',
+    async toggle() {
+      this.busy = true; this.error = '';
+      try {
+        const data = await ajax('toggle-plugin', { _ajax_nonce: nonce, plugin: slug, status: this.active ? 'inactive' : 'active' });
+        this.active = data.active;
+      } catch (err) { this.error = err.message; }
+      this.busy = false;
+    },
+  }));
+
+  // Comments list: approve, unapprove, spam, trash, restore, remove in place.
+  Alpine.data('commentRow', (id, status, nonce) => ({
+    status, busy: false, error: '', gone: false,
+    async set(next) {
+      this.busy = true; this.error = '';
+      try {
+        const data = await ajax('moderate-comment', { _ajax_nonce: nonce, id, status: next });
+        this.status = data.status;
+        const badge = document.querySelector('#adminmenu .awaiting');
+        if (badge) { badge.textContent = data.pending; badge.style.display = data.pending > 0 ? '' : 'none'; }
+        const view = new URLSearchParams(location.search).get('comment_status') || 'all';
+        const visible = { all: ['0', '1'], moderated: ['0'], approved: ['1'], spam: ['spam'], trash: ['trash'] }[view] || ['0', '1'];
+        if (!visible.includes(this.status)) this.gone = true;
+      } catch (err) { this.error = err.message; }
+      this.busy = false;
+    },
+  }));
+
+  // Posts list: trash and restore in place.
+  Alpine.data('postRow', (id, nonce) => ({
+    gone: false, busy: false, error: '', undo: false,
+    async trash() {
+      this.busy = true;
+      try { await ajax('trash-post', { _ajax_nonce: nonce, id }); this.gone = true; this.undo = true; }
+      catch (err) { this.error = err.message; }
+      this.busy = false;
+    },
+    async restore() {
+      try { await ajax('untrash-post', { _ajax_nonce: nonce, id }); this.gone = false; this.undo = false; }
+      catch (err) { this.error = err.message; }
+    },
+  }));
+
+  // Dashboard: Quick Draft saves in the background and lists the new draft.
+  Alpine.data('quickDraft', (nonce, drafts) => ({
+    title: '', content: '', drafts, saving: false, error: '', saved: false,
+    async save() {
+      this.saving = true; this.error = ''; this.saved = false;
+      try {
+        const d = await ajax('save-draft', { _ajax_nonce: nonce, post_title: this.title, content: this.content });
+        this.drafts.unshift(d);
+        this.drafts = this.drafts.slice(0, 3);
+        this.title = ''; this.content = ''; this.saved = true;
+      } catch (err) { this.error = err.message; }
+      this.saving = false;
+    },
+  }));
+
+  // Categories / Tags: add a term and show it at the top of the table.
+  Alpine.data('termForm', (taxonomy, nonce) => ({
+    name: '', slug: '', description: '', parent: '-1', added: [], error: '', busy: false,
+    async add() {
+      this.busy = true; this.error = '';
+      try {
+        const t = await ajax('add-term', { _ajax_nonce: nonce, taxonomy, 'tag-name': this.name, slug: this.slug, description: this.description, parent: this.parent });
+        this.added.unshift(t);
+        this.name = ''; this.slug = ''; this.description = '';
+      } catch (err) { this.error = err.message; }
+      this.busy = false;
+    },
+  }));
+
+  // The block editor. Reads and writes WordPress block markup (<!-- wp:paragraph --> …).
+  Alpine.data('blockEditor', () => ({
+    visibility: 'public',
+    blocks: [],
+    codeMode: false,
+    code: '',
+    images: [],
+    icons: {},
+    types: { paragraph: 'Paragraph', heading: 'Heading', list: 'List', quote: 'Quote', image: 'Image', code: 'Code', separator: 'Separator', shortcode: 'Shortcode', html: 'Custom HTML' },
+    seq: 0,
+    init() {
+      this.images = JSON.parse(document.getElementById('media-data').textContent || '[]');
+      this.icons = window.RP_ICONS || {};
+      const raw = this.$refs.content.value;
+      this.blocks = this.parse(raw).map((b) => this.withId(b));
+      if (!this.blocks.length) this.blocks.push(this.withId({ type: 'paragraph', text: '' }));
+      // Layouts this editor doesn't know (columns, groups, nested list items) open as code.
+      if (/<!--\s+wp:(?!(?:core\/)?(?:paragraph|heading|list|quote|image|code|separator|shortcode|html)\s)[a-z]/.test(raw)) {
+        this.codeMode = true;
+        this.code = raw;
+      }
+    },
+    withId(b) { b.id = ++this.seq; return b; },
+    esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); },
+    unesc(s) { const t = document.createElement('textarea'); t.innerHTML = s; return t.value; },
+    inner(html, tag) { const m = new RegExp('<' + tag + '[^>]*>([\\s\\S]*?)</' + tag + '>', 'i').exec(html); return m ? m[1] : html; },
+    parse(content) {
+      const out = [];
+      if (content.indexOf('<!-- wp:') === -1) {
+        content.split(/\n\s*\n/).forEach((p) => { if (p.trim()) out.push({ type: /^\s*</.test(p) ? 'html' : 'paragraph', text: p.trim().replace(/\n/g, '<br>') }); });
+        return out;
+      }
+      const re = /<!--\s+wp:([a-z][a-z0-9_\/-]*)\s+(\{[\s\S]*?\}\s+)?(\/)?-->([\s\S]*?)(?:<!--\s+\/wp:\1\s+-->|(?=<!--\s+wp:)|$)/g;
+      let m;
+      while ((m = re.exec(content))) {
+        const name = m[1].replace(/^core\//, '');
+        let attrs = {};
+        try { attrs = m[2] ? JSON.parse(m[2]) : {}; } catch (_) {}
+        const html = (m[4] || '').trim();
+        if (name === 'paragraph') out.push({ type: 'paragraph', text: this.inner(html, 'p') });
+        else if (name === 'heading') out.push({ type: 'heading', level: attrs.level || 2, text: this.inner(html, 'h' + (attrs.level || 2)) });
+        else if (name === 'list') {
+          const items = []; const li = /<li[^>]*>([\s\S]*?)<\/li>/gi; let x;
+          while ((x = li.exec(html))) items.push(x[1].replace(/<!--[\s\S]*?-->/g, '').trim());
+          out.push({ type: 'list', ordered: !!attrs.ordered, text: items.join('\n') });
+        } else if (name === 'quote') out.push({ type: 'quote', text: this.inner(this.inner(html, 'blockquote'), 'p') });
+        else if (name === 'image') {
+          const src = /src="([^"]*)"/.exec(html), alt = /alt="([^"]*)"/.exec(html), cap = /<figcaption[^>]*>([\s\S]*?)<\/figcaption>/.exec(html);
+          out.push({ type: 'image', mediaId: attrs.id || 0, src: src ? this.unesc(src[1]) : '', alt: alt ? this.unesc(alt[1]) : '', caption: cap ? cap[1] : '' });
+        } else if (name === 'code') out.push({ type: 'code', text: this.unesc(this.inner(this.inner(html, 'pre'), 'code')) });
+        else if (name === 'separator') out.push({ type: 'separator', text: '' });
+        else if (name === 'shortcode') out.push({ type: 'shortcode', text: html });
+        else if (name === 'html') out.push({ type: 'html', text: html });
+        else out.push({ type: 'html', text: m[0] });
+      }
+      return out;
+    },
+    serialize() {
+      return this.blocks.map((b) => {
+        switch (b.type) {
+          case 'paragraph': return '<!-- wp:paragraph -->\n<p>' + (b.text || '') + '</p>\n<!-- /wp:paragraph -->';
+          case 'heading': { const lv = b.level || 2; return '<!-- wp:heading' + (lv !== 2 ? ' {"level":' + lv + '}' : '') + ' -->\n<h' + lv + ' class="wp-block-heading">' + (b.text || '') + '</h' + lv + '>\n<!-- /wp:heading -->'; }
+          case 'list': { const tag = b.ordered ? 'ol' : 'ul'; const items = (b.text || '').split('\n').filter((l) => l.trim()).map((l) => '<li>' + l + '</li>').join(''); return '<!-- wp:list' + (b.ordered ? ' {"ordered":true}' : '') + ' -->\n<' + tag + ' class="wp-block-list">' + items + '</' + tag + '>\n<!-- /wp:list -->'; }
+          case 'quote': return '<!-- wp:quote -->\n<blockquote class="wp-block-quote"><p>' + (b.text || '') + '</p></blockquote>\n<!-- /wp:quote -->';
+          case 'image': { const cap = b.caption ? '<figcaption class="wp-element-caption">' + b.caption + '</figcaption>' : ''; return '<!-- wp:image' + (b.mediaId ? ' {"id":' + b.mediaId + '}' : '') + ' -->\n<figure class="wp-block-image"><img src="' + this.esc(b.src || '') + '" alt="' + this.esc(b.alt || '') + '"' + (b.mediaId ? ' class="wp-image-' + b.mediaId + '"' : '') + '/>' + cap + '</figure>\n<!-- /wp:image -->'; }
+          case 'code': return '<!-- wp:code -->\n<pre class="wp-block-code"><code>' + this.esc(b.text || '') + '</code></pre>\n<!-- /wp:code -->';
+          case 'separator': return '<!-- wp:separator -->\n<hr class="wp-block-separator has-alpha-channel-opacity"/>\n<!-- /wp:separator -->';
+          case 'shortcode': return '<!-- wp:shortcode -->\n' + (b.text || '') + '\n<!-- /wp:shortcode -->';
+          default: return /^\s*<!--\s+wp:/.test(b.text || '') ? b.text : '<!-- wp:html -->\n' + (b.text || '') + '\n<!-- /wp:html -->';
+        }
+      }).join('\n\n');
+    },
+    add(type, at) {
+      const b = this.withId(type === 'heading' ? { type, level: 2, text: '' } : { type, text: '' });
+      const i = at === undefined ? this.blocks.length : at;
+      this.blocks.splice(i, 0, b);
+      this.focus(b.id);
+    },
+    move(i, d) { const j = i + d; if (j < 0 || j >= this.blocks.length) return; this.blocks.splice(j, 0, this.blocks.splice(i, 1)[0]); },
+    remove(i) { this.blocks.splice(i, 1); if (!this.blocks.length) this.add('paragraph'); },
+    focus(id) { this.$nextTick(() => { const el = this.$root.querySelector('[data-block="' + id + '"] [contenteditable], [data-block="' + id + '"] textarea, [data-block="' + id + '"] input'); if (el) el.focus(); }); },
+    // contenteditable keeps its own DOM; the model only follows it, so typing never jumps.
+    keydown(e, b, i) {
+      if (e.key === 'Enter' && !e.shiftKey && (b.type === 'paragraph' || b.type === 'heading')) { e.preventDefault(); this.add('paragraph', i + 1); }
+      if (e.key === 'Backspace' && b.type === 'paragraph' && !e.target.textContent && this.blocks.length > 1) { e.preventDefault(); this.blocks.splice(i, 1); const prev = this.blocks[Math.max(0, i - 1)]; if (prev) this.focus(prev.id); }
+    },
+    pickImage(b, id) { const m = this.images.find((x) => String(x.id) === String(id)); if (m) { b.mediaId = m.id; b.src = m.url; b.alt = b.alt || m.alt; } },
+    toggleCode() {
+      if (!this.codeMode) { this.code = this.serialize(); this.codeMode = true; }
+      else { this.blocks = this.parse(this.code).map((b) => this.withId(b)); this.codeMode = false; }
+    },
+    beforeSubmit() { this.$refs.content.value = this.codeMode ? this.code : this.serialize(); },
+  }));
+  // Appearance › Menus: build a menu from pages, posts, categories, tags and custom links.
+  let menuSeq = 0;
+  Alpine.data('menuEditor', (items, sources) => ({
+    items: items.map((i) => ({ ...i, key: ++menuSeq })),
+    sources,
+    picked: sources.map(() => []),
+    customUrl: '',
+    customText: '',
+    nextId: -1,
+    icons: window.RP_ICONS || {},
+    blank(src) { return { id: this.nextId--, kind: src.kind, object: src.object, object_id: src.object_id || 0, url: src.url || '', title: src.title, type_label: src.type_label, target: '', classes: '', depth: 0, key: ++menuSeq }; },
+    addPicked(g) {
+      this.picked[g].map(Number).sort((a, b) => a - b).forEach((n) => this.items.push(this.blank(this.sources[g].items[n])));
+      this.picked[g] = [];
+    },
+    addCustom() {
+      this.items.push(this.blank({ kind: 'custom', object: 'custom', url: this.customUrl, title: this.customText, type_label: 'Custom Link' }));
+      this.customUrl = ''; this.customText = '';
+    },
+    move(i, d) { const j = i + d; if (j < 0 || j >= this.items.length) return; this.items.splice(j, 0, this.items.splice(i, 1)[0]); this.normalize(); },
+    indent(i) { if (i > 0 && this.items[i].depth <= this.items[i - 1].depth) this.items[i].depth++; },
+    outdent(i) {
+      const d = this.items[i].depth; if (!d) return;
+      this.items[i].depth--;
+      for (let j = i + 1; j < this.items.length && this.items[j].depth > d; j++) this.items[j].depth--;
+    },
+    remove(i) {
+      const d = this.items[i].depth;
+      for (let j = i + 1; j < this.items.length && this.items[j].depth > d; j++) this.items[j].depth--;
+      this.items.splice(i, 1);
+    },
+    normalize() { this.items.forEach((it, i) => { const max = i === 0 ? 0 : this.items[i - 1].depth + 1; if (it.depth > max) it.depth = max; }); },
+    // Depths become parent links, the way WordPress stores menu trees.
+    payload() {
+      this.normalize();
+      const stack = [];
+      return JSON.stringify(this.items.map((it) => {
+        stack[it.depth] = it.id;
+        return { id: it.id, kind: it.kind, object: it.object, object_id: it.object_id, url: it.url, title: it.title, parent: it.depth > 0 ? stack[it.depth - 1] : 0, target: it.target, classes: it.classes };
+      }));
+    },
+  }));
+
+  // Appearance › Widgets: block widgets with friendly fields for text and titles.
+  let widgetSeq = 0;
+  const widgetLabel = (c) => {
+    const names = { search: 'Search', 'latest-posts': 'Recent Posts', 'latest-comments': 'Recent Comments', archives: 'Archives', categories: 'Categories', 'tag-cloud': 'Tag Cloud', html: 'Custom HTML', paragraph: 'Text', navigation: 'Navigation Menu' };
+    const blocks = [...c.matchAll(/<!--\s+wp:([a-z-]+)/g)].map((m) => m[1]).filter((n) => n !== 'heading');
+    return names[blocks[0]] || (blocks[0] ? blocks[0].replace(/-/g, ' ') : 'Block');
+  };
+  const TITLE_RE = /^<!-- wp:heading \{"level":2,"className":"widget-title"\} -->\n<h2 class="wp-block-heading widget-title">([\s\S]*?)<\/h2>\n<!-- \/wp:heading -->\n([\s\S]*)$/;
+  const TEXT_RE = /^<!-- wp:paragraph -->\n<p>([\s\S]*?)<\/p>\n<!-- \/wp:paragraph -->$/;
+  const toWidget = (content) => {
+    const w = { key: ++widgetSeq, content, label: widgetLabel(content), mode: 'raw', title: '', rest: '', text: '' };
+    let m;
+    if ((m = TITLE_RE.exec(content))) { w.mode = 'titled'; w.title = m[1]; w.rest = m[2]; }
+    else if ((m = TEXT_RE.exec(content))) { w.mode = 'text'; w.text = m[1]; }
+    return w;
+  };
+  Alpine.data('widgetEditor', (contents, presets) => ({
+    widgets: contents.map(toWidget),
+    presets,
+    icons: window.RP_ICONS || {},
+    add(p) { this.widgets.push(toWidget(p.content)); },
+    move(i, d) { const j = i + d; if (j < 0 || j >= this.widgets.length) return; this.widgets.splice(j, 0, this.widgets.splice(i, 1)[0]); },
+    serialize(w) {
+      if (w.mode === 'titled') return '<!-- wp:heading {"level":2,"className":"widget-title"} -->\n<h2 class="wp-block-heading widget-title">' + w.title + '</h2>\n<!-- /wp:heading -->\n' + w.rest;
+      if (w.mode === 'text') return '<!-- wp:paragraph -->\n<p>' + w.text + '</p>\n<!-- /wp:paragraph -->';
+      return w.content;
+    },
+    payload() { return JSON.stringify(this.widgets.map((w) => this.serialize(w))); },
+  }));
+});

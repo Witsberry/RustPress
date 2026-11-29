@@ -1,0 +1,45 @@
+<section id="comments" class="comments-area">
+  {% if comments.count %}
+  <h2 class="comments-title">{{ comments.count }} {% if comments.count == 1 %}reply{% else %}replies{% endif %} on “{{ post.title|safe }}”</h2>
+  <ol class="comment-list">
+    {% for c in comments.list %}
+    <li id="comment-{{ c.id }}" class="comment depth-{{ c.depth }}" style="margin-left: {{ c.depth * 2 }}rem">
+      <article class="comment-body">
+        <footer class="comment-meta">
+          {{ c.avatar|safe }}
+          <b class="fn">{% if c.author_url %}<a href="{{ c.author_url }}" rel="ugc external nofollow">{{ c.author }}</a>{% else %}{{ c.author }}{% endif %}</b>
+          <a class="comment-date" href="#comment-{{ c.id }}"><time datetime="{{ c.date_iso }}">{{ c.date }}</time></a>
+          {% if c.pending %}<em class="comment-awaiting-moderation">Your comment is awaiting moderation.</em>{% endif %}
+        </footer>
+        <div class="comment-content">{{ c.content|safe }}</div>
+        {% if comments.open and c.depth < comments.max_depth - 1 %}<a class="comment-reply-link" href="?replytocom={{ c.id }}#respond" data-commentid="{{ c.id }}">Reply</a>{% endif %}
+      </article>
+    </li>
+    {% endfor %}
+  </ol>
+  {% endif %}
+  {% if comments.open %}
+  <div id="respond" class="comment-respond">
+    <h3 class="comment-reply-title">{% if comments.reply_to %}Reply to {{ comments.reply_to }} <small><a href="{{ post.url }}#respond">Cancel reply</a></small>{% else %}Leave a Reply{% endif %}</h3>
+    {% if comments.must_log_in %}
+      <p class="must-log-in">You must be <a href="{{ comments.login_url }}">logged in</a> to post a comment.</p>
+    {% else %}
+    <form action="{{ comments.action }}" method="post" class="comment-form">
+      {% if comments.user_name %}
+        <p class="logged-in-as">Logged in as {{ comments.user_name }}. <a href="{{ comments.logout_url }}">Log out?</a></p>
+      {% else %}
+        <p class="comment-notes">Your email address will not be published.{% if comments.require_name_email %} Required fields are marked <span class="required">*</span>{% endif %}</p>
+        <p class="comment-form-author"><label for="author">Name{% if comments.require_name_email %} <span class="required">*</span>{% endif %}</label><input id="author" name="author" type="text" maxlength="245" autocomplete="name"{% if comments.require_name_email %} required{% endif %}></p>
+        <p class="comment-form-email"><label for="email">Email{% if comments.require_name_email %} <span class="required">*</span>{% endif %}</label><input id="email" name="email" type="email" maxlength="100" autocomplete="email"{% if comments.require_name_email %} required{% endif %}></p>
+        <p class="comment-form-url"><label for="url">Website</label><input id="url" name="url" type="url" maxlength="200" autocomplete="url"></p>
+      {% endif %}
+      <p class="comment-form-comment"><label for="comment">Comment <span class="required">*</span></label><textarea id="comment" name="comment" rows="6" maxlength="65525" required></textarea></p>
+      <p class="form-submit"><button type="submit" class="submit">Post Comment</button>
+        <input type="hidden" name="comment_post_ID" value="{{ post.id }}"><input type="hidden" name="comment_parent" id="comment_parent" value="{{ comments.reply_to_id }}"></p>
+    </form>
+    {% endif %}
+  </div>
+  {% elif comments.count %}
+  <p class="no-comments">Comments are closed.</p>
+  {% endif %}
+</section>

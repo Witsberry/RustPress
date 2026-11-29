@@ -1,0 +1,8 @@
+{
+  "name": "WebAssembly Hello",
+  "version": "1.0.0",
+  "description": "A tiny WebAssembly plugin (hand-written WAT): the [wasm_hello] shortcode and a footer line. Runs sandboxed inside the core.",
+  "author": "RustPress examples",
+  "runtime": "wasm",
+  "entry": "plugin.wat"
+}
