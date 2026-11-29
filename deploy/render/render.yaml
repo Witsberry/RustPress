@@ -1,0 +1,18 @@
+# Render Blueprint: New › Blueprint, pick this repository (copy this file to the repo root as
+# render.yaml, or point Render at deploy/render/render.yaml).
+services:
+  - type: web
+    name: rustpress
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter            # a persistent disk needs a paid plan
+    healthCheckPath: /robots.txt
+    envVars:
+      - key: RP_SECRET_KEY
+        generateValue: true  # keeps logins valid across deploys
+      - key: RP_TRUSTED_PROXIES
+        value: private
+    disk:
+      name: rustpress-data
+      mountPath: /data
+      sizeGB: 5

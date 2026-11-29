@@ -1,0 +1,13 @@
+target/
+dist/
+mysite/
+ecom/
+node_modules/
+/wp-config.toml
+/rp-config.toml
+/wp-content/
+/rp-content/
+/sdk/
+examples/plugins/*/target/
+bundled/sdk/rust/target/
+.git/

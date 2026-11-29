@@ -1,0 +1,31 @@
+# DigitalOcean App Platform: doctl apps create --spec deploy/digitalocean/app.yaml
+# App Platform has no persistent disk: the database must be a managed one (below), media must go
+# to Spaces/S3 with a media storage plugin, and themes/plugins must be in the image (anything
+# installed from the admin is lost on the next deploy). See HOSTING.md › Container platforms.
+name: rustpress
+services:
+  - name: web
+    dockerfile_path: Dockerfile
+    github:
+      repo: YOUR-ACCOUNT/YOUR-REPO
+      branch: main
+      deploy_on_push: true
+    http_port: 8080
+    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-1gb
+    health_check:
+      http_path: /robots.txt
+    envs:
+      - key: RP_DATABASE_URL
+        scope: RUN_TIME
+        value: ${db.DATABASE_URL}
+      - key: RP_SECRET_KEY
+        scope: RUN_TIME
+        type: SECRET
+        value: CHANGE-ME-64-RANDOM-CHARACTERS
+      - key: RP_TRUSTED_PROXIES
+        value: private
+databases:
+  - name: db
+    engine: PG
+    production: false
