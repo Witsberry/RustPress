@@ -57,7 +57,7 @@ jobs:
           mkdir "$out"
           bin="target/${{ matrix.target }}/dist/rp"
           if [ "${{ runner.os }}" = "Windows" ]; then bin="$bin.exe"; fi
-          cp "$bin" README.md "$out/"
+          cp "$bin" README.md HOSTING.md "$out/"
           if [ "${{ runner.os }}" = "Windows" ]; then
             7z a "$out.zip" "$out" >/dev/null
             echo "ASSET=$out.zip" >> "$GITHUB_ENV"
@@ -76,6 +76,8 @@ jobs:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -87,4 +89,5 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          body_path: .github/release-notes.md
           generate_release_notes: true
