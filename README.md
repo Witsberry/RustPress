@@ -9,26 +9,46 @@ The database layout is WordPress's own, so an existing WordPress database can be
 
 ## Quick start
 
+Download `rp` for Linux, macOS or Windows from the
+[Releases page](https://github.com/Witsberry/RustPress/releases). It's one self-contained
+program: no Rust, PHP, web server or database server needed.
+
 ```sh
-cargo build --release
-./target/release/rp serve --root mysite          # then open http://127.0.0.1:8080/rp-admin/install
-# or install from the command line:
-./target/release/rp install --root mysite --url http://127.0.0.1:8080 \
-    --title "My Site" --user admin --password 'choose-a-password' --email you@example.com
-./target/release/rp serve --root mysite
+./rp serve --root mysite          # then open http://127.0.0.1:8080/rp-admin/install
 ```
 
-`npm run build` compiles the server and exports a static demo site to `dist/`.
+The setup wizard asks for a database (SQLite needs no setup; MySQL, MariaDB, PostgreSQL or an
+existing WordPress database) and your administrator account.
+
+**Putting a site online** (systemd, HTTPS with Caddy or nginx, Docker, Windows and macOS
+services, email, backups, updates): see **[HOSTING.md](HOSTING.md)**.
+
+### Building from source
+
+```sh
+cargo build --release                       # target/release/rp
+cargo build --profile dist                  # smaller shipping build (LTO, stripped)
+cargo zigbuild --profile dist --target x86_64-unknown-linux-musl   # static Linux build
+```
+
+`cargo zigbuild` comes from `pip install cargo-zigbuild`. Tagging a commit `v*` builds every
+platform on GitHub Actions (`.github/workflows/release.yml`). `npm run build` compiles the
+server and exports a static demo site to `dist/`.
 
 ### Commands
 
 | command | what it does |
 |---------|--------------|
-| `rp serve [--listen ADDR]` | run the site (front end, `/rp-admin/`, `/rp-login`, `/rp-json/`) |
+| `rp serve [--listen ADDR] [--safe-mode]` | run the site (front end, `/rp-admin/`, `/rp-login`, `/rp-json/`) |
 | `rp install --url … --title … --user … --password … --email …` | the five-minute install, from the shell |
 | `rp export DIR` | write the public site as static HTML (needs pretty permalinks) |
 | `rp demo DIR` | build a throwaway demo site and export it |
-| `rp plugin list \| activate SLUG \| deactivate SLUG` | manage plugins |
+| `rp plugin list \| activate \| deactivate \| export \| install FILE.zip` | manage plugins |
+| `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | manage themes (`build` compiles Tailwind) |
+| `rp backup [FILE]` | every theme and plugin in one zip |
+| `rp import FILE.xml` / `rp export-content [FILE.xml]` | WordPress export files (WXR) in and out |
+| `rp media regenerate` | rebuild image sizes |
+| `rp cron list \| run` | scheduled events (the server runs them by itself) |
 | `rp option get NAME \| set NAME VALUE` | read or change a setting |
 | `rp user create LOGIN EMAIL PASSWORD [ROLE]` | add a user |
 | `rp mcp --user ID [--abilities site,content,code,deploy]` | the site's AI tools as an MCP server (stdio) |
@@ -52,7 +72,7 @@ Old `/wp-admin/*.php` and `/wp-login.php` links redirect to the new addresses.
 
 ## Databases
 
-Set `database_url` in `rp-config.toml`, or `$RP_DATABASE_URL`:
+Chosen in the setup wizard, or set `database_url` in `rp-config.toml` (or `$RP_DATABASE_URL`):
 
 | database | `database_url` |
 |----------|----------------|
@@ -239,12 +259,25 @@ over HTTP, calls the REST API back), **Simple Books** (custom post type and taxo
 `examples/plugins/reading-time-wasm` is a Rust plugin built with the Rust SDK
 (`cargo build --release --target wasm32-unknown-unknown`).
 
+## Also included
+
+* **Theme options** with a live customizer (Appearance › Theme Options): themes declare settings
+  in `theme-options.json` (text, colours, Media Library images, links, repeaters), and changes
+  preview in real time before saving.
+* **Tailwind themes**: Tailwind v4 compiled ahead of time (the standalone tool is downloaded and
+  checked once).
+* **File editors** for themes and plugins, with syntax checks and automatic undo if a change
+  breaks the site.
+* **Import and export** of WordPress export files (WXR), with attachments.
+* **Email** through SMTP or sendmail, sent from a background queue with retries.
+* **Image sizes** (thumbnail, medium, large…) with `srcset`.
+* **Scheduled events** (WP-Cron compatible), run by the server itself.
+
 ## Not in this version
 
 Multisite, the full Gutenberg editor (this one edits flat blocks and opens nested layouts in the
-code editor), image resizing to thumbnail sizes, the Customizer, WXR import/export, translations (English only), XML-RPC, pingbacks/trackbacks, outgoing email (password
-reset links are written to the server log), and running unmodified PHP plugins that rely on
-WordPress internals beyond the SDK's functions.
+code editor), translations (English only), XML-RPC, pingbacks/trackbacks, and running unmodified
+PHP plugins that rely on WordPress internals beyond the SDK's functions.
 
 ## Layout
 
