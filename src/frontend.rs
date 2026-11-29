@@ -238,7 +238,12 @@ pub fn handle(app: &App, req: &Req) -> Resp {
     hooks::do_action(app, "template_redirect", &[]);
     match render(app, req, &r) {
         Ok((status, html)) => Resp::html(preview_banner(app, html)).with_status(status),
-        Err(e) => Resp::html(format!("<!doctype html><title>Theme error</title><h1>Theme error</h1><pre>{}</pre>", esc_html(&e))).with_status(500),
+        Err(e) => {
+            crate::logs::error("theme", &format!("{} on {}: {e}", app.opt("stylesheet"), req.path));
+            // Details only for administrators; visitors get a plain page (the log has the rest).
+            let details = if crate::app::current_user_id() > 0 && app.current_user_can("manage_options") { format!("<pre>{}</pre><p>Also in Tools › Logs.</p>", esc_html(&e)) } else { String::new() };
+            Resp::html(format!("<!doctype html><title>Something went wrong</title><h1>Something went wrong</h1><p>This page couldn't be shown. Please try again later.</p>{details}")).with_status(500)
+        }
     }
 }
 
@@ -716,6 +721,8 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     });
     let head = hooks::do_action(app, "wp_head", &[]);
     let head = if options_css.is_empty() { head } else { format!("<style id=\"rp-theme-options\">{options_css}</style>\n{head}") };
+    // JavaScript errors on the site's pages go to Tools › Logs (Settings › General can turn this off).
+    let head = if app.opt_json("rp_browser_logs").as_bool().unwrap_or(true) && !crate::app::ctx().export { format!("{}{head}", crate::logs::browser_script(false)) } else { head };
     c.insert("wp_head".into(), json!(head));
     c.insert("wp_body_open".into(), json!(hooks::do_action(app, "wp_body_open", &[])));
     c.insert("wp_footer".into(), json!(hooks::do_action(app, "wp_footer", &[])));

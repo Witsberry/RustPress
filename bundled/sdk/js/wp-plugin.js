@@ -109,7 +109,10 @@ module.exports = function createPlugin() {
     try {
       return await handle(JSON.parse(raw || '{"kind":"describe"}'));
     } catch (e) {
-      return { error: String((e && e.stack) || e) };
+      // The message first (QuickJS stacks don't include it, Node's do), then the stack.
+      const msg = String(e && e.message !== undefined ? (e.name || 'Error') + ': ' + e.message : e);
+      const stack = e && e.stack ? String(e.stack) : '';
+      return { error: stack && !stack.startsWith(msg) ? msg + '\n' + stack : stack || msg };
     }
   }
 
@@ -133,7 +136,8 @@ module.exports = function createPlugin() {
     getOption: async (name) => { const r = await host({ op: 'get_option', name }); return r && r.value; },
     updateOption: async (name, value) => host({ op: 'update_option', name, value }),
     deleteOption: async (name) => host({ op: 'delete_option', name }),
-    log: (message) => host({ op: 'log', message: String(message) }),
+    // Write to the site log (Tools › Logs) under this plugin's name: level 'error', 'warning' or 'info'.
+    log: (message, level = 'info') => host({ op: 'log', message: String(message), level }),
     // Email through the site (needs the "mail" permission); queued and retried in the background.
     sendMail: async (to, subject, message, replyTo) => { const r = await host({ op: 'mail', to: Array.isArray(to) ? to.join(',') : to, subject, message, reply_to: replyTo }); return !!(r && r.ok); },
     // Scheduled events (wp-cron): the hook runs as an action.

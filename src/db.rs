@@ -369,7 +369,7 @@ impl Db {
     /// Like `try_rows`, logging failures and returning no rows.
     pub fn rows(&self, q: &str, params: &[Val]) -> Vec<Row> {
         self.try_rows(q, params).unwrap_or_else(|e| {
-            eprintln!("[db] {e}");
+            crate::logs::error("database", &e);
             Vec::new()
         })
     }
@@ -396,7 +396,7 @@ impl Db {
             }),
         };
         if let Err(e) = &r {
-            eprintln!("[db] {e}");
+            crate::logs::error("database", &e);
         }
         r
     }

@@ -106,6 +106,11 @@ def next_scheduled(hook, args=None):
     return r and r.get("value")
 
 
+def log(message, level="info"):
+    """Write to the site log (Tools > Logs) under this plugin's name: level "error", "warning" or "info"."""
+    host({"op": "log", "message": str(message), "level": level})
+
+
 def clear_scheduled_hook(hook, args=None):
     r = host({"op": "cron_clear", "hook": hook, "args": None if args is None else list(args)})
     return (r or {}).get("value", 0)

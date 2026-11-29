@@ -216,6 +216,10 @@ pub fn run(app: &App, dry: bool) -> Report {
         r.add(format!("{} file-editor backup(s) older than 90 days", n.0), n.1);
     }
 
+    let (n, b) = crate::logs::prune(30, dry);
+    if n > 0 {
+        r.add(format!("{n} log file(s) older than 30 days"), b);
+    }
     for log in [ai.join("audit.log"), app.cfg.content_path().join("debug.log")] {
         if let Some(b) = rotate(&log, 5 << 20, dry) {
             r.add(format!("rotated {} (over 5 MB)", log.file_name().unwrap_or_default().to_string_lossy()), b);
@@ -316,6 +320,6 @@ pub fn storage(app: &App) -> Vec<(String, u64)> {
         ("Rollback copies".into(), size(&ai.join("snapshots"))),
         ("AI chats".into(), size(&ai.join("conversations"))),
         ("Rust build cache".into(), size(&ai.join("build"))),
-        ("Logs".into(), size(&ai.join("audit.log")) + size(&ai.join("audit.log.1")) + size(&c.join("debug.log")) + size(&c.join("debug.log.1"))),
+        ("Logs".into(), size(&c.join("logs")) + size(&ai.join("audit.log")) + size(&ai.join("audit.log.1")) + size(&c.join("debug.log")) + size(&c.join("debug.log.1"))),
     ]
 }

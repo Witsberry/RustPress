@@ -139,6 +139,8 @@ function diffView(diff,lang){{return '<pre class="rp-diff hljs">'+String(diff||'
 function md(t){{let h=esc(t);h=h.replace(/```([a-z0-9]*)\n?([\s\S]*?)```/g,(m,l,c)=>'<pre class="hljs rp-code"><code>'+hl(c.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&'),l)+'</code></pre>');h=h.replace(/`([^`\n]+)`/g,'<code>$1</code>');h=h.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');h=h.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]*)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');h=h.replace(/(^|\s)(https?:\/\/[^\s<]+)/g,'$1<a href="$2" target="_blank" rel="noopener">$2</a>');return h.split(/\n{{2,}}/).map(p=>p.startsWith('<pre>')?p:'<p>'+p.replace(/\n/g,'<br>')+'</p>').join('');}}
 let cur=null,seq=0,timer=null,running=false;const calls={{}};
 const params=new URLSearchParams(location.search);
+// A prompt handed over from another screen (Tools › Logs "Ask an agent"): filled in, not sent.
+window.addEventListener('DOMContentLoaded',()=>{{const p=params.get('prompt');if(p){{const t=$('rp-text');t.value=p;t.focus();history.replaceState(null,'',location.pathname+(params.get('chat')?'?chat='+encodeURIComponent(params.get('chat')):''));}}}});
 // Chats nest: a teammate's chat sits under the chat that asked for it (any depth), oldest first;
 // top-level chats are newest first. Groups remember whether they are open.
 let openGroups={{}};try{{openGroups=JSON.parse(localStorage.getItem('rp-ai-open')||'{{}}');}}catch(_){{}}

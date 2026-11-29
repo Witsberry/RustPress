@@ -54,12 +54,12 @@ pub fn init_php(configured: Option<&str>) {
                 continue;
             }
             if !skipped.is_empty() {
-                eprintln!("[plugins] PHP: using {} (skipped wrapper script {})", c.display(), skipped.join(", "));
+                crate::logs::write(crate::logs::Level::Info, "plugins", &format!("PHP: using {} (skipped wrapper script {})", c.display(), skipped.join(", ")));
             }
             return c.display().to_string();
         }
         if !skipped.is_empty() {
-            eprintln!("[plugins] PHP: only wrapper scripts found ({}); PHP plugins run one call at a time. Set php_binary in rp-config.toml to a real PHP program for speed.", skipped.join(", "));
+            crate::logs::warning("plugins", &format!("PHP: only wrapper scripts found ({}); PHP plugins run one call at a time. Set php_binary in rp-config.toml to a real PHP program for speed.", skipped.join(", ")));
         }
         "php".to_string()
     });
@@ -225,6 +225,7 @@ impl HttpPlugin {
         if let Some(mut err) = child.stderr.take() {
             let tail = tail.clone();
             let quiet = args.iter().any(|a| a == "-S"); // php -S logs every request
+            let source = format!("plugin:{}", env.iter().find(|(k, _)| k == "WP_RS_PLUGIN").map(|(_, v)| v.as_str()).unwrap_or("unknown"));
             std::thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 while let Ok(n) = err.read(&mut buf) {
@@ -232,8 +233,16 @@ impl HttpPlugin {
                         break;
                     }
                     let text = String::from_utf8_lossy(&buf[..n]).to_string();
-                    if !quiet {
-                        eprint!("{text}");
+                    // PHP's built-in server mixes request lines with PHP errors: keep the errors.
+                    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                        let lower = line.to_ascii_lowercase();
+                        if lower.contains("fatal error") || lower.contains("parse error") || lower.contains("uncaught") {
+                            crate::logs::error(&source, line);
+                        } else if lower.contains("php warning") || lower.contains("warning:") || lower.contains("deprecated") || lower.contains("notice:") {
+                            crate::logs::warning(&source, line);
+                        } else if !quiet {
+                            crate::logs::warning(&source, line);
+                        }
                     }
                     let mut t = tail.lock();
                     t.push_str(&text);

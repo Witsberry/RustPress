@@ -100,7 +100,10 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
 * `{"op": "delete_option", "name": "x"}`
 * `{"op": "rest", "method": "GET", "path": "/wp/v2/posts?per_page=3", "body": null}` → `{"status", "data"}`
 * `{"op": "apply_filters", "hook": "…", "value": …, "args": []}` / `{"op": "do_action", …}`
-* `{"op": "log", "message": "…"}`
+* `{"op": "log", "message": "…", "level": "error|warning|info"}`: writes to the site log (Tools › Logs,
+  `rp-content/logs/`) as `plugin:<slug>`; agents read it with read_logs. SDKs: `wp.log(msg, level)`
+  (JavaScript), `rp_log( $msg, $level )` (PHP), `log(msg, level)` (Python). PHP errors and anything a
+  plugin service prints to stderr are collected there too.
 
 The token is also accepted by every REST route (`Authorization: Bearer …`), acting as the site's
 first administrator. WASM plugins use the `wp.host_call` import for the same operations.

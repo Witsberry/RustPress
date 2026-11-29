@@ -692,8 +692,14 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         "cron_unschedule" => json!({"ok": crate::cron::unschedule(app, op["timestamp"].as_i64().unwrap_or(0), op["hook"].as_str().unwrap_or(""), &op.get("args").cloned().filter(|a| a.is_array()).unwrap_or(json!([])))}),
         "cron_clear" => json!({"value": crate::cron::clear_hook(app, op["hook"].as_str().unwrap_or(""), &op.get("args").cloned().unwrap_or(Value::Null))}),
         "cron_schedules" => json!({"value": crate::cron::schedules(app)}),
+        // Plugins write to the central log under their own name: level error, warning or info.
         "log" => {
-            app.log(&format!("[{slug}] {}", op["message"].as_str().unwrap_or("")));
+            let level = match op["level"].as_str().unwrap_or("info").to_ascii_lowercase().as_str() {
+                "error" | "critical" | "fatal" => crate::logs::Level::Error,
+                "warning" | "warn" | "notice" => crate::logs::Level::Warning,
+                _ => crate::logs::Level::Info,
+            };
+            crate::logs::write(level, &format!("plugin:{slug}"), op["message"].as_str().unwrap_or(""));
             json!({"ok": true})
         }
         "apply_filters" => json!({"value": hooks::apply_filters(app, op["hook"].as_str().unwrap_or(""), op["value"].clone(), op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))}),

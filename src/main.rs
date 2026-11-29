@@ -67,6 +67,7 @@ mod widgets;
 mod util;
 mod update;
 mod housekeeping;
+mod logs;
 
 use std::path::PathBuf;
 
@@ -96,6 +97,8 @@ fn positional(args: &[String]) -> Vec<String> {
 }
 
 fn main() {
+    // A crash anywhere is written to the site log (the request still gets a 500 page).
+    std::panic::set_hook(Box::new(|info| crate::logs::error("core", &format!("crash: {info}"))));
     let args: Vec<String> = std::env::args().collect();
     let pos = positional(&args);
     let cmd = pos.first().cloned().unwrap_or_else(|| "serve".into());

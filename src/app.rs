@@ -217,6 +217,7 @@ pub fn set_current_user(id: i64) {
 
 impl App {
     pub fn new(cfg: Config) -> crate::config::anyhow_lite::Result<AppRef> {
+        crate::logs::init(&cfg.content_path(), cfg.log_max_lines);
         let db = Db::open(&cfg.database_url, &cfg.root, &cfg.table_prefix).map_err(crate::config::anyhow_lite::err)?;
         let plugins = PluginManager::new(&cfg);
         let app = Arc::new(App { cfg, db, hooks: Hooks::default(), registry: RwLock::new(Registry::default()), plugins, options: RwLock::new(None) });
@@ -241,15 +242,10 @@ impl App {
         self.db.table_exists("options") && self.db.table_exists("users") && self.db.query_i64("SELECT COUNT(*) FROM {users}", &[]) > 0
     }
 
+    /// Write to the site log (Tools › Logs); level and source are worked out from the message.
     pub fn log(&self, msg: &str) {
-        let line = format!("[{}] {msg}", chrono::Utc::now().format("%Y-%m-%d %H:%M:%S"));
-        eprintln!("{line}");
-        if self.cfg.debug {
-            use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.cfg.content_path().join("debug.log")) {
-                let _ = writeln!(f, "{line}");
-            }
-        }
+        let (level, source) = crate::logs::classify(msg);
+        crate::logs::write(level, &source, msg);
     }
 
     // ---------------------------------------------------------------- options

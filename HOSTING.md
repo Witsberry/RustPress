@@ -284,6 +284,20 @@ approval (**AI › Changes**) and can be rolled back.
 What you type, and the site content an agent reads, is sent to the provider you chose. Use a local
 model (Ollama, LM Studio) if nothing may leave the server.
 
+### Logs
+
+**Tools › Logs** shows what went wrong, day by day: plugin failures and PHP errors, theme and
+template errors, database errors, crashes, failed emails and scheduled events, update problems,
+and JavaScript errors from visitors' and admins' browsers (only from the site's own pages,
+rate-limited). Plugins add their own entries (`wp.log(msg, 'error')`, `rp_log()`, `log()`).
+Filter by level, source and text, download a day, or press *Ask an agent* to hand an error to an
+AI agent, which can also read the log itself (`read_logs`).
+
+The files are in `rp-content/logs/` (one per day, split into parts of `log_max_lines` lines),
+never served on the web, with passwords, tokens and keys masked. Logs older than 30 days are
+removed by the daily cleanup; *Manage logs* deletes a day or everything (the deletion is itself
+logged). The same lines also go to standard error (`journalctl -u rustpress`).
+
 ### Optional programs
 
 None of these are needed for a normal site. Install them only for what you use:
@@ -441,6 +455,7 @@ PostgreSQL database with different `table_prefix` values.
 | `plugin_timeout_secs` | `10` | how long a plugin call may take |
 | `php_binary` | found on PATH | PHP program for PHP plugins |
 | `plugin_memory_mb` | `512` | a plugin service (PHP, Node, Python) using more memory than this is restarted and flagged as a likely leak; `0` turns the check off |
+| `log_max_lines` | `5000` | lines per log file part in `rp-content/logs/` |
 | `check_updates` | `true` | look for new releases twice a day |
 | `trusted_proxies` | `["127.0.0.1", "::1"]` | proxies whose `X-Forwarded-For` (the visitor's address) is believed; set `[]` when nothing runs in front of RustPress |
 | `debug` | `false` | extra diagnostics in the log |
@@ -505,4 +520,5 @@ The running server's process ID is in `rp.pid` in the site folder.
 | an AI chat says *Stopped: the server restarted* | the server was stopped during a run (updates wait for runs, a hard stop doesn't); send a message to continue |
 | forgot the admin password | `rp user create newadmin you@example.com 'new-password' administrator --root /srv/mysite`, log in, and reset the old account |
 
-Logs go to standard error: `journalctl -u rustpress` under systemd, `docker logs mysite` in Docker.
+Start with **Tools › Logs** (or `rp-content/logs/`). The same lines go to standard error:
+`journalctl -u rustpress` under systemd, `docker logs mysite` in Docker.

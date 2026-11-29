@@ -49,6 +49,9 @@ pub struct Config {
     /// machine, for Caddy or nginx in front. Empty: never believe the header.
     #[serde(default = "default_proxies")]
     pub trusted_proxies: Vec<String>,
+    /// Lines per log file part (rp-content/logs/DATE.log, DATE.2.log…).
+    #[serde(default = "default_log_lines")]
+    pub log_max_lines: usize,
     /// Look for new RustPress releases twice a day (Dashboard › Updates shows them).
     #[serde(default = "yes")]
     pub check_updates: bool,
@@ -75,6 +78,9 @@ fn default_plugin_memory() -> u64 {
 }
 fn default_proxies() -> Vec<String> {
     vec!["127.0.0.1".into(), "::1".into()]
+}
+fn default_log_lines() -> usize {
+    5000
 }
 fn yes() -> bool {
     true
@@ -109,6 +115,7 @@ impl Config {
                 plugin_timeout_secs: default_plugin_timeout(),
                 php_binary: None,
                 check_updates: true,
+                log_max_lines: default_log_lines(),
                 trusted_proxies: default_proxies(),
                 plugin_memory_mb: default_plugin_memory(),
                 root: root.to_path_buf(),

@@ -499,8 +499,12 @@ function date_i18n( $format, $timestamp = false ) {
 function wp_date( $format, $timestamp = null ) {
 	return gmdate( $format, $timestamp ?? time() );
 }
+/** Write to the site log (Tools › Logs) under this plugin's name. $level: 'error', 'warning' or 'info'. */
+function rp_log( $message, $level = 'info' ) {
+	__wprs_host( array( 'op' => 'log', 'message' => (string) $message, 'level' => (string) $level ) );
+}
 function error_log_rs( $message ) {
-	__wprs_host( array( 'op' => 'log', 'message' => (string) $message ) );
+	rp_log( $message, 'error' );
 }
 
 /* ------------------------------------------------------------------ formatting */

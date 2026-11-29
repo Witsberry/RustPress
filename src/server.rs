@@ -32,6 +32,8 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
         } else {
             Resp::redirect("/rp-admin/install")
         }
+    } else if path == crate::logs::BROWSER_PATH {
+        crate::logs::browser(app, &req)
     } else if path == "/rp-json" || path.starts_with("/rp-json/") || path == "/wp-json" || path.starts_with("/wp-json/") || req.get.has("rest_route") {
         crate::rest::handle(app, &req)
     } else if path == crate::routes::LOGIN {

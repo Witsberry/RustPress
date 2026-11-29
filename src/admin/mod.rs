@@ -10,6 +10,7 @@ pub mod cron_screen;
 pub mod import_export;
 pub mod mail_screen;
 pub mod updates_screen;
+pub mod logs_screen;
 pub mod file_editor;
 pub mod theme_options_screen;
 mod screens;
@@ -135,6 +136,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "cron.php" => cron_screen::screen(&s),
         "options-mail.php" => mail_screen::screen(&s),
         "update-core.php" => updates_screen::screen(&s),
+        "logs.php" => logs_screen::screen(&s),
         "import.php" => import_export::import(&s),
         "export-content.php" => import_export::export(&s),
         "admin.php" => screens::plugin_page(&s),
@@ -229,7 +231,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         m.push(item("Profile", "profile.php", "user", vec![]));
     }
     if s.can("manage_options") {
-        m.push(item("Tools", "tools.php", "tools", vec![("Site Health".into(), s.url("tools.php")), ("Scheduled tasks".into(), s.url("cron.php")), ("Import".into(), s.url("import.php")), ("Export".into(), s.url("export-content.php"))]));
+        m.push(item("Tools", "tools.php", "tools", vec![("Site Health".into(), s.url("tools.php")), ("Logs".into(), s.url("logs.php")), ("Scheduled tasks".into(), s.url("cron.php")), ("Import".into(), s.url("import.php")), ("Export".into(), s.url("export-content.php"))]));
         m.push(item(
             "Settings",
             "options-general.php",
@@ -287,7 +289,8 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         i_user = svg("user", 16),
         i_logout = svg("logout", 16),
         head = format!(
-            "<script>var wpApiSettings={};var rpAdmin={};var ajaxurl={};</script><script defer src=\"{}\"></script><script defer src=\"{}\"></script>{}",
+            "{}<script>var wpApiSettings={};var rpAdmin={};var ajaxurl={};</script><script defer src=\"{}\"></script><script defer src=\"{}\"></script>{}",
+            if app.opt_json("rp_browser_logs").as_bool().unwrap_or(true) { crate::logs::browser_script(true) } else { String::new() },
             json!({"root": app.rest_url("/"), "nonce": s.nonce("wp_rest"), "versionString": "wp/v2/"}).to_string().replace("</", "<\\/"),
             json!({"ajaxUrl": s.url("admin-ajax.php"), "restRoot": app.rest_url("/"), "restNonce": s.nonce("wp_rest")}).to_string().replace("</", "<\\/"),
             json!(s.url("admin-ajax.php")),
