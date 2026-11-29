@@ -109,12 +109,9 @@ fn main() {
     match cmd.as_str() {
         "serve" => {
             let rt = tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads(64).build().unwrap();
-            if !app.is_installed() {
-                eprintln!("Not installed yet: open http://{listen}/rp-admin/install to set up the site.");
-            }
             ai::init(&app);
             cron::start(app.clone());
-            if let Err(e) = rt.block_on(server::serve(app.clone(), &listen)) {
+            if let Err(e) = rt.block_on(server::serve(app.clone(), &listen, flag(&args, "--listen").is_some())) {
                 fail(&format!("server error: {e}"));
             }
         }

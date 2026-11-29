@@ -94,10 +94,42 @@ fn to_axum(r: Resp) -> Response {
     b.body(Body::from(r.body)).unwrap_or_else(|_| Response::new(Body::from("bad response")))
 }
 
-pub async fn serve(app: AppRef, listen: &str) -> std::io::Result<()> {
+/// Bind `listen`. When the address came from the config (not `--listen`) and its port is taken,
+/// try the next 20 ports on the same host.
+async fn bind(listen: &str, explicit: bool) -> std::io::Result<tokio::net::TcpListener> {
+    let err = match tokio::net::TcpListener::bind(listen).await {
+        Ok(l) => return Ok(l),
+        Err(e) => e,
+    };
+    let in_use = err.kind() == std::io::ErrorKind::AddrInUse;
+    let parsed = listen.rsplit_once(':').and_then(|(h, p)| p.parse::<u16>().ok().map(|p| (h.to_string(), p)));
+    match parsed {
+        Some((host, port)) if in_use && !explicit => {
+            for p in port.saturating_add(1)..=port.saturating_add(20) {
+                if let Ok(l) = tokio::net::TcpListener::bind(format!("{host}:{p}")).await {
+                    eprintln!("Port {port} is in use; using {p} instead.");
+                    return Ok(l);
+                }
+            }
+            Err(std::io::Error::new(err.kind(), format!("ports {port}-{} are all in use; pick one with --listen", port.saturating_add(20))))
+        }
+        _ if in_use => Err(std::io::Error::new(err.kind(), format!("{listen} is already in use; stop the other server or pick another address with --listen"))),
+        _ => Err(err),
+    }
+}
+
+pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result<()> {
     let router = axum::Router::new().fallback(handler).with_state(app.clone());
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    eprintln!("{} {} listening on http://{}", crate::app::PRODUCT, crate::app::VERSION, listener.local_addr()?);
+    let listener = bind(listen, explicit).await?;
+    let addr = listener.local_addr()?;
+    if let Some(port) = listen.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).filter(|p| *p != addr.port()) {
+        // A local site moved to another port: link to where it is actually served (not saved).
+        crate::app::set_port_override(port, addr.port());
+    }
+    if !app.is_installed() {
+        eprintln!("Not installed yet: open http://{addr}/rp-admin/install to set up the site.");
+    }
+    eprintln!("{} {} listening on http://{addr}", crate::app::PRODUCT, crate::app::VERSION);
     eprintln!("Database: {}", app.db.description);
     let shutdown_app = app.clone();
     axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())

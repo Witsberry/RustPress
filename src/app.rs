@@ -9,7 +9,29 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+/// (configured port, port actually served) when `rp serve` fell back to another port.
+static PORT_OVERRIDE: OnceLock<(u16, u16)> = OnceLock::new();
+
+pub fn set_port_override(configured: u16, served: u16) {
+    let _ = PORT_OVERRIDE.set((configured, served));
+}
+
+/// A local site's saved address (localhost, 127.0.0.1, [::1] on the configured port) points at
+/// the port actually served. Public addresses are left alone.
+fn url_override(base: &str) -> String {
+    let Some((from, to)) = PORT_OVERRIDE.get() else { return base.to_string() };
+    for scheme in ["http://", "https://"] {
+        for host in ["localhost", "127.0.0.1", "[::1]"] {
+            let saved = format!("{scheme}{host}:{from}");
+            if base == saved || base.starts_with(&format!("{saved}/")) {
+                return format!("{scheme}{host}:{to}{}", &base[saved.len()..]);
+            }
+        }
+    }
+    base.to_string()
+}
 
 pub const VERSION: &str = "0.1.0";
 /// The WordPress release whose behaviour this build follows.
@@ -318,14 +340,14 @@ impl App {
 
     /// home_url(): the public address of the site plus `path`.
     pub fn home_url(&self, path: &str) -> String {
-        let base = if ctx().export { String::new() } else { self.opt("home").trim_end_matches('/').to_string() };
+        let base = if ctx().export { String::new() } else { url_override(self.opt("home").trim_end_matches('/')) };
         let path = if path.is_empty() { "/" } else { path };
         format!("{base}{}{path}", if path.starts_with('/') { "" } else { "/" })
     }
 
     /// site_url(): where the software itself (/rp-admin, /rp-login) is served.
     pub fn site_url(&self, path: &str) -> String {
-        let base = if ctx().export { String::new() } else { self.opt("siteurl").trim_end_matches('/').to_string() };
+        let base = if ctx().export { String::new() } else { url_override(self.opt("siteurl").trim_end_matches('/')) };
         format!("{base}{}{path}", if path.starts_with('/') { "" } else { "/" })
     }
 
