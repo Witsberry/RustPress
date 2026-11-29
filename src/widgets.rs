@@ -1,0 +1,123 @@
+//! Widgets (widgets.php), stored the way WordPress 5.8+ stores block widgets: the
+//! `sidebars_widgets` option maps each sidebar to widget ids like `block-3`, and
+//! `widget_block` holds each widget's block markup. Rendering runs the blocks, so a widget is
+//! anything a block can be: search, latest posts, categories, archives, text, HTML…
+
+use crate::app::App;
+use serde_json::{json, Map, Value};
+
+/// Sidebars the theme offers ("Sidebars:" in style.css) or the default one.
+pub fn sidebars(app: &App) -> Vec<(String, String)> {
+    if let Some(t) = crate::themes::active(app) {
+        let mut texts = vec![std::fs::read_to_string(t.dir.join("style.css")).unwrap_or_default()];
+        if !t.template.is_empty() {
+            texts.push(std::fs::read_to_string(app.cfg.themes_dir().join(&t.template).join("style.css")).unwrap_or_default());
+        }
+        for text in texts {
+            if let Some(line) = text.lines().find(|l| l.trim_start().to_lowercase().starts_with("sidebars:")) {
+                let list: Vec<(String, String)> = line.splitn(2, ':').nth(1).unwrap_or("").split(',').filter_map(|p| {
+                    let (k, v) = p.split_once('=')?;
+                    Some((k.trim().to_string(), v.trim().to_string()))
+                }).collect();
+                if !list.is_empty() {
+                    return list;
+                }
+            }
+        }
+    }
+    vec![("sidebar-1".into(), "Blog Sidebar".into())]
+}
+
+/// Ready-made widgets offered in the admin, as block markup.
+pub fn presets() -> Vec<(&'static str, &'static str, String)> {
+    let titled = |title: &str, inner: &str| format!("<!-- wp:heading {{\"level\":2,\"className\":\"widget-title\"}} -->\n<h2 class=\"wp-block-heading widget-title\">{title}</h2>\n<!-- /wp:heading -->\n{inner}");
+    vec![
+        ("search", "Search", "<!-- wp:search /-->".to_string()),
+        ("recent-posts", "Recent Posts", titled("Recent Posts", "<!-- wp:latest-posts {\"postsToShow\":5} /-->")),
+        ("recent-comments", "Recent Comments", titled("Recent Comments", "<!-- wp:latest-comments {\"commentsToShow\":5} /-->")),
+        ("archives", "Archives", titled("Archives", "<!-- wp:archives /-->")),
+        ("categories", "Categories", titled("Categories", "<!-- wp:categories /-->")),
+        ("tag-cloud", "Tag Cloud", titled("Tags", "<!-- wp:tag-cloud /-->")),
+        ("text", "Text", "<!-- wp:paragraph -->\n<p>Write something here.</p>\n<!-- /wp:paragraph -->".to_string()),
+        ("html", "Custom HTML", "<!-- wp:html -->\n<div>Custom HTML</div>\n<!-- /wp:html -->".to_string()),
+    ]
+}
+
+fn sidebars_widgets(app: &App) -> Map<String, Value> {
+    match app.opt_json("sidebars_widgets") {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    }
+}
+
+fn widget_blocks(app: &App) -> Map<String, Value> {
+    match app.opt_json("widget_block") {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    }
+}
+
+/// The widgets in a sidebar: (widget id, block markup). Only block widgets are understood;
+/// classic widgets from an old WordPress database are listed as unsupported.
+pub fn widgets(app: &App, sidebar: &str) -> Vec<(String, String)> {
+    let blocks = widget_blocks(app);
+    sidebars_widgets(app)
+        .get(sidebar)
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|w| w.as_str())
+                .map(|w| {
+                    let content = w.strip_prefix("block-").and_then(|n| blocks.get(n)).and_then(|b| b["content"].as_str()).map(String::from).unwrap_or_else(|| format!("<!-- wp:html -->\n<p><em>Classic widget “{w}” isn’t supported; replace it with a block.</em></p>\n<!-- /wp:html -->"));
+                    (w.to_string(), content)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn is_configured(app: &App, sidebar: &str) -> bool {
+    sidebars_widgets(app).contains_key(sidebar)
+}
+
+/// Replace a sidebar's widgets with these block contents, in order.
+pub fn save(app: &App, sidebar: &str, contents: &[String]) {
+    let mut blocks = widget_blocks(app);
+    let mut map = sidebars_widgets(app);
+    // Drop this sidebar's old widgets from widget_block.
+    if let Some(old) = map.get(sidebar).and_then(|v| v.as_array()) {
+        for w in old.iter().filter_map(|w| w.as_str()) {
+            if let Some(n) = w.strip_prefix("block-") {
+                blocks.remove(n);
+            }
+        }
+    }
+    let mut next = blocks.keys().filter_map(|k| k.parse::<i64>().ok()).max().unwrap_or(1) + 1;
+    let mut ids = Vec::new();
+    for c in contents.iter().filter(|c| !c.trim().is_empty()) {
+        blocks.insert(next.to_string(), json!({"content": c}));
+        ids.push(json!(format!("block-{next}")));
+        next += 1;
+    }
+    blocks.insert("_multiwidget".into(), json!(1));
+    map.insert(sidebar.to_string(), Value::Array(ids));
+    map.entry("wp_inactive_widgets").or_insert(json!([]));
+    map.insert("array_version".into(), json!(3));
+    app.update_option_json("widget_block", &Value::Object(blocks));
+    app.update_option_json("sidebars_widgets", &Value::Object(map));
+}
+
+/// dynamic_sidebar(): each widget wrapped like WordPress does.
+pub fn render(app: &App, sidebar: &str) -> String {
+    widgets(app, sidebar)
+        .iter()
+        .map(|(id, content)| format!("<section id=\"{}\" class=\"widget widget_block\">{}</section>", crate::util::esc_attr(id), crate::blocks::do_blocks(app, content)))
+        .collect()
+}
+
+/// The default sidebar of a fresh site (the same widgets the theme showed before).
+pub fn install_defaults(app: &App) {
+    let p = presets();
+    let pick = |k: &str| p.iter().find(|(id, _, _)| *id == k).map(|(_, _, c)| c.clone()).unwrap_or_default();
+    save(app, "sidebar-1", &["search", "recent-posts", "recent-comments", "archives", "categories"].map(pick));
+}
