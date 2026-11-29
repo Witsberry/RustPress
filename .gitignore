@@ -11,3 +11,4 @@ mysite/
 /wp-content/
 /rp-content/
 /sdk/
+__pycache__/
