@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="RustPress">
+  <path d="M15 0H45L64 19V49A15 15 0 0 1 49 64H15A15 15 0 0 1 0 49V15A15 15 0 0 1 15 0Z" fill="#D4470F"/>
+  <path d="M45 0V12A7 7 0 0 0 52 19H64Z" fill="#8F2E08"/>
+  <path d="M22 49V15H33A10 10 0 0 1 33 35H22M31 35L43 49" fill="none" stroke="#FFF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

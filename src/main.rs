@@ -77,6 +77,7 @@ mod minify;
 mod headless;
 mod dbtools;
 mod cache;
+mod brand;
 
 use std::path::PathBuf;
 
