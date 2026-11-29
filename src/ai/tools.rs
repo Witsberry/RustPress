@@ -33,6 +33,7 @@ fn obj(props: Value, required: &[&str]) -> Value {
 
 pub fn all() -> Vec<Tool> {
     vec![
+        Tool { name: "list_endpoints", ability: "site", risk: "read", description: "Every address the site answers: the core's public pages and feeds, the REST API (core and plugin routes) and public addresses plugins registered, with who owns each. Check it before building anything that answers at an address; never take one that's in use; if the owner wants something that needs a taken or missing address, say so and ask_owner with a recommendation.", schema: || obj(json!({}), &[]) },
         Tool { name: "read_logs", ability: "site", risk: "read", description: "Read the site log (errors from plugins, PHP, themes, the database, email, scheduled events, crashes; secrets are masked). Without a day it lists the days with error counts; with a day it returns the entries, newest first. Use it when something is broken, and after previews or installs to make sure nothing new fails.", schema: || obj(json!({"day": {"type": "string", "description": "YYYY-MM-DD; omit to list the days"}, "level": {"type": "string", "enum": ["problems", "error", "warning", "all"], "description": "default problems (errors and warnings)"}, "source": {"type": "string", "description": "e.g. plugin:my-plugin, theme, database, email, cron"}, "search": {"type": "string"}, "limit": {"type": "integer", "description": "at most 200, default 50"}}), &[]) },
         Tool { name: "site_overview", ability: "site", risk: "read", description: "Overview of the site: name, URL, active theme and plugins, content counts, and where things live. Call this first.", schema: || obj(json!({}), &[]) },
         Tool { name: "ask_owner", ability: "*", risk: "read", description: "Ask the owner something before you continue: a choice (give options, mark the one you recommend and say why), information you need (no options: they type the answer), or permission (options Yes / No). After calling this, stop and wait: the answer arrives as the owner's next message.", schema: || obj(json!({"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "object", "properties": {"label": {"type": "string"}, "description": {"type": "string"}, "recommended": {"type": "boolean"}}, "required": ["label"]}}}), &["question"]) },
@@ -111,6 +112,30 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Strin
 
 fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, String> {
     match name {
+        "list_endpoints" => {
+            let reg = app.registry.read();
+            let mut out = String::from("Public pages (core): / (home), /<permalink> (posts, pages, custom types), /category/<slug>/, /tag/<slug>/, /author/<name>/, /<year>/<month>/, /?s=<search>, /feed/ (and …/feed/ on archives), /sitemap.xml, /sitemap-<type>-<n>.xml, /robots.txt, POST /rp-comments (comments)\nCore-only (no plugin can use): /rp-admin/*, /rp-json/*, /rp-content/*, /rp-login, /rp-cron, /rp-comments, /rp-log\n");
+            out.push_str("REST API (core, /rp-json/): wp/v2/posts, pages, media, <custom types>, categories, tags, <taxonomies>, comments, users, search, settings, types, taxonomies, statuses, menus, plugins, themes; rp/v1/* (RustPress)\n");
+            out.push_str("\nPublic addresses from plugins:\n");
+            if reg.pages.is_empty() {
+                out.push_str("  none\n");
+            }
+            for p in &reg.pages {
+                out.push_str(&format!("  {} {} (plugin {}){}\n", p.methods.join(","), p.path, p.source, if ["/sitemap.xml", "/robots.txt", "/feed", "/"].contains(&p.path.as_str()) { " [replaces the core's]" } else { "" }));
+            }
+            out.push_str("\nREST routes from plugins (/rp-json/…):\n");
+            if reg.routes.is_empty() {
+                out.push_str("  none\n");
+            }
+            for r in &reg.routes {
+                out.push_str(&format!("  {} /{}{} (plugin {})\n", r.methods.join(","), r.namespace, r.route, r.source));
+            }
+            out.push_str("\nShortcodes: ");
+            let mut sc: Vec<String> = reg.shortcodes.keys().map(|k| format!("[{k}]")).collect();
+            sc.sort();
+            out.push_str(&if sc.is_empty() { "none".into() } else { sc.join(" ") });
+            Ok(out)
+        }
         "read_logs" => {
             let day = a_str(args, "day");
             if day.is_empty() {
@@ -489,6 +514,11 @@ recommended, and say why in one line each. Wait for the answer.
   hot paths run on every page (content filters on busy sites) and for untrusted code. check_project compiles it on
   the server into plugin.wasm (needs Rust and the wasm32 target there; if missing, check_project says how to install
   it: ask_owner before relying on it).
+Public addresses: a plugin can answer at the site root (`/sitemap.xml`, `/feeds/{name}.json`, `/go/*`) with
+registerPage(path, cb, methods) in JS or rp_register_page($path, $cb, $methods) in PHP; return HTML or
+{status, body, headers}. Core paths (/rp-admin, /rp-json, /rp-content, /rp-login…) can't be used; call list_endpoints
+first and pick a free address (taking /sitemap.xml or /robots.txt replaces the core's: say so). API endpoints go in
+REST routes under the plugin's own namespace (not wp/, rp/).
 Load only where needed: declare where the plugin's filters and actions run, so pages that don't need it don't run it:
 plugin.json "scope": {"areas": ["front"|"admin"|"rest"], "paths": ["/shop/*"], "exclude_paths": [], "post_types": ["product"],
 "pages": ["front_page"|"home"|"single"|"page"|"archive"|"search"|"404"]} (PHP headers: `Load On: front`, `Load On Paths: /shop/*`).
