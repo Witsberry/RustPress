@@ -1,0 +1,11 @@
+{
+  "name": "rustpress",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RustPress: fast, AI-native publishing in Rust. `npm run build` compiles the server and exports a static demo site to dist/.",
+  "scripts": {
+    "build": "cargo build --release && ./target/release/rp demo dist",
+    "test": "cargo test --release"
+  },
+  "license": "GPL-2.0-or-later"
+}

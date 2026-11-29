@@ -1,0 +1,13 @@
+target/
+dist/
+node_modules/
+examples/plugins/*/target/
+bundled/sdk/rust/target/
+mysite/
+# Local site data written when running from this folder (config with secret keys, database,
+# uploads, plugins, AI workspace) and the runtime copy of the SDKs (source: bundled/sdk).
+/wp-config.toml
+/rp-config.toml
+/wp-content/
+/rp-content/
+/sdk/
