@@ -188,6 +188,7 @@ pub fn clear_hook(app: &App, hook: &str, args: &Value) -> usize {
 /// Run every due event once. Recurring events are rescheduled before they run, like WordPress.
 pub fn run_due(app: &App) -> usize {
     app.publish_due_posts();
+    crate::mail::process_queue(app);
     let due: Vec<Event> = {
         let _g = match LOCK.try_lock() {
             Some(g) => g,

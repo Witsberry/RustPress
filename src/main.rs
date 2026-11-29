@@ -38,6 +38,7 @@ mod importer;
 mod http;
 mod install;
 mod login;
+mod mail;
 mod media;
 mod menus;
 mod plugins;

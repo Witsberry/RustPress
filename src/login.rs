@@ -127,7 +127,11 @@ fn login(app: &App, req: &Req) -> Resp {
         messages.push_str("<p class=\"message success\">Your password has been reset. You can now log in.</p>");
     }
     if req.get.str("checkemail") == "confirm" {
-        messages.push_str("<p class=\"message\">Check the site's server log for your password reset link (this site has no mail server configured).</p>");
+        if crate::mail::mode(app) == "log" {
+            messages.push_str("<p class=\"message\">Check the site's server log for your password reset link (email is not set up yet: Settings › Email).</p>");
+        } else {
+            messages.push_str("<p class=\"message\">Check your email for the confirmation link, then visit the login page.</p>");
+        }
     }
     if !error.is_empty() {
         messages.push_str(&format!("<div id=\"login_error\">{error}</div>"));
@@ -201,7 +205,14 @@ fn lost_password(app: &App, req: &Req) -> Resp {
                 let stored = format!("{}:{}", chrono::Utc::now().timestamp(), crate::users::hash_password(&key));
                 let _ = app.db.execute("UPDATE {users} SET user_activation_key=?1 WHERE ID=?2", &crate::db::params![stored, u.id]);
                 let link = app.site_url(&format!("/rp-login?action=rp&key={key}&login={}", util::url_encode(&u.login)));
-                app.log(&format!("Password reset requested for {}: {link}", u.login));
+                app.log(&format!("Password reset requested for {}", u.login));
+                crate::mail::queue(
+                    app,
+                    &u.email,
+                    &format!("[{}] Password Reset", app.blogname()),
+                    &format!("Someone has requested a password reset for the following account:\n\nSite: {}\nUsername: {}\n\nIf this was a mistake, ignore this email and nothing will happen.\n\nTo reset your password, visit the following address:\n\n{link}\n", app.blogname(), u.login),
+                    None,
+                );
                 hooks::do_action(app, "retrieve_password_key", &[json!(u.login), json!(link)]);
                 return Resp::redirect(&app.site_url("/rp-login?checkemail=confirm"));
             }

@@ -8,6 +8,7 @@ pub mod icons;
 pub mod packages;
 pub mod cron_screen;
 pub mod import_export;
+pub mod mail_screen;
 mod screens;
 
 pub use icons::svg;
@@ -126,6 +127,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "options-general.php" | "options-writing.php" | "options-reading.php" | "options-discussion.php" | "options-media.php" | "options-permalink.php" | "options.php" => screens::settings(&s, file),
         "tools.php" | "site-health.php" => screens::tools(&s),
         "cron.php" => cron_screen::screen(&s),
+        "options-mail.php" => mail_screen::screen(&s),
         "import.php" => import_export::import(&s),
         "export-content.php" => import_export::export(&s),
         "admin.php" => screens::plugin_page(&s),
@@ -215,7 +217,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
             "Settings",
             "options-general.php",
             "settings",
-            ["General", "Writing", "Reading", "Discussion", "Media", "Permalinks"].iter().map(|n| (n.to_string(), s.url(&format!("options-{}.php", if *n == "Permalinks" { "permalink".to_string() } else { n.to_lowercase() })))).collect(),
+            ["General", "Writing", "Reading", "Discussion", "Media", "Permalinks", "Email"].iter().map(|n| (n.to_string(), s.url(&format!("options-{}.php", match *n { "Permalinks" => "permalink".to_string(), "Email" => "mail".to_string(), _ => n.to_lowercase() })))).collect(),
         ));
     }
     m

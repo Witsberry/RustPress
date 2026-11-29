@@ -582,6 +582,17 @@ pub fn host_op(app: &App, slug: &str, op: &Value) -> Value {
             app.update_option(n, &v);
             json!({"ok": true})
         }
+        "mail" => {
+            if !permissions::has(&perms, "mail") {
+                return json!({"ok": false, "error": permissions::denied(slug, "mail", "send email")});
+            }
+            let to = op["to"].as_str().unwrap_or("");
+            if to.split(',').filter(|a| !a.trim().is_empty()).count() > 20 {
+                return json!({"ok": false, "error": "At most 20 recipients per message."});
+            }
+            crate::mail::queue(app, to, op["subject"].as_str().unwrap_or(""), op["message"].as_str().unwrap_or(""), op["reply_to"].as_str());
+            json!({"ok": true})
+        }
         "cron_schedule" => {
             let hook = op["hook"].as_str().unwrap_or("");
             let ts = op["timestamp"].as_i64().unwrap_or_else(crate::cron::now);

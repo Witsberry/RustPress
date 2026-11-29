@@ -12,6 +12,7 @@
 //! | `options`       | reading and changing any site option |
 //! | `users`         | the users API |
 //! | `site`          | settings, plugins and themes APIs |
+//! | `mail`          | sending email from the site (wp_mail) |
 //! | `full`          | everything (same as declaring nothing) |
 //!
 //! WebAssembly plugins are fully sandboxed, so for them this is the whole boundary. Process
@@ -24,6 +25,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("options", "Site options"),
     ("users", "Users"),
     ("site", "Settings, plugins & themes"),
+    ("mail", "Send email"),
 ];
 
 /// Public settings any plugin may read.

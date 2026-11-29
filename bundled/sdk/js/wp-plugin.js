@@ -128,6 +128,8 @@ module.exports = function createPlugin() {
     getOption: async (name) => { const r = await host({ op: 'get_option', name }); return r && r.value; },
     updateOption: async (name, value) => host({ op: 'update_option', name, value }),
     log: (message) => host({ op: 'log', message: String(message) }),
+    // Email through the site (needs the "mail" permission); queued and retried in the background.
+    sendMail: async (to, subject, message, replyTo) => { const r = await host({ op: 'mail', to: Array.isArray(to) ? to.join(',') : to, subject, message, reply_to: replyTo }); return !!(r && r.ok); },
     // Scheduled events (wp-cron): the hook runs as an action.
     scheduleEvent: async (timestamp, recurrence, hook, args = []) => { const r = await host({ op: 'cron_schedule', timestamp: Math.floor(timestamp), recurrence, hook, args }); return !!(r && r.ok); },
     scheduleSingleEvent: async (timestamp, hook, args = []) => { const r = await host({ op: 'cron_schedule', timestamp: Math.floor(timestamp), hook, args }); return !!(r && r.ok); },

@@ -84,6 +84,12 @@ def api(method, path, body=None):
     return r and r.get("data")
 
 
+def send_mail(to, subject, message, reply_to=None):
+    """Send email via the site (needs the "mail" permission); queued with retries."""
+    r = host({"op": "mail", "to": ",".join(to) if isinstance(to, (list, tuple)) else to, "subject": subject, "message": message, "reply_to": reply_to})
+    return bool(r and r.get("ok"))
+
+
 def schedule_event(timestamp, recurrence, hook, args=None):
     """Run the action `hook` every `recurrence` (hourly, twicedaily, daily, weekly)."""
     r = host({"op": "cron_schedule", "timestamp": int(timestamp), "recurrence": recurrence, "hook": hook, "args": list(args or [])})

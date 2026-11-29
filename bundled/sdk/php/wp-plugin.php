@@ -59,6 +59,25 @@ function __wprs_ctx( $key = null, $default = null ) {
 	return $v;
 }
 
+/* ------------------------------------------------------------------ email */
+
+/**
+ * Send email through the site's mail settings (needs the "mail" permission). The message is
+ * queued and sent in the background with retries; true means it was accepted.
+ */
+function wp_mail( $to, $subject, $message, $headers = '', $attachments = array() ) {
+	$reply = '';
+	foreach ( (array) $headers as $h ) {
+		foreach ( preg_split( '/\r?\n/', (string) $h ) as $line ) {
+			if ( stripos( $line, 'reply-to:' ) === 0 ) {
+				$reply = trim( substr( $line, 9 ) );
+			}
+		}
+	}
+	$r = __wprs_host( array( 'op' => 'mail', 'to' => implode( ',', (array) $to ), 'subject' => (string) $subject, 'message' => (string) $message, 'reply_to' => $reply ) );
+	return ! empty( $r['ok'] );
+}
+
 /* ------------------------------------------------------------------ scheduled events (wp-cron) */
 
 /** Run `$hook` (an action) every `$recurrence` (hourly, twicedaily, daily, weekly) from `$timestamp`. */

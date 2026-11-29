@@ -175,6 +175,7 @@ impl App {
         self.update_comment_count(c.post_id);
         hooks::do_action(self, "comment_post", &[json!(id), json!(approved)]);
         hooks::do_action(self, "wp_insert_comment", &[json!(id), serde_json::to_value(self.get_comment(id)).unwrap_or(Value::Null)]);
+        crate::mail::comment_notice(self, id);
         Ok(id)
     }
 
