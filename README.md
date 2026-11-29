@@ -214,6 +214,7 @@ A plugin is a folder in `rp-content/plugins/`. Every runtime speaks the same JSO
 
 | runtime | how it runs | good for |
 |---------|-------------|----------|
+| `js` | JavaScript inside the core: QuickJS compiled to WebAssembly, same sandbox as `wasm`; nothing to install | most plugins: filters, shortcodes, blocks, REST routes, admin pages |
 | `wasm` | WebAssembly module inside the core (wasmtime, sandboxed, fuel-limited, fresh instance per call) | Rust, C, Zig, AssemblyScript… |
 | `stdio` | a program started per request: JSON on stdin, JSON on stdout | PHP, Python, Node, Ruby, binaries |
 | `http` | a long-running service; an external `url`, or a `serve` command the core starts | busy plugins, any web stack |
@@ -247,6 +248,22 @@ add_filter( 'the_content', function ( $content ) {
     return $content . '<p>Thanks for reading!</p>';
 } );
 ```
+
+A sandboxed JavaScript plugin needs nothing on the server (no Node):
+
+```json
+{ "name": "Twice", "runtime": "js", "entry": "plugin.js" }
+```
+
+```js
+const wp = require('rustpress')();
+wp.addShortcode('twice', (atts) => String(Number(atts.n || 0) * 2));
+wp.addFilter('the_content', async (html) => html + '<p>' + wp.esc(await wp.getOption('blogname')) + '</p>');
+wp.run();
+```
+
+The same file runs under Node too. The sandbox engine is built from `js-runtime/`
+(`js-runtime/build.sh`) into `bundled/js-runtime.wasm`, which is embedded in `rp`.
 
 Other languages add a `plugin.json`:
 

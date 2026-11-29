@@ -288,7 +288,7 @@ None of these are needed for a normal site. Install them only for what you use:
 | for | install |
 |-----|---------|
 | plugins written in PHP | `php` (8.1 or later; `sudo apt install php-cli`) |
-| plugins written in JavaScript | `node` (18 or later) |
+| plugins written in JavaScript | nothing for sandboxed plugins (`"runtime": "js"`, the default agents use); `node` 18 or later for Node services (`"runtime": "http"`) |
 | plugins written in Python | `python3` |
 | Tailwind themes (the AI theme builder) | nothing: the Tailwind tool is downloaded once and checked. Offline servers: install `tailwindcss` yourself or set `RP_TAILWIND` |
 | AI agents through Claude Code, Gemini CLI or Codex | that program, logged in as the user RustPress runs as. API providers need only a key |

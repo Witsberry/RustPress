@@ -442,8 +442,12 @@ wired from the main file. Write AGENTS.md (topic “docs”). Run check_project 
 ## Choose the language with the owner first
 Before creating a plugin, call ask_owner with the language options below, mark the one that fits this job best as
 recommended, and say why in one line each. Wait for the answer.
-- PHP (classic plugin): simplest; hooks, shortcodes, settings pages, REST routes through the SDK; kept running in the
-  background so a call costs a few ms. Best default for content filters, shortcodes, admin pages, small features.
+- JavaScript, sandboxed (runtime "js"): runs inside the core (QuickJS in WebAssembly); needs nothing installed on the
+  server, fully isolated (no files, network or other plugins; time and 64 MB memory limits per call; fresh state every
+  call, so keep data in options). A call costs a few ms. Best default for content filters, shortcodes, blocks, REST
+  routes, admin pages and small features that don't call outside services.
+- PHP (classic plugin): hooks, shortcodes, settings pages, REST routes through the SDK; kept running in the background
+  (a few ms per call). Needs PHP on the server. Good when porting WordPress PHP code.
 - JavaScript (Node.js, HTTP service): a long-running server; best for busy plugins, many requests, calling external
   APIs, websockets/streams, or when an npm library is needed.
 - Python (process or HTTP service): best for data processing, AI/ML or scientific libraries; slower start than PHP.
@@ -451,7 +455,9 @@ recommended, and say why in one line each. Wait for the answer.
   hot paths run on every page (content filters on busy sites) and for untrusted code. check_project compiles it on
   the server into plugin.wasm (needs Rust and the wasm32 target there; if missing, check_project says how to install
   it: ask_owner before relying on it).
-Plugin layouts: PHP = <slug>.php with the header below. Node = plugin.json {"name","runtime":"http","serve":["node","server.js"]}
+Plugin layouts: sandboxed JS = plugin.json {"name","runtime":"js","entry":"plugin.js"} + plugin.js using the JS SDK
+(`const wp = require('rustpress')(); … wp.run();`; only the SDK can be required; host calls like await wp.getOption()
+work; no fetch, timers, files or process). PHP = <slug>.php with the header below. Node = plugin.json {"name","runtime":"http","serve":["node","server.js"]}
 + server.js (see protocol). Python = plugin.json {"name","runtime":"stdio","entry":"main.py"} + main.py.
 Rust/WASM = plugin.json {"name","runtime":"wasm","entry":"plugin.wasm"} + Cargo.toml + src/lib.rs using the Rust SDK
 (dependency wp-plugin; other crates only serde, serde_json, once_cell, regex; no build.rs, include_str!/include_bytes!/

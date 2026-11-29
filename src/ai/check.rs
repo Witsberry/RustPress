@@ -211,6 +211,31 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             }
         }
     }
+    // Sandboxed JavaScript plugins can only use the SDK.
+    let manifest: serde_json::Value = std::fs::read_to_string(dir.join("plugin.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    if kind == "plugin" && manifest["runtime"] == "js" {
+        let entry = manifest["entry"].as_str().unwrap_or("plugin.js").to_string();
+        let text = std::fs::read_to_string(dir.join(&entry)).unwrap_or_default();
+        if text.is_empty() {
+            findings.push(Finding { severity: "error", file: entry.clone(), line: 0, message: "The sandboxed plugin's entry file is missing or empty.".into() });
+        }
+        let req = Regex::new(r#"require\(\s*['"]([^'"]+)['"]\s*\)"#).unwrap();
+        for (i, l) in text.lines().enumerate() {
+            for c in req.captures_iter(l) {
+                if !(c[1].ends_with("wp-plugin.js") || &c[1] == "rustpress") {
+                    findings.push(Finding { severity: "error", file: entry.clone(), line: i + 1, message: format!("require('{}') isn't available in the sandbox (runtime \"js\"): only the RustPress SDK. Use the SDK's host calls, or runtime \"http\" with Node for npm packages.", &c[1]) });
+                }
+            }
+            for api in ["fetch(", "setTimeout(", "setInterval(", "XMLHttpRequest", "import("] {
+                if l.contains(api) && !l.trim_start().starts_with("//") {
+                    findings.push(Finding { severity: "error", file: entry.clone(), line: i + 1, message: format!("`{}` isn't available in the sandbox (runtime \"js\"). Each call runs once and ends; use the SDK, options and scheduled events.", api.trim_end_matches('(')) });
+                }
+            }
+        }
+        if !text.contains(".run()") {
+            findings.push(Finding { severity: "error", file: entry, line: 0, message: "Call wp.run() at the end so the sandbox can hand requests to the plugin.".into() });
+        }
+    }
     if kind == "plugin" && crate::ai::wasm_build::is_rust_wasm(dir) {
         if let Some(app) = crate::ai::app_ref() {
             if let Err(e) = crate::ai::wasm_build::build(&app, dir) {
