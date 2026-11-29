@@ -102,7 +102,7 @@ async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<Socke
     let (parts, body) = request.into_parts();
     // Large bodies (uploads, imports) only for requests that carry a login or credentials;
     // anonymous requests (comments, forms, REST reads) get a small limit.
-    let signed_in = parts.headers.get("authorization").is_some() || parts.headers.get_all("cookie").iter().any(|c| c.to_str().is_ok_and(|c| c.contains("rustpress_logged_in") || c.contains("wordpress_logged_in")));
+    let signed_in = parts.headers.get("authorization").is_some() || parts.headers.get_all("cookie").iter().any(|c| c.to_str().is_ok_and(|c| c.contains(crate::auth::LOGGED_IN_COOKIE)));
     let limit = if signed_in { MAX_BODY } else { MAX_ANON_BODY };
     let bytes = match axum::body::to_bytes(body, limit).await {
         Ok(b) => b.to_vec(),
