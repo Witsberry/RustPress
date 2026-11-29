@@ -97,6 +97,20 @@ pub fn schema_text(app: &App, only: &str) -> String {
     s
 }
 
+/// Text matched literally in `LIKE … ESCAPE '!'`. `!` rather than a backslash: MySQL reads a
+/// backslash inside quotes as an escape (unless NO_BACKSLASH_ESCAPES), SQLite and PostgreSQL don't,
+/// so `ESCAPE '\'` breaks on one or the other; `!` means the same everywhere.
+pub fn like_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for c in s.chars() {
+        if matches!(c, '!' | '%' | '_') {
+            out.push('!');
+        }
+        out.push(c);
+    }
+    out
+}
+
 // ---------------------------------------------------------------- optimisation
 
 #[derive(Default)]
@@ -127,7 +141,7 @@ pub fn clean_orphans(app: &App, dry: bool) -> Report {
     let now = chrono::Utc::now().timestamp();
     let expired: Vec<String> = app
         .db
-        .rows("SELECT option_name, option_value FROM {options} WHERE option_name LIKE '\\_transient\\_timeout\\_%' ESCAPE '\\' OR option_name LIKE '\\_site\\_transient\\_timeout\\_%' ESCAPE '\\'", &[])
+        .rows("SELECT option_name, option_value FROM {options} WHERE option_name LIKE ?1 ESCAPE '!' OR option_name LIKE ?2 ESCAPE '!'", &crate::db::params![format!("{}%", like_escape("_transient_timeout_")), format!("{}%", like_escape("_site_transient_timeout_"))])
         .iter()
         .filter(|row| row.str(1).trim().parse::<i64>().is_ok_and(|t| t < now))
         .map(|row| row.str(0))
@@ -616,9 +630,9 @@ pub fn plugin_data(app: &App, slug: &str) -> PluginData {
     if slug.len() < 3 {
         return d; // too short to tell its data from anyone else's
     }
-    let pat = format!("%{}%", slug.replace('-', "_").replace('_', "\\_"));
-    let pat2 = format!("%{}%", slug.replace('_', "\\_"));
-    let like = "(option_name LIKE ?1 ESCAPE '\\' OR option_name LIKE ?2 ESCAPE '\\')";
+    let pat = format!("%{}%", like_escape(&slug.replace('-', "_")));
+    let pat2 = format!("%{}%", like_escape(slug));
+    let like = "(option_name LIKE ?1 ESCAPE '!' OR option_name LIKE ?2 ESCAPE '!')";
     d.options = app.db.rows(&format!("SELECT option_name FROM {{options}} WHERE {like}"), &crate::db::params![pat, pat2]).iter().map(|r| r.str(0)).filter(|n| own_option(slug, n.trim_start_matches('_'))).collect();
     let reg = app.opt_json(REGISTRY);
     for (short, e) in reg.as_object().into_iter().flatten() {
@@ -628,7 +642,7 @@ pub fn plugin_data(app: &App, slug: &str) -> PluginData {
         }
     }
     for (kind, table) in META_TABLES {
-        let q = format!("SELECT meta_key, COUNT(*) FROM {table} WHERE meta_key LIKE ?1 ESCAPE '\\' OR meta_key LIKE ?2 ESCAPE '\\' GROUP BY meta_key");
+        let q = format!("SELECT meta_key, COUNT(*) FROM {table} WHERE meta_key LIKE ?1 ESCAPE '!' OR meta_key LIKE ?2 ESCAPE '!' GROUP BY meta_key");
         for r in app.db.rows(&q, &crate::db::params![pat, pat2]) {
             if own_option(slug, r.str(0).trim_start_matches('_')) {
                 d.meta.push((kind, r.str(0), r.i64(1)));
@@ -703,4 +717,13 @@ pub fn leftovers(app: &App) -> Vec<(String, PluginData)> {
 /// plugins, or older versions): listed for the owner, never removed automatically.
 pub fn unknown_tables(app: &App) -> Vec<(String, i64)> {
     schema(app).into_iter().filter(|t| t.owner == "unknown").map(|t| (t.name, t.rows)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn like_escape_is_literal() {
+        assert_eq!(super::like_escape("_transient_timeout_"), "!_transient!_timeout!_");
+        assert_eq!(super::like_escape("50%!"), "50!%!!");
+    }
 }
