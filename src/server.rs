@@ -16,6 +16,7 @@ const MAX_ANON_BODY: usize = 8 << 20;
 pub fn dispatch(app: &App, req: Req) -> Resp {
     crate::themes::forget_list();
     crate::reqcache::begin();
+    crate::plugins::scope::begin_request(&req.path);
     let started = std::time::Instant::now();
     let _ = crate::db::take_stats();
     let (uid, token) = if app.is_installed() { app.validate_cookie(&req).unwrap_or((0, String::new())) } else { (0, String::new()) };
@@ -89,6 +90,7 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     };
     set_ctx(RequestCtx::default());
     crate::reqcache::end();
+    crate::plugins::scope::end_request();
     resp
 }
 

@@ -232,6 +232,18 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             }
         }
     }
+    // Plugins with filters or actions should say where they run (performance: not on every page).
+    if kind == "plugin" {
+        let hooks_used = files.iter().any(|(rel, _)| {
+            let t = std::fs::read_to_string(dir.join(rel)).unwrap_or_default();
+            ["add_filter(", "add_action(", "addFilter(", "addAction("].iter().any(|h| t.contains(h))
+        });
+        let manifest_scope = std::fs::read_to_string(dir.join("plugin.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_some_and(|m| m.get("scope").is_some());
+        let header_scope = files.iter().any(|(rel, _)| rel.ends_with(".php") && std::fs::read_to_string(dir.join(rel)).is_ok_and(|t| crate::util::header_field(&t[..t.len().min(8192)], "Load On").is_some()));
+        if hooks_used && !manifest_scope && !header_scope {
+            findings.push(Finding { severity: "low", file: "plugin.json".into(), line: 0, message: "The plugin's filters and actions run on every request. Declare where it is needed (\"scope\" in plugin.json, or Load On / Load On Paths headers in PHP) so other pages don't pay for it; use an empty scope only if it really applies everywhere.".into() });
+        }
+    }
     // Sandboxed JavaScript plugins can only use the SDK.
     let manifest: serde_json::Value = std::fs::read_to_string(dir.join("plugin.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     if kind == "plugin" && manifest["runtime"] == "js" {

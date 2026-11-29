@@ -15,6 +15,7 @@
 
 pub mod installer;
 pub mod permissions;
+pub mod scope;
 pub mod process;
 pub mod wasm;
 
@@ -63,6 +64,9 @@ pub struct Manifest {
     /// Plugins this one needs (slugs), from a `Requires Plugins:` header or `requires_plugins`.
     #[serde(default, alias = "requires_plugins")]
     pub requires: Vec<String>,
+    /// Where the plugin's filters and actions run (see `scope`); empty: everywhere.
+    #[serde(default)]
+    pub scope: Option<scope::Scope>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -594,6 +598,7 @@ pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
         url: None,
         serve: None,
         requires: field("Requires Plugins").split(',').map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
+        scope: scope::from_headers(&head),
         permissions: if crate::util::header_field(&head, "Permissions").is_some() {
             // Declared (possibly empty, or "none"): only what is listed.
             Some(field("Permissions").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty() && x != "none").collect())

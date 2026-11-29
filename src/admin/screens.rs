@@ -798,6 +798,10 @@ pub fn plugins(s: &Screen) -> Resp {
         if s.can("manage_options") {
             acts.push(format!("<span class=\"export\"><a href=\"{}\" title=\"Download as .zip\">Export</a></span>", esc_attr(&super::packages::export_url(s, "plugin", &p.slug))));
         }
+        if s.can("activate_plugins") {
+            let sc = crate::plugins::scope::effective(app, &p.slug);
+            acts.push(format!("<span class=\"scope\"><a href=\"{}\" title=\"{}\">Where it runs{}</a></span>", esc_attr(&s.url(&format!("plugin-scope.php?plugin={}", p.slug))), esc_attr(&sc.describe()), if sc.is_everywhere() { String::new() } else { format!(": {}", esc_html(&sc.describe())) }));
+        }
         let mut err = app.plugins.error(&p.slug).map(|e| format!("<div class=\"notice notice-error\" style=\"margin:6px 0 0\"><p>{}</p></div>", esc_html(&e))).unwrap_or_default();
         let mem = &app.opt_json("rp_plugin_memory")[&p.slug];
         if let Some(n) = mem["restarts"].as_u64() {

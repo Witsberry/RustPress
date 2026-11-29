@@ -489,6 +489,10 @@ recommended, and say why in one line each. Wait for the answer.
   hot paths run on every page (content filters on busy sites) and for untrusted code. check_project compiles it on
   the server into plugin.wasm (needs Rust and the wasm32 target there; if missing, check_project says how to install
   it: ask_owner before relying on it).
+Load only where needed: declare where the plugin's filters and actions run, so pages that don't need it don't run it:
+plugin.json "scope": {"areas": ["front"|"admin"|"rest"], "paths": ["/shop/*"], "exclude_paths": [], "post_types": ["product"],
+"pages": ["front_page"|"home"|"single"|"page"|"archive"|"search"|"404"]} (PHP headers: `Load On: front`, `Load On Paths: /shop/*`).
+Shortcodes, blocks, routes, admin pages and scheduled events need no scope (they run only when used). The owner can override it.
 Plugin layouts: sandboxed JS = plugin.json {"name","runtime":"js","entry":"plugin.js"} + plugin.js using the JS SDK
 (`const wp = require('rustpress')(); … wp.run();`; only the SDK can be required; host calls like await wp.getOption()
 work; no fetch, timers, files or process). PHP = <slug>.php with the header below. Node = plugin.json {"name","runtime":"http","serve":["node","server.js"]}

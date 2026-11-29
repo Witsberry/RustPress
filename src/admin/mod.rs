@@ -11,6 +11,7 @@ pub mod import_export;
 pub mod mail_screen;
 pub mod updates_screen;
 pub mod logs_screen;
+pub mod plugin_scope;
 pub mod file_editor;
 pub mod theme_options_screen;
 mod screens;
@@ -137,6 +138,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "options-mail.php" => mail_screen::screen(&s),
         "update-core.php" => updates_screen::screen(&s),
         "logs.php" => logs_screen::screen(&s),
+        "plugin-scope.php" => plugin_scope::screen(&s),
         "import.php" => import_export::import(&s),
         "export-content.php" => import_export::export(&s),
         "admin.php" => screens::plugin_page(&s),

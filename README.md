@@ -289,7 +289,10 @@ does the same (multipart field `pluginzip`, `status=active`). Set `disallow_file
 `rp-config.toml` to turn installing and removing off. Large WordPress plugins built on WordPress
 internals (WooCommerce, Yoast, Elementor) install but won't activate; the installer says so.
 
-**Speed:** a plugin is only called for the hooks, shortcodes and routes it registered. PHP plugins
+**Speed:** a plugin is only called for the hooks, shortcodes and routes it registered, and its
+filters and actions only where it's needed: a plugin declares a scope (`"scope"` in plugin.json:
+areas, paths like `/shop/*`, content types, page kinds; or `Load On:` headers in PHP), and
+**Plugins › Where it runs** lets the owner set or override it per plugin. PHP plugins
 are kept running in the background (PHP's built-in server, started once and restarted if it
 dies), so a call costs a couple of milliseconds instead of starting PHP each time. Set
 `RP_PHP_PER_CALL=1` to go back to one PHP process per call. RustPress picks a real PHP program

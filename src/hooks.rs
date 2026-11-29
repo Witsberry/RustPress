@@ -109,6 +109,12 @@ pub fn apply_filters(app: &App, hook: &str, value: Value, extra: &[Value]) -> Va
         if safe && matches!(h.callback, Callback::Plugin(_)) {
             continue;
         }
+        // A plugin's filters run only where its scope says (Plugins › Where it runs).
+        if let Callback::Plugin(slug) = &h.callback {
+            if !crate::plugins::scope::allows(app, slug) {
+                continue;
+            }
+        }
         let mut args = Vec::with_capacity(1 + extra.len());
         args.push(value.clone());
         args.extend(extra.iter().take(h.accepted_args.saturating_sub(1)).cloned());
@@ -157,6 +163,11 @@ pub fn do_action(app: &App, hook: &str, args: &[Value]) -> String {
     for h in handlers {
         if safe && matches!(h.callback, Callback::Plugin(_)) {
             continue;
+        }
+        if let Callback::Plugin(slug) = &h.callback {
+            if !crate::plugins::scope::allows(app, slug) {
+                continue;
+            }
         }
         let args: Vec<Value> = args.iter().take(h.accepted_args).cloned().collect();
         match &h.callback {

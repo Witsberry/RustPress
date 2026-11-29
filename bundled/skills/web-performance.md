@@ -23,6 +23,8 @@ description: Speed for themes and plugins: Core Web Vitals, CSS/JS/fonts/images,
 
 ## Plugins (server side)
 - Hooks on every page (`the_content`, `wp_head`, `wp_footer`) must be cheap: no network calls, no heavy queries; cache results in an option with a timestamp.
+- Plugins load only where needed: declare a scope (plugin.json "scope": areas, paths, post_types, pages; PHP
+  `Load On:` / `Load On Paths:` headers) so a plugin for the shop doesn't run on blog posts or in the admin.
 - Language choice: PHP (few ms per call, kept warm) for normal work; Node HTTP service for busy/IO-heavy plugins; Rust/WASM for hot paths; Python for data/ML.
 - Schedule heavy work with wp_schedule_event instead of doing it during page loads.
 - Never block rendering on third-party APIs; fail fast with timeouts.

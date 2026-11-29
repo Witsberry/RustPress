@@ -29,6 +29,12 @@ talks to every plugin with the same JSON messages; only the transport differs.
   `.py` → python3, `.rb` → ruby, otherwise executed directly), or give `"command": [...]`.
 * `http`: `"url": "http://127.0.0.1:9000/"` or `"serve": ["node", "server.js"]`.
 * `wasm`: `"entry": "plugin.wasm"` (a `.wat` text module works too).
+* `"scope"` (any runtime): where the plugin's filters and actions run, so other requests skip it:
+  `{"areas": ["front", "admin", "rest"], "paths": ["/shop/*"], "exclude_paths": ["/shop/admin/*"],
+  "post_types": ["product"], "pages": ["front_page", "home", "single", "page", "archive", "search", "404"]}`.
+  Empty or missing: everywhere. PHP headers: `Load On: front, admin` and `Load On Paths: /shop/*, /cart`.
+  Shortcodes, blocks, REST routes, admin pages and scheduled events aren't limited. The owner can
+  change it under Plugins › Where it runs.
 * `js`: `"entry": "plugin.js"`, written with the JavaScript SDK exactly like a Node plugin
   (`const wp = require('rustpress')(); … wp.run();`). In the sandbox only the SDK can be
   required; `await wp.getOption()` and the other host calls work; there is no `fetch`, timers,
