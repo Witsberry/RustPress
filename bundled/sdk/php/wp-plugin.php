@@ -383,6 +383,40 @@ function update_option( $name, $value, $autoload = null ) {
 function add_option( $name, $value = '' ) {
 	return false === get_option( $name, false ) ? update_option( $name, $value ) : false;
 }
+/*
+ * The plugin's own tables: rp_db_create_table( 'orders', array( 'status' => 'string', 'total' => 'float' ), array( 'status' ) );
+ * Types: int, float, bool, string (<= 191 chars), text, datetime, json; `id` is added. Values are
+ * always bound, never SQL. Index the columns you filter or sort by. Every call returns the host's
+ * reply: array( 'error' => '…' ) on failure. Writes empty the page cache unless $affects_pages is false.
+ */
+function rp_db_create_table( $table, $columns, $indexes = array() ) {
+	return __wprs_host( array( 'op' => 'db_create_table', 'table' => $table, 'columns' => (object) $columns, 'indexes' => $indexes ) );
+}
+function rp_db_drop_table( $table ) {
+	return __wprs_host( array( 'op' => 'db_drop_table', 'table' => $table ) );
+}
+function rp_db_insert( $table, $row, $affects_pages = true ) {
+	$r = __wprs_host( array( 'op' => 'db_insert', 'table' => $table, 'row' => (object) $row, 'affects_pages' => $affects_pages ) );
+	return isset( $r['id'] ) ? (int) $r['id'] : false;
+}
+function rp_db_update( $table, $where, $set, $affects_pages = true ) {
+	$r = __wprs_host( array( 'op' => 'db_update', 'table' => $table, 'where' => (object) $where, 'set' => (object) $set, 'affects_pages' => $affects_pages ) );
+	return isset( $r['updated'] ) ? (int) $r['updated'] : false;
+}
+function rp_db_delete( $table, $where, $affects_pages = true ) {
+	$r = __wprs_host( array( 'op' => 'db_delete', 'table' => $table, 'where' => (object) $where, 'affects_pages' => $affects_pages ) );
+	return isset( $r['deleted'] ) ? (int) $r['deleted'] : false;
+}
+function rp_db_count( $table, $where = array() ) {
+	$r = __wprs_host( array( 'op' => 'db_count', 'table' => $table, 'where' => (object) $where ) );
+	return isset( $r['value'] ) ? (int) $r['value'] : 0;
+}
+/* $args: order_by, order ('asc'|'desc'), limit (<= 1000, default 100), offset. */
+function rp_db_select( $table, $where = array(), $args = array() ) {
+	$r = __wprs_host( array_merge( array( 'op' => 'db_select', 'table' => $table, 'where' => (object) $where ), array_intersect_key( $args, array_flip( array( 'order_by', 'order', 'limit', 'offset' ) ) ) ) );
+	return isset( $r['rows'] ) ? $r['rows'] : array();
+}
+
 function delete_option( $name ) {
 	unset( $GLOBALS['__wprs']['options'][ $name ] );
 	$r = __wprs_host( array( 'op' => 'delete_option', 'name' => $name ) );

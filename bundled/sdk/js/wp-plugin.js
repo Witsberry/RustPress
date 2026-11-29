@@ -144,6 +144,21 @@ module.exports = function createPlugin() {
     getOption: async (name) => { const r = await host({ op: 'get_option', name }); return r && r.value; },
     updateOption: async (name, value) => host({ op: 'update_option', name, value }),
     deleteOption: async (name) => host({ op: 'delete_option', name }),
+    // The plugin's own tables. Columns are typed (int, float, bool, string, text, datetime, json),
+    // `id` is added; values are always bound, never SQL. Index the columns you filter or sort by.
+    //   await wp.db.createTable('orders', { status: 'string', total: 'float', data: 'json' }, ['status']);
+    //   await wp.db.insert('orders', { status: 'paid', total: 12.5 });
+    //   await wp.db.select('orders', { status: 'paid', total: { '>=': 10 } }, { orderBy: 'id', order: 'desc', limit: 20 });
+    // Writes empty the page cache unless { affectsPages: false } (counters, logs).
+    db: {
+      createTable: (table, columns, indexes = []) => host({ op: 'db_create_table', table, columns, indexes }),
+      dropTable: (table) => host({ op: 'db_drop_table', table }),
+      insert: (table, row, o = {}) => host({ op: 'db_insert', table, row, affects_pages: o.affectsPages !== false }),
+      update: (table, where, set, o = {}) => host({ op: 'db_update', table, where, set, affects_pages: o.affectsPages !== false }),
+      delete: (table, where, o = {}) => host({ op: 'db_delete', table, where, affects_pages: o.affectsPages !== false }),
+      count: (table, where = {}) => host({ op: 'db_count', table, where }),
+      select: (table, where = {}, o = {}) => host({ op: 'db_select', table, where, order_by: o.orderBy, order: o.order, limit: o.limit, offset: o.offset }),
+    },
     // Write to the site log (Tools › Logs) under this plugin's name: level 'error', 'warning' or 'info'.
     log: (message, level = 'info') => host({ op: 'log', message: String(message), level }),
     // Email through the site (needs the "mail" permission); queued and retried in the background.
