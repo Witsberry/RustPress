@@ -34,8 +34,15 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             agent::delete(app, id);
             ok(json!({"deleted": true}))
         }
+        ("POST", ["conversations", id, "read"]) => {
+            own(id)?;
+            agent::mark_read(app, id, r.i("seq").unwrap_or(0).max(0) as u64);
+            ok(json!({"read": true}))
+        }
         ("POST", ["conversations", id, "messages"]) => {
             own(id)?;
+            // Replying means the owner has seen everything so far.
+            agent::mark_read(app, id, u64::MAX);
             let appref = crate::ai::app_ref().ok_or_else(|| err(500, "rp_ai_unavailable", "Agents run only in the web server."))?;
             agent::send(&appref, id, uid, &r.text("text").or_else(|| r.s("text")).unwrap_or_default()).map_err(bad)?;
             ok(json!({"started": true}))

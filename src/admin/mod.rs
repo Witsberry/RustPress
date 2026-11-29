@@ -196,7 +196,8 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
     }
     if s.can("manage_options") {
         let mut ai_item = item("AI", "ai", "ai", vec![("Chat".into(), s.url("ai")), ("Agents".into(), s.url("ai/agents")), ("Skills".into(), s.url("ai/skills")), ("Changes".into(), s.url("ai/changes"))]);
-        ai_item.badge = crate::ai::changes::pending_count(app) as i64;
+        // Changes waiting for approval plus chats with replies the owner hasn't read.
+        ai_item.badge = (crate::ai::changes::pending_count(app) + crate::ai::agent::unread_chats(app, crate::app::current_user_id())) as i64;
         m.push(ai_item);
     }
     if s.can("activate_plugins") {

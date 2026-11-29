@@ -44,6 +44,10 @@ const CSS: &str = r#"
 .rp-chat aside .live{display:inline-block;width:7px;height:7px;border-radius:50%;background:#00a32a;margin-right:6px;vertical-align:1px;animation:rpblink 1.2s steps(2) infinite}
 .rp-chat aside li.d1 a,.rp-chat aside li.d2 a,.rp-chat aside li.d3 a{font-size:12.5px}
 .rp-chat aside li small{display:block;color:var(--ai-muted);font-size:11px}
+.rp-chat aside li a .t{display:flex;align-items:center;gap:6px}.rp-chat aside li a .t>span{overflow:hidden;text-overflow:ellipsis}
+.rp-chat aside li.unread>div>a .t>span{font-weight:600}
+.rp-chat aside .badge{flex:none;margin-left:auto;min-width:18px;height:18px;box-sizing:border-box;padding:0 5px;border-radius:9px;background:#2271b1;color:#fff;font-size:11px;line-height:18px;text-align:center;font-weight:600}
+.rp-chat aside .badge.ask{background:#dba617;color:#1d2327}.rp-chat aside .badge.sub{background:none;color:#2271b1;border:1px solid #2271b1;line-height:16px}
 .rp-chat main{display:flex;flex-direction:column;min-height:0;min-width:0}
 .rp-chat header{padding:10px 16px;border-bottom:1px solid var(--ai-line);display:flex;align-items:center;gap:10px;justify-content:space-between}
 .rp-chat header b{font-size:14px}
@@ -145,12 +149,24 @@ function renderList(l){{const byId={{}};l.forEach(c=>byId[c.id]=c);const kids={{
  Object.values(kids).forEach(a=>a.sort((x,y)=>(x.created||'').localeCompare(y.created||'')));
  if(cur)ancestorsOf(cur,byId).forEach(a=>openGroups[a]=true);
  const ago=t=>esc((t||'').replace('T',' ').slice(0,16));
+ // Unread: the chat open on screen counts as read; a closed group shows its teammates' total.
+ const own=c=>c.id===cur?0:(c.unread||0);
+ const sub=c=>(kids[c.id]||[]).reduce((n,x)=>n+own(x)+sub(x),0);
+ const asks=c=>(kids[c.id]||[]).some(x=>(x.id!==cur&&x.needs_you)||asks(x));
  const row=(c,d)=>{{const k=kids[c.id]||[];const open=!!openGroups[c.id];const live=c.running?'<span class="live" title="Working"></span>':'';
-  let h='<li class="d'+Math.min(d,3)+'"><div class="row-'+(c.id===cur?'cur':'x')+'">'+(k.length?'<button type="button" class="tog" data-tog="'+esc(c.id)+'" aria-expanded="'+open+'" aria-label="'+(open?'Hide':'Show')+' teammate chats">'+(open?'▾':'▸')+'</button>':'<span class="tog-sp"></span>')+'<a href="#" data-id="'+esc(c.id)+'">'+live+esc(d?c.title.replace(/^↳\s*/,''):c.title)+'<small>'+esc(c.agent_name||'')+(k.length?' · '+k.length+' teammate'+(k.length>1?'s':''):'')+' · '+ago(c.updated)+'</small></a></div>';
+  const n=own(c),hid=open?0:sub(c),ask=c.id!==cur&&c.needs_you;
+  const badge=n?'<span class="badge'+(ask?' ask':'')+'" title="'+(ask?'Waiting for your answer':n+' unread')+'">'+(ask?'?':n)+'</span>':hid?'<span class="badge sub'+(asks(c)?' ask':'')+'" title="'+hid+' unread in teammate chats">'+hid+'</span>':'';
+  let h='<li class="d'+Math.min(d,3)+(n?' unread':'')+'"><div class="row-'+(c.id===cur?'cur':'x')+'">'+(k.length?'<button type="button" class="tog" data-tog="'+esc(c.id)+'" aria-expanded="'+open+'" aria-label="'+(open?'Hide':'Show')+' teammate chats">'+(open?'▾':'▸')+'</button>':'<span class="tog-sp"></span>')+'<a href="#" data-id="'+esc(c.id)+'"><span class="t">'+live+'<span>'+esc(d?c.title.replace(/^↳\s*/,''):c.title)+'</span>'+badge+'</span><small>'+esc(c.agent_name||'')+(k.length?' · '+k.length+' teammate'+(k.length>1?'s':''):'')+' · '+ago(c.updated)+'</small></a></div>';
   if(k.length&&open)h+='<ul>'+k.map(x=>row(x,d+1)).join('')+'</ul>';return h+'</li>';}};
  const top=l.filter(c=>!c.parent||!byId[c.parent]).sort((a,b)=>(b.updated||'').localeCompare(a.updated||''));
  $('rp-convs').innerHTML=top.map(c=>row(c,0)).join('')||'<li style="padding:10px;color:#646970">No chats yet.</li>';}}
-async function loadList(){{lastList=await api('conversations');renderList(lastList);}}
+async function loadList(){{try{{lastList=await api('conversations');renderList(lastList);}}catch(_){{}}}}
+// Read state lives on the server. A chat counts as read only while it is on screen in a visible tab.
+let readSent=0;
+function markRead(){{if(!cur||document.hidden||seq<=readSent)return;readSent=seq;const id=cur;api('conversations/'+id+'/read',{{method:'POST',json:{{seq}}}}).catch(()=>{{}});const c=lastList.find(x=>x.id===id);if(c&&(c.unread||c.needs_you)){{c.unread=0;c.needs_you=false;renderList(lastList);}}}}
+document.addEventListener('visibilitychange',()=>{{if(!document.hidden){{markRead();loadList();}}}});
+window.addEventListener('focus',markRead);
+(function refresh(){{setTimeout(()=>{{loadList().then(refresh);}},document.hidden?30000:5000);}})();
 function add(html){{const log=$('rp-log');const w=log.querySelector('.welcome');if(w)w.remove();const t=log.querySelector('.typing');log.insertAdjacentHTML('beforeend',html);if(t)log.appendChild(t);log.scrollTop=log.scrollHeight;}}
 function summarize(name,a){{a=a||{{}};const k=a.path?(a.project?a.project+' ':'')+a.path:(a.project||a.slug||a.title||a.id||a.topic||a.import||'');return esc(name)+(k?' <span>'+esc(k)+'</span>':'');}}
 // Browser notifications when this tab is in the background.
@@ -177,8 +193,8 @@ function badge(st){{const m={{pending:'warn',applied:'ok',rejected:'bad',failed:
 function showDraft(t){{const log=$('rp-log');let d=log.querySelector('.draft');if(!t){{if(d)d.remove();return;}}if(!d){{add('<div class="msg assistant draft"></div>');d=log.querySelector('.draft');}}d.innerHTML=md(t)+'<span class="caret">▍</span>';log.scrollTop=log.scrollHeight;}}
 let runStart=0;
 function setRunning(r,act){{if(r&&!running)runStart=Date.now();running=r;$('rp-stop').hidden=!r;$('rp-send').disabled=r;const log=$('rp-log');let t=log.querySelector('.typing');if(r&&!t){{log.insertAdjacentHTML('beforeend','<div class="typing"><span class="spin"></span><span class="act"></span><span class="secs"></span></div>');t=log.querySelector('.typing');}}if(!r&&t)t.remove();if(r&&t){{if(act!==undefined)t.querySelector('.act').textContent=act||'Starting…';t.querySelector('.secs').textContent=' · '+Math.round((Date.now()-runStart)/1000)+'s';}}}}
-async function poll(){{if(!cur)return;clearTimeout(timer);try{{const c=await api('conversations/'+cur+'?after='+seq);live=true;if(running&&!c.running)ping('Agent finished',(c.title||'')+' — '+((c.events||[]).filter(e=>e.kind==='assistant').map(e=>e.text).pop()||'Done.'));(c.events||[]).forEach(e=>{{if(e.kind==='assistant'){{const dr=$('rp-log').querySelector('.draft');if(dr)dr.remove();}}render(e);seq=Math.max(seq,e.seq);}});showDraft(c.running?c.draft:'');setRunning(c.running,c.activity);if(c.tokens){{$('rp-tokens').hidden=false;$('rp-tokens').textContent=Number(c.tokens).toLocaleString()+' tokens'+(c.tokens_cached?' · '+Math.round(100*c.tokens_cached/Math.max(c.tokens,1))+'% cached':'');}}if(!c.running&&c.status!=='running')loadList();}}catch(err){{}}timer=setTimeout(poll,running?500:6000);}}
-async function open(id){{cur=id;seq=0;live=false;$('rp-log').innerHTML='';const c=await api('conversations/'+id);$('rp-title').innerHTML=(c.parent&&c.parent_title?'<a href="#" data-open="'+esc(c.parent)+'" style="font-weight:400;color:#646970;text-decoration:none">'+esc(c.parent_title)+'</a> <span style="color:#a7aaad">›</span> ':'')+esc(String(c.title||'').replace(/^↳\s*/,''));$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{render(e);seq=Math.max(seq,e.seq);}});setRunning(c.running);loadList();poll();}}
+async function poll(){{if(!cur)return;clearTimeout(timer);try{{const c=await api('conversations/'+cur+'?after='+seq);live=true;if(running&&!c.running)ping('Agent finished',(c.title||'')+' — '+((c.events||[]).filter(e=>e.kind==='assistant').map(e=>e.text).pop()||'Done.'));(c.events||[]).forEach(e=>{{if(e.kind==='assistant'){{const dr=$('rp-log').querySelector('.draft');if(dr)dr.remove();}}render(e);seq=Math.max(seq,e.seq);}});showDraft(c.running?c.draft:'');setRunning(c.running,c.activity);markRead();if(c.tokens){{$('rp-tokens').hidden=false;$('rp-tokens').textContent=Number(c.tokens).toLocaleString()+' tokens'+(c.tokens_cached?' · '+Math.round(100*c.tokens_cached/Math.max(c.tokens,1))+'% cached':'');}}if(!c.running&&c.status!=='running')loadList();}}catch(err){{}}timer=setTimeout(poll,running?500:6000);}}
+async function open(id){{cur=id;seq=0;readSent=0;live=false;$('rp-log').innerHTML='';const c=await api('conversations/'+id);$('rp-title').innerHTML=(c.parent&&c.parent_title?'<a href="#" data-open="'+esc(c.parent)+'" style="font-weight:400;color:#646970;text-decoration:none">'+esc(c.parent_title)+'</a> <span style="color:#a7aaad">›</span> ':'')+esc(String(c.title||'').replace(/^↳\s*/,''));$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{render(e);seq=Math.max(seq,e.seq);}});setRunning(c.running);markRead();loadList();poll();}}
 async function newChat(){{const c=await api('conversations',{{method:'POST',json:{{agent:$('rp-agent').value}}}});await open(c.id);$('rp-text').focus();}}
 async function send(text){{if(!text.trim())return;if(!cur)await newChat();$('rp-text').value='';try{{await api('conversations/'+cur+'/messages',{{method:'POST',json:{{text}}}});setRunning(true);poll();}}catch(err){{add('<div class="notice-line err">'+esc(err.message)+'</div>');}}}}
 $('rp-new').onclick=newChat;

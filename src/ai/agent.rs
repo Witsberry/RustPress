@@ -59,7 +59,7 @@ pub fn update<T>(app: &App, id: &str, f: impl FnOnce(&mut Value) -> T) -> Option
 pub fn create(app: &App, user: i64, agent_id: &str) -> Result<Value, String> {
     let a = ai::agent(app, agent_id).ok_or("Choose an agent first (AI › Agents).")?;
     let c = json!({"id": ai::new_id("t"), "user": user, "agent": a.id, "agent_name": a.name, "title": "New chat",
-        "created": ai::now(), "updated": ai::now(), "status": "idle", "messages": [], "events": [], "notes": [], "cli_session": "", "tokens": 0});
+        "created": ai::now(), "updated": ai::now(), "status": "idle", "messages": [], "events": [], "notes": [], "cli_session": "", "tokens": 0, "read_seq": 0});
     let _g = FILE_LOCK.lock();
     save(app, &c);
     Ok(c)
@@ -71,12 +71,44 @@ pub fn list(app: &App, user: i64) -> Vec<Value> {
             rd.flatten()
                 .filter_map(|e| serde_json::from_str::<Value>(&std::fs::read_to_string(e.path()).ok()?).ok())
                 .filter(|c| c["user"].as_i64() == Some(user))
-                .map(|c| json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "updated": c["updated"], "created": c["created"], "status": c["status"], "parent": c["parent"], "running": is_running(c["id"].as_str().unwrap_or(""))}))
+                .map(|c| {
+                    let (unread, needs_you) = unread(&c);
+                    json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "updated": c["updated"], "created": c["created"], "status": c["status"], "parent": c["parent"], "running": is_running(c["id"].as_str().unwrap_or("")), "unread": unread, "needs_you": needs_you})
+                })
                 .collect()
         })
         .unwrap_or_default();
     v.sort_by(|a, b| b["updated"].as_str().cmp(&a["updated"].as_str()));
     v
+}
+
+/// Events worth the owner's attention: replies, questions, proposed changes, errors.
+const NOTABLE: &[&str] = &["assistant", "question", "change", "error"];
+
+/// How many notable events the owner hasn't seen, and whether one of them is a question.
+/// Chats from before read tracking (no `read_seq`) count as read.
+pub fn unread(c: &Value) -> (usize, bool) {
+    let Some(read) = c["read_seq"].as_u64() else { return (0, false) };
+    let new: Vec<&Value> = c["events"].as_array().into_iter().flatten().filter(|e| e["seq"].as_u64().unwrap_or(0) > read && NOTABLE.contains(&e["kind"].as_str().unwrap_or(""))).collect();
+    (new.len(), new.iter().any(|e| e["kind"] == "question"))
+}
+
+/// The owner has seen events up to `seq` (capped at the last event). Doesn't touch `updated`,
+/// so reading a chat doesn't reorder the list.
+pub fn mark_read(app: &App, id: &str, seq: u64) {
+    let _g = FILE_LOCK.lock();
+    let Some(mut c) = load(app, id) else { return };
+    let last = c["events"].as_array().and_then(|a| a.last()).and_then(|e| e["seq"].as_u64()).unwrap_or(0);
+    let read = seq.min(last).max(c["read_seq"].as_u64().unwrap_or(0));
+    if c["read_seq"].as_u64() != Some(read) {
+        c["read_seq"] = json!(read);
+        save(app, &c);
+    }
+}
+
+/// Chats with something the owner hasn't seen (for the AI menu badge).
+pub fn unread_chats(app: &App, user: i64) -> usize {
+    list(app, user).iter().filter(|c| c["unread"].as_u64().unwrap_or(0) > 0).count()
 }
 
 pub fn delete(app: &App, id: &str) {
