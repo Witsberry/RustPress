@@ -111,7 +111,7 @@ pub fn fetch(url: &str) -> Result<(String, String, String), String> {
     if !url.starts_with("https://") {
         return Err("Use an https:// address.".into());
     }
-    let resp = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(30)).build().get(&url).call().map_err(|e| format!("Could not download it: {e}"))?;
+    let resp = crate::util::public_http(30).get(&url).call().map_err(|e| format!("Could not download it: {e}"))?;
     let mut data = Vec::new();
     use std::io::Read;
     resp.into_reader().take(5 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;

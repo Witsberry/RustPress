@@ -7,7 +7,7 @@ use crate::util;
 use serde_json::json;
 
 /// File types users may upload (get_allowed_mime_types, without executables or scripts).
-const ALLOWED: &[&str] = &[
+pub const ALLOWED: &[&str] = &[
     "jpg", "jpeg", "png", "gif", "webp", "avif", "ico", "heic", "svg", "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "ods", "txt", "csv", "rtf",
     "mp3", "m4a", "ogg", "wav", "flac", "mp4", "m4v", "mov", "webm", "ogv", "zip", "gz", "json", "vtt",
 ];
@@ -128,11 +128,18 @@ pub fn make_sizes(app: &App, dir: &std::path::Path, name: &str, data: &[u8]) -> 
     };
     // Very large images would need a lot of memory; leave them as they are.
     if let Ok(sz) = imagesize::blob_size(data) {
-        if sz.width * sz.height > 50_000_000 {
+        if sz.width * sz.height > 40_000_000 {
             return json!({});
         }
     }
-    let Ok(img) = image::load_from_memory_with_format(data, format) else { return json!({}) };
+    // Decoding limits too, in case the header lied about the size (decompression bombs).
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8000);
+    limits.max_image_height = Some(8000);
+    limits.max_alloc = Some(160 << 20);
+    reader.limits(limits);
+    let Ok(img) = reader.decode() else { return json!({}) };
     let (ow, oh) = (img.width(), img.height());
     let mime = mime_guess::from_ext(&ext).first_or_octet_stream().to_string();
     for (size, w, h, crop) in image_sizes(app) {
@@ -293,11 +300,9 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
         r = r.header("X-Content-Type-Options", "nosniff").header("Content-Security-Policy", "sandbox allow-scripts");
     }
     if rel.starts_with("uploads/") {
-        // Uploaded files are content, never scripts that run in the site's origin.
-        r = r.header("X-Content-Type-Options", "nosniff");
-        if ext == "svg" || ext == "html" {
-            r = r.header("Content-Security-Policy", "script-src 'none'");
-        }
+        // Uploaded files are content, never scripts that run in the site's origin (whatever
+        // their type: html, xhtml, svg, xml…).
+        r = r.header("X-Content-Type-Options", "nosniff").header("Content-Security-Policy", "script-src 'none'; object-src 'none'; base-uri 'none'");
     }
     Some(r)
 }

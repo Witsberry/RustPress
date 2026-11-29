@@ -128,6 +128,15 @@ pub fn sitemap_page(app: &App, path: &str) -> Resp {
     let (kind, rest) = name.split_once('-').unwrap_or(("", ""));
     let (sub, page) = rest.rsplit_once('-').unwrap_or((rest, "1"));
     let page: i64 = page.parse().unwrap_or(1);
+    // Only public post types and taxonomies are listed.
+    let public = match kind {
+        "posts" => app.post_type(sub).is_some_and(|p| p.public && p.name != "attachment"),
+        "taxonomies" => app.taxonomy(sub).is_some_and(|t| t.public),
+        _ => true,
+    };
+    if !public {
+        return Resp::text(404, "Not found");
+    }
     let urls: Vec<(String, Option<String>)> = match kind {
         "posts" => {
             let (posts, _) = app.query_posts(&PostQuery { post_type: vec![sub.to_string()], per_page: SITEMAP_PAGE, page, orderby: "id".into(), order: "ASC".into(), ..Default::default() });

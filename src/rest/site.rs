@@ -197,8 +197,12 @@ fn search(app: &App, r: &RestReq) -> Result {
     let types: Vec<String> = if subtype == "any" {
         app.registry.read().post_types.iter().filter(|p| p.public && p.name != "attachment").map(|p| p.name.clone()).collect()
     } else {
-        subtype.split(',').map(String::from).collect()
+        // Only public post types can be searched by name.
+        subtype.split(',').filter(|t| app.post_type(t).is_some_and(|p| p.public && p.name != "attachment")).map(String::from).collect()
     };
+    if types.is_empty() {
+        return paged(json!([]), 0, per);
+    }
     let (posts, total) = app.query_posts(&PostQuery { post_type: types, search: r.s("search"), per_page: per, page, ..Default::default() });
     paged(json!(posts.iter().map(|p| json!({"id": p.id, "title": app.the_title(p), "url": app.permalink(p), "type": "post", "subtype": p.post_type})).collect::<Vec<_>>()), total, per)
 }

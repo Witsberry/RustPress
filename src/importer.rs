@@ -178,7 +178,8 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("not a web address".into());
     }
-    let resp = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(60)).build().get(url).call().map_err(|e| e.to_string())?;
+    // Only public addresses: an export file can name any URL, including the server's own network.
+    let resp = crate::util::public_http(60).get(url).call().map_err(|e| e.to_string())?;
     let mut data = Vec::new();
     use std::io::Read;
     resp.into_reader().take(64 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
@@ -320,7 +321,10 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
                 continue;
             }
             let fname = url.split('?').next().unwrap_or("").rsplit('/').next().unwrap_or("file").to_string();
-            match download(&url).and_then(|data| crate::media::upload(app, &fname, &data, Some(title.trim()), 0)) {
+            // Imported files get the normal upload rules, whoever runs the import.
+            let ext = fname.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+            let allowed = crate::media::ALLOWED.contains(&ext.as_str()) && ext != "svg";
+            match (if allowed { Ok(()) } else { Err(format!("file type .{ext} isn't imported")) }).and_then(|_| download(&url)).and_then(|data| crate::media::upload(app, &fname, &data, Some(title.trim()), 0)) {
                 Ok(id) => {
                     let _ = app.save_post(PostInput { id, author: Some(author), date: Some(date.clone()), excerpt: Some(it.raw("excerpt:encoded")), content: Some(it.raw("content:encoded")), ..Default::default() });
                     for (k, v) in &meta {
