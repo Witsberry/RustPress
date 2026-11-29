@@ -20,7 +20,12 @@ fn command_for(info: &PluginInfo, sdk: &Path) -> Result<Vec<String>, String> {
     let php_sdk = sdk.join("php").join("wp-plugin.php");
     Ok(match Path::new(&entry).extension().and_then(|e| e.to_str()).unwrap_or("") {
         // The SDK is prepended so classic add_filter()/add_action() code runs as is.
-        "php" => vec![php(), "-d".into(), format!("auto_prepend_file={}", php_sdk.display()), "-d".into(), "display_errors=stderr".into(), "-d".into(), PHP_MEMORY.into(), entry],
+        "php" => {
+            let mut v = vec![php(), "-d".into(), format!("auto_prepend_file={}", php_sdk.display()), "-d".into(), "display_errors=stderr".into(), "-d".into(), PHP_MEMORY.into()];
+            v.extend(php_ini(true));
+            v.push(entry);
+            v
+        }
         "js" | "mjs" | "cjs" => vec!["node".into(), NODE_HEAP.into(), entry],
         "py" => vec!["python3".into(), entry],
         "rb" => vec!["ruby".into(), entry],
@@ -35,6 +40,47 @@ fn env_for(cmd: &mut Command, info: &PluginInfo, sdk: &Path) {
         cmd.env("RP_UPLOADS_DIR", app.cfg.uploads_dir()).env("RP_UPLOADS_URL", crate::media::local_uploads_url(&app));
     }
     cmd.current_dir(&info.dir).env("WP_RS_PLUGIN", &info.slug).env("WP_RS_SDK", sdk).env("WP_RS_PLUGIN_DIR", &info.dir).env("RP_PLUGIN", &info.slug).env("RP_SDK", sdk).env("RP_PLUGIN_DIR", &info.dir);
+}
+
+/// php.ini settings for plugins: OPcache keeps compiled code in memory (the persistent server)
+/// or on disk (per-call mode). The JIT stays off (plugins are string and I/O work, and it conflicts
+/// with debug extensions); `php_options = ["opcache.jit=tracing", "opcache.jit_buffer_size=32M"]`
+/// turns it on. The owner's `php_options` come last and win.
+fn php_ini(per_call: bool) -> Vec<String> {
+    let mut s: Vec<String> = [
+        "opcache.enable=1",
+        "opcache.enable_cli=1",
+        "opcache.memory_consumption=64",
+        "opcache.interned_strings_buffer=8",
+        "opcache.max_accelerated_files=10000",
+        // Edited plugin files are picked up within 2 seconds.
+        "opcache.validate_timestamps=1",
+        "opcache.revalidate_freq=2",
+        "realpath_cache_size=4096K",
+        "realpath_cache_ttl=600",
+    ]
+    .iter()
+    .map(|x| x.to_string())
+    .collect();
+    let app = crate::ai::app_ref();
+    if per_call {
+        // A new PHP process per call: keep compiled scripts on disk between them.
+        if let Some(app) = &app {
+            let dir = app.cfg.content_path().join("cache").join("php-opcache");
+            if std::fs::create_dir_all(&dir).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+                }
+                s.push(format!("opcache.file_cache={}", dir.display()));
+            }
+        }
+    }
+    if let Some(app) = app {
+        s.extend(app.cfg.php_options.iter().filter(|o| o.contains('=') && !o.contains(['\n', '\r'])).cloned());
+    }
+    s.into_iter().flat_map(|x| ["-d".to_string(), x]).collect()
 }
 
 static PHP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -90,15 +136,13 @@ pub fn php_serve_command(info: &PluginInfo) -> Option<Vec<String>> {
         "auto_prepend_file={sdk}/php/wp-plugin.php".into(),
         "-d".into(),
         "display_errors=stderr".into(),
-        // Keep compiled PHP in memory between requests when OPcache is available.
-        "-d".into(),
-        "opcache.enable_cli=1".into(),
         "-d".into(),
         PHP_MEMORY.into(),
-        "-S".into(),
-        "127.0.0.1:{port}".into(),
-        entry,
-    ])
+    ]
+    .into_iter()
+    .chain(php_ini(false))
+    .chain(["-S".into(), "127.0.0.1:{port}".into(), entry])
+    .collect())
 }
 
 pub struct StdioPlugin {

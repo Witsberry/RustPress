@@ -42,6 +42,9 @@ pub struct Config {
     /// skipping wrapper scripts that run PHP inside a container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub php_binary: Option<String>,
+    /// Extra php.ini settings for PHP plugins, applied last (they win): `["opcache.jit=off"]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub php_options: Vec<String>,
     /// A plugin service using more memory than this (MB) is restarted; 0 turns the watchdog off.
     #[serde(default = "default_plugin_memory")]
     pub plugin_memory_mb: u64,
@@ -130,6 +133,7 @@ impl Config {
                 disallow_file_edit: false,
                 plugin_timeout_secs: default_plugin_timeout(),
                 php_binary: None,
+                php_options: Vec::new(),
                 check_updates: true,
                 log_max_lines: default_log_lines(),
                 trusted_proxies: default_proxies(),
