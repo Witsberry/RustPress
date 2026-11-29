@@ -71,7 +71,7 @@ pub fn list(app: &App, user: i64) -> Vec<Value> {
             rd.flatten()
                 .filter_map(|e| serde_json::from_str::<Value>(&std::fs::read_to_string(e.path()).ok()?).ok())
                 .filter(|c| c["user"].as_i64() == Some(user))
-                .map(|c| json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "updated": c["updated"], "status": c["status"]}))
+                .map(|c| json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "updated": c["updated"], "created": c["created"], "status": c["status"], "parent": c["parent"], "running": is_running(c["id"].as_str().unwrap_or(""))}))
                 .collect()
         })
         .unwrap_or_default();

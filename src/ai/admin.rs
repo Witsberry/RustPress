@@ -35,8 +35,14 @@ const CSS: &str = r#"
 .rp-chat aside{border-right:1px solid var(--ai-line);display:flex;flex-direction:column;min-height:0;background:#fbfbfc}
 .rp-chat aside .new{padding:12px;border-bottom:1px solid var(--ai-line);display:grid;gap:8px}
 .rp-chat aside ul{list-style:none;margin:0;padding:6px;overflow:auto;flex:1}
-.rp-chat aside li a{display:block;padding:8px 10px;border-radius:6px;color:var(--ai-ink);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rp-chat aside li a.cur,.rp-chat aside li a:hover{background:#e7f0f8}
+.rp-chat aside li>div{display:flex;align-items:stretch;border-radius:6px}
+.rp-chat aside li>div:hover,.rp-chat aside li>div.row-cur{background:#e7f0f8}
+.rp-chat aside li a{flex:1;min-width:0;display:block;padding:7px 8px 7px 2px;color:var(--ai-ink);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rp-chat aside ul ul{list-style:none;margin:0 0 2px 13px;padding:0 0 0 6px;border-left:1px solid var(--ai-line)}
+.rp-chat aside .tog,.rp-chat aside .tog-sp{flex:none;width:22px;border:0;background:none;cursor:pointer;color:var(--ai-muted);font-size:11px;padding:0}
+.rp-chat aside .tog:hover{color:var(--ai-ink)}
+.rp-chat aside .live{display:inline-block;width:7px;height:7px;border-radius:50%;background:#00a32a;margin-right:6px;vertical-align:1px;animation:rpblink 1.2s steps(2) infinite}
+.rp-chat aside li.d1 a,.rp-chat aside li.d2 a,.rp-chat aside li.d3 a{font-size:12.5px}
 .rp-chat aside li small{display:block;color:var(--ai-muted);font-size:11px}
 .rp-chat main{display:flex;flex-direction:column;min-height:0;min-width:0}
 .rp-chat header{padding:10px 16px;border-bottom:1px solid var(--ai-line);display:flex;align-items:center;gap:10px;justify-content:space-between}
@@ -129,7 +135,22 @@ function diffView(diff,lang){{return '<pre class="rp-diff hljs">'+String(diff||'
 function md(t){{let h=esc(t);h=h.replace(/```([a-z0-9]*)\n?([\s\S]*?)```/g,(m,l,c)=>'<pre class="hljs rp-code"><code>'+hl(c.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&'),l)+'</code></pre>');h=h.replace(/`([^`\n]+)`/g,'<code>$1</code>');h=h.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');h=h.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]*)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');h=h.replace(/(^|\s)(https?:\/\/[^\s<]+)/g,'$1<a href="$2" target="_blank" rel="noopener">$2</a>');return h.split(/\n{{2,}}/).map(p=>p.startsWith('<pre>')?p:'<p>'+p.replace(/\n/g,'<br>')+'</p>').join('');}}
 let cur=null,seq=0,timer=null,running=false;const calls={{}};
 const params=new URLSearchParams(location.search);
-async function loadList(){{const l=await api('conversations');$('rp-convs').innerHTML=l.map(c=>'<li><a href="#" data-id="'+esc(c.id)+'" class="'+(c.id===cur?'cur':'')+'">'+esc(c.title)+'<small>'+esc(c.agent_name||'')+' · '+esc((c.updated||'').replace('T',' ').slice(0,16))+'</small></a></li>').join('')||'<li style="padding:10px;color:#646970">No chats yet.</li>';}}
+// Chats nest: a teammate's chat sits under the chat that asked for it (any depth), oldest first;
+// top-level chats are newest first. Groups remember whether they are open.
+let openGroups={{}};try{{openGroups=JSON.parse(localStorage.getItem('rp-ai-open')||'{{}}');}}catch(_){{}}
+function saveOpen(){{try{{localStorage.setItem('rp-ai-open',JSON.stringify(openGroups));}}catch(_){{}}}}
+let lastList=[];
+function ancestorsOf(id,byId){{const out=[];let c=byId[id];while(c&&c.parent&&byId[c.parent]){{out.push(c.parent);c=byId[c.parent];}}return out;}}
+function renderList(l){{const byId={{}};l.forEach(c=>byId[c.id]=c);const kids={{}};l.forEach(c=>{{if(c.parent&&byId[c.parent])(kids[c.parent]=kids[c.parent]||[]).push(c);}});
+ Object.values(kids).forEach(a=>a.sort((x,y)=>(x.created||'').localeCompare(y.created||'')));
+ if(cur)ancestorsOf(cur,byId).forEach(a=>openGroups[a]=true);
+ const ago=t=>esc((t||'').replace('T',' ').slice(0,16));
+ const row=(c,d)=>{{const k=kids[c.id]||[];const open=!!openGroups[c.id];const live=c.running?'<span class="live" title="Working"></span>':'';
+  let h='<li class="d'+Math.min(d,3)+'"><div class="row-'+(c.id===cur?'cur':'x')+'">'+(k.length?'<button type="button" class="tog" data-tog="'+esc(c.id)+'" aria-expanded="'+open+'" aria-label="'+(open?'Hide':'Show')+' teammate chats">'+(open?'▾':'▸')+'</button>':'<span class="tog-sp"></span>')+'<a href="#" data-id="'+esc(c.id)+'">'+live+esc(d?c.title.replace(/^↳\s*/,''):c.title)+'<small>'+esc(c.agent_name||'')+(k.length?' · '+k.length+' teammate'+(k.length>1?'s':''):'')+' · '+ago(c.updated)+'</small></a></div>';
+  if(k.length&&open)h+='<ul>'+k.map(x=>row(x,d+1)).join('')+'</ul>';return h+'</li>';}};
+ const top=l.filter(c=>!c.parent||!byId[c.parent]).sort((a,b)=>(b.updated||'').localeCompare(a.updated||''));
+ $('rp-convs').innerHTML=top.map(c=>row(c,0)).join('')||'<li style="padding:10px;color:#646970">No chats yet.</li>';}}
+async function loadList(){{lastList=await api('conversations');renderList(lastList);}}
 function add(html){{const log=$('rp-log');const w=log.querySelector('.welcome');if(w)w.remove();const t=log.querySelector('.typing');log.insertAdjacentHTML('beforeend',html);if(t)log.appendChild(t);log.scrollTop=log.scrollHeight;}}
 function summarize(name,a){{a=a||{{}};const k=a.path?(a.project?a.project+' ':'')+a.path:(a.project||a.slug||a.title||a.id||a.topic||a.import||'');return esc(name)+(k?' <span>'+esc(k)+'</span>':'');}}
 // Browser notifications when this tab is in the background.
@@ -149,7 +170,7 @@ function render(e){{const d=e.data||{{}};
   else add('<div class="change" id="chg-'+esc(id)+'"><div class="t">Needs your approval: '+esc(e.text)+'</div><div class="row"><span class="state">'+badge(d.status||'pending')+'</span>'+(d.status==='pending'||!d.status?'<button class="button button-primary" type="button" data-act="review" data-id="'+esc(id)+'">Review &amp; approve</button><button class="button" type="button" data-act="reject" data-id="'+esc(id)+'">Reject</button>':'')+'</div></div>');}}
  else if(e.kind==='question'){{const opts=(d.options||[]).length===0?'<div style="color:#646970">Type your answer below.</div>':(d.options||[]).map(o=>'<button type="button" class="button'+(o.recommended?' button-primary':'')+'" data-answer="'+esc(o.label)+'">'+esc(o.label)+(o.recommended?' · Recommended':'')+'</button>'+(o.description?'<div style="color:#646970;font-size:12px;margin:2px 0 6px">'+esc(o.description)+'</div>':'')).join('');add('<div class="change"><div class="t">'+esc(e.text)+'</div><div style="display:grid;gap:4px;justify-items:start">'+opts+'</div><div style="color:#646970;font-size:12px">Or type your own answer below.</div></div>');}}
  else if(e.kind==='file')add('<details class="rp-file"><summary><b>'+esc(e.text)+'</b> <span class="plus">+'+(d.added||0)+'</span> <span class="minus">−'+(d.removed||0)+'</span></summary>'+diffView(d.diff,langOf(d.path))+'</details>');
- else if(e.kind==='delegate')add('<div class="notice-line">↳ '+esc(e.text)+': <i>'+esc((d.task||'').slice(0,120))+'</i> · <a href="?chat='+esc(d.child)+'">watch</a></div>');
+ else if(e.kind==='delegate')add('<div class="notice-line">↳ '+esc(e.text)+': <i>'+esc((d.task||'').slice(0,120))+'</i> · <a href="?chat='+esc(d.child)+'" data-open="'+esc(d.child)+'">open</a></div>');
  else if(e.kind==='error')add('<div class="notice-line err">'+esc(e.text)+'</div>');
  else if(e.kind==='status')add('<div class="notice-line">'+esc(e.text)+'</div>');}}
 function badge(st){{const m={{pending:'warn',applied:'ok',rejected:'bad',failed:'bad',rolled_back:'bad'}};return '<span class="chip '+(m[st]||'')+'">'+esc((st||'pending').replace('_',' '))+'</span>';}}
@@ -157,18 +178,19 @@ function showDraft(t){{const log=$('rp-log');let d=log.querySelector('.draft');i
 let runStart=0;
 function setRunning(r,act){{if(r&&!running)runStart=Date.now();running=r;$('rp-stop').hidden=!r;$('rp-send').disabled=r;const log=$('rp-log');let t=log.querySelector('.typing');if(r&&!t){{log.insertAdjacentHTML('beforeend','<div class="typing"><span class="spin"></span><span class="act"></span><span class="secs"></span></div>');t=log.querySelector('.typing');}}if(!r&&t)t.remove();if(r&&t){{if(act!==undefined)t.querySelector('.act').textContent=act||'Starting…';t.querySelector('.secs').textContent=' · '+Math.round((Date.now()-runStart)/1000)+'s';}}}}
 async function poll(){{if(!cur)return;clearTimeout(timer);try{{const c=await api('conversations/'+cur+'?after='+seq);live=true;if(running&&!c.running)ping('Agent finished',(c.title||'')+' — '+((c.events||[]).filter(e=>e.kind==='assistant').map(e=>e.text).pop()||'Done.'));(c.events||[]).forEach(e=>{{if(e.kind==='assistant'){{const dr=$('rp-log').querySelector('.draft');if(dr)dr.remove();}}render(e);seq=Math.max(seq,e.seq);}});showDraft(c.running?c.draft:'');setRunning(c.running,c.activity);if(c.tokens){{$('rp-tokens').hidden=false;$('rp-tokens').textContent=Number(c.tokens).toLocaleString()+' tokens'+(c.tokens_cached?' · '+Math.round(100*c.tokens_cached/Math.max(c.tokens,1))+'% cached':'');}}if(!c.running&&c.status!=='running')loadList();}}catch(err){{}}timer=setTimeout(poll,running?500:6000);}}
-async function open(id){{cur=id;seq=0;live=false;$('rp-log').innerHTML='';const c=await api('conversations/'+id);$('rp-title').textContent=c.title;$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{render(e);seq=Math.max(seq,e.seq);}});setRunning(c.running);loadList();poll();}}
+async function open(id){{cur=id;seq=0;live=false;$('rp-log').innerHTML='';const c=await api('conversations/'+id);$('rp-title').innerHTML=(c.parent&&c.parent_title?'<a href="#" data-open="'+esc(c.parent)+'" style="font-weight:400;color:#646970;text-decoration:none">'+esc(c.parent_title)+'</a> <span style="color:#a7aaad">›</span> ':'')+esc(String(c.title||'').replace(/^↳\s*/,''));$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{render(e);seq=Math.max(seq,e.seq);}});setRunning(c.running);loadList();poll();}}
 async function newChat(){{const c=await api('conversations',{{method:'POST',json:{{agent:$('rp-agent').value}}}});await open(c.id);$('rp-text').focus();}}
 async function send(text){{if(!text.trim())return;if(!cur)await newChat();$('rp-text').value='';try{{await api('conversations/'+cur+'/messages',{{method:'POST',json:{{text}}}});setRunning(true);poll();}}catch(err){{add('<div class="notice-line err">'+esc(err.message)+'</div>');}}}}
 $('rp-new').onclick=newChat;
+$('rp-title').onclick=e=>{{const a=e.target.closest('[data-open]');if(a){{e.preventDefault();open(a.dataset.open);}}}};
 notifyLabel();
 $('rp-notify').onclick=async()=>{{if(!window.Notification){{alertLine(new Error('This browser does not support notifications.'));return;}}if(notifyOn()){{try{{localStorage.setItem('rp-notify','0');}}catch(_){{}}notifyLabel();return;}}const p=await Notification.requestPermission();if(p==='granted'){{try{{localStorage.setItem('rp-notify','1');}}catch(_){{}}}}else alertLine(new Error('Notifications are blocked for this site in your browser settings.'));notifyLabel();}};
 $('rp-form').onsubmit=e=>{{e.preventDefault();send($('rp-text').value);}};
 $('rp-text').onkeydown=e=>{{if(e.key==='Enter'&&!e.shiftKey){{e.preventDefault();send($('rp-text').value);}}}};
 $('rp-stop').onclick=()=>cur&&api('conversations/'+cur+'/stop',{{method:'POST'}});
 $('rp-del').onclick=async()=>{{if(!cur)return;await api('conversations/'+cur,{{method:'DELETE'}});cur=null;location.href=location.pathname;}};
-$('rp-convs').onclick=e=>{{const a=e.target.closest('a[data-id]');if(a){{e.preventDefault();open(a.dataset.id);}}}};
-$('rp-log').addEventListener('click',async e=>{{const s=e.target.closest('.sugg button');if(s){{send(s.textContent);return;}}
+$('rp-convs').onclick=e=>{{const t=e.target.closest('[data-tog]');if(t){{const id=t.dataset.tog;openGroups[id]=!openGroups[id];saveOpen();renderList(lastList);return;}}const a=e.target.closest('a[data-id]');if(a){{e.preventDefault();open(a.dataset.id);}}}};
+$('rp-log').addEventListener('click',async e=>{{const o=e.target.closest('[data-open]');if(o){{e.preventDefault();open(o.dataset.open);return;}}const s=e.target.closest('.sugg button');if(s){{send(s.textContent);return;}}
  const ans=e.target.closest('[data-answer]');if(ans){{ans.closest('.change').querySelectorAll('[data-answer]').forEach(b=>b.disabled=true);send(ans.dataset.answer);return;}}
  const b=e.target.closest('[data-act]');if(b){{const id=b.dataset.id;if(b.dataset.act==='review')review(id);else{{await api('changes/'+id+'/reject',{{method:'POST'}});poll();}}return;}}
  const rb=e.target.closest('[data-rb]');if(rb){{rb.disabled=true;try{{await api('changes/'+rb.dataset.rb+'/rollback',{{method:'POST'}});}}catch(err){{alertLine(err);}}poll();}}}});

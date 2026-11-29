@@ -4,7 +4,7 @@
 use crate::ai::{agent, changes, workspace};
 use crate::app::{current_user_id, App};
 use crate::rest::{err, forbidden, no_route, ok, RestReq, Result};
-use serde_json::json;
+use serde_json::{json, Value};
 
 pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
     if !app.current_user_can("manage_options") {
@@ -27,7 +27,7 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             let c = own(id)?;
             let after = r.i("after").unwrap_or(0);
             let events: Vec<_> = c["events"].as_array().into_iter().flatten().filter(|e| e["seq"].as_i64().unwrap_or(0) > after).cloned().collect();
-            ok(json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "tokens_cached": c["tokens_cached"], "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events}))
+            ok(json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "tokens_cached": c["tokens_cached"], "parent": c["parent"], "parent_title": c["parent"].as_str().filter(|p| !p.is_empty()).and_then(|p| agent::load(app, p)).map(|p| p["title"].clone()).unwrap_or(Value::Null), "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events}))
         }
         ("DELETE", ["conversations", id]) => {
             own(id)?;
