@@ -374,7 +374,9 @@ function add_option( $name, $value = '' ) {
 	return false === get_option( $name, false ) ? update_option( $name, $value ) : false;
 }
 function delete_option( $name ) {
-	return update_option( $name, '' );
+	unset( $GLOBALS['__wprs']['options'][ $name ] );
+	$r = __wprs_host( array( 'op' => 'delete_option', 'name' => $name ) );
+	return ! empty( $r['ok'] );
 }
 
 function get_posts( $args = array() ) {

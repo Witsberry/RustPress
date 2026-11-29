@@ -146,7 +146,7 @@ extern "C" {
     fn log(ptr: i32, len: i32);
 }
 
-/// Run a host operation: get_option, update_option, rest, apply_filters, do_action, log.
+/// Run a host operation: get_option, update_option, delete_option, rest, apply_filters, do_action, log.
 pub fn host(op: Value) -> Value {
     #[cfg(target_arch = "wasm32")]
     unsafe {

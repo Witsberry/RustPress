@@ -584,6 +584,14 @@ pub fn host_op(app: &App, slug: &str, op: &Value) -> Value {
             app.update_option(n, &v);
             json!({"ok": true})
         }
+        "delete_option" => {
+            let n = op["name"].as_str().unwrap_or("");
+            if !permissions::option_allowed(&perms, slug, n, true) {
+                return json!({"error": permissions::denied(slug, "options", &format!("delete the option “{n}”"))});
+            }
+            app.delete_option(n);
+            json!({"ok": true})
+        }
         "mail" => {
             if !permissions::has(&perms, "mail") {
                 return json!({"ok": false, "error": permissions::denied(slug, "mail", "send email")});

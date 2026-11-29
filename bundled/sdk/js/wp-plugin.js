@@ -127,6 +127,7 @@ module.exports = function createPlugin() {
     api: async (method, path, body) => { const r = await host({ op: 'rest', method, path, body }); return r && r.data; },
     getOption: async (name) => { const r = await host({ op: 'get_option', name }); return r && r.value; },
     updateOption: async (name, value) => host({ op: 'update_option', name, value }),
+    deleteOption: async (name) => host({ op: 'delete_option', name }),
     log: (message) => host({ op: 'log', message: String(message) }),
     // Email through the site (needs the "mail" permission); queued and retried in the background.
     sendMail: async (to, subject, message, replyTo) => { const r = await host({ op: 'mail', to: Array.isArray(to) ? to.join(',') : to, subject, message, reply_to: replyTo }); return !!(r && r.ok); },

@@ -116,6 +116,16 @@ def get_option(name):
     return r and r.get("value")
 
 
+def update_option(name, value):
+    r = host({"op": "update_option", "name": name, "value": value if isinstance(value, str) else json.dumps(value)})
+    return bool(r and r.get("ok"))
+
+
+def delete_option(name):
+    r = host({"op": "delete_option", "name": name})
+    return bool(r and r.get("ok"))
+
+
 def _describe():
     decl = lambda t: [{"hook": f["hook"], "priority": f["priority"], "accepted_args": f["args"]} for f in _state["filters"] if f["type"] == t]
     return {"filters": decl("filter"), "actions": decl("action"), "shortcodes": list(_state["shortcodes"]),
