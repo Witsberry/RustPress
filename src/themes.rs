@@ -7,7 +7,6 @@
 
 use crate::app::App;
 use crate::hooks;
-use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -26,8 +25,7 @@ pub struct ThemeInfo {
 }
 
 fn header(text: &str, name: &str) -> String {
-    let re = Regex::new(&format!(r"(?mi)^[ \t/*#@]*{}:(.*)$", regex::escape(name))).unwrap();
-    re.captures(text).map(|c| c[1].trim().to_string()).unwrap_or_default()
+    crate::util::header_field(text, name).unwrap_or_default()
 }
 
 fn read_theme(dir: PathBuf, slug: String) -> Option<ThemeInfo> {
@@ -48,7 +46,26 @@ fn read_theme(dir: PathBuf, slug: String) -> Option<ThemeInfo> {
     }, converted: header(head, "RustPress Converted"), dir })
 }
 
+thread_local! {
+    /// The theme list, read once per request (pages ask for the active theme many times).
+    static LIST: std::cell::RefCell<Option<(std::time::Instant, Vec<ThemeInfo>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Forget the cached theme list (at the start of each request, and after installing or deleting).
+pub fn forget_list() {
+    LIST.with(|l| *l.borrow_mut() = None);
+}
+
 pub fn list(app: &App) -> Vec<ThemeInfo> {
+    if let Some(v) = LIST.with(|l| l.borrow().as_ref().filter(|(t, _)| t.elapsed() < std::time::Duration::from_secs(2)).map(|(_, v)| v.clone())) {
+        return v;
+    }
+    let v = read_list(app);
+    LIST.with(|l| *l.borrow_mut() = Some((std::time::Instant::now(), v.clone())));
+    v
+}
+
+fn read_list(app: &App) -> Vec<ThemeInfo> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir(app.cfg.themes_dir()) else { return out };
     for e in rd.flatten() {
@@ -348,6 +365,7 @@ pub fn install_upload_opts(app: &App, filename: &str, data: &[u8], replace: bool
     let _ = std::fs::remove_dir_all(&staging);
     if let Ok(i) = &result {
         crate::hooks::do_action(app, "upgrader_process_complete", &[json!({"type": "theme", "action": if i.replaced { "update" } else { "install" }, "themes": [i.slug]})]);
+        forget_list();
         app.log(&format!("theme {} installed from upload", i.slug));
     }
     result
@@ -379,6 +397,7 @@ pub fn delete(app: &App, slug: &str) -> Result<(), String> {
     record.insert(format!("!deleted/{slug}"), json!(true));
     let _ = std::fs::write(&record_path, serde_json::to_string_pretty(&Value::Object(record)).unwrap_or_default());
     hooks::do_action(app, "deleted_theme", &[json!(slug)]);
+    forget_list();
     app.log(&format!("theme {slug} deleted"));
     Ok(())
 }

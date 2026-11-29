@@ -577,10 +577,7 @@ pub fn php_header_manifest(file: &Path) -> Option<Manifest> {
 
 pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
     let head = String::from_utf8_lossy(&text[..text.len().min(8192)]).to_string();
-    let field = |name: &str| -> String {
-        let re = Regex::new(&format!(r"(?mi)^[ \t/*#@]*{}:(.*)$", regex::escape(name))).unwrap();
-        re.captures(&head).map(|c| c[1].trim().trim_end_matches("*/").trim().to_string()).unwrap_or_default()
-    };
+    let field = |name: &str| -> String { crate::util::header_field(&head, name).map(|v| v.trim_end_matches("*/").trim().to_string()).unwrap_or_default() };
     let name = field("Plugin Name");
     if name.is_empty() {
         return None;
@@ -597,7 +594,7 @@ pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
         url: None,
         serve: None,
         requires: field("Requires Plugins").split(',').map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
-        permissions: if Regex::new(r"(?mi)^[ \t/*#@]*Permissions:").unwrap().is_match(&head) {
+        permissions: if crate::util::header_field(&head, "Permissions").is_some() {
             // Declared (possibly empty, or "none"): only what is listed.
             Some(field("Permissions").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty() && x != "none").collect())
         } else {

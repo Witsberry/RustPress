@@ -158,7 +158,7 @@ impl App {
         if id <= 0 {
             return None;
         }
-        self.db.row(&format!("SELECT {COLS} FROM {{users}} WHERE ID=?1"), &params![id]).map(|r| row(&r))
+        crate::reqcache::user(id, || self.db.row(&format!("SELECT {COLS} FROM {{users}} WHERE ID=?1"), &params![id]).map(|r| row(&r)))
     }
 
     pub fn get_user_by(&self, field: &str, value: &str) -> Option<User> {

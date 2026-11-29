@@ -26,8 +26,7 @@ static LAST_CHECK: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(||
 pub fn input(dir: &Path) -> Option<PathBuf> {
     let css = std::fs::read_to_string(dir.join("style.css")).ok()?;
     let head = &css[..css.len().min(4096)];
-    let re = regex::Regex::new(r"(?mi)^[ \t/*#@]*Tailwind:(.*)$").ok()?;
-    let v = re.captures(head)?[1].trim().to_string();
+    let v = crate::util::header_field(head, "Tailwind")?;
     let rel = if v.is_empty() || v.eq_ignore_ascii_case("yes") || v.eq_ignore_ascii_case("true") { "tailwind.css".to_string() } else { v };
     // Only a .css file inside the theme (every .css file is checked before a build).
     if !rel.to_ascii_lowercase().ends_with(".css") {

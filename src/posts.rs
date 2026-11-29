@@ -142,7 +142,7 @@ impl App {
         if id <= 0 {
             return None;
         }
-        self.db.row(&format!("SELECT {COLS} FROM {{posts}} WHERE ID=?1"), &params![id]).map(|r| row(&r))
+        crate::reqcache::post(id, || self.db.row(&format!("SELECT {COLS} FROM {{posts}} WHERE ID=?1"), &params![id]).map(|r| row(&r)))
     }
 
     pub fn get_post_by_name(&self, name: &str, post_type: &str) -> Option<Post> {

@@ -227,10 +227,12 @@ impl App {
     }
 
     pub fn object_terms(&self, object_id: i64, taxonomy: &str) -> Vec<Term> {
-        self.term_query(
-            &format!("{SELECT} JOIN {{term_relationships}} tr ON tr.term_taxonomy_id=tt.term_taxonomy_id WHERE tr.object_id=?1 AND tt.taxonomy=?2 ORDER BY t.name"),
-            &params![object_id, taxonomy],
-        )
+        crate::reqcache::terms(object_id, taxonomy, || {
+            self.term_query(
+                &format!("{SELECT} JOIN {{term_relationships}} tr ON tr.term_taxonomy_id=tt.term_taxonomy_id WHERE tr.object_id=?1 AND tt.taxonomy=?2 ORDER BY t.name"),
+                &params![object_id, taxonomy],
+            )
+        })
     }
 
     pub fn object_tt_ids(&self, object_id: i64) -> Vec<i64> {

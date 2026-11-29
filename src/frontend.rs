@@ -159,10 +159,16 @@ pub fn resolve(app: &App, req: &Req) -> Resolved {
     Resolved { view: View::NotFound, paged, feed }
 }
 
-fn match_structure(app: &App, structure: &str, path: &str) -> Option<Post> {
+/// The permalink structure as a regex and its tag names (compiled once per structure).
+fn structure_regex(structure: &str) -> Option<(Regex, Vec<&'static str>)> {
+    static CACHE: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, (Regex, Vec<&'static str>)>>> = std::sync::LazyLock::new(Default::default);
+    if let Some(hit) = CACHE.lock().get(structure) {
+        return Some(hit.clone());
+    }
+    static TAG: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"%([a-z_]+)%").unwrap());
     let mut re = String::from("^");
     let mut names = Vec::new();
-    let tag = Regex::new(r"%([a-z_]+)%").unwrap();
+    let tag = &*TAG;
     let mut last = 0;
     for c in tag.captures_iter(structure) {
         let m = c.get(0).unwrap();
@@ -184,7 +190,18 @@ fn match_structure(app: &App, structure: &str, path: &str) -> Option<Post> {
     }
     re.push_str(&regex::escape(structure[last..].trim_end_matches('/')));
     re.push_str("/?$");
-    let caps = Regex::new(&re).ok()?.captures(path)?;
+    let compiled = (Regex::new(&re).ok()?, names);
+    let mut c = CACHE.lock();
+    if c.len() > 32 {
+        c.clear();
+    }
+    c.insert(structure.to_string(), compiled.clone());
+    Some(compiled)
+}
+
+fn match_structure(app: &App, structure: &str, path: &str) -> Option<Post> {
+    let (re, names) = structure_regex(structure)?;
+    let caps = re.captures(path)?;
     let get = |n: &str| names.iter().position(|x| *x == n).and_then(|i| caps.get(i + 1)).map(|m| m.as_str().to_string());
     let post = if let Some(id) = get("post_id") {
         app.get_post(id.parse().ok()?)

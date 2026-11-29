@@ -173,6 +173,7 @@ pub struct App {
     pub registry: RwLock<Registry>,
     pub plugins: PluginManager,
     options: RwLock<Option<HashMap<String, String>>>,
+    installed: std::sync::atomic::AtomicBool,
 }
 
 pub type AppRef = Arc<App>;
@@ -228,7 +229,7 @@ impl App {
             }
         }
         let plugins = PluginManager::new(&cfg);
-        let app = Arc::new(App { cfg, db, hooks: Hooks::default(), registry: RwLock::new(Registry::default()), plugins, options: RwLock::new(None) });
+        let app = Arc::new(App { cfg, db, hooks: Hooks::default(), registry: RwLock::new(Registry::default()), plugins, options: RwLock::new(None), installed: Default::default() });
         crate::defaults::register_core(&app);
         crate::plugins::ensure_bundled(&app);
         if app.is_installed() {
@@ -247,7 +248,16 @@ impl App {
     }
 
     pub fn is_installed(&self) -> bool {
-        self.db.table_exists("options") && self.db.table_exists("users") && self.db.query_i64("SELECT COUNT(*) FROM {users}", &[]) > 0
+        // Once installed, a site stays installed for the life of the process (a database switch
+        // restarts it), so this is only checked until it's true.
+        if self.installed.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        let yes = self.db.table_exists("options") && self.db.table_exists("users") && self.db.query_i64("SELECT COUNT(*) FROM {users}", &[]) > 0;
+        if yes {
+            self.installed.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        yes
     }
 
     /// Write to the site log (Tools › Logs); level and source are worked out from the message.

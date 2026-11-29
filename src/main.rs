@@ -69,6 +69,7 @@ mod update;
 mod housekeeping;
 mod logs;
 mod throttle;
+mod reqcache;
 
 use std::path::PathBuf;
 

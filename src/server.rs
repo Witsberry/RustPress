@@ -14,6 +14,10 @@ const MAX_ANON_BODY: usize = 8 << 20;
 
 /// Route one request. Runs on a worker thread; everything inside is synchronous.
 pub fn dispatch(app: &App, req: Req) -> Resp {
+    crate::themes::forget_list();
+    crate::reqcache::begin();
+    let started = std::time::Instant::now();
+    let _ = crate::db::take_stats();
     let (uid, token) = if app.is_installed() { app.validate_cookie(&req).unwrap_or((0, String::new())) } else { (0, String::new()) };
     set_ctx(RequestCtx { user_id: uid, is_admin: req.path.starts_with(crate::routes::ADMIN), export: false, plugin: None, safe: false });
     if uid > 0 && req.cookie(crate::safe_mode::COOKIE).is_some_and(|v| v == "1") && app.current_user_can("manage_options") {
@@ -75,8 +79,21 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
             resp = resp.header("Content-Security-Policy", "frame-ancestors 'self'");
         }
     }
+    // How long the page took and how much of it was the database, for administrators (or with
+    // debug on): browsers show it under DevTools › Network › Timing.
+    let resp = if app.cfg.debug || (current_user_id_now() > 0 && app.current_user_can("manage_options")) {
+        let (n, db) = crate::db::take_stats();
+        resp.header("Server-Timing", &format!("db;desc=\"{n} queries\";dur={:.1}, app;dur={:.1}", db.as_secs_f64() * 1000.0, started.elapsed().as_secs_f64() * 1000.0))
+    } else {
+        resp
+    };
     set_ctx(RequestCtx::default());
+    crate::reqcache::end();
     resp
+}
+
+fn current_user_id_now() -> i64 {
+    crate::app::current_user_id()
 }
 
 async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request) -> Response {

@@ -145,6 +145,41 @@ enum Backend {
     Postgres { url: String, pool: Mutex<Vec<postgres::Client>> },
 }
 
+thread_local! {
+    /// Queries and time spent in the database during the current request (for Server-Timing).
+    static STATS: std::cell::Cell<(u32, std::time::Duration)> = const { std::cell::Cell::new((0, std::time::Duration::ZERO)) };
+}
+
+struct QueryTimer(std::time::Instant);
+
+impl QueryTimer {
+    fn start() -> Self {
+        QueryTimer(std::time::Instant::now())
+    }
+}
+
+/// RP_LOG_QUERIES=1 prints every query with its time (to standard error), for finding slow or
+/// repeated queries.
+fn log_queries() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RP_LOG_QUERIES").is_some_and(|v| v == "1"))
+}
+
+impl Drop for QueryTimer {
+    fn drop(&mut self) {
+        let took = self.0.elapsed();
+        STATS.with(|s| {
+            let (n, d) = s.get();
+            s.set((n + 1, d + took));
+        });
+    }
+}
+
+/// Reset and read this thread's query statistics (one request runs on one thread).
+pub fn take_stats() -> (u32, std::time::Duration) {
+    STATS.with(|s| s.replace((0, std::time::Duration::ZERO)))
+}
+
 pub struct Db {
     backend: Backend,
     pub dialect: Dialect,
@@ -368,6 +403,10 @@ impl Db {
 
     /// Like `try_rows`, logging failures and returning no rows.
     pub fn rows(&self, q: &str, params: &[Val]) -> Vec<Row> {
+        let _t = QueryTimer::start();
+        if log_queries() {
+            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>());
+        }
         self.try_rows(q, params).unwrap_or_else(|e| {
             crate::logs::error("database", &e);
             Vec::new()
@@ -380,6 +419,11 @@ impl Db {
 
     /// Run a statement; returns the number of affected rows.
     pub fn execute(&self, q: &str, params: &[Val]) -> Result<u64, String> {
+        let _t = QueryTimer::start();
+        crate::reqcache::invalidate(); // a write: cached reads may be stale
+        if log_queries() {
+            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>());
+        }
         let (sql, params) = self.translate(q, params);
         let r = match &self.backend {
             Backend::Sqlite { .. } => self.with_sqlite(|c| c.execute(&sql, rusqlite::params_from_iter(params.iter())).map(|n| n as u64).map_err(|e| format!("{e} in {sql}"))),
@@ -403,6 +447,11 @@ impl Db {
 
     /// Run an INSERT; returns the new row's id.
     pub fn insert(&self, q: &str, params: &[Val]) -> Result<i64, String> {
+        let _t = QueryTimer::start();
+        crate::reqcache::invalidate();
+        if log_queries() {
+            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>());
+        }
         match &self.backend {
             Backend::Sqlite { .. } => {
                 let (sql, params) = self.translate(q, params);

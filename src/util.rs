@@ -659,3 +659,16 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     }
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
+
+/// A `Name: value` field in a file header (style.css, a plugin's PHP file), like WordPress's
+/// get_file_data(): case-insensitive, after leading spaces, `*`, `/`, `#` or `@`. A plain scan,
+/// no regex, because it runs for every installed theme on every page.
+pub fn header_field(text: &str, name: &str) -> Option<String> {
+    for line in text.lines() {
+        let l = line.trim_start_matches([' ', '\t', '/', '*', '#', '@']);
+        if l.len() > name.len() && l.as_bytes()[name.len()] == b':' && l[..name.len()].eq_ignore_ascii_case(name) {
+            return Some(l[name.len() + 1..].trim().to_string());
+        }
+    }
+    None
+}
