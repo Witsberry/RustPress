@@ -3,6 +3,11 @@
 //! Used by command-line agents (Claude Code) started from a chat (`--conversation ID`), and by any
 //! MCP client on the server (`--user ID [--abilities site,content,code,deploy]`). The same guard
 //! rails apply: abilities, administrator check, workspace-only writes, approvals for live changes.
+//!
+//! The same server answers over HTTP at `POST /rp-json/rp/v1/ai/mcp` for AI apps elsewhere
+//! (authenticated with an administrator's application password; `?abilities=content,site`).
+//! Tools that plugins register (`rp_register_ai_tool`, `wp.registerAiTool`) are listed with the
+//! core's, so a shop plugin can let agents create products.
 
 use crate::ai::tools::{self, RunCtx};
 use crate::app::App;
@@ -34,33 +39,39 @@ pub fn serve(app: &App, conversation: Option<String>, user: Option<i64>, abiliti
             let _ = writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}));
             continue;
         };
-        let Some(id) = req.get("id").cloned() else { continue }; // notification
-        let method = req["method"].as_str().unwrap_or("");
-        let result: Result<Value, (i64, String)> = match method {
-            "initialize" => Ok(json!({
-                "protocolVersion": req.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "rustpress", "version": crate::app::VERSION},
-                "instructions": "Tools for working on this RustPress site. Writes go to the agent workspace; live changes are proposals the site owner approves."
-            })),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({"tools": tools::for_abilities(&rc.abilities).iter().map(|t| json!({"name": t.name, "description": t.description, "inputSchema": (t.schema)()})).collect::<Vec<_>>()})),
-            "tools/call" => {
-                let name = req.pointer("/params/name").and_then(|n| n.as_str()).unwrap_or("");
-                let args = req.pointer("/params/arguments").cloned().unwrap_or(json!({}));
-                match tools::execute(app, &rc, name, &args) {
-                    Ok(t) => Ok(json!({"content": [{"type": "text", "text": t}], "isError": false})),
-                    Err(e) => Ok(json!({"content": [{"type": "text", "text": e}], "isError": true})),
-                }
-            }
-            _ => Err((-32601, format!("Method not found: {method}"))),
-        };
-        let resp = match result {
-            Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
-            Err((code, msg)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}}),
-        };
+        let Some(resp) = handle(app, &rc, &req) else { continue }; // notification
         let _ = writeln!(out, "{resp}");
         let _ = out.flush();
     }
     Ok(())
+}
+
+/// Answer one JSON-RPC message (None for notifications). Shared by stdio and HTTP.
+pub fn handle(app: &App, rc: &RunCtx, req: &Value) -> Option<Value> {
+    let id = req.get("id").cloned()?; // notifications get no reply
+    let method = req["method"].as_str().unwrap_or("");
+    let result: Result<Value, (i64, String)> = match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": req.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "rustpress", "version": crate::app::VERSION},
+            "instructions": "Tools for working on this RustPress site. Writes go to the agent workspace; live changes are proposals the site owner approves."
+        })),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({"tools": tools::definitions(app, &rc.abilities).into_iter().map(|t| json!({"name": t["name"], "description": t["description"], "inputSchema": t["schema"]})).collect::<Vec<_>>()})),
+        "tools/call" => {
+            let name = req.pointer("/params/name").and_then(|n| n.as_str()).unwrap_or("");
+            let args = req.pointer("/params/arguments").cloned().unwrap_or(json!({}));
+            match tools::execute(app, &rc, name, &args) {
+                Ok(t) => Ok(json!({"content": [{"type": "text", "text": t}], "isError": false})),
+                Err(e) => Ok(json!({"content": [{"type": "text", "text": e}], "isError": true})),
+            }
+        }
+        _ => Err((-32601, format!("Method not found: {method}"))),
+    };
+    let resp = match result {
+        Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+        Err((code, msg)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}}),
+    };
+    Some(resp)
 }

@@ -20,6 +20,16 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
         Ok(c)
     };
     match (r.method.as_str(), seg) {
+        // MCP over HTTP (JSON responses; one message per request).
+        ("POST", ["mcp"]) => {
+            let abilities: Vec<String> = r.s("abilities").or_else(|| r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("x-rp-abilities")).map(|(_, v)| v.clone())).unwrap_or_else(|| "content".into()).split(',').map(|s| s.trim().to_string()).filter(|s| ["site", "content", "code", "deploy"].contains(&s.as_str())).collect();
+            let rc = crate::ai::tools::RunCtx { user: uid, agent: "mcp-http".into(), abilities, conversation: String::new() };
+            let msg = Value::Object(r.params.iter().filter(|(k, _)| ["jsonrpc", "id", "method", "params"].contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect());
+            match crate::ai::mcp::handle(app, &rc, &msg) {
+                Some(resp) => ok(resp),
+                None => Ok(crate::rest::Out { status: 202, data: Value::Null, headers: vec![] }),
+            }
+        }
         ("GET", ["agents"]) => ok(json!(crate::ai::agents(app).iter().map(|a| json!({"id": a.id, "name": a.name, "description": a.description, "model": a.model})).collect::<Vec<_>>())),
         ("GET", ["conversations"]) => ok(json!(agent::list(app, uid))),
         ("POST", ["conversations"]) => ok(agent::create(app, uid, &r.s("agent").unwrap_or_default()).map_err(bad)?),
