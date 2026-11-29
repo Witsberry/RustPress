@@ -353,7 +353,7 @@ fn main() {
         "mcp" => {
             // MCP server over stdio for command-line agents and other MCP clients.
             let user = flag(&args, "--user").and_then(|u| u.parse().ok());
-            ai::init(&app);
+            ai::set_app(&app);
             if let Err(e) = ai::mcp::serve(&app, flag(&args, "--conversation"), user, flag(&args, "--abilities")) {
                 fail(&e);
             }

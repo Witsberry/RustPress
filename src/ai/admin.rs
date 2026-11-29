@@ -227,7 +227,7 @@ loadList().then(()=>{{const c=params.get('chat');if(c)open(c);}});
         changes_url = esc_attr(&s.url("ai/changes")),
         agents_url = esc_attr(&s.url("ai/agents")),
         pending_badge = if pending > 0 { format!(" <span class=\"chip warn\">{pending}</span>") } else { String::new() },
-        preview_js = serde_json::to_string(&s.url("ai/preview?project=")).unwrap_or_default().replace("</", "<\\/"),
+        preview_js = serde_json::to_string(&s.url(&format!("ai/preview?_wpnonce={}&project=", s.nonce("rp-ai-preview")))).unwrap_or_default().replace("</", "<\\/"),
         hljs_css = crate::admin::HLJS_CSS,
         hljs_url = esc_attr(&s.url("js/highlight.js")),
     );
@@ -374,7 +374,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
 
     // Detected command-line agents.
     let clis = ai::detect_clis();
-    for (cli_name, kind, note) in [("Claude Code", "claude-cli", ""), ("Gemini CLI", "gemini-cli", " (beta)"), ("Codex CLI", "codex-cli", " (beta)")] {
+    for (cli_name, kind, note) in [("Claude Code", "claude-cli", ""), ("Gemini CLI", "gemini-cli", " (beta)")] {
         if let Some((_, path)) = clis.iter().find(|(n, _)| *n == cli_name) {
             if !providers.iter().any(|p| p.kind == kind) {
                 body.push_str(&format!(
@@ -549,7 +549,7 @@ pub fn changes_screen(s: &Screen) -> Resp {
     let mut body = format!("<h1>AI changes</h1><p>Everything agents asked to change on the live site. Approving keeps a snapshot; roll back any time. <a href=\"{}\">Back to chat</a></p>{msg}", esc_attr(&s.url("ai")));
     if let Some(c) = changes::get(app, &view) {
         let preview = if c["kind"] == "install" && c["project_kind"] == "theme" {
-            format!(" <a class=\"button\" target=\"_blank\" href=\"{}\">Preview theme</a>", esc_attr(&s.url(&format!("ai/preview?project={}", c["args"]["project"].as_str().unwrap_or("")))))
+            format!(" <a class=\"button\" target=\"_blank\" href=\"{}\">Preview theme</a>", esc_attr(&s.url(&format!("ai/preview?project={}&_wpnonce={}", c["args"]["project"].as_str().unwrap_or(""), s.nonce("rp-ai-preview")))))
         } else {
             String::new()
         };
@@ -585,7 +585,7 @@ pub fn changes_screen(s: &Screen) -> Resp {
         body.push_str("<h2 style=\"margin-top:28px\">Workspace projects</h2><p>What agents are building. Download a project as a .zip to keep it, or to install it on another site.</p><table class=\"list\"><tbody>");
         for p in &projects {
             let name = p["project"].as_str().unwrap_or("");
-            let preview = if p["kind"] == "theme" { format!(" <a class=\"button\" target=\"_blank\" href=\"{}\">Preview</a>", esc_attr(&s.url(&format!("ai/preview?project={name}")))) } else { String::new() };
+            let preview = if p["kind"] == "theme" { format!(" <a class=\"button\" target=\"_blank\" href=\"{}\">Preview</a>", esc_attr(&s.url(&format!("ai/preview?_wpnonce={}&project={name}", s.nonce("rp-ai-preview"))))) } else { String::new() };
             body.push_str(&format!(
                 "<tr><td><b>{}</b> <span class=\"chip\">{}</span></td><td>{} files</td><td><a class=\"button\" href=\"{}\">Download .zip</a>{preview}</td></tr>",
                 esc_html(name), esc_html(p["kind"].as_str().unwrap_or("")), p["files"], esc_attr(&crate::admin::packages::export_url(s, "project", name))
@@ -633,10 +633,23 @@ pub fn preview(s: &Screen) -> Resp {
     if !s.can("manage_options") {
         return die_forbidden(app);
     }
-    let project = s.req.get.str("project");
+    let project = if s.req.is_post() { s.req.post.str("project") } else { s.req.get.str("project") };
     let secure = if app.opt("home").starts_with("https://") { "; Secure" } else { "" };
     if project.is_empty() || project == "off" {
         return Resp::redirect(&s.url("ai")).cookie(&format!("{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}", crate::themes::PREVIEW_COOKIE));
+    }
+    // Turning a preview on needs this admin's nonce (links on admin pages carry one); any other
+    // link, such as one an agent wrote in the chat, asks first.
+    let confirmed = s.check("rp-ai-preview");
+    if !confirmed {
+        let body = format!(
+            "<div class=\"wrap\"><h1>Preview a workspace theme</h1><p>Preview the AI workspace theme <b>{}</b>? Only you will see it, for an hour or until you end the preview. Its pages run in a sandbox: scripts in them can't act as you.</p><form method=\"post\">{}<input type=\"hidden\" name=\"project\" value=\"{}\"><button class=\"button button-primary\">Start preview</button> <a class=\"button\" href=\"{}\">Cancel</a></form></div>",
+            esc_html(&project),
+            s.nonce_field("rp-ai-preview"),
+            esc_attr(&project),
+            esc_attr(&s.url("ai"))
+        );
+        return page(s, "Preview", "ai", &body);
     }
     match workspace::project_dir(app, &project) {
         Ok(d) if d.is_dir() && workspace::project_kind(&d) == "theme" => Resp::redirect(&app.home_url("/")).cookie(&format!("{}={}; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax{secure}", crate::themes::PREVIEW_COOKIE, project)),

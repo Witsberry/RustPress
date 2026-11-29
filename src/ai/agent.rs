@@ -310,6 +310,8 @@ pub fn delegate(app: &App, rc: &tools::RunCtx, who: &str, task: &str) -> Result<
     let text = format!("{from} (a teammate on this site) asks you, on behalf of the owner:\n\n{}\n\nDo it with your tools, then reply with a short report: what you did, what you found, and anything waiting for the owner's approval.", task.trim());
     update(app, &cid, |c| {
         c["parent"] = json!(rc.conversation);
+        // The teammate may not use writing abilities the asking agent lacks.
+        c["ability_limit"] = json!(rc.abilities.iter().filter(|a| WRITE_ABILITIES.contains(&a.as_str())).collect::<Vec<_>>());
         c["depth"] = json!(depth + 1);
         c["chain"] = json!(chain);
         c["title"] = json!(format!("↳ {from}: {}", task.trim().chars().take(50).collect::<String>()));
@@ -343,12 +345,12 @@ pub fn delegate(app: &App, rc: &tools::RunCtx, who: &str, task: &str) -> Result<
     res?;
     if target.abilities.iter().any(|a| a == "review") && !rc.conversation.is_empty() {
         let tid = target.id.clone();
+        // Remember when each reviewer finished; a later edit needs a new review.
         update(app, &rc.conversation, |c| {
-            let mut r: Vec<Value> = c["reviewed_by"].as_array().cloned().unwrap_or_default();
-            if !r.contains(&json!(tid)) {
-                r.push(json!(tid));
+            if !c["reviews"].is_object() {
+                c["reviews"] = json!({});
             }
-            c["reviewed_by"] = json!(r);
+            c["reviews"][&tid] = json!(chrono::Utc::now().timestamp());
         });
     }
     let report = load(app, &cid)
@@ -358,7 +360,21 @@ pub fn delegate(app: &App, rc: &tools::RunCtx, who: &str, task: &str) -> Result<
 }
 
 fn rc(agent: &Agent, user: i64, conv: &str) -> tools::RunCtx {
-    tools::RunCtx { user, agent: agent.id.clone(), abilities: agent.abilities.clone(), conversation: conv.to_string() }
+    let abilities = ai::app_ref().and_then(|app| load(&app, conv)).map(|c| effective_abilities(agent, &c)).unwrap_or_else(|| agent.abilities.clone());
+    tools::RunCtx { user, agent: agent.id.clone(), abilities, conversation: conv.to_string() }
+}
+
+/// Abilities that change something (drafts, workspace code, proposals). Read-only ones (site,
+/// review) are not limited.
+const WRITE_ABILITIES: &[&str] = &["content", "code", "deploy"];
+
+/// What an agent may do in this chat: its own abilities, but in a teammate's chat never a
+/// writing ability the asking agent (anywhere up the chain) didn't have, so a hand-off can't
+/// raise privileges.
+pub fn effective_abilities(agent: &Agent, conv: &Value) -> Vec<String> {
+    let Some(limit) = conv["ability_limit"].as_array() else { return agent.abilities.clone() };
+    let limit: Vec<&str> = limit.iter().filter_map(|v| v.as_str()).collect();
+    agent.abilities.iter().filter(|a| !WRITE_ABILITIES.contains(&a.as_str()) || limit.contains(&a.as_str())).cloned().collect()
 }
 
 /// If a tool result proposed a change, show it as an approval card.
@@ -530,8 +546,8 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
         return run_cli(app, id, user, agent, &p, stop);
     }
     let system = system_prompt(app, agent);
-    let defs = tools::definitions(&agent.abilities);
     let ctx = rc(agent, user, id);
+    let defs = tools::definitions(&ctx.abilities);
     for step in 0..agent.max_steps {
         if stop.load(Ordering::SeqCst) {
             event(app, id, "status", "Stopped.", json!({}));
@@ -774,45 +790,43 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
     let ws = ai::workspace::root(app);
     std::fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
     let system = format!("{}\n\nUse only the rustpress tools; you have no shell or file tools here.", system_prompt(app, agent));
-    let tool_names: Vec<&str> = tools::for_abilities(&agent.abilities).iter().map(|t| t.name).collect();
+    let tool_names: Vec<&str> = tools::for_abilities(&effective_abilities(agent, &conv)).iter().map(|t| t.name).collect();
+    // Our MCP server needs the database address when it comes from the environment; it goes to
+    // that server only, not to the CLI (whose environment is cleared below).
+    let mcp_env: serde_json::Map<String, Value> = ["RP_DATABASE_URL", "WP_RS_DATABASE_URL"].iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), json!(v)))).collect();
     let mut cmd;
     match p.kind.as_str() {
         "gemini-cli" => {
             // A private folder per chat holds the CLI's settings: our MCP server only, built-in
             // tools that change files, run commands or reach the web turned off.
             let dir = ai::ai_dir(app).join("cli").join(id);
+            // No built-in tools at all (tools.core is an allow-list; empty means none), the deny
+            // list in both the current and the older setting name for good measure, and the file
+            // passed as the system settings so it wins over any user or folder settings.
+            let builtin = ["run_shell_command", "write_file", "replace", "web_fetch", "google_web_search", "save_memory", "read_file", "read_many_files", "glob", "search_file_content", "list_directory", "write_todos", "codebase_investigator"];
             let settings = json!({
-                "mcpServers": {"rustpress": {"command": exe, "args": mcp_args, "trust": true, "includeTools": tool_names}},
-                "excludeTools": ["run_shell_command", "write_file", "replace", "web_fetch", "google_web_search", "save_memory", "read_file", "read_many_files", "glob", "search_file_content", "list_directory"],
+                "mcpServers": {"rustpress": {"command": exe, "args": mcp_args, "env": mcp_env, "trust": true, "includeTools": tool_names}},
+                "tools": {"core": [], "exclude": builtin},
+                "excludeTools": builtin,
+                "security": {"folderTrust": {"enabled": false}},
             });
+            let settings_path = dir.join("system-settings.json");
+            ai::write_atomic(&settings_path, serde_json::to_string_pretty(&settings).unwrap().as_bytes())?;
             ai::write_atomic(&dir.join(".gemini").join("settings.json"), serde_json::to_string_pretty(&settings).unwrap().as_bytes())?;
             cmd = std::process::Command::new(&bin);
-            cmd.current_dir(&dir).args(["--output-format", "stream-json", "--allowed-mcp-server-names", "rustpress"]);
+            cmd.current_dir(&dir).env("GEMINI_CLI_SYSTEM_SETTINGS_PATH", &settings_path).args(["--output-format", "stream-json", "--allowed-mcp-server-names", "rustpress"]);
             if !agent.model.is_empty() {
                 cmd.arg("--model").arg(&agent.model);
             }
             cmd.arg(format!("{system}\n\n{}Owner: {prompt}", transcript(&conv, 10)));
         }
         "codex-cli" => {
-            let dir = ai::ai_dir(app).join("cli").join(id);
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let toml_str = |s: &str| serde_json::to_string(s).unwrap_or_default();
-            cmd = std::process::Command::new(&bin);
-            cmd.current_dir(&dir)
-                .args(["exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only"])
-                .arg("-c")
-                .arg(format!("mcp_servers.rustpress.command={}", toml_str(&exe.to_string_lossy())))
-                .arg("-c")
-                .arg(format!("mcp_servers.rustpress.args=[{}]", mcp_args.iter().map(|a| toml_str(a)).collect::<Vec<_>>().join(",")))
-                .arg("-c")
-                .arg("approval_policy=\"never\"");
-            if !agent.model.is_empty() {
-                cmd.arg("--model").arg(&agent.model);
-            }
-            cmd.arg(format!("{system}\n\n{}Owner: {prompt}", transcript(&conv, 10)));
+            // Codex can't be started without its shell tool, and even its read-only sandbox lets
+            // that shell read any file the server can (the site's secret key, database password).
+            return Err("Codex CLI is turned off for agents: it always keeps a shell that can read the site's secrets. Use the OpenAI provider with an API key instead (same models).".into());
         }
         _ => {
-            let mcp = json!({"mcpServers": {"rustpress": {"type": "stdio", "command": exe, "args": mcp_args}}});
+            let mcp = json!({"mcpServers": {"rustpress": {"type": "stdio", "command": exe, "args": mcp_args, "env": mcp_env}}});
             let mcp_path = ai::ai_dir(app).join("mcp").join(format!("{id}.json"));
             ai::write_atomic(&mcp_path, mcp.to_string().as_bytes())?;
             let allowed: Vec<String> = tool_names.iter().map(|t| format!("mcp__rustpress__{t}")).collect();
@@ -835,6 +849,24 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
             if let Some(s) = conv["cli_session"].as_str().filter(|s| !s.is_empty()) {
                 cmd.arg("--resume").arg(s);
             }
+        }
+    }
+    // The CLI gets only what it needs to run and sign in, none of the server's settings.
+    cmd.env_clear();
+    for (k, v) in std::env::vars_os() {
+        let name = k.to_string_lossy().to_string();
+        let keep = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "CODEX_HOME", "GEMINI_CLI_SYSTEM_SETTINGS_PATH"].contains(&name.as_str())
+            || name.starts_with("LC_")
+            || name.starts_with("XDG_")
+            || name.starts_with("ANTHROPIC_")
+            || name.starts_with("CLAUDE_")
+            || name.starts_with("GEMINI_")
+            || name.starts_with("GOOGLE_")
+            || name.starts_with("VERTEX")
+            || name.starts_with("AWS_")
+            || name.starts_with("OPENAI_");
+        if keep {
+            cmd.env(k, v);
         }
     }
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());

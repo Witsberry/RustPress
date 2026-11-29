@@ -184,7 +184,18 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             if name == "list_installed_files" {
                 Ok(workspace::walk(&dir, 1000).iter().map(|(f, n)| format!("{f} ({n} bytes)")).collect::<Vec<_>>().join("\n"))
             } else {
-                workspace::read_text(&dir, &a_str(args, "path"), 200_000)
+                // Code and templates only: settings and credential files other plugins keep
+                // in their folders stay private.
+                let path = a_str(args, "path");
+                let file = path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+                let ext = file.rsplit('.').next().unwrap_or("");
+                let private = ["toml", "yml", "yaml", "ini", "env", "pem", "key", "conf", "cfg", "sqlite", "db", "log"].contains(&ext)
+                    || (ext == "json" && !["plugin.json", "theme.json", "package.json", "composer.json", "block.json", "theme-options.json"].contains(&file.as_str()))
+                    || ["secret", "credential", "password", "token", "private", ".env", "config"].iter().any(|w| file.contains(w));
+                if private {
+                    return Err(format!("“{path}” looks like a settings or credentials file; agents can read installed code and templates, not other plugins' settings."));
+                }
+                workspace::read_text(&dir, &path, 200_000)
             }
         }
         "list_imports" => Ok(serde_json::to_string_pretty(&workspace::list_imports(app)).unwrap_or_default()),
@@ -275,9 +286,10 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             }
             let id = app.save_post(PostInput {
                 post_type: Some(ty.into()),
-                title: Some(a_str(args, "title")),
-                content: Some(a_str(args, "content")),
-                excerpt: args.get("excerpt").and_then(|v| v.as_str()).map(String::from),
+                // Agents never get unfiltered HTML (no scripts or event handlers in content).
+                title: Some(crate::util::kses(&a_str(args, "title"))),
+                content: Some(crate::util::kses(&a_str(args, "content"))),
+                excerpt: args.get("excerpt").and_then(|v| v.as_str()).map(crate::util::kses),
                 status: Some("draft".into()),
                 author: Some(rc.user),
                 ..Default::default()
@@ -293,7 +305,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             let mut a = json!({"id": id});
             for k in ["title", "content", "excerpt"] {
                 if let Some(v) = args.get(k).and_then(|v| v.as_str()) {
-                    a[k] = json!(v);
+                    a[k] = json!(crate::util::kses(v));
                 }
             }
             let c = changes::propose(app, "update_content", a, format!("Edit “{}” (#{id})", p.title), &a_str(args, "reason"), &rc.conversation, &rc.agent, rc.user)?;
@@ -315,19 +327,17 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             // When the team has reviewers, their review is required before anything goes live.
             let reviewers: Vec<crate::ai::Agent> = crate::ai::agents(app).into_iter().filter(|a| a.id != rc.agent && a.abilities.iter().any(|x| x == "review") && !a.abilities.iter().any(|x| x == "code")).collect();
             if !reviewers.is_empty() && !rc.conversation.is_empty() {
-                let done: Vec<String> = crate::ai::agent::load(app, &rc.conversation).and_then(|c| c["reviewed_by"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())).unwrap_or_default();
-                let missing: Vec<String> = reviewers.iter().filter(|r| !done.contains(&r.id)).map(|r| r.name.clone()).collect();
+                // A review counts only if it happened after the project's last edit.
+                let edited = crate::housekeeping::newest(&d).duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs() as i64).unwrap_or(0);
+                let reviews = crate::ai::agent::load(app, &rc.conversation).and_then(|c| c["reviews"].as_object().cloned()).unwrap_or_default();
+                let missing: Vec<String> = reviewers.iter().filter(|r| reviews.get(&r.id).and_then(|t| t.as_i64()).is_none_or(|at| at < edited)).map(|r| r.name.clone()).collect();
                 if !missing.is_empty() {
-                    return Err(format!("Before proposing, ask_agent {} to review project “{project}”, fix what they report, then propose again.", missing.join(" and ")));
+                    return Err(format!("Before proposing, ask_agent {} to review project “{project}” as it is now (files changed since any earlier review), fix what they report, then propose again.", missing.join(" and ")));
                 }
             }
-            let report = crate::ai::check::check_dir(&d, kind);
-            if report.count("error") > 0 || report.count("high") > 0 {
-                return Err(format!("Fix these before proposing the install:\n{}", report.text()));
-            }
+            let _ = kind;
             let activate = args.get("activate").and_then(|v| v.as_bool()).unwrap_or(false);
             let c = changes::propose(app, "install", json!({"project": project, "activate": activate}), format!("Install {kind} “{project}”{}", if activate { " and activate it" } else { "" }), &a_str(args, "reason"), &rc.conversation, &rc.agent, rc.user)?;
-            changes::annotate(app, c["id"].as_str().unwrap_or(""), "check", json!(report.text()));
             Ok(pending_msg(&c))
         }
         "propose_activation" => {

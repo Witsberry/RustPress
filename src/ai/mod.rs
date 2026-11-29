@@ -39,6 +39,12 @@ pub fn init(app: &AppRef) {
     }
 }
 
+/// Only remember the app (for helper processes like `rp mcp`, which must not take over the
+/// server's scheduled tasks or touch its running chats).
+pub fn set_app(app: &AppRef) {
+    let _ = APP.set(app.clone());
+}
+
 pub fn app_ref() -> Option<AppRef> {
     APP.get().cloned()
 }
@@ -74,7 +80,6 @@ pub const PROVIDER_KINDS: &[(&str, &str)] = &[
     ("compatible", "OpenAI-compatible (OpenRouter, Groq, Ollama, LM Studio…)"),
     ("claude-cli", "Claude Code CLI (no API key)"),
     ("gemini-cli", "Gemini CLI (no API key, beta)"),
-    ("codex-cli", "Codex CLI (no API key, beta)"),
 ];
 
 pub fn default_models(kind: &str) -> Vec<&'static str> {

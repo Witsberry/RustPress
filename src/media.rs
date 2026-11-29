@@ -288,6 +288,10 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     let data = std::fs::read(&file).ok()?;
     let mime = mime_guess::from_path(&file).first_or_octet_stream().to_string();
     let mut r = crate::http::Resp::new(200, &mime, data).header("Cache-Control", if workspace { "no-store" } else { "public, max-age=3600" });
+    if workspace {
+        // Unapproved agent files: never active content in the site's origin.
+        r = r.header("X-Content-Type-Options", "nosniff").header("Content-Security-Policy", "sandbox allow-scripts");
+    }
     if rel.starts_with("uploads/") {
         // Uploaded files are content, never scripts that run in the site's origin.
         r = r.header("X-Content-Type-Options", "nosniff");

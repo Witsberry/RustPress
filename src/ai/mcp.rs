@@ -13,7 +13,7 @@ pub fn serve(app: &App, conversation: Option<String>, user: Option<i64>, abiliti
     let rc = if let Some(conv) = conversation {
         let c = crate::ai::agent::load(app, &conv).ok_or("No such conversation.")?;
         let agent = crate::ai::agent(app, c["agent"].as_str().unwrap_or("")).ok_or("The conversation's agent no longer exists.")?;
-        RunCtx { user: c["user"].as_i64().unwrap_or(0), agent: agent.id.clone(), abilities: agent.abilities.clone(), conversation: conv }
+        RunCtx { user: c["user"].as_i64().unwrap_or(0), agent: agent.id.clone(), abilities: crate::ai::agent::effective_abilities(&agent, &c), conversation: conv }
     } else {
         let user = user.ok_or("Pass --conversation ID or --user ID.")?;
         let abilities = abilities.unwrap_or_else(|| "site".into()).split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
