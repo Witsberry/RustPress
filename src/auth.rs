@@ -38,7 +38,9 @@ impl App {
         let mac = util::hmac_hex(&self.cfg.secret_key, &format!("{user}|{expiration}|{token}"));
         let value = format!("{user}|{expiration}|{token}|{mac}");
         let max_age = if remember { format!("; Max-Age={secs}") } else { String::new() };
-        format!("{}={}; Path=/; HttpOnly; SameSite=Lax{max_age}", self.logged_in_cookie_name(), util::url_encode(&value))
+        // Only sent over HTTPS when the site is served over HTTPS.
+        let secure = if self.opt("siteurl").starts_with("https://") { "; Secure" } else { "" };
+        format!("{}={}; Path=/; HttpOnly; SameSite=Lax{max_age}{secure}", self.logged_in_cookie_name(), util::url_encode(&value))
     }
 
     /// wp_validate_auth_cookie(): returns (user id, session token).

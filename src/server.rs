@@ -71,7 +71,10 @@ async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<Socke
     }
     let pq = parts.uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into());
     let method = parts.method.as_str().to_string();
-    let remote = addr.ip().to_string();
+    // Behind a reverse proxy on this machine (Caddy, nginx), the visitor is the address the proxy
+    // added last to X-Forwarded-For. From anywhere else the header is ignored (it can be forged).
+    let forwarded = addr.ip().is_loopback().then(|| headers.get("x-forwarded-for").and_then(|v| v.rsplit(',').next()).map(|v| v.trim().to_string())).flatten();
+    let remote = forwarded.filter(|v| v.parse::<std::net::IpAddr>().is_ok()).unwrap_or_else(|| addr.ip().to_string());
     let resp = tokio::task::spawn_blocking(move || {
         let req = Req::new(&method, &pq, headers, bytes, &remote);
         let head = req.method == "HEAD";
