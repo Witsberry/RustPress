@@ -29,6 +29,47 @@ use wasmtime::{Caller, Config, Engine, Extern, Linker, Module, Store};
 
 const FUEL_PER_CALL: u64 = 2_000_000_000;
 
+/// Where compiled modules are kept between starts (`rp-content/cache/wasm`).
+static CACHE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_cache_dir(dir: std::path::PathBuf) {
+    let _ = CACHE_DIR.set(dir);
+}
+
+/// Compile a module, or load the copy compiled earlier (compiling QuickJS takes a few hundred
+/// milliseconds; loading the cached machine code a millisecond or two). Text (WAT) isn't cached.
+fn compile_cached(engine: &Engine, bytes: &[u8]) -> Result<Module, String> {
+    let Some(dir) = CACHE_DIR.get().filter(|_| bytes.starts_with(b"\0asm")) else {
+        return Module::new(engine, bytes).map_err(|e| e.to_string());
+    };
+    use sha2::Digest;
+    let key = hex::encode(sha2::Sha256::digest(bytes));
+    let path = dir.join(format!("{}-{}.cwasm", &key[..32], env!("CARGO_PKG_VERSION")));
+    if path.is_file() {
+        // SAFETY: only this program writes this folder (0700), from modules it compiled itself;
+        // the name is the source's hash, and wasmtime refuses files from another version or
+        // configuration (we then compile again).
+        if let Ok(m) = unsafe { Module::deserialize_file(engine, &path) } {
+            return Ok(m);
+        }
+    }
+    let m = Module::new(engine, bytes).map_err(|e| e.to_string())?;
+    if std::fs::create_dir_all(dir).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+        if let Ok(data) = m.serialize() {
+            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+            if std::fs::write(&tmp, data).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+    Ok(m)
+}
+
 pub fn engine() -> Engine {
     let mut c = Config::new();
     c.consume_fuel(true);
@@ -61,7 +102,7 @@ impl WasmPlugin {
     pub fn load(engine: &Engine, path: &Path) -> Result<WasmPlugin, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         // `.wat` text is accepted too (handy for tiny plugins and tests).
-        let module = Module::new(engine, &bytes).map_err(|e| format!("invalid WebAssembly module: {e}"))?;
+        let module = compile_cached(engine, &bytes).map_err(|e| format!("invalid WebAssembly module: {e}"))?;
         for export in ["memory", "wp_alloc", "wp_call"] {
             if module.get_export(export).is_none() {
                 return Err(format!("WebAssembly plugin must export `{export}`"));
@@ -78,7 +119,7 @@ impl WasmPlugin {
             match cached.as_ref().filter(|(e, _)| Engine::same(e, engine)) {
                 Some((_, m)) => m.clone(),
                 None => {
-                    let m = Module::new(engine, JS_RUNTIME).map_err(|e| format!("JavaScript runtime: {e}"))?;
+                    let m = compile_cached(engine, JS_RUNTIME).map_err(|e| format!("JavaScript runtime: {e}"))?;
                     *cached = Some((engine.clone(), m.clone()));
                     m
                 }
