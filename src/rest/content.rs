@@ -39,7 +39,8 @@ pub fn terms_route(app: &App, r: &RestReq, taxonomy: &str, seg: &[&str], id: Opt
 fn can_read(app: &App, p: &Post) -> bool {
     match p.status.as_str() {
         "publish" => true,
-        "inherit" => p.post_type == "attachment" || app.get_post(p.parent).map(|pp| can_read(app, &pp)).unwrap_or(false),
+        // Attachments and revisions are as visible as what they belong to (unattached media is public).
+        "inherit" => if p.parent == 0 { p.post_type == "attachment" } else { app.get_post(p.parent).map(|pp| can_read(app, &pp)).unwrap_or(false) },
         "private" => app.current_user_can_for("read_post", p.id),
         _ => app.current_user_can_for("edit_post", p.id),
     }
@@ -260,7 +261,7 @@ fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result
     if let Some(t) = r.s("template") {
         input.meta.push(("_wp_page_template".into(), t));
     }
-    let new_id = app.save_post(input).map_err(|e| err(400, "rest_cannot_create", &e))?;
+    let new_id = app.save_post(input).map_err(|e| crate::rest::client_error(400, "rest_cannot_create", &e))?;
     let p = app.get_post(new_id).unwrap_or_default();
     hooks::do_action(app, &format!("rest_insert_{post_type}"), &[json!(new_id), json!(existing.is_none())]);
     let v = post_json(app, &p, true, false);

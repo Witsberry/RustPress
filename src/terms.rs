@@ -129,7 +129,22 @@ impl App {
     }
 
     /// wp_insert_term()
+    /// Term names and descriptions are filtered for users who may not post unfiltered HTML
+    /// (themes print descriptions as HTML).
+    fn term_filtered(&self) -> bool {
+        let uid = crate::app::current_user_id();
+        uid > 0 && crate::app::ctx().plugin.is_none() && !self.user_can(uid, "unfiltered_html", None)
+    }
+
     pub fn insert_term(&self, name: &str, taxonomy: &str, slug: &str, description: &str, parent: i64) -> Result<Term, String> {
+        let (name_f, description_f);
+        let (name, description) = if self.term_filtered() {
+            name_f = util::kses_title(name);
+            description_f = util::kses(description);
+            (name_f.as_str(), description_f.as_str())
+        } else {
+            (name, description)
+        };
         let name = name.trim();
         if name.is_empty() {
             return Err("A name is required for this term.".into());
@@ -160,7 +175,10 @@ impl App {
 
     pub fn update_term(&self, term_id: i64, taxonomy: &str, name: Option<&str>, slug: Option<&str>, description: Option<&str>, parent: Option<i64>) -> Result<Term, String> {
         let t = self.get_term_in(term_id, taxonomy).ok_or("Term does not exist.")?;
-        let name = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or(t.name.clone());
+        let filtered = self.term_filtered();
+        let name = name.map(|s| if filtered { util::kses_title(s) } else { s.to_string() }).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or(t.name.clone());
+        let description_f = description.map(|d| if filtered { util::kses(d) } else { d.to_string() });
+        let description = description_f.as_deref();
         let mut new_slug = slug.map(util::sanitize_title).filter(|s| !s.is_empty()).unwrap_or(t.slug.clone());
         if new_slug != t.slug && self.get_term_by("slug", &new_slug, taxonomy).is_some() {
             return Err(format!("The slug “{new_slug}” is already in use by another term."));

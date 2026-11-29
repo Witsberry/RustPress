@@ -44,12 +44,17 @@ pub fn esc_attr(s: &str) -> String {
 
 /// Keep only safe URL schemes, like esc_url().
 pub fn esc_url(s: &str) -> String {
-    let t = s.trim();
-    let lower = t.to_ascii_lowercase();
-    if lower.starts_with("javascript:") || lower.starts_with("data:") || lower.starts_with("vbscript:") {
-        return String::new();
+    // Browsers ignore tabs, newlines and control characters inside URLs (java\tscript: runs), so
+    // they are removed first; then only known-safe schemes, or no scheme at all, are allowed.
+    let t: String = s.chars().filter(|c| !c.is_control() && !c.is_ascii_whitespace()).collect();
+    let end = t.find(['/', '?', '#']).unwrap_or(t.len());
+    if let Some(colon) = t[..end].find(':') {
+        let scheme = t[..colon].to_ascii_lowercase();
+        if !["http", "https", "mailto", "tel", "ftp", "sms"].contains(&scheme.as_str()) {
+            return String::new();
+        }
     }
-    esc_attr(t)
+    esc_attr(&t)
 }
 
 pub fn strip_tags(s: &str) -> String {
@@ -241,10 +246,11 @@ pub fn kses(html: &str) -> String {
     CLEANER.clean(html).to_string()
 }
 
-/// Plain text for titles: tags removed (templates escape titles when they print them).
+/// Titles and names: no tags, and `<`, `>` and quotes stay escaped, so the result is safe even
+/// where a theme prints it unescaped (`|safe`, attributes). Only `&amp;` is turned back into `&`,
+/// which can't start a tag or close an attribute.
 pub fn kses_title(text: &str) -> String {
-    let cleaned = ammonia::Builder::empty().clean(text).to_string();
-    cleaned.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
+    ammonia::Builder::empty().clean(text).to_string().replace("&amp;", "&").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
 pub fn now_local(gmt_offset_hours: f64) -> NaiveDateTime {
@@ -414,11 +420,18 @@ pub fn maybe_unserialize(s: &str) -> serde_json::Value {
     }
     let bytes = t.as_bytes();
     let mut pos = 0;
-    php_value(bytes, &mut pos).unwrap_or_else(|| serde_json::Value::String(s.to_string()))
+    php_value(bytes, &mut pos, 0).unwrap_or_else(|| serde_json::Value::String(s.to_string()))
 }
 
-fn php_value(b: &[u8], pos: &mut usize) -> Option<serde_json::Value> {
+/// Values nest at most this deep: a deeper one (crafted, from an import or an old database) is
+/// treated as plain text instead of overflowing the stack and taking the whole server down.
+const PHP_MAX_DEPTH: usize = 64;
+
+fn php_value(b: &[u8], pos: &mut usize, depth: usize) -> Option<serde_json::Value> {
     use serde_json::{Map, Value};
+    if depth > PHP_MAX_DEPTH {
+        return None;
+    }
     let read_until = |b: &[u8], pos: &mut usize, end: u8| -> Option<String> {
         let start = *pos;
         while *pos < b.len() && b[*pos] != end {
@@ -439,8 +452,9 @@ fn php_value(b: &[u8], pos: &mut usize) -> Option<serde_json::Value> {
         b's' => {
             let len: usize = read_until(b, pos, b':')?.parse().ok()?;
             *pos += 1; // opening quote
-            let s = String::from_utf8_lossy(b.get(*pos..*pos + len)?).to_string();
-            *pos += len + 2; // closing quote and ;
+            let end = pos.checked_add(len)?;
+            let s = String::from_utf8_lossy(b.get(*pos..end)?).to_string();
+            *pos = end.checked_add(2)?; // closing quote and ;
             Some(Value::String(s))
         }
         b'a' | b'O' => {
@@ -449,12 +463,16 @@ fn php_value(b: &[u8], pos: &mut usize) -> Option<serde_json::Value> {
                 let _class = read_until(b, pos, b':')?;
             }
             let n: usize = read_until(b, pos, b':')?.parse().ok()?;
+            // Each element takes at least 4 bytes, so a count beyond that is a lie.
+            if n > b.len() / 4 {
+                return None;
+            }
             *pos += 1; // {
             let mut map = Map::new();
             let mut is_list = true;
             for i in 0..n {
-                let k = php_value(b, pos)?;
-                let v = php_value(b, pos)?;
+                let k = php_value(b, pos, depth + 1)?;
+                let v = php_value(b, pos, depth + 1)?;
                 let key = match &k {
                     Value::String(s) => s.clone(),
                     other => other.to_string(),
@@ -545,5 +563,99 @@ mod kses_tests {
             assert!(out.contains(keep), "lost {keep}: {out}");
         }
         assert_eq!(super::kses_title("A & B <script>x</script>"), "A & B ");
+        // Encoded markup must not turn back into tags, and quotes can't break out of attributes.
+        for bad in ["&lt;img src=x onerror=alert(1)&gt;", "x\" onerror=\"alert(1)", "&amp;lt;script&amp;gt;"] {
+            let t = super::kses_title(bad);
+            assert!(!t.contains('<') && !t.contains('"'), "{bad} -> {t}");
+        }
     }
+}
+
+#[cfg(test)]
+mod url_tests {
+    #[test]
+    fn refuses_script_urls() {
+        for bad in ["javascript:alert(1)", "java\tscript:alert(1)", "\u{1}javascript:x", " JaVaScRiPt:x", "java\nscript:x", "data:text/html,x", "vbscript:x"] {
+            assert_eq!(super::esc_url(bad), "", "{bad:?}");
+        }
+        // An encoded scheme stays encoded (the & is escaped), so a browser never decodes it.
+        assert!(!super::esc_url("&#106;avascript:x").contains("&#"));
+        assert_eq!(super::esc_url("https://example.com/a?b=c"), "https://example.com/a?b=c");
+        assert_eq!(super::esc_url("/about/"), "/about/");
+        assert_eq!(super::esc_url("mailto:a@b.co"), "mailto:a@b.co");
+        assert_eq!(super::esc_url("page?x=a:b"), "page?x=a:b");
+    }
+}
+
+/// Whether an address is on the public internet (not loopback, private, link-local, CGNAT,
+/// multicast, reserved or unspecified), for outgoing requests to addresses someone else chose.
+pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            !(v.is_loopback() || v.is_private() || v.is_link_local() || v.is_broadcast() || v.is_unspecified() || v.is_multicast() || v.is_documentation() || o[0] == 0 || (o[0] == 100 && (64..128).contains(&o[1])) || o[0] >= 240 || (o[0] == 192 && o[1] == 0 && o[2] == 0))
+        }
+        IpAddr::V6(v) => {
+            if let Some(v4) = v.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let s = v.segments();
+            !(v.is_loopback() || v.is_unspecified() || v.is_multicast() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || (s[0] == 0x2001 && s[1] == 0x0db8))
+        }
+    }
+}
+
+/// An HTTP client that only connects to public addresses: the check happens when each
+/// connection (redirects included) resolves its host, so DNS tricks can't reach the server's
+/// own network.
+pub fn public_http(timeout_secs: u64) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .redirects(5)
+        .resolver(|addr: &str| -> std::io::Result<Vec<std::net::SocketAddr>> {
+            use std::net::ToSocketAddrs;
+            let all: Vec<std::net::SocketAddr> = addr.to_socket_addrs()?.collect();
+            let public: Vec<std::net::SocketAddr> = all.into_iter().filter(|a| is_public_ip(a.ip())).collect();
+            if public.is_empty() {
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "that address is on a private or local network"));
+            }
+            Ok(public)
+        })
+        .build()
+}
+
+#[cfg(test)]
+mod net_tests {
+    #[test]
+    fn private_addresses_are_not_public() {
+        for ip in ["127.0.0.1", "10.0.0.5", "192.168.1.1", "172.16.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"] {
+            assert!(!super::is_public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["93.184.216.34", "2606:4700::1111"] {
+            assert!(super::is_public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(super::public_http(5).get("http://127.0.0.1:9/").call().is_err());
+    }
+}
+
+#[cfg(test)]
+mod unserialize_tests {
+    #[test]
+    fn deep_or_lying_values_dont_crash() {
+        let deep = "a:1:{i:0;".repeat(20_000) + &"}".repeat(20_000);
+        let v = super::maybe_unserialize(&deep);
+        assert!(v.is_string());
+        assert!(super::maybe_unserialize("a:999999999999:{}").is_string());
+        assert!(super::maybe_unserialize("s:18446744073709551615:\"x\";").is_string());
+        assert_eq!(super::maybe_unserialize("a:1:{i:0;s:1:\"x\";}"), serde_json::json!(["x"]));
+    }
+}
+
+/// Constant-time comparison for secrets (MACs, nonces, keys).
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }

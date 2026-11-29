@@ -745,7 +745,9 @@ fn post_nav(app: &App, p: &Post) -> Value {
 fn comments_ctx(app: &App, req: &Req, p: &Post) -> Value {
     let (mut list, _) = app.query_comments(&CommentQuery { post_id: Some(p.id), status: "approve".into(), order: "ASC".into(), ..Default::default() });
     // Visitors see their own comment while it waits for moderation (cookie set on submit).
-    if let Some(mine) = req.cookie("comment_author_email").filter(|e| !e.is_empty()) {
+    // Only with the signed cookie set on submit: the email cookie alone can be forged by anyone.
+    let signed = |e: &String| req.cookie("comment_author_sig").is_some_and(|sig| util::ct_eq(sig.as_bytes(), util::hmac_hex(&app.cfg.secret_key, &format!("comment|{e}")).as_bytes()));
+    if let Some(mine) = req.cookie("comment_author_email").filter(|e| !e.is_empty() && signed(e)) {
         let (held, _) = app.query_comments(&CommentQuery { post_id: Some(p.id), status: "hold".into(), author_email: Some(mine), order: "ASC".into(), ..Default::default() });
         list.extend(held);
         list.sort_by(|a, b| a.date_gmt.cmp(&b.date_gmt).then(a.id.cmp(&b.id)));
@@ -820,6 +822,7 @@ fn post_comment(app: &App, req: &Req) -> Resp {
             if current_user_id() == 0 {
                 // Remember the commenter (the "comment cookies" WordPress sets).
                 r = r.cookie(&format!("comment_author_email={}; Path=/; Max-Age=31536000; SameSite=Lax", util::url_encode(&email))).cookie(&format!("comment_author={}; Path=/; Max-Age=31536000; SameSite=Lax", util::url_encode(&author)));
+                r = r.cookie(&format!("comment_author_sig={}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax", util::hmac_hex(&app.cfg.secret_key, &format!("comment|{email}"))));
             }
             r
         }

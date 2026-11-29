@@ -126,7 +126,13 @@ impl App {
         if !self.comments_open(&post) {
             return Err("Sorry, comments are closed for this item.".into());
         }
-        if post.status != "publish" && !self.current_user_can_for("read_post", post.id) {
+        // Published: anyone; private: readers of it; drafts and the rest: people who may edit it.
+        let allowed = match post.status.as_str() {
+            "publish" => true,
+            "private" => self.current_user_can_for("read_post", post.id),
+            _ => self.current_user_can_for("edit_post", post.id),
+        };
+        if !allowed {
             return Err("Sorry, comments are not allowed on this item.".into());
         }
         let uid = current_user_id();

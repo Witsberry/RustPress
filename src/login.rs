@@ -77,7 +77,13 @@ fn safe_redirect(app: &App, to: &str) -> String {
     // wp_safe_redirect(): only this site.
     let home = app.home_url("/");
     let site = app.site_url("/");
-    if to.starts_with('/') && !to.starts_with("//") || to.starts_with(&home) || to.starts_with(&site) {
+    // Browsers read `\` as `/` and drop tabs and newlines, so `/\evil.com` or `/\t/evil.com`
+    // would leave the site: refuse anything with those, then allow only local paths or this site.
+    if to.chars().any(|c| c == '\\' || c.is_control() || c.is_whitespace()) {
+        return app.admin_url("");
+    }
+    let local = to.starts_with('/') && !to[1..].starts_with('/');
+    if local || to.starts_with(&home) || to.starts_with(&site) {
         to.to_string()
     } else {
         app.admin_url("")
@@ -102,8 +108,16 @@ fn login(app: &App, req: &Req) -> Resp {
     let mut user_login = String::new();
     if req.is_post() {
         user_login = req.post.str("log");
-        match app.authenticate(&user_login, &req.post.str("pwd")) {
+        let result = match crate::throttle::blocked("login", &req.remote, &user_login) {
+            Some(wait) => Err(crate::throttle::wait_message(wait)),
+            None => app.authenticate(&user_login, &req.post.str("pwd")),
+        };
+        if result.is_err() {
+            crate::throttle::failed("login", &req.remote, &user_login);
+        }
+        match result {
             Ok(user) => {
+                crate::throttle::succeeded("login", &user_login);
                 let cookie = app.create_session(user.id, req.post.has("rememberme"), &req.remote, &req.user_agent());
                 hooks::do_action(app, "wp_login", &[json!(user.login), json!(user.id)]);
                 let default = if app.user_can(user.id, "edit_posts", None) { app.admin_url("") } else { app.admin_url("profile.php") };

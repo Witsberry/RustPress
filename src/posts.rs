@@ -386,6 +386,10 @@ impl App {
         if !STATUSES.iter().any(|(s, _)| *s == p.status) && !["inherit", "auto-draft"].contains(&p.status.as_str()) {
             return Err(format!("Invalid post status: {}", p.status));
         }
+        // "inherit" is for attachments and revisions only (it would let a post skip review).
+        if p.status == "inherit" && !["attachment", "revision"].contains(&p.post_type.as_str()) {
+            return Err("Invalid post status: inherit".into());
+        }
         if self.post_type(&p.post_type).is_none() && !["revision", "attachment"].contains(&p.post_type.as_str()) {
             return Err(format!("Invalid post type: {}", p.post_type));
         }
@@ -663,6 +667,11 @@ impl App {
 
     /// get_the_excerpt(): the manual excerpt, or the first 55 words of the content.
     pub fn the_excerpt(&self, p: &Post) -> String {
+        // A protected post shows nothing of its content until its password is given (feeds,
+        // blocks, archives), like get_the_excerpt().
+        if !p.password.is_empty() && !crate::login::post_password_ok(self, p) {
+            return "There is no excerpt because this is a protected post.".into();
+        }
         let text = if p.excerpt.trim().is_empty() {
             let content = crate::blocks::strip_block_comments(&crate::shortcodes::strip_shortcodes(self, &p.content));
             let len = hooks::apply_filters(self, "excerpt_length", json!(55), &[]).as_u64().unwrap_or(55) as usize;

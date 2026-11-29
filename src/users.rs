@@ -179,7 +179,10 @@ impl App {
         let mut users: Vec<User> = ids.into_iter().filter_map(|id| self.get_user(id)).collect();
         if let Some(s) = search.filter(|s| !s.is_empty()) {
             let s = s.to_lowercase();
-            users.retain(|u| u.login.to_lowercase().contains(&s) || u.email.to_lowercase().contains(&s) || u.display_name.to_lowercase().contains(&s));
+            // Email addresses are searched only for people allowed to list users (otherwise anyone
+            // could recover an author's address one character at a time).
+            let by_email = self.user_can(crate::app::current_user_id(), "list_users", None);
+            users.retain(|u| u.login.to_lowercase().contains(&s) || u.nicename.to_lowercase().contains(&s) || u.display_name.to_lowercase().contains(&s) || (by_email && u.email.to_lowercase().contains(&s)));
         }
         let total = users.len() as i64;
         let users = users.into_iter().skip(offset.max(0) as usize).take(if limit < 0 { usize::MAX } else { limit as usize }).collect();
@@ -269,7 +272,8 @@ impl App {
             let Some(p) = self.get_post(id) else { return vec!["do_not_allow".into()] };
             let plural = if p.post_type == "page" { "pages" } else { "posts" };
             if p.post_type == "attachment" && verb == "edit" {
-                return vec!["upload_files".into()];
+                // Your own media needs upload_files; other people's needs edit_others_posts.
+                return if p.author == user_id { vec!["upload_files".into()] } else { vec!["upload_files".into(), "edit_others_posts".into()] };
             }
             let own = p.author == user_id;
             let mut req = Vec::new();
