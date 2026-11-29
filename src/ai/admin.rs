@@ -366,6 +366,12 @@ pub fn agents_screen(s: &Screen) -> Resp {
                 ai::save_config(app, &cfg);
                 msg = notice("success", "Settings saved.");
             }
+            "plugin_tools" => {
+                // Every registered tool not ticked is off.
+                let off: Vec<String> = app.registry.read().ai_tools.iter().map(|t| t.name.clone()).filter(|n| !p.has(&format!("on_{n}"))).collect();
+                app.update_option_json(crate::ai::tools::PLUGIN_TOOLS_OFF, &json!(off));
+                msg = notice("success", "Plugin tools saved.");
+            }
             _ => {}
         }
     }
@@ -494,13 +500,28 @@ pub fn agents_screen(s: &Screen) -> Resp {
     // Settings.
     body.push_str(&format!(
         r#"<h2>Limits</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="save_settings"><label class="f"><span>Daily token limit (all agents, 0 = no limit)</span><input type="number" name="daily_token_limit" min="0" step="10000" value="{}"></label><label class="f"><span>Compact a chat when its history passes (tokens, 0 = never)</span><input type="number" name="compact_at" min="0" step="5000" value="{}"><small style="color:#646970">Older turns are summarised; recent ones stay word for word. Prompt caching keeps repeat turns cheap in between.</small></label><p style="color:#646970">Used today: {} tokens.</p><button class="button">Save</button></form>
-<h2>Use these tools from other apps</h2><div class="panel"><p>Any MCP client on this server (Claude Code, Claude Desktop, IDEs) can use the same guarded tools:</p><pre style="background:#f6f7f7;padding:10px;border-radius:6px;overflow:auto">rp mcp --root {} --user {} --abilities site,content,code,deploy</pre></div>"#,
+<h2>Use these tools from other apps</h2><div class="panel"><p>Any MCP client on this server (Claude Code, Claude Desktop, IDEs) can use the same guarded tools:</p><pre style="background:#f6f7f7;padding:10px;border-radius:6px;overflow:auto">rp mcp --root {} --user {} --abilities site,content,code,deploy</pre><p>AI apps elsewhere connect over HTTP (MCP, JSON responses) with an administrator's application password (Users › Profile, or <code>rp user app-password LOGIN NAME</code>):</p><pre style="background:#f6f7f7;padding:10px;border-radius:6px;overflow:auto">POST {}/rp/v1/ai/mcp?abilities=content</pre><p style="color:#646970">Changes to the live site still wait for approval here. Give each app its own password, the fewest abilities, and revoke it when it's no longer used.</p></div>"#,
         ai::daily_limit(app),
         ai::settings(app).get("compact_at").and_then(|v| v.as_u64()).unwrap_or(60_000),
         ai::tokens_today(app),
         esc_html(&app.cfg.root.to_string_lossy()),
         s.uid,
+        esc_html(app.rest_url("").trim_end_matches('/')),
     ));
+    // Tools that active plugins offer agents and MCP clients.
+    let tools = app.registry.read().ai_tools.clone();
+    if !tools.is_empty() {
+        let off = app.opt_json(crate::ai::tools::PLUGIN_TOOLS_OFF);
+        let rows: String = tools
+            .iter()
+            .map(|t| {
+                let on = !off.as_array().is_some_and(|a| a.iter().any(|x| x == t.name.as_str()));
+                let risk = match t.risk.as_str() { "read" => "reads only", "draft" => "drafts and plugin data", _ => "changes the site; asks first" };
+                format!("<label style=\"display:block;margin:6px 0\"><input type=\"checkbox\" name=\"on_{n}\" value=\"1\"{c}> <code>{n}</code> ({src}, {risk}, needs “{ab}”): {d}</label>", n = esc_html(&t.name), c = if on { " checked" } else { "" }, src = esc_html(&t.source), ab = esc_html(&t.ability), d = esc_html(&t.description))
+            })
+            .collect();
+        body.push_str(&format!(r#"<h2>Tools from plugins</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="plugin_tools"><p>Active plugins offer these to your agents and MCP clients. Untick to turn one off.</p>{rows}<button class="button">Save</button></form>"#));
+    }
     wrap(s, "AI agents", "ai/agents", &body)
 }
 
