@@ -7,6 +7,7 @@ talks to every plugin with the same JSON messages; only the transport differs.
 
 | runtime | how it runs | good for |
 |---------|-------------|----------|
+| `js`    | JavaScript run inside the core: QuickJS compiled to WebAssembly, the same sandbox as `wasm`. Nothing to install | most plugins: filters, shortcodes, blocks, REST routes, admin pages |
 | `stdio` | the core starts the program for each request, writes the request to stdin and reads one JSON reply from stdout | PHP, Python, Ruby, shell, compiled binaries; simple plugins |
 | `http`  | a long-running service; the core POSTs the request to it. Either an external `url`, or a `serve` command the core starts (with `{port}` / `$PORT`) and stops | busy plugins, any web stack (PHP with `php -S`, Node, Go, Python…) |
 | `wasm`  | a WebAssembly module run inside the core by wasmtime, sandboxed with a fuel limit | fast, safe plugins in Rust, C, Zig, AssemblyScript, TinyGo… |
@@ -28,6 +29,11 @@ talks to every plugin with the same JSON messages; only the transport differs.
   `.py` → python3, `.rb` → ruby, otherwise executed directly), or give `"command": [...]`.
 * `http`: `"url": "http://127.0.0.1:9000/"` or `"serve": ["node", "server.js"]`.
 * `wasm`: `"entry": "plugin.wasm"` (a `.wat` text module works too).
+* `js`: `"entry": "plugin.js"`, written with the JavaScript SDK exactly like a Node plugin
+  (`const wp = require('rustpress')(); … wp.run();`). In the sandbox only the SDK can be
+  required; `await wp.getOption()` and the other host calls work; there is no `fetch`, timers,
+  files or `process`. Each call starts fresh (keep data in options) with a time budget and 64 MB
+  of memory.
 
 A folder with a classic PHP plugin file (a `Plugin Name:` header comment) needs no manifest.
 

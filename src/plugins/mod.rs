@@ -223,6 +223,11 @@ impl PluginManager {
                 let entry = m.entry.clone().unwrap_or_else(|| "plugin.wasm".into());
                 Ok(Runtime::Wasm(wasm::WasmPlugin::load(&self.engine, &info.dir.join(entry))?))
             }
+            // JavaScript in the built-in sandbox: QuickJS inside WebAssembly, no Node needed.
+            "js" => {
+                let entry = m.entry.clone().unwrap_or_else(|| "plugin.js".into());
+                Ok(Runtime::Wasm(wasm::WasmPlugin::load_js(&self.engine, &info.dir.join(entry))?))
+            }
             "http" => Ok(Runtime::Http(process::HttpPlugin::start(info, &self.sdk_dir, self.timeout)?)),
             "stdio" | "" => {
                 // PHP plugins stay running in the background (PHP's built-in server) and are
@@ -237,7 +242,7 @@ impl PluginManager {
                 }
                 Ok(Runtime::Stdio(process::StdioPlugin::new(info, &self.sdk_dir, self.timeout)?))
             }
-            other => Err(format!("Unknown plugin runtime “{other}”. Use wasm, stdio or http.")),
+            other => Err(format!("Unknown plugin runtime “{other}”. Use js, wasm, stdio or http.")),
         }
     }
 

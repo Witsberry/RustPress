@@ -1,0 +1,23 @@
+# The JavaScript sandbox: QuickJS compiled to WebAssembly. RustPress embeds the built module
+# (bundled/js-runtime.wasm) and runs plugins with "runtime": "js" in it. Rebuild with
+# ./build.sh after changing this crate or the JS SDK.
+[package]
+name = "rp-js-runtime"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rquickjs = { version = "0.9", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

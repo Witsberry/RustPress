@@ -5,6 +5,10 @@
 //   wp.addShortcode('now', () => new Date().toISOString());
 //   wp.registerRestRoute('demo/v1', '/hello/{name}', { methods: 'GET', callback: (req) => ({ hi: req.params.name }) });
 //   wp.run();   // stdio or HTTP, whichever the core asked for
+//
+// The same file also runs in the built-in sandbox (runtime "js": QuickJS inside WebAssembly, no
+// Node needed). There, host calls are synchronous and there is no require() beyond this SDK,
+// no process, no network and no files.
 'use strict';
 
 module.exports = function createPlugin() {
@@ -14,6 +18,7 @@ module.exports = function createPlugin() {
   const add = (type) => (hook, cb, priority = 10, acceptedArgs = 1) => state.filters.push({ type, hook, cb, priority, acceptedArgs });
 
   async function host(op) {
+    if (typeof __rp_host === 'function') return JSON.parse(__rp_host(JSON.stringify(op)));
     const base = (ctx.api && ctx.api.base) || process.env.WP_RS_API;
     const token = (ctx.api && ctx.api.token) || process.env.WP_RS_TOKEN;
     if (!base || !token) return null;
@@ -139,6 +144,10 @@ module.exports = function createPlugin() {
     esc: (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c])),
 
     run() {
+      if (typeof __rp_host === 'function') {
+        globalThis.__rp_handle = safeHandle; // the sandbox calls it once per request
+        return;
+      }
       if (process.env.WP_RS_MODE === 'http') {
         const http = require('http');
         const port = Number(process.env.PORT || 0);
