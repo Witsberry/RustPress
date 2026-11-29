@@ -310,15 +310,6 @@ impl App {
         }
     }
 
-    pub fn all_options(&self) -> Vec<(String, String)> {
-        if self.options.read().is_none() {
-            self.load_options();
-        }
-        let mut v: Vec<_> = self.options.read().as_ref().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
-        v.sort();
-        v
-    }
-
     pub fn gmt_offset(&self) -> f64 {
         self.opt("gmt_offset").parse().unwrap_or(0.0)
     }

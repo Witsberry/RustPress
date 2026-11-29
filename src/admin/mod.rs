@@ -488,14 +488,6 @@ fn install_frame(body: &str) -> Resp {
     ))
 }
 
-pub fn json_attr(v: &serde_json::Value) -> String {
-    esc_attr(&v.to_string())
-}
-
-pub fn _unused() -> serde_json::Value {
-    json!(null)
-}
-
 /// safe-mode?on=1|0 — turn safe mode on or off for this administrator (a cookie).
 fn safe_mode_toggle(s: &Screen) -> Resp {
     if !s.can("manage_options") {

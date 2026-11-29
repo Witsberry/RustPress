@@ -155,7 +155,6 @@ impl StdioPlugin {
 pub struct HttpPlugin {
     url: Mutex<String>,
     child: Mutex<Option<Child>>,
-    timeout: Duration,
     agent: ureq::Agent,
     /// How to start (or restart) a managed service: program arguments, folder and environment.
     spawn: Option<(Vec<String>, PathBuf, Vec<(String, String)>, u16)>,
@@ -166,7 +165,7 @@ impl HttpPlugin {
         let timeout = Duration::from_secs(timeout.max(1));
         let agent = ureq::AgentBuilder::new().timeout(timeout).max_idle_connections_per_host(8).build();
         if let Some(url) = info.manifest.url.clone().filter(|u| !u.is_empty()) {
-            return Ok(HttpPlugin { url: Mutex::new(url), child: Mutex::new(None), timeout, agent, spawn: None });
+            return Ok(HttpPlugin { url: Mutex::new(url), child: Mutex::new(None), agent, spawn: None });
         }
         let serve = info.manifest.serve.clone().filter(|s| !s.is_empty()).ok_or("http plugins need a `url` or a `serve` command")?;
         let port = free_port()?;
@@ -180,7 +179,7 @@ impl HttpPlugin {
             // PHP's built-in server answers several requests at once with workers.
             ("PHP_CLI_SERVER_WORKERS".to_string(), "4".to_string()),
         ];
-        let plugin = HttpPlugin { url: Mutex::new(format!("http://127.0.0.1:{port}/")), child: Mutex::new(None), timeout, agent, spawn: Some((args, info.dir.clone(), env, port)) };
+        let plugin = HttpPlugin { url: Mutex::new(format!("http://127.0.0.1:{port}/")), child: Mutex::new(None), agent, spawn: Some((args, info.dir.clone(), env, port)) };
         plugin.launch()?;
         Ok(plugin)
     }

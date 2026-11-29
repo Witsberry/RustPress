@@ -475,11 +475,6 @@ impl Db {
         };
         self.query_string(q, &[]).unwrap_or_default()
     }
-
-    /// Case-insensitive equality for any backend.
-    pub fn ieq(&self, col: &str, ph: &str) -> String {
-        format!("LOWER({col}) = LOWER({ph})")
-    }
 }
 
 impl rusqlite::ToSql for Val {

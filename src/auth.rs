@@ -8,7 +8,6 @@ use crate::util;
 use serde_json::{json, Value};
 
 pub const LOGGED_IN_COOKIE: &str = "rustpress_logged_in";
-pub const TEST_COOKIE: &str = "rustpress_test_cookie";
 
 impl App {
     fn cookie_hash(&self) -> String {

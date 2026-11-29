@@ -121,19 +121,6 @@ pub fn unpack(data: &[u8], dest: &Path) -> Result<(PathBuf, Option<String>), Str
     }
 }
 
-/// Copy a folder (skipping hidden files and links).
-pub fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
-    for rel in files(from) {
-        let dest = to.join(&rel);
-        if let Some(d) = dest.parent() {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-        }
-        std::fs::copy(from.join(&rel), &dest).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 pub fn download(filename: &str, data: Vec<u8>) -> crate::http::Resp {
     crate::http::Resp::new(200, "application/zip", data)
         .header("Content-Disposition", &format!("attachment; filename=\"{}\"", filename.replace(['"', '\\', '\r', '\n'], "")))

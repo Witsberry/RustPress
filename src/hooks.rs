@@ -5,10 +5,9 @@
 //! Values travel as JSON so every language sees the same data.
 
 use crate::app::App;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::RwLock;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 pub type NativeFn = Arc<dyn Fn(&App, &[Value]) -> Value + Send + Sync>;
@@ -22,7 +21,6 @@ pub enum Callback {
 
 #[derive(Clone)]
 pub struct Handler {
-    pub id: u64,
     pub priority: i32,
     pub accepted_args: usize,
     pub callback: Callback,
@@ -35,8 +33,6 @@ pub struct Handler {
 #[derive(Default)]
 pub struct Hooks {
     table: RwLock<HashMap<String, Vec<Handler>>>,
-    counts: Mutex<HashMap<String, u64>>,
-    seq: AtomicU64,
 }
 
 /// Whether a hook is being run as a filter or as an action.
@@ -56,32 +52,20 @@ impl HookKind {
 }
 
 impl Hooks {
-    /// add_filter() / add_action(); returns the handler id for removal.
-    pub fn add(&self, hook: &str, priority: i32, accepted_args: usize, callback: Callback, source: &str, label: &str) -> u64 {
-        let id = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+    /// add_filter() / add_action(). Plugins' handlers are removed together (`remove_source`).
+    pub fn add(&self, hook: &str, priority: i32, accepted_args: usize, callback: Callback, source: &str, label: &str) {
         let mut t = self.table.write();
         let list = t.entry(hook.to_string()).or_default();
-        list.push(Handler { id, priority, accepted_args: accepted_args.max(1), callback, source: source.into(), label: label.into() });
+        list.push(Handler { priority, accepted_args: accepted_args.max(1), callback, source: source.into(), label: label.into() });
         // Stable sort keeps insertion order inside one priority, as WordPress does.
         list.sort_by_key(|h| h.priority);
-        id
     }
 
-    pub fn add_native<F>(&self, hook: &str, priority: i32, label: &str, f: F) -> u64
+    pub fn add_native<F>(&self, hook: &str, priority: i32, label: &str, f: F)
     where
         F: Fn(&App, &[Value]) -> Value + Send + Sync + 'static,
     {
         self.add(hook, priority, 99, Callback::Native(Arc::new(f)), "core", label)
-    }
-
-    pub fn remove(&self, hook: &str, id: u64) -> bool {
-        let mut t = self.table.write();
-        if let Some(list) = t.get_mut(hook) {
-            let before = list.len();
-            list.retain(|h| h.id != id);
-            return list.len() != before;
-        }
-        false
     }
 
     /// Remove every handler a plugin registered (on deactivation).
@@ -94,10 +78,6 @@ impl Hooks {
 
     pub fn has(&self, hook: &str) -> bool {
         self.table.read().get(hook).map(|l| !l.is_empty()).unwrap_or(false)
-    }
-
-    pub fn did_action(&self, hook: &str) -> u64 {
-        *self.counts.lock().get(hook).unwrap_or(&0)
     }
 
     pub fn snapshot(&self) -> Vec<(String, Vec<Handler>)> {
@@ -171,7 +151,6 @@ pub fn filter_bool(app: &App, hook: &str, value: bool, extra: &[Value]) -> bool 
 /// do_action(): run every callback on `hook`. Returns the HTML they printed, which callers
 /// echo where the action fires (wp_head, wp_footer, admin_notices...).
 pub fn do_action(app: &App, hook: &str, args: &[Value]) -> String {
-    *app.hooks.counts.lock().entry(hook.to_string()).or_insert(0) += 1;
     let handlers = app.hooks.handlers(hook);
     let mut output = String::new();
     let safe = crate::safe_mode::active();

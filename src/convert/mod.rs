@@ -79,7 +79,7 @@ pub fn convert_theme(src: &Path, dest: &Path, starter: &Path) -> Result<Report, 
         if tdir.is_some() { "block" } else { "classic" }
     );
     let comments = std::fs::read_to_string(starter.join("parts/comments.html")).unwrap_or_default();
-    let mut write = |rel: &str, text: &str| -> Result<(), String> {
+    let write = |rel: &str, text: &str| -> Result<(), String> {
         let p = dest.join(rel);
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;

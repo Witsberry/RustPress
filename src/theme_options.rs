@@ -93,12 +93,8 @@ fn fields(schema: &Value) -> Vec<Value> {
     schema["sections"].as_array().into_iter().flatten().flat_map(|s| s["fields"].as_array().cloned().unwrap_or_default()).collect()
 }
 
-/// `options` for templates, and the CSS variables line.
-pub fn context(app: &App, dir: &Path, slug: &str) -> (Value, String) {
-    context_with(app, dir, slug, None)
-}
-
-/// Like `context`, with unsaved values (the live preview) taking the place of the stored ones.
+/// `options` for templates and the CSS variables line. `overrides` are unsaved values from the
+/// customizer's live preview; they take the place of the stored ones.
 pub fn context_with(app: &App, dir: &Path, slug: &str, overrides: Option<Map<String, Value>>) -> (Value, String) {
     let Some(schema) = schema(dir) else { return (json!({}), String::new()) };
     let mut mods = stored(app, slug);

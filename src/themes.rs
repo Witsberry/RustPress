@@ -263,12 +263,7 @@ pub struct Installed {
     pub warning: Option<String>,
 }
 
-/// Install a theme from an uploaded zip. The folder is checked before it is moved into place.
-pub fn install_upload(app: &App, filename: &str, data: &[u8], replace: bool) -> Result<Installed, String> {
-    install_upload_opts(app, filename, data, replace, false)
-}
-
-/// Install a theme zip; with `convert`, a WordPress theme is converted on the way in.
+/// Install a theme from an uploaded zip (checked before it is moved into place); with `convert`, a WordPress theme is converted on the way in.
 pub fn install_upload_opts(app: &App, filename: &str, data: &[u8], replace: bool, convert: bool) -> Result<Installed, String> {
     if app.cfg.disallow_file_mods {
         return Err("Installing themes is turned off on this site (disallow_file_mods in rp-config.toml).".into());

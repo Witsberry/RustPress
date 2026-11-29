@@ -303,23 +303,6 @@ pub fn php_date(format: &str, dt: &NaiveDateTime) -> String {
     out
 }
 
-pub fn human_time_diff(from: &NaiveDateTime, to: &NaiveDateTime) -> String {
-    let secs = (*to - *from).num_seconds().abs();
-    let (n, unit) = if secs < 3600 {
-        ((secs / 60).max(1), "min")
-    } else if secs < 86400 {
-        (secs / 3600, "hour")
-    } else if secs < 86400 * 30 {
-        (secs / 86400, "day")
-    } else if secs < 86400 * 365 {
-        (secs / (86400 * 30), "month")
-    } else {
-        (secs / (86400 * 365), "year")
-    };
-    let plural = if n == 1 { "" } else { "s" };
-    format!("{n} {unit}{unit_s}", unit_s = plural, unit = if unit == "min" { "min" } else { unit })
-}
-
 pub fn url_encode(s: &str) -> String {
     percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
 }

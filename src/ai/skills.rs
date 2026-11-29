@@ -4,7 +4,6 @@
 //! every provider, whether or not a command-line tool has its own skills installed.
 
 use crate::app::App;
-use serde_json::{json, Value};
 use std::path::PathBuf;
 
 const BUILTIN: &[&str] = &[
@@ -26,7 +25,6 @@ pub struct Skill {
     pub body: String,
     /// "built-in", "custom", or "custom (replaces built-in)".
     pub source: String,
-    pub dir: Option<PathBuf>,
 }
 
 /// Split `---\nname: x\ndescription: y\n---\nbody`.
@@ -52,13 +50,13 @@ fn dir(app: &App) -> PathBuf {
 }
 
 pub fn list(app: &App) -> Vec<Skill> {
-    let mut out: Vec<Skill> = BUILTIN.iter().filter_map(|t| parse(t)).map(|(name, description, body)| Skill { name, description, body, source: "built-in".into(), dir: None }).collect();
+    let mut out: Vec<Skill> = BUILTIN.iter().filter_map(|t| parse(t)).map(|(name, description, body)| Skill { name, description, body, source: "built-in".into() }).collect();
     if let Ok(rd) = std::fs::read_dir(dir(app)) {
         for e in rd.flatten() {
             let Ok(text) = std::fs::read_to_string(e.path().join("SKILL.md")) else { continue };
             let Some((name, description, body)) = parse(&text) else { continue };
             let replaces = out.iter().position(|s| s.name == name);
-            let s = Skill { name, description, body, source: if replaces.is_some() { "custom (replaces built-in)".into() } else { "custom".into() }, dir: Some(e.path()) };
+            let s = Skill { name, description, body, source: if replaces.is_some() { "custom (replaces built-in)".into() } else { "custom".into() } };
             match replaces {
                 Some(i) => out[i] = s,
                 None => out.push(s),
@@ -163,10 +161,6 @@ pub fn prompt_section(app: &App, pinned: &[String]) -> String {
         }
     }
     s
-}
-
-pub fn summary(app: &App) -> Value {
-    json!(list(app).iter().map(|s| json!({"name": s.name, "description": s.description, "source": s.source})).collect::<Vec<_>>())
 }
 
 #[cfg(test)]

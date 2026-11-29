@@ -30,16 +30,12 @@ impl Params {
     pub fn all_i64(&self, k: &str) -> Vec<i64> {
         self.all(k).iter().filter_map(|v| v.parse().ok()).collect()
     }
-    pub fn insert(&mut self, k: &str, v: &str) {
-        self.0.push((k.to_string(), v.to_string()));
-    }
 }
 
 #[derive(Debug, Clone)]
 pub struct UploadedFile {
     pub field: String,
     pub filename: String,
-    pub content_type: String,
     pub data: Vec<u8>,
 }
 
@@ -149,7 +145,6 @@ pub fn parse_multipart(body: &[u8], boundary: &str) -> (Vec<(String, String)>, V
         let data = &body[data_start..next];
         let mut name = String::new();
         let mut filename = None;
-        let mut ctype = "application/octet-stream".to_string();
         for line in head.lines() {
             let lower = line.to_ascii_lowercase();
             if lower.starts_with("content-disposition:") {
@@ -161,12 +156,10 @@ pub fn parse_multipart(body: &[u8], boundary: &str) -> (Vec<(String, String)>, V
                         filename = Some(v.trim_matches('"').to_string());
                     }
                 }
-            } else if lower.starts_with("content-type:") {
-                ctype = line[13..].trim().to_string();
             }
         }
         match filename {
-            Some(f) if !f.is_empty() => files.push(UploadedFile { field: name, filename: f, content_type: ctype, data: data.to_vec() }),
+            Some(f) if !f.is_empty() => files.push(UploadedFile { field: name, filename: f, data: data.to_vec() }),
             Some(_) => {}
             None => fields.push((name, String::from_utf8_lossy(data).to_string())),
         }

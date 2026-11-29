@@ -4,7 +4,7 @@
 //! single `.php` plugin file. Files are unpacked into a staging folder first, checked to be a
 //! plugin RustPress can load, and only then moved into `rp-content/plugins/`.
 
-use super::{PluginInfo, PluginManager};
+use super::PluginManager;
 use crate::app::App;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -141,10 +141,6 @@ impl PluginManager {
             app.log(&format!("plugin {} installed from upload", i.slug));
         }
         result
-    }
-
-    pub fn info(&self, app: &App, slug: &str) -> Option<PluginInfo> {
-        self.find(app, slug)
     }
 }
 

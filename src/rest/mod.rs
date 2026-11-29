@@ -13,7 +13,6 @@ use crate::http::{Req, Resp, UploadedFile};
 use crate::hooks;
 use serde_json::{json, Map, Value};
 
-pub use content::post_json;
 
 pub struct RestReq {
     pub method: String,

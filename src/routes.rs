@@ -8,7 +8,6 @@ pub const LOGIN: &str = "/rp-login";
 pub const REST: &str = "/rp-json";
 pub const CONTENT: &str = "/rp-content";
 pub const CRON: &str = "/rp-cron";
-pub const COMMENTS: &str = "/rp-comments";
 pub const SITEMAP: &str = "/sitemap.xml";
 pub const SITEMAP_PREFIX: &str = "/sitemap-";
 

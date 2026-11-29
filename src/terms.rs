@@ -62,10 +62,6 @@ impl App {
         self.term_query(&format!("{SELECT} WHERE t.term_id=?1 AND tt.taxonomy=?2"), &params![term_id, taxonomy]).into_iter().next()
     }
 
-    pub fn get_term_by_tt(&self, tt_id: i64) -> Option<Term> {
-        self.term_query(&format!("{SELECT} WHERE tt.term_taxonomy_id=?1"), &params![tt_id]).into_iter().next()
-    }
-
     /// get_term_by(): `slug`, `name` or `id`.
     pub fn get_term_by(&self, field: &str, value: &str, taxonomy: &str) -> Option<Term> {
         let col = match field {
