@@ -36,14 +36,6 @@ pub fn list(app: &App, limit: usize) -> Vec<Value> {
     v
 }
 
-/// Add a field to a change (e.g. the check report shown with it).
-pub fn annotate(app: &App, id: &str, key: &str, value: Value) {
-    if let Some(mut c) = get(app, id) {
-        c[key] = value;
-        let _ = save(app, &c);
-    }
-}
-
 pub fn pending_count(app: &App) -> usize {
     list(app, 500).iter().filter(|c| c["status"] == "pending").count()
 }
@@ -63,14 +55,34 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
             }
             let pkind = workspace::project_kind(&src);
             let target = target_dir(app, pkind, project);
+            // Freeze the project now, check and build that copy, and install only that copy.
+            if workspace::walk(&src, 5001).len() > 5000 {
+                return Err("This project has more than 5,000 files, too many to review. Remove what it doesn't need.".into());
+            }
+            let cid = c["id"].as_str().unwrap_or("").to_string();
+            let frozen = payload_dir(app, &cid);
+            copy_tree(&src, &frozen)?;
+            let report = crate::ai::check::check_dir(&frozen, pkind);
+            if report.count("error") > 0 || report.count("high") > 0 {
+                let _ = std::fs::remove_dir_all(&frozen);
+                return Err(format!("Fix these before proposing the install:\n{}", report.text()));
+            }
+            let src = frozen;
+            c["check"] = json!(report.text());
+            c["payload_hash"] = json!(tree_hash(&src));
             c["project_kind"] = json!(pkind);
             c["replaces"] = json!(target.exists());
             c["replaces_non_ai"] = json!(target.exists() && !target.join(".rp-ai").exists());
-            c["diff"] = json!(dir_diff(&target, &src));
+            let diff = dir_diff(&target, &src);
+            if diff.len() > MAX_DIFF {
+                let _ = std::fs::remove_dir_all(&src);
+                return Err(format!("This change is too large to review in one go ({} KB of diff, the limit is {} KB). Split it into smaller projects or steps.", diff.len() / 1024, MAX_DIFF / 1024));
+            }
+            c["diff"] = json!(diff);
             if pkind == "plugin" {
                 let perms = crate::plugins::read_manifest(&src).and_then(|m| m.permissions);
                 c["permissions"] = json!(crate::plugins::permissions::label(&perms));
-                c["summary"] = json!(format!("{} — permissions: {}", c["summary"].as_str().unwrap_or(""), crate::plugins::permissions::label(&perms)));
+                c["summary"] = json!(format!("{}, permissions: {}", c["summary"].as_str().unwrap_or(""), crate::plugins::permissions::label(&perms)));
                 let has_php = workspace::walk(&src, 500).iter().any(|(f, _)| f.ends_with(".php"));
                 let has_proc = workspace::walk(&src, 500).iter().any(|(f, _)| f.ends_with(".py") || f.ends_with(".js") && f.contains("main"));
                 if has_php || has_proc {
@@ -112,6 +124,27 @@ fn target_dir(app: &App, kind: &str, slug: &str) -> PathBuf {
     if kind == "theme" { app.cfg.themes_dir().join(slug) } else { app.cfg.plugins_dir().join(slug) }
 }
 
+/// The frozen copy of a proposed install: what the owner sees in the diff is exactly what gets
+/// installed, whatever happens in the workspace afterwards.
+/// The largest diff shown for approval; bigger proposals are refused, never shown in part.
+const MAX_DIFF: usize = 2 << 20;
+
+pub fn payload_dir(app: &App, id: &str) -> PathBuf {
+    dir(app).join(format!("{id}.payload"))
+}
+
+/// A fingerprint of every file in a folder (paths and contents).
+pub fn tree_hash(dir: &Path) -> String {
+    let mut files = workspace::walk(dir, 100_000);
+    files.sort();
+    let mut all = String::new();
+    for (rel, _) in files {
+        let data = std::fs::read(dir.join(&rel)).unwrap_or_default();
+        all.push_str(&format!("{rel}\0{}\n", crate::util::sha256_hex(&data)));
+    }
+    crate::util::sha256_hex(all.as_bytes())
+}
+
 pub fn snapshot_dir(app: &App, id: &str) -> PathBuf {
     ai_dir(app).join("snapshots").join(id)
 }
@@ -145,8 +178,13 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
                 return Err("Installing is turned off on this site (disallow_file_mods).".into());
             }
             let project = args["project"].as_str().unwrap_or("");
-            let src = workspace::project_dir(app, project)?;
-            let kind = workspace::project_kind(&src);
+            // Only the copy frozen at proposal time, and only if it is untouched.
+            let src = payload_dir(app, id);
+            if !src.is_dir() || c["payload_hash"].as_str() != Some(tree_hash(&src).as_str()) {
+                return Err("The proposed files are missing or were changed after the proposal, so they don't match the diff you saw. Ask the agent to propose the install again.".into());
+            }
+            let kind = c["project_kind"].as_str().unwrap_or_else(|| workspace::project_kind(&src)).to_string();
+            let kind = kind.as_str();
             let target = target_dir(app, kind, project);
             let mut undo = json!({"kind": kind, "target": target, "existed": target.exists(),
                 "prev_theme": app.opt("stylesheet"), "plugin_was_active": app.plugins.is_active(project)});
@@ -221,6 +259,8 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
     })();
     c["decided_by"] = json!(user);
     c["decided_at"] = json!(now());
+    // The frozen copy has served its purpose (the live copy and the snapshot remain).
+    let _ = std::fs::remove_dir_all(payload_dir(app, id));
     match result {
         Ok((msg, undo)) => {
             c["status"] = json!("applied");
@@ -335,6 +375,7 @@ pub fn reject(app: &App, id: &str, user: i64, note: &str) -> Result<Value, Strin
         return Err("This change is no longer pending.".into());
     }
     c["status"] = json!("rejected");
+    let _ = std::fs::remove_dir_all(payload_dir(app, id));
     c["decided_by"] = json!(user);
     c["decided_at"] = json!(now());
     if !note.is_empty() {
@@ -453,7 +494,15 @@ pub fn line_diff(old: &str, new: &str) -> String {
     let a: Vec<&str> = old.lines().collect();
     let b: Vec<&str> = new.lines().collect();
     if a.len() * b.len() > 4_000_000 {
-        return format!("(large change: {} → {} lines)\n", a.len(), b.len());
+        // Too big to align line by line: show every old and every new line, nothing hidden.
+        let mut out = format!("@@ large change: {} lines replaced by {} lines, shown in full @@\n", a.len(), b.len());
+        for l in &a {
+            out.push_str(&format!("- {l}\n"));
+        }
+        for l in &b {
+            out.push_str(&format!("+ {l}\n"));
+        }
+        return out;
     }
     let (n, m) = (a.len(), b.len());
     let mut dp = vec![vec![0u32; m + 1]; n + 1];
@@ -506,6 +555,12 @@ pub fn dir_diff(old: &Path, new: &Path) -> String {
     let olds = if old.exists() { workspace::walk(old, 5000) } else { vec![] };
     let news = workspace::walk(new, 5000);
     let mut out = String::new();
+    // Every file and every line is shown; a proposal too big to show in full is refused instead.
+    for (rel, _) in &olds {
+        if !new.join(rel).exists() {
+            out.push_str(&format!("=== removed {rel}\n"));
+        }
+    }
     for (rel, _) in &news {
         let o = old.join(rel);
         let nn = new.join(rel);
@@ -514,7 +569,7 @@ pub fn dir_diff(old: &Path, new: &Path) -> String {
             match nt {
                 Some(t) if workspace::is_text_path(&nn) => {
                     out.push_str(&format!("=== added {rel}\n"));
-                    for l in t.lines().take(400) {
+                    for l in t.lines() {
                         out.push_str("+ ");
                         out.push_str(l);
                         out.push('\n');
@@ -536,15 +591,6 @@ pub fn dir_diff(old: &Path, new: &Path) -> String {
                 }
                 _ => {}
             }
-        }
-        if out.len() > 300_000 {
-            out.push_str("… (diff truncated)\n");
-            return out;
-        }
-    }
-    for (rel, _) in &olds {
-        if !new.join(rel).exists() {
-            out.push_str(&format!("=== removed {rel}\n"));
         }
     }
     if out.is_empty() {

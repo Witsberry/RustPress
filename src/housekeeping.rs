@@ -55,7 +55,7 @@ pub fn size(p: &Path) -> u64 {
 }
 
 /// Newest modification time anywhere inside (a project counts as touched when any file is).
-fn newest(p: &Path) -> SystemTime {
+pub fn newest(p: &Path) -> SystemTime {
     let Ok(m) = std::fs::symlink_metadata(p) else { return SystemTime::UNIX_EPOCH };
     let own = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     if !m.is_dir() {
@@ -191,6 +191,14 @@ pub fn run(app: &App, dry: bool) -> Report {
     }
     if n.0 > 0 {
         r.add(format!("{} rollback copies older than 90 days (the newest change of each project keeps its copy)", n.0), n.1);
+    }
+
+    // Frozen copies of proposals that were decided (normally removed at once).
+    for p in entries(&ai.join("changes")) {
+        let Some(id) = p.file_name().and_then(|f| f.to_str()).and_then(|f| f.strip_suffix(".payload")).map(String::from) else { continue };
+        if crate::ai::changes::get(app, &id).is_none_or(|c| c["status"] != "pending") {
+            r.add(format!("frozen copy of decided change {id}"), remove(&p, dry));
+        }
     }
 
     // File-editor backups.
