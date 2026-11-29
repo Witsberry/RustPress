@@ -21,7 +21,41 @@ import sys
 import urllib.request
 
 _state = {"filters": [], "shortcodes": {}, "routes": [], "post_types": [], "taxonomies": []}
-context = {}
+class _Context(dict):
+    """The current request's context (query, site, api), kept per thread: when the plugin runs as
+    a service several requests may be in flight, each on its own thread."""
+
+    _local = __import__("threading").local()
+
+    def _d(self):
+        return getattr(self._local, "ctx", {})
+
+    def get(self, k, default=None):
+        return self._d().get(k, default)
+
+    def __getitem__(self, k):
+        return self._d()[k]
+
+    def __contains__(self, k):
+        return k in self._d()
+
+    def __iter__(self):
+        return iter(self._d())
+
+    def __len__(self):
+        return len(self._d())
+
+    def keys(self):
+        return self._d().keys()
+
+    def items(self):
+        return self._d().items()
+
+    def __repr__(self):
+        return repr(self._d())
+
+
+context = _Context()
 
 
 def add_filter(hook, cb, priority=10, accepted_args=1, kind="filter"):
@@ -139,8 +173,7 @@ def _describe():
 
 
 def handle(req):
-    global context
-    context = req.get("context") or {}
+    _Context._local.ctx = req.get("context") or {}
     kind, hook, args = req.get("kind"), req.get("hook"), req.get("args") or []
     hs = sorted([f for f in _state["filters"] if f["hook"] == hook], key=lambda f: f["priority"])
     if kind == "describe":
@@ -176,8 +209,37 @@ def handle(req):
 
 
 def run():
+    if os.environ.get("WP_RS_MODE") == "http":
+        _serve(int(os.environ.get("PORT") or 0))
+        return
     try:
         reply = handle(json.loads(sys.stdin.read() or '{"kind":"describe"}'))
     except Exception as e:  # noqa: BLE001 - every failure becomes a reply
         reply = {"error": "%s: %s" % (type(e).__name__, e)}
     sys.stdout.write("\n" + json.dumps(reply) + "\n")
+
+
+def _serve(port):
+    """Answer the core over HTTP on 127.0.0.1 while the site runs (no new Python per call)."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                reply = handle(json.loads(self.rfile.read(n) or b'{"kind":"describe"}'))
+            except Exception as e:  # noqa: BLE001 - every failure becomes a reply
+                reply = {"error": "%s: %s" % (type(e).__name__, e)}
+            body = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):  # requests aren't news; errors still go to stderr
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    server.serve_forever()

@@ -307,14 +307,15 @@ impl PluginManager {
             "http" if crate::cgi::is_plain() => Err("This plugin is a service that has to keep running (runtime \"http\"); under plain CGI nothing keeps running between requests. Use FastCGI or `rp serve`, or a JavaScript (\"js\") version of the plugin.".into()),
             "http" => Ok(Runtime::Http(process::HttpPlugin::start(info, &self.sdk_dir, self.timeout)?)),
             "stdio" | "" => {
-                // PHP plugins stay running in the background (PHP's built-in server) and are
-                // reused for every call; other programs, or PHP if that fails, run per call.
-                if let Some(serve) = process::php_serve_command(info) {
+                // PHP plugins (PHP's built-in server) and Python plugins (the SDK's HTTP mode)
+                // stay running and are reused for every call; other programs, or these if that
+                // fails, run per call.
+                if let Some(serve) = process::php_serve_command(info).or_else(|| process::python_serve_command(info)) {
                     let mut persistent = info.clone();
                     persistent.manifest.serve = Some(serve);
                     match process::HttpPlugin::start(&persistent, &self.sdk_dir, self.timeout) {
                         Ok(h) => return Ok(Runtime::Http(h)),
-                        Err(e) => crate::logs::warning("plugins", &format!("{}: persistent PHP failed ({e}); running per call", info.slug)),
+                        Err(e) => crate::logs::warning("plugins", &format!("{}: keeping the plugin running failed ({e}); running it per call", info.slug)),
                     }
                 }
                 Ok(Runtime::Stdio(process::StdioPlugin::new(info, &self.sdk_dir, self.timeout)?))

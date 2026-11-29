@@ -383,8 +383,9 @@ filters and actions only where it's needed: a plugin declares a scope (`"scope"`
 areas, paths like `/shop/*`, content types, page kinds; or `Load On:` headers in PHP), and
 **Plugins › Where it runs** lets the owner set or override it per plugin. PHP plugins
 are kept running in the background (PHP's built-in server, started once and restarted if it
-dies), so a call costs a couple of milliseconds instead of starting PHP each time. Set
-`RP_PHP_PER_CALL=1` to go back to one PHP process per call. RustPress picks a real PHP program
+dies), so a call costs a couple of milliseconds instead of starting PHP each time; Python
+plugins using the SDK's `run()` are kept running the same way (a small threaded HTTP service).
+Set `RP_PHP_PER_CALL=1` to go back to one process per call. RustPress picks a real PHP program
 on its own and skips wrapper scripts (some dev tools run `php` inside a container, where a
 background server can't be reached); set `php_binary = "/usr/bin/php"` in `rp-config.toml` or
 `RP_PHP` to choose one. Plugin services stop with the server, even if it is killed.

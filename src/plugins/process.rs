@@ -122,6 +122,16 @@ pub fn php() -> String {
 
 /// The command that serves a classic PHP plugin persistently with PHP's built-in server,
 /// so each call costs a request (a few ms) instead of starting PHP (tens to hundreds of ms).
+/// The command that keeps a Python plugin running as a small HTTP service (the SDK's run()
+/// serves when WP_RS_MODE is "http"), so a call doesn't start Python each time.
+pub fn python_serve_command(info: &PluginInfo) -> Option<Vec<String>> {
+    if info.manifest.command.is_some() || crate::config::env("RP_PHP_PER_CALL", "WP_RS_PHP_PER_CALL").is_some() {
+        return None;
+    }
+    let entry = info.manifest.entry.clone()?;
+    entry.ends_with(".py").then(|| vec!["python3".to_string(), "-u".to_string(), entry])
+}
+
 pub fn php_serve_command(info: &PluginInfo) -> Option<Vec<String>> {
     if info.manifest.command.is_some() || crate::config::env("RP_PHP_PER_CALL", "WP_RS_PHP_PER_CALL").is_some() {
         return None;
