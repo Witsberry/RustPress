@@ -138,7 +138,8 @@ tr.active td{background:#f0f6fc}tr.active .check-column{border-left:4px solid #7
 .form-field{margin:0 0 14px}.form-field label{display:block;font-weight:600;margin-bottom:4px}.form-field input,.form-field textarea,.form-field select{width:100%}
 .form-field p{color:#646970;margin:4px 0 0}
 .install-wrap{max-width:700px;margin:60px auto;background:#fff;padding:24px 34px 30px;box-shadow:0 1px 3px rgba(0,0,0,.13)}
-.install-logo{width:84px;height:84px;margin:0 auto 18px;border-radius:50%;background:#1d2327;color:#fff;font:700 34px/84px Georgia,serif;text-align:center}
+.install-logo{width:84px;height:84px;margin:0 auto 18px}
+#wpadminbar a.ab-logo{display:inline-flex;align-items:center;height:32px;padding:0 6px}
 .screen-reader-text{position:absolute !important;width:1px;height:1px;overflow:hidden;clip:rect(1px,1px,1px,1px)}
 @media (max-width:960px){#dashboard-widgets,.welcome-columns,.col-wrap{grid-template-columns:minmax(0,1fr)}#poststuff{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:782px){

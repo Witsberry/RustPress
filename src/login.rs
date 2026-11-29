@@ -11,7 +11,7 @@ pub const LOGIN_CSS: &str = r#"
 *{box-sizing:border-box}body{margin:0;background:#f0f0f1;color:#3c434a;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen-Sans,Ubuntu,Cantarell,"Helvetica Neue",sans-serif;min-height:100vh}
 #login{width:320px;max-width:calc(100% - 32px);padding:8% 0 0;margin:auto}
 .login-logo{display:flex;justify-content:center;margin:0 auto 25px}
-.login-logo a{display:flex;align-items:center;justify-content:center;width:84px;height:84px;border-radius:50%;background:#1d2327;color:#fff;font:700 34px/1 Georgia,serif;text-decoration:none;letter-spacing:-1px}
+.login-logo a{display:block;width:84px;height:84px;text-decoration:none}.login-logo img{width:84px;height:84px}
 .login form{margin-top:20px;padding:26px 24px 34px;font-weight:400;overflow:hidden;background:#fff;border:1px solid #c3c4c7;box-shadow:0 1px 3px rgba(0,0,0,.04)}
 .login label{font-size:14px;line-height:1.5;display:inline-block;margin-bottom:3px}
 .login input[type=text],.login input[type=password],.login input[type=email]{width:100%;font-size:24px;line-height:1.33;padding:3px 5px;margin:2px 6px 16px 0;min-height:40px;border:1px solid #8c8f94;border-radius:4px;background:#fff;color:#2c3338}
@@ -30,14 +30,15 @@ code{background:#f0f0f1;padding:2px 4px;word-break:break-all}
 
 fn page(app: &App, title: &str, body: &str, status: u16) -> Resp {
     let html = format!(
-        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex, nofollow\"><title>{} &lsaquo; {} &#8212; {}</title><style>{LOGIN_CSS}</style>{}</head><body class=\"login\"><div id=\"login\"><h1 class=\"login-logo\"><a href=\"{}\" title=\"{}\">{}</a></h1>{body}<p id=\"backtoblog\"><a href=\"{}\">&larr; Go to {}</a></p></div></body></html>",
+        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex, nofollow\"><title>{} &lsaquo; {} &#8212; {}</title><style>{LOGIN_CSS}</style>{}{}</head><body class=\"login\"><div id=\"login\"><h1 class=\"login-logo\"><a href=\"{}\" title=\"{}\">{}</a></h1>{body}<p id=\"backtoblog\"><a href=\"{}\">&larr; Go to {}</a></p></div></body></html>",
         esc_html(title),
         esc_html(&app.blogname()),
         crate::app::PRODUCT,
+        crate::brand::favicon_link(),
         hooks::do_action(app, "login_head", &[]),
         esc_attr(&app.home_url("/")),
         esc_attr(&app.blogname()),
-        esc_html(&app.blogname().chars().next().unwrap_or('R').to_uppercase().to_string()),
+        crate::brand::logo_img(84),
         esc_attr(&app.home_url("/")),
         esc_html(&app.blogname()),
     );
@@ -47,10 +48,11 @@ fn page(app: &App, title: &str, body: &str, status: u16) -> Resp {
 /// wp_die(): a simple error page.
 pub fn die(app: &App, title: &str, message: &str, status: u16) -> Resp {
     let html = format!(
-        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{} &lsaquo; {}</title><style>body{{background:#f0f0f1;font:14px/1.5 -apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#3c434a}}#error-page{{background:#fff;max-width:700px;margin:2em auto;padding:1em 2em;box-shadow:0 1px 1px rgba(0,0,0,.04);border:1px solid #c3c4c7}}h1{{border-bottom:1px solid #dcdcde;font-size:24px;font-weight:400;padding-bottom:7px}}a{{color:#2271b1}}</style></head><body id=\"error-page\"><h1>{}</h1>{message}</body></html>",
+        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{} &lsaquo; {}</title>{fav}<style>body{{background:#f0f0f1;font:14px/1.5 -apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;color:#3c434a}}#error-page{{background:#fff;max-width:700px;margin:2em auto;padding:1em 2em;box-shadow:0 1px 1px rgba(0,0,0,.04);border:1px solid #c3c4c7}}h1{{border-bottom:1px solid #dcdcde;font-size:24px;font-weight:400;padding-bottom:7px}}a{{color:#2271b1}}</style></head><body id=\"error-page\"><h1>{}</h1>{message}</body></html>",
         esc_html(title),
         esc_html(&app.blogname()),
-        esc_html(title)
+        esc_html(title),
+        fav = crate::brand::favicon_link()
     );
     Resp::html(html).with_status(status)
 }

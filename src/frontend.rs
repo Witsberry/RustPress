@@ -256,7 +256,12 @@ fn handle_page(app: &App, req: &Req) -> Resp {
         "/robots.txt" => return robots(app),
         "/sitemap.xml" => return crate::feed::sitemap_index(app),
         "/rp-comments" => return post_comment(app, req),
-        "/favicon.ico" => return Resp::new(204, "image/x-icon", Vec::new()),
+        "/favicon.ico" => {
+            return match crate::brand::site_icon_url(app) {
+                Some(url) => Resp::new(302, "text/plain", Vec::new()).header("Location", &url),
+                None => Resp::new(200, "image/svg+xml", crate::brand::LOGO_SVG.as_bytes().to_vec()).header("Cache-Control", "public, max-age=86400"),
+            }
+        }
         p if p.starts_with("/sitemap-") && p.ends_with(".xml") => return crate::feed::sitemap_page(app, p),
         _ => {}
     }
@@ -528,9 +533,10 @@ fn admin_bar(app: &App, edit: Option<(i64, &str)>) -> String {
     };
     let edit_link = format!("{edit_link}{extra_links}");
     format!(
-        r#"<style>#wpadminbar{{position:sticky;top:0;z-index:99999;display:flex;align-items:center;justify-content:space-between;gap:12px;height:32px;padding:0 12px;background:#1d2327;color:#f0f0f1;font:13px/32px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow-x:auto;white-space:nowrap}}#wpadminbar a{{color:#f0f0f1;text-decoration:none;margin-right:16px;display:inline-flex;align-items:center;gap:5px}}#wpadminbar a:hover{{color:#72aee6}}</style><div id="wpadminbar" role="navigation" aria-label="Toolbar"><div><a href="{dash}">{i_home}{site}</a><a href="{new}">{i_plus}New</a>{edit_link}</div><div><a href="{profile}">Howdy, {name}</a><a href="{logout}">Log Out</a></div></div>"#,
+        r#"<style>#wpadminbar{{position:sticky;top:0;z-index:99999;display:flex;align-items:center;justify-content:space-between;gap:12px;height:32px;padding:0 12px;background:#1d2327;color:#f0f0f1;font:13px/32px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow-x:auto;white-space:nowrap}}#wpadminbar a{{color:#f0f0f1;text-decoration:none;margin-right:16px;display:inline-flex;align-items:center;gap:5px}}#wpadminbar a:hover{{color:#72aee6}}</style><div id="wpadminbar" role="navigation" aria-label="Toolbar"><div><a href="{dash}" title="RustPress" style="margin-right:10px">{logo}</a><a href="{dash}">{i_home}{site}</a><a href="{new}">{i_plus}New</a>{edit_link}</div><div><a href="{profile}">Howdy, {name}</a><a href="{logout}">Log Out</a></div></div>"#,
         dash = esc_attr(&app.admin_url("")),
         i_home = crate::admin::svg("home", 14),
+        logo = crate::brand::logo_img(18),
         i_plus = crate::admin::svg("plus", 14),
         site = esc_html(&app.blogname()),
         new = esc_attr(&app.admin_url("post-new.php")),

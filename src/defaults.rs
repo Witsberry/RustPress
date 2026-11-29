@@ -149,10 +149,12 @@ pub fn register_core(app: &App) {
         ))
     });
     h.add_native("wp_head", 3, "wp_site_icon", |app, _| {
-        // A letter icon, inline, so browsers don't ask for a missing /favicon.ico.
-        let letter = esc_html(&app.blogname().chars().next().unwrap_or('R').to_uppercase().to_string());
-        let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%231f2328'/><text x='32' y='44' font-size='36' font-family='Georgia,serif' font-weight='700' text-anchor='middle' fill='white'>{letter}</text></svg>");
-        json!(format!("<link rel=\"icon\" href=\"data:image/svg+xml,{}\" />\n", svg.replace('"', "'").replace(' ', "%20").replace('<', "%3C").replace('>', "%3E")))
+        // The site's own icon if it has one, else the RustPress mark (inline, so browsers don't
+        // ask for a missing /favicon.ico).
+        match crate::brand::site_icon_url(app) {
+            Some(url) => json!(format!("<link rel=\"icon\" href=\"{0}\" />\n<link rel=\"apple-touch-icon\" href=\"{0}\" />\n", esc_attr(&url))),
+            None => json!(format!("{}\n", crate::brand::favicon_link())),
+        }
     });
     h.add_native("wp_head", 10, "rest_output_link_wp_head", |app, _| json!(format!("<link rel=\"https://api.w.org/\" href=\"{}\" />\n", esc_attr(&app.rest_url("/")))));
     h.add_native("wp_head", 1, "wp_robots", |app, _| {
