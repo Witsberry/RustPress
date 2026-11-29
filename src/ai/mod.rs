@@ -226,13 +226,13 @@ pub fn agent(app: &App, id: &str) -> Option<Agent> {
 /// Skills pinned to the ready-made agents.
 pub fn preset_skills(name: &str) -> Vec<&'static str> {
     match name {
-        "Site Builder" => vec!["theme-builder", "design-taste", "secure-plugins", "memory-safety"],
-        "Theme Designer" => vec!["theme-builder", "design-taste", "responsive-layout", "accessibility", "secure-plugins", "memory-safety"],
-        "Plugin Developer" => vec!["secure-plugins", "web-performance", "memory-safety"],
+        "Site Builder" => vec!["theme-builder", "design-taste", "secure-plugins", "memory-safety", "data-access"],
+        "Theme Designer" => vec!["theme-builder", "design-taste", "responsive-layout", "accessibility", "secure-plugins", "memory-safety", "data-access"],
+        "Plugin Developer" => vec!["secure-plugins", "web-performance", "memory-safety", "data-access"],
         "Content Writer" => vec!["copywriting", "seo"],
-        "Security Reviewer" => vec!["secure-plugins", "memory-safety"],
-        "QA Tester" => vec!["memory-safety", "secure-plugins", "accessibility", "web-performance"],
-        "WordPress Migrator" => vec!["wordpress-migration", "theme-builder", "secure-plugins", "memory-safety"],
+        "Security Reviewer" => vec!["secure-plugins", "memory-safety", "data-access"],
+        "QA Tester" => vec!["memory-safety", "secure-plugins", "accessibility", "web-performance", "data-access"],
+        "WordPress Migrator" => vec!["wordpress-migration", "theme-builder", "secure-plugins", "memory-safety", "data-access"],
         _ => vec![],
     }
 }

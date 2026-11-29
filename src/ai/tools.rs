@@ -34,6 +34,7 @@ fn obj(props: Value, required: &[&str]) -> Value {
 pub fn all() -> Vec<Tool> {
     vec![
         Tool { name: "list_endpoints", ability: "site", risk: "read", description: "Every address the site answers: the core's public pages and feeds, the REST API (core and plugin routes) and public addresses plugins registered, with who owns each. Check it before building anything that answers at an address; never take one that's in use; if the owner wants something that needs a taken or missing address, say so and ask_owner with a recommendation.", schema: || obj(json!({}), &[]) },
+        Tool { name: "db_schema", ability: "site", risk: "read", description: "The database structure: every table with its columns, types, row count and owner (core, a plugin, or unknown). Never row contents. Optional `table` narrows it to one table. Read it before designing storage or queries.", schema: || obj(json!({"table": {"type": "string", "description": "One table (with or without the prefix), or empty for all"}}), &[]) },
         Tool { name: "read_logs", ability: "site", risk: "read", description: "Read the site log (errors from plugins, PHP, themes, the database, email, scheduled events, crashes; secrets are masked). Without a day it lists the days with error counts; with a day it returns the entries, newest first. Use it when something is broken, and after previews or installs to make sure nothing new fails.", schema: || obj(json!({"day": {"type": "string", "description": "YYYY-MM-DD; omit to list the days"}, "level": {"type": "string", "enum": ["problems", "error", "warning", "all"], "description": "default problems (errors and warnings)"}, "source": {"type": "string", "description": "e.g. plugin:my-plugin, theme, database, email, cron"}, "search": {"type": "string"}, "limit": {"type": "integer", "description": "at most 200, default 50"}}), &[]) },
         Tool { name: "site_overview", ability: "site", risk: "read", description: "Overview of the site: name, URL, active theme and plugins, content counts, and where things live. Call this first.", schema: || obj(json!({}), &[]) },
         Tool { name: "ask_owner", ability: "*", risk: "read", description: "Ask the owner something before you continue: a choice (give options, mark the one you recommend and say why), information you need (no options: they type the answer), or permission (options Yes / No). After calling this, stop and wait: the answer arrives as the owner's next message.", schema: || obj(json!({"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "object", "properties": {"label": {"type": "string"}, "description": {"type": "string"}, "recommended": {"type": "boolean"}}, "required": ["label"]}}}), &["question"]) },
@@ -136,6 +137,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             out.push_str(&if sc.is_empty() { "none".into() } else { sc.join(" ") });
             Ok(out)
         }
+        "db_schema" => Ok(crate::dbtools::schema_text(app, args["table"].as_str().unwrap_or("").trim())),
         "read_logs" => {
             let day = a_str(args, "day");
             if day.is_empty() {
@@ -519,6 +521,12 @@ registerPage(path, cb, methods) in JS or rp_register_page($path, $cb, $methods) 
 {status, body, headers}. Core paths (/rp-admin, /rp-json, /rp-content, /rp-login…) can't be used; call list_endpoints
 first and pick a free address (taking /sitemap.xml or /robots.txt replaces the core's: say so). API endpoints go in
 REST routes under the plugin's own namespace (not wp/, rp/).
+Data: records that grow go in the plugin's own tables, never in one option: db.createTable(name, {col: type}, [indexes])
+(types int, float, bool, string, text, datetime, json; `id` added), db.insert/update/delete/select/count in JS,
+rp_db_create_table / rp_db_insert / rp_db_update / rp_db_delete / rp_db_select / rp_db_count in PHP. No SQL; values are
+bound. Index what you filter or sort by, always page with limit, no query per item, `affects_pages: false` on writes
+visitors don't see. Return only the fields a visitor may see. Load the data-access skill. Removing the plugin offers to
+delete its tables, its `<slug>_…` options and meta and its scheduled tasks.
 Load only where needed: declare where the plugin's filters and actions run, so pages that don't need it don't run it:
 plugin.json "scope": {"areas": ["front"|"admin"|"rest"], "paths": ["/shop/*"], "exclude_paths": [], "post_types": ["product"],
 "pages": ["front_page"|"home"|"single"|"page"|"archive"|"search"|"404"]} (PHP headers: `Load On: front`, `Load On Paths: /shop/*`).

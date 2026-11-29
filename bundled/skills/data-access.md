@@ -1,0 +1,47 @@
+---
+name: data-access
+description: Fast database access and no data leaks. Load before writing or reviewing any plugin, theme or site code that reads or stores data.
+---
+# Data access: fast queries, nothing leaked
+
+Every page view may run your code. A slow query or a query per item multiplies across visitors;
+a field returned that the visitor shouldn't see is a breach. Both are review failures.
+
+## Know the data first
+- Call `db_schema` (structure and row counts, never rows) before designing storage or queries,
+  and `list_endpoints` before adding an address.
+- Use what exists before adding storage: post types, taxonomies and metadata for content; options
+  for a few settings; **plugin tables** (`db_create_table`) for records that grow (orders, logs,
+  votes, form entries). Never store growing lists in one option or one meta value.
+
+## Fast queries
+- Index every column you filter or sort by (`indexes` in `db_create_table`); `id` is indexed.
+- Ask for one page: always a `limit` (default 100, at most 1000) and `offset`/cursor paging. Never
+  load a whole table to filter or count it in code: use `where` and `db_count`.
+- No query per item (N+1): fetch related rows in one call with `{"id": {"in": [...]}}`, or
+  through the REST API's `include=` and `_fields=`.
+- Ask only for the fields you need (`_fields=id,title,link` on REST); don't pull post content to
+  show titles.
+- Cache expensive results with a time limit and a bounded size (see memory-safety), and
+  invalidate them when the data changes. Never cache per-visitor data in shared caches.
+- Writes that don't change public pages (view counters, logs, analytics) pass
+  `affects_pages: false`, so they don't empty the page cache on every visit.
+- Expensive or bulk work (imports, recalculations, emails) goes to scheduled tasks
+  (`wp_schedule_single_event`), not into a visitor's request.
+- Expect thousands of rows: test with realistic volumes, not three.
+
+## Never leak data
+- Return and render only what the visitor is allowed to see and actually needs. Map rows to an
+  explicit list of public fields; never echo a whole row, object or option.
+- Never expose emails, IP addresses, tokens, password hashes, private meta (`_`-prefixed keys),
+  drafts, private posts or other users' records on public pages, feeds, REST routes or HTML
+  attributes, JSON in the page, or error messages.
+- Every REST route and public address checks permission for what it returns
+  (`permission_callback`), and per-user data checks it belongs to the current user (no IDOR:
+  never trust an id from the request on its own).
+- Error messages say what went wrong for the visitor, not the query, table or stack trace; details
+  go to the log (`rp_log` / `wp.log`), which masks secrets.
+- Pages showing per-visitor data are not cacheable (`rp_page_cacheable` filter returns false, or
+  send `Cache-Control: private`).
+- Keep only what's needed, as long as needed: delete what's no longer used (scheduled cleanup),
+  and say in the plugin's readme what it stores.
