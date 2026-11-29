@@ -392,7 +392,7 @@ impl App {
         // Content filtering for users who may not post unfiltered HTML (kses_init_filters).
         if !self.user_can(current_user_id(), "unfiltered_html", None) && crate::app::ctx().plugin.is_none() && current_user_id() > 0 {
             p.content = util::kses(&p.content);
-            p.title = util::kses(&p.title);
+            p.title = util::kses_title(&p.title);
             p.excerpt = util::kses(&p.excerpt);
         }
         let data = hooks::apply_filters(self, "wp_insert_post_data", json!({"post_title": p.title, "post_content": p.content, "post_excerpt": p.excerpt, "post_status": p.status, "post_type": p.post_type}), &[]);

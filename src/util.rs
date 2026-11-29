@@ -205,12 +205,46 @@ pub fn wptexturize(text: &str) -> String {
 /// A small kses: remove scripts, event handlers and dangerous URLs for users without
 /// the `unfiltered_html` capability.
 pub fn kses(html: &str) -> String {
-    static SCRIPT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<(script|style|iframe|object|embed|form|input|button|textarea|select|meta|link|base)\b.*?(</\s*(script|style|iframe|object|embed|form|textarea|select|button)\s*>|/?>)").unwrap());
-    static EVENTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#).unwrap());
-    static JSURL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(href|src)\s*=\s*(["']?)\s*(javascript|vbscript|data):[^"'\s>]*"#).unwrap());
-    let s = SCRIPT.replace_all(html, "");
-    let s = EVENTS.replace_all(&s, "");
-    JSURL.replace_all(&s, "$1=$2#").to_string()
+    // An allow-list sanitizer that parses HTML like a browser does (no regex blocklist): only the
+    // tags and attributes below survive, URLs must be http(s), mailto, tel or relative, and
+    // event handlers, scripts, SVG/MathML and javascript: links never get through. HTML comments
+    // stay, because block markup (<!-- wp:paragraph -->) lives in them.
+    static CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
+        let mut b = ammonia::Builder::default();
+        b.add_tags(["audio", "video", "source", "track", "picture", "figure", "figcaption", "section", "main", "address", "cite", "details", "summary", "mark", "time"])
+            .add_generic_attributes(["class", "id", "style", "title", "lang", "dir", "role"])
+            .add_generic_attribute_prefixes(["data-", "aria-"])
+            .add_tag_attributes("a", ["target", "rel", "download"])
+            .add_tag_attributes("img", ["srcset", "sizes", "loading", "decoding", "width", "height"])
+            .add_tag_attributes("source", ["src", "srcset", "sizes", "type", "media"])
+            .add_tag_attributes("track", ["src", "kind", "srclang", "label", "default"])
+            .add_tag_attributes("audio", ["src", "controls", "loop", "muted", "preload"])
+            .add_tag_attributes("video", ["src", "controls", "loop", "muted", "preload", "poster", "width", "height", "playsinline"])
+            .add_tag_attributes("time", ["datetime"])
+            .add_tag_attributes("ol", ["start", "reversed", "type"])
+            .add_tag_attributes("td", ["colspan", "rowspan"])
+            .add_tag_attributes("th", ["colspan", "rowspan", "scope"])
+            .url_schemes(["http", "https", "mailto", "tel"].into_iter().collect())
+            .link_rel(None)
+            .strip_comments(false)
+            .attribute_filter(|_, attr, value| {
+                if attr == "style" {
+                    let v = value.to_ascii_lowercase().replace(['\\', ' ', '\t', '\n'], "");
+                    if ["expression(", "url(", "javascript:", "behavior:", "-moz-binding", "@import"].iter().any(|bad| v.contains(bad)) {
+                        return None;
+                    }
+                }
+                Some(value.into())
+            });
+        b
+    });
+    CLEANER.clean(html).to_string()
+}
+
+/// Plain text for titles: tags removed (templates escape titles when they print them).
+pub fn kses_title(text: &str) -> String {
+    let cleaned = ammonia::Builder::empty().clean(text).to_string();
+    cleaned.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
 }
 
 pub fn now_local(gmt_offset_hours: f64) -> NaiveDateTime {
@@ -478,5 +512,38 @@ mod tests {
         let d = parse_mysql("2026-11-03 14:05:09").unwrap();
         assert_eq!(php_date("F j, Y g:i a", &d), "November 3, 2026 2:05 pm");
         assert_eq!(php_date("jS \\o\\f M", &d), "3rd of Nov");
+    }
+}
+
+#[cfg(test)]
+mod kses_tests {
+    #[test]
+    fn strips_every_script_vector() {
+        for bad in [
+            "<svg/onload=alert(1)>",
+            "<img src=\"x\"/onerror=alert(1)>",
+            "<scr<script>ipt>alert(1)</script>",
+            "<a href=\"&#106;avascript:alert(1)\">x</a>",
+            "<a href=\"JaVaScRiPt:alert(1)\">x</a>",
+            "<svg><a xlink:href=\"javascript:alert(1)\">x</a></svg>",
+            "<form><button formaction=\"javascript:alert(1)\">x</button></form>",
+            "<math><mi xlink:href=\"javascript:alert(1)\">x</mi></math>",
+            "<iframe src=\"https://evil\"></iframe>",
+            "<p style=\"background:url(javascript:alert(1))\">x</p>",
+            "<div onclick=\"alert(1)\">x</div>",
+        ] {
+            let out = super::kses(bad).to_lowercase();
+            assert!(!out.contains("javascript") && !out.contains("onload") && !out.contains("onerror") && !out.contains("onclick") && !out.contains("<script") && !out.contains("<svg") && !out.contains("<iframe") && !out.contains("formaction"), "{bad} -> {out}");
+        }
+    }
+
+    #[test]
+    fn keeps_normal_content_and_blocks() {
+        let html = "<!-- wp:paragraph --><p class=\"has-text\" style=\"color:red\">Hi <a href=\"/about\" target=\"_blank\" rel=\"nofollow\">there</a> &amp; <strong>you</strong></p><!-- /wp:paragraph --><figure><img src=\"https://x/a.jpg\" alt=\"A\" srcset=\"a.jpg 1x\"><figcaption>Cap</figcaption></figure>";
+        let out = super::kses(html);
+        for keep in ["<!-- wp:paragraph -->", "style=\"color:red\"", "href=\"/about\"", "rel=\"nofollow\"", "srcset=", "<figcaption>", "&amp;"] {
+            assert!(out.contains(keep), "lost {keep}: {out}");
+        }
+        assert_eq!(super::kses_title("A & B <script>x</script>"), "A & B ");
     }
 }

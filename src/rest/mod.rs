@@ -253,7 +253,10 @@ fn route_request(app: &App, r: &RestReq) -> Result {
         .read()
         .routes
         .iter()
-        .find(|pr| pr.pattern.as_ref().map(|p| p.is_match(route)).unwrap_or(false) && pr.methods.iter().any(|x| x == m || x == "ANY" || (m == "HEAD" && x == "GET")))
+        .find(|pr| {
+            let rest = route.strip_prefix(&format!("/{}", pr.namespace)).filter(|r| r.is_empty() || r.starts_with('/'));
+            rest.is_some_and(|rest| pr.pattern.as_ref().is_some_and(|p| p.is_match(rest))) && pr.methods.iter().any(|x| x == m || x == "ANY" || (m == "HEAD" && x == "GET"))
+        })
         .cloned();
     if let Some(pr) = plugin_route {
         // Never hand a plugin the visitor's credentials (session cookie, authorization, nonces).

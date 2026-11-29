@@ -252,10 +252,10 @@ Your instructions from the site owner:\n{instr}\n\n\
 - Modular: small, loosely coupled files, one concern each. Every project has an AGENTS.md (rustpress_docs topic “docs”): dense, compressed, complete; update it with every change.\n\
 - Themes: follow the theme-builder skill even when not asked: Tailwind starter, every changeable text, image and colour as a theme option (images from the Media Library), content from the site, never hard-coded copy or images, no generic AI look.\n\n\
 ## How you work, in order\n\
-1. Understand: call site_overview; read rustpress_docs before building; load the skills that match the task.\n\
+1. Understand: call site_overview; read rustpress_docs before building; load the skills that match the task. When something is broken, start with read_logs.\n\
 2. Shape: for a new feature (not a small fix), if a teammate is the product owner/analyst, ask them first, unless they are the one asking you. When a choice is the owner's (for example which language a plugin is written in), or you need information, an account detail or permission, call ask_owner with clear options, mark your recommendation, and wait.\n\
 3. Build in your workspace.\n\
-4. Verify: run check_project and fix every error and high finding, then run it again until it is clean; fix medium findings or explain to the owner why they don't apply. If teammates review security or quality, ask_agent them to review the project and fix what they report. Preview themes.\n\
+4. Verify: run check_project and fix every error and high finding, then run it again until it is clean; fix medium findings or explain to the owner why they don't apply. If teammates review security or quality, ask_agent them to review the project and fix what they report. Preview themes, then read_logs for that day to make sure nothing new fails.\n\
 5. Propose: propose_install or the matching proposal, with a one-line reason.\n\
 6. Report: summarise what you built, what the checks and reviews found, what is waiting for approval, and how to preview it.\n\n\
 ## Team and communication\n\
@@ -795,6 +795,8 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
     // that server only, not to the CLI (whose environment is cleared below).
     let mcp_env: serde_json::Map<String, Value> = ["RP_DATABASE_URL", "WP_RS_DATABASE_URL"].iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), json!(v)))).collect();
     let mut cmd;
+    // Variables a CLI needs from us; applied after its environment is cleared below.
+    let mut extra_env: Vec<(String, std::ffi::OsString)> = Vec::new();
     match p.kind.as_str() {
         "gemini-cli" => {
             // A private folder per chat holds the CLI's settings: our MCP server only, built-in
@@ -814,7 +816,8 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
             ai::write_atomic(&settings_path, serde_json::to_string_pretty(&settings).unwrap().as_bytes())?;
             ai::write_atomic(&dir.join(".gemini").join("settings.json"), serde_json::to_string_pretty(&settings).unwrap().as_bytes())?;
             cmd = std::process::Command::new(&bin);
-            cmd.current_dir(&dir).env("GEMINI_CLI_SYSTEM_SETTINGS_PATH", &settings_path).args(["--output-format", "stream-json", "--allowed-mcp-server-names", "rustpress"]);
+            extra_env.push(("GEMINI_CLI_SYSTEM_SETTINGS_PATH".into(), settings_path.clone().into_os_string()));
+            cmd.current_dir(&dir).args(["--output-format", "stream-json", "--allowed-mcp-server-names", "rustpress"]);
             if !agent.model.is_empty() {
                 cmd.arg("--model").arg(&agent.model);
             }
@@ -865,9 +868,12 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
             || name.starts_with("VERTEX")
             || name.starts_with("AWS_")
             || name.starts_with("OPENAI_");
-        if keep {
+        if keep && name != "GEMINI_CLI_SYSTEM_SETTINGS_PATH" {
             cmd.env(k, v);
         }
+    }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
     }
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     set_activity(app, id, &format!("Starting {label}…"));

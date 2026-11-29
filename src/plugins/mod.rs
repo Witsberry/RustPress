@@ -237,7 +237,7 @@ impl PluginManager {
                     persistent.manifest.serve = Some(serve);
                     match process::HttpPlugin::start(&persistent, &self.sdk_dir, self.timeout) {
                         Ok(h) => return Ok(Runtime::Http(h)),
-                        Err(e) => eprintln!("[plugins] {}: persistent PHP failed ({e}); running per call", info.slug),
+                        Err(e) => crate::logs::warning("plugins", &format!("{}: persistent PHP failed ({e}); running per call", info.slug)),
                     }
                 }
                 Ok(Runtime::Stdio(process::StdioPlugin::new(info, &self.sdk_dir, self.timeout)?))
@@ -508,11 +508,13 @@ fn register(app: &App, slug: &str, d: Describe) {
         // routes (approvals, settings, users) and see what the admin sends them.
         let first = ns.split('/').next().unwrap_or("").to_ascii_lowercase();
         if ns.is_empty() || ["wp", "rp", "wp-rs", "oembed", "wp-site-health", "wp-block-editor"].contains(&first.as_str()) {
-            eprintln!("[plugins] {slug}: route namespace “{ns}” is reserved for the core; route ignored");
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("route namespace “{ns}” is reserved for the core; route ignored"));
             continue;
         }
         let route = format!("/{}", r.route.trim_start_matches('/'));
-        let pattern = Regex::new(&format!("^/{}{}$", regex::escape(&ns), route_regex(&route))).ok();
+        // Matched against the part of the path after "/<namespace>" only (see rest::route_request),
+        // so whatever the route's regex says, it can't match a path outside the plugin's namespace.
+        let pattern = Regex::new(&format!("^(?:{})$", route_regex(&route))).ok();
         reg.routes.push(PluginRoute { namespace: ns, route, methods: if r.methods.is_empty() { vec!["GET".into()] } else { r.methods }, source: slug.into(), pattern });
     }
 }

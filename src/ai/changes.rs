@@ -589,6 +589,14 @@ pub fn dir_diff(old: &Path, new: &Path) -> String {
                         out.push_str(&format!("=== changed {rel} (binary)\n"));
                     }
                 }
+                // Binary before, text now: show all of the new text.
+                (None, Some(b)) => {
+                    out.push_str(&format!("=== changed {rel} (was binary, now text)\n"));
+                    for l in b.lines() {
+                        out.push_str(&format!("+ {l}\n"));
+                    }
+                }
+                (Some(_), None) => out.push_str(&format!("=== changed {rel} (now binary)\n")),
                 _ => {}
             }
         }

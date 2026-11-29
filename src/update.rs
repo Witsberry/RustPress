@@ -114,6 +114,11 @@ pub fn background_check(app: &App) {
 /// Download the release for this platform, verify it and return the program's bytes.
 fn download(r: &Release) -> Result<Vec<u8>, String> {
     let (name, url) = r.asset.clone().ok_or_else(|| format!("Release {} has no download for this system ({}-{}).", r.version, std::env::consts::OS, std::env::consts::ARCH))?;
+    // The signed checksums name each file with its version; it must be the advertised one, so an
+    // older signed build can't be passed off as a newer release.
+    if !name.starts_with(&format!("rustpress-{}-", r.version)) {
+        return Err(format!("The download “{name}” doesn't belong to release {}; refusing it.", r.version));
+    }
     let sums_url = r.sums.clone().ok_or("The release has no SHA256SUMS.txt; refusing to install an unverified download.")?;
     let ag = agent(300);
     let sums = ag.get(&sums_url).call().map_err(|e| format!("Could not download the checksums: {e}"))?.into_string().map_err(|e| e.to_string())?;
@@ -192,7 +197,7 @@ fn replace(bytes: &[u8], version: &str) -> Result<PathBuf, String> {
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
     }
     // Make sure it runs here (right architecture, not corrupted) before switching.
-    let ok = std::process::Command::new(&tmp).arg("version").output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).contains(version)).unwrap_or(false);
+    let ok = std::process::Command::new(&tmp).arg("version").output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim() == format!("{} {version}", crate::app::PRODUCT)).unwrap_or(false);
     if !ok {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("The downloaded RustPress {version} didn't start on this system; nothing was changed."));
