@@ -414,10 +414,8 @@ fn php_value(b: &[u8], pos: &mut usize) -> Option<serde_json::Value> {
     let kind = *b.get(*pos)?;
     *pos += 2; // "x:"
     match kind {
-        b'N' => {
-            *pos -= 1; // "N;"
-            Some(Value::Null)
-        }
+        // "N;" has no ":", so the two bytes just skipped were "N;" itself.
+        b'N' => Some(Value::Null),
         b'b' => Some(Value::Bool(read_until(b, pos, b';')? == "1")),
         b'i' => Some(serde_json::json!(read_until(b, pos, b';')?.parse::<i64>().ok()?)),
         b'd' => Some(serde_json::json!(read_until(b, pos, b';')?.parse::<f64>().ok()?)),
@@ -465,6 +463,13 @@ fn php_value(b: &[u8], pos: &mut usize) -> Option<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn php_null_inside_array() {
+        let v = serde_json::json!([{"a": null, "b": "“x”"}, {"a": 1}]);
+        assert_eq!(maybe_unserialize(&php_serialize(&v)), v);
+        assert_eq!(maybe_unserialize("a:2:{i:0;N;i:1;s:1:\"x\";}"), serde_json::json!([null, "x"]));
+    }
+
     #[test]
     fn php_serialized() {
         let v = maybe_unserialize(r#"a:1:{s:13:"administrator";b:1;}"#);
