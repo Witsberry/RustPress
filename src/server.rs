@@ -268,12 +268,12 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
             let handover = stop_signal().await;
             #[cfg(unix)]
             if handover {
-                // Keep serving while agents finish their runs (at most 10 minutes).
+                // Keep serving while agents finish their runs and an import finishes (at most 10 minutes).
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
                 let mut told = false;
-                while crate::ai::agent::running_count() > 0 && std::time::Instant::now() < deadline {
+                while (crate::ai::agent::running_count() > 0 || crate::importer::running()) && std::time::Instant::now() < deadline {
                     if !told {
-                        eprintln!("Switching over once {} agent run(s) finish…", crate::ai::agent::running_count());
+                        eprintln!("Switching over once {} agent run(s){} finish…", crate::ai::agent::running_count(), if crate::importer::running() { " and the running import" } else { "" });
                         told = true;
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;

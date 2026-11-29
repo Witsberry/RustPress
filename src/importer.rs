@@ -287,8 +287,10 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
     let mut ordered: Vec<&Node> = items.iter().filter(|i| i.get("wp:post_type") == "attachment").copied().collect();
     ordered.extend(items.iter().filter(|i| i.get("wp:post_type") != "attachment" && i.get("wp:post_type") != "nav_menu_item"));
     ordered.extend(items.iter().filter(|i| i.get("wp:post_type") == "nav_menu_item"));
-    for it in ordered {
+    let total = ordered.len();
+    for (i, it) in ordered.into_iter().enumerate() {
         let ptype = it.get("wp:post_type");
+        step(if ptype == "attachment" { "Importing media" } else { "Importing content" }, i, total);
         let old_id: i64 = it.get("wp:post_id").parse().unwrap_or(0);
         let title = it.raw("title");
         let date = it.get("wp:post_date");
@@ -435,6 +437,7 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
             Err(e) => r.note(format!("“{}” could not be imported: {e}", title.trim())),
         }
     }
+    step("Linking pages, images, comments and menus", total, total);
     // ---- fix-ups: parents, featured images, comment threads, menus, media URLs
     for (id, old_parent) in parents {
         if let Some(p) = posts.get(&old_parent) {
@@ -526,4 +529,79 @@ mod tests {
         assert_eq!(item.raw("content:encoded"), "<p>x</p>");
         assert_eq!(item.all("category").next().unwrap().attr("nicename"), "news");
     }
+}
+
+// ------------------------------------------------------------------ background imports
+
+/// What the import running in the background (or the last one) is doing, for Tools › Import.
+#[derive(Clone, Default, serde::Serialize)]
+pub struct Progress {
+    pub running: bool,
+    pub phase: String,
+    pub done: usize,
+    pub total: usize,
+    pub started: i64,
+    pub finished: i64,
+    pub summary: String,
+    pub notes: Vec<String>,
+    pub error: String,
+}
+
+static PROGRESS: parking_lot::Mutex<Option<Progress>> = parking_lot::Mutex::new(None);
+
+fn step(phase: &str, done: usize, total: usize) {
+    if let Some(p) = PROGRESS.lock().as_mut().filter(|p| p.running) {
+        p.phase = phase.to_string();
+        p.done = done;
+        p.total = total;
+    }
+}
+
+pub fn progress() -> Option<Progress> {
+    PROGRESS.lock().clone()
+}
+
+/// Whether an import is running (an update waits for it before switching over).
+pub fn running() -> bool {
+    PROGRESS.lock().as_ref().is_some_and(|p| p.running)
+}
+
+/// Start an import in the background as `user`; one at a time. The page polls `progress()`.
+pub fn start_background(app: crate::app::AppRef, nodes: Vec<Node>, base: String, opts: Options, user: i64) -> Result<(), String> {
+    {
+        let mut g = PROGRESS.lock();
+        if g.as_ref().is_some_and(|p| p.running) {
+            return Err("An import is already running; wait for it to finish.".into());
+        }
+        *g = Some(Progress { running: true, phase: "Starting".into(), started: chrono::Utc::now().timestamp(), ..Default::default() });
+    }
+    std::thread::Builder::new()
+        .name("rp-import".into())
+        .spawn(move || {
+            crate::app::set_ctx(crate::app::RequestCtx { user_id: user, is_admin: true, ..Default::default() });
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| import(&app, &nodes, &opts)));
+            let mut g = PROGRESS.lock();
+            let p = g.get_or_insert_with(Progress::default);
+            p.running = false;
+            p.finished = chrono::Utc::now().timestamp();
+            match result {
+                Ok(r) => {
+                    p.phase = "Done".into();
+                    p.done = p.total;
+                    p.summary = format!("{}{}", r.summary(), if base.is_empty() { String::new() } else { format!(" From {base}.") });
+                    p.notes = r.notes.clone();
+                    crate::ai::audit(&app, serde_json::json!({"event": "import_wxr", "user": user, "summary": r.summary(), "from": base}));
+                    crate::logs::write(crate::logs::Level::Info, "import", &format!("Import finished: {}", p.summary));
+                    for n in r.notes.iter().take(200) {
+                        crate::logs::write(crate::logs::Level::Warning, "import", n);
+                    }
+                }
+                Err(_) => {
+                    p.phase = "Stopped".into();
+                    p.error = "The import stopped with an error (details in Tools › Logs). Running it again is safe: items already imported are skipped.".into();
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
