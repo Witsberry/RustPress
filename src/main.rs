@@ -12,7 +12,7 @@
 //!   rp media    regenerate                   rebuild image sizes (after changing Settings › Media)
 //!   rp cron     list | run                   scheduled events (rp serve runs them by itself)
 //!   rp option   get NAME | set NAME VALUE
-//!   rp user     create LOGIN EMAIL PASSWORD [ROLE]
+//!   rp user     create LOGIN EMAIL PASSWORD [ROLE] | app-password LOGIN NAME
 //!   rp db       schema [TABLE] | optimize [--revisions N] [--dry-run] | plugin-data SLUG [--remove] | leftovers
 //!   rp cleanup  [--dry-run]                  clear stale AI workspace files, old backups, trash (runs daily by itself)
 //!   rp version                               print the version
@@ -430,7 +430,13 @@ fn main() {
                 Ok(id) => println!("Created user #{id}."),
                 Err(e) => fail(&e),
             },
-            _ => fail("usage: rp user create LOGIN EMAIL PASSWORD [ROLE]"),
+            (Some("app-password"), Some(login), Some(name), _) => {
+                let u = app.get_user_by("login", login).unwrap_or_else(|| fail(&format!("no user “{login}”")));
+                let (_, pw) = app.create_app_password(u.id, name);
+                println!("Application password “{name}” for {login}: {pw}");
+                println!("Shown once. Use it with HTTP Basic auth ({login}:{pw}); revoke it under Users › Profile.");
+            }
+            _ => fail("usage: rp user create LOGIN EMAIL PASSWORD [ROLE] | app-password LOGIN NAME"),
         },
         other => fail(&format!("unknown command “{other}”; try `rp help`")),
     }
