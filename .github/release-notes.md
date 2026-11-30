@@ -1,43 +1,10 @@
-## What's new in 0.1.4
+## What's new in 0.1.5
 
-**Plugins can do what WordPress plugins do.** Custom fields and meta boxes, roles and
-capabilities, rewrite rules, admin menus and settings pages, editor blocks with their own
-editing UI, templates for custom content types, scripts and styles, nonces and CSRF protection,
-WP_Query with meta and taxonomy queries, `$wpdb` and `dbDelta` for ported plugins, calls to other
-websites, dashboard and sidebar widgets — in all four SDKs (JavaScript, PHP, Python, Rust).
-
-**Plugins build on each other.** A plugin or theme declares what it needs
-(`Requires Plugins: shop-core (>=1.2)`, `Requires RustPress: 0.1.4`); it isn't turned on until
-that's there, and what it needs can't be removed from under it. Plugins extend each other
-through hooks, as in WordPress, with rules on who may fire what.
-
-**Background jobs.** Work that is slow or may fail (calling a payment service, sending in bulk)
-runs in background workers with retries, growing pauses, and a breaker that rests a failing
-job. Several servers can share one database without running a job twice. WooCommerce's Action
-Scheduler functions work. Tools › Scheduled tasks shows failed jobs to retry or delete.
-
-**Private files for plugins** — invoices, paid downloads, exports — handed to visitors only after
-the plugin's own checks, and images or PDFs a plugin makes sent as they are.
-
-**The media library dialog** wherever an image or file is chosen: upload with progress, search,
-filter, and edit alt text.
-
-**Dashboard widgets** can be hidden and arranged by each user. **Clear cache** is in the admin
-toolbar and Settings › Speed.
-
-**AI agents** can use tools from other services through MCP (HeyGen, design and automation
-tools, your own systems), each call approved by you unless you allow it to run at once. AI apps
-connect to your site with scoped keys or OAuth (AI › Connections). Agents can read the web when
-you allow it, use attached files, draw icons and images, and gather requirements before building.
-
-**Built-in SEO**: descriptions, link previews, JSON-LD, robots.txt, `llms.txt` and Markdown
-versions of pages, plus a site icon made in every size from one image.
-
-**Agents know all of it.** The SDK references, the plugin protocol and the skills agents load
-(plugin-builder, secure-plugins) cover everything above.
-
-**Security.** This release went through two security reviews; every finding is fixed (plugin SQL,
-CSRF, OAuth, hooks between plugins, job queue, file serving and more).
+**The page cache stays full on Tailwind themes.** On a theme with Tailwind CSS, the page cache
+could be emptied every minute or two with the reason "theme CSS rebuilt", even though nothing
+had changed, and each time Cloudflare's cache was purged too. The theme's CSS is now rebuilt only
+when its templates or CSS change, and the cache is emptied only when the built CSS is actually
+different. The server log says which file triggered each rebuild.
 
 ## Download
 
