@@ -129,6 +129,67 @@ document.addEventListener('alpine:init', () => {
     },
   }));
 
+  // Dashboard: which boxes show (Screen Options) and where they are, saved for this user.
+  const saveDashboard = async (nonce, hidden) => {
+    const order = {};
+    document.querySelectorAll('#dashboard-widgets .dash-col[data-col]').forEach((c) => {
+      order[c.dataset.col] = [...c.querySelectorAll(':scope > .postbox[data-widget]')].map((b) => b.dataset.widget);
+    });
+    const fields = { _ajax_nonce: nonce, order: JSON.stringify(order) };
+    if (hidden) fields.hidden = JSON.stringify(hidden);
+    return ajax('dashboard-prefs', fields);
+  };
+  let dashboardNonce = '';
+  Alpine.data('dashboardPrefs', (nonce, hidden) => ({
+    open: false, hidden, error: '',
+    init() { dashboardNonce = nonce; },
+    shown(id) { return !this.hidden.includes(id); },
+    async toggle(id, on) {
+      this.hidden = on ? this.hidden.filter((x) => x !== id) : [...new Set([...this.hidden, id])];
+      const box = id === 'welcome' ? document.querySelector('.welcome-panel') : document.getElementById('dw-' + id);
+      if (box && !on) box.hidden = true;
+      if (box && on) box.hidden = false;
+      try {
+        this.error = '';
+        await saveDashboard(nonce, this.hidden);
+        // A box that was hidden wasn't drawn at all: draw it now.
+        if (on && !box) location.reload();
+      } catch (err) { this.error = err.message; }
+    },
+  }));
+  Alpine.data('dashboardBoxes', () => ({
+    dragged: null,
+    // Names unique to this component: boxes inside (Quick Draft) have their own save().
+    saveLayout() { saveDashboard(dashboardNonce).catch(() => {}); },
+    move(el, dir) {
+      const box = el.closest('.postbox');
+      const col = box.parentElement;
+      if (dir === 'up' && box.previousElementSibling) col.insertBefore(box, box.previousElementSibling);
+      else if (dir === 'down' && box.nextElementSibling) col.insertBefore(box.nextElementSibling, box);
+      else if (dir === 'other') {
+        const other = [...document.querySelectorAll('#dashboard-widgets .dash-col[data-col]')].find((c) => c !== col);
+        if (other) other.prepend(box);
+      } else return;
+      el.focus();
+      this.saveLayout();
+    },
+    start(e) {
+      this.dragged = e.target.closest('.postbox');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', this.dragged.dataset.widget);
+      this.dragged.classList.add('dragging');
+    },
+    over(e) {
+      if (!this.dragged) return;
+      const col = e.target.closest('.dash-col[data-col]');
+      if (!col) return;
+      const after = [...col.querySelectorAll(':scope > .postbox:not(.dragging)')].find((b) => e.clientY < b.getBoundingClientRect().top + b.offsetHeight / 2);
+      if (after) col.insertBefore(this.dragged, after); else col.appendChild(this.dragged);
+    },
+    drop() { this.saveLayout(); },
+    end() { if (this.dragged) this.dragged.classList.remove('dragging'); this.dragged = null; },
+  }));
+
   // Dashboard: Quick Draft saves in the background and lists the new draft.
   Alpine.data('quickDraft', (nonce, drafts) => ({
     title: '', content: '', drafts, saving: false, error: '', saved: false,

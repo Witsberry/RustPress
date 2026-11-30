@@ -337,9 +337,12 @@ WordPress-style registration in hooks works: the PHP SDK runs a plugin's `plugin
 `widgets_init` while describing and before the calls that need them), like WordPress runs them
 before anything else. Keep them quick and free of side effects that shouldn't repeat.
 
-Dashboard widgets: describe `"dashboard_widgets": [{"id", "title", "capability": "read", "context"}]`;
-the dashboard asks `{"kind": "dashboard_widget", "hook": "<id>", "args": [{"id", "title"}]}` for each
-one the user may see and shows the output in a box (empty output: not shown to this user).
+Dashboard widgets: describe `"dashboard_widgets": [{"id", "title", "capability": "read", "context":
+"normal" | "side", "priority": "high" | "core" | "default" | "low"}]` (where it starts: its column, and
+higher priority first). The dashboard asks `{"kind": "dashboard_widget", "hook": "<id>", "args":
+[{"id", "title"}]}` for each one the user may see and shows the output in a box (empty output: not
+shown to this user). Every user can hide any box (Screen Options) and move it up, down or to the
+other column (arrow buttons or drag and drop); a hidden plugin widget isn't asked for at all.
 Sidebar widgets are blocks: the widget screen offers every plugin block type.
 
 Row links on the content lists: filter `post_row_actions` (`page_row_actions` for hierarchical types)

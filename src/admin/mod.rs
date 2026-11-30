@@ -520,28 +520,130 @@ pub fn pagination(s: &Screen, total: i64, per: i64, page: i64) -> String {
 
 fn dashboard(s: &Screen) -> Resp {
     let app = s.app;
-    let count = |t: &str| app.count_posts(t).iter().find(|(st, _)| st == "publish").map(|(_, n)| *n).unwrap_or(0);
-    let comments = app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_approved='1'", &[]);
-    let held = app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_approved='0'", &[]);
-    let theme = crate::themes::active(app).map(|t| t.name).unwrap_or_default();
     let mut html = String::from("<div class=\"wrap\"><h1>Dashboard</h1>");
     if let Some((v, _)) = crate::update::available(app).filter(|_| s.can("manage_options")) {
         html.push_str(&notice("info", &format!("<a href=\"{}\">RustPress {} is available! Please update now.</a>", esc_attr(&s.url("update-core.php")), esc_html(&v))));
     }
-    if s.req.get.str("welcome") != "0" && s.can("manage_options") {
-        html.push_str(&format!(
-            "<div class=\"welcome-panel\"><h2>Welcome to {PRODUCT}!</h2><p>Fast, AI-native publishing, built in Rust. Your content, users, themes and the REST API work the way you know — and plugins can be written in PHP, JavaScript, Python or WebAssembly.</p><div class=\"welcome-columns\"><div><h3>Author rich content</h3><p><a href=\"{}\">Write your first blog post</a><br><a href=\"{}\">Add an About page</a></p></div><div><h3>Customize your site</h3><p><a href=\"{}\">Choose a theme</a><br><a href=\"{}\">View your site</a></p></div><div><h3>Extend it in any language</h3><p><a href=\"{}\">Manage plugins</a><br><a href=\"{}\">Browse the REST API</a></p></div></div></div>",
-            esc_attr(&s.url("post-new.php")),
-            esc_attr(&s.url("post-new.php?post_type=page")),
-            esc_attr(&s.url("themes.php")),
-            esc_attr(&app.home_url("/")),
-            esc_attr(&s.url("plugins.php")),
-            esc_attr(&app.rest_url("/")),
-        ));
+    // Widgets: the core's and plugins' (wp_add_dashboard_widget), each user choosing which show
+    // and where (Screen Options, move buttons, drag and drop), saved in their `rp_dashboard` meta.
+    let prefs: serde_json::Value = serde_json::from_str(&app.user_meta(s.uid, DASHBOARD_PREFS)).unwrap_or(json!({}));
+    let hidden: Vec<String> = prefs["hidden"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+    let is_hidden = |id: &str| hidden.iter().any(|h| h == id);
+    let welcome_ok = s.can("manage_options");
+    if welcome_ok && s.req.get.str("welcome") != "0" && !is_hidden("welcome") {
+        html.push_str(&welcome_panel(s));
     }
-    html.push_str("<div id=\"dashboard-widgets\"><div>");
+    enum Body {
+        Core(&'static str),
+        Plugin(crate::plugins::DashboardWidgetDecl),
+    }
+    struct Widget {
+        id: String,
+        title: String,
+        column: String,
+        rank: u8,
+        body: Body,
+    }
+    let rank = |p: &str| match p {
+        "high" => 0,
+        "core" => 1,
+        "default" => 2,
+        _ => 3,
+    };
+    let mut widgets = vec![
+        Widget { id: "dashboard_right_now".into(), title: "At a Glance".into(), column: "normal".into(), rank: 0, body: Body::Core("glance") },
+        Widget { id: "dashboard_activity".into(), title: "Activity".into(), column: "normal".into(), rank: 1, body: Body::Core("activity") },
+        Widget { id: "dashboard_quick_press".into(), title: "Quick Draft".into(), column: "side".into(), rank: 1, body: Body::Core("draft") },
+        Widget { id: "rp_engine".into(), title: format!("{PRODUCT} Engine"), column: "side".into(), rank: 3, body: Body::Core("engine") },
+    ];
+    let declared: Vec<crate::plugins::DashboardWidgetDecl> = app.registry.read().dashboard_widgets.clone();
+    for w in declared.into_iter().filter(|w| s.can(&w.capability) && crate::plugins::scope::allows(app, &w.source)) {
+        widgets.push(Widget { id: format!("{}__{}", w.source, w.id), title: w.title.clone(), column: w.context.clone(), rank: rank(&w.priority), body: Body::Plugin(w) });
+    }
+    // Where each goes: the user's own order first (it may move a widget to the other column),
+    // then the rest by priority, the core's before plugins' at the same priority.
+    let order = |col: &str| -> Vec<String> { prefs["order"][col].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
+    let (user_normal, user_side) = (order("normal"), order("side"));
+    for w in widgets.iter_mut() {
+        if user_side.contains(&w.id) {
+            w.column = "side".into();
+        } else if user_normal.contains(&w.id) {
+            w.column = "normal".into();
+        }
+    }
+    let toggles: Vec<serde_json::Value> = std::iter::once(json!({"id": "welcome", "title": "Welcome"})).filter(|_| welcome_ok).chain(widgets.iter().map(|w| json!({"id": w.id, "title": w.title}))).collect();
     html.push_str(&format!(
-        "<div class=\"postbox at-a-glance\"><h2 class=\"hndle\">At a Glance</h2><div class=\"inside\"><ul><li>{i_post}<a href=\"{}\">{} Posts</a></li><li>{i_page}<a href=\"{}\">{} Pages</a></li><li>{i_comments}<a href=\"{}\">{} Comments</a></li><li>{i_clock}<a href=\"{}\">{} in moderation</a></li></ul><p>{PRODUCT} {VERSION} running the <a href=\"{}\">{}</a> theme on {}.</p></div></div>",
+        r#"<div x-data="dashboardPrefs('{nonce}', {hidden_json})" class="dash-prefs"><button type="button" class="button screen-options-toggle" @click="open = !open" :aria-expanded="open.toString()" aria-controls="dash-screen-options">Screen Options</button>
+<div id="dash-screen-options" class="dash-screen-options" x-show="open" x-cloak><fieldset><legend>Show on the dashboard</legend>{boxes}</fieldset><p class="description">Move a box with its arrow buttons or by dragging its title. Your choices are saved for you only.</p><span class="ajax-error" x-show="error" x-text="error" x-cloak></span></div></div>"#,
+        nonce = s.nonce("dashboard-prefs"),
+        hidden_json = esc_attr(&json!(hidden).to_string()),
+        boxes = toggles.iter().map(|t| format!(r#"<label class="dash-toggle"><input type="checkbox" :checked="shown('{id}')" @change="toggle('{id}', $event.target.checked)"> {title}</label>"#, id = esc_attr(t["id"].as_str().unwrap_or("")), title = esc_html(t["title"].as_str().unwrap_or("")))).collect::<String>(),
+    ));
+    html.push_str("<div id=\"dashboard-widgets\" x-data=\"dashboardBoxes()\">");
+    for col in ["normal", "side"] {
+        let user = if col == "normal" { &user_normal } else { &user_side };
+        let mut here: Vec<&Widget> = widgets.iter().filter(|w| w.column == col).collect();
+        here.sort_by_key(|w| (user.iter().position(|u| *u == w.id).unwrap_or(usize::MAX), w.rank, matches!(w.body, Body::Plugin(_))));
+        html.push_str(&format!("<div class=\"dash-col\" data-col=\"{col}\" @dragover.prevent=\"over($event)\" @drop.prevent=\"drop($event)\">"));
+        for w in here {
+            if is_hidden(&w.id) {
+                continue; // not drawn at all: a hidden plugin widget costs nothing
+            }
+            let body = match &w.body {
+                Body::Core("glance") => glance_widget(s),
+                Body::Core("activity") => activity_widget(s),
+                Body::Core("draft") => quick_draft_widget(s),
+                Body::Core(_) => engine_widget(s),
+                Body::Plugin(d) => match app.plugins.call(app, &d.source, "dashboard_widget", &d.id, &[json!({"id": d.id, "title": d.title})]) {
+                    Ok(r) => r.output.or_else(|| r.result.and_then(|v| v.as_str().map(String::from))).unwrap_or_default(),
+                    Err(e) => format!("<p class=\"description\">This widget failed: {}</p>", esc_html(&e)),
+                },
+            };
+            if body.trim().is_empty() {
+                continue; // the plugin doesn't show it to this user
+            }
+            let extra = if w.id == "dashboard_quick_press" { format!(" x-data=\"quickDraft('{}', {})\"", s.nonce("add-post"), esc_attr(&quick_drafts_json(s))) } else { String::new() };
+            html.push_str(&format!(
+                r#"<div class="postbox" id="dw-{id}" data-widget="{id}" draggable="true" @dragstart="start($event)" @dragend="end()"{extra}><div class="postbox-header"><h2 class="hndle">{title}</h2><div class="handle-actions"><button type="button" class="handle-order-higher" @click="move($el, 'up')" aria-label="Move {title} up">&#9650;</button><button type="button" class="handle-order-lower" @click="move($el, 'down')" aria-label="Move {title} down">&#9660;</button><button type="button" class="handle-other-col" @click="move($el, 'other')" aria-label="Move {title} to the other column">&#8644;</button></div></div><div class="inside">{body}</div></div>"#,
+                id = esc_attr(&w.id),
+                title = esc_html(&w.title),
+            ));
+        }
+        html.push_str("</div>");
+    }
+    // Older plugins print into the dashboard from wp_dashboard_setup.
+    let legacy = hooks::do_action(app, "wp_dashboard_setup", &[]);
+    if !legacy.trim().is_empty() {
+        html.push_str(&format!("<div class=\"dash-col dash-legacy\">{legacy}</div>"));
+    }
+    html.push_str("</div></div>");
+    page(s, "Dashboard", "index.php", &html)
+}
+
+/// The user meta that keeps a user's dashboard: `{"hidden": [ids], "order": {"normal": [ids], "side": [ids]}}`.
+pub const DASHBOARD_PREFS: &str = "rp_dashboard";
+
+fn welcome_panel(s: &Screen) -> String {
+    let app = s.app;
+    format!(
+        "<div class=\"welcome-panel\"><h2>Welcome to {PRODUCT}!</h2><p>Fast, AI-native publishing, built in Rust. Your content, users, themes and the REST API work the way you know — and plugins can be written in PHP, JavaScript, Python or WebAssembly.</p><div class=\"welcome-columns\"><div><h3>Author rich content</h3><p><a href=\"{}\">Write your first blog post</a><br><a href=\"{}\">Add an About page</a></p></div><div><h3>Customize your site</h3><p><a href=\"{}\">Choose a theme</a><br><a href=\"{}\">View your site</a></p></div><div><h3>Extend it in any language</h3><p><a href=\"{}\">Manage plugins</a><br><a href=\"{}\">Browse the REST API</a></p></div></div></div>",
+        esc_attr(&s.url("post-new.php")),
+        esc_attr(&s.url("post-new.php?post_type=page")),
+        esc_attr(&s.url("themes.php")),
+        esc_attr(&app.home_url("/")),
+        esc_attr(&s.url("plugins.php")),
+        esc_attr(&app.rest_url("/")),
+    )
+}
+
+fn glance_widget(s: &Screen) -> String {
+    let app = s.app;
+    let count = |t: &str| app.count_posts(t).iter().find(|(st, _)| st == "publish").map(|(_, n)| *n).unwrap_or(0);
+    let comments = app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_approved='1'", &[]);
+    let held = app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_approved='0'", &[]);
+    let theme = crate::themes::active(app).map(|t| t.name).unwrap_or_default();
+    format!(
+        "<div class=\"at-a-glance\"><ul><li>{i_post}<a href=\"{}\">{} Posts</a></li><li>{i_page}<a href=\"{}\">{} Pages</a></li><li>{i_comments}<a href=\"{}\">{} Comments</a></li><li>{i_clock}<a href=\"{}\">{} in moderation</a></li></ul><p>{PRODUCT} {VERSION} running the <a href=\"{}\">{}</a> theme on {}.</p></div>",
         esc_attr(&s.url("edit.php")),
         count("post"),
         esc_attr(&s.url("edit.php?post_type=page")),
@@ -557,12 +659,16 @@ fn dashboard(s: &Screen) -> Resp {
         i_page = svg("page", 18),
         i_comments = svg("comments", 18),
         i_clock = svg("clock", 18),
-    ));
+    )
+}
+
+fn activity_widget(s: &Screen) -> String {
+    let app = s.app;
     let (recent, _) = app.query_posts(&PostQuery { per_page: 5, ..Default::default() });
     let (scheduled, _) = app.query_posts(&PostQuery { per_page: 5, status: vec!["future".into()], order: "ASC".into(), ..Default::default() });
     let (rc, _) = app.query_comments(&crate::comments::CommentQuery { status: "all".into(), limit: 5, ..Default::default() });
     let fmt = |p: &crate::posts::Post| util::parse_mysql(&p.date).map(|d| util::php_date("M jS, g:i a", &d)).unwrap_or_default();
-    html.push_str("<div class=\"postbox\"><h2 class=\"hndle\">Activity</h2><div class=\"inside\">");
+    let mut html = String::new();
     if !scheduled.is_empty() {
         html.push_str("<div class=\"activity-block\"><h3>Publishing Soon</h3><ul>");
         for p in &scheduled {
@@ -586,52 +692,44 @@ fn dashboard(s: &Screen) -> Resp {
             esc_html(&util::trim_words(&c.content, 20, "…"))
         ));
     }
-    html.push_str("</ul></div></div></div></div><div>");
-    // Quick Draft
-    let (drafts, _) = app.query_posts(&PostQuery { per_page: 3, status: vec!["draft".into()], author: Some(s.uid), ..Default::default() });
-    let draft_list: Vec<serde_json::Value> = drafts
-        .iter()
-        .map(|d| json!({"id": d.id, "title": if d.title.is_empty() { "(no title)".to_string() } else { d.title.clone() }, "date": fmt(d), "edit_link": s.url(&format!("post.php?post={}&action=edit", d.id))}))
-        .collect();
-    // Without JavaScript the form still posts to post.php; with Alpine it saves in the background.
-    html.push_str(&format!(
-        r#"<div class="postbox" x-data="quickDraft('{nonce_raw}', {drafts_json})"><h2 class="hndle">Quick Draft</h2><div class="inside"><form method="post" action="{action}" @submit.prevent="save()">{nonce}<input type="hidden" name="action" value="quickdraft">
+    html.push_str("</ul></div>");
+    html
+}
+
+fn quick_drafts_json(s: &Screen) -> String {
+    let fmt = |p: &crate::posts::Post| util::parse_mysql(&p.date).map(|d| util::php_date("M jS, g:i a", &d)).unwrap_or_default();
+    let (drafts, _) = s.app.query_posts(&PostQuery { per_page: 3, status: vec!["draft".into()], author: Some(s.uid), ..Default::default() });
+    serde_json::Value::Array(drafts.iter().map(|d| json!({"id": d.id, "title": if d.title.is_empty() { "(no title)".to_string() } else { d.title.clone() }, "date": fmt(d), "edit_link": s.url(&format!("post.php?post={}&action=edit", d.id))})).collect()).to_string()
+}
+
+/// Quick Draft: without JavaScript the form still posts to post.php; with Alpine it saves in the
+/// background (the box carries the Alpine data).
+fn quick_draft_widget(s: &Screen) -> String {
+    format!(
+        r#"<form method="post" action="{action}" @submit.prevent="save()">{nonce}<input type="hidden" name="action" value="quickdraft">
 <p><label for="qd-title">Title</label><br><input id="qd-title" name="post_title" type="text" class="large-text" x-model="title"></p>
 <p><label for="qd-content">Content</label><br><textarea id="qd-content" name="content" rows="4" class="large-text" placeholder="What’s on your mind?" x-model="content"></textarea></p>
 <p class="qd-actions"><button class="button button-primary" :disabled="saving"><span x-show="!saving">Save Draft</span><span x-show="saving" x-cloak>Saving…</span></button>
 <span class="qd-saved" x-show="saved" x-cloak x-transition>Draft saved.</span><span class="ajax-error" x-show="error" x-text="error" x-cloak></span></p></form>
 <template x-if="drafts.length"><div><h3 style="font-size:14px;font-weight:400">Your Recent Drafts</h3><ul style="list-style:none;padding:0"><template x-for="d in drafts" :key="d.id"><li><a :href="d.edit_link" x-text="d.title"></a> <span style="color:#646970" x-text="d.date"></span></li></template></ul></div></template>"#,
-        nonce_raw = s.nonce("add-post"),
-        drafts_json = esc_attr(&serde_json::Value::Array(draft_list).to_string()),
         action = esc_attr(&s.url("post.php")),
         nonce = s.nonce_field("add-post"),
-    ));
-    html.push_str("</div></div>");
+    )
+}
+
+fn engine_widget(s: &Screen) -> String {
+    let app = s.app;
     let plugins: Vec<String> = crate::plugins::active_slugs(app).iter().map(|slug| format!("{slug} <span class=\"plugin-runtime {0}\">{0}</span>", app.plugins.runtime_name(slug).unwrap_or("error"))).collect();
-    html.push_str(&format!(
-        "<div class=\"postbox\"><h2 class=\"hndle\">{PRODUCT} Engine</h2><div class=\"inside\"><p><b>Database:</b> {}<br><b>Server version:</b> {}<br><b>Active plugins:</b> {}<br><b>REST API:</b> <a href=\"{}\">{}</a></p></div></div>",
+    format!(
+        "<p><b>Database:</b> {}<br><b>Server version:</b> {}<br><b>Active plugins:</b> {}<br><b>REST API:</b> <a href=\"{}\">{}</a></p>",
         esc_html(&app.db.description),
         esc_html(&app.db.server_version()),
         if plugins.is_empty() { "none".to_string() } else { plugins.join(", ") },
         esc_attr(&app.rest_url("/")),
         esc_html(&app.rest_url("/")),
-    ));
-    // Plugins' dashboard widgets (wp_add_dashboard_widget), each drawn by its plugin.
-    let widgets: Vec<crate::plugins::DashboardWidgetDecl> = app.registry.read().dashboard_widgets.clone();
-    for w in widgets.iter().filter(|w| s.can(&w.capability) && crate::plugins::scope::allows(app, &w.source)) {
-        let body = match app.plugins.call(app, &w.source, "dashboard_widget", &w.id, &[json!({"id": w.id, "title": w.title})]) {
-            Ok(r) => r.output.or_else(|| r.result.and_then(|v| v.as_str().map(String::from))).unwrap_or_default(),
-            Err(e) => format!("<p class=\"description\">This widget failed: {}</p>", esc_html(&e)),
-        };
-        if body.trim().is_empty() {
-            continue; // the plugin doesn't show it to this user
-        }
-        html.push_str(&format!("<div class=\"postbox\" id=\"{}\"><h2 class=\"hndle\">{}</h2><div class=\"inside\">{body}</div></div>", esc_attr(&format!("dw-{}-{}", w.source, w.id)), esc_html(&w.title)));
-    }
-    html.push_str(&hooks::do_action(app, "wp_dashboard_setup", &[]));
-    html.push_str("</div></div></div>");
-    page(s, "Dashboard", "index.php", &html)
+    )
 }
+
 
 /// Step 1 of the installation (wp-admin/setup-config.php): choose the database. The choice is
 /// tested, saved to rp-config.toml, and the server restarts on it. Skipped when the database

@@ -390,9 +390,10 @@ def query_posts(args=None, meta_keys=(), fields="", content=False):
     return r
 
 
-def add_dashboard_widget(widget_id, title, callback, capability="read"):
-    """A box on the admin dashboard: callback(info) returns its HTML."""
-    _state.setdefault("dashboard_widgets", {})[widget_id] = {"id": widget_id, "title": title, "capability": capability, "cb": callback}
+def add_dashboard_widget(widget_id, title, callback, capability="read", context="normal", priority="core"):
+    """A box on the admin dashboard: callback(info) returns its HTML. context: "normal" (left
+    column) or "side"; priority: "high", "core", "default" or "low". Users can hide or move it."""
+    _state.setdefault("dashboard_widgets", {})[widget_id] = {"id": widget_id, "title": title, "capability": capability, "context": context, "priority": priority, "cb": callback}
 
 
 def add_rewrite_rule(regex, query, after="bottom"):

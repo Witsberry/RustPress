@@ -227,8 +227,10 @@ module.exports = function createPlugin() {
     //   rp.addSettingsPage('shop-settings', {title: 'Shop', parent: 'options-general.php', sections: [
     //     {id: 'general', title: 'General', fields: [{key: 'shop_currency', label: 'Currency', type: 'select', options: ['USD', 'EUR'], default: 'USD'}]}]});
     // Read them with getOption('shop_currency'); the rp_settings_saved action fires after a save.
-    // A box on the admin dashboard: rp.addDashboardWidget('sales', 'Sales today', async () => html, {capability: 'manage_options'}).
-    addDashboardWidget: (id, title, callback, o = {}) => { (state.dashboardWidgets = state.dashboardWidgets || {})[id] = { id, title, capability: o.capability || 'read', context: o.context || 'normal', callback }; },
+    // A box on the admin dashboard: rp.addDashboardWidget('sales', 'Sales today', async () => html,
+    //   {capability: 'manage_options', context: 'normal' | 'side', priority: 'high' | 'core' | 'default' | 'low'}).
+    // Each user can still hide or move it (Screen Options on the dashboard).
+    addDashboardWidget: (id, title, callback, o = {}) => { (state.dashboardWidgets = state.dashboardWidgets || {})[id] = { id, title, capability: o.capability || 'read', context: o.context || 'normal', priority: o.priority || 'core', callback }; },
     addSettingsPage: (slug, o = {}) => {
       state.adminPages[slug] = { slug, title: o.title || slug, menu_title: o.menuTitle || o.title || slug, capability: o.capability || 'manage_options', parent: o.parent === undefined ? 'options-general.php' : o.parent, top_level: !!o.topLevel, icon: o.icon || '', position: typeof o.position === 'number' ? o.position : null, fullscreen: false, description: o.description || '', sections: (o.sections || []).map((x) => ({ id: x.id || '', title: x.title || '', fields: x.fields || [] })) };
     },

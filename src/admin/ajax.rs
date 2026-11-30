@@ -145,6 +145,29 @@ pub fn handle(app: &App, req: &Req) -> Resp {
             }
             success(json!({"id": id, "status": app.get_post(id).map(|p| p.status).unwrap_or_default()}))
         }
+        // The dashboard's Screen Options and box order, for this user only.
+        "dashboard-prefs" => {
+            if !nonce_ok("dashboard-prefs") {
+                return failure(403, "The link you followed has expired.");
+            }
+            let ids = |v: &serde_json::Value| -> Vec<String> {
+                v.as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|x| !x.is_empty() && x.len() <= 130 && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).take(100).map(String::from).collect()
+            };
+            let hidden: serde_json::Value = serde_json::from_str(&req.param("hidden")).unwrap_or(json!([]));
+            let order: serde_json::Value = serde_json::from_str(&req.param("order")).unwrap_or(json!({}));
+            let mut prefs: serde_json::Value = serde_json::from_str(&app.user_meta(uid, super::DASHBOARD_PREFS)).unwrap_or(json!({}));
+            if !prefs.is_object() {
+                prefs = json!({});
+            }
+            if !req.param("hidden").is_empty() {
+                prefs["hidden"] = json!(ids(&hidden));
+            }
+            if order.is_object() {
+                prefs["order"] = json!({"normal": ids(&order["normal"]), "side": ids(&order["side"])});
+            }
+            app.set_user_meta(uid, super::DASHBOARD_PREFS, &prefs.to_string());
+            success(prefs)
+        }
         "save-draft" => {
             if !nonce_ok("add-post") {
                 return failure(403, "The link you followed has expired.");

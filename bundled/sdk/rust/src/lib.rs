@@ -208,6 +208,12 @@ impl Registration {
         self.dashboard_widgets.push(json!({"id": id, "title": title, "capability": capability}));
         self
     }
+    /// A dashboard widget with a position: `context` "normal" (left column) or "side", `priority`
+    /// "high", "core", "default" or "low". Users can still hide or move it.
+    pub fn dashboard_widget_at(&mut self, id: &str, title: &str, capability: &str, context: &str, priority: &str) -> &mut Self {
+        self.dashboard_widgets.push(json!({"id": id, "title": title, "capability": capability, "context": context, "priority": priority}));
+        self
+    }
     /// `rewrite_rule("^events/([0-9]{4})/?$", "index.php?post_type=event&event_year=$matches[1]", true)`.
     pub fn rewrite_rule(&mut self, regex: &str, query: &str, top: bool) -> &mut Self {
         self.rewrite_rules.push(json!({"regex": regex, "query": query, "after": if top { "top" } else { "bottom" }}));

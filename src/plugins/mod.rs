@@ -210,9 +210,12 @@ pub struct DashboardWidgetDecl {
     /// Who sees it (default "read": everyone who can open the dashboard).
     #[serde(default)]
     pub capability: String,
-    /// "normal" or "side".
+    /// "normal" (left column) or "side".
     #[serde(default)]
     pub context: String,
+    /// "high", "core" (default), "default" or "low": higher first in its column.
+    #[serde(default)]
+    pub priority: String,
     #[serde(skip_deserializing)]
     pub source: String,
 }
@@ -836,6 +839,8 @@ fn register(app: &App, slug: &str, d: Describe) {
         if w.capability.is_empty() {
             w.capability = "read".into();
         }
+        w.context = if matches!(w.context.as_str(), "side" | "column3" | "column4") { "side".into() } else { "normal".into() };
+        w.priority = if matches!(w.priority.as_str(), "high" | "default" | "low") { w.priority.clone() } else { "core".into() };
         reg.dashboard_widgets.retain(|x| !(x.id == w.id && x.source == slug));
         reg.dashboard_widgets.push(w);
     }

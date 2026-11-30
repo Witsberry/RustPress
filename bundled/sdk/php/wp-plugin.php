@@ -2551,7 +2551,9 @@ function maybe_create_table( $table_name, $create_ddl ) {
 
 /** A box on the admin dashboard (in wp_dashboard_setup, like WordPress, or anywhere). */
 function wp_add_dashboard_widget( $widget_id, $widget_name, $callback, $control_callback = null, $callback_args = null, $context = 'normal', $priority = 'core' ) {
-	$GLOBALS['__wprs']['dashboard_widgets'][ $widget_id ] = array( 'id' => $widget_id, 'title' => $widget_name, 'context' => $context, 'capability' => 'read', 'cb' => $callback, 'args' => $callback_args );
+	// $context: 'normal' (left column) or 'side'; $priority: 'high', 'core', 'default' or 'low'
+	// (higher first). Each user can still hide or move it (Screen Options on the dashboard).
+	$GLOBALS['__wprs']['dashboard_widgets'][ $widget_id ] = array( 'id' => $widget_id, 'title' => $widget_name, 'context' => (string) $context, 'priority' => (string) $priority, 'capability' => 'read', 'cb' => $callback, 'args' => $callback_args );
 }
 
 /**
