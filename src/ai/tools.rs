@@ -636,6 +636,8 @@ SDKs map them to the core's WordPress-compatible names); hooks without a wp_ pre
 (`the_content`, `init`). In JavaScript call the SDK object `rp`. Exceptions: code ported from WordPress may keep
 its WordPress function calls (the PHP SDK provides them), and REST paths like `/wp/v2/posts` are the API's own.
 
+Python (`import wp_plugin as wp`) has the same functions in snake_case (`wp.add_settings_page`, `wp.query_posts`, `wp.register_block_type`, `wp.db.insert`, `wp.create_nonce`…) and Rust (`wp_plugin`) has them as `Registration` methods (`settings_page`, `block_type`, `meta_box`, `asset`, `page`, `ai_tool`, `rewrite_rule`…) plus helpers (`query_posts`, `create_nonce`, `redirect`, `get_meta`, `db`, `cache_get`…) and `host()` for every other host operation. Read the sdk-python / sdk-rust topic for signatures.
+
 | task | JavaScript (`rp.` …) | PHP |
 |---|---|---|
 | change output | `addFilter('the_content', fn, prio)` | `add_filter( 'the_content', $fn )` |

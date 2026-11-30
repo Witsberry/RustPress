@@ -22,6 +22,12 @@
 //!
 //! Build with `cargo build --release --target wasm32-unknown-unknown` and copy the `.wasm`
 //! into the plugin folder next to a `plugin.json` with `"runtime": "wasm"`.
+//!
+//! Everything the JavaScript and PHP SDKs register is on [`Registration`] (block types, meta
+//! boxes, assets, admin and settings pages, public pages, AI tools, dashboard widgets, rewrite
+//! rules…); calls come to [`Plugin::handle`] by `kind` (`filter`, `action`, `shortcode`, `block`,
+//! `rest`, `page`, `admin_page`, `ai_tool`, `meta_box`, `dashboard_widget`, `activate`…), and
+//! [`host`] reaches every host operation, with typed helpers for the common ones.
 
 use serde::{Deserialize, Serialize};
 pub use serde_json::{self, json, Value};
@@ -47,6 +53,18 @@ impl Request {
             Value::Null => String::new(),
             other => other.to_string(),
         }
+    }
+    /// The visitor's request id (for nonces, cookies and redirects); empty outside a request.
+    pub fn request_id(&self) -> String {
+        self.context["request"]["id"].as_str().unwrap_or("").to_string()
+    }
+    /// The signed-in user's id (0 for visitors).
+    pub fn user_id(&self) -> i64 {
+        self.context["user"]["id"].as_i64().unwrap_or(0)
+    }
+    /// A query variable of this request (rewrite rules, `?name=`).
+    pub fn query_var(&self, name: &str) -> Option<String> {
+        self.context["query"]["vars"][name].as_str().map(String::from)
     }
     /// Shortcode attribute (`args[0]` is the attribute map).
     pub fn attr(&self, name: &str) -> Option<String> {
@@ -96,6 +114,15 @@ pub struct Registration {
     post_types: Vec<Value>,
     taxonomies: Vec<Value>,
     admin_pages: Vec<Value>,
+    pages: Vec<Value>,
+    ai_tools: Vec<Value>,
+    meta_boxes: Vec<Value>,
+    meta: Vec<Value>,
+    assets: Vec<Value>,
+    dashboard_widgets: Vec<Value>,
+    rewrite_rules: Vec<Value>,
+    query_vars: Vec<String>,
+    csrf_except_ajax: Vec<String>,
 }
 
 impl Registration {
@@ -138,6 +165,62 @@ impl Registration {
         self.admin_pages.push(json!({"slug": slug, "title": title}));
         self
     }
+    /// An admin page with every option: `json!({"slug", "title", "menu_title", "capability",
+    /// "parent": "options-general.php" | "edit.php?post_type=product" | "<slug>" | "none",
+    /// "top_level": true, "icon", "position", "fullscreen": true})`.
+    pub fn admin_page_with(&mut self, definition: Value) -> &mut Self {
+        self.admin_pages.push(definition);
+        self
+    }
+    /// A settings screen the core draws, checks and saves: `sections` =
+    /// `[{"id", "title", "fields": [{"key": "<plugin>_x", "label", "type"…}]}]`.
+    pub fn settings_page(&mut self, slug: &str, title: &str, parent: &str, sections: Value) -> &mut Self {
+        self.admin_pages.push(json!({"slug": slug, "title": title, "parent": parent, "capability": "manage_options", "sections": sections}));
+        self
+    }
+    /// A public address at the site root (`/feed.json`, `/webhooks/stripe`); `csrf: false` accepts
+    /// posts from other sites carrying the visitor's cookies.
+    pub fn page(&mut self, path: &str, methods: &[&str], csrf: bool) -> &mut Self {
+        self.pages.push(json!({"path": path, "methods": methods, "csrf": csrf}));
+        self
+    }
+    /// A tool for the site's AI agents: `json!({"name", "description", "input_schema", "risk": "read"|"draft"|"ask", "ability"})`.
+    pub fn ai_tool(&mut self, definition: Value) -> &mut Self {
+        self.ai_tools.push(definition);
+        self
+    }
+    /// A box of fields on the editor (or user profiles / term screens with `"object"`).
+    pub fn meta_box(&mut self, definition: Value) -> &mut Self {
+        self.meta_boxes.push(definition);
+        self
+    }
+    /// Typed post meta (and whether the REST API shows it).
+    pub fn meta(&mut self, definition: Value) -> &mut Self {
+        self.meta.push(definition);
+        self
+    }
+    /// A script or style: `json!({"handle", "src": "assets/app.js", "type": "script"|"style", "where": ["front"|"admin"|"login"|"editor"], "deps", "strategy": "defer"})`.
+    pub fn asset(&mut self, definition: Value) -> &mut Self {
+        self.assets.push(definition);
+        self
+    }
+    pub fn dashboard_widget(&mut self, id: &str, title: &str, capability: &str) -> &mut Self {
+        self.dashboard_widgets.push(json!({"id": id, "title": title, "capability": capability}));
+        self
+    }
+    /// `rewrite_rule("^events/([0-9]{4})/?$", "index.php?post_type=event&event_year=$matches[1]", true)`.
+    pub fn rewrite_rule(&mut self, regex: &str, query: &str, top: bool) -> &mut Self {
+        self.rewrite_rules.push(json!({"regex": regex, "query": query, "after": if top { "top" } else { "bottom" }}));
+        self
+    }
+    pub fn query_var(&mut self, name: &str) -> &mut Self {
+        self.query_vars.push(name.into());
+        self
+    }
+    pub fn csrf_except_ajax(&mut self, action: &str) -> &mut Self {
+        self.csrf_except_ajax.push(action.into());
+        self
+    }
 }
 
 pub trait Plugin {
@@ -173,6 +256,81 @@ pub fn host(op: Value) -> Value {
 
 pub fn get_option(name: &str) -> Option<String> {
     host(json!({"op": "get_option", "name": name}))["value"].as_str().map(String::from)
+}
+
+pub fn update_option(name: &str, value: impl Into<Value>) -> bool {
+    host(json!({"op": "update_option", "name": name, "value": value.into()}))["ok"] == true
+}
+
+pub fn delete_option(name: &str) -> bool {
+    host(json!({"op": "delete_option", "name": name}))["ok"] == true
+}
+
+/// Post, user, term or comment meta: `kind` is "post", "user", "term" or "comment".
+pub fn get_meta(kind: &str, id: i64, key: &str) -> Value {
+    host(json!({"op": format!("get_{kind}_meta"), format!("{kind}_id"): id, "key": key}))["value"].clone()
+}
+
+pub fn update_meta(kind: &str, id: i64, key: &str, value: impl Into<Value>) -> Value {
+    host(json!({"op": format!("update_{kind}_meta"), format!("{kind}_id"): id, "key": key, "value": value.into()}))
+}
+
+pub fn delete_meta(kind: &str, id: i64, key: &str) -> Value {
+    host(json!({"op": format!("delete_{kind}_meta"), format!("{kind}_id"): id, "key": key}))
+}
+
+/// WP_Query: `query_posts(json!({"post_type": "product", "meta_query": [...], "posts_per_page": 12}), &["shop_price"])`
+/// → `{"posts": [...], "found_posts", "max_num_pages"}`.
+pub fn query_posts(args: Value, meta_keys: &[&str]) -> Value {
+    host(json!({"op": "query_posts", "args": args, "meta_keys": meta_keys}))
+}
+
+/// A nonce for this plugin's form or AJAX call (namespaced to the plugin).
+pub fn create_nonce(req: &Request, action: &str) -> String {
+    host(json!({"op": "nonce_create", "request": req.request_id(), "action": action}))["nonce"].as_str().unwrap_or("").to_string()
+}
+
+pub fn verify_nonce(req: &Request, nonce: &str, action: &str) -> bool {
+    host(json!({"op": "nonce_verify", "request": req.request_id(), "action": action, "nonce": nonce}))["valid"] == true
+}
+
+/// Send the visitor elsewhere when this request ends (`safe`: only this site).
+pub fn redirect(req: &Request, url: &str, status: u16, safe: bool) -> bool {
+    host(json!({"op": "redirect", "request": req.request_id(), "url": url, "status": status, "safe": safe}))["ok"] == true
+}
+
+/// A cookie for this visitor, stored as `rp_<plugin>_<name>` (max_age seconds; 0 session, -1 delete).
+pub fn set_cookie(req: &Request, name: &str, value: &str, max_age: i64) -> Value {
+    host(json!({"op": "set_cookie", "request": req.request_id(), "name": name, "value": value, "max_age": max_age}))
+}
+
+pub fn current_user_can(req: &Request, cap: &str, object_id: i64) -> bool {
+    host(json!({"op": "user_can", "user_id": req.user_id(), "cap": cap, "object_id": object_id}))["value"] == true
+}
+
+/// Call another website (needs the network permission): → `{"status", "headers", "body", "json"}`.
+pub fn http(method: &str, url: &str, headers: Value, body: Value) -> Value {
+    host(json!({"op": "http", "method": method, "url": url, "headers": headers, "body": body, "timeout": 15}))
+}
+
+/// The plugin's own tables: `db("db_insert", json!({"table": "orders", "row": {"status": "paid"}}))`; ops are
+/// db_create_table, db_insert, db_update, db_delete, db_count, db_select (as in PROTOCOL.md).
+pub fn db(op: &str, mut args: Value) -> Value {
+    args["op"] = json!(op);
+    host(args)
+}
+
+pub fn cache_get(key: &str, group: &str) -> Option<Value> {
+    let r = host(json!({"op": "cache_get", "key": key, "group": group}));
+    (r["found"] == true).then(|| r["value"].clone())
+}
+
+pub fn cache_set(key: &str, group: &str, value: Value, ttl: u64) -> Value {
+    host(json!({"op": "cache_set", "key": key, "group": group, "value": value, "ttl": ttl}))
+}
+
+pub fn send_mail(to: &str, subject: &str, message: &str) -> bool {
+    host(json!({"op": "mail", "to": to, "subject": subject, "message": message}))["ok"] == true
 }
 
 pub fn rest(method: &str, path: &str, body: Value) -> Value {
