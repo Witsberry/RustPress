@@ -80,6 +80,7 @@ mod headless;
 mod dbtools;
 mod cache;
 mod brand;
+mod siteicon;
 mod cdn;
 mod fields;
 mod assets;

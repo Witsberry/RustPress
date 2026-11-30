@@ -326,6 +326,35 @@ document.addEventListener('alpine:init', () => {
     },
     beforeSubmit() { this.$refs.content.value = this.codeMode ? this.code : this.serialize(); },
   }));
+  // An image setting (site icon, logo): upload a new one or choose from the media library; the form
+  // sends the attachment's ID.
+  Alpine.data('imagePicker', (id, url, nonce) => ({
+    id, url, lib: false, items: [], loading: false, busy: false, error: '',
+    open() {
+      this.lib = !this.lib;
+      if (!this.lib || this.items.length) return;
+      this.loading = true;
+      fetch(rpAdmin.restRoot + 'wp/v2/media?media_type=image&per_page=60&_fields=id,title,source_url,media_details,mime_type', { headers: { 'X-WP-Nonce': rpAdmin.restNonce }, credentials: 'same-origin' })
+        .then((r) => r.json())
+        .then((list) => { this.items = (Array.isArray(list) ? list : []).map((m) => ({ id: m.id, title: (m.title && m.title.rendered) || '', url: m.source_url, thumb: (m.media_details && m.media_details.sizes && m.media_details.sizes.thumbnail && m.media_details.sizes.thumbnail.source_url) || m.source_url })); })
+        .catch(() => { this.error = 'The media library didn\'t load.'; })
+        .finally(() => { this.loading = false; });
+    },
+    pick(m) { this.id = m.id; this.url = m.thumb || m.url; this.lib = false; this.error = ''; },
+    upload(e) {
+      const f = e.target.files[0];
+      if (!f) return;
+      const body = new FormData();
+      body.append('action', 'upload-attachment'); body.append('_wpnonce', nonce); body.append('async-upload', f);
+      this.busy = true; this.error = '';
+      fetch(rpAdmin.ajaxUrl, { method: 'POST', body, credentials: 'same-origin' })
+        .then((r) => r.json())
+        .then((r) => { if (r.success) { this.id = r.data.id; this.url = r.data.url; this.items = []; } else this.error = (r.data && r.data.message) || 'The upload failed.'; })
+        .catch(() => { this.error = 'The upload failed; check your connection.'; })
+        .finally(() => { this.busy = false; e.target.value = ''; });
+    },
+    clear() { this.id = 0; this.url = ''; },
+  }));
   // Appearance › Menus: build a menu from pages, posts, categories, tags and custom links.
   let menuSeq = 0;
   Alpine.data('menuEditor', (items, sources) => ({

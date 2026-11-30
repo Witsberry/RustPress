@@ -981,6 +981,26 @@ pub fn plugin_install(s: &Screen) -> Resp {
     page(s, "Add Plugins", "plugin-install.php", &body)
 }
 
+/// A setting that holds an image from the media library: preview, upload, choose, remove.
+fn image_row(s: &Screen, key: &str, label: &str, desc: &str) -> String {
+    let app = s.app;
+    let id = app.opt_i64(key, 0);
+    let url = if id > 0 && app.get_post(id).is_some() { crate::media::size_url(app, id, "thumbnail") } else { String::new() };
+    let warn = if key == "site_icon" { crate::siteicon::error(app).map(|e| format!("<p class=\"description\" style=\"color:#b32d2e\">This image can't be used as the icon: {}</p>", esc_html(&e))).unwrap_or_default() } else { String::new() };
+    format!(
+        r#"<tr><th>{label}</th><td><div class="image-picker" x-data="imagePicker({id}, {url}, {nonce})">
+<input type="hidden" name="{key}" :value="id">
+<img class="ip-preview{wide}" x-show="url" :src="url" alt="">
+<div class="ip-row"><label class="button">Upload<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" hidden @change="upload($event)"></label><button type="button" class="button" @click="open()" :aria-expanded="lib">Choose from library</button><button type="button" class="button-link-delete" x-show="id" @click="clear()">Remove</button><span x-show="busy">Uploading…</span></div>
+<div class="ip-lib" x-show="lib" x-cloak><span x-show="loading">Loading…</span><template x-for="m in items" :key="m.id"><button type="button" @click="pick(m)" :title="m.title"><img :src="m.thumb" :alt="m.title"></button></template><span x-show="!loading && !items.length">No images yet; upload one.</span></div>
+<p class="ajax-error" x-show="error" x-text="error" x-cloak></p></div><p class="description">{desc}</p>{warn}</td></tr>"#,
+        id = id.max(0),
+        url = esc_attr(&serde_json::to_string(&url).unwrap_or_default()),
+        nonce = esc_attr(&serde_json::to_string(&s.nonce("media-form")).unwrap_or_default()),
+        wide = if key == "site_logo" { " wide" } else { "" },
+    )
+}
+
 /// admin.php?page=… — a screen rendered by a plugin.
 pub fn plugin_page(s: &Screen) -> Resp {
     let app = s.app;
@@ -1018,7 +1038,7 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
     }
     let section = if file == "options.php" { s.req.param("option_page") } else { file.trim_start_matches("options-").trim_end_matches(".php").to_string() };
     let fields: &[&str] = match section.as_str() {
-        "general" => &["blogname", "blogdescription", "siteurl", "home", "admin_email", "users_can_register", "default_role", "gmt_offset", "date_format", "time_format", "start_of_week"],
+        "general" => &["blogname", "blogdescription", "site_icon", "site_logo", "siteurl", "home", "admin_email", "users_can_register", "default_role", "gmt_offset", "date_format", "time_format", "start_of_week"],
         "writing" => &["default_category", "default_post_format"],
         "reading" => &["show_on_front", "page_on_front", "page_for_posts", "posts_per_page", "posts_per_rss", "rss_use_excerpt", "blog_public"],
         "discussion" => &["default_comment_status", "default_ping_status", "require_name_email", "comment_registration", "close_comments_for_old_posts", "close_comments_days_old", "thread_comments", "thread_comments_depth", "comment_moderation", "comment_previously_approved", "show_avatars"],
@@ -1044,6 +1064,21 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
                 let v = if choice == "custom" { s.req.post.str("permalink_structure") } else { choice };
                 let v = if v.is_empty() || v.starts_with('/') { v } else { format!("/{v}") };
                 app.update_option(f, &v);
+            } else if *f == "site_icon" || *f == "site_logo" {
+                // An image from the media library (0: none).
+                let id = s.req.post.i64(f).max(0);
+                let ok = id == 0 || app.get_post(id).is_some_and(|p| p.post_type == "attachment" && p.mime_type.starts_with("image/"));
+                if !ok {
+                    msg = notice("error", "Choose an image from the media library.");
+                    continue;
+                }
+                let changed = app.opt_i64(f, 0) != id;
+                app.update_option(f, &id.to_string());
+                if *f == "site_icon" && changed {
+                    if let Err(e) = crate::siteicon::generate(app) {
+                        msg = notice("error", &format!("Settings saved, but the site icon can't be used: {}", esc_html(&e)));
+                    }
+                }
             } else if s.req.post.has(f) {
                 let v = s.req.post.str(f);
                 if *f == "admin_email" && !util::is_email(&v) {
@@ -1079,6 +1114,8 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
                 [
                     text("blogname", "Site Title", ""),
                     text("blogdescription", "Tagline", "In a few words, explain what this site is about."),
+                    image_row(s, "site_icon", "Site Icon", "The browser tab icon, the home-screen icon on phones and the icon search results show. A square image of at least 512 × 512 pixels (PNG or SVG); RustPress makes every size from it."),
+                    image_row(s, "site_logo", "Site Logo", "Your logo, for themes that show one (available to themes as <code>site.logo</code>)."),
                     text("siteurl", "Software Address (URL)", ""),
                     text("home", "Site Address (URL)", "Enter the address here if you want your site home page to be different from the software’s address."),
                     text("admin_email", "Administration Email Address", "This address is used for admin purposes."),

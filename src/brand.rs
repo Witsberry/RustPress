@@ -24,9 +24,8 @@ pub fn favicon_link() -> String {
     format!("<link rel=\"icon\" type=\"image/svg+xml\" href=\"{}\">", logo_data_uri())
 }
 
-/// The site's icon (Settings › site_icon, an image in the media library) if it has one.
-pub fn site_icon_url(app: &App) -> Option<String> {
-    let id = app.opt("site_icon").parse::<i64>().ok().filter(|id| *id > 0)?;
-    let p = app.get_post(id).filter(|p| p.post_type == "attachment")?;
-    Some(crate::media::attachment_url(app, &p)).filter(|u| !u.is_empty())
+/// Icons for the head of the admin, login and setup screens: the site's own icon if it has one
+/// (Settings › General), else the RustPress mark.
+pub fn icons_for(app: &App) -> String {
+    crate::siteicon::head_links(app).unwrap_or_else(favicon_link)
 }

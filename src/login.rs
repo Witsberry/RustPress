@@ -34,7 +34,7 @@ fn page(app: &App, title: &str, body: &str, status: u16) -> Resp {
         esc_html(title),
         esc_html(&app.blogname()),
         crate::app::PRODUCT,
-        crate::brand::favicon_link(),
+        crate::brand::icons_for(app),
         {
             crate::assets::collect(app, "login", &[]);
             format!("{}{}", crate::assets::print(app, false), hooks::do_action(app, "login_head", &[]))
@@ -57,7 +57,7 @@ pub fn die(app: &App, title: &str, message: &str, status: u16) -> Resp {
         esc_html(title),
         esc_html(&app.blogname()),
         esc_html(title),
-        fav = crate::brand::favicon_link()
+        fav = crate::brand::icons_for(app)
     );
     Resp::html(html).with_status(status)
 }

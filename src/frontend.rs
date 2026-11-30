@@ -257,12 +257,8 @@ fn handle_page(app: &App, req: &Req) -> Resp {
         "/robots.txt" => return robots(app),
         "/sitemap.xml" => return crate::feed::sitemap_index(app),
         "/rp-comments" => return post_comment(app, req),
-        "/favicon.ico" => {
-            return match crate::brand::site_icon_url(app) {
-                Some(url) => Resp::new(302, "text/plain", Vec::new()).header("Location", &url),
-                None => Resp::new(200, "image/svg+xml", crate::brand::LOGO_SVG.as_bytes().to_vec()).header("Cache-Control", "public, max-age=86400"),
-            }
-        }
+        "/favicon.ico" => return crate::siteicon::favicon(app),
+        "/site.webmanifest" => return crate::siteicon::manifest(app),
         p if p.starts_with("/sitemap-") && p.ends_with(".xml") => return crate::feed::sitemap_page(app, p),
         _ => {}
     }
@@ -714,7 +710,7 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     let template = crate::themes::locate(app, &candidates).ok_or("The active theme has no index template.")?;
     let template = hooks::filter_str(app, "template_include", &template, &[]);
 
-    c.insert("site".into(), json!({"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "lang": "en-US"}));
+    c.insert("site".into(), json!({"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "lang": "en-US", "logo": crate::siteicon::logo(app), "icon": crate::siteicon::url(app, 512)}));
     // What plugins see as `context.query` while this page renders (SEO, analytics…).
     let post = c.get("post").cloned().unwrap_or(Value::Null);
     set_query(json!({

@@ -595,7 +595,7 @@ category-{slug}, category, tag-{slug}, tag, taxonomy-{tax}-{term}, taxonomy, aut
 Other files (css, js, images, fonts) are served from the theme folder: use {{ theme_url }} (ends with /).
 
 Context variables:
-- site: {name, description, home, lang}; page_title; stylesheet_url; theme_url; body_class; year; generator
+- site: {name, description, home, lang, logo: {id, url, alt, width, height} or null (Settings › General › Site Logo: use it for the header logo instead of a theme option or a hard-coded file, with the site name as alt and fallback), icon: the 512 px site icon URL or null}; the favicon, Apple touch icon and web manifest are printed by `{{ head }}`, so never add your own; page_title; stylesheet_url; theme_url; body_class; year; generator
 - is: {home, front_page, single, page, singular, archive, search, 404, paged}
 - nav: [{title, url, current}] (home + top-level pages)
 - post (singular views): {id, type, slug, status, title (HTML, use |safe), url, content (HTML, |safe), excerpt (|safe),

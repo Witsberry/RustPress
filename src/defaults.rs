@@ -155,8 +155,8 @@ pub fn register_core(app: &App) {
     h.add_native("wp_head", 3, "wp_site_icon", |app, _| {
         // The site's own icon if it has one, else the RustPress mark (inline, so browsers don't
         // ask for a missing /favicon.ico).
-        match crate::brand::site_icon_url(app) {
-            Some(url) => json!(format!("<link rel=\"icon\" href=\"{0}\" />\n<link rel=\"apple-touch-icon\" href=\"{0}\" />\n", esc_attr(&url))),
+        match crate::siteicon::head_links(app) {
+            Some(links) => json!(links),
             None => json!(format!("{}\n", crate::brand::favicon_link())),
         }
     });
