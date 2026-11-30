@@ -288,6 +288,20 @@ def query_posts(args=None, meta_keys=(), fields="", content=False):
     return r
 
 
+def add_rewrite_rule(regex, query, after="bottom"):
+    """A custom address: add_rewrite_rule(r"^events/([0-9]{4})/?$", "index.php?post_type=event&event_year=$matches[1]", "top")."""
+    _state.setdefault("rewrite_rules", []).append({"regex": regex, "query": query, "after": "top" if after == "top" else "bottom"})
+
+
+def add_query_var(name):
+    _state.setdefault("query_vars", []).append(name)
+
+
+def get_query_var(name, default=""):
+    v = ((context.get("query") or {}).get("vars") or {}).get(name)
+    return default if v in (None, "") else v
+
+
 def create_nonce(action="-1"):
     """A nonce for your own form or AJAX call (namespaced to this plugin)."""
     r = host({"op": "nonce_create", "request": request().get("id"), "action": str(action)}) or {}
@@ -364,6 +378,7 @@ def _describe():
     decl = lambda t: [{"hook": f["hook"], "priority": f["priority"], "accepted_args": f["args"]} for f in _state["filters"] if f["type"] == t]
     return {"filters": decl("filter"), "actions": decl("action"), "shortcodes": list(_state["shortcodes"]),
             "blocks": [n for n in _state["blocks"] if n not in _state["block_types"]], "block_types": list(_state["block_types"].values()),
+            "rewrite_rules": _state.get("rewrite_rules", []), "query_vars": _state.get("query_vars", []),
             "routes": [{"namespace": r["namespace"], "route": r["route"], "methods": r["methods"]} for r in _state["routes"]],
             "post_types": _state["post_types"], "taxonomies": _state["taxonomies"],
             "meta_boxes": _state.get("meta_boxes", []), "meta": _state.get("meta", []), "assets": _state.get("assets", [])}

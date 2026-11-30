@@ -197,6 +197,13 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             for r in &reg.routes {
                 out.push_str(&format!("  {} /{}{} (plugin {})\n", r.methods.join(","), r.namespace, r.route, r.source));
             }
+            out.push_str("\nRewrite rules from plugins (address pattern → query):\n");
+            if reg.rewrite_rules.is_empty() {
+                out.push_str("  none\n");
+            }
+            for r in &reg.rewrite_rules {
+                out.push_str(&format!("  {} → {} ({}, plugin {})\n", r.regex, r.query, if r.top { "before the core's" } else { "after the core's" }, r.source));
+            }
             out.push_str("\nShortcodes: ");
             let mut sc: Vec<String> = reg.shortcodes.keys().map(|k| format!("[{k}]")).collect();
             sc.sort();
@@ -647,6 +654,7 @@ its WordPress function calls (the PHP SDK provides them), and REST paths like `/
 | editor block with settings (product card, pricing table, slider, page-builder widgets) | `registerBlockType('shop/card', {title, description, icon, category, attributes: {heading: {type: 'string', default: ''}, count: {type: 'integer', minimum: 1}, size: {type: 'string', enum: ['s', 'm']}, dark: {type: 'boolean'}, tint: {type: 'string', control: 'color'}, photo: {type: 'integer', control: 'image'}, items: {type: 'array'}}, postTypes, render: (attrs, content) => html})`: the editor shows a settings form and a live preview of your render; `render` gets only declared attributes, typed and checked (bad values become the default), but still escape them | `register_block_type( 'shop/card', array( 'title', 'attributes', 'render_callback' ) )` or `register_block_type( __DIR__ . '/blocks/card' )` with a `block.json` (`"render": "file:./render.php"` gets `$attributes`, `$content`) |
 | own editing UI for a block, editor-only scripts | `enqueueScript('shop-editor', 'assets/editor.js', {where: 'editor'})`; in it `rpBlocks.registerEdit('shop/card', (el, ctx) => { … ctx.attributes, ctx.setAttributes({…}), ctx.images })` replaces the form (attributes of `type: 'array'/'object'` are only editable this way) | `wp_enqueue_script` inside `enqueue_block_editor_assets` |
 | REST route | `registerRestRoute('slug/v1', '/items/{id}', {methods: 'GET', callback: (req) => data, permission_callback: (req) => true})` | `register_rest_route( 'slug/v1', '/items/(?P<id>\d+)', array( 'methods' => 'GET', 'callback' => …, 'permission_callback' => … ) )` |
+| custom addresses inside the site (/shop/cart/, /events/2026/, /account/orders/) | `addRewriteRule('^events/([0-9]{4})/?$', 'index.php?post_type=event&event_year=$matches[1]', 'top')`, `addQueryVar('event_year')`, read with `getQueryVar('event_year')`; a rule that only sets your variables shows the home view, so switch the template: `addFilter('template_include', (t) => getQueryVar('shop_view') ? 'plugins/<slug>/templates/cart.html' : t)`. Check list_endpoints first | `add_rewrite_rule( $regex, 'index.php?pagename=cart&shop_view=cart', 'top' )` in `init`, `add_rewrite_tag`, `add_rewrite_endpoint( 'orders', EP_PAGES )`, `add_filter( 'query_vars', … )`, `get_query_var( 'shop_view' )`, `template_include`; no flushing needed |
 | public address | `registerPage('/path', (req) => html or {status, body, headers})` | `rp_register_page( '/path', $cb )` |
 | scripts and styles | `enqueueScript(handle, 'assets/app.js', {deps, version, strategy: 'defer', footer, where: 'front'/'admin'/'login'})`, `enqueueStyle(handle, src, {media, where})`, `localizeScript(handle, 'MyData', obj)`, `addInlineScript`, `addInlineStyle`; at load time = every page of `where`, inside `rp_enqueue_scripts` / `admin_enqueue_scripts` = that page only | `wp_enqueue_script( $h, plugins_url( 'js/app.js', __FILE__ ), $deps, $ver, array( 'in_footer' => true, 'strategy' => 'defer' ) )`, `wp_enqueue_style`, `wp_localize_script`, `wp_add_inline_script/style`, `wp_register_*`, `wp_dequeue_*`, inside `wp_enqueue_scripts` / `admin_enqueue_scripts` / `login_enqueue_scripts` |
 | the visitor's request | `request()` → `{method, path, get, cookies (only this plugin's), ip, user_agent, referer, https}` | `$_GET`, `$_COOKIE` (only this plugin's), `$_SERVER['REQUEST_METHOD' / 'REQUEST_URI' / 'REMOTE_ADDR' / 'HTTP_USER_AGENT']` |

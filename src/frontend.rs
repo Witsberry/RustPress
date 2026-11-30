@@ -33,8 +33,30 @@ pub struct Resolved {
     pub feed: bool,
 }
 
-/// WP::parse_request() + WP_Query: what does this URL ask for?
+/// WP::parse_request() + WP_Query: what does this URL ask for? Plugins' rewrite rules first ("top"),
+/// then the core's addresses, then their "bottom" rules for what nothing else matched.
 pub fn resolve(app: &App, req: &Req) -> Resolved {
+    let rewritten = crate::rewrite::rewrite(app, req, true);
+    let r = rewritten.as_ref().unwrap_or(req);
+    crate::rewrite::set_vars(app, r);
+    if rewritten.is_some() && !crate::rewrite::has_core_var(r) {
+        // Only the plugin's variables: the home view, which the plugin replaces (template_include).
+        return Resolved { view: View::Home, paged: r.get.i64("paged").max(1), feed: false };
+    }
+    let res = resolve_core(app, r);
+    if matches!(res.view, View::NotFound) && rewritten.is_none() {
+        if let Some(r2) = crate::rewrite::rewrite(app, req, false) {
+            crate::rewrite::set_vars(app, &r2);
+            if !crate::rewrite::has_core_var(&r2) {
+                return Resolved { view: View::Home, paged: r2.get.i64("paged").max(1), feed: false };
+            }
+            return resolve_core(app, &r2);
+        }
+    }
+    res
+}
+
+fn resolve_core(app: &App, req: &Req) -> Resolved {
     let g = &req.get;
     let mut paged = g.i64("paged").max(1);
     let mut feed = g.has("feed");
@@ -47,6 +69,17 @@ pub fn resolve(app: &App, req: &Req) -> Resolved {
     }
     if let Some(s) = g.get("s") {
         return Resolved { view: View::Search(s.to_string()), paged, feed };
+    }
+    // pagename=parent/child, name=slug (&post_type=…): what rewrite rules point at.
+    if let Some(pn) = g.get("pagename").filter(|v| !v.is_empty()) {
+        let slug = pn.trim_matches('/').rsplit('/').next().unwrap_or("").to_string();
+        let (found, _) = app.query_posts(&crate::posts::PostQuery { post_type: vec!["page".into()], name: Some(slug), per_page: 1, ..Default::default() });
+        return Resolved { view: found.into_iter().next().map(View::Single).unwrap_or(View::NotFound), paged, feed };
+    }
+    if let Some(n) = g.get("name").filter(|v| !v.is_empty()) {
+        let pt = g.get("post_type").filter(|t| app.post_type(t).is_some()).unwrap_or("post").to_string();
+        let (found, _) = app.query_posts(&crate::posts::PostQuery { post_type: vec![pt], name: Some(n.to_string()), per_page: 1, ..Default::default() });
+        return Resolved { view: found.into_iter().next().map(View::Single).unwrap_or(View::NotFound), paged, feed };
     }
     if g.has("cat") {
         return Resolved { view: app.get_term_in(g.i64("cat"), "category").map(View::Term).unwrap_or(View::NotFound), paged, feed };
@@ -714,12 +747,11 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     if is["front_page"] == json!(true) && !app.opt("blogdescription").is_empty() {
         title_parts.push(app.opt("blogdescription"));
     }
-    let template = crate::themes::locate(app, &candidates).ok_or("The active theme has no index template.")?;
-    let template = hooks::filter_str(app, "template_include", &template, &[]);
 
     c.insert("site".into(), json!({"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "lang": "en-US", "logo": crate::siteicon::logo(app), "icon": crate::siteicon::url(app, 512)}));
     // What plugins see as `context.query` while this page renders (SEO, analytics…).
     let post = c.get("post").cloned().unwrap_or(Value::Null);
+    let template = crate::themes::locate(app, &candidates).ok_or("The active theme has no index template.")?;
     set_query(json!({
         "url": current_url,
         "is": is.clone(),
@@ -730,7 +762,22 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
         "archive": c.get("archive").cloned().unwrap_or(Value::Null),
         "search": c.get("search_query").cloned().unwrap_or(Value::Null),
         "paged": r.paged,
+        // The plugins' query variables of this request (get_query_var).
+        "vars": crate::rewrite::vars(),
     }));
+    // template_include sees the finished query (and the plugins' query variables).
+    let chosen = hooks::filter_str(app, "template_include", &template, &[]);
+    let template = if chosen == template || crate::themes::template_exists(app, &chosen) {
+        chosen
+    } else {
+        crate::logs::warning("themes", &format!("template_include chose “{chosen}”, which doesn't exist; using {template}"));
+        template
+    };
+    QUERY.with(|qr| {
+        if let Some(o) = qr.borrow_mut().as_object_mut() {
+            o.insert("template".into(), json!(template));
+        }
+    });
     // pre_get_document_title short-circuits; document_title filters the built title.
     let pre = hooks::filter_str(app, "pre_get_document_title", "", &[]);
     let page_title = if pre.trim().is_empty() { hooks::filter_str(app, "document_title", &title_parts.join(" – "), &[]) } else { pre };

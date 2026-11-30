@@ -111,6 +111,17 @@ settings form with your own UI in `el`: `ctx.attributes` (a copy), `ctx.setAttri
 refreshes the preview), `ctx.name`, `ctx.postId`, `ctx.images` (the media library's images). Array
 and object attributes (a slider's slides, a builder's layout) are edited this way.
 
+## Rewrite rules and query variables
+
+Describe `"rewrite_rules": [{"regex": "^events/([0-9]{4})/?$", "query": "index.php?post_type=event&event_year=$matches[1]", "after": "top"|"bottom"}]`
+and `"query_vars": ["event_year"]`. Top rules are tried before the core's addresses, bottom ones only
+when nothing else matched; core addresses (rp-admin, rp-json, rp-content, rp-login) can't be
+rewritten. Core arguments in the query (p, page_id, pagename, name + post_type, post_type, cat,
+category_name, tag, s, paged, author, m) choose what is shown; the plugin's variables appear in
+`context.query.vars` (also from the query string, `?event_year=2026`). A rule that sets only the
+plugin's variables shows the home view: pick a template with the `template_include` filter (a
+template name that doesn't exist falls back to the core's choice).
+
 ## Templates for your content types
 
 A plugin that registers a content type or taxonomy can ship its pages as templates in

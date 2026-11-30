@@ -36,6 +36,8 @@ $GLOBALS['__wprs'] = array(
 	'meta'         => array(),
 	'blocks'      => array(),
 	'block_types' => array(),
+	'rewrite_rules' => array(),
+	'query_vars'  => array(),
 	'activate'    => array(),
 	'deactivate'  => array(),
 	'actions'     => array(),
@@ -2255,6 +2257,47 @@ function __wprs_save_settings( $group ) {
 	}
 }
 
+// ------------------------------------------------------------------ rewrite rules and query vars
+
+/** add_rewrite_rule( '^events/([0-9]{4})/?$', 'index.php?post_type=event&event_year=$matches[1]', 'top' ). */
+function add_rewrite_rule( $regex, $query, $after = 'bottom' ) {
+	if ( is_array( $query ) ) {
+		$query = 'index.php?' . http_build_query( $query );
+	}
+	$GLOBALS['__wprs']['rewrite_rules'][] = array( 'regex' => (string) $regex, 'query' => (string) $query, 'after' => 'top' === $after ? 'top' : 'bottom' );
+}
+/** add_rewrite_tag( '%event_year%', '([0-9]{4})' ): a query variable (and the tag for permalink structures). */
+function add_rewrite_tag( $tag, $regex, $query = '' ) {
+	$GLOBALS['__wprs']['query_vars'][] = trim( (string) $tag, '%' );
+}
+/** /<any address>/<name>/<value>/ endpoints (my-account/orders/…): a rule for the given address prefix. */
+function add_rewrite_endpoint( $name, $places = 0, $query_var = true ) {
+	$var = true === $query_var ? $name : ( $query_var ? (string) $query_var : $name );
+	$GLOBALS['__wprs']['query_vars'][] = $var;
+	$GLOBALS['__wprs']['rewrite_rules'][] = array( 'regex' => '^(.+?)/' . preg_quote( $name, '/' ) . '(?:/([^/]+))?/?$', 'query' => 'index.php?pagename=$matches[1]&' . $var . '=$matches[2]', 'after' => 'top' );
+}
+function flush_rewrite_rules( $hard = true ) {
+	// Rules apply as soon as the plugin is active; there is nothing to flush.
+}
+/** A query variable of this request (the plugin's from rewrite rules or the address, or paged). */
+function get_query_var( $var, $default = '' ) {
+	$vars = (array) rp_query( 'vars', array() );
+	if ( isset( $vars[ $var ] ) && '' !== $vars[ $var ] ) {
+		return $vars[ $var ];
+	}
+	if ( 'paged' === $var || 'page' === $var ) {
+		$p = (int) rp_query( 'paged', 0 );
+		return $p > 1 ? $p : $default;
+	}
+	if ( 's' === $var ) {
+		return (string) rp_query( 'search', $default );
+	}
+	return $default;
+}
+function set_query_var( $var, $value ) {
+	$GLOBALS['__wprs']['__query_vars_set'][ $var ] = $value;
+}
+
 // ------------------------------------------------------------------ redirects
 
 /** Send the visitor elsewhere (any http(s) address, e.g. a payment page). `exit;` after it is fine. */
@@ -2655,6 +2698,9 @@ function __wprs_describe() {
 		'admin_pages' => $pages,
 		'pages'       => array_map( function ( $path ) use ( $s ) { return array( 'path' => $path, 'methods' => $s['public_pages'][ $path ]['methods'], 'csrf' => $s['public_pages'][ $path ]['csrf'] ?? true ); }, array_keys( $s['public_pages'] ) ),
 		'csrf_except_ajax' => array_values( array_unique( $s['csrf_except_ajax'] ?? array() ) ),
+		'rewrite_rules'    => $s['rewrite_rules'] ?? array(),
+		// add_filter( 'query_vars', … ) adds to the list, like WordPress.
+		'query_vars'       => array_values( array_unique( array_merge( $s['query_vars'] ?? array(), (array) apply_filters( 'query_vars', array() ) ) ) ),
 		'ai_tools'    => array_map( function ( $name ) use ( $s ) { $t = $s['ai_tools'][ $name ]; unset( $t['cb'] ); $t['name'] = $name; return $t; }, array_keys( $s['ai_tools'] ) ),
 		'meta_boxes'  => array_values( array_map( function ( $b ) { $b['render'] = ! empty( $b['cb'] ); unset( $b['cb'], $b['cb_args'] ); return $b; }, $s['meta_boxes'] ) ),
 		'meta'        => $s['meta'],

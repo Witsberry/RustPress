@@ -164,6 +164,9 @@ pub struct Registry {
     pub shortcodes: HashMap<String, Callback>,
     pub blocks: HashMap<String, Callback>,
     pub block_types: Vec<crate::blocks::BlockType>,
+    pub rewrite_rules: Vec<crate::rewrite::Rule>,
+    /// Query variables plugins registered: (name, plugin).
+    pub query_vars: Vec<(String, String)>,
     /// admin-ajax actions exempt from the CSRF check: (action, plugin).
     pub csrf_except_ajax: Vec<(String, String)>,
     pub admin_pages: Vec<AdminPage>,
@@ -210,6 +213,8 @@ impl Registry {
         self.blocks.retain(|_, c| !matches!(c, Callback::Plugin(s) if s == source));
         self.block_types.retain(|b| b.source != source);
         self.csrf_except_ajax.retain(|(_, s)| s != source);
+        self.rewrite_rules.retain(|r| r.source != source);
+        self.query_vars.retain(|(_, s)| s != source);
         self.admin_pages.retain(|p| p.source != source);
         self.routes.retain(|r| r.source != source);
         self.pages.retain(|r| r.source != source);

@@ -187,6 +187,12 @@ pub struct Describe {
     /// admin-ajax actions (wp_ajax_<action>) that accept requests from other sites.
     #[serde(default)]
     pub csrf_except_ajax: Vec<String>,
+    /// add_rewrite_rule: {"regex", "query", "after": "top"|"bottom"}.
+    #[serde(default)]
+    pub rewrite_rules: Vec<crate::rewrite::RuleDecl>,
+    /// Query variables (the query_vars filter, add_rewrite_tag).
+    #[serde(default)]
+    pub query_vars: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -712,6 +718,15 @@ fn register(app: &App, slug: &str, d: Describe) {
             continue;
         }
         reg.pages.push(crate::app::PluginPage { path, methods: if pg.methods.is_empty() { vec!["GET".into()] } else { pg.methods.iter().map(|m| m.to_uppercase()).collect() }, source: slug.into(), csrf: pg.csrf });
+    }
+    let rules = crate::rewrite::check(slug, d.rewrite_rules);
+    reg.rewrite_rules.retain(|r| r.source != slug);
+    // A plugin's top rules go first in the order it gave them; another plugin's same pattern is kept too.
+    reg.rewrite_rules.extend(rules);
+    for v in d.query_vars.into_iter().take(100) {
+        if crate::rewrite::valid_var(&v) && !reg.query_vars.iter().any(|(x, _)| *x == v) {
+            reg.query_vars.push((v, slug.to_string()));
+        }
     }
     // Only actions this plugin answers (wp_ajax_<action> / wp_ajax_nopriv_<action>) can be exempted.
     for a in d.csrf_except_ajax {

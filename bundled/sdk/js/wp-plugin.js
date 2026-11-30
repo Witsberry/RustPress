@@ -51,6 +51,8 @@ module.exports = function createPlugin() {
       admin_pages: Object.values(state.adminPages).map(({ callback, ...p }) => p),
       pages: Object.entries(state.pages).map(([path, p]) => ({ path, methods: p.methods, csrf: p.csrf !== false })),
       csrf_except_ajax: state.csrfExceptAjax || [],
+      rewrite_rules: state.rewriteRules || [],
+      query_vars: state.queryVars || [],
       meta_boxes: Object.values(state.metaBoxes).map(({ callback, ...b }) => Object.assign(b, { render: !!callback })),
       meta: state.meta,
       assets: state.assets,
@@ -271,6 +273,12 @@ module.exports = function createPlugin() {
     // registerPage(path, cb, ['POST'], {csrf: false}) accepts posts from other sites carrying the
     // visitor's cookies (a payment page posting back); webhooks from servers need nothing.
     registerPage: (path, callback, methods = ['GET'], o = {}) => { state.pages['/' + String(path).replace(/^\//, '')] = { callback, methods: [].concat(methods).map((m) => String(m).toUpperCase()), csrf: o.csrf !== false }; },
+    // Custom addresses: rp.addRewriteRule('^events/([0-9]{4})/?$', 'index.php?post_type=event&event_year=$matches[1]', 'top');
+    // rp.addQueryVar('event_year'); in a request: rp.getQueryVar('event_year'). Pick your template with the
+    // template_include filter when a rule sets only your variables.
+    addRewriteRule: (regex, query, after = 'bottom') => { (state.rewriteRules = state.rewriteRules || []).push({ regex: String(regex), query: String(query), after: after === 'top' ? 'top' : 'bottom' }); },
+    addQueryVar: (name) => { (state.queryVars = state.queryVars || []).push(String(name)); },
+    getQueryVar: (name, dflt = '') => { const v = (((ctx && ctx.query) || {}).vars || {})[name]; return v === undefined || v === '' ? dflt : v; },
     csrfExceptAjax: (action) => { (state.csrfExceptAjax = state.csrfExceptAjax || []).push(String(action)); },
     onActivate: (cb) => state.activate.push(cb),
     onDeactivate: (cb) => state.deactivate.push(cb),

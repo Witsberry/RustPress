@@ -85,6 +85,7 @@ mod fingerprint;
 mod seo;
 mod query;
 mod csrf;
+mod rewrite;
 mod cdn;
 mod fields;
 mod assets;

@@ -170,6 +170,18 @@ pub fn locate(app: &App, candidates: &[String]) -> Option<String> {
     None
 }
 
+/// Is there a template by this name (theme file, or an active plugin's `plugins/<slug>/templates/…`)?
+pub fn template_exists(app: &App, name: &str) -> bool {
+    if name.contains("..") || name.starts_with('/') {
+        return false;
+    }
+    if let Some(rest) = name.strip_prefix("plugins/") {
+        let Some((slug, sub)) = rest.split_once("/templates/") else { return false };
+        return plugin_template_dirs(app).iter().any(|(s, d)| s == slug && d.join(sub).is_file());
+    }
+    dirs(app).iter().any(|d| d.join(name).is_file())
+}
+
 /// `templates/` folders of active plugins (in this page's plugin scope).
 pub fn plugin_template_dirs(app: &App) -> Vec<(String, PathBuf)> {
     if crate::safe_mode::active() {
