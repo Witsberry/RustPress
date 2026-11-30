@@ -27,6 +27,8 @@ use std::sync::LazyLock;
 
 pub const DEFAULT_BACKOFF: &[i64] = &[30, 120, 600];
 const MAX_PENDING_PER_PLUGIN: i64 = 10_000;
+/// Arguments of one plugin's waiting jobs, together.
+const MAX_PENDING_BYTES: i64 = 32 << 20;
 const PER_PASS: usize = 50;
 
 fn now() -> i64 {
@@ -71,10 +73,15 @@ pub fn push(app: &App, j: NewJob) -> Result<i64, String> {
             return Ok(existing);
         }
     }
-    let waiting = app.db.query_i64("SELECT COUNT(*) FROM {job_queue} WHERE source = ? AND status = 'pending'", &[Val::Text(j.source.clone())]);
+    let row = app.db.rows("SELECT COUNT(*), COALESCE(SUM(LENGTH(args)), 0) FROM {job_queue} WHERE source = ? AND status = 'pending'", &[Val::Text(j.source.clone())]).into_iter().next();
+    let (waiting, bytes) = row.map(|r| (r.i64(0), r.i64(1))).unwrap_or((0, 0));
     if waiting >= MAX_PENDING_PER_PLUGIN {
         return Err(format!("{} already has {waiting} jobs waiting; let them run (or delete them) before queuing more.", j.source));
     }
+    if bytes + args.len() as i64 > MAX_PENDING_BYTES {
+        return Err(format!("{}'s waiting jobs already hold {} of arguments; store data elsewhere and pass ids.", j.source, crate::util::size_format(bytes as u64)));
+    }
+    let source = j.source.clone();
     let backoff: Vec<i64> = if j.backoff.is_empty() { DEFAULT_BACKOFF.to_vec() } else { j.backoff.iter().map(|b| (*b).clamp(1, 86_400)).take(20).collect() };
     let t = now();
     let delay = j.delay.clamp(0, 365 * 86_400);
@@ -82,10 +89,10 @@ pub fn push(app: &App, j: NewJob) -> Result<i64, String> {
         "INSERT INTO {job_queue} (queue, source, hook, args, unique_key, status, attempts, max_attempts, backoff, timeout, available_at, reserved_at, reserved_by, created_at, finished_at, error) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, 0, '', ?, 0, '')",
         &[
             Val::Text(queue),
-            Val::Text(j.source),
+            Val::Text(j.source.clone()),
             Val::Text(j.hook),
             Val::Text(args),
-            Val::Text(unique),
+            Val::Text(unique.clone()),
             Val::Int(j.attempts.clamp(1, 25)),
             Val::Text(json!(backoff).to_string()),
             Val::Int(if j.timeout > 0 { j.timeout.clamp(5, 3600) } else { 120 }),
@@ -93,6 +100,14 @@ pub fn push(app: &App, j: NewJob) -> Result<i64, String> {
             Val::Int(t),
         ],
     )?;
+    // Two pushes with the same key at the same moment: the older job stays, this one goes.
+    if !unique.is_empty() {
+        let first = app.db.query_i64("SELECT MIN(id) FROM {job_queue} WHERE source = ? AND unique_key = ? AND status IN ('pending', 'running')", &[Val::Text(source.clone()), Val::Text(unique)]);
+        if first > 0 && first != id {
+            let _ = app.db.execute("DELETE FROM {job_queue} WHERE id = ?", &[Val::Int(id)]);
+            return Ok(first);
+        }
+    }
     if delay == 0 {
         wake();
     }
@@ -128,7 +143,8 @@ fn resting(source: &str, hook: &str) -> bool {
     BREAKERS.lock().get(&breaker_key(source, hook)).is_some_and(|b| b.open_until > now())
 }
 
-fn note(source: &str, hook: &str, ok: bool) {
+/// Record a result; returns until when the hook now rests, if this failure tripped the breaker.
+fn note(source: &str, hook: &str, ok: bool) -> Option<i64> {
     let mut m = BREAKERS.lock();
     if m.len() > 5_000 {
         m.retain(|_, b| b.open_until > now() || b.failures > 0);
@@ -137,7 +153,7 @@ fn note(source: &str, hook: &str, ok: bool) {
     if ok {
         b.failures = 0;
         b.trips = 0;
-        return;
+        return None;
     }
     b.failures += 1;
     if b.failures >= 5 {
@@ -146,7 +162,9 @@ fn note(source: &str, hook: &str, ok: bool) {
         let rest = (60i64 << (b.trips - 1)).min(3600);
         b.open_until = now() + rest;
         crate::logs::warning(&format!("plugin:{source}"), &format!("job {hook} failed 5 times in a row; resting {} before trying again", crate::cron::relative(now() + rest).trim_start_matches("in ")));
+        return Some(b.open_until);
     }
+    None
 }
 
 /// Hooks resting after repeated failures: (plugin, hook, until).
@@ -204,8 +222,14 @@ pub fn backoff_for(steps: &[i64], attempt: i64) -> i64 {
 }
 
 /// Jobs claimed but never finished (the worker or server stopped): back to waiting.
+/// A job counts as stuck only once neither its own timeout nor the plugin call limit could still
+/// be running it. One that used up its attempts this way (it crashes the worker) fails.
 fn release_stuck(app: &App) {
-    let _ = app.db.execute("UPDATE {job_queue} SET status = 'pending', reserved_at = 0, reserved_by = '', error = 'The worker stopped before the job finished.' WHERE status = 'running' AND reserved_at > 0 AND reserved_at + timeout + 60 < ?", &[Val::Int(now())]);
+    let limit = app.cfg.plugin_timeout_secs as i64;
+    let stuck = "status = 'running' AND reserved_at > 0 AND reserved_at + (CASE WHEN timeout > ? THEN timeout ELSE ? END) + 60 < ?";
+    let p = |extra: Val| -> Vec<Val> { vec![extra, Val::Int(limit), Val::Int(limit), Val::Int(now())] };
+    let _ = app.db.execute(&format!("UPDATE {{job_queue}} SET status = 'failed', finished_at = ?, error = 'The worker stopped before the job finished, on every attempt.' WHERE attempts >= max_attempts AND {stuck}"), &p(Val::Int(now())));
+    let _ = app.db.execute(&format!("UPDATE {{job_queue}} SET status = 'pending', reserved_at = 0, reserved_by = '', available_at = ?, error = 'The worker stopped before the job finished.' WHERE attempts < max_attempts AND {stuck}"), &p(Val::Int(now() + 60)));
 }
 
 /// Run due jobs: at most `queue_workers` workers at once in this process, each taking jobs
@@ -230,7 +254,7 @@ pub fn work(app: &App) -> usize {
     let mut ran = 0;
     while ran < PER_PASS && started.elapsed() < std::time::Duration::from_secs(50) {
         let Some(job) = claim(app, &me) else { break };
-        run_one(app, &job);
+        run_one(app, &job, &me);
         ran += 1;
     }
     ran
@@ -246,9 +270,23 @@ struct Job {
     backoff: Vec<i64>,
 }
 
+/// Take a due job. Plugins take turns (one plugin's backlog can't hold up the others), and within
+/// a plugin the oldest due job goes first.
 fn claim(app: &App, me: &str) -> Option<Job> {
+    static TURN: AtomicUsize = AtomicUsize::new(0);
     let t = now();
-    let rows = app.db.rows("SELECT id, source, hook FROM {job_queue} WHERE status = 'pending' AND available_at <= ? ORDER BY available_at, id LIMIT 25", &[Val::Int(t)]);
+    let sources: Vec<String> = app.db.rows("SELECT source FROM {job_queue} WHERE status = 'pending' AND available_at <= ? GROUP BY source ORDER BY MIN(available_at) LIMIT 100", &[Val::Int(t)]).into_iter().map(|r| r.str(0)).collect();
+    if sources.is_empty() {
+        return None;
+    }
+    let start = TURN.fetch_add(1, Ordering::Relaxed) % sources.len();
+    let mut rows = Vec::new();
+    for source in sources[start..].iter().chain(sources[..start].iter()) {
+        rows.extend(app.db.rows("SELECT id, source, hook FROM {job_queue} WHERE status = 'pending' AND available_at <= ? AND source = ? ORDER BY available_at, id LIMIT 10", &[Val::Int(t), Val::Text(source.clone())]));
+        if rows.len() >= 10 {
+            break;
+        }
+    }
     for r in rows {
         let (id, source, hook) = (r.i64(0), r.str(1), r.str(2));
         if resting(&source, &hook) {
@@ -273,7 +311,7 @@ fn claim(app: &App, me: &str) -> Option<Job> {
     None
 }
 
-fn run_one(app: &App, job: &Job) {
+fn run_one(app: &App, job: &Job, me: &str) {
     crate::app::set_ctx(crate::app::RequestCtx::default());
     let result = if !app.plugins.is_active(&job.source) {
         Err(format!("The plugin {} isn't active.", job.source))
@@ -284,19 +322,26 @@ fn run_one(app: &App, job: &Job) {
             Err(_) => Err("The job crashed.".into()),
         }
     };
-    note(&job.source, &job.hook, result.is_ok());
     let t = now();
+    if let Some(until) = note(&job.source, &job.hook, result.is_ok()) {
+        // The hook rests: its waiting jobs step aside instead of filling every worker's view.
+        let _ = app.db.execute("UPDATE {job_queue} SET available_at = ? WHERE source = ? AND hook = ? AND status = 'pending' AND available_at < ?", &[Val::Int(until), Val::Text(job.source.clone()), Val::Text(job.hook.clone()), Val::Int(until)]);
+    }
+    // Only while this worker still holds the job (one presumed stopped may have lost it).
+    let mine = [Val::Int(job.id), Val::Text(me.to_string())];
     match result {
         Ok(()) => {
-            let _ = app.db.execute("UPDATE {job_queue} SET status = 'done', finished_at = ?, error = '' WHERE id = ?", &[Val::Int(t), Val::Int(job.id)]);
+            let _ = app.db.execute("UPDATE {job_queue} SET status = 'done', finished_at = ?, error = '' WHERE id = ? AND reserved_by = ? AND status = 'running'", &[Val::Int(t), mine[0].clone(), mine[1].clone()]);
         }
         Err(e) => {
             let e: String = e.chars().take(2000).collect();
             if job.attempts < job.max_attempts {
                 let at = t + backoff_for(&job.backoff, job.attempts);
-                let _ = app.db.execute("UPDATE {job_queue} SET status = 'pending', reserved_at = 0, reserved_by = '', available_at = ?, error = ? WHERE id = ?", &[Val::Int(at), Val::Text(e), Val::Int(job.id)]);
+                let _ = app.db.execute("UPDATE {job_queue} SET status = 'pending', reserved_at = 0, reserved_by = '', available_at = ?, error = ? WHERE id = ? AND reserved_by = ? AND status = 'running'", &[Val::Int(at), Val::Text(e), mine[0].clone(), mine[1].clone()]);
             } else {
-                let _ = app.db.execute("UPDATE {job_queue} SET status = 'failed', finished_at = ?, error = ? WHERE id = ?", &[Val::Int(t), Val::Text(e.clone()), Val::Int(job.id)]);
+                if app.db.execute("UPDATE {job_queue} SET status = 'failed', finished_at = ?, error = ? WHERE id = ? AND reserved_by = ? AND status = 'running'", &[Val::Int(t), Val::Text(e.clone()), mine[0].clone(), mine[1].clone()]).unwrap_or(0) == 0 {
+                    return;
+                }
                 crate::logs::error(&format!("plugin:{}", job.source), &format!("job {} (#{}) failed after {} attempts: {e}", job.hook, job.id, job.attempts));
                 crate::hooks::do_action(app, "rp_job_failed", &[json!({"id": job.id, "plugin": job.source, "hook": job.hook, "args": job.args, "attempts": job.attempts, "error": e})]);
             }
