@@ -12,7 +12,7 @@
 'use strict';
 
 module.exports = function createPlugin() {
-  const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, blocks: {}, activate: [], deactivate: [] };
+  const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, metaBoxes: {}, meta: [], blocks: {}, activate: [], deactivate: [] };
   let ctx = {};
 
   // RustPress names for the core hooks that carry WordPress's wp_ prefix: rp_head is wp_head.
@@ -49,6 +49,8 @@ module.exports = function createPlugin() {
       taxonomies: state.taxonomies,
       admin_pages: Object.values(state.adminPages).map(({ slug, title, menu_title, capability }) => ({ slug, title, menu_title, capability })),
       pages: Object.entries(state.pages).map(([path, p]) => ({ path, methods: p.methods })),
+      meta_boxes: Object.values(state.metaBoxes).map(({ callback, ...b }) => Object.assign(b, { render: !!callback })),
+      meta: state.meta,
       ai_tools: Object.entries(state.aiTools).map(([name, t]) => ({ name, description: t.description, input_schema: t.inputSchema, risk: t.risk, ability: t.ability })),
     };
   }
@@ -81,6 +83,10 @@ module.exports = function createPlugin() {
       case 'block': {
         const cb = state.blocks[req.hook];
         return cb ? { result: String(await cb(args[0] || {}, args[1] || '')) } : { error: 'unknown block' };
+      }
+      case 'meta_box': {
+        const b = state.metaBoxes[req.hook];
+        return b && b.callback ? { output: String(await b.callback(args[0] || {})) } : { error: 'unknown meta box ' + req.hook };
       }
       case 'ai_tool': {
         const t = state.aiTools[req.hook];
@@ -150,6 +156,21 @@ module.exports = function createPlugin() {
     //   wp.registerAiTool('create_product', { description: 'Create a product as a draft', risk: 'draft',
     //     inputSchema: { type: 'object', properties: { title: { type: 'string' }, price: { type: 'number' } }, required: ['title'] } },
     //     async (a) => ({ id: await wp.db.insert('products', { title: a.title, price: a.price }) }));
+    // A box of fields on the post editor. Declare `fields` and RustPress draws, checks and saves
+    // them as post meta (types: text, textarea, html, number, url, email, date, time, datetime,
+    // color, checkbox, select, radio, image, file, post, user, repeater). Or pass `render(post)` to
+    // draw it yourself and save in a save_post action from context().request.post (list the meta
+    // keys you write in `keys`).
+    //   rp.addMetaBox('product-data', { title: 'Product', postTypes: ['product'], context: 'normal',
+    //     fields: [{ key: 'price', label: 'Price', type: 'number', min: 0, step: 0.01, required: true },
+    //              { key: 'size', type: 'select', options: ['S', 'M', 'L'] }] });
+    addMetaBox: (id, o, render) => { state.metaBoxes[id] = { id, title: o.title || id, post_types: [].concat(o.postTypes || o.post_types || 'post'), context: o.context || 'normal', fields: o.fields || [], keys: o.keys || [], capability: o.capability || '', callback: render || null }; },
+    // Post meta with a type (string, integer, number, boolean, array, object); showInRest puts it
+    // in the REST API's `meta` (also for keys starting with _).
+    registerMeta: (postType, key, o = {}) => { state.meta.push({ post_type: postType || '*', key, type: o.type || 'string', default: o.default === undefined ? null : o.default, show_in_rest: !!o.showInRest, description: o.description || '' }); },
+    getPostMeta: async (postId, key = '') => { const r = await host({ op: 'get_post_meta', post_id: postId, key }); return r ? r.value : null; },
+    updatePostMeta: (postId, key, value) => host({ op: 'update_post_meta', post_id: postId, key, value }),
+    deletePostMeta: (postId, key) => host({ op: 'delete_post_meta', post_id: postId, key }),
     registerAiTool: (name, o, callback) => { state.aiTools[name] = { description: o.description || '', inputSchema: o.inputSchema || { type: 'object', properties: {} }, risk: o.risk || 'ask', ability: o.ability || 'content', callback }; },
     registerPage: (path, callback, methods = ['GET']) => { state.pages['/' + String(path).replace(/^\//, '')] = { callback, methods: [].concat(methods).map((m) => String(m).toUpperCase()) }; },
     onActivate: (cb) => state.activate.push(cb),

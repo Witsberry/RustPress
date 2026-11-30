@@ -304,14 +304,27 @@ fn save(s: &Screen, id: i64) -> Resp {
             input.terms.push((t.name.clone(), app.term_ids_from_names(&f.str(&format!("tax_input_{}", t.name)), &t.name)));
         }
     }
+    // Fields of plugins' meta boxes: checked against their types; nothing is saved if one is wrong.
+    match crate::fields::collect(app, &pt.name, f) {
+        Ok(values) => input.meta.extend(values),
+        Err(errors) => {
+            let list: String = errors.iter().map(|e| format!("<li>{}</li>", esc_html(e))).collect();
+            return crate::login::die(app, "Some fields need fixing", &format!("<p>Nothing was saved. Please go back and fix:</p><ul>{list}</ul><p><a href=\"javascript:history.back()\">« Back to the editor</a></p>"), 400);
+        }
+    }
     // Custom fields (postmeta) edited in the "Custom Fields" box.
+    let owned = crate::fields::owned_keys(app, &pt.name);
     for (i, k) in f.all("meta_key").iter().enumerate() {
         let k = k.trim();
-        if !k.is_empty() && !k.starts_with('_') {
+        if !k.is_empty() && !k.starts_with('_') && !owned.iter().any(|o| o == k) {
             input.meta.push((k.to_string(), f.all("meta_value").get(i).cloned().unwrap_or_default()));
         }
     }
-    match app.save_post(input) {
+    // Plugins drawing their own boxes read the form in save_post ($_POST in PHP).
+    crate::fields::set_submitted(Some(crate::fields::submitted_for_plugins(f)));
+    let saved = app.save_post(input);
+    crate::fields::set_submitted(None);
+    match saved {
         Ok(new_id) => Resp::redirect(&util::add_query_arg(&edit_link(s, new_id), "message", if id == 0 { "6" } else { "1" })),
         Err(e) => crate::login::die(app, "Could not save", &format!("<p>{}</p>", esc_html(&e)), 400),
     }
@@ -456,11 +469,14 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
     } else {
         String::new()
     };
+    let owned_keys = crate::fields::owned_keys(app, &pt.name);
+    let (boxes_normal, boxes_side) = crate::fields::render_boxes(app, &pt.name, id);
+    side.push_str(&boxes_side);
     let custom_fields: String = app
         .db
         .get_all_meta(crate::db::MetaType::Post, id)
         .into_iter()
-        .filter(|(k, _)| !k.starts_with('_'))
+        .filter(|(k, _)| !k.starts_with('_') && !owned_keys.iter().any(|o| o == k))
         .chain(std::iter::once((String::new(), String::new())))
         .map(|(k, v)| format!("<tr><td><input type=\"text\" name=\"meta_key[]\" value=\"{}\" placeholder=\"Name\" style=\"width:100%\"></td><td><textarea name=\"meta_value[]\" rows=\"1\" style=\"width:100%\" placeholder=\"Value\">{}</textarea></td></tr>", esc_attr(&k), esc_html(&v)))
         .collect();
@@ -504,6 +520,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
 <div class="inserter"><span>Add block:</span>{inserter}</div></div>
 <textarea id="code-editor" x-show="codeMode" x-cloak x-model="code" aria-label="Code editor"></textarea>
 {excerpt_box}
+{boxes_normal}
 <div class="postbox"><h2 class="hndle">Custom Fields</h2><div class="inside"><table style="width:100%">{custom_fields}</table></div></div>
 </div><div class="side">{side}</div></div></form></div>
 <script type="application/json" id="media-data">{media}</script><script>window.RP_ICONS={icons_json};</script>"#,

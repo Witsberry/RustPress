@@ -159,6 +159,29 @@ def clear_scheduled_hook(hook, args=None):
     return (r or {}).get("value", 0)
 
 
+def add_meta_box(box_id, title, post_types=("post",), fields=(), context="normal", keys=(), capability=""):
+    """A box of fields on the post editor that RustPress draws, checks and saves as post meta
+    (field types as in the JS/PHP SDKs). Drawn-by-yourself boxes aren't available in Python."""
+    _state.setdefault("meta_boxes", []).append({"id": box_id, "title": title, "post_types": list(post_types), "fields": list(fields), "context": context, "keys": list(keys), "capability": capability})
+
+
+def register_meta(post_type, key, type="string", default=None, show_in_rest=False, description=""):
+    _state.setdefault("meta", []).append({"post_type": post_type or "*", "key": key, "type": type, "default": default, "show_in_rest": show_in_rest, "description": description})
+
+
+def get_post_meta(post_id, key=""):
+    r = host({"op": "get_post_meta", "post_id": post_id, "key": key})
+    return r and r.get("value")
+
+
+def update_post_meta(post_id, key, value):
+    return host({"op": "update_post_meta", "post_id": post_id, "key": key, "value": value})
+
+
+def delete_post_meta(post_id, key):
+    return host({"op": "delete_post_meta", "post_id": post_id, "key": key})
+
+
 def get_option(name):
     r = host({"op": "get_option", "name": name})
     return r and r.get("value")
@@ -178,7 +201,8 @@ def _describe():
     decl = lambda t: [{"hook": f["hook"], "priority": f["priority"], "accepted_args": f["args"]} for f in _state["filters"] if f["type"] == t]
     return {"filters": decl("filter"), "actions": decl("action"), "shortcodes": list(_state["shortcodes"]),
             "routes": [{"namespace": r["namespace"], "route": r["route"], "methods": r["methods"]} for r in _state["routes"]],
-            "post_types": _state["post_types"], "taxonomies": _state["taxonomies"]}
+            "post_types": _state["post_types"], "taxonomies": _state["taxonomies"],
+            "meta_boxes": _state.get("meta_boxes", []), "meta": _state.get("meta", [])}
 
 
 def handle(req):

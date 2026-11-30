@@ -291,3 +291,16 @@ tr.just-added td{background:#f0f6fc}
 .rpm-suggest .button{display:inline-flex;align-items:center;gap:6px;border-radius:999px}
 @media (max-width:960px){.rpm-body{grid-template-columns:minmax(0,1fr)}.rpm-add{border-right:0;border-bottom:1px solid #f0f0f1;border-radius:0}.rpm-acts{opacity:1}.rpm-quick{opacity:1}}
 @media (max-width:600px){.rpm-toggle .u{display:none}.rpm-name input{min-width:0;width:100%}.rpm-row{flex-wrap:wrap}.rpm-row .rpm-badge{display:none}.rpm-acts{width:100%;justify-content:flex-end;border-top:1px solid #f6f7f7;padding-top:4px}.rpm-item{margin-left:calc(var(--d) * 16px)}.rpm-item::after{left:-11px!important;width:8px!important}.rpm-tab{min-width:0;flex:1}.rpm-settings{padding-left:14px}}
+
+/* Meta boxes from plugins */
+.rpf-box .inside{display:flex;flex-direction:column;gap:14px}
+.rpf-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.rpf-label{font-weight:600;font-size:13px;color:#1d2327}
+.rpf-field input[type=text],.rpf-field input[type=number],.rpf-field input[type=url],.rpf-field input[type=email],.rpf-field select,.rpf-field textarea{max-width:100%}
+.rpf-field .description{margin:0;font-size:12px;color:#646970}
+.side .rpf-field input,.side .rpf-field select{width:100%}
+.rpf-repeater .rpf-rows{display:flex;flex-direction:column;gap:8px;margin:4px 0 8px}
+.rpf-row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;padding:10px;border:1px solid #dcdcde;border-radius:6px;background:#fbfbfc}
+.rpf-cell{display:flex;flex-direction:column;gap:3px;flex:1;min-width:140px}
+.rpf-del{color:#b32d2e;margin-left:auto}
+.rpf-repeater>.button{align-self:flex-start}

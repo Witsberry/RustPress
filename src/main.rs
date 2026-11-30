@@ -81,6 +81,7 @@ mod dbtools;
 mod cache;
 mod brand;
 mod cdn;
+mod fields;
 mod cgi;
 mod password;
 

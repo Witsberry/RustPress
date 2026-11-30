@@ -57,6 +57,56 @@ pub fn esc_url(s: &str) -> String {
     esc_attr(&t)
 }
 
+/// A URL to store (not escaped for HTML): only http(s), mailto, tel or a relative address; else "".
+pub fn esc_url_raw(s: &str) -> String {
+    let t: String = s.chars().filter(|c| !c.is_control() && !c.is_ascii_whitespace()).collect();
+    let end = t.find(['/', '?', '#']).unwrap_or(t.len());
+    if let Some(colon) = t[..end].find(':') {
+        if !["http", "https", "mailto", "tel"].contains(&t[..colon].to_ascii_lowercase().as_str()) {
+            return String::new();
+        }
+    }
+    t
+}
+
+/// HTML a plugin draws inside an admin form (a meta box): kses plus form controls, still no
+/// scripts, event handlers or nested forms.
+pub fn kses_form(html: &str) -> String {
+    static CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
+        let mut b = ammonia::Builder::default();
+        b.add_tags(["input", "select", "option", "optgroup", "textarea", "label", "fieldset", "legend", "button", "details", "summary", "section", "figure", "figcaption", "output", "datalist"])
+            .add_generic_attributes(["class", "id", "style", "title", "role", "hidden"])
+            .add_generic_attribute_prefixes(["data-", "aria-"])
+            .add_tag_attributes("input", ["type", "name", "value", "checked", "placeholder", "min", "max", "step", "required", "maxlength", "minlength", "pattern", "readonly", "disabled", "size", "list", "autocomplete", "multiple", "accept"])
+            .add_tag_attributes("select", ["name", "multiple", "required", "disabled", "size"])
+            .add_tag_attributes("option", ["value", "selected", "disabled", "label"])
+            .add_tag_attributes("optgroup", ["label", "disabled"])
+            .add_tag_attributes("textarea", ["name", "rows", "cols", "placeholder", "required", "readonly", "disabled", "maxlength"])
+            .add_tag_attributes("label", ["for"])
+            .add_tag_attributes("button", ["type", "name", "value", "disabled"])
+            .add_tag_attributes("img", ["width", "height", "loading"])
+            .add_tag_attributes("a", ["target"])
+            .add_tag_attributes("td", ["colspan", "rowspan"])
+            .add_tag_attributes("th", ["colspan", "rowspan", "scope"])
+            .url_schemes(["http", "https", "mailto", "tel"].into_iter().collect())
+            .attribute_filter(|el, attr, value| {
+                // No submit-to-elsewhere tricks from inside the editor's form.
+                if el == "button" && attr == "type" && value != "button" {
+                    return Some("button".into());
+                }
+                if attr == "style" {
+                    let v = value.to_ascii_lowercase().replace(['\\', ' ', '\t', '\n'], "");
+                    if ["expression(", "url(", "javascript:", "behavior:", "-moz-binding", "@import"].iter().any(|bad| v.contains(bad)) {
+                        return None;
+                    }
+                }
+                Some(value.into())
+            });
+        b
+    });
+    CLEANER.clean(html).to_string()
+}
+
 pub fn strip_tags(s: &str) -> String {
     static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<script.*?</script>|<style.*?</style>|<[^>]*>").unwrap());
     RE.replace_all(s, "").to_string()

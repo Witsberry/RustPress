@@ -74,6 +74,39 @@ A folder with a classic PHP plugin file (a `Plugin Name:` header comment) needs 
 
 A non-empty `error` is logged and the hook continues as if the plugin returned nothing.
 
+## Custom fields (meta boxes)
+
+Describe `"meta_boxes": [{"id", "title", "post_types": ["product"], "context": "normal"|"side",
+"fields": [...], "render": false, "keys": [], "capability": ""}]` and `"meta": [{"post_type", "key",
+"type", "default", "show_in_rest"}]`.
+
+* **Declared fields** (`render: false`): RustPress draws them on the post editor, checks every
+  value and saves it as post meta under `key`. Field: `{"key", "label", "type", "description",
+  "placeholder", "default", "required", "options", "min", "max", "step", "post_type", "fields"}`.
+  Types: `text`, `textarea`, `html` (filtered like an author's HTML), `number`, `url`, `email`,
+  `date`, `time`, `datetime`, `color` (#rrggbb), `checkbox` ("1" or ""), `select` / `radio`
+  (`options`: `["s", "m"]` or `[{"value", "label"}]`), `image` / `file` (a media ID), `post` (an ID
+  of `post_type`), `user` (a user ID), `repeater` (rows of `fields`, saved as a JSON list). A
+  wrong value stops the save and tells the editor what to fix. Fields are registered meta too
+  (shown in the REST API unless the key starts with `_`; `show_in_rest` overrides).
+* **Drawn boxes** (`render: true`): RustPress asks `{"kind": "meta_box", "hook": "<id>", "args":
+  [post]}` for the HTML (filtered: form controls allowed, no scripts or event handlers). On save,
+  `save_post` handlers see the submitted form in `context.request.post` (`$_POST` in PHP) and
+  write with `update_post_meta`.
+* **Registered meta**: a type (`string`, `integer`, `number`, `boolean`, `array`, `object`), a
+  default, and `show_in_rest` (also for keys starting with `_`). The REST API returns typed values
+  and refuses values of the wrong type.
+
+Host operations: `{"op": "get_post_meta", "post_id", "key"}` (empty key: all), `update_post_meta`
+(`value`), `delete_post_meta`. Keys the plugin declared, or named after it (`<slug>_…`,
+`_<slug>_…`), need no permission; others need `content:read` / `content:write`. Keys starting
+with `_wp_` / `_rp_` belong to the core. A signed-in user must be allowed to edit the post.
+SDKs: `rp.addMetaBox(id, {title, postTypes, context, fields, keys}, render?)`,
+`rp.registerMeta(type, key, {type, showInRest})`, `rp.getPostMeta / updatePostMeta /
+deletePostMeta`; PHP `rp_register_meta_box`, `add_meta_box`, `register_post_meta`,
+`get_post_meta`, `update_post_meta`, `delete_post_meta`; Python `add_meta_box`, `register_meta`,
+`get_post_meta`, `update_post_meta`.
+
 ## Public addresses
 
 A plugin can answer at the site root: `"pages": [{"path": "/sitemap.xml", "methods": ["GET"]}]` in

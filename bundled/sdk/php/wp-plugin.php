@@ -32,6 +32,8 @@ $GLOBALS['__wprs'] = array(
 	'admin_pages' => array(),
 	'public_pages' => array(),
 	'ai_tools'     => array(),
+	'meta_boxes'   => array(),
+	'meta'         => array(),
 	'blocks'      => array(),
 	'activate'    => array(),
 	'deactivate'  => array(),
@@ -42,6 +44,11 @@ $GLOBALS['__wprs'] = array(
 $__wprs_raw = ( PHP_SAPI === 'cli-server' ) ? file_get_contents( 'php://input' ) : stream_get_contents( STDIN );
 $GLOBALS['__wprs_request'] = json_decode( (string) $__wprs_raw, true ) ?: array( 'kind' => 'describe', 'args' => array(), 'context' => array() );
 unset( $__wprs_raw );
+
+// While the editor saves a post, plugins' save_post handlers read the form as $_POST.
+if ( ! empty( $GLOBALS['__wprs_request']['context']['request']['post'] ) && is_array( $GLOBALS['__wprs_request']['context']['request']['post'] ) ) {
+	$_POST = $GLOBALS['__wprs_request']['context']['request']['post'];
+}
 
 // Anything the plugin prints while loading is discarded; replies are JSON only.
 ob_start();
@@ -331,6 +338,80 @@ function rp_register_ai_tool( $name, $args, $callback ) {
 	);
 }
 
+/*
+ * A box of fields on the post editor that RustPress draws, checks and saves as post meta:
+ * rp_register_meta_box( 'product-data', array( 'title' => 'Product', 'post_types' => array( 'product' ),
+ *     'context' => 'normal', 'fields' => array( array( 'key' => 'price', 'label' => 'Price', 'type' => 'number', 'min' => 0 ) ) ) );
+ * Types: text, textarea, html, number, url, email, date, time, datetime, color, checkbox, select,
+ * radio, image, file, post, user, repeater (with 'fields').
+ */
+function rp_register_meta_box( $id, $args ) {
+	$GLOBALS['__wprs']['meta_boxes'][ $id ] = array(
+		'id'         => $id,
+		'title'      => (string) ( $args['title'] ?? $id ),
+		'post_types' => array_values( (array) ( $args['post_types'] ?? $args['screen'] ?? array( 'post' ) ) ),
+		'context'    => ( $args['context'] ?? 'normal' ) === 'side' ? 'side' : 'normal',
+		'fields'     => array_values( (array) ( $args['fields'] ?? array() ) ),
+		'keys'       => array_values( (array) ( $args['keys'] ?? array() ) ),
+		'capability' => (string) ( $args['capability'] ?? '' ),
+	);
+}
+/* WordPress's add_meta_box(): the callback prints the box (receives the post); save in save_post from $_POST. */
+function add_meta_box( $id, $title, $callback, $screen = null, $context = 'advanced', $priority = 'default', $callback_args = null ) {
+	$GLOBALS['__wprs']['meta_boxes'][ $id ] = array(
+		'id'         => $id,
+		'title'      => (string) $title,
+		'post_types' => array_values( (array) ( $screen ?: array( 'post' ) ) ),
+		'context'    => 'side' === $context ? 'side' : 'normal',
+		'fields'     => array(),
+		'keys'       => array(),
+		'capability' => '',
+		'cb'         => $callback,
+		'cb_args'    => $callback_args,
+	);
+}
+function remove_meta_box( $id, $screen = null, $context = null ) {
+	unset( $GLOBALS['__wprs']['meta_boxes'][ $id ] );
+}
+/* Post meta with a type (string, integer, number, boolean, array, object); show_in_rest puts it in the REST API. */
+function register_post_meta( $post_type, $meta_key, $args = array() ) {
+	$GLOBALS['__wprs']['meta'][] = array(
+		'post_type'    => $post_type ? $post_type : '*',
+		'key'          => $meta_key,
+		'type'         => (string) ( $args['type'] ?? 'string' ),
+		'default'      => $args['default'] ?? null,
+		'show_in_rest' => ! empty( $args['show_in_rest'] ),
+		'description'  => (string) ( $args['description'] ?? '' ),
+	);
+	return true;
+}
+function register_meta( $object_type, $meta_key, $args = array() ) {
+	return 'post' === $object_type ? register_post_meta( $args['object_subtype'] ?? '', $meta_key, $args ) : false;
+}
+function get_post_meta( $post_id, $key = '', $single = false ) {
+	$r = __wprs_host( array( 'op' => 'get_post_meta', 'post_id' => (int) $post_id, 'key' => (string) $key ) );
+	$v = $r['value'] ?? null;
+	if ( '' === $key ) {
+		return array_map( function ( $x ) { return array( maybe_unserialize( $x ) ); }, (array) $v );
+	}
+	if ( null === $v ) {
+		return $single ? '' : array();
+	}
+	$v = maybe_unserialize( $v );
+	return $single ? $v : array( $v );
+}
+function update_post_meta( $post_id, $key, $value, $prev_value = '' ) {
+	$r = __wprs_host( array( 'op' => 'update_post_meta', 'post_id' => (int) $post_id, 'key' => (string) $key, 'value' => is_scalar( $value ) ? (string) $value : serialize( $value ) ) );
+	return ! empty( $r['ok'] );
+}
+function add_post_meta( $post_id, $key, $value, $unique = false ) {
+	return update_post_meta( $post_id, $key, $value );
+}
+function delete_post_meta( $post_id, $key, $value = '' ) {
+	$r = __wprs_host( array( 'op' => 'delete_post_meta', 'post_id' => (int) $post_id, 'key' => (string) $key ) );
+	return ! empty( $r['ok'] );
+}
+
 function add_menu_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '', $icon = '', $position = null ) {
 	$GLOBALS['__wprs']['admin_pages'][ $menu_slug ] = array( 'slug' => $menu_slug, 'title' => $page_title, 'menu_title' => $menu_title, 'capability' => $capability, 'cb' => $callback );
 	return 'toplevel_page_' . $menu_slug;
@@ -556,6 +637,20 @@ function get_post( $id = null ) {
 		$p = wp_rs_api( 'GET', '/wp/v2/pages/' . (int) $id );
 	}
 	return ( is_array( $p ) && ! isset( $p['code'] ) ) ? __wprs_post_object( $p ) : null;
+}
+
+function maybe_unserialize( $data ) {
+	if ( is_string( $data ) && preg_match( '/^(a|O|s|i|d|b):|^N;$/', trim( $data ) ) ) {
+		// Plain data only: no objects (unserialize must never create them from stored text).
+		$v = @unserialize( trim( $data ), array( 'allowed_classes' => false ) );
+		if ( false !== $v || 'b:0;' === trim( $data ) ) {
+			return $v;
+		}
+	}
+	return $data;
+}
+function maybe_serialize( $data ) {
+	return ( is_array( $data ) || is_object( $data ) ) ? serialize( $data ) : $data;
 }
 
 function __wprs_post_object( $p ) {
@@ -934,6 +1029,8 @@ function __wprs_describe() {
 		'admin_pages' => $pages,
 		'pages'       => array_map( function ( $path ) use ( $s ) { return array( 'path' => $path, 'methods' => $s['public_pages'][ $path ]['methods'] ); }, array_keys( $s['public_pages'] ) ),
 		'ai_tools'    => array_map( function ( $name ) use ( $s ) { $t = $s['ai_tools'][ $name ]; unset( $t['cb'] ); $t['name'] = $name; return $t; }, array_keys( $s['ai_tools'] ) ),
+		'meta_boxes'  => array_values( array_map( function ( $b ) { $b['render'] = ! empty( $b['cb'] ); unset( $b['cb'], $b['cb_args'] ); return $b; }, $s['meta_boxes'] ) ),
+		'meta'        => $s['meta'],
 	);
 }
 
@@ -1000,6 +1097,22 @@ function __wprs_handle( $req ) {
 			$out = call_user_func( $s['public_pages'][ $hook ]['cb'], (array) ( $args[0] ?? array() ) );
 			$printed = ob_get_clean();
 			return array( 'result' => is_array( $out ) ? $out : $printed . (string) $out );
+
+		case 'meta_box':
+			if ( empty( $s['meta_boxes'][ $hook ]['cb'] ) ) {
+				return array( 'error' => "unknown meta box $hook" );
+			}
+			$p    = (array) ( $args[0] ?? array() );
+			$post = (object) array(
+				'ID'          => (int) ( $p['id'] ?? 0 ),
+				'post_title'  => $p['title']['raw'] ?? ( $p['title']['rendered'] ?? '' ),
+				'post_type'   => $p['type'] ?? 'post',
+				'post_status' => $p['status'] ?? 'draft',
+				'post_name'   => $p['slug'] ?? '',
+			);
+			ob_start();
+			call_user_func( $s['meta_boxes'][ $hook ]['cb'], $post, array( 'id' => $hook, 'args' => $s['meta_boxes'][ $hook ]['cb_args'] ) );
+			return array( 'output' => ob_get_clean() );
 
 		case 'admin_page':
 			if ( empty( $s['admin_pages'][ $hook ]['cb'] ) ) {

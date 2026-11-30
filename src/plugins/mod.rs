@@ -137,6 +137,12 @@ pub struct Describe {
     /// Tools for the site's AI agents and MCP clients.
     #[serde(default)]
     pub ai_tools: Vec<AiToolDecl>,
+    /// Boxes of fields on the post editor.
+    #[serde(default)]
+    pub meta_boxes: Vec<crate::fields::MetaBox>,
+    /// Post meta with a type (and whether the REST API shows it).
+    #[serde(default)]
+    pub meta: Vec<crate::fields::RegisteredMeta>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -564,6 +570,8 @@ fn context(app: &App, l: &Loaded) -> Value {
         "is_admin": ctx().is_admin,
         "api": {"base": app.plugin_api_base(), "token": l.token},
         "version": crate::app::VERSION,
+        // The editor form while a post is saved (save_post), else null.
+        "request": {"post": crate::fields::submitted()},
         // The page being rendered (front end only): url, is.*, title, post, archive, search, paged.
         "query": crate::frontend::current_query(),
     })
@@ -611,6 +619,18 @@ fn register(app: &App, slug: &str, d: Describe) {
             continue;
         }
         reg.pages.push(crate::app::PluginPage { path, methods: if pg.methods.is_empty() { vec!["GET".into()] } else { pg.methods.iter().map(|m| m.to_uppercase()).collect() }, source: slug.into() });
+    }
+    for b in d.meta_boxes {
+        if let Some(b) = crate::fields::check_box(slug, b) {
+            reg.meta_boxes.retain(|x| !(x.id == b.id && x.source == b.source));
+            reg.meta_boxes.push(b);
+        }
+    }
+    for m in d.meta {
+        if let Some(m) = crate::fields::check_meta(slug, m) {
+            reg.registered_meta.retain(|x| !(x.key == m.key && x.post_type == m.post_type));
+            reg.registered_meta.push(m);
+        }
     }
     for t in d.ai_tools {
         let ok_name = !t.name.is_empty() && t.name.len() <= 40 && t.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
@@ -731,6 +751,58 @@ pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
 }
 
 /// Operations plugins may ask the core for (WASM `host_call`, or the `wp-rs/v1` REST routes).
+/// Post meta for plugins: keys the plugin declared (meta box fields, register_meta) need no
+/// permission; other keys need content:read / content:write. Core keys (_wp_…, _rp_…) are never
+/// written, and a signed-in user must be allowed to edit the post.
+fn post_meta_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Value {
+    let name = op["op"].as_str().unwrap_or("");
+    let id = op["post_id"].as_i64().or_else(|| op["post_id"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
+    let key = op["key"].as_str().unwrap_or("");
+    let Some(post) = app.get_post(id) else { return json!({"error": format!("No post {id}.")}) };
+    let declared = {
+        let reg = app.registry.read();
+        reg.meta_boxes.iter().filter(|b| b.source == slug).any(|b| b.fields.iter().any(|f| f.key == key) || b.keys.iter().any(|k| k == key)) || reg.registered_meta.iter().any(|m| m.source == slug && m.key == key)
+    } || (!key.is_empty() && permissions::own_option(slug, key.trim_start_matches('_')));
+    let write = name != "get_post_meta";
+    if !declared && !permissions::has(perms, if write { "content:write" } else { "content:read" }) {
+        return json!({"error": permissions::denied(slug, if write { "content:write" } else { "content:read" }, &format!("{} the post meta “{key}” (declare it with register_meta or a meta box, or ask for the permission)", if write { "change" } else { "read" }))});
+    }
+    if write && crate::fields::reserved_key(key) {
+        return json!({"error": format!("“{key}” belongs to the core.")});
+    }
+    let uid = crate::app::current_user_id();
+    if write && uid > 0 && !app.current_user_can_for("edit_post", post.id) {
+        return json!({"error": "The current user can't edit this post."});
+    }
+    if !write && !declared && post.status != "publish" && uid > 0 && !app.current_user_can_for("edit_post", post.id) {
+        return json!({"error": "The current user can't see this post."});
+    }
+    match name {
+        "get_post_meta" if key.is_empty() => {
+            // Everything (for plugins allowed to read content), without the core's private keys.
+            let all: serde_json::Map<String, Value> = app.db.get_all_meta(crate::db::MetaType::Post, id).into_iter().filter(|(k, _)| !k.starts_with("_wp_") && !k.starts_with("_rp_")).map(|(k, v)| (k, json!(v))).collect();
+            json!({"value": all})
+        }
+        "get_post_meta" => json!({"value": app.db.get_meta(crate::db::MetaType::Post, id, key)}),
+        "update_post_meta" => {
+            let v = match &op["value"] {
+                Value::String(s) => s.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            if v.len() > 1 << 20 {
+                return json!({"error": "Meta values are at most 1 MB."});
+            }
+            app.set_post_meta(id, key, &v);
+            json!({"ok": true})
+        }
+        _ => {
+            app.delete_post_meta(id, key);
+            json!({"ok": true})
+        }
+    }
+}
+
 pub fn host_op(app: &App, slug: &str, op: &Value) -> Value {
     // A plugin that keeps re-triggering hooks through host calls would nest calls (each a new
     // plugin instance) until the stack runs out; stop it well before that.
@@ -828,6 +900,7 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         }
         // The plugin's own tables (declared columns, bound values; no SQL from plugins).
         n if n.starts_with("db_") => crate::dbtools::plugin_op(app, slug, op),
+        "get_post_meta" | "update_post_meta" | "delete_post_meta" => post_meta_op(app, slug, &perms, op),
         // The object cache (shared through Redis/Valkey/Memcached when configured).
         n if n.starts_with("cache_") => crate::cache::plugin_op(slug, op),
         "apply_filters" => json!({"value": hooks::apply_filters(app, op["hook"].as_str().unwrap_or(""), op["value"].clone(), op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))}),

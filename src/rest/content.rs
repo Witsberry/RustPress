@@ -120,7 +120,15 @@ pub fn post_json(app: &App, p: &Post, edit: bool, embed: bool) -> Value {
             v["excerpt"]["raw"] = json!(p.excerpt);
             v["password"] = json!(p.password);
         }
-        let meta: Map<String, Value> = app.db.get_all_meta(crate::db::MetaType::Post, p.id).into_iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k, json!(v))).collect();
+        // Registered meta comes out typed (and may be hidden, or shown even with a leading _);
+        // other custom fields as text, as before.
+        let registered = crate::fields::registered_for(app, &p.post_type);
+        let stored = app.db.get_all_meta(crate::db::MetaType::Post, p.id);
+        let mut meta: Map<String, Value> = stored.iter().filter(|(k, _)| !k.starts_with('_') && !registered.iter().any(|m| &m.key == k)).map(|(k, v)| (k.clone(), json!(v))).collect();
+        for m in registered.iter().filter(|m| m.show_in_rest) {
+            let raw = stored.iter().find(|(k, _)| *k == m.key).map(|(_, v)| v.clone());
+            meta.insert(m.key.clone(), crate::fields::typed(&m.kind, raw, &m.default));
+        }
         v["meta"] = Value::Object(meta);
     }
     let self_link = app.rest_url(&format!("wp/v2/{rest_base}/{}", p.id));
@@ -268,8 +276,25 @@ fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result
     // Custom fields: a value sets the field, null deletes it (as in WordPress's REST API).
     let mut meta_deletes: Vec<String> = Vec::new();
     if let Some(Value::Object(meta)) = r.params.get("meta") {
-        input.meta = meta.iter().filter(|(k, v)| !k.starts_with('_') && !v.is_null()).map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect();
-        meta_deletes = meta.iter().filter(|(k, v)| !k.starts_with('_') && v.is_null()).map(|(k, _)| k.clone()).collect();
+        let registered = crate::fields::registered_for(app, post_type);
+        for (k, v) in meta {
+            let reg = registered.iter().find(|m| &m.key == k);
+            // Keys starting with _ only when registered for the REST API; registered keys hidden from it are refused.
+            match reg {
+                Some(m) if !m.show_in_rest => return Err(crate::rest::err(400, "rest_invalid_param", &format!("meta.{k} isn't writable through the REST API"))),
+                None if k.starts_with('_') || crate::fields::reserved_key(k) => continue,
+                _ => {}
+            }
+            if v.is_null() {
+                meta_deletes.push(k.clone());
+                continue;
+            }
+            let value = match reg {
+                Some(m) => crate::fields::untyped(&m.kind, v).map_err(|e| crate::rest::err(400, "rest_invalid_param", &format!("meta.{k} {e}")))?,
+                None => v.as_str().map(String::from).unwrap_or_else(|| v.to_string()),
+            };
+            input.meta.push((k.clone(), value));
+        }
     }
     if let Some(t) = r.s("template") {
         input.meta.push(("_wp_page_template".into(), t));

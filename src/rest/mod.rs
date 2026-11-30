@@ -4,7 +4,7 @@
 //! API clients and headless front ends keep working. Authentication: login cookie + X-RP-Nonce (X-WP-Nonce accepted),
 //! application passwords (HTTP Basic) or a plugin token (Bearer).
 
-mod content;
+pub mod content;
 mod people;
 mod site;
 
