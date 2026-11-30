@@ -81,6 +81,7 @@ mod dbtools;
 mod cache;
 mod brand;
 mod siteicon;
+mod fingerprint;
 mod cdn;
 mod fields;
 mod assets;

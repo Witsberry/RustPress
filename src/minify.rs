@@ -145,9 +145,11 @@ pub fn css(src: &str) -> String {
 /// Minify an HTML response (option `rp_minify` = 0 turns it off).
 pub fn html_response(app: &crate::app::App, mut r: crate::http::Resp) -> crate::http::Resp {
     let is_html = r.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/html"));
-    if is_html && app.opt("rp_minify") != "0" {
+    if is_html {
         if let Ok(text) = std::str::from_utf8(&r.body) {
-            r.body = html(text).into_bytes();
+            // Theme and plugin scripts and styles by content-hashed names (fingerprint.rs).
+            let text = crate::fingerprint::rewrite(app, text);
+            r.body = if app.opt("rp_minify") != "0" { html(&text) } else { text }.into_bytes();
         }
     }
     r

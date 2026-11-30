@@ -363,6 +363,20 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     if rel.contains("..") || rel.contains('\0') {
         return None;
     }
+    // A content-hashed name (style.3fa9c1d2e0.css, see fingerprint.rs) is the file without the hash.
+    let hashed: Option<String>;
+    let owned: String;
+    let rel = match crate::fingerprint::split(rel) {
+        Some((orig, h)) if (rel.starts_with("themes/") || rel.starts_with("plugins/")) && !app.cfg.content_path().join(rel).is_file() => {
+            hashed = Some(h);
+            owned = orig;
+            owned.as_str()
+        }
+        _ => {
+            hashed = None;
+            rel
+        }
+    };
     // Workspace files (AI drafts) are only served to administrators previewing a theme.
     let workspace = rel.starts_with("ai-workspace/") && crate::app::current_user_id() > 0 && app.current_user_can("manage_options");
     // Plugins: browser files (scripts, styles, images, fonts, media) in a sub-folder of the plugin,
@@ -389,7 +403,17 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     // Theme and plugin stylesheets go out minified (uploads are served as they are).
     let data = if ext == "css" && !rel.starts_with("uploads/") && app.opt("rp_minify") != "0" { crate::minify::css_file(&file, data) } else { data };
     let mime = mime_guess::from_path(&file).first_or_octet_stream().to_string();
-    let mut r = crate::http::Resp::new(200, &mime, data).header("Cache-Control", if workspace { "no-store" } else { "public, max-age=3600" });
+    // Hashed names never change: a year, immutable. An outdated hash gets today's file briefly.
+    let cache = if workspace {
+        "no-store"
+    } else if let Some(h) = &hashed {
+        if crate::fingerprint::hash(&file).as_deref() == Some(h.as_str()) { "public, max-age=31536000, immutable" } else { "public, max-age=60" }
+    } else if rel.starts_with("uploads/site-icon/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=3600"
+    };
+    let mut r = crate::http::Resp::new(200, &mime, data).header("Cache-Control", cache);
     if workspace {
         // Unapproved agent files: never active content in the site's origin.
         r = r.header("X-Content-Type-Options", "nosniff").header("Content-Security-Policy", "sandbox allow-scripts");

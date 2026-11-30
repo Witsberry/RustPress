@@ -47,7 +47,7 @@ fn page(app: &App, title: &str, body: &str, status: u16) -> Resp {
         footer_assets = crate::assets::print(app, true),
     pwjs = crate::password::script(),
     );
-    Resp::html(html).with_status(status).header("X-Frame-Options", "SAMEORIGIN").header("Cache-Control", "no-store")
+    Resp::html(crate::fingerprint::rewrite(app, &html)).with_status(status).header("X-Frame-Options", "SAMEORIGIN").header("Cache-Control", "no-store")
 }
 
 /// wp_die(): a simple error page.

@@ -402,7 +402,7 @@ pub fn bare_page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         admin_head = hooks::do_action(app, "admin_head", &[]),
         footer = format!("{}{}", hooks::do_action(app, "admin_footer", &[]), crate::assets::print(app, true)),
     );
-    Resp::html(html).header("Cache-Control", "no-store, private")
+    Resp::html(crate::fingerprint::rewrite(app, &html)).header("Cache-Control", "no-store, private")
 }
 
 /// The admin page frame: toolbar, menu, notices and content.
@@ -480,7 +480,7 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         logout = esc_attr(&crate::login::logout_url(app)),
         db = esc_html(&format!("{:?}", app.db.dialect)),
     );
-    Resp::html(html)
+    Resp::html(crate::fingerprint::rewrite(app, &html))
 }
 
 /// A notice from `?message=` style redirects.

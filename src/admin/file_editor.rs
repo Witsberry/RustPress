@@ -160,6 +160,8 @@ pub fn screen(s: &Screen, kind: &str) -> Resp {
                         Ok(()) => match safety_check(app, kind, &t.slug) {
                             Ok(()) => {
                                 crate::ai::audit(app, serde_json::json!({"event": "file_edited", "kind": kind, "slug": t.slug, "file": file, "user": s.uid}));
+                                // Cached pages show the old file's name (and the old template).
+                                crate::pagecache::content_changed_by(&format!("{kind} file {file} edited"));
                                 msg = notice("success", "File saved. The previous version was kept — use “Undo last save” to go back.");
                             }
                             Err(problem) => {
@@ -189,6 +191,7 @@ pub fn screen(s: &Screen, kind: &str) -> Resp {
                             let _ = std::fs::remove_file(&last);
                             let _ = safety_check(app, kind, &t.slug);
                             crate::ai::audit(app, serde_json::json!({"event": "file_edit_undone", "kind": kind, "slug": t.slug, "file": file, "user": s.uid}));
+                            crate::pagecache::content_changed_by(&format!("{kind} file {file} restored"));
                             msg = notice("success", "Restored the previous version.");
                         }
                     }

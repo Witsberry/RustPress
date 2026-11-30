@@ -83,7 +83,9 @@ scope). Any reply may also carry `"assets"`: added to the page being built (what
 inside `wp_enqueue_scripts`, `admin_enqueue_scripts` (argument: the screen) or `login_enqueue_scripts`
 produces). `src` is a file in a sub-folder of the plugin (`js/app.js`, `assets/app.css`), an address on
 this site, or an http(s) address. RustPress prints each handle once, dependencies first: styles and
-head scripts in the head, other scripts before `</body>`, with `?ver=`. Inline code for a handle is
+head scripts in the head, other scripts before `</body>`. Files in the plugin (and theme) are linked by
+content-hashed names (`app.3fa9c1d2e0.js`, cached for a year and renamed when the file changes), so
+`version` doesn't need bumping; external addresses keep `?ver=`. Inline code for a handle is
 printed with it (`</script>` escaped). Browser files (js, css, images, fonts, media) in a plugin's
 sub-folders are served at `/rp-content/plugins/<slug>/…`; its main and server files are not.
 

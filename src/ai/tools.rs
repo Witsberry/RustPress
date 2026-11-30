@@ -592,7 +592,7 @@ Templates live in `templates/` and are chosen by the WordPress-style hierarchy:
 front-page, home, single-{type}-{slug}, single-{type}, single, page-{slug}, page-{id}, page, singular,
 category-{slug}, category, tag-{slug}, tag, taxonomy-{tax}-{term}, taxonomy, author, date, archive-{type}, archive, search, 404, index.
 `templates/index.html` is required. Shared pieces go in `parts/` (e.g. parts/base.html with {% block main %}).
-Other files (css, js, images, fonts) are served from the theme folder: use {{ theme_url }} (ends with /).
+Other files (css, js, images, fonts) are served from the theme folder: use {{ theme_url }} (ends with /). Link scripts and styles by their plain names (`{{ theme_url }}css/app.css`, `{{ stylesheet_url }}`): RustPress serves them under content-hashed names (`app.3fa9c1d2e0.css`, cached for a year, renamed the moment the file changes), so never add `?ver=`, timestamps or your own cache-busting, and never inline big CSS to dodge caching.
 
 Context variables:
 - site: {name, description, home, lang, logo: {id, url, alt, width, height} or null (Settings › General › Site Logo: use it for the header logo instead of a theme option or a hard-coded file, with the site name as alt and fallback), icon: the 512 px site icon URL or null}; the favicon, Apple touch icon and web manifest are printed by `{{ head }}`, so never add your own; page_title; stylesheet_url; theme_url; body_class; year; generator
