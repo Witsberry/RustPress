@@ -189,6 +189,19 @@ until the browser closes, -1 = delete), "path": "/", "http_only": true, "same_si
 the server and an id in the cookie). Pages for visitors carrying `rp_` cookies are never shared by
 the page cache or the Cloudflare rule, and a page that sets one isn't cached.
 
+`{"op": "query_posts", "args": {WP_Query arguments}, "meta_keys": [], "fields": "ids"|"",
+"content": false}` → `{"posts": [{id, type, status, slug, title, excerpt, date, modified, author,
+parent, menu_order, url, featured_media, protected, content?, meta?}], "found_posts",
+"max_num_pages"}`. Arguments: post_type (or "any"), post_status, posts_per_page (at most 1000),
+paged, offset, p, name, post_parent, author, s, post__in, post__not_in, cat, category_name, tag,
+meta_key / meta_value / meta_compare, meta_query (nested `relation` AND/OR; compare =, !=, >, >=,
+<, <=, LIKE, NOT LIKE, IN, NOT IN, BETWEEN, NOT BETWEEN, EXISTS, NOT EXISTS; type CHAR, NUMERIC,
+DECIMAL, DATE…), tax_query (taxonomy, field term_id/slug/name/term_taxonomy_id, terms, operator
+IN/NOT IN/AND/EXISTS/NOT EXISTS, include_children), orderby (date, modified, title, menu_order,
+id, name, rand, meta_value, meta_value_num, post__in), order. Published content of public types
+needs no permission; other statuses, non-public types and private (`_`) meta keys other than the
+plugin's own `_<slug>_…` need `content:read`.
+
 `{"op": "redirect", "request", "url", "status": 302, "safe": false}` sends the visitor elsewhere
 when the request ends (any http(s) address, e.g. a payment page; `safe: true` only this site).
 

@@ -265,6 +265,10 @@ module.exports = function createPlugin() {
     response: (data, status = 200, headers = {}) => ({ __response: true, data, status, headers }),
     context: () => ctx,
     api: async (method, path, body) => { const r = await host({ op: 'rest', method, path, body }); return r && r.data; },
+    // WP_Query: await rp.queryPosts({post_type: 'product', meta_query: [{key: 'shop_price', value: [10, 50], compare: 'BETWEEN', type: 'NUMERIC'}],
+    //   tax_query: [{taxonomy: 'product_cat', field: 'slug', terms: ['mugs']}], orderby: 'meta_value_num', meta_key: 'shop_price', order: 'ASC', posts_per_page: 12, paged: 1},
+    //   {metaKeys: ['shop_price'], content: false}) → {posts: [{id, title, url, excerpt, date, meta…}], found_posts, max_num_pages}.
+    queryPosts: async (args = {}, o = {}) => { const r = await host({ op: 'query_posts', args, meta_keys: o.metaKeys || [], fields: o.fields || '', content: !!o.content }); if (r && r.error) throw new Error(r.error); return r; },
     getOption: async (name) => { const r = await host({ op: 'get_option', name }); return r && r.value; },
     updateOption: async (name, value) => host({ op: 'update_option', name, value }),
     deleteOption: async (name) => host({ op: 'delete_option', name }),

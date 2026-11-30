@@ -279,6 +279,15 @@ def set_cookie(name, value, max_age=0, path="/", http_only=True, same_site="Lax"
                  "path": path, "http_only": http_only, "same_site": same_site})
 
 
+def query_posts(args=None, meta_keys=(), fields="", content=False):
+    """WP_Query: {"post_type": "product", "meta_query": [...], "tax_query": [...], "orderby": ..., "posts_per_page": 12}
+    → {"posts": [...], "found_posts": n, "max_num_pages": n}."""
+    r = host({"op": "query_posts", "args": args or {}, "meta_keys": list(meta_keys), "fields": fields, "content": content}) or {}
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return r
+
+
 def create_nonce(action="-1"):
     """A nonce for your own form or AJAX call (namespaced to this plugin)."""
     r = host({"op": "nonce_create", "request": request().get("id"), "action": str(action)}) or {}

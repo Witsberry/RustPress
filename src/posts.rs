@@ -108,6 +108,15 @@ pub struct PostQuery {
     pub order: String,
     pub sticky_first: bool,
     pub meta_key: Option<(String, Option<String>)>,
+    /// WP_Query meta_query / tax_query, already SQL (crate::query) with their parameters.
+    #[serde(skip)]
+    pub meta_sql: Option<(String, Vec<Val>)>,
+    #[serde(skip)]
+    pub tax_sql: Option<(String, Vec<Val>)>,
+    /// Order by a meta value: (key, as a number).
+    pub order_meta: Option<(String, bool)>,
+    /// Skip this many (overrides page).
+    pub offset: Option<i64>,
 }
 
 impl Default for PostQuery {
@@ -132,6 +141,10 @@ impl Default for PostQuery {
             order: "DESC".into(),
             sticky_first: false,
             meta_key: None,
+            meta_sql: None,
+            tax_sql: None,
+            order_meta: None,
+            offset: None,
         }
     }
 }
@@ -268,6 +281,9 @@ impl App {
                 None => push(format!("p.ID IN (SELECT post_id FROM {} WHERE meta_key=?)", self.db.t("postmeta")), vec![Val::Text(k.clone())], &mut wh),
             }
         }
+        for (sql, a) in [&q.meta_sql, &q.tax_sql].into_iter().flatten() {
+            push(format!("({sql})"), a.clone(), &mut wh);
+        }
         let where_sql = if wh.is_empty() { "1=1".to_string() } else { wh.join(" AND ") };
         let order = if q.order.eq_ignore_ascii_case("asc") { "ASC" } else { "DESC" };
         let col = match q.orderby.as_str() {
@@ -282,7 +298,15 @@ impl App {
             "rand" => "RANDOM()",
             _ => "p.post_date",
         };
+        let mut order_args: Vec<Val> = Vec::new();
         let mut order_sql = format!("{col} {order}, p.ID {order}");
+        if let Some((k, num)) = &q.order_meta {
+            let v = if *num { crate::query::numeric(&self.db.dialect, "m.meta_value") } else { "m.meta_value".into() };
+            order_sql = format!("(SELECT MIN({v}) FROM {} m WHERE m.post_id=p.ID AND m.meta_key=?) {order}, p.ID {order}", self.db.t("postmeta"));
+            order_args.push(Val::Text(k.clone()));
+        } else if q.orderby == "post__in" && !q.include.is_empty() {
+            order_sql = format!("CASE p.ID {} END", q.include.iter().enumerate().map(|(i, id)| format!("WHEN {id} THEN {i}")).collect::<Vec<_>>().join(" "));
+        }
         if q.sticky_first {
             let sticky = self.sticky_posts();
             if !sticky.is_empty() {
@@ -290,9 +314,11 @@ impl App {
             }
         }
         let total: i64 = self.db.query_i64(&format!("SELECT COUNT(*) FROM {} p WHERE {where_sql}", self.db.t("posts")), &args);
-        let limit = if q.per_page < 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.per_page, (q.page.max(1) - 1) * q.per_page) };
+        let limit = if q.per_page < 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.per_page, q.offset.unwrap_or((q.page.max(1) - 1) * q.per_page).max(0)) };
         let sql = format!("SELECT {} FROM {} p WHERE {where_sql} ORDER BY {order_sql}{limit}", COLS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>().join(", "), self.db.t("posts"));
-        let posts = self.db.rows(&sql, &args).iter().map(row).collect();
+        let mut all_args = args.clone();
+        all_args.extend(order_args);
+        let posts = self.db.rows(&sql, &all_args).iter().map(row).collect();
         (posts, total)
     }
 

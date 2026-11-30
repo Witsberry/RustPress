@@ -14,6 +14,17 @@ a field returned that the visitor shouldn't see is a breach. Both are review fai
   for a few settings; **plugin tables** (`db_create_table`) for records that grow (orders, logs,
   votes, form entries). Never store growing lists in one option or one meta value.
 
+## One code path for SQLite, MySQL and PostgreSQL
+- A site may run on any of the three, and move between them. Plugins never write SQL: use the
+  structured database API (`db_create_table`, `db_select` with `where`/`order`/`limit`,
+  `db_insert`, `db_update`, `db_delete`, `db_count`; `rp_db_*` in PHP, `rp.db.*` in JS) and
+  WP_Query arguments for content (`meta_query`, `tax_query`, `orderby: meta_value_num`; `new
+  WP_Query`, `get_posts`, `rp.queryPosts`). The core turns them into the right SQL for each
+  database, with bound parameters, and numbers compare as numbers everywhere.
+- Never build SQL strings, dialect-specific functions (`GROUP_CONCAT`, `ILIKE`, `JSON_EXTRACT`) or
+  `$wpdb->query()` text in a plugin. If something can't be expressed with the API, say so and use
+  `report_core_issue` with the use case instead of working around it.
+
 ## Fast queries
 - Index every column you filter or sort by (`indexes` in `db_create_table`); `id` is indexed.
 - Ask for one page: always a `limit` (default 100, at most 1000) and `offset`/cursor paging. Never

@@ -1137,6 +1137,33 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         // Nonces for the plugin's own forms and AJAX (wp_create_nonce / wp_verify_nonce), always
         // namespaced to the plugin: it can't make the core's nonces or another plugin's.
         "redirect" => crate::visitor::redirect_op(app, op),
+        // WP_Query: {"op": "query_posts", "args": {post_type, post_status, meta_query, tax_query,
+        // orderby, posts_per_page, paged…}, "meta_keys": [...], "fields": "ids", "content": false}.
+        "query_posts" => {
+            let mut q = match crate::query::from_wp_args(app, &op["args"]) {
+                Ok(q) => q,
+                Err(e) => return json!({"error": format!("WP_Query: {e}")}),
+            };
+            let reader = permissions::has(&perms, "content:read");
+            let public_type = |t: &str| app.registry.read().post_type(t).is_some_and(|x| x.public);
+            if q.post_type.iter().any(|t| t == "any") {
+                q.post_type = app.registry.read().post_types.iter().filter(|t| t.name != "attachment" && (reader || t.public)).map(|t| t.name.clone()).collect();
+            }
+            let only_public = q.status.iter().all(|s| s == "publish") && q.post_type.iter().all(|t| public_type(t));
+            if !only_public && !reader {
+                return json!({"error": permissions::denied(slug, "content:read", "query drafts, private posts or content types that aren't public")});
+            }
+            let own_prefix = format!("_{}_", slug.replace('-', "_"));
+            let meta_keys: Vec<String> = op["meta_keys"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(String::from)).filter(|k| !k.starts_with('_') || k.starts_with(&own_prefix) || reader).filter(|k| !crate::fields::reserved_key(k) || reader).take(50).collect();
+            let (posts, total) = app.query_posts(&q);
+            let per = q.per_page.max(1);
+            let list: Vec<Value> = if op["fields"] == "ids" {
+                posts.iter().map(|p| json!(p.id)).collect()
+            } else {
+                posts.iter().map(|p| crate::query::post_json(app, p, &meta_keys, op["content"] == true && (reader || p.status == "publish"))).collect()
+            };
+            json!({"posts": list, "found_posts": total, "max_num_pages": (total + per - 1) / per})
+        }
         "nonce_create" | "nonce_verify" => {
             let action = op["action"].as_str().unwrap_or("-1");
             if action.len() > 200 {

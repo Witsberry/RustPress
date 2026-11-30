@@ -103,7 +103,7 @@ function is_search() { return (bool) rp_query( 'is.search', false ); }
 function is_404() { return (bool) rp_query( 'is.404', false ); }
 function is_paged() { return (int) rp_query( 'paged', 1 ) > 1; }
 function get_queried_object_id() { return (int) rp_query( 'post.id', 0 ); }
-function get_the_ID() { return get_queried_object_id(); }
+function get_the_ID() { return ! empty( $GLOBALS['post'] ) && is_object( $GLOBALS['post'] ) ? (int) $GLOBALS['post']->ID : get_queried_object_id(); }
 function get_post_type() { return rp_query( 'post.type', false ); }
 function wp_get_document_title() { return (string) rp_query( 'title', '' ); }
 /** The canonical URL of the current page. */
@@ -867,26 +867,270 @@ function delete_option( $name ) {
 	return ! empty( $r['ok'] );
 }
 
-function get_posts( $args = array() ) {
-	$q = array( 'per_page' => $args['numberposts'] ?? $args['posts_per_page'] ?? 5 );
-	if ( ! empty( $args['s'] ) ) {
-		$q['search'] = $args['s'];
+/** A post, the shape WordPress code expects (from WP_Query / get_posts / get_post). */
+#[AllowDynamicProperties]
+class WP_Post {
+	public $ID = 0;
+	public $post_author = 0;
+	public $post_date = '';
+	public $post_date_gmt = '';
+	public $post_content = '';
+	public $post_title = '';
+	public $post_excerpt = '';
+	public $post_status = 'publish';
+	public $comment_status = 'open';
+	public $post_password = '';
+	public $post_name = '';
+	public $post_modified = '';
+	public $post_parent = 0;
+	public $guid = '';
+	public $menu_order = 0;
+	public $post_type = 'post';
+	public $comment_count = 0;
+	public $filter = 'raw';
+	public function __construct( $data = array() ) {
+		foreach ( (array) $data as $k => $v ) {
+			$this->$k = $v;
+		}
 	}
-	$type = $args['post_type'] ?? 'post';
-	$base = 'page' === $type ? 'pages' : ( 'post' === $type ? 'posts' : $type );
-	$list = wp_rs_api( 'GET', '/wp/v2/' . $base . '?' . http_build_query( $q ) );
-	return array_map( '__wprs_post_object', is_array( $list ) ? $list : array() );
+	public function to_array() {
+		return get_object_vars( $this );
+	}
 }
 
-function get_post( $id = null ) {
-	if ( null === $id ) {
-		return null;
+/** A post from the core's query reply. */
+function __wprs_query_post( $p ) {
+	$post = new WP_Post( array(
+		'ID'            => (int) ( $p['id'] ?? 0 ),
+		'post_author'   => (int) ( $p['author'] ?? 0 ),
+		'post_date'     => str_replace( 'T', ' ', (string) ( $p['date'] ?? '' ) ),
+		'post_date_gmt' => str_replace( 'T', ' ', (string) ( $p['date'] ?? '' ) ),
+		'post_content'  => (string) ( $p['content'] ?? '' ),
+		'post_title'    => (string) ( $p['title'] ?? '' ),
+		'post_excerpt'  => (string) ( $p['excerpt'] ?? '' ),
+		'post_status'   => (string) ( $p['status'] ?? 'publish' ),
+		'post_name'     => (string) ( $p['slug'] ?? '' ),
+		'post_modified' => str_replace( 'T', ' ', (string) ( $p['modified'] ?? '' ) ),
+		'post_parent'   => (int) ( $p['parent'] ?? 0 ),
+		'guid'          => (string) ( $p['url'] ?? '' ),
+		'menu_order'    => (int) ( $p['menu_order'] ?? 0 ),
+		'post_type'     => (string) ( $p['type'] ?? 'post' ),
+	) );
+	$post->featured_media = (int) ( $p['featured_media'] ?? 0 );
+	if ( isset( $p['meta'] ) ) {
+		$post->meta = (array) $p['meta'];
 	}
-	$p = wp_rs_api( 'GET', '/wp/v2/posts/' . (int) $id );
-	if ( ! is_array( $p ) || isset( $p['code'] ) ) {
-		$p = wp_rs_api( 'GET', '/wp/v2/pages/' . (int) $id );
+	return $post;
+}
+
+/** Posts kept from queries by ID, so get_post() inside a loop doesn't ask again. */
+$GLOBALS['__wprs_posts'] = array();
+
+/**
+ * WP_Query: post_type, post_status, posts_per_page, paged, offset, orderby (date, title,
+ * menu_order, meta_value, meta_value_num, post__in, rand…), order, meta_key/meta_value,
+ * meta_query (nested, compare =, !=, >, >=, <, <=, LIKE, IN, BETWEEN, EXISTS… type NUMERIC/DATE),
+ * tax_query (field term_id/slug/name, operator IN/NOT IN/AND/EXISTS), s, author, post_parent,
+ * post__in, post__not_in, cat, category_name, tag, fields => 'ids'. Published posts of public
+ * types need no permission; drafts and private types need content:read.
+ */
+class WP_Query {
+	public $query = array();
+	public $query_vars = array();
+	public $posts = array();
+	public $post_count = 0;
+	public $found_posts = 0;
+	public $max_num_pages = 0;
+	public $current_post = -1;
+	public $in_the_loop = false;
+	public $post = null;
+	public function __construct( $query = '' ) {
+		if ( ! empty( $query ) ) {
+			$this->query( $query );
+		}
 	}
-	return ( is_array( $p ) && ! isset( $p['code'] ) ) ? __wprs_post_object( $p ) : null;
+	public function query( $query ) {
+		$this->query      = wp_parse_args( $query );
+		$this->query_vars = $this->query;
+		return $this->get_posts();
+	}
+	public function get( $key, $default = '' ) {
+		return $this->query_vars[ $key ] ?? $default;
+	}
+	public function set( $key, $value ) {
+		$this->query_vars[ $key ] = $value;
+	}
+	public function get_posts() {
+		$ids = 'ids' === ( $this->query_vars['fields'] ?? '' );
+		$r   = __wprs_host( array( 'op' => 'query_posts', 'args' => $this->query_vars, 'fields' => $ids ? 'ids' : '', 'content' => true, 'meta_keys' => (array) ( $this->query_vars['rp_meta_keys'] ?? array() ) ) );
+		if ( ! is_array( $r ) || isset( $r['error'] ) ) {
+			error_log_rs( (string) ( $r['error'] ?? 'WP_Query: the query failed' ) );
+			$r = array();
+		}
+		$list = (array) ( $r['posts'] ?? array() );
+		if ( $ids ) {
+			$this->posts = array_map( 'intval', $list );
+		} else {
+			$this->posts = array_map( '__wprs_query_post', $list );
+			foreach ( $this->posts as $p ) {
+				$GLOBALS['__wprs_posts'][ $p->ID ] = $p;
+			}
+		}
+		$this->post_count    = count( $this->posts );
+		$this->found_posts   = (int) ( $r['found_posts'] ?? 0 );
+		$this->max_num_pages = (int) ( $r['max_num_pages'] ?? 0 );
+		$this->current_post  = -1;
+		$this->post          = $this->posts[0] ?? null;
+		return $this->posts;
+	}
+	public function have_posts() {
+		if ( $this->current_post + 1 < $this->post_count ) {
+			return true;
+		}
+		if ( $this->in_the_loop && $this->post_count > 0 ) {
+			$this->in_the_loop = false;
+			$this->rewind_posts();
+		}
+		return false;
+	}
+	public function the_post() {
+		$this->in_the_loop = true;
+		$this->current_post++;
+		$this->post      = $this->posts[ $this->current_post ];
+		$GLOBALS['post'] = $this->post;
+	}
+	public function next_post() {
+		$this->current_post++;
+		$this->post = $this->posts[ $this->current_post ] ?? null;
+		return $this->post;
+	}
+	public function rewind_posts() {
+		$this->current_post = -1;
+		$this->post         = $this->posts[0] ?? null;
+	}
+	public function reset_postdata() {
+		wp_reset_postdata();
+	}
+}
+
+function get_posts( $args = array() ) {
+	$args = wp_parse_args( $args, array( 'numberposts' => 5, 'post_type' => 'post', 'orderby' => 'date', 'order' => 'DESC' ) );
+	if ( ! isset( $args['posts_per_page'] ) ) {
+		$args['posts_per_page'] = $args['numberposts'];
+	}
+	if ( ! empty( $args['include'] ) ) {
+		$args['post__in'] = wp_parse_id_list( $args['include'] );
+	}
+	if ( ! empty( $args['exclude'] ) ) {
+		$args['post__not_in'] = wp_parse_id_list( $args['exclude'] );
+	}
+	if ( isset( $args['category'] ) && $args['category'] ) {
+		$args['cat'] = (int) $args['category'];
+	}
+	$q = new WP_Query( $args );
+	return $q->posts;
+}
+
+function wp_parse_id_list( $list ) {
+	$list = is_array( $list ) ? $list : preg_split( '/[\s,]+/', (string) $list );
+	return array_values( array_unique( array_filter( array_map( 'absint', $list ) ) ) );
+}
+
+/** One post by ID (any public type; drafts and private types need content:read), or a WP_Post. */
+function get_post( $post = null, $output = 'OBJECT' ) {
+	if ( $post instanceof WP_Post ) {
+		$p = $post;
+	} elseif ( null === $post || 0 === $post ) {
+		$p = $GLOBALS['post'] ?? null;
+		if ( ! $p && get_queried_object_id() ) {
+			$p = get_post( get_queried_object_id() );
+		}
+	} else {
+		$id = (int) $post;
+		$p  = $GLOBALS['__wprs_posts'][ $id ] ?? null;
+		if ( ! $p && $id > 0 ) {
+			$r = __wprs_host( array( 'op' => 'query_posts', 'args' => array( 'p' => $id, 'post_type' => 'any', 'post_status' => 'any', 'posts_per_page' => 1 ), 'content' => true ) );
+			if ( empty( $r['posts'] ) ) {
+				$r = __wprs_host( array( 'op' => 'query_posts', 'args' => array( 'p' => $id, 'post_type' => 'any', 'posts_per_page' => 1 ), 'content' => true ) );
+			}
+			$p = empty( $r['posts'][0] ) ? null : __wprs_query_post( $r['posts'][0] );
+			if ( $p ) {
+				$GLOBALS['__wprs_posts'][ $id ] = $p;
+			}
+		}
+	}
+	if ( $p && 'ARRAY_A' === $output ) {
+		return $p->to_array();
+	}
+	return $p;
+}
+function get_post_field( $field, $post = null, $context = 'display' ) {
+	$p = get_post( $post );
+	return $p ? ( $p->$field ?? '' ) : '';
+}
+function get_post_status( $post = null ) {
+	$p = get_post( $post );
+	return $p ? $p->post_status : false;
+}
+function get_page_by_path( $page_path, $output = 'OBJECT', $post_type = 'page' ) {
+	$posts = get_posts( array( 'name' => basename( trim( (string) $page_path, '/' ) ), 'post_type' => $post_type, 'posts_per_page' => 1 ) );
+	return $posts[0] ?? null;
+}
+function wp_reset_postdata() {
+	$GLOBALS['post'] = null;
+}
+function wp_reset_query() {
+	wp_reset_postdata();
+}
+function setup_postdata( $post ) {
+	$GLOBALS['post'] = get_post( $post );
+	return true;
+}
+function get_the_title( $post = 0 ) {
+	$p = get_post( $post ?: null );
+	return $p ? $p->post_title : '';
+}
+function the_title( $before = '', $after = '', $display = true ) {
+	$t = $before . get_the_title() . $after;
+	if ( $display ) {
+		echo $t;
+	}
+	return $t;
+}
+function the_permalink( $post = 0 ) {
+	echo esc_url( get_permalink( $post ) );
+}
+function get_the_excerpt( $post = null ) {
+	$p = get_post( $post );
+	return $p ? $p->post_excerpt : '';
+}
+function the_excerpt() {
+	echo wpautop( esc_html( get_the_excerpt() ) );
+}
+function get_the_content( $more_link_text = null, $strip_teaser = false, $post = null ) {
+	$p = get_post( $post );
+	return $p ? $p->post_content : '';
+}
+function the_content( $more_link_text = null, $strip_teaser = false ) {
+	echo apply_filters( 'the_content', get_the_content() );
+}
+function get_the_date( $format = '', $post = null ) {
+	$p = get_post( $post );
+	return $p ? date( $format ? $format : get_option( 'date_format' ), strtotime( $p->post_date ) ) : '';
+}
+function the_date( $format = '', $before = '', $after = '', $display = true ) {
+	$d = $before . get_the_date( $format ) . $after;
+	if ( $display ) {
+		echo $d;
+	}
+	return $d;
+}
+function get_post_thumbnail_id( $post = null ) {
+	$p = get_post( $post );
+	return $p ? (int) ( $p->featured_media ?? 0 ) : 0;
+}
+function has_post_thumbnail( $post = null ) {
+	return get_post_thumbnail_id( $post ) > 0;
 }
 
 function maybe_unserialize( $data ) {

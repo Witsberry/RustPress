@@ -83,6 +83,7 @@ mod brand;
 mod siteicon;
 mod fingerprint;
 mod seo;
+mod query;
 mod cdn;
 mod fields;
 mod assets;
