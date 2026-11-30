@@ -66,8 +66,13 @@ REST routes, never by reading each other's tables, options or files.
 {"kind": "filter", "hook": "the_content", "args": ["<p>Hello</p>", 12],
  "context": {"plugin": "my-plugin", "site": {"name": "…", "home": "…", "url": "…"},
              "user": {"id": 1, "roles": ["administrator"]}, "is_admin": false,
-             "api": {"base": "http://site/rp-json/", "token": "…"}, "version": "0.1.0"}}
+             "api": {"base": "http://site/rp-json/", "token": "…"}, "version": "0.1.0",
+             "active_plugins": ["my-plugin", "shop-core"], "hooks_elsewhere": ["shop_core_order_paid"]}}
 ```
+
+`active_plugins`: the plugins running now. `hooks_elsewhere`: hooks another plugin or the core
+listens to (the SDKs use it to send a hook the plugin fires to them, without a call for hooks
+nobody else hears).
 
 `kind` is always the first key.
 
@@ -408,8 +413,25 @@ first administrator. WASM plugins use the `wp.host_call` import for the same ope
 ## Hooks
 
 Filters (change and return a value) and actions (do something, may print HTML), with WordPress's
-names and arguments where they exist. A plugin can also fire its own hooks for other plugins
-(`apply_filters` / `do_action` host calls); any name works.
+names and arguments where they exist.
+
+**Between packages.** A plugin's public extension points are hooks it fires, named with its slug
+(`shop_core_order_paid`, `shop_core_cart_total`). Firing one runs the plugin's own callbacks and
+then every other package's, as in WordPress:
+
+| SDK | fire an action | filter a value | is another plugin there? |
+|-----|----------------|----------------|--------------------------|
+| PHP | `do_action( 'shop_core_order_paid', $id )` | `apply_filters( 'shop_core_cart_total', $t, $cart )` | `is_plugin_active( 'shop-core' )`, `wp_rs_plugin_version()` |
+| JS | `await rp.doAction('shop_core_order_paid', id)` | `await rp.applyFilters('shop_core_cart_total', t, cart)` | `rp.isPluginActive('shop-core')`, `await rp.pluginVersion()` |
+| Python | `do_action("shop_core_order_paid", id)` | `apply_filters("shop_core_cart_total", t, cart)` | `is_plugin_active("shop-core")`, `plugin_version()` |
+| Rust | `do_action("shop_core_order_paid", vec![json!(id)])` | `apply_filters("shop_core_cart_total", json!(t), vec![cart])` | `is_plugin_active(&req, "shop-core")`, `plugin_version()` |
+
+Host calls: `{"op": "do_action" | "apply_filters", "hook", "args", "value"}` run every other
+package's callbacks (`"include_self": true` adds the caller's); `{"op": "plugin_active", "slug"}`
+→ `{"active", "installed", "version"}`. The lifecycle actions only the core fires (`init`,
+`plugins_loaded`, `admin_menu`, `rest_api_init`, `wp_head`, `template_redirect`, …) never travel
+between plugins, and a hook already running 32 times at once (plugins calling each other in a
+loop) is stopped. Document every hook you fire in AGENTS.md: it is your plugin's API.
 
 * **Request:** `plugins_loaded`, `init`, `wp_loaded`, `parse_request`, `wp`, `template_redirect`,
   `template_include`, `template_context`, `wp_headers` (filter: extra HTTP headers, no cookies),

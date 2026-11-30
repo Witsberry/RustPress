@@ -396,6 +396,13 @@ impl PluginManager {
         self.active.read().contains_key(slug)
     }
 
+    /// The plugins running now (sorted).
+    pub fn active_list_slugs(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.active.read().keys().cloned().collect();
+        v.sort();
+        v
+    }
+
     /// The plugin a host-API token belongs to. Tokens are `<slug>:<signature>`, signed with the
     /// site's secret key, so every process of the site (the server, CGI requests, the command line,
     /// other servers behind a load balancer) accepts the same plugin's calls.
@@ -730,6 +737,9 @@ fn context(app: &App, l: &Loaded) -> Value {
         "request": crate::visitor::for_plugin(&l.info.slug),
         // The page being rendered (front end only): url, is.*, title, post, archive, search, paged.
         "query": crate::frontend::current_query(),
+        // Hooks other plugins listen to: firing one of these reaches them too.
+        "hooks_elsewhere": app.hooks.listened_by_others(&l.info.slug),
+        "active_plugins": app.plugins.active_list_slugs(),
     })
 }
 
@@ -1446,8 +1456,50 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         }
         // The object cache (shared through Redis/Valkey/Memcached when configured).
         n if n.starts_with("cache_") => crate::cache::plugin_op(slug, op),
-        "apply_filters" => json!({"value": hooks::apply_filters(app, op["hook"].as_str().unwrap_or(""), op["value"].clone(), op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))}),
-        "do_action" => json!({"output": hooks::do_action(app, op["hook"].as_str().unwrap_or(""), op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))}),
+        // Hooks across packages: the caller runs its own callbacks; these run everyone else's
+        // (other plugins and the core). `include_self: true` runs the caller's too.
+        "apply_filters" | "do_action" => {
+            let hook = op["hook"].as_str().unwrap_or("");
+            if hook.is_empty() || hook.len() > 200 {
+                return json!({"error": "Give a hook name."});
+            }
+            if name == "do_action" && hooks::core_fired(hook) {
+                return json!({"error": format!("{hook} is fired by RustPress itself; plugins can't fire it.")});
+            }
+            // Plugins firing a hook back and forth (each call arrives on another thread) stop once
+            // the same hook is running 32 times at once, instead of filling every worker.
+            static IN_FLIGHT: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, u32>>> = std::sync::LazyLock::new(Default::default);
+            struct Running(String);
+            impl Drop for Running {
+                fn drop(&mut self) {
+                    let mut m = IN_FLIGHT.lock();
+                    if let Some(n) = m.get_mut(&self.0) {
+                        *n -= 1;
+                        if *n == 0 {
+                            m.remove(&self.0);
+                        }
+                    }
+                }
+            }
+            {
+                let mut m = IN_FLIGHT.lock();
+                let n = m.entry(hook.to_string()).or_insert(0);
+                if *n >= 32 {
+                    return json!({"error": format!("{hook} is already running 32 times at once (plugins calling each other in a loop?); stopped.")});
+                }
+                *n += 1;
+            }
+            let _running = Running(hook.to_string());
+            let skip = (op["include_self"] != true).then_some(slug);
+            let args = op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
+            if name == "apply_filters" { json!({"value": hooks::apply_filters_except(app, hook, op["value"].clone(), args, skip)}) } else { json!({"output": hooks::do_action_except(app, hook, args, skip)}) }
+        }
+        // Is another plugin there (and which version)? For optional integrations.
+        "plugin_active" => {
+            let other = op["slug"].as_str().unwrap_or("").to_ascii_lowercase();
+            let version = app.plugins.find(app, &other).map(|p| p.manifest.version);
+            json!({"active": app.plugins.is_active(&other), "installed": version.is_some(), "version": version.unwrap_or_default()})
+        }
         "rest" => {
             let method = op["method"].as_str().unwrap_or("GET");
             let path = op["path"].as_str().unwrap_or("/");

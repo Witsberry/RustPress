@@ -35,6 +35,15 @@ pub struct Hooks {
     table: RwLock<HashMap<String, Vec<Handler>>>,
 }
 
+/// The lifecycle actions only the core fires: a plugin "firing" one would run every other plugin's
+/// start-up again (and each of those, theirs), so they never travel between plugins.
+pub fn core_fired(hook: &str) -> bool {
+    matches!(
+        hook,
+        "muplugins_loaded" | "plugins_loaded" | "after_setup_theme" | "setup_theme" | "init" | "wp_loaded" | "admin_init" | "admin_menu" | "network_admin_menu" | "rest_api_init" | "widgets_init" | "wp_dashboard_setup" | "parse_request" | "wp" | "template_redirect" | "shutdown" | "activated_plugin" | "deactivated_plugin" | "switch_theme" | "wp_head" | "wp_footer" | "admin_head" | "admin_footer" | "wp_enqueue_scripts" | "admin_enqueue_scripts" | "login_enqueue_scripts" | "rp_cron"
+    ) || hook.starts_with("activate_") || hook.starts_with("deactivate_")
+}
+
 /// Whether a hook is being run as a filter or as an action.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HookKind {
@@ -86,6 +95,15 @@ impl Hooks {
         v
     }
 
+    /// Hooks someone besides `slug` listens to (lifecycle hooks only the core fires left out) (other plugins, the core's own callbacks): where a
+    /// plugin's own do_action / apply_filters must also reach the rest of the site.
+    pub fn listened_by_others(&self, slug: &str) -> Vec<String> {
+        let t = self.table.read();
+        let mut out: Vec<String> = t.iter().filter(|(k, hs)| k.as_str() != "all" && !core_fired(k) && hs.iter().any(|h| !matches!(&h.callback, Callback::Plugin(s) if s == slug))).map(|(k, _)| k.clone()).collect();
+        out.sort();
+        out
+    }
+
     pub fn handlers(&self, hook: &str) -> Vec<Handler> {
         let t = self.table.read();
         let mut out = t.get(hook).cloned().unwrap_or_default();
@@ -99,7 +117,16 @@ impl Hooks {
 
 /// apply_filters(): run `value` through every callback on `hook`.
 pub fn apply_filters(app: &App, hook: &str, value: Value, extra: &[Value]) -> Value {
-    let handlers = app.hooks.handlers(hook);
+    apply_filters_except(app, hook, value, extra, None)
+}
+
+/// apply_filters() without one plugin's callbacks: a plugin firing a hook other packages listen to
+/// runs its own callbacks itself and asks the site for everyone else's.
+pub fn apply_filters_except(app: &App, hook: &str, value: Value, extra: &[Value], skip: Option<&str>) -> Value {
+    let mut handlers = app.hooks.handlers(hook);
+    if let Some(skip) = skip {
+        handlers.retain(|h| !matches!(&h.callback, Callback::Plugin(s) if s == skip));
+    }
     if handlers.is_empty() {
         return value;
     }
@@ -157,7 +184,15 @@ pub fn filter_bool(app: &App, hook: &str, value: bool, extra: &[Value]) -> bool 
 /// do_action(): run every callback on `hook`. Returns the HTML they printed, which callers
 /// echo where the action fires (wp_head, wp_footer, admin_notices...).
 pub fn do_action(app: &App, hook: &str, args: &[Value]) -> String {
-    let handlers = app.hooks.handlers(hook);
+    do_action_except(app, hook, args, None)
+}
+
+/// do_action() without one plugin's callbacks (see apply_filters_except).
+pub fn do_action_except(app: &App, hook: &str, args: &[Value], skip: Option<&str>) -> String {
+    let mut handlers = app.hooks.handlers(hook);
+    if let Some(skip) = skip {
+        handlers.retain(|h| !matches!(&h.callback, Callback::Plugin(s) if s == skip));
+    }
     let mut output = String::new();
     let safe = crate::safe_mode::active();
     for h in handlers {

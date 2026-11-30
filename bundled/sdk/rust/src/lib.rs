@@ -254,6 +254,36 @@ pub fn host(op: Value) -> Value {
     }
 }
 
+/// Fire a hook for every other package (other plugins, the core): your plugin's public extension
+/// points, prefixed with your slug. Your own handling of it happens in your code, as usual.
+/// `do_action("myshop_order_paid", vec![json!(order_id)])` returns what listeners printed.
+pub fn do_action(hook: &str, args: Vec<Value>) -> String {
+    host(json!({"op": "do_action", "hook": hook, "args": args}))["output"].as_str().unwrap_or("").to_string()
+}
+
+/// Filter a value through every other package's callbacks:
+/// `let total = apply_filters("myshop_cart_total", json!(subtotal), vec![cart]);`
+pub fn apply_filters(hook: &str, value: Value, args: Vec<Value>) -> Value {
+    let r = host(json!({"op": "apply_filters", "hook": hook, "value": value.clone(), "args": args}));
+    match r.get("value") {
+        Some(v) if !v.is_null() => v.clone(),
+        _ => value,
+    }
+}
+
+/// For optional integrations: is another plugin running? (Check, never assume; `requires` in
+/// plugin.json is for hard needs.) Reads the request's context.
+pub fn is_plugin_active(req: &Request, slug: &str) -> bool {
+    let slug = slug.to_ascii_lowercase();
+    req.context["active_plugins"].as_array().is_some_and(|a| a.iter().any(|s| s.as_str() == Some(slug.as_str())))
+}
+
+/// The installed version of another plugin, if it is installed.
+pub fn plugin_version(slug: &str) -> Option<String> {
+    let r = host(json!({"op": "plugin_active", "slug": slug}));
+    (r["installed"] == true).then(|| r["version"].as_str().unwrap_or("").to_string())
+}
+
 pub fn get_option(name: &str) -> Option<String> {
     host(json!({"op": "get_option", "name": name}))["value"].as_str().map(String::from)
 }

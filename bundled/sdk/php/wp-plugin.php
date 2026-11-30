@@ -228,12 +228,22 @@ function __wprs_sorted( $hook ) {
 }
 
 /**
- * Runs this plugin's own callbacks. To run a hook across the whole site (core and every
- * plugin) use wp_rs_apply_filters() / wp_rs_do_action().
+ * Hooks reach every package, as in WordPress: this plugin's callbacks run here, then (when another
+ * plugin or the core listens to the hook) theirs through the site. wp_rs_apply_filters() /
+ * wp_rs_do_action() run only the others'. Lifecycle hooks the core fires (init, admin_menu…)
+ * stay inside the plugin.
  */
+function __wprs_elsewhere( $hook ) {
+	$list = __wprs_ctx( 'hooks_elsewhere', array() );
+	return is_array( $list ) && in_array( $hook, $list, true );
+}
+
 function apply_filters( $hook, $value, ...$args ) {
 	foreach ( __wprs_sorted( $hook ) as $h ) {
 		$value = call_user_func_array( $h['cb'], array_slice( array_merge( array( $value ), $args ), 0, max( 1, $h['args'] ) ) );
+	}
+	if ( __wprs_elsewhere( $hook ) ) {
+		$value = wp_rs_apply_filters( $hook, $value, ...$args );
 	}
 	return $value;
 }
@@ -241,6 +251,24 @@ function apply_filters( $hook, $value, ...$args ) {
 function wp_rs_apply_filters( $hook, $value, ...$args ) {
 	$r = __wprs_host( array( 'op' => 'apply_filters', 'hook' => $hook, 'value' => $value, 'args' => $args ) );
 	return ( is_array( $r ) && array_key_exists( 'value', $r ) ) ? $r['value'] : $value;
+}
+
+/**
+ * Optional integrations: is another plugin running? Accepts WordPress's 'dir/file.php' form too.
+ * Check, never assume ("Requires Plugins:" in the header is for hard needs).
+ */
+if ( ! function_exists( 'is_plugin_active' ) ) {
+	function is_plugin_active( $plugin ) {
+		$slug   = strtolower( (string) preg_replace( '#[/\\\\].*$|\.php$#', '', (string) $plugin ) );
+		$active = __wprs_ctx( 'active_plugins', array() );
+		return is_array( $active ) && in_array( $slug, $active, true );
+	}
+}
+
+/** The installed version of another plugin (null when it isn't installed). */
+function wp_rs_plugin_version( $slug ) {
+	$r = __wprs_host( array( 'op' => 'plugin_active', 'slug' => (string) $slug ) );
+	return ( is_array( $r ) && ! empty( $r['installed'] ) ) ? (string) $r['version'] : null;
 }
 
 function wp_rs_do_action( $hook, ...$args ) {
@@ -251,6 +279,12 @@ function wp_rs_do_action( $hook, ...$args ) {
 function do_action( $hook, ...$args ) {
 	foreach ( __wprs_sorted( $hook ) as $h ) {
 		call_user_func_array( $h['cb'], array_slice( $args, 0, max( 0, $h['args'] ) ) );
+	}
+	if ( __wprs_elsewhere( $hook ) ) {
+		$out = wp_rs_do_action( $hook, ...$args );
+		if ( is_string( $out ) && '' !== $out ) {
+			echo $out; // phpcs:ignore -- other plugins' output, already escaped by them
+		}
 	}
 }
 

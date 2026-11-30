@@ -191,6 +191,57 @@ def host(op):
         return json.loads(r.read())
 
 
+def _own(kind, hook):
+    return sorted([f for f in _state["filters"] if f["hook"] == hook and f["type"] == kind], key=lambda f: f["priority"])
+
+
+def _elsewhere(hook):
+    return hook in (context.get("hooks_elsewhere") or [])
+
+
+def do_action(hook, *args):
+    """Fire a hook: this plugin's own callbacks, then every other package's (other plugins, the
+    core) when anyone else listens. Use it for your public extension points (prefix them with your
+    slug): do_action("myshop_order_paid", order_id)."""
+    hook = _hook_name(hook)
+    out = ""
+    for f in _own("action", hook):
+        r = f["cb"](*list(args)[: f["args"]])
+        out += r if isinstance(r, str) else ""
+    if _elsewhere(hook):
+        r = host({"op": "do_action", "hook": hook, "args": list(args)}) or {}
+        if r.get("error"):
+            raise RuntimeError(r["error"])
+        out += r.get("output") or ""
+    return out
+
+
+def apply_filters(hook, value, *args):
+    """Filter a value through this plugin's callbacks, then every other package's:
+    total = apply_filters("myshop_cart_total", subtotal, cart)."""
+    hook = _hook_name(hook)
+    for f in _own("filter", hook):
+        value = f["cb"](*([value] + list(args))[: max(1, f["args"])])
+    if _elsewhere(hook):
+        r = host({"op": "apply_filters", "hook": hook, "value": value, "args": list(args)}) or {}
+        if r.get("error"):
+            raise RuntimeError(r["error"])
+        if r.get("value") is not None:
+            value = r["value"]
+    return value
+
+
+def is_plugin_active(slug):
+    """For optional integrations: check, never assume (Requires Plugins is for hard needs)."""
+    return str(slug).lower() in (context.get("active_plugins") or [])
+
+
+def plugin_version(slug):
+    """The installed version of another plugin, or None."""
+    r = host({"op": "plugin_active", "slug": str(slug)}) or {}
+    return r.get("version") if r.get("installed") else None
+
+
 def api(method, path, body=None):
     r = host({"op": "rest", "method": method, "path": path, "body": body})
     return r and r.get("data")

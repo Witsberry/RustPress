@@ -166,9 +166,46 @@ module.exports = function createPlugin() {
     state.adminPages[slug] = { slug, title, menu_title: o.menuTitle || title, capability: o.capability || 'manage_options', parent: o.parent || '', top_level: !!o.topLevel, icon: o.icon || '', position: typeof o.position === 'number' ? o.position : null, fullscreen: !!o.fullscreen, callback };
   }
 
+  // Hooks across packages: this plugin's own callbacks run here, then (when anyone else listens:
+  // other plugins or the core) everyone else's through the site.
+  const ownSorted = (type, hook) => state.filters.filter((f) => f.type === type && f.hook === hook).sort((a, b) => a.priority - b.priority);
+  const elsewhere = (hook) => ((ctx && ctx.hooks_elsewhere) || []).includes(hook);
+  async function doAction(hook, ...args) {
+    hook = hookName(hook);
+    let output = '';
+    for (const f of ownSorted('action', hook)) {
+      const r = await f.cb(...args.slice(0, f.acceptedArgs));
+      if (typeof r === 'string') output += r;
+    }
+    if (elsewhere(hook)) {
+      const r = await host({ op: 'do_action', hook, args });
+      if (r && r.error) throw new Error(r.error);
+      if (r && typeof r.output === 'string') output += r.output;
+    }
+    return output;
+  }
+  async function applyFilters(hook, value, ...args) {
+    hook = hookName(hook);
+    for (const f of ownSorted('filter', hook)) value = await f.cb(...[value, ...args].slice(0, Math.max(1, f.acceptedArgs)));
+    if (elsewhere(hook)) {
+      const r = await host({ op: 'apply_filters', hook, value, args });
+      if (r && r.error) throw new Error(r.error);
+      if (r && r.value !== undefined && r.value !== null) value = r.value;
+    }
+    return value;
+  }
+
   return {
     addFilter: add('filter'),
     addAction: add('action'),
+    // Your plugin's public extension points (prefix them with your slug), and other packages':
+    //   await rp.doAction('myshop_order_paid', orderId);
+    //   const total = await rp.applyFilters('myshop_cart_total', subtotal, cart);
+    doAction,
+    applyFilters,
+    // Optional integrations: check, never assume (`Requires Plugins` is for hard needs).
+    isPluginActive: (slug) => ((ctx && ctx.active_plugins) || []).includes(String(slug).toLowerCase()),
+    pluginVersion: async (slug) => { const r = await host({ op: 'plugin_active', slug: String(slug) }); return r && r.installed ? r.version : null; },
     addShortcode: (tag, cb) => { state.shortcodes[tag] = cb; },
     // registerBlockType('shop/card', (attrs, content) => html), or with editor settings:
     // registerBlockType('shop/card', { title, description, category, icon, attributes: {title: {type: 'string', default: ''}}, postTypes, preview, render }).

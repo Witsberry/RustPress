@@ -1,6 +1,6 @@
 ---
 name: plugin-builder
-description: How to build RustPress plugins the right way, in any language: ask first, declare instead of hand-writing, least permissions, nonces and CSRF, portable data, no leaks, cleanup, docs. Load before creating or changing any plugin.
+description: How to build RustPress plugins the right way, in any language: ask first, declare instead of hand-writing, least permissions, nonces and CSRF, portable data, no leaks, cleanup, docs, and small composable packages (declared requirements, hooks between plugins, no reaching into others). Load before creating or changing any plugin.
 ---
 # Plugin builder
 
@@ -47,3 +47,32 @@ description: How to build RustPress plugins the right way, in any language: ask 
 - **AI:** when the plugin manages something an owner might ask an agent to do (products, bookings,
   forms), register AI tools with honest risk levels (`read`, `draft`, `ask`).
 - **Docs:** AGENTS.md lists settings, addresses, tables, hooks and AI tools.
+
+## A package, not a monolith
+Plugins are small, focused and reusable; each does one job well and composes with others.
+- **One job.** Split a large request into a core plugin and add-ons (`shop-core`, then
+  `shop-payments-stripe`, `shop-reviews`) instead of one plugin that does everything. Ask the owner
+  when a split is a real choice. No bundled copies of what another plugin or the core already does.
+- **Hard needs are declared, not assumed.** If the plugin can't work without another one, say so:
+  `Requires Plugins: shop-core (>=1.2)` in the PHP header, `"requires": ["shop-core (>=1.2)"]` in
+  plugin.json, plus `Requires RustPress` / `requires_rustpress` when it uses something new. RustPress
+  then refuses to activate it until they are there and refuses to turn them off under it. Never
+  copy another plugin's code in to avoid the dependency.
+- **Optional integrations are checked, never assumed.** `isPluginActive('shop-core')` /
+  `is_plugin_active()`, then listen to that plugin's hooks; when it isn't there, the feature quietly
+  stays off. Nothing may break or warn because an optional plugin is missing or deactivated.
+- **Talk through public contracts only.** Other packages' hooks, REST routes and documented
+  filters: yes. Their tables, options, meta keys, files, CSS classes or internal functions: never
+  (they change without notice). Need data from another plugin? Use or ask for a hook or route.
+- **Offer your own contracts.** Fire slug-prefixed hooks at the points others will want to extend
+  (`do_action('shop_core_order_paid', $id)`, `apply_filters('shop_core_cart_total', $total, $cart)`),
+  expose REST routes for data, keep their names and arguments stable (add, don't change; bump the
+  version when a contract changes) and list them in AGENTS.md as the plugin's API.
+- **Behaviour, not looks.** Plugins provide data and features with minimal, overridable markup
+  (templates in `templates/`, CSS custom properties, classes with the slug prefix) so any theme can
+  restyle them; never style the theme's own elements.
+- **No side effects on others.** Never deactivate, edit or filter another plugin's private hooks
+  to change its internals; never rely on load order (use hook priorities); never assume a theme.
+- **Clean boundaries in time too.** Activation creates only the plugin's own things; deactivation
+  stops its schedules; removal leaves other packages' data alone.
+
