@@ -736,6 +736,8 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     let page_title = if pre.trim().is_empty() { hooks::filter_str(app, "document_title", &title_parts.join(" – "), &[]) } else { pre };
     c.insert("page_title".into(), json!(page_title));
     c.insert("stylesheet_url".into(), json!(crate::themes::asset_url(app, "style.css")));
+    // What plugin templates extend: {% extends layout %}{% block main %}…{% endblock %}.
+    c.insert("layout".into(), json!(crate::themes::layout(app)));
     c.insert("theme_url".into(), json!(crate::themes::asset_url(app, "")));
     c.insert("theme_uri".into(), json!(crate::themes::asset_url(app, "").trim_end_matches('/')));
     // Tailwind themes: rebuild the compiled CSS if a template changed, then link it.

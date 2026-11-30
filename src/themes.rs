@@ -151,17 +151,75 @@ pub fn switch(app: &App, slug: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// locate_template(): the first candidate that exists in the theme (or its parent).
+/// locate_template(): the first candidate that exists in the theme (or its parent), or in the
+/// plugin that owns the content type or taxonomy it is for (the theme's own file wins).
 pub fn locate(app: &App, candidates: &[String]) -> Option<String> {
     let dirs = dirs(app);
+    let plugins = plugin_template_dirs(app);
     for c in candidates {
         let file = format!("templates/{c}.html");
         if dirs.iter().any(|d| d.join(&file).exists()) {
             return Some(file);
         }
+        if let Some(slug) = owner_of(app, c) {
+            if plugins.iter().any(|(s, d)| *s == slug && d.join(format!("{c}.html")).is_file()) {
+                return Some(format!("plugins/{slug}/templates/{c}.html"));
+            }
+        }
     }
     None
 }
+
+/// `templates/` folders of active plugins (in this page's plugin scope).
+pub fn plugin_template_dirs(app: &App) -> Vec<(String, PathBuf)> {
+    if crate::safe_mode::active() {
+        return Vec::new();
+    }
+    crate::plugins::active_slugs(app)
+        .into_iter()
+        .filter(|s| crate::plugins::scope::allows(app, s))
+        .map(|s| {
+            let d = app.cfg.content_path().join("plugins").join(&s).join("templates");
+            (s, d)
+        })
+        .filter(|(_, d)| d.is_dir())
+        .collect()
+}
+
+/// The plugin a template name belongs to: `single-product…` / `archive-product` for the plugin
+/// that registered the `product` type, `taxonomy-product_cat…` for its taxonomy. The longest
+/// matching name decides, so `single-product-review` is never `product`'s.
+fn owner_of(app: &App, candidate: &str) -> Option<String> {
+    let reg = app.registry.read();
+    let mut best: Option<(usize, String)> = None;
+    let mut consider = |name: &str, source: &str, prefixes: &[&str]| {
+        for pre in prefixes {
+            let exact = format!("{pre}-{name}");
+            if (candidate == exact || candidate.starts_with(&format!("{exact}-"))) && best.as_ref().is_none_or(|(l, _)| exact.len() > *l) {
+                best = Some((exact.len(), source.to_string()));
+            }
+        }
+    };
+    for pt in reg.post_types.iter() {
+        consider(&pt.name, &pt.source, &["single", "archive"]);
+    }
+    for tx in reg.taxonomies.iter() {
+        consider(&tx.name, &tx.source, &["taxonomy"]);
+    }
+    best.map(|(_, s)| s).filter(|s| !s.is_empty() && s != "core")
+}
+
+/// The layout plugin templates extend (`{% extends layout %}{% block main %}…{% endblock %}`):
+/// the theme's `parts/base.html`, or a plain accessible core layout for themes without one.
+pub fn layout(app: &App) -> &'static str {
+    if dirs(app).iter().any(|d| d.join("parts/base.html").is_file()) {
+        "parts/base.html"
+    } else {
+        "rp/layout.html"
+    }
+}
+
+const CORE_LAYOUT: &str = include_str!("../assets/layout.html");
 
 /// The URL of a file in the active theme (get_stylesheet_directory_uri / get_template_directory_uri).
 pub fn asset_url(app: &App, file: &str) -> String {
@@ -226,18 +284,46 @@ fn cached_env(dirs: Vec<PathBuf>) -> std::sync::Arc<minijinja::Environment<'stat
 }
 
 pub fn render(app: &App, template: &str, ctx: &Value) -> Result<String, String> {
-    let env = cached_env(dirs(app));
+    let mut key = dirs(app);
+    let plugins = plugin_template_dirs(app);
+    // The theme folders, then a marker, then the plugins' template folders (one cache entry per set).
+    if !plugins.is_empty() {
+        key.push(PathBuf::from("\0plugins"));
+        key.extend(plugins.iter().map(|(_, d)| d.clone()));
+    }
+    let env = cached_env(key);
     let tmpl = env.get_template(template).map_err(|e| format!("{e:#}"))?;
     tmpl.render(minijinja::Value::from_serialize(ctx)).map_err(|e| format!("Template error in {template}: {e:#}"))
 }
 
-fn build_env(dirs: Vec<PathBuf>) -> minijinja::Environment<'static> {
+fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
+    let split = key.iter().position(|p| p.as_os_str() == "\0plugins");
+    let dirs: Vec<PathBuf> = key[..split.unwrap_or(key.len())].to_vec();
+    // plugins/<slug>/templates → that folder.
+    let plugin_dirs: Vec<(String, PathBuf)> = split
+        .map(|i| key[i + 1..].iter().filter_map(|d| Some((d.parent()?.file_name()?.to_string_lossy().to_string(), d.clone()))).collect())
+        .unwrap_or_default();
     let mut env = minijinja::Environment::new();
     env.set_loader(move |name: &str| {
         // Templates may only include files inside the theme (and its parent theme): no `..`,
         // absolute paths, hidden files, or links pointing outside.
         let bad = |why: &str| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, format!("template “{name}” {why}"));
         let rel = crate::ai::workspace::clean_rel(name).map_err(|_| bad("must be a path inside the theme"))?;
+        let rel_s = rel.to_string_lossy().replace('\\', "/");
+        if rel_s == "rp/layout.html" && !dirs.iter().any(|d| d.join(&rel).exists()) {
+            return Ok(Some(CORE_LAYOUT.to_string()));
+        }
+        // A plugin's templates: only files inside its own templates/ folder.
+        if let Some(rest) = rel_s.strip_prefix("plugins/") {
+            let Some((slug, sub)) = rest.split_once("/templates/") else { return Ok(None) };
+            let Some((_, d)) = plugin_dirs.iter().find(|(s, _)| s == slug) else { return Ok(None) };
+            let p = d.join(sub);
+            let (Ok(real), Ok(root)) = (p.canonicalize(), d.canonicalize()) else { return Ok(None) };
+            if !real.starts_with(&root) {
+                return Err(bad("points outside the plugin's templates folder"));
+            }
+            return std::fs::read_to_string(real).map(Some).map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e.to_string()));
+        }
         for d in &dirs {
             let p = d.join(&rel);
             if !p.exists() {

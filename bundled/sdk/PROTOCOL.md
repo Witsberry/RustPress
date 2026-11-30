@@ -111,6 +111,25 @@ settings form with your own UI in `el`: `ctx.attributes` (a copy), `ctx.setAttri
 refreshes the preview), `ctx.name`, `ctx.postId`, `ctx.images` (the media library's images). Array
 and object attributes (a slider's slides, a builder's layout) are edited this way.
 
+## Templates for your content types
+
+A plugin that registers a content type or taxonomy can ship its pages as templates in
+`templates/` (MiniJinja, the same context as theme templates): `single-<type>.html`,
+`single-<type>-<slug>.html`, `archive-<type>.html`, `taxonomy-<taxonomy>.html`,
+`taxonomy-<taxonomy>-<term>.html`. They are used when the active theme has no file of that name
+(a theme overrides a plugin's template by shipping the same file). Plugins only provide templates
+for types and taxonomies they registered; partials live in their own folder and are included as
+`{% include "plugins/<slug>/templates/parts/card.html" %}`. Wrap the page in the theme's layout:
+
+```html
+{% extends layout %}
+{% block main %}<article class="shop-product"><h1>{{ post.title }}</h1>{{ post.content|safe }}</article>{% endblock %}
+```
+
+`layout` is the theme's `parts/base.html`, or a plain accessible core layout for themes without
+one. Add data with the `template_context` filter (the context and the template name), and switch to
+another of your templates with `template_include`.
+
 ## Custom fields (meta boxes)
 
 Describe `"meta_boxes": [{"id", "title", "post_types": ["product"], "context": "normal"|"side",
