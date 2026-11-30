@@ -156,6 +156,12 @@ pub fn register_core(app: &App) {
             None => json!(format!("{}\n", crate::brand::favicon_link())),
         }
     });
+    // Plugins' scripts and styles (wp_enqueue_scripts), printed in the head and before </body>.
+    h.add_native("wp_head", 8, "wp_print_styles_and_head_scripts", |app, _| {
+        crate::assets::collect(app, "front", &[]);
+        json!(crate::assets::print(app, false))
+    });
+    h.add_native("wp_footer", 20, "wp_print_footer_scripts", |app, _| json!(crate::assets::print(app, true)));
     h.add_native("wp_head", 10, "rest_output_link_wp_head", |app, _| json!(format!("<link rel=\"https://api.w.org/\" href=\"{}\" />\n", esc_attr(&app.rest_url("/")))));
     h.add_native("wp_head", 1, "wp_robots", |app, _| {
         if app.opt("blog_public") == "0" {

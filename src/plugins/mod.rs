@@ -143,6 +143,9 @@ pub struct Describe {
     /// Post meta with a type (and whether the REST API shows it).
     #[serde(default)]
     pub meta: Vec<crate::fields::RegisteredMeta>,
+    /// Scripts and styles added on every page of the places they name.
+    #[serde(default)]
+    pub assets: Vec<crate::assets::Asset>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -218,6 +221,9 @@ pub struct Reply {
     pub output: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Scripts and styles enqueued while answering (wp_enqueue_script in a hook).
+    #[serde(default)]
+    pub assets: Option<Vec<Value>>,
 }
 
 pub enum Runtime {
@@ -500,6 +506,9 @@ impl PluginManager {
         if let Some(err) = reply.error.clone().filter(|e| !e.is_empty()) {
             return Err(err);
         }
+        if let Some(list) = reply.assets.as_ref().filter(|l| !l.is_empty()) {
+            crate::assets::queue(app, slug, list);
+        }
         Ok(reply)
     }
 
@@ -620,6 +629,9 @@ fn register(app: &App, slug: &str, d: Describe) {
         }
         reg.pages.push(crate::app::PluginPage { path, methods: if pg.methods.is_empty() { vec!["GET".into()] } else { pg.methods.iter().map(|m| m.to_uppercase()).collect() }, source: slug.into() });
     }
+    let assets = crate::assets::check(slug, d.assets);
+    reg.assets.retain(|a| !(a.source == slug && assets.iter().any(|x| x.handle == a.handle)));
+    reg.assets.extend(assets);
     for b in d.meta_boxes {
         if let Some(b) = crate::fields::check_box(slug, b) {
             reg.meta_boxes.retain(|x| !(x.id == b.id && x.source == b.source));

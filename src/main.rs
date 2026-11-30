@@ -82,6 +82,7 @@ mod cache;
 mod brand;
 mod cdn;
 mod fields;
+mod assets;
 mod cgi;
 mod password;
 

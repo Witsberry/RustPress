@@ -641,6 +641,7 @@ its WordPress function calls (the PHP SDK provides them), and REST paths like `/
 | shortcode / block | `addShortcode(tag, (atts, content) => html)`, `registerBlockType(name, (attrs, content) => html)` | `add_shortcode`, `register_block_type` |
 | REST route | `registerRestRoute('slug/v1', '/items/{id}', {methods: 'GET', callback: (req) => data, permission_callback: (req) => true})` | `register_rest_route( 'slug/v1', '/items/(?P<id>\d+)', array( 'methods' => 'GET', 'callback' => …, 'permission_callback' => … ) )` |
 | public address | `registerPage('/path', (req) => html or {status, body, headers})` | `rp_register_page( '/path', $cb )` |
+| scripts and styles | `enqueueScript(handle, 'assets/app.js', {deps, version, strategy: 'defer', footer, where: 'front'/'admin'/'login'})`, `enqueueStyle(handle, src, {media, where})`, `localizeScript(handle, 'MyData', obj)`, `addInlineScript`, `addInlineStyle`; at load time = every page of `where`, inside `rp_enqueue_scripts` / `admin_enqueue_scripts` = that page only | `wp_enqueue_script( $h, plugins_url( 'js/app.js', __FILE__ ), $deps, $ver, array( 'in_footer' => true, 'strategy' => 'defer' ) )`, `wp_enqueue_style`, `wp_localize_script`, `wp_add_inline_script/style`, `wp_register_*`, `wp_dequeue_*`, inside `wp_enqueue_scripts` / `admin_enqueue_scripts` / `login_enqueue_scripts` |
 | custom fields on the editor (price, SKU, gallery, relations) | `addMetaBox('product-data', {title, postTypes: ['product'], context: 'normal'/'side', fields: [{key, label, type, required, min, max, options, post_type, fields}]})`: RustPress draws, checks and saves them (types: text, textarea, html, number, url, email, date, time, datetime, color, checkbox, select, radio, image, file, post, user, repeater) | `rp_register_meta_box( $id, array( 'title', 'post_types', 'context', 'fields' ) )`; WordPress-style `add_meta_box( $id, $title, $print_cb, $screen )` + `save_post` reading `$_POST` |
 | typed meta in the REST API | `registerMeta('product', 'shop_price', {type: 'number', showInRest: true})` | `register_post_meta( 'product', 'shop_price', array( 'type' => 'number', 'show_in_rest' => true ) )` |
 | read / write post meta | `await getPostMeta(id, key)`, `updatePostMeta(id, key, value)` (own `<slug>_…` keys need no permission) | `get_post_meta( $id, $key, true )`, `update_post_meta`, `delete_post_meta` |
@@ -755,7 +756,7 @@ Title: filters pre_get_document_title (replace) and document_title (adjust). rob
 Sitemaps: core serves /sitemap.xml; adjust entries with wp_sitemaps_urls (list of {loc, lastmod}; args kind, subtype)
 or switch it off with wp_sitemaps_enabled = false and serve your own from a REST route.
 REST routes may return XML/text: return a string body and set headers {"Content-Type": "application/xml"}.
-Large WordPress plugins built on internals ($wpdb, WP_Query, wp_enqueue_script) do not run; write self-contained code.
+Large WordPress plugins built on internals ($wpdb, WP_Query) do not run; use the plugin's own tables (rp_db_*) and the REST API.
 
 Other languages add a plugin.json: { "name": "My Plugin", "runtime": "stdio", "entry": "main.py" } (or runtime "js" / "http" / "wasm").
 

@@ -365,13 +365,21 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     }
     // Workspace files (AI drafts) are only served to administrators previewing a theme.
     let workspace = rel.starts_with("ai-workspace/") && crate::app::current_user_id() > 0 && app.current_user_can("manage_options");
-    let allowed = rel.starts_with("uploads/") || rel.starts_with("themes/") || workspace || (rel.starts_with("plugins/") && rel.contains("/assets/"));
+    // Plugins: browser files (scripts, styles, images, fonts, media) in a sub-folder of the plugin,
+    // like WordPress plugins' js/, css/, build/ or assets/; never the plugin's main files or code
+    // the server runs (checked by extension below).
+    const BROWSER: &[&str] = &["js", "mjs", "css", "map", "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "woff", "woff2", "ttf", "otf", "eot", "mp4", "webm", "mp3", "ogg", "wav"];
+    let plugin_file = rel.starts_with("plugins/") && rel.matches('/').count() >= 3 && !rel.contains("/node_modules/") && !rel.contains("/.") && {
+        let ext = rel.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        BROWSER.contains(&ext.as_str())
+    };
+    let allowed = rel.starts_with("uploads/") || rel.starts_with("themes/") || workspace || plugin_file;
     if !allowed {
         return None;
     }
     let file = app.cfg.content_path().join(rel);
     let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    if ["php", "toml", "sqlite", "db", "json", "wat", "wasm", "py", "rb", "sh", "js"].contains(&ext.as_str()) && !rel.starts_with("uploads/") && !(ext == "js" && (rel.starts_with("themes/") || workspace || rel.contains("/assets/"))) {
+    if ["php", "toml", "sqlite", "db", "json", "wat", "wasm", "py", "rb", "sh", "js"].contains(&ext.as_str()) && !rel.starts_with("uploads/") && !(ext == "js" && (rel.starts_with("themes/") || workspace || plugin_file)) {
         return None;
     }
     if !file.is_file() {

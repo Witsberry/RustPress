@@ -59,7 +59,7 @@ context = _Context()
 
 
 # RustPress names for the core hooks that carry WordPress's wp_ prefix: rp_head is wp_head.
-_WP_HOOKS = {"body_open", "cron", "dashboard_setup", "footer", "generate_attachment_metadata", "get_attachment_url", "handle_upload_prefilter", "head", "headers", "insert_comment", "insert_post", "insert_post_data", "loaded", "login", "login_failed", "logout", "mail", "mail_failed", "mail_from", "mail_from_name", "nav_menu_objects", "set_comment_status", "sitemaps_enabled", "sitemaps_urls", "update_nav_menu"}
+_WP_HOOKS = {"enqueue_scripts", "body_open", "cron", "dashboard_setup", "footer", "generate_attachment_metadata", "get_attachment_url", "handle_upload_prefilter", "head", "headers", "insert_comment", "insert_post", "insert_post_data", "loaded", "login", "login_failed", "logout", "mail", "mail_failed", "mail_from", "mail_from_name", "nav_menu_objects", "set_comment_status", "sitemaps_enabled", "sitemaps_urls", "update_nav_menu"}
 
 
 def _hook_name(hook):
@@ -182,6 +182,38 @@ def delete_post_meta(post_id, key):
     return host({"op": "delete_post_meta", "post_id": post_id, "key": key})
 
 
+
+
+def _asset(handle, src, kind, deps=(), version="", footer=True, strategy="", module=False, media="", where=("front",)):
+    return {"handle": handle, "src": src or "", "type": kind, "deps": list(deps), "version": str(version or ""), "in_footer": footer,
+            "strategy": strategy, "module": module, "media": media, "where": list(where), "inline_before": [], "inline_after": []}
+
+
+def _push_asset(a):
+    req = getattr(_Context._local, "assets", None)  # set while answering a request (per thread)
+    (req if req is not None else _state.setdefault("assets", [])).append(a)
+
+
+def enqueue_script(handle, src, **o):
+    """While loading: every page of `where`; inside a hook (rp_enqueue_scripts…): that page only."""
+    _push_asset(_asset(handle, src, "script", **o))
+
+
+def enqueue_style(handle, src, **o):
+    _push_asset(_asset(handle, src, "style", **o))
+
+
+def add_inline_script(handle, code, position="after"):
+    a = _asset(handle, "", "script")
+    a["inline_before" if position == "before" else "inline_after"].append(str(code))
+    _push_asset(a)
+
+
+def localize_script(handle, name, data):
+    safe = re.sub(r"[^A-Za-z0-9_$]", "", name)
+    add_inline_script(handle, "var %s = %s;" % (safe, json.dumps(data).replace("<", "\\u003c")), "before")
+
+
 def get_option(name):
     r = host({"op": "get_option", "name": name})
     return r and r.get("value")
@@ -202,10 +234,21 @@ def _describe():
     return {"filters": decl("filter"), "actions": decl("action"), "shortcodes": list(_state["shortcodes"]),
             "routes": [{"namespace": r["namespace"], "route": r["route"], "methods": r["methods"]} for r in _state["routes"]],
             "post_types": _state["post_types"], "taxonomies": _state["taxonomies"],
-            "meta_boxes": _state.get("meta_boxes", []), "meta": _state.get("meta", [])}
+            "meta_boxes": _state.get("meta_boxes", []), "meta": _state.get("meta", []), "assets": _state.get("assets", [])}
 
 
 def handle(req):
+    _Context._local.assets = None if req.get("kind") == "describe" else []
+    try:
+        reply = _handle(req)
+    finally:
+        assets, _Context._local.assets = _Context._local.assets, None
+    if assets and isinstance(reply, dict):
+        reply["assets"] = assets
+    return reply
+
+
+def _handle(req):
     _Context._local.ctx = req.get("context") or {}
     kind, hook, args = req.get("kind"), req.get("hook"), req.get("args") or []
     hs = sorted([f for f in _state["filters"] if f["hook"] == hook], key=lambda f: f["priority"])

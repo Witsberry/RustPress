@@ -152,7 +152,7 @@ fn compatibility_warning(dir: &Path, runtime: &str) -> Option<String> {
     }
     let mut php_files = 0usize;
     let mut internals = Vec::new();
-    let markers = ["$wpdb", "WP_Query", "dbDelta(", "WC_", "WP_List_Table", "register_block_type_from_metadata", "wp_enqueue_script"];
+    let markers = ["$wpdb", "WP_Query", "dbDelta(", "WC_", "WP_List_Table", "register_block_type_from_metadata"];
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };

@@ -363,6 +363,9 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         let off = if crate::safe_mode::global() { "Restart without <code>--safe-mode</code> (or set <code>safe_mode = false</code>) to turn it off.".to_string() } else { format!("<a href=\"{}\">Turn off safe mode</a>", esc_attr(&s.url(&format!("safe-mode?on=0&_wpnonce={}", s.nonce("rp-safe-mode"))))) };
         notices.insert_str(0, &notice("warning", &format!("<b>Safe mode is on.</b> Plugins are off and the default theme is used{}. {off}", if crate::safe_mode::global() { "" } else { " — only for you" })));
     }
+    // Plugins' scripts and styles (admin_enqueue_scripts) before the page is assembled.
+    crate::assets::collect(app, "admin", &[json!(active)]);
+    let head_assets = crate::assets::print(app, false);
     let html = format!(
         r#"<!DOCTYPE html><html lang="en-US"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} &lsaquo; {site} &#8212; {PRODUCT}</title>{fav}<style>{CSS}</style>{head}</head>
 <body class="wp-admin" x-data="{{ menu: false }}" :class="menu && 'menu-open'" @keydown.escape="menu = false">
@@ -371,7 +374,7 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
 <div id="wpcontent"><div class="wrap-notices">{notices}</div>{body}
 <p style="color:#646970;margin:40px 2px 0;font-size:12px">Thank you for creating with {PRODUCT} {VERSION} · {db}</p></div>
 {admin_footer}{pwjs}</body></html>"#,
-        admin_footer = hooks::do_action(app, "admin_footer", &[]),
+        admin_footer = format!("{}{}", hooks::do_action(app, "admin_footer", &[]), crate::assets::print(app, true)),
         pwjs = crate::password::script(),
         fav = crate::brand::favicon_link(),
         logo = crate::brand::logo_img(20),
@@ -384,13 +387,14 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         i_user = svg("user", 16),
         i_logout = svg("logout", 16),
         head = format!(
-            "{}<script>var wpApiSettings={};var rpAdmin={};var ajaxurl={};</script><script defer src=\"{}\"></script><script defer src=\"{}\"></script>{}",
+            "{}<script>var wpApiSettings={};var rpAdmin={};var ajaxurl={};</script><script defer src=\"{}\"></script><script defer src=\"{}\"></script>{}{}",
             if app.opt_json("rp_browser_logs").as_bool().unwrap_or(true) { crate::logs::browser_script(true) } else { String::new() },
             json!({"root": app.rest_url("/"), "nonce": s.nonce("wp_rest"), "versionString": "wp/v2/"}).to_string().replace("</", "<\\/"),
             json!({"ajaxUrl": s.url("admin-ajax.php"), "restRoot": app.rest_url("/"), "restNonce": s.nonce("wp_rest")}).to_string().replace("</", "<\\/"),
             json!(s.url("admin-ajax.php")),
             esc_attr(&format!("{}?ver={}", s.url("js/admin.js"), asset_ver())),
             esc_attr(&format!("{}?ver={}", s.url("js/alpine.min.js"), asset_ver())),
+            head_assets,
             hooks::do_action(app, "admin_head", &[])
         ),
         home = esc_attr(&app.home_url("/")),

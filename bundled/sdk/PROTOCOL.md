@@ -74,6 +74,19 @@ A folder with a classic PHP plugin file (a `Plugin Name:` header comment) needs 
 
 A non-empty `error` is logged and the hook continues as if the plugin returned nothing.
 
+## Scripts and styles
+
+Describe `"assets": [{"handle", "src", "type": "script"|"style", "deps": [], "version", "in_footer":
+true, "strategy": "defer"|"async"|"", "module": false, "media": "all", "where": ["front"|"admin"|"login"],
+"inline_before": [], "inline_after": []}]`: added on every page of those places (within the plugin's
+scope). Any reply may also carry `"assets"`: added to the page being built (what `wp_enqueue_script`
+inside `wp_enqueue_scripts`, `admin_enqueue_scripts` (argument: the screen) or `login_enqueue_scripts`
+produces). `src` is a file in a sub-folder of the plugin (`js/app.js`, `assets/app.css`), an address on
+this site, or an http(s) address. RustPress prints each handle once, dependencies first: styles and
+head scripts in the head, other scripts before `</body>`, with `?ver=`. Inline code for a handle is
+printed with it (`</script>` escaped). Browser files (js, css, images, fonts, media) in a plugin's
+sub-folders are served at `/rp-content/plugins/<slug>/…`; its main and server files are not.
+
 ## Custom fields (meta boxes)
 
 Describe `"meta_boxes": [{"id", "title", "post_types": ["product"], "context": "normal"|"side",

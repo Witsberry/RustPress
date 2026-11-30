@@ -30,18 +30,22 @@ code{background:#f0f0f1;padding:2px 4px;word-break:break-all}
 
 fn page(app: &App, title: &str, body: &str, status: u16) -> Resp {
     let html = format!(
-        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex, nofollow\"><title>{} &lsaquo; {} &#8212; {}</title><style>{LOGIN_CSS}</style>{}{}</head><body class=\"login\"><div id=\"login\"><h1 class=\"login-logo\"><a href=\"{}\" title=\"{}\">{}</a></h1>{body}<p id=\"backtoblog\"><a href=\"{}\">&larr; Go to {}</a></p></div>{pwjs}</body></html>",
+        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex, nofollow\"><title>{} &lsaquo; {} &#8212; {}</title><style>{LOGIN_CSS}</style>{}{}</head><body class=\"login\"><div id=\"login\"><h1 class=\"login-logo\"><a href=\"{}\" title=\"{}\">{}</a></h1>{body}<p id=\"backtoblog\"><a href=\"{}\">&larr; Go to {}</a></p></div>{pwjs}{footer_assets}</body></html>",
         esc_html(title),
         esc_html(&app.blogname()),
         crate::app::PRODUCT,
         crate::brand::favicon_link(),
-        hooks::do_action(app, "login_head", &[]),
+        {
+            crate::assets::collect(app, "login", &[]);
+            format!("{}{}", crate::assets::print(app, false), hooks::do_action(app, "login_head", &[]))
+        },
         esc_attr(&app.home_url("/")),
         esc_attr(&app.blogname()),
         crate::brand::logo_img(84),
         esc_attr(&app.home_url("/")),
         esc_html(&app.blogname()),
-        pwjs = crate::password::script(),
+        footer_assets = crate::assets::print(app, true),
+    pwjs = crate::password::script(),
     );
     Resp::html(html).with_status(status).header("X-Frame-Options", "SAMEORIGIN").header("Cache-Control", "no-store")
 }

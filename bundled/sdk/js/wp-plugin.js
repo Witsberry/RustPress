@@ -12,11 +12,11 @@
 'use strict';
 
 module.exports = function createPlugin() {
-  const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, metaBoxes: {}, meta: [], blocks: {}, activate: [], deactivate: [] };
+  const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, metaBoxes: {}, meta: [], assets: [], blocks: {}, activate: [], deactivate: [] };
   let ctx = {};
 
   // RustPress names for the core hooks that carry WordPress's wp_ prefix: rp_head is wp_head.
-  const WP_HOOKS = new Set(['body_open','cron','dashboard_setup','footer','generate_attachment_metadata','get_attachment_url','handle_upload_prefilter','head','headers','insert_comment','insert_post','insert_post_data','loaded','login','login_failed','logout','mail','mail_failed','mail_from','mail_from_name','nav_menu_objects','set_comment_status','sitemaps_enabled','sitemaps_urls','update_nav_menu']);
+  const WP_HOOKS = new Set(['enqueue_scripts','body_open','cron','dashboard_setup','footer','generate_attachment_metadata','get_attachment_url','handle_upload_prefilter','head','headers','insert_comment','insert_post','insert_post_data','loaded','login','login_failed','logout','mail','mail_failed','mail_from','mail_from_name','nav_menu_objects','set_comment_status','sitemaps_enabled','sitemaps_urls','update_nav_menu']);
   const hookName = (h) => (typeof h === 'string' && h.startsWith('rp_') && WP_HOOKS.has(h.slice(3)) ? 'wp_' + h.slice(3) : h);
   const add = (type) => (hook, cb, priority = 10, acceptedArgs = 1) => state.filters.push({ type, hook: hookName(hook), cb, priority, acceptedArgs });
 
@@ -51,11 +51,25 @@ module.exports = function createPlugin() {
       pages: Object.entries(state.pages).map(([path, p]) => ({ path, methods: p.methods })),
       meta_boxes: Object.values(state.metaBoxes).map(({ callback, ...b }) => Object.assign(b, { render: !!callback })),
       meta: state.meta,
+      assets: state.assets,
       ai_tools: Object.entries(state.aiTools).map(([name, t]) => ({ name, description: t.description, input_schema: t.inputSchema, risk: t.risk, ability: t.ability })),
     };
   }
 
+  // Scripts and styles enqueued while answering a request go back with the reply.
+  let requestAssets = null;
+  const assetArgs = (handle, src, type, o = {}) => ({ handle, src: src || '', type, deps: [].concat(o.deps || []), version: String(o.version || ''), in_footer: o.footer !== false && o.inFooter !== false, strategy: o.strategy || '', module: !!o.module, media: o.media || '', where: [].concat(o.where || 'front'), inline_before: [], inline_after: [] });
+  const pushAsset = (a) => (requestAssets ? requestAssets : state.assets).push(a);
+
   async function handle(req) {
+    requestAssets = req.kind === 'describe' ? null : [];
+    const reply = await handleInner(req);
+    if (requestAssets && requestAssets.length && reply && typeof reply === 'object') reply.assets = requestAssets;
+    requestAssets = null;
+    return reply;
+  }
+
+  async function handleInner(req) {
     ctx = req.context || {};
     const args = req.args || [];
     const sorted = (type) => state.filters.filter((f) => f.type === type && f.hook === req.hook).sort((a, b) => a.priority - b.priority);
@@ -171,6 +185,16 @@ module.exports = function createPlugin() {
     getPostMeta: async (postId, key = '') => { const r = await host({ op: 'get_post_meta', post_id: postId, key }); return r ? r.value : null; },
     updatePostMeta: (postId, key, value) => host({ op: 'update_post_meta', post_id: postId, key, value }),
     deletePostMeta: (postId, key) => host({ op: 'delete_post_meta', post_id: postId, key }),
+    // Scripts and styles. Called while the plugin loads: added on every page of `where` ('front',
+    // 'admin', 'login'); called inside a hook (rp_enqueue_scripts / admin_enqueue_scripts): that
+    // page only. `src`: a file in a folder of the plugin ('assets/app.js') or an https address.
+    //   rp.enqueueScript('my-cart', 'assets/cart.js', { deps: ['my-lib'], strategy: 'defer' });
+    //   rp.localizeScript('my-cart', 'MyCart', { restUrl: '/rp-json/my-cart/v1/' });
+    enqueueScript: (handle, src, o = {}) => pushAsset(assetArgs(handle, src, 'script', o)),
+    enqueueStyle: (handle, src, o = {}) => pushAsset(assetArgs(handle, src, 'style', o)),
+    addInlineScript: (handle, code, position = 'after') => pushAsset(Object.assign(assetArgs(handle, '', 'script'), position === 'before' ? { inline_before: [String(code)] } : { inline_after: [String(code)] })),
+    addInlineStyle: (handle, css) => pushAsset(Object.assign(assetArgs(handle, '', 'style'), { inline_after: [String(css)], inline_only: true })),
+    localizeScript: (handle, name, data) => pushAsset(Object.assign(assetArgs(handle, '', 'script'), { inline_before: ['var ' + String(name).replace(/[^A-Za-z0-9_$]/g, '') + ' = ' + JSON.stringify(data).replace(/</g, '\\u003c') + ';'] })),
     registerAiTool: (name, o, callback) => { state.aiTools[name] = { description: o.description || '', inputSchema: o.inputSchema || { type: 'object', properties: {} }, risk: o.risk || 'ask', ability: o.ability || 'content', callback }; },
     registerPage: (path, callback, methods = ['GET']) => { state.pages['/' + String(path).replace(/^\//, '')] = { callback, methods: [].concat(methods).map((m) => String(m).toUpperCase()) }; },
     onActivate: (cb) => state.activate.push(cb),

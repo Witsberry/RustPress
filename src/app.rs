@@ -143,6 +143,7 @@ pub struct Registry {
     pub pages: Vec<PluginPage>,
     pub ai_tools: Vec<PluginAiTool>,
     pub meta_boxes: Vec<crate::fields::MetaBox>,
+    pub assets: Vec<crate::assets::Asset>,
     pub registered_meta: Vec<crate::fields::RegisteredMeta>,
     pub post_types: Vec<PostType>,
     pub taxonomies: Vec<Taxonomy>,
@@ -195,6 +196,7 @@ impl Registry {
         self.pages.retain(|r| r.source != source);
         self.ai_tools.retain(|r| r.source != source);
         self.meta_boxes.retain(|r| r.source != source);
+        self.assets.retain(|r| r.source != source);
         self.registered_meta.retain(|r| r.source != source);
     }
 }
