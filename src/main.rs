@@ -379,7 +379,7 @@ fn main() {
             }
             Some("flush") => {
                 // Pages go stale everywhere; plugin groups expire on their own time limits.
-                pagecache::content_changed();
+                pagecache::content_changed_by("rp cache flush");
                 println!("Cached pages are stale on every server now.");
             }
             _ => fail("usage: rp cache status | flush"),

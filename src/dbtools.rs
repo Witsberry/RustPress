@@ -488,7 +488,7 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
     // Writes may change what visitors see, unless the plugin says they don't (counters, logs).
     let touched = || {
         if op["affects_pages"] != false {
-            crate::pagecache::content_changed();
+            crate::pagecache::content_changed_by(&format!("plugin {slug} wrote table {table}"));
         }
     };
     match name {
@@ -682,7 +682,7 @@ pub fn remove_plugin_data(app: &App, slug: &str) -> PluginData {
         a.retain(|s| s != slug);
         app.update_option_json(KNOWN, &known);
     }
-    crate::pagecache::content_changed();
+    crate::pagecache::content_changed_by(&format!("data of plugin {slug} removed"));
     crate::logs::warning("database", &format!("Removed the data of plugin {slug}: {}", d.summary()));
     d
 }

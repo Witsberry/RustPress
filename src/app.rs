@@ -353,12 +353,16 @@ impl App {
 
     /// update_option() (adds it when missing). Fires `update_option_{name}`.
     pub fn update_option(&self, name: &str, value: &str) {
-        if !crate::pagecache::option_is_internal(name) {
-            crate::pagecache::content_changed();
-            crate::headless::option_changed(self, name);
-        }
         let old = self.option(name);
         let value = crate::hooks::filter_str(self, &format!("pre_update_option_{name}"), value, &[]);
+        // Saving the same value again (themes and plugins often do on every visit) changes nothing.
+        if old.as_deref() == Some(value.as_str()) {
+            return;
+        }
+        if !crate::pagecache::option_is_internal(name) {
+            crate::pagecache::content_changed_by(&format!("setting {name}"));
+            crate::headless::option_changed(self, name);
+        }
         let exists = self.db.query_i64("SELECT COUNT(*) FROM {options} WHERE option_name=?1", &params![name]) > 0;
         if exists {
             let _ = self.db.execute("UPDATE {options} SET option_value=?1 WHERE option_name=?2", &params![value, name]);
@@ -386,7 +390,7 @@ impl App {
 
     pub fn delete_option(&self, name: &str) {
         if !crate::pagecache::option_is_internal(name) {
-            crate::pagecache::content_changed();
+            crate::pagecache::content_changed_by(&format!("setting {name} deleted"));
             if self.hooks.has("deleted_option") {
                 hooks::do_action(self, "deleted_option", &[json!(name)]);
             }

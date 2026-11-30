@@ -36,6 +36,34 @@ struct Entry {
 pub static PURGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static CACHE: std::sync::LazyLock<Mutex<(HashMap<String, Entry>, usize)>> = std::sync::LazyLock::new(Default::default);
 
+/// The latest reasons the cache was emptied (this process), for Settings › Speed.
+static REASONS: std::sync::LazyLock<Mutex<std::collections::VecDeque<(i64, String)>>> = std::sync::LazyLock::new(Default::default);
+
+/// Something visitors may see changed, because of `reason`: every cached page is stale.
+pub fn content_changed_by(reason: &str) {
+    {
+        let mut r = REASONS.lock();
+        let now = chrono::Utc::now().timestamp();
+        // Repeats of the same reason within a second count once.
+        if r.back().is_none_or(|(t, why)| *t != now || why != reason) {
+            if r.len() >= 30 {
+                r.pop_front();
+            }
+            r.push_back((now, reason.chars().take(120).collect()));
+        }
+    }
+    content_changed();
+}
+
+/// Pages served from the cache and rendered (this process, since it started).
+pub static HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// (Unix time, reason), newest last.
+pub fn recent_reasons() -> Vec<(i64, String)> {
+    REASONS.lock().iter().cloned().collect()
+}
+
 /// Something visitors may see changed: every cached page is stale.
 pub fn content_changed() {
     crate::cache::bump_page_generation();
@@ -128,6 +156,7 @@ pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
             if let Some(h) = shared_header(app) {
                 r = r.header("Cache-Control", &h);
             }
+            HITS.fetch_add(1, Ordering::Relaxed);
             return r.header("X-Cache", "HIT");
         }
     }
@@ -139,10 +168,12 @@ pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
             if let Some(h) = shared_header(app) {
                 r = r.header("Cache-Control", &h);
             }
+            HITS.fetch_add(1, Ordering::Relaxed);
             return r.header("X-Cache", "HIT");
         }
     }
     let resp = render();
+    MISSES.fetch_add(1, Ordering::Relaxed);
     let ctype = resp.headers.iter().find(|(h, _)| h.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
     let shareable = resp.status == 200
         && (ctype.starts_with("text/html") || ctype.contains("xml"))

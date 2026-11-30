@@ -25,7 +25,7 @@ pub fn screen(s: &Screen) -> Resp {
                 if !zone.trim().is_empty() {
                     crate::cdn::save_cloudflare(app, &zone, Some(&p.str("cf_token")));
                 }
-                crate::pagecache::content_changed();
+                crate::pagecache::content_changed_by("Speed settings saved");
                 msg = notice("success", "Settings saved.");
             }
             "purge" => {
@@ -55,6 +55,35 @@ pub fn screen(s: &Screen) -> Resp {
         },
         None => String::new(),
     };
+    let (hits, misses) = (crate::pagecache::HITS.load(std::sync::atomic::Ordering::Relaxed), crate::pagecache::MISSES.load(std::sync::atomic::Ordering::Relaxed));
+    let reasons = crate::pagecache::recent_reasons();
+    let now = chrono::Utc::now().timestamp();
+    let ago = |t: i64| {
+        let d = (now - t).max(0);
+        if d < 60 { format!("{d} s ago") } else if d < 3600 { format!("{} min ago", d / 60) } else { format!("{} h ago", d / 3600) }
+    };
+    let recent_n = reasons.iter().filter(|(t, _)| now - t < 600).count();
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for (_, why) in &reasons {
+        match counts.iter_mut().find(|(w, _)| w == why) {
+            Some(c) => c.1 += 1,
+            None => counts.push((why.clone(), 1)),
+        }
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1));
+    let warn = if recent_n >= 5 {
+        format!("<div class=\"notice notice-warning inline\"><p><b>The page cache was emptied {recent_n} times in the last 10 minutes</b>, so most visits are rendered from scratch (and a CDN isn't allowed to keep them). Most often: <code>{}</code>. If that isn't a real change, it's usually a plugin or theme saving something on every visit: deactivate it to check, or ask an agent to look.</p></div>", esc_html(&counts.first().map(|c| c.0.clone()).unwrap_or_default()))
+    } else {
+        String::new()
+    };
+    let rows: String = reasons.iter().rev().take(15).map(|(t, why)| format!("<tr><td style=\"white-space:nowrap;color:#646970\">{}</td><td><code>{}</code></td></tr>", ago(*t), esc_html(why))).collect();
+    let health = format!(
+        "<h2>How well it's working</h2><p>Since the server started: <b>{hits}</b> pages from the cache, <b>{misses}</b> rendered{}.</p>{warn}<details{}><summary>Why pages were re-rendered (latest {})</summary><table class=\"widefat striped\" style=\"max-width:760px;margin-top:8px\"><tbody>{}</tbody></table></details>",
+        if hits + misses > 0 { format!(" ({}% from the cache)", hits * 100 / (hits + misses)) } else { String::new() },
+        if recent_n >= 5 { " open" } else { "" },
+        reasons.len().min(15),
+        if rows.is_empty() { "<tr><td>Nothing has emptied the cache since the server started.</td></tr>".to_string() } else { rows }
+    );
     let opt = |v: i64, label: &str| format!("<option value=\"{v}\"{}>{label}</option>", if cdn == v { " selected" } else { "" });
     let nonce = s.nonce_field("rp-speed");
     let body = format!(
@@ -74,6 +103,7 @@ pub fn screen(s: &Screen) -> Resp {
 <tr><th><label for="cf_token">Cloudflare API token</label></th><td><input name="cf_token" id="cf_token" type="password" class="regular-text" autocomplete="off" placeholder="{token_ph}">
 <p class="description">My Profile › API Tokens › Create Token › Custom token, with the permission <b>Zone › Cache Purge › Purge</b> for this zone only. Stored encrypted; plugins can't read it.</p></td></tr></table>
 <p class="submit"><button class="button button-primary">Save Changes</button></p></form>
+{health}
 {cf_actions}
 <h2>The Cloudflare cache rule</h2>
 <p>Cloudflare doesn't keep web pages unless a rule says so. In Cloudflare: <b>Caching › Cache Rules › Create rule</b>, name it “RustPress pages”, choose <b>Custom filter expression › Edit expression</b> and paste:</p>

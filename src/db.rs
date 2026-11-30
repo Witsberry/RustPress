@@ -277,6 +277,15 @@ impl rustls::client::danger::ServerCertVerifier for EncryptOnly {
     }
 }
 
+/// "update posts", "insert postmeta": what a write did, for the page cache's log.
+fn change_reason(q: &str) -> String {
+    let verb = q.split_whitespace().next().unwrap_or("write").to_ascii_lowercase();
+    let table = q.split('{').nth(1).and_then(|r| r.split('}').next()).unwrap_or("?");
+    // The meta key, when it's a literal in the statement, says who wrote it.
+    let key = q.split("meta_key=").nth(1).or_else(|| q.split("meta_key = ").nth(1)).and_then(|r| r.strip_prefix('\'')).and_then(|r| r.split('\'').next()).map(|k| format!(" ({k})")).unwrap_or_default();
+    format!("{verb} {table}{key}")
+}
+
 pub const TABLES: &[&str] = &[
     "posts", "postmeta", "users", "usermeta", "terms", "term_taxonomy", "term_relationships", "termmeta", "comments", "commentmeta", "options", "links",
 ];
@@ -516,9 +525,6 @@ impl Db {
     pub fn execute(&self, q: &str, params: &[Val]) -> Result<u64, String> {
         let _t = QueryTimer::start();
         crate::reqcache::invalidate(); // a write: cached reads may be stale
-        if crate::pagecache::sql_changes_content(q) {
-            crate::pagecache::content_changed();
-        }
         if log_queries() {
             eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>());
         }
@@ -540,6 +546,10 @@ impl Db {
         if let Err(e) = &r {
             crate::logs::error("database", &e);
         }
+        // Pages only go stale when rows actually changed.
+        if r.as_ref().is_ok_and(|n| *n > 0) && crate::pagecache::sql_changes_content(q) {
+            crate::pagecache::content_changed_by(&change_reason(q));
+        }
         r
     }
 
@@ -548,7 +558,7 @@ impl Db {
         let _t = QueryTimer::start();
         crate::reqcache::invalidate();
         if crate::pagecache::sql_changes_content(q) {
-            crate::pagecache::content_changed();
+            crate::pagecache::content_changed_by(&change_reason(q));
         }
         if log_queries() {
             eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>());

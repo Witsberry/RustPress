@@ -202,7 +202,7 @@ fn templates_stamp(dirs: &[PathBuf]) -> std::time::SystemTime {
 /// Drop every compiled template (after a theme is installed, edited or deleted).
 pub fn flush_templates() {
     ENVS.lock().clear();
-    crate::pagecache::content_changed();
+    crate::pagecache::content_changed_by("theme switched");
 }
 
 fn cached_env(dirs: Vec<PathBuf>) -> std::sync::Arc<minijinja::Environment<'static>> {
