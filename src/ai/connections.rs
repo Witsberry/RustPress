@@ -44,6 +44,30 @@ fn save_list(app: &App, l: &[Value]) {
     app.update_option_json(OPTION, &json!(l));
 }
 
+/// Connections, clients and codes are read, changed and written back under one lock, so two
+/// requests at once (a refresh and a use, two approvals) can't overwrite each other's change.
+static STORE: Mutex<()> = Mutex::new(());
+
+fn edit_list<T>(app: &App, f: impl FnOnce(&mut Vec<Value>) -> T) -> T {
+    let _g = STORE.lock();
+    let mut l = list(app);
+    let out = f(&mut l);
+    save_list(app, &l);
+    out
+}
+
+fn edit_map<T>(app: &App, option: &str, f: impl FnOnce(&mut serde_json::Map<String, Value>) -> T) -> T {
+    let _g = STORE.lock();
+    let mut m = app.opt_json(option).as_object().cloned().unwrap_or_default();
+    let out = f(&mut m);
+    app.update_option_json(option, &Value::Object(m));
+    out
+}
+
+/// OAuth access tokens last an hour; the client refreshes them (keys made by hand don't expire
+/// this way).
+const ACCESS_SECONDS: i64 = 3600;
+
 pub fn endpoint_url(app: &App) -> String {
     app.home_url(ENDPOINT)
 }
@@ -58,22 +82,18 @@ pub fn create(app: &App, name: &str, user: i64, abilities: &[String], mode: &str
         "read" | "draft" => mode,
         _ => "full",
     };
-    let mut l = list(app);
-    l.push(json!({
+    edit_list(app, |l| l.push(json!({
         "id": id, "name": name.chars().take(80).collect::<String>(), "user": user, "abilities": abilities, "mode": mode,
         "tools": tools_allow, "expires": if expires_days > 0 { now() + expires_days * 86_400 } else { 0 },
         "ips": ips, "rate": rate.clamp(1, 600), "created": now(), "secret": hash(&secret), "client": client,
         "last_used": 0, "last_ip": "", "calls": 0,
-    }));
-    save_list(app, &l);
+    })));
     crate::ai::audit(app, json!({"event": "mcp_connection_created", "connection": id, "name": name, "abilities": abilities, "mode": mode, "user": user, "client": client}));
     (id.clone(), format!("rpmcp_{id}_{secret}"))
 }
 
 pub fn revoke(app: &App, id: &str, by: i64) {
-    let mut l = list(app);
-    l.retain(|c| c["id"].as_str() != Some(id));
-    save_list(app, &l);
+    edit_list(app, |l| l.retain(|c| c["id"].as_str() != Some(id)));
     crate::ai::audit(app, json!({"event": "mcp_connection_revoked", "connection": id, "user": by}));
 }
 
@@ -86,7 +106,8 @@ fn by_key(app: &App, key: &str) -> Option<Value> {
         return None;
     }
     let exp = c["expires"].as_i64().unwrap_or(0);
-    (exp == 0 || exp > now()).then_some(c)
+    let access = c["access_expires"].as_i64().unwrap_or(0);
+    ((exp == 0 || exp > now()) && (access == 0 || access > now())).then_some(c)
 }
 
 static RATE: LazyLock<Mutex<HashMap<String, (i64, u64)>>> = LazyLock::new(Default::default);
@@ -119,13 +140,13 @@ fn note_use(app: &App, id: &str, ip: &str) {
     e.0 = now();
     let calls = std::mem::take(&mut e.2);
     drop(u);
-    let mut l = list(app);
-    if let Some(c) = l.iter_mut().find(|c| c["id"].as_str() == Some(id)) {
-        c["last_used"] = json!(now());
-        c["last_ip"] = json!(ip);
-        c["calls"] = json!(c["calls"].as_u64().unwrap_or(0) + calls);
-    }
-    save_list(app, &l);
+    edit_list(app, |l| {
+        if let Some(c) = l.iter_mut().find(|c| c["id"].as_str() == Some(id)) {
+            c["last_used"] = json!(now());
+            c["last_ip"] = json!(ip);
+            c["calls"] = json!(c["calls"].as_u64().unwrap_or(0) + calls);
+        }
+    });
 }
 
 /// Is this tool allowed for the connection (mode and allow-list)?
@@ -228,11 +249,28 @@ fn oauth_error(status: u16, code: &str, desc: &str) -> Resp {
     Resp::json(status, &json!({"error": code, "error_description": desc})).header("Cache-Control", "no-store")
 }
 
-/// Redirect addresses a client may use: https, or http on this machine (desktop apps).
+/// Redirect addresses a client may use: https, or http on this machine (desktop apps); never
+/// with a user name or password in them (`https://trusted.example@evil.example/` shows one host
+/// and goes to another).
 fn redirect_ok(u: &str) -> bool {
-    let host = u.split("://").nth(1).and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("");
-    let host = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
-    !u.contains(['#', ' ', '<', '>', '"']) && u.len() < 500 && (u.starts_with("https://") || (u.starts_with("http://") && ["localhost", "127.0.0.1", "[::1]"].contains(&host)))
+    if u.len() >= 500 || u.contains(['#', ' ', '<', '>', '"', '\\']) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(u) else { return false };
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else { return false };
+    match parsed.scheme() {
+        "https" => true,
+        "http" => ["localhost", "127.0.0.1", "[::1]"].contains(&host),
+        _ => false,
+    }
+}
+
+/// The host a redirect address goes to, as the browser will see it.
+fn redirect_host(u: &str) -> String {
+    url::Url::parse(u).ok().and_then(|p| p.host_str().map(|h| match p.port() { Some(port) => format!("{h}:{port}"), None => h.to_string() })).unwrap_or_default()
 }
 
 /// RFC 7591 dynamic client registration (public clients with PKCE).
@@ -251,15 +289,26 @@ pub fn register(app: &App, req: &Req) -> Resp {
     }
     let name: String = crate::util::strip_tags(v["client_name"].as_str().unwrap_or("MCP client")).chars().take(80).collect();
     let client_id = format!("rpc_{}", crate::util::random_token(20));
-    let mut clients = app.opt_json(CLIENTS).as_object().cloned().unwrap_or_default();
-    // Unused registrations older than a month go, and there are never more than 200.
-    let cutoff = now() - 30 * 86_400;
-    clients.retain(|_, c| c["used"] == true || c["created"].as_i64().unwrap_or(0) > cutoff);
-    if clients.len() >= 200 {
-        return oauth_error(400, "invalid_client_metadata", "Too many registered clients; the owner can remove unused ones.");
+    let full = edit_map(app, CLIENTS, |clients| {
+        // Registrations nobody approved within a day go; approved ones stay while they have a
+        // connection. Anyone may register, so a flood only ever pushes out the oldest unapproved.
+        let cutoff = now() - 86_400;
+        clients.retain(|_, c| c["used"] == true || c["created"].as_i64().unwrap_or(0) > cutoff);
+        while clients.len() >= 200 {
+            let oldest = clients.iter().filter(|(_, c)| c["used"] != true).min_by_key(|(_, c)| c["created"].as_i64().unwrap_or(0)).map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => {
+                    clients.remove(&k);
+                }
+                None => return true,
+            }
+        }
+        clients.insert(client_id.clone(), json!({"name": name, "redirect_uris": uris, "created": now(), "used": false}));
+        false
+    });
+    if full {
+        return oauth_error(400, "invalid_client_metadata", "Too many approved apps; revoke unused ones under AI › Connections.");
     }
-    clients.insert(client_id.clone(), json!({"name": name, "redirect_uris": uris, "created": now(), "used": false}));
-    app.update_option_json(CLIENTS, &Value::Object(clients));
     Resp::json(201, &json!({"client_id": client_id, "client_id_issued_at": now(), "client_name": name, "redirect_uris": uris, "token_endpoint_auth_method": "none", "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"]})).header("Cache-Control", "no-store")
 }
 
@@ -280,8 +329,10 @@ pub fn authorize(app: &App, req: &Req) -> Resp {
         Resp::redirect(&u)
     };
     let state = q.str("state");
-    if q.str("response_type") != "code" || q.str("code_challenge_method") != "S256" || q.str("code_challenge").len() < 43 {
-        return back(&[("error", "invalid_request"), ("error_description", "Use the authorization code flow with PKCE (S256)."), ("state", &state)]);
+    // A bad request gets a page here, not a redirect: anyone can register a client, so sending
+    // browsers on to its address before an administrator has looked would make this an open redirect.
+    if q.str("response_type") != "code" || q.str("code_challenge_method") != "S256" || q.str("code_challenge").len() < 43 || q.str("code_challenge").len() > 128 {
+        return crate::login::die(app, "Can't connect", "<p>The app must use the authorization code flow with PKCE (S256).</p>", 400);
     }
     let uid = crate::app::current_user_id();
     if uid == 0 {
@@ -302,18 +353,18 @@ pub fn authorize(app: &App, req: &Req) -> Resp {
         let days = req.post.i64("expires").clamp(0, 3650);
         let (conn_id, key) = create(app, client["name"].as_str().unwrap_or("MCP app"), uid, &abilities, &req.post.str("mode"), &[], days, &[], 120, &format!("oauth:{client_id}"));
         let code = crate::util::random_token(32);
-        let mut codes = app.opt_json(CODES).as_object().cloned().unwrap_or_default();
-        codes.retain(|_, c| c["expires"].as_i64().unwrap_or(0) > now());
-        codes.insert(hash(&code), json!({"client_id": client_id, "redirect_uri": redirect, "challenge": q.str("code_challenge"), "connection": conn_id, "key": crate::ai::encrypt(app, &key), "expires": now() + 600}));
-        app.update_option_json(CODES, &Value::Object(codes));
-        let mut clients = clients.as_object().cloned().unwrap_or_default();
-        if let Some(c) = clients.get_mut(&client_id) {
-            c["used"] = json!(true);
-        }
-        app.update_option_json(CLIENTS, &Value::Object(clients));
+        edit_map(app, CODES, |codes| {
+            codes.retain(|_, c| c["expires"].as_i64().unwrap_or(0) > now());
+            codes.insert(hash(&code), json!({"client_id": client_id, "redirect_uri": redirect, "challenge": q.str("code_challenge"), "connection": conn_id, "key": crate::ai::encrypt(app, &key), "expires": now() + 600}));
+        });
+        edit_map(app, CLIENTS, |clients| {
+            if let Some(c) = clients.get_mut(&client_id) {
+                c["used"] = json!(true);
+            }
+        });
         return back(&[("code", &code), ("state", &state)]);
     }
-    let host = redirect.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or("");
+    let host = redirect_host(&redirect);
     let hidden: String = ["client_id", "redirect_uri", "state", "response_type", "code_challenge", "code_challenge_method", "scope", "resource"].iter().map(|k| format!("<input type=\"hidden\" name=\"{k}\" value=\"{}\">", esc_attr(&q.str(k)))).collect();
     let asked: Vec<String> = q.str("scope").split_whitespace().map(String::from).collect();
     let boxes: String = [("content", "Read and edit content (drafts; publishing waits for your approval)"), ("site", "Look at the site: settings, plugins, themes, logs, database structure"), ("code", "Write themes and plugins in the agent workspace"), ("deploy", "Propose installing themes and plugins (you approve each one)")]
@@ -323,7 +374,7 @@ pub fn authorize(app: &App, req: &Req) -> Resp {
     let body = format!(
         "<p><b>{name}</b> wants to use this site's tools through MCP. It will return to <code>{host}</code>.</p><form method=\"post\">{hidden}<input type=\"hidden\" name=\"_wpnonce\" value=\"{nonce}\"><h3>What it may do</h3>{boxes}<h3>Mode</h3><label style=\"display:block\"><input type=\"radio\" name=\"mode\" value=\"read\" checked> Read only (it can look, not change)</label><label style=\"display:block\"><input type=\"radio\" name=\"mode\" value=\"draft\"> Drafts (drafts and workspace files, nothing live)</label><label style=\"display:block\"><input type=\"radio\" name=\"mode\" value=\"full\"> Full (live changes still wait for your approval)</label><h3>For how long</h3><select name=\"expires\"><option value=\"30\">30 days</option><option value=\"90\" selected>90 days</option><option value=\"365\">1 year</option><option value=\"0\">Until I revoke it</option></select><p style=\"margin-top:18px\"><button class=\"button button-primary\" name=\"decision\" value=\"allow\">Allow</button> <button class=\"button\" name=\"decision\" value=\"deny\">Deny</button></p><p style=\"color:#646970\">You can revoke it any time under AI › Connections.</p></form>",
         name = esc_html(client["name"].as_str().unwrap_or("An app")),
-        host = esc_html(host),
+        host = esc_html(&host),
         nonce = app.create_nonce(&nonce_action, uid, &crate::app::session_token()),
     );
     crate::login::die(app, "Connect an AI app", &body, 200).header("X-Frame-Options", "DENY").header("Content-Security-Policy", "frame-ancestors 'none'")
@@ -343,9 +394,8 @@ pub fn token(app: &App, req: &Req) -> Resp {
     };
     match p.str("grant_type").as_str() {
         "authorization_code" => {
-            let mut codes = app.opt_json(CODES).as_object().cloned().unwrap_or_default();
-            let Some(c) = codes.remove(&hash(&p.str("code"))) else { return oauth_error(400, "invalid_grant", "The code is unknown or already used.") };
-            app.update_option_json(CODES, &Value::Object(codes)); // single use, even when the rest fails
+            // Single use, even when the rest fails: taken out under the lock.
+            let Some(c) = edit_map(app, CODES, |codes| codes.remove(&hash(&p.str("code")))) else { return oauth_error(400, "invalid_grant", "The code is unknown or already used.") };
             if c["expires"].as_i64().unwrap_or(0) < now() || c["client_id"].as_str() != Some(p.str("client_id").as_str()) || c["redirect_uri"].as_str() != Some(p.str("redirect_uri").as_str()) {
                 return oauth_error(400, "invalid_grant", "The code doesn't match this client or has expired.");
             }
@@ -359,40 +409,69 @@ pub fn token(app: &App, req: &Req) -> Resp {
             }
             let Some(key) = c["key"].as_str().and_then(|k| crate::ai::decrypt(app, k)) else { return oauth_error(500, "server_error", "The connection is gone.") };
             let refresh = issue_refresh(app, c["connection"].as_str().unwrap_or(""));
-            Resp::json(200, &json!({"access_token": key, "token_type": "Bearer", "refresh_token": refresh, "scope": connection_scope(app, c["connection"].as_str().unwrap_or(""))})).header("Cache-Control", "no-store")
+            Resp::json(200, &json!({"access_token": key, "token_type": "Bearer", "expires_in": ACCESS_SECONDS, "refresh_token": refresh, "scope": connection_scope(app, c["connection"].as_str().unwrap_or(""))})).header("Cache-Control", "no-store")
         }
         "refresh_token" => {
             let r = p.str("refresh_token");
             let Some((id, _)) = r.strip_prefix("rprt_").and_then(|x| x.split_once('_')) else { return oauth_error(400, "invalid_grant", "Unknown refresh token.") };
-            let mut l = list(app);
-            let Some(c) = l.iter_mut().find(|c| c["id"].as_str() == Some(id)) else { return oauth_error(400, "invalid_grant", "The connection was revoked.") };
-            if !crate::util::ct_eq(c["refresh"].as_str().unwrap_or("").as_bytes(), hash(&r).as_bytes()) {
-                return oauth_error(400, "invalid_grant", "Unknown refresh token.");
+            let id = id.to_string();
+            enum Out {
+                Ok(String, String, String),
+                Err(&'static str),
+                Reused,
             }
-            let exp = c["expires"].as_i64().unwrap_or(0);
-            if exp != 0 && exp < now() {
-                return oauth_error(400, "invalid_grant", "The connection has expired.");
+            let out = edit_list(app, |l| {
+                let Some(c) = l.iter_mut().find(|c| c["id"].as_str() == Some(id.as_str())) else { return Out::Err("The connection was revoked.") };
+                let h = hash(&r);
+                if !crate::util::ct_eq(c["refresh"].as_str().unwrap_or("").as_bytes(), h.as_bytes()) {
+                    // A refresh token that was already exchanged: someone else has a copy (RFC 9700
+                    // §4.14). The whole connection ends; the owner reconnects.
+                    if crate::util::ct_eq(c["refresh_prev"].as_str().unwrap_or("").as_bytes(), h.as_bytes()) {
+                        return Out::Reused;
+                    }
+                    return Out::Err("Unknown refresh token.");
+                }
+                let exp = c["expires"].as_i64().unwrap_or(0);
+                if exp != 0 && exp < now() {
+                    return Out::Err("The connection has expired.");
+                }
+                let sent = p.str("client_id");
+                if !sent.is_empty() && c["client"].as_str().and_then(|x| x.strip_prefix("oauth:")).is_some_and(|cid| cid != sent) {
+                    return Out::Err("The refresh token belongs to another client.");
+                }
+                // New key and refresh token; the old ones stop working.
+                let secret = crate::util::random_token(32);
+                let refresh = format!("rprt_{id}_{}", crate::util::random_token(32));
+                c["secret"] = json!(hash(&secret));
+                c["refresh_prev"] = json!(h);
+                c["refresh"] = json!(hash(&refresh));
+                c["access_expires"] = json!(now() + ACCESS_SECONDS);
+                let scope = c["abilities"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect::<Vec<_>>().join(" ");
+                Out::Ok(format!("rpmcp_{id}_{secret}"), refresh, scope)
+            });
+            match out {
+                Out::Ok(access, refresh, scope) => Resp::json(200, &json!({"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_SECONDS, "refresh_token": refresh, "scope": scope})).header("Cache-Control", "no-store"),
+                Out::Err(why) => oauth_error(400, "invalid_grant", why),
+                Out::Reused => {
+                    revoke(app, &id, 0);
+                    crate::logs::warning("mcp", &format!("A used refresh token for connection {id} came back; the connection was revoked."));
+                    oauth_error(400, "invalid_grant", "This refresh token was already used; the connection was revoked for safety. Connect again.")
+                }
             }
-            // New key and refresh token; the old ones stop working.
-            let secret = crate::util::random_token(32);
-            let refresh = format!("rprt_{id}_{}", crate::util::random_token(32));
-            c["secret"] = json!(hash(&secret));
-            c["refresh"] = json!(hash(&refresh));
-            let scope = c["abilities"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect::<Vec<_>>().join(" ");
-            save_list(app, &l);
-            Resp::json(200, &json!({"access_token": format!("rpmcp_{id}_{secret}"), "token_type": "Bearer", "refresh_token": refresh, "scope": scope})).header("Cache-Control", "no-store")
         }
         _ => oauth_error(400, "unsupported_grant_type", "Use authorization_code or refresh_token."),
     }
 }
 
+/// The first refresh token, and the hour the first access token lasts.
 fn issue_refresh(app: &App, id: &str) -> String {
     let refresh = format!("rprt_{id}_{}", crate::util::random_token(32));
-    let mut l = list(app);
-    if let Some(c) = l.iter_mut().find(|c| c["id"].as_str() == Some(id)) {
-        c["refresh"] = json!(hash(&refresh));
-    }
-    save_list(app, &l);
+    edit_list(app, |l| {
+        if let Some(c) = l.iter_mut().find(|c| c["id"].as_str() == Some(id)) {
+            c["refresh"] = json!(hash(&refresh));
+            c["access_expires"] = json!(now() + ACCESS_SECONDS);
+        }
+    });
     refresh
 }
 
@@ -502,5 +581,11 @@ mod tests {
         assert!(!redirect_ok("http://evil.example/cb"));
         assert!(!redirect_ok("javascript:alert(1)"));
         assert!(!redirect_ok("https://a.example/cb#frag"));
+        assert!(!redirect_ok("https://claude.ai@evil.example/cb"));
+        assert!(!redirect_ok("https://claude.ai:x@evil.example/cb"));
+        assert!(!redirect_ok("http://localhost@evil.example/cb"));
+        assert!(!redirect_ok("ftp://example.com/cb"));
+        assert_eq!(redirect_host("https://claude.ai/api/cb"), "claude.ai");
+        assert_eq!(redirect_host("http://127.0.0.1:33418/cb"), "127.0.0.1:33418");
     }
 }

@@ -2813,6 +2813,7 @@ dependencies = [
  "toml",
  "tower-http",
  "ureq",
+ "url",
  "wasmtime",
  "webpki-roots 0.26.11",
  "zip",
