@@ -261,12 +261,35 @@ struct CachedEnv {
 static ENVS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<Vec<PathBuf>, CachedEnv>>> = std::sync::LazyLock::new(Default::default);
 
 fn templates_stamp(dirs: &[PathBuf]) -> std::time::SystemTime {
-    dirs.iter()
-        .flat_map(|d| crate::archive::files(d).into_iter().map(move |r| d.join(r)))
-        .filter(|p| p.extension().is_some_and(|e| e == "html"))
-        .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
-        .max()
-        .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+    // Only what can hold templates: no dependencies, build output or hidden folders, and at most a
+    // few thousand entries, so a theme with a large assets folder costs nothing here.
+    fn walk(dir: &std::path::Path, depth: u32, budget: &mut u32, newest: &mut std::time::SystemTime) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            if *budget == 0 {
+                return;
+            }
+            *budget -= 1;
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                if depth < 6 && !name.starts_with('.') && !matches!(name.as_ref(), "node_modules" | "vendor" | "dist" | "build" | "fonts" | "images" | "img" | "media") {
+                    walk(&e.path(), depth + 1, budget, newest);
+                }
+            } else if ft.is_file() && name.ends_with(".html") {
+                if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
+                    *newest = (*newest).max(t);
+                }
+            }
+        }
+    }
+    let mut newest = std::time::SystemTime::UNIX_EPOCH;
+    let mut budget = 5000;
+    for d in dirs {
+        walk(d, 0, &mut budget, &mut newest);
+    }
+    newest
 }
 
 /// Drop every compiled template (after a theme is installed, edited or deleted).
@@ -276,22 +299,30 @@ pub fn flush_templates() {
 }
 
 fn cached_env(dirs: Vec<PathBuf>) -> std::sync::Arc<minijinja::Environment<'static>> {
-    let mut envs = ENVS.lock();
-    if let Some(c) = envs.get_mut(&dirs) {
-        if c.checked.elapsed() < std::time::Duration::from_secs(2) {
-            return c.env.clone();
+    // The folders are looked at without holding the lock (other requests keep rendering).
+    let known = {
+        let mut envs = ENVS.lock();
+        match envs.get_mut(&dirs) {
+            Some(c) if c.checked.elapsed() < std::time::Duration::from_secs(2) => return c.env.clone(),
+            Some(c) => {
+                c.checked = std::time::Instant::now(); // one request looks; the rest use what is there
+                Some((c.stamp, c.env.clone()))
+            }
+            None => None,
         }
-        let stamp = templates_stamp(&dirs);
-        c.checked = std::time::Instant::now();
-        if stamp == c.stamp {
-            return c.env.clone();
+    };
+    let stamp = templates_stamp(&dirs);
+    if let Some((old, env)) = known {
+        if old == stamp {
+            return env;
         }
     }
+    let env = std::sync::Arc::new(build_env(dirs.clone()));
+    let mut envs = ENVS.lock();
     if envs.len() >= 16 {
         envs.clear(); // previews of many workspace themes: start over rather than grow
     }
-    let env = std::sync::Arc::new(build_env(dirs.clone()));
-    envs.insert(dirs.clone(), CachedEnv { env: env.clone(), stamp: templates_stamp(&dirs), checked: std::time::Instant::now() });
+    envs.insert(dirs, CachedEnv { env: env.clone(), stamp, checked: std::time::Instant::now() });
     env
 }
 
