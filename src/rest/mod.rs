@@ -121,7 +121,13 @@ pub fn plugin_acting_user(app: &App) -> i64 {
 
 /// Serve /rp-json/… (also /wp-json/ for WordPress API clients, or ?rest_route=…).
 pub fn handle(app: &App, req: &Req) -> Resp {
-    crate::hooks::request_init(app, false);
+    // A plugin's host call is part of the request that plugin is answering, not a new one: firing
+    // `init` for it would call the plugins again (each host call in an `init` callback starting
+    // another `init`, until the call times out).
+    let host_call = req.method == "POST" && (req.path.ends_with("/rp/v1/host") || req.get.str("rest_route").trim_end_matches('/') == "/rp/v1/host");
+    if !host_call {
+        crate::hooks::request_init(app, false);
+    }
     // Browsers on allowed front-end origins (Settings › Headless) may call the API.
     let cors = crate::headless::cors_headers(app, req.header("origin"));
     if req.method == "OPTIONS" {
