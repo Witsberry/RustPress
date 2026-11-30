@@ -14,6 +14,7 @@
 //! Kinds: describe, activate, deactivate, filter, action, shortcode, block, rest, admin_page.
 
 pub mod deps;
+pub mod files;
 pub mod installer;
 pub mod permissions;
 pub mod scope;
@@ -22,6 +23,7 @@ pub mod wasm;
 
 use crate::app::{current_user_id, ctx, AdminPage, App, PluginRoute, PostType, Taxonomy};
 use crate::config::Config;
+use base64::Engine;
 use crate::hooks::{self, Callback, HookKind};
 use parking_lot::RwLock;
 use regex::Regex;
@@ -1461,6 +1463,8 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         }
         // Background jobs with retries (see queue.rs).
         "queue_push" | "queue_cancel" => crate::queue::plugin_op(app, slug, op),
+        // The plugin's private files (rp-content/plugin-files/<slug>/, never served directly).
+        n if n.starts_with("file_") => files::plugin_op(app, slug, op),
         // The object cache (shared through Redis/Valkey/Memcached when configured).
         n if n.starts_with("cache_") => crate::cache::plugin_op(slug, op),
         // Hooks across packages: the caller runs its own callbacks; these run everyone else's
@@ -1681,21 +1685,39 @@ pub fn serve_page(app: &App, req: &crate::http::Req) -> Option<crate::http::Resp
         }
     };
     let res = reply.result.unwrap_or(Value::Null);
+    // A file from the plugin's private folder (a download after the plugin's own checks).
+    if let Some(o) = res.as_object().filter(|o| o.get("file").is_some_and(|f| f.is_string())) {
+        let status = o.get("status").and_then(|s| s.as_u64()).filter(|s| (200..600).contains(s)).unwrap_or(200) as u16;
+        return Some(match files::response(app, &page.source, o, status) {
+            Ok(r) => r,
+            Err(e) => {
+                app.log(&format!("plugin {} on page {}: {e}", page.source, req.path));
+                crate::http::Resp::text(404, "Not found")
+            }
+        });
+    }
     let (status, body, hdrs) = match &res {
-        Value::String(html) => (200u16, html.clone(), serde_json::Map::new()),
+        Value::String(html) => (200u16, html.clone().into_bytes(), serde_json::Map::new()),
         Value::Object(o) => (
             o.get("status").and_then(|s| s.as_u64()).filter(|s| (200..600).contains(s)).unwrap_or(200) as u16,
-            match o.get("body") {
-                Some(Value::String(b)) => b.clone(),
-                Some(other) => other.to_string(),
-                None => String::new(),
+            match (o.get("body_base64").and_then(|b| b.as_str()), o.get("body")) {
+                (Some(b), _) => match base64::engine::general_purpose::STANDARD.decode(b.trim()) {
+                    Ok(bytes) => bytes,
+                    Err(_) => {
+                        app.log(&format!("plugin {} on page {}: body_base64 isn't valid base64", page.source, req.path));
+                        return Some(crate::http::Resp::text(500, "This page couldn't be shown."));
+                    }
+                },
+                (None, Some(Value::String(b))) => b.clone().into_bytes(),
+                (None, Some(other)) => other.to_string().into_bytes(),
+                (None, None) => Vec::new(),
             },
             o.get("headers").and_then(|h| h.as_object()).cloned().unwrap_or_default(),
         ),
-        _ => (404u16, String::new(), serde_json::Map::new()),
+        _ => (404u16, Vec::new(), serde_json::Map::new()),
     };
     let ctype = hdrs.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).and_then(|(_, v)| v.as_str()).unwrap_or("text/html; charset=UTF-8").to_string();
-    let mut r = crate::http::Resp::new(status, &ctype, body.into_bytes());
+    let mut r = crate::http::Resp::new(status, &ctype, body);
     for (k, v) in hdrs {
         let Some(v) = v.as_str() else { continue };
         let lower = k.to_ascii_lowercase();

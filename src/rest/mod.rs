@@ -11,6 +11,7 @@ mod site;
 use crate::app::{ctx, set_ctx, App};
 use crate::http::{Req, Resp, UploadedFile};
 use crate::hooks;
+use base64::Engine;
 use serde_json::{json, Map, Value};
 
 
@@ -251,7 +252,20 @@ fn pick_fields(v: &Value, fields: &str) -> Value {
     }
 }
 
+/// Marks an Out whose data is base64 bytes to send as they are (plugins can't set it).
+const RAW_BODY: &str = "X-RP-Raw-Body";
+
 fn to_resp(o: Out) -> Resp {
+    if o.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(RAW_BODY)) {
+        use base64::Engine;
+        let bytes = o.data.as_str().and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok()).unwrap_or_default();
+        let ct = o.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.clone()).unwrap_or_else(|| "application/octet-stream".into());
+        let mut r = Resp::new(o.status, &ct, bytes).header("X-Content-Type-Options", "nosniff");
+        for (k, v) in o.headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("content-type") && !k.eq_ignore_ascii_case(RAW_BODY) && !k.eq_ignore_ascii_case("x-content-type-options")) {
+            r = r.header(k, v);
+        }
+        return r;
+    }
     // A route that sets a non-JSON Content-Type and returns a string (XML, text, CSV…) sends it as is.
     let ct = o.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.clone());
     if let (Some(ct), Some(body)) = (&ct, o.data.as_str()) {
@@ -350,13 +364,32 @@ fn route_request(app: &App, r: &RestReq) -> Result {
         return match app.plugins.call(app, &pr.source, "rest", route, &[args]) {
             Ok(reply) => {
                 let res = reply.result.unwrap_or(Value::Null);
-                let status = res.get("status").and_then(|s| s.as_u64()).unwrap_or(200) as u16;
-                let headers = res
+                let status = res.get("status").and_then(|s| s.as_u64()).filter(|s| (100..600).contains(s)).unwrap_or(200) as u16;
+                let mut headers: Vec<(String, String)> = res
                     .get("headers")
                     .and_then(|h| h.as_object())
                     // Plugins can't set cookies on the site's origin or break header framing.
-                    .map(|h| h.iter().filter(|(k, _)| !k.to_ascii_lowercase().starts_with("set-cookie") && !k.contains(['\r', '\n', ':'])).map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()).replace(['\r', '\n'], " "))).collect())
+                    .map(|h| h.iter().filter(|(k, _)| !k.to_ascii_lowercase().starts_with("set-cookie") && !k.eq_ignore_ascii_case(RAW_BODY) && !k.contains(['\r', '\n', ':'])).map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()).replace(['\r', '\n'], " "))).collect())
                     .unwrap_or_default();
+                // A file from the plugin's private folder, or bytes: sent as they are.
+                if let Some(o) = res.as_object().filter(|o| o.get("file").is_some_and(|f| f.is_string())) {
+                    return match crate::plugins::files::response(app, &pr.source, o, status) {
+                        Ok(resp) if resp.body.len() <= 50 << 20 => {
+                            let mut h: Vec<(String, String)> = resp.headers.clone();
+                            h.push((RAW_BODY.into(), "base64".into()));
+                            Ok(Out { status, data: json!(base64::engine::general_purpose::STANDARD.encode(&resp.body)), headers: h })
+                        }
+                        Ok(_) => Err(err(500, "rest_plugin_error", "Files over 50 MB are sent from a plugin page, not a REST route.")),
+                        Err(e) => Err(err(500, "rest_plugin_error", &e)),
+                    };
+                }
+                if let Some(b) = res.get("body_base64").and_then(|b| b.as_str()) {
+                    if base64::engine::general_purpose::STANDARD.decode(b.trim()).is_err() {
+                        return Err(err(500, "rest_plugin_error", "body_base64 isn't valid base64."));
+                    }
+                    headers.push((RAW_BODY.into(), "base64".into()));
+                    return Ok(Out { status, data: json!(b.trim()), headers });
+                }
                 Ok(Out { status, data: res.get("data").cloned().unwrap_or(Value::Null), headers })
             }
             Err(e) => Err(err(500, "rest_plugin_error", &e)),
