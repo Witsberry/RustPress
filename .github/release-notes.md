@@ -1,14 +1,40 @@
-## What's new in 0.1.3
+## What's new in 0.1.4
 
-**Pages stay cached.** Saving a setting to the value it already had emptied the whole page cache,
-and so did database updates that changed nothing. Themes and plugins often do that on every
-visit, so pages were rendered from scratch again and again (and sent as private, so a CDN
-couldn't keep them either). Now only real changes empty the cache, as in WordPress.
+**Plugins can do what WordPress plugins do.** Custom fields and meta boxes, roles and
+capabilities, rewrite rules, admin menus and settings pages, editor blocks with their own
+editing UI, templates for custom content types, scripts and styles, nonces and CSRF protection,
+WP_Query with meta and taxonomy queries, `$wpdb` and `dbDelta` for ported plugins, calls to other
+websites, dashboard and sidebar widgets — in all four SDKs (JavaScript, PHP, Python, Rust).
 
-**Settings › Speed** shows how often pages come from the cache and why they were re-rendered
-(which setting, table or plugin), and warns when the cache is emptied often. It also sets up a
-**cache server** (Redis, Valkey or Memcached): test the connection, save, and RustPress restarts
-on it without dropping requests.
+**Plugins build on each other.** A plugin or theme declares what it needs
+(`Requires Plugins: shop-core (>=1.2)`, `Requires RustPress: 0.1.4`); it isn't turned on until
+that's there, and what it needs can't be removed from under it. Plugins extend each other
+through hooks, as in WordPress, with rules on who may fire what.
+
+**Background jobs.** Work that is slow or may fail (calling a payment service, sending in bulk)
+runs in background workers with retries, growing pauses, and a breaker that rests a failing
+job. Several servers can share one database without running a job twice. WooCommerce's Action
+Scheduler functions work. Tools › Scheduled tasks shows failed jobs to retry or delete.
+
+**Private files for plugins** — invoices, paid downloads, exports — handed to visitors only after
+the plugin's own checks, and images or PDFs a plugin makes sent as they are.
+
+**The media library dialog** wherever an image or file is chosen: upload with progress, search,
+filter, and edit alt text.
+
+**Dashboard widgets** can be hidden and arranged by each user. **Clear cache** is in the admin
+toolbar and Settings › Speed.
+
+**AI agents** can use tools from other services through MCP (HeyGen, design and automation
+tools, your own systems), each call approved by you unless you allow it to run at once. AI apps
+connect to your site with scoped keys or OAuth (AI › Connections). Agents can read the web when
+you allow it, use attached files, draw icons and images, and gather requirements before building.
+
+**Built-in SEO**: descriptions, link previews, JSON-LD, robots.txt, `llms.txt` and Markdown
+versions of pages, plus a site icon made in every size from one image.
+
+**Security.** This release went through two security reviews; every finding is fixed (plugin SQL,
+CSRF, OAuth, hooks between plugins, job queue, file serving and more).
 
 ## Download
 
