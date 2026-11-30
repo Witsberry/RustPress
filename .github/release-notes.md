@@ -1,14 +1,18 @@
-## What's new in 0.1.5
+## What's new in 0.1.6
 
-**The page cache stays full on Tailwind themes.** On a theme with Tailwind CSS, the page cache
-could be emptied every minute or two with the reason "theme CSS rebuilt", even though nothing
-had changed, and each time Cloudflare's cache was purged too. The theme's CSS is now rebuilt only
-when its templates or CSS change, and the cache is emptied only when the built CSS is actually
-different. The server log says which file triggered each rebuild.
+**Agents can see the pages they build.** A new `screenshot_preview` tool renders a theme you're
+building in a headless browser and hands the agent the actual image, so it can judge layout,
+spacing, colour and overflow — and catch visual problems — instead of working from the HTML
+alone. It checks desktop and mobile widths before proposing a theme. Needs Chromium or Google
+Chrome on the server (or `RP_CHROME`); with no browser it falls back to the page's text and says
+so. Over MCP, the screenshot comes back as an image your client can view.
 
-**Agents and the MCP server can reuse media.** A new `list_media` tool lets the built-in AI
-agents and the `rp mcp` server search the media library and put an image, video or PDF that's
-already uploaded onto a page or into a theme, instead of uploading it again.
+**Lighter on tokens.** Screenshots are large and go stale the moment a page changes, so only the
+two most recent are kept in what's sent to the model; older ones become a one-line note and the
+agent re-shoots if it needs a fresh look. The stored conversation keeps everything.
+
+**Releases build faster.** Both macOS binaries are now built on a single Apple-silicon runner
+(it cross-compiles the Intel one), so a release no longer waits on two scarce macOS machines.
 
 ## Download
 
