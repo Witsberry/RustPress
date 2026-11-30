@@ -61,7 +61,9 @@ pub fn clip(s: &str, n: usize) -> String {
         return t;
     }
     let cut: String = t.chars().take(n).collect();
-    let cut = cut.rsplit_once(' ').map(|(a, _)| a.to_string()).unwrap_or(cut);
+    // A word that ends exactly at the limit stays; one cut in half goes.
+    let whole_word = t.chars().nth(n).is_some_and(|c| c == ' ');
+    let cut = if whole_word { cut } else { cut.rsplit_once(' ').map(|(a, _)| a.to_string()).unwrap_or(cut) };
     format!("{}…", cut.trim_end_matches([',', '.', ';', ':']))
 }
 
