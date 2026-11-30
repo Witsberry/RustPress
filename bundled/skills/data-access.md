@@ -22,7 +22,9 @@ a field returned that the visitor shouldn't see is a breach. Both are review fai
   WP_Query`, `get_posts`, `rp.queryPosts`). The core turns them into the right SQL for each
   database, with bound parameters, and numbers compare as numbers everywhere.
 - Never build SQL strings, dialect-specific functions (`GROUP_CONCAT`, `ILIKE`, `JSON_EXTRACT`) or
-  `$wpdb->query()` text in a plugin. If something can't be expressed with the API, say so and use
+  `$wpdb->query()` text in a new plugin. `$wpdb` exists for porting WordPress plugins unchanged: the
+  core checks each statement (own tables, content tables read-only, portable functions, bound
+  values), so ported code runs on every database; rewrite hot paths with the API when you can. If something can't be expressed with the API, say so and use
   `report_core_issue` with the use case instead of working around it.
 
 ## Fast queries

@@ -261,6 +261,11 @@ fn owned(app: &App, slug: &str, table: &str) -> Result<(String, Map<String, Valu
     }
 }
 
+/// A plugin's own table by its name: (physical name, (column, type) in order, without id).
+pub fn plugin_table(app: &App, slug: &str, table: &str) -> Option<(String, Vec<(String, String)>)> {
+    owned(app, slug, table).ok().map(|(full, cols)| (full, cols.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("text").to_string())).collect()))
+}
+
 fn sql_type(d: Dialect, ty: &str) -> &'static str {
     match (ty, d) {
         ("int" | "bool", _) => "BIGINT",

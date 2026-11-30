@@ -643,7 +643,7 @@ fn context(app: &App, l: &Loaded) -> Value {
     crate::visitor::remember_session(uid, &crate::app::session_token());
     json!({
         "plugin": l.info.slug,
-        "site": {"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "url": app.site_url("/"), "language": "en-US"},
+        "site": {"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "url": app.site_url("/"), "language": "en-US", "db_prefix": app.db.prefix},
         "user": {"id": uid, "roles": if uid > 0 { json!(app.user_roles(uid)) } else { json!([]) }},
         "is_admin": ctx().is_admin,
         "api": {"base": app.plugin_api_base(), "token": l.token},
@@ -1236,6 +1236,8 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         // Nonces for the plugin's own forms and AJAX (wp_create_nonce / wp_verify_nonce), always
         // namespaced to the plugin: it can't make the core's nonces or another plugin's.
         "redirect" => crate::visitor::redirect_op(app, op),
+        // $wpdb for ported WordPress code: checked SQL on the plugin's tables (see wpdb.rs).
+        "wpdb" => crate::wpdb::op(app, slug, &perms, op),
         // WP_Query: {"op": "query_posts", "args": {post_type, post_status, meta_query, tax_query,
         // orderby, posts_per_page, paged…}, "meta_keys": [...], "fields": "ids", "content": false}.
         "query_posts" => {
@@ -1409,7 +1411,7 @@ const BUNDLED_PLUGINS: &[(&str, &str)] = bundle!(
 );
 
 /// SDKs plugin authors include (the PHP one is prepended to PHP plugins automatically).
-const BUNDLED_SDK: &[(&str, &str)] = bundle!("sdk/php/wp-plugin.php", "sdk/js/wp-plugin.js", "sdk/python/wp_plugin.py", "sdk/rust/Cargo.toml", "sdk/rust/src/lib.rs", "sdk/PROTOCOL.md",);
+const BUNDLED_SDK: &[(&str, &str)] = bundle!("sdk/php/wp-plugin.php", "sdk/php/wp-admin/includes/upgrade.php", "sdk/php/wp-admin/includes/plugin.php", "sdk/php/wp-admin/includes/file.php", "sdk/php/wp-admin/includes/media.php", "sdk/php/wp-admin/includes/image.php", "sdk/php/wp-admin/includes/template.php", "sdk/php/wp-includes/pluggable.php", "sdk/php/wp-includes/class-wp-error.php", "sdk/js/wp-plugin.js", "sdk/python/wp_plugin.py", "sdk/rust/Cargo.toml", "sdk/rust/src/lib.rs", "sdk/PROTOCOL.md",);
 
 pub fn write_bundled_plugins(app: &App) {
     for (path, text) in BUNDLED_PLUGINS {

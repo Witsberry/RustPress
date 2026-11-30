@@ -52,6 +52,7 @@ webpki-roots = "0.26"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "ico"] }
 resvg = "0.45"
 htmd = "0.7.0"
+sqlparser = { version = "0.55", features = ["visitor"] }
 
 # The fully static Linux build (musl): musl's own allocator is slow with many threads.
 [target.'cfg(target_env = "musl")'.dependencies]

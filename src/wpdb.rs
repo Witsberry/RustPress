@@ -1,0 +1,562 @@
+//! `$wpdb` for WordPress plugins ported to RustPress: SQL from a plugin, checked and run safely.
+//!
+//! The statement is parsed (MySQL syntax, as WordPress plugins write it) and checked on the syntax
+//! tree, never as text:
+//!
+//! * one statement;
+//! * CREATE TABLE (dbDelta) makes or extends one of the plugin's own tables (`{prefix}name` →
+//!   the plugin table `name`, typed columns; an auto-increment primary key must be `id`);
+//! * SELECT, INSERT, UPDATE and DELETE on the plugin's own tables; SELECT (only) on the content
+//!   tables (posts, postmeta, terms, term_taxonomy, term_relationships, termmeta, comments,
+//!   commentmeta) with the `content:read` permission. Never users, usermeta or options;
+//!   `post_password` and commenters' emails and IP addresses are never read (`*` leaves them out);
+//! * only portable functions (COUNT, SUM, AVG, MIN, MAX, LOWER, UPPER, COALESCE/IFNULL, ABS,
+//!   ROUND, LENGTH, CONCAT; NOW()/CURDATE() are filled in by the core);
+//! * every string literal becomes a bound parameter, so the SQL that runs contains no text from
+//!   the plugin's values, and identifiers are written the way this database reads them.
+//!
+//! The same plugin code then runs on SQLite, MySQL and PostgreSQL. Values come back as strings,
+//! like WordPress's.
+
+use crate::app::App;
+use crate::db::{Dialect, Val};
+use serde_json::{json, Map, Value};
+use sqlparser::ast::{self, Expr, Ident, ObjectName, Query, SelectItem, SetExpr, Statement, TableFactor, Value as SqlValue};
+use sqlparser::dialect::MySqlDialect;
+use sqlparser::parser::Parser;
+use std::ops::ControlFlow;
+
+/// Content tables plugins may read, with the columns `*` stands for.
+const CORE_TABLES: &[(&str, &[&str])] = &[
+    ("posts", &["ID", "post_author", "post_date", "post_date_gmt", "post_content", "post_title", "post_excerpt", "post_status", "comment_status", "ping_status", "post_name", "post_modified", "post_modified_gmt", "post_parent", "guid", "menu_order", "post_type", "post_mime_type", "comment_count"]),
+    ("postmeta", &["meta_id", "post_id", "meta_key", "meta_value"]),
+    ("terms", &["term_id", "name", "slug", "term_group"]),
+    ("term_taxonomy", &["term_taxonomy_id", "term_id", "taxonomy", "description", "parent", "count"]),
+    ("term_relationships", &["object_id", "term_taxonomy_id", "term_order"]),
+    ("termmeta", &["meta_id", "term_id", "meta_key", "meta_value"]),
+    ("comments", &["comment_ID", "comment_post_ID", "comment_author", "comment_author_url", "comment_date", "comment_date_gmt", "comment_content", "comment_karma", "comment_approved", "comment_type", "comment_parent", "user_id"]),
+    ("commentmeta", &["meta_id", "comment_id", "meta_key", "meta_value"]),
+];
+
+/// The content tables' numeric columns.
+const CORE_NUMERIC: &[&str] = &["ID", "post_author", "post_parent", "menu_order", "comment_count", "meta_id", "post_id", "term_id", "term_group", "term_taxonomy_id", "parent", "count", "object_id", "term_order", "comment_ID", "comment_post_ID", "comment_karma", "comment_parent", "user_id", "comment_id"];
+
+/// Columns no plugin reads through SQL.
+const SECRET_COLUMNS: &[&str] = &["post_password", "comment_author_email", "comment_author_ip", "comment_agent", "user_pass", "user_activation_key", "user_email", "option_value"];
+
+const FUNCTIONS: &[&str] = &["count", "sum", "avg", "min", "max", "lower", "upper", "coalesce", "ifnull", "abs", "round", "length", "char_length", "concat", "now", "curdate", "current_date", "current_timestamp"];
+
+#[derive(Clone)]
+enum Owner {
+    /// The plugin's table: physical name, its columns (id first) and the numeric ones.
+    Plugin(String, Vec<String>, Vec<String>),
+    /// A content table: physical name and its readable columns.
+    Core(String, Vec<String>),
+}
+
+pub struct Outcome {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<String>>>,
+    pub rows_affected: u64,
+    pub insert_id: i64,
+}
+
+fn err<T>(m: impl Into<String>) -> Result<T, String> {
+    Err(m.into())
+}
+
+/// What a table name in the plugin's SQL refers to.
+fn resolve_table(app: &App, slug: &str, name: &str) -> Result<Owner, String> {
+    let prefix = app.db.prefix.clone();
+    let lower = name.to_ascii_lowercase();
+    // `wp_` is what ported code sometimes hard-codes; the site's prefix is what $wpdb->prefix says.
+    let logical = lower.strip_prefix(&prefix.to_ascii_lowercase()).or_else(|| lower.strip_prefix("wp_")).unwrap_or(&lower).to_string();
+    if let Some((t, cols)) = CORE_TABLES.iter().find(|(t, _)| *t == logical) {
+        return Ok(Owner::Core(app.db.t(t), cols.iter().map(|c| c.to_string()).collect()));
+    }
+    if ["users", "usermeta", "options", "sitemeta", "site", "blogs"].contains(&logical.as_str()) {
+        return err(format!("“{name}” can't be read or written with SQL. Use get_users / get_option / update_option instead."));
+    }
+    match crate::dbtools::plugin_table(app, slug, &logical) {
+        Some((full, cols)) => {
+            let numeric = std::iter::once("id".to_string()).chain(cols.iter().filter(|(_, t)| matches!(t.as_str(), "int" | "float" | "bool")).map(|(c, _)| c.clone())).collect();
+            Ok(Owner::Plugin(full, std::iter::once("id".to_string()).chain(cols.into_iter().map(|(c, _)| c)).collect(), numeric))
+        }
+        None => err(format!("There's no table “{name}” for this plugin. Create it first (dbDelta / CREATE TABLE {prefix}{logical} …).")),
+    }
+}
+
+/// Run one statement from the plugin.
+pub fn run(app: &App, slug: &str, perms: &Option<Vec<String>>, sql: &str) -> Result<Outcome, String> {
+    if sql.len() > 200_000 {
+        return err("The statement is too long.");
+    }
+    let mut stmts = Parser::parse_sql(&MySqlDialect {}, sql).map_err(|e| format!("SQL syntax error: {e}"))?;
+    if stmts.len() != 1 {
+        return err("Send one statement at a time.");
+    }
+    let stmt = stmts.remove(0);
+    match stmt {
+        Statement::CreateTable(ct) => create_table(app, slug, &ct),
+        Statement::AlterTable { .. } => err("Change a table by running its CREATE TABLE again with the new columns (dbDelta adds them)."),
+        Statement::Drop { .. } | Statement::Truncate { .. } => err("Plugin tables are removed by the core when the plugin's data is deleted (Tools › Database)."),
+        Statement::Query(_) | Statement::Insert(_) | Statement::Update { .. } | Statement::Delete(_) => run_dml(app, slug, perms, stmt),
+        _ => err("Only CREATE TABLE, SELECT, INSERT, UPDATE and DELETE are allowed."),
+    }
+}
+
+fn map_type(dt: &ast::DataType) -> Option<&'static str> {
+    let s = dt.to_string().to_ascii_lowercase();
+    let base = s.split(['(', ' ']).next().unwrap_or("");
+    Some(match base {
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "year" => "int",
+        "bool" | "boolean" | "bit" => "bool",
+        "decimal" | "numeric" | "float" | "double" | "real" => "float",
+        "char" | "varchar" | "enum" | "set" | "binary" | "varbinary" => "string",
+        "text" | "tinytext" | "mediumtext" | "longtext" | "blob" | "tinyblob" | "mediumblob" | "longblob" => "text",
+        "datetime" | "timestamp" | "date" | "time" => "datetime",
+        "json" => "json",
+        _ => return None,
+    })
+}
+
+fn create_table(app: &App, slug: &str, ct: &ast::CreateTable) -> Result<Outcome, String> {
+    let name = ct.name.0.last().map(|p| p.to_string().trim_matches(['`', '"']).to_string()).unwrap_or_default();
+    let prefix = app.db.prefix.to_ascii_lowercase();
+    let lower = name.to_ascii_lowercase();
+    let logical = lower.strip_prefix(&prefix).or_else(|| lower.strip_prefix("wp_")).unwrap_or(&lower).to_string();
+    let mut cols = Map::new();
+    for c in &ct.columns {
+        let cname = c.name.value.to_ascii_lowercase();
+        let auto = c.options.iter().any(|o| o.option.to_string().to_ascii_lowercase().contains("auto_increment"));
+        if cname == "id" {
+            continue; // every plugin table has `id`, the auto-increment key
+        }
+        if auto {
+            return err(format!("The auto-increment key must be called `id` (it is “{}”).", c.name.value));
+        }
+        let ty = map_type(&c.data_type).ok_or_else(|| format!("Column “{}”: type {} isn't supported (use INT, BIGINT, DECIMAL, VARCHAR, TEXT, DATETIME, JSON…).", c.name.value, c.data_type))?;
+        cols.insert(cname, json!(ty));
+    }
+    let mut indexes = Vec::new();
+    for k in &ct.constraints {
+        let text = k.to_string();
+        let names: Vec<String> = match k {
+            ast::TableConstraint::Index { columns, .. } => columns.iter().map(|c| c.value.to_ascii_lowercase()).collect(),
+            ast::TableConstraint::Unique { columns, .. } => columns.iter().map(|c| c.value.to_ascii_lowercase()).collect(),
+            ast::TableConstraint::PrimaryKey { columns, .. } => columns.iter().map(|c| c.value.to_ascii_lowercase()).collect(),
+            _ => {
+                let _ = text;
+                continue;
+            }
+        };
+        let names: Vec<String> = names.into_iter().filter(|c| c != "id").collect();
+        // Only indexable columns (text/json can't be): skip the rest rather than refuse the table.
+        let ok: Vec<String> = names.into_iter().filter(|c| cols.get(c).and_then(|t| t.as_str()).is_some_and(|t| !matches!(t, "text" | "json"))).collect();
+        if !ok.is_empty() {
+            indexes.push(json!(ok));
+        }
+    }
+    crate::dbtools::create_table(app, slug, &logical, &cols, &indexes)?;
+    Ok(Outcome { columns: vec![], rows: vec![], rows_affected: 0, insert_id: 0 })
+}
+
+/// The tables a statement names, with their aliases.
+fn collect_tables(stmt: &Statement) -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+    let _ = ast::visit_relations(stmt, |r: &ObjectName| {
+        out.push((r.0.last().map(|p| p.to_string()).unwrap_or_default().trim_matches(['`', '"']).to_string(), None));
+        ControlFlow::<()>::Continue(())
+    });
+    out
+}
+
+fn ident_name(i: &Ident) -> String {
+    i.value.clone()
+}
+
+fn run_dml(app: &App, slug: &str, perms: &Option<Vec<String>>, mut stmt: Statement) -> Result<Outcome, String> {
+    let read_only = matches!(stmt, Statement::Query(_));
+    // Resolve every table; content tables only for reading, with content:read.
+    let mut owners: Vec<(String, Owner)> = Vec::new();
+    for (name, _) in collect_tables(&stmt) {
+        if owners.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        let o = resolve_table(app, slug, &name)?;
+        if let Owner::Core(..) = o {
+            if !read_only {
+                return err(format!("“{name}” belongs to the core: change content with wp_insert_post, update_post_meta, wp_set_object_terms… instead of SQL."));
+            }
+            if !crate::plugins::permissions::has(perms, "content:read") {
+                return err(crate::plugins::permissions::denied(slug, "content:read", &format!("read “{name}” with SQL")));
+            }
+        }
+        owners.push((name, o));
+    }
+    let main_plugin_table = owners.iter().find_map(|(_, o)| if let Owner::Plugin(full, _, _) = o { Some(full.clone()) } else { None });
+    // Rename tables to their physical names.
+    let _ = ast::visit_relations_mut(&mut stmt, |r: &mut ObjectName| {
+        let n = r.0.last().map(|p| p.to_string()).unwrap_or_default().trim_matches(['`', '"']).to_string();
+        if let Some((_, o)) = owners.iter().find(|(x, _)| x.eq_ignore_ascii_case(&n)) {
+            let phys = match o {
+                Owner::Plugin(f, _, _) | Owner::Core(f, _) => f.clone(),
+            };
+            *r = ObjectName::from(vec![Ident::new(phys)]);
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    // Expressions: functions from the list, no secret columns, no variables; NOW() filled in.
+    let now = crate::util::mysql(&crate::util::now_local(app.gmt_offset()));
+    let today = now.get(0..10).unwrap_or("").to_string();
+    let mut problem: Option<String> = None;
+    let _ = ast::visit_expressions_mut(&mut stmt, |e: &mut Expr| {
+        match e {
+            Expr::Function(f) => {
+                let fname = f.name.to_string().to_ascii_lowercase();
+                if !FUNCTIONS.contains(&fname.as_str()) {
+                    problem = Some(format!("The function {}() isn't available; use one of {} (they work on every database).", f.name, FUNCTIONS.iter().take(13).map(|x| x.to_uppercase()).collect::<Vec<_>>().join(", ")));
+                    return ControlFlow::Break(());
+                }
+                match fname.as_str() {
+                    "now" | "current_timestamp" => *e = Expr::Value(SqlValue::SingleQuotedString(now.clone()).into()),
+                    "curdate" | "current_date" => *e = Expr::Value(SqlValue::SingleQuotedString(today.clone()).into()),
+                    "ifnull" => f.name = ObjectName::from(vec![Ident::new("COALESCE")]),
+                    _ => {}
+                }
+            }
+            Expr::Identifier(i) if SECRET_COLUMNS.contains(&i.value.to_ascii_lowercase().as_str()) => {
+                problem = Some(format!("The column {} isn't readable by plugins.", i.value));
+                return ControlFlow::Break(());
+            }
+            Expr::CompoundIdentifier(parts) if parts.last().is_some_and(|i| SECRET_COLUMNS.contains(&i.value.to_ascii_lowercase().as_str())) => {
+                problem = Some("That column isn't readable by plugins.".into());
+                return ControlFlow::Break(());
+            }
+            Expr::Value(v) => {
+                // MySQL's "double-quoted strings" are strings everywhere.
+                if let SqlValue::DoubleQuotedString(s) = &v.value {
+                    v.value = SqlValue::SingleQuotedString(s.clone());
+                }
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    });
+    if let Some(p) = problem {
+        return err(p);
+    }
+    if let Statement::Query(q) = &mut stmt {
+        expand_wildcards(q, &owners)?;
+    }
+    if let Statement::Insert(ins) = &stmt {
+        if ins.on.is_some() || ins.replace_into || ins.source.as_ref().is_some_and(|s| !matches!(*s.body, SetExpr::Values(_))) {
+            return err("Only INSERT … VALUES is allowed (no REPLACE, ON DUPLICATE KEY or INSERT … SELECT); $wpdb->replace() and update() cover the rest.");
+        }
+    }
+    // Identifiers as this database reads them (unquoted, except where they must be quoted).
+    let dialect = app.db.dialect.clone();
+    let _ = ast::visit_expressions_mut(&mut stmt, |e: &mut Expr| {
+        match e {
+            Expr::Identifier(i) => requote(i, &dialect),
+            Expr::CompoundIdentifier(parts) => parts.iter_mut().for_each(|i| requote(i, &dialect)),
+            _ => {}
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    // Column names outside expressions: SET targets, INSERT's column list.
+    match &mut stmt {
+        Statement::Update { assignments, .. } => {
+            for a in assignments.iter_mut() {
+                if let ast::AssignmentTarget::ColumnName(n) = &mut a.target {
+                    for part in n.0.iter_mut() {
+                        let ast::ObjectNamePart::Identifier(i) = part;
+                        requote(i, &dialect);
+                    }
+                }
+            }
+        }
+        Statement::Insert(ins) => ins.columns.iter_mut().for_each(|i| requote(i, &dialect)),
+        _ => {}
+    }
+    // DELETE … ORDER BY … LIMIT n is MySQL's; elsewhere it's the rows whose id is among the first n.
+    if let Statement::Delete(d) = &mut stmt {
+        if dialect != Dialect::Mysql && (d.limit.is_some() || !d.order_by.is_empty()) {
+            let table = main_plugin_table.clone().ok_or("DELETE needs one of the plugin's tables.")?;
+            let mut sub = format!("SELECT id FROM {table}");
+            if let Some(w) = &d.selection {
+                sub.push_str(&format!(" WHERE {w}"));
+            }
+            if !d.order_by.is_empty() {
+                sub.push_str(&format!(" ORDER BY {}", d.order_by.iter().map(|o| o.to_string()).collect::<Vec<_>>().join(", ")));
+            }
+            if let Some(l) = &d.limit {
+                sub.push_str(&format!(" LIMIT {l}"));
+            }
+            let parsed = Parser::parse_sql(&sqlparser::dialect::GenericDialect {}, &format!("SELECT 1 FROM t WHERE id IN (SELECT id FROM ({sub}) AS rp_ids)")).map_err(|e| e.to_string())?;
+            if let Some(Statement::Query(q)) = parsed.into_iter().next() {
+                if let SetExpr::Select(sel) = *q.body {
+                    d.selection = sel.selection;
+                }
+            }
+            d.limit = None;
+            d.order_by.clear();
+        }
+    }
+    // Quoted numbers for numeric columns become numbers ('99' into a DECIMAL column, ID = '5'):
+    // MySQL and SQLite convert them anyway, PostgreSQL needs it.
+    let reads_core = owners.iter().any(|(_, o)| matches!(o, Owner::Core(..)));
+    let mut numeric: Vec<String> = if reads_core { CORE_NUMERIC.iter().map(|c| c.to_ascii_lowercase()).collect() } else { Vec::new() };
+    for (_, o) in &owners {
+        if let Owner::Plugin(_, _, n) = o {
+            numeric.extend(n.iter().cloned());
+        }
+    }
+    coerce_numbers(&mut stmt, &numeric);
+    let columns = output_columns(&stmt);
+    let (text, params) = bind_strings(&stmt)?;
+    let db = &app.db;
+    if read_only {
+        let rows = db.try_rows(&text, &params)?;
+        let n = columns.len();
+        let out: Vec<Vec<Option<String>>> = rows.iter().take(10_000).map(|r| (0..n).map(|i| r.opt_str(i)).collect()).collect();
+        return Ok(Outcome { rows_affected: out.len() as u64, columns, rows: out, insert_id: 0 });
+    }
+    let is_insert = matches!(stmt, Statement::Insert(_));
+    let (affected, id) = if is_insert && dialect == Dialect::Postgres {
+        let rows = db.try_rows(&format!("{text} RETURNING id"), &params)?;
+        (rows.len() as u64, rows.last().map(|r| r.i64(0)).unwrap_or(0))
+    } else if is_insert {
+        let id = db.insert(&text, &params)?;
+        (1, id)
+    } else {
+        (db.execute(&text, &params)?, 0)
+    };
+    if let Some(t) = main_plugin_table {
+        crate::pagecache::content_changed_by(&format!("plugin {slug} wrote {t}"));
+    }
+    Ok(Outcome { columns: vec![], rows: vec![], rows_affected: affected, insert_id: id })
+}
+
+fn col_of(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Identifier(i) => Some(i.value.to_ascii_lowercase()),
+        Expr::CompoundIdentifier(p) => p.last().map(|i| i.value.to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
+/// A quoted number as a number literal (anything else is left as it is).
+fn to_number(e: &mut Expr) {
+    if let Expr::Value(v) = e {
+        if let SqlValue::SingleQuotedString(s) | SqlValue::DoubleQuotedString(s) = &v.value {
+            let t = s.trim();
+            if !t.is_empty() && t.len() < 40 && t.parse::<f64>().is_ok_and(|n| n.is_finite()) && !t.contains(['e', 'E', 'x', 'X', 'n', 'N', 'i', 'I']) {
+                v.value = SqlValue::Number(t.to_string(), false);
+            }
+        }
+    }
+}
+
+fn coerce_numbers(stmt: &mut Statement, numeric: &[String]) {
+    let is_num = |e: &Expr| col_of(e).is_some_and(|c| numeric.contains(&c));
+    match stmt {
+        Statement::Insert(ins) => {
+            let cols: Vec<String> = ins.columns.iter().map(|c| c.value.to_ascii_lowercase()).collect();
+            if let Some(src) = ins.source.as_mut() {
+                if let SetExpr::Values(vals) = src.body.as_mut() {
+                    for row in vals.rows.iter_mut() {
+                        for (k, e) in row.iter_mut().enumerate() {
+                            if cols.get(k).is_some_and(|c| numeric.contains(c)) {
+                                to_number(e);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Statement::Update { assignments, .. } => {
+            for a in assignments.iter_mut() {
+                if let ast::AssignmentTarget::ColumnName(n) = &a.target {
+                    if n.0.last().is_some_and(|p| numeric.contains(&p.to_string().trim_matches(['`', '"']).to_ascii_lowercase())) {
+                        to_number(&mut a.value);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let _ = ast::visit_expressions_mut(stmt, |e: &mut Expr| {
+        match e {
+            Expr::BinaryOp { left, op, right } if matches!(op, ast::BinaryOperator::Eq | ast::BinaryOperator::NotEq | ast::BinaryOperator::Lt | ast::BinaryOperator::LtEq | ast::BinaryOperator::Gt | ast::BinaryOperator::GtEq) => {
+                if is_num(left) {
+                    to_number(right);
+                } else if is_num(right) {
+                    to_number(left);
+                }
+            }
+            Expr::InList { expr, list, .. } if is_num(expr) => list.iter_mut().for_each(to_number),
+            Expr::Between { expr, low, high, .. } if is_num(expr) => {
+                to_number(low);
+                to_number(high);
+            }
+            _ => {}
+        }
+        ControlFlow::<()>::Continue(())
+    });
+}
+
+/// Quote an identifier only when this database needs it (anything but lower-case letters, digits
+/// and _ … or a word SQL reserves).
+fn requote(i: &mut Ident, d: &Dialect) {
+    let v = i.value.clone();
+    let plain = v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !v.chars().next().is_some_and(|c| c.is_ascii_digit());
+    const RESERVED: &[&str] = &["order", "group", "key", "index", "select", "from", "where", "user", "status", "type", "date", "time", "count", "value", "values", "table", "limit", "desc", "asc", "default", "check", "column", "references", "primary", "unique", "end", "case"];
+    // Mixed-case names (ID, comment_ID) are left unquoted: the core created them unquoted, so every
+    // database folds them the same way it does for the core's own queries.
+    i.quote_style = if plain && !RESERVED.contains(&v.to_ascii_lowercase().as_str()) {
+        None
+    } else {
+        Some(if *d == Dialect::Mysql { '`' } else { '"' })
+    };
+}
+
+/// `*` and `t.*` → the readable columns, so secret ones never come back and names are known.
+fn expand_wildcards(q: &mut Query, owners: &[(String, Owner)]) -> Result<(), String> {
+    fn select_of(body: &mut SetExpr) -> Vec<&mut ast::Select> {
+        match body {
+            SetExpr::Select(s) => vec![s.as_mut()],
+            SetExpr::SetOperation { left, right, .. } => {
+                let mut v = select_of(left);
+                v.extend(select_of(right));
+                v
+            }
+            SetExpr::Query(q) => select_of(&mut q.body),
+            _ => vec![],
+        }
+    }
+    for sel in select_of(&mut q.body) {
+        // alias or table name → its columns
+        let mut tables: Vec<(String, Vec<String>)> = Vec::new();
+        for twj in &sel.from {
+            let mut factors = vec![&twj.relation];
+            factors.extend(twj.joins.iter().map(|j| &j.relation));
+            for f in factors {
+                if let TableFactor::Table { name, alias, .. } = f {
+                    let n = name.0.last().map(|p| p.to_string()).unwrap_or_default();
+                    if let Some((_, o)) = owners.iter().find(|(_, o)| match o {
+                        Owner::Plugin(full, _, _) | Owner::Core(full, _) => full.eq_ignore_ascii_case(n.trim_matches(['`', '"'])),
+                    }) {
+                        let cols = match o {
+                            Owner::Plugin(_, c, _) | Owner::Core(_, c) => c.clone(),
+                        };
+                        tables.push((alias.as_ref().map(|a| a.name.value.clone()).unwrap_or(n.trim_matches(['`', '"']).to_string()), cols));
+                    }
+                }
+            }
+        }
+        let mut items = Vec::new();
+        for item in std::mem::take(&mut sel.projection) {
+            match item {
+                SelectItem::Wildcard(_) => {
+                    if tables.len() != 1 {
+                        return err("With several tables, name the columns (or use table.*) instead of *.");
+                    }
+                    let (alias, cols) = &tables[0];
+                    let qualify = sel.from.iter().any(|t| !t.joins.is_empty());
+                    for c in cols {
+                        items.push(SelectItem::UnnamedExpr(if qualify { Expr::CompoundIdentifier(vec![Ident::new(alias), Ident::new(c)]) } else { Expr::Identifier(Ident::new(c)) }));
+                    }
+                }
+                SelectItem::QualifiedWildcard(kind, _) => {
+                    let name = kind.to_string();
+                    let name = name.trim_matches(['`', '"']);
+                    let (alias, cols) = tables.iter().find(|(a, _)| a.eq_ignore_ascii_case(name)).ok_or_else(|| format!("Unknown table {name} in {name}.*"))?;
+                    for c in cols {
+                        items.push(SelectItem::UnnamedExpr(Expr::CompoundIdentifier(vec![Ident::new(alias), Ident::new(c)])));
+                    }
+                }
+                other => items.push(other),
+            }
+        }
+        sel.projection = items;
+    }
+    Ok(())
+}
+
+/// The names of a SELECT's columns, as WordPress's results use them.
+fn output_columns(stmt: &Statement) -> Vec<String> {
+    let Statement::Query(q) = stmt else { return vec![] };
+    let mut body = &*q.body;
+    loop {
+        match body {
+            SetExpr::Select(s) => {
+                return s
+                    .projection
+                    .iter()
+                    .map(|p| match p {
+                        SelectItem::ExprWithAlias { alias, .. } => ident_name(alias),
+                        SelectItem::UnnamedExpr(Expr::Identifier(i)) => ident_name(i),
+                        SelectItem::UnnamedExpr(Expr::CompoundIdentifier(parts)) => parts.last().map(ident_name).unwrap_or_default(),
+                        SelectItem::UnnamedExpr(e) => e.to_string(),
+                        other => other.to_string(),
+                    })
+                    .collect()
+            }
+            SetExpr::SetOperation { left, .. } => body = left,
+            SetExpr::Query(q) => body = &q.body,
+            _ => return vec![],
+        }
+    }
+}
+
+/// The statement's text with every string literal as a `?` parameter (in the order they appear).
+fn bind_strings(stmt: &Statement) -> Result<(String, Vec<Val>), String> {
+    let mut stmt = stmt.clone();
+    let mut params = Vec::new();
+    let _ = ast::visit_expressions_mut(&mut stmt, |e: &mut Expr| {
+        if let Expr::Value(v) = e {
+            let s = match &v.value {
+                SqlValue::SingleQuotedString(s) | SqlValue::DoubleQuotedString(s) | SqlValue::EscapedStringLiteral(s) | SqlValue::NationalStringLiteral(s) => Some(s.clone()),
+                _ => None,
+            };
+            if let Some(s) = s {
+                params.push(Val::Text(s));
+                v.value = SqlValue::Placeholder("?".into());
+            }
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    let text = stmt.to_string();
+    // The placeholders must be exactly the values, in order: count them in the text.
+    let marks = text.matches('?').count();
+    if marks != params.len() {
+        return err("This statement can't be run safely (unexpected ? in it); use $wpdb->prepare() placeholders for every value.");
+    }
+    Ok((text, params))
+}
+
+/// Host op: `{"op": "wpdb", "sql": "..."}` → `{"columns", "rows", "rows_affected", "insert_id"}`.
+pub fn op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Value {
+    match run(app, slug, perms, op["sql"].as_str().unwrap_or("")) {
+        Ok(o) => json!({"columns": o.columns, "rows": o.rows, "rows_affected": o.rows_affected, "insert_id": o.insert_id}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn binds_strings_in_order() {
+        let s = Parser::parse_sql(&MySqlDialect {}, "SELECT a FROM t WHERE b = 'x\\'y' AND c IN ('1', \"2\") ORDER BY a LIMIT 5, 10").unwrap().remove(0);
+        let (text, params) = bind_strings(&s).unwrap();
+        assert_eq!(params.len(), 3);
+        assert!(matches!(&params[0], Val::Text(v) if v == "x'y"));
+        assert!(text.contains("b = ?"), "{text}");
+        assert!(!text.contains("x'y"));
+        // A value that tries to close its quotes stays one value.
+        let s = Parser::parse_sql(&MySqlDialect {}, "SELECT a FROM t WHERE b = 'x\\\\'' OR 1=1 -- '").unwrap_or_default();
+        assert!(s.is_empty() || bind_strings(&s[0]).is_ok());
+    }
+}

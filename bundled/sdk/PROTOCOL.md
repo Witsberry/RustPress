@@ -213,6 +213,18 @@ id, name, rand, meta_value, meta_value_num, post__in), order. Published content 
 needs no permission; other statuses, non-public types and private (`_`) meta keys other than the
 plugin's own `_<slug>_…` need `content:read`.
 
+`{"op": "wpdb", "sql": "<one statement>"}` → `{"columns", "rows" (strings), "rows_affected",
+"insert_id"}` runs SQL from ported WordPress code (the PHP SDK's `$wpdb` and `dbDelta`). The core
+parses it (MySQL syntax) and allows: CREATE TABLE for the plugin's own tables (`{prefix}name`;
+an auto-increment key must be `id`; types become plugin-table types; running it again adds new
+columns, like dbDelta), SELECT/INSERT/UPDATE/DELETE on its own tables, SELECT on posts, postmeta,
+terms, term_taxonomy, term_relationships, termmeta, comments and commentmeta with `content:read`.
+Never users, usermeta, options, post_password or commenters' emails and IPs (`*` leaves them out).
+Functions: COUNT, SUM, AVG, MIN, MAX, LOWER, UPPER, COALESCE/IFNULL, ABS, ROUND, LENGTH,
+CHAR_LENGTH, CONCAT, NOW/CURDATE (filled in). Every string value is bound as a parameter;
+quoted numbers for numeric columns become numbers; `LIMIT a, b` and `DELETE … LIMIT` are
+rewritten for each database.
+
 `{"op": "redirect", "request", "url", "status": 302, "safe": false}` sends the visitor elsewhere
 when the request ends (any http(s) address, e.g. a payment page; `safe: true` only this site).
 
