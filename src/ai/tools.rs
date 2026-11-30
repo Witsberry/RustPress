@@ -212,6 +212,48 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Strin
     res
 }
 
+/// Was this address in the conversation from someone other than the agent: the owner's messages
+/// (there the site alone is enough), or exactly, in web search results and pages already fetched?
+fn url_known(app: &App, conversation: &str, url: &str) -> bool {
+    let Some(c) = crate::ai::agent::load(app, conversation) else { return false };
+    let Ok(parsed) = url::Url::parse(url) else { return false };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let host = parsed.host_str().unwrap_or("").trim_start_matches("www.").to_ascii_lowercase();
+    let exact = url.trim_end_matches('/');
+    let mut owner = String::new();
+    let mut seen = String::new();
+    for m in c["messages"].as_array().into_iter().flatten() {
+        match m["role"].as_str() {
+            Some("user") => owner.push_str(&m["text"].as_str().unwrap_or("").to_ascii_lowercase()),
+            Some("tool") => {
+                for r in m["results"].as_array().into_iter().flatten() {
+                    if matches!(r["name"].as_str(), Some("web_search" | "fetch_url")) && r["is_error"] != true {
+                        seen.push_str(r["content"].as_str().unwrap_or(""));
+                    }
+                }
+            }
+            Some("assistant") => {
+                // The provider's own web search and fetch results (not the agent's words).
+                for b in m["raw"].as_array().into_iter().flatten() {
+                    if b["type"].as_str().is_some_and(|t| t.ends_with("_tool_result")) {
+                        seen.push_str(&b.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+        owner.push('\n');
+    }
+    let host_named = !host.is_empty() && owner.match_indices(host.as_str()).any(|(i, _)| {
+        let before = owner[..i].chars().last();
+        let after = owner[i + host.len()..].chars().next();
+        !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '-') && !after.is_some_and(|ch| ch.is_alphanumeric() || ch == '-' || ch == '.' && owner[i + host.len() + 1..].starts_with(|x: char| x.is_alphanumeric()))
+    });
+    host_named || seen.contains(exact) || seen.contains(&exact.replace('&', "\\u0026"))
+}
+
 fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, String> {
     match name {
         "use_attachment" => {
@@ -236,6 +278,11 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             let url = args["url"].as_str().unwrap_or("").trim();
             if !(url.starts_with("https://") || url.starts_with("http://")) {
                 return Err("Give a full http(s) address.".into());
+            }
+            // Only addresses the owner gave or a search or page already showed: a page the agent
+            // read can't make it send this site's data out in an address it composes itself.
+            if !rc.conversation.is_empty() && !url_known(app, &rc.conversation, url) {
+                return Err("Only addresses from the owner's messages, search results or pages you already read can be fetched. Ask the owner for the address, or search for it.".into());
             }
             // Public addresses only (the same guard as plugins' network calls): no local or cloud-metadata hosts.
             let resp = crate::util::public_http(15).get(url).set("User-Agent", "RustPress-agent").call().map_err(|e| format!("Couldn't fetch it: {e}"))?;
@@ -759,7 +806,7 @@ Python (`import wp_plugin as wp`) has the same functions in snake_case (`wp.add_
 | public address | `registerPage('/path', (req) => html or {status, body, headers})` | `rp_register_page( '/path', $cb )` |
 | scripts and styles | `enqueueScript(handle, 'assets/app.js', {deps, version, strategy: 'defer', footer, where: 'front'/'admin'/'login'})`, `enqueueStyle(handle, src, {media, where})`, `localizeScript(handle, 'MyData', obj)`, `addInlineScript`, `addInlineStyle`; at load time = every page of `where`, inside `rp_enqueue_scripts` / `admin_enqueue_scripts` = that page only | `wp_enqueue_script( $h, plugins_url( 'js/app.js', __FILE__ ), $deps, $ver, array( 'in_footer' => true, 'strategy' => 'defer' ) )`, `wp_enqueue_style`, `wp_localize_script`, `wp_add_inline_script/style`, `wp_register_*`, `wp_dequeue_*`, inside `wp_enqueue_scripts` / `admin_enqueue_scripts` / `login_enqueue_scripts` |
 | the visitor's request | `request()` → `{method, path, get, cookies (only this plugin's), ip, user_agent, referer, https}` | `$_GET`, `$_COOKIE` (only this plugin's), `$_SERVER['REQUEST_METHOD' / 'REQUEST_URI' / 'REMOTE_ADDR' / 'HTTP_USER_AGENT']` |
-| a cookie (cart, session) | `await setCookie('cart', id, {maxAge: 3600})`, `getCookie('cart')`; stored as `rp_<slug>_cart`, so the visitor's pages are never shared by caches | `rp_setcookie( 'cart', $id, time() + 3600 )` (PHP's own `setcookie()` can't reach the browser) |
+| a cookie (cart, session) | `await setCookie('cart', id, {maxAge: 3600})`, `getCookie('cart')`; stored as `rp_<slug>__cart`, so the visitor's pages are never shared by caches | `rp_setcookie( 'cart', $id, time() + 3600 )` (PHP's own `setcookie()` can't reach the browser) |
 | a payment page or form that must accept posts from another site | the core refuses cross-site POST/PUT/PATCH/DELETE with the visitor's cookies (419); opt one address out: `registerPage('/checkout/return', cb, ['POST'], {csrf: false})`, `registerRestRoute(ns, route, {…, csrf: false})`, `csrfExceptAjax('my_action')`, then verify the gateway's signature yourself | `rp_register_page( $path, $cb, array( 'POST' ), array( 'csrf' => false ) )`, `'csrf' => false` in `register_rest_route`, `rp_csrf_except_ajax( 'my_action' )` |
 | forms and AJAX safely (nonces), redirects | `const n = await createNonce('save-cart')` into the form or script; on submit `if (!await verifyNonce(req.post._wpnonce, 'save-cart')) …`; `redirect('/thank-you/', 303)` (another site allowed, e.g. a payment page; `{safe: true}` only this site). Admin pages already get a nonce the core checks | `wp_nonce_field( 'save-cart' )`, `check_admin_referer( 'save-cart' )`, `wp_create_nonce`, `check_ajax_referer( 'save-cart' )` in `wp_ajax_*`, `wp_send_json_success/error`, `wp_redirect( $url ); exit;`, `wp_safe_redirect` |
 | run on every request (forms, redirects) | `addAction('init', fn)`, `wp_loaded`, `admin_init` (admin): every request, except pages served from the page cache | `add_action( 'init', … )`, `admin_init` |
