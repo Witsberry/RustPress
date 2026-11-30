@@ -72,6 +72,20 @@ Links to the site's own pages, posts, categories or media are never typed addres
   do ("Read the 2026 report", not "Click here"); one URL per piece of content.
 - Breadcrumbs as `<nav aria-label="Breadcrumb">` with an ordered list on deep pages.
 
+## Animation (when the owner wants motion)
+- If the owner only asks for "animations", choose the lightest thing that does the job:
+  1. **CSS first**: reusable keyframes and utility classes built on the motion tokens (durations,
+     easing) for fades, slides, reveals, hovers and loaders; `transform` and `opacity` only.
+  2. **Alpine.js** (already in the starter) for motion tied to state: `x-transition` for menus,
+     dialogs, accordions and tabs, `x-intersect` to reveal sections as they scroll into view.
+  3. **A library only when the owner names one** (GSAP, Motion, Lottie…) or the effect truly needs a
+     timeline, scroll-scrubbing or path morphing; say why before adding it. Install it as a theme
+     asset (no CDN at runtime), load it `defer` and only on the pages that use it, check its
+     licence, and record it in AGENTS.md.
+- Always: `@media (prefers-reduced-motion: reduce)` turns motion off (content still appears), no
+  layout shift, nothing that blocks reading or input, 150–400 ms for UI, nothing that loops forever
+  near text, no flashing more than 3 times a second.
+
 ## Icons and graphics
 - One icon set for the whole theme: the bundled Lucide set (find_icons, get_icon; ISC) or Tabler
   (MIT) / Heroicons (MIT), copied as inline SVG into a `parts/icons.html` macro (`viewBox="0 0 24 24"`, `stroke="currentColor"`, one stroke
