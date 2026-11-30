@@ -114,15 +114,66 @@ def block(name, **opts):
     return deco
 
 
-def rest_route(namespace, route, methods=("GET",)):
+def rest_route(namespace, route, methods=("GET",), csrf=True):
     def deco(fn):
-        _state["routes"].append({"namespace": namespace.strip("/"), "route": "/" + route.lstrip("/"), "methods": [m.upper() for m in methods], "cb": fn})
+        _state["routes"].append({"namespace": namespace.strip("/"), "route": "/" + route.lstrip("/"), "methods": [m.upper() for m in methods], "cb": fn, "csrf": csrf})
         return fn
     return deco
 
 
 def register_post_type(name, **args):
     _state["post_types"].append(dict({"name": name, "label": name.title() + "s"}, **args))
+
+
+def register_taxonomy(name, object_types, **args):
+    """A taxonomy (categories for your content type): register_taxonomy("product_cat", ["product"], label="Categories", hierarchical=True)."""
+    _state["taxonomies"].append(dict({"name": name, "label": name, "object_types": list(object_types) if not isinstance(object_types, str) else [object_types]}, **args))
+
+
+def _menu_page(slug, title, callback, capability="manage_options", menu_title="", parent="", top_level=False, icon="", position=None, fullscreen=False):
+    _state.setdefault("admin_pages", {})[slug] = {"slug": slug, "title": title, "menu_title": menu_title or title, "capability": capability, "parent": parent,
+                                                  "top_level": top_level, "icon": icon, "position": position, "fullscreen": fullscreen, "cb": callback}
+
+
+def add_menu_page(slug, title, callback, capability="manage_options", **opts):
+    """An admin screen: callback(req) returns HTML (req = {method, get, post}); under Plugins unless
+    parent= ("options-general.php", "edit.php?post_type=product", another page's slug, "none") or top_level=True."""
+    _menu_page(slug, title, callback, capability, **opts)
+
+
+def add_submenu_page(parent, slug, title, callback, capability="manage_options", **opts):
+    _menu_page(slug, title, callback, capability, parent=parent or "none", **opts)
+
+
+def add_settings_page(slug, title, sections, parent="options-general.php", capability="manage_options", description="", **opts):
+    """A settings screen the core draws, checks and saves: sections=[{"id", "title", "fields": [{"key": "<plugin>_x", "label", "type"…}]}]."""
+    _menu_page(slug, title, None, capability, parent=parent, **opts)
+    _state["admin_pages"][slug]["sections"] = list(sections)
+    _state["admin_pages"][slug]["description"] = description
+
+
+def register_page(path, callback, methods=("GET",), csrf=True):
+    """A public address at the site root: callback(req) returns HTML, or {"status", "body", "headers"}.
+    csrf=False accepts posts from other sites carrying the visitor's cookies (a payment page posting back)."""
+    _state.setdefault("pages", {})["/" + path.lstrip("/")] = {"cb": callback, "methods": [m.upper() for m in methods], "csrf": csrf}
+
+
+def csrf_except_ajax(action):
+    _state.setdefault("csrf_except_ajax", []).append(action)
+
+
+def register_ai_tool(name, description, callback, input_schema=None, risk="ask", ability="content"):
+    """A tool for the site's AI agents and MCP clients: callback(input, info) returns a string or JSON."""
+    _state.setdefault("ai_tools", {})[name] = {"description": description, "input_schema": input_schema or {"type": "object", "properties": {}},
+                                               "risk": risk, "ability": ability, "cb": callback}
+
+
+def on_activate(callback):
+    _state.setdefault("activate", []).append(callback)
+
+
+def on_deactivate(callback):
+    _state.setdefault("deactivate", []).append(callback)
 
 
 def esc_html(s):
@@ -364,6 +415,80 @@ def http(method, url, headers=None, body=None, timeout=15):
     return host({"op": "http", "method": method, "url": url, "headers": headers or {}, "body": body, "timeout": timeout})
 
 
+def delete_user_meta(user_id, key):
+    return _meta("delete_user_meta", "user_id", user_id, key)
+
+
+def delete_term_meta(term_id, key):
+    return _meta("delete_term_meta", "term_id", term_id, key)
+
+
+def delete_comment_meta(comment_id, key):
+    return _meta("delete_comment_meta", "comment_id", comment_id, key)
+
+
+def add_inline_style(handle, css):
+    a = _asset(handle, "", "style")
+    a["inline_after"] = [css]
+    a["inline_only"] = True
+    _push_asset(a)
+
+
+def get_role(role):
+    r = host({"op": "get_role", "role": role}) or {}
+    return r.get("value")
+
+
+class _Cache:
+    """Object cache (Redis/Valkey/Memcached when the site has one, else memory), per plugin and group."""
+
+    def get(self, key, group=""):
+        r = host({"op": "cache_get", "key": str(key), "group": group}) or {}
+        return r.get("value") if r.get("found") else None
+
+    def set(self, key, value, group="", ttl=0):
+        return host({"op": "cache_set", "key": str(key), "group": group, "value": value, "ttl": ttl})
+
+    def delete(self, key, group=""):
+        return host({"op": "cache_delete", "key": str(key), "group": group})
+
+    def incr(self, key, by=1, group=""):
+        return (host({"op": "cache_incr", "key": str(key), "group": group, "by": by}) or {}).get("value")
+
+    def flush_group(self, group):
+        return host({"op": "cache_flush_group", "group": group})
+
+
+class _Db:
+    """The plugin's own tables: typed columns (int, float, bool, string, text, datetime, json), `id` added,
+    values always bound. db.create_table("orders", {"status": "string", "total": "float"}, ["status"])."""
+
+    def create_table(self, table, columns, indexes=()):
+        return host({"op": "db_create_table", "table": table, "columns": columns, "indexes": list(indexes)})
+
+    def drop_table(self, table):
+        return host({"op": "db_drop_table", "table": table})
+
+    def insert(self, table, row, affects_pages=True):
+        return host({"op": "db_insert", "table": table, "row": row, "affects_pages": affects_pages})
+
+    def update(self, table, where, set, affects_pages=True):
+        return host({"op": "db_update", "table": table, "where": where, "set": set, "affects_pages": affects_pages})
+
+    def delete(self, table, where, affects_pages=True):
+        return host({"op": "db_delete", "table": table, "where": where, "affects_pages": affects_pages})
+
+    def count(self, table, where=None):
+        return host({"op": "db_count", "table": table, "where": where or {}})
+
+    def select(self, table, where=None, order_by=None, order=None, limit=None, offset=None):
+        return host({"op": "db_select", "table": table, "where": where or {}, "order_by": order_by, "order": order, "limit": limit, "offset": offset})
+
+
+cache = _Cache()
+db = _Db()
+
+
 def get_option(name):
     r = host({"op": "get_option", "name": name})
     return r and r.get("value")
@@ -385,7 +510,11 @@ def _describe():
             "blocks": [n for n in _state["blocks"] if n not in _state["block_types"]], "block_types": list(_state["block_types"].values()),
             "rewrite_rules": _state.get("rewrite_rules", []), "query_vars": _state.get("query_vars", []),
             "dashboard_widgets": [{k: v for k, v in w.items() if k != "cb"} for w in _state.get("dashboard_widgets", {}).values()],
-            "routes": [{"namespace": r["namespace"], "route": r["route"], "methods": r["methods"]} for r in _state["routes"]],
+            "admin_pages": [{k: v for k, v in p.items() if k != "cb"} for p in _state.get("admin_pages", {}).values()],
+            "pages": [{"path": path, "methods": p["methods"], "csrf": p["csrf"]} for path, p in _state.get("pages", {}).items()],
+            "ai_tools": [dict({k: v for k, v in t.items() if k != "cb"}, name=n) for n, t in _state.get("ai_tools", {}).items()],
+            "csrf_except_ajax": _state.get("csrf_except_ajax", []),
+            "routes": [{"namespace": r["namespace"], "route": r["route"], "methods": r["methods"], "csrf": r.get("csrf", True)} for r in _state["routes"]],
             "post_types": _state["post_types"], "taxonomies": _state["taxonomies"],
             "meta_boxes": _state.get("meta_boxes", []), "meta": _state.get("meta", []), "assets": _state.get("assets", [])}
 
@@ -438,7 +567,18 @@ def _handle(req):
                 params = dict(r.get("params") or {}, **m.groupdict())
                 return {"result": {"status": 200, "data": route["cb"](dict(r, params=params))}}
         return {"result": {"status": 404, "data": {"code": "rest_no_route"}}}
+    if kind == "admin_page":
+        p = _state.get("admin_pages", {}).get(hook)
+        return {"output": str(p["cb"](args[0] if args else {}))} if p and p.get("cb") else {"error": "unknown admin page"}
+    if kind == "page":
+        p = _state.get("pages", {}).get(hook)
+        return {"result": p["cb"](args[0] if args else {})} if p else {"error": "unknown page"}
+    if kind == "ai_tool":
+        t = _state.get("ai_tools", {}).get(hook)
+        return {"result": t["cb"](args[0] if args else {}, args[1] if len(args) > 1 else {})} if t else {"error": "unknown AI tool"}
     if kind in ("activate", "deactivate"):
+        for cb in _state.get(kind, []):
+            cb()
         return {"result": True}
     return {"error": "unknown request kind %s" % kind}
 
