@@ -595,6 +595,7 @@ category-{slug}, category, tag-{slug}, tag, taxonomy-{tax}-{term}, taxonomy, aut
 Other files (css, js, images, fonts) are served from the theme folder: use {{ theme_url }} (ends with /). Link scripts and styles by their plain names (`{{ theme_url }}css/app.css`, `{{ stylesheet_url }}`): RustPress serves them under content-hashed names (`app.3fa9c1d2e0.css`, cached for a year, renamed the moment the file changes), so never add `?ver=`, timestamps or your own cache-busting, and never inline big CSS to dodge caching.
 
 Context variables:
+SEO is built in: `{{ wp_head }}` prints the description, robots, canonical, Open Graph, Twitter cards and JSON-LD (Settings › SEO), and robots.txt, /llms.txt, /llms-full.txt and `/page.md` versions exist. Never add meta descriptions, OG tags, JSON-LD, robots or llms files to a theme. Use one h1 per page, headings in order, real links (`<a href>`) and buttons, `<main>`, `<nav aria-label>`, `<article>`, `<time datetime>`, and alt text, so search engines, screen readers and AI agents all read it right.
 - site: {name, description, home, lang, logo: {id, url, alt, width, height} or null (Settings › General › Site Logo: use it for the header logo instead of a theme option or a hard-coded file, with the site name as alt and fallback), icon: the 512 px site icon URL or null}; the favicon, Apple touch icon and web manifest are printed by `{{ head }}`, so never add your own; page_title; stylesheet_url; theme_url; body_class; year; generator
 - is: {home, front_page, single, page, singular, archive, search, 404, paged}
 - nav: [{title, url, current}] (home + top-level pages)
@@ -662,6 +663,7 @@ its WordPress function calls (the PHP SDK provides them), and REST paths like `/
 | content, users (the site's REST API) | `await api('GET', '/wp/v2/posts?per_page=3')` (needs the matching permission) | `rp_api( 'GET', '/wp/v2/posts?per_page=3' )` |
 | log, email, schedule | `log(msg, level)`, `await sendMail(to, subject, message)`, `scheduleEvent(ts, 'daily', hook)` | `rp_log`, `wp_mail`, `wp_schedule_event` |
 | AI tool | `registerAiTool(name, {description, inputSchema, risk}, cb)` | `rp_register_ai_tool` |
+| SEO and structured data (Product, Event, Recipe, FAQ…) | The core already prints the description, robots, Open Graph, Twitter cards and a JSON-LD `@graph` (WebSite, Organization/Person/LocalBusiness, WebPage, BlogPosting, BreadcrumbList) from Settings › SEO and each page's "Search & sharing" box. Add your nodes: `addFilter('rp_schema_graph', (graph, query) => query.post && query.post.type === 'product' ? [...graph, {'@type': 'Product', '@id': query.post.url + '#product', name, offers: {...}}] : graph, 10, 2)`; never print your own meta description, OG tags or a second JSON-LD block. An SEO plugin that replaces it all: `addFilter('rp_seo_output', () => false)`. `rp_llms_txt` filters /llms.txt | `add_filter( 'rp_schema_graph', $cb, 10, 2 )`, `add_filter( 'rp_seo_output', '__return_false' )` |
 
 Example (sandboxed JS): a tracking script in the footer for visitors, not for administrators or editors and not on
 404 pages, with a settings page.

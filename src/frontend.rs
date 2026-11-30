@@ -255,6 +255,13 @@ fn handle_page(app: &App, req: &Req) -> Resp {
     app.publish_due_posts();
     match req.path.as_str() {
         "/robots.txt" => return robots(app),
+        "/llms.txt" => return markdown_resp(crate::seo::llms_txt(app)),
+        "/llms-full.txt" => return markdown_resp(crate::seo::llms_full(app)),
+        p if p.ends_with(".md") => {
+            if let Some(r) = markdown_page(app, req) {
+                return r;
+            }
+        }
         "/sitemap.xml" => return crate::feed::sitemap_index(app),
         "/rp-comments" => return post_comment(app, req),
         "/favicon.ico" => return crate::siteicon::favicon(app),
@@ -896,14 +903,28 @@ fn post_comment(app: &App, req: &Req) -> Resp {
 }
 
 fn robots(app: &App) -> Resp {
-    let mut out = String::from("User-agent: *\n");
-    if app.opt("blog_public") == "0" {
-        out.push_str("Disallow: /\n");
-    } else {
-        out.push_str("Disallow: /rp-admin/\n\n");
-        out.push_str(&format!("Sitemap: {}\n", app.home_url("/sitemap.xml")));
-    }
+    let out = crate::seo::robots_txt(app);
     Resp::new(200, "text/plain; charset=UTF-8", hooks::filter_str(app, "robots_txt", &out, &[]))
+}
+
+fn markdown_resp(text: Option<String>) -> Resp {
+    match text {
+        Some(t) => Resp::new(200, "text/markdown; charset=UTF-8", t.into_bytes()).header("X-Robots-Tag", "noindex"),
+        None => Resp::new(404, "text/plain; charset=UTF-8", b"Not found".to_vec()),
+    }
+}
+
+/// `/about.md`: the page at `/about/` as Markdown, for AI agents (llms.txt links here).
+fn markdown_page(app: &App, req: &Req) -> Option<Resp> {
+    let stem = req.path.strip_suffix(".md")?;
+    if stem.is_empty() || stem == "/" || stem.starts_with("/rp-") || stem.starts_with("/wp-") {
+        return None;
+    }
+    let mut r = req.clone();
+    r.path = format!("{stem}/");
+    let Resolved { view: View::Single(p), .. } = resolve(app, &r) else { return None };
+    let ok = p.status == "publish" && p.password.is_empty() && !crate::util::truthy(&json!(app.post_meta(p.id, crate::seo::META_NOINDEX))) && app.registry.read().post_type(&p.post_type).is_some_and(|t| t.public) && crate::seo::settings(app)["llms"]["enabled"] != false;
+    Some(markdown_resp(ok.then(|| crate::seo::markdown_of(app, &p))))
 }
 
 /// The kind of listing, for hooks (home, category, tag, taxonomy, author, date, search, archive…).

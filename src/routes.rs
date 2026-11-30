@@ -46,6 +46,7 @@ const ADMIN_MAP: &[(&str, &str)] = &[
     ("options-mail.php", "settings/email"),
     ("options-headless.php", "settings/headless"),
     ("options-speed.php", "settings/speed"),
+    ("options-seo.php", "settings/seo"),
     ("update-core.php", "updates"),
     ("logs.php", "tools/logs"),
     ("database.php", "tools/database"),

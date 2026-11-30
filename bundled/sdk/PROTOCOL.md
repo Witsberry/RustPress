@@ -344,6 +344,15 @@ On purpose, plugins can't replace or rewrite other routes' API responses (`rest_
 `rest_post_dispatch`): that would let one plugin change what the admin sees, approvals included.
 Plugins add their own routes instead.
 
+## SEO hooks
+
+The core prints a description, robots rules, Open Graph and Twitter tags and one JSON-LD `@graph`
+per page (Settings › SEO). Filters: `rp_schema_graph` (the graph's node list and the query; add your
+`Product`, `Event`, `FAQPage`… nodes, linking `isPartOf`/`mainEntityOfPage` to `<url>#webpage` and
+`publisher` to `<home>#organization`), `rp_seo_output` (return false to print none of it, for an SEO
+plugin), `rp_llms_txt` (the /llms.txt text), `robots_txt` (the robots.txt text). Per-page overrides
+live in `_rp_seo_title`, `_rp_seo_description`, `_rp_seo_noindex` (core-only meta).
+
 ## Page cache hooks
 
 `rp_page_cacheable` (filter, bool, path): false keeps a page out of the cache. `rp_page_cache_key`

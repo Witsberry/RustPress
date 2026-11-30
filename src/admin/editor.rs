@@ -325,6 +325,11 @@ fn save(s: &Screen, id: i64) -> Resp {
     if f.has("page_template") {
         input.meta.push(("_wp_page_template".into(), f.str("page_template")));
     }
+    if f.has("rp_seo_present") {
+        input.meta.push((crate::seo::META_TITLE.into(), util::strip_tags(&f.str("rp_seo_title")).trim().chars().take(120).collect()));
+        input.meta.push((crate::seo::META_DESCRIPTION.into(), util::strip_tags(&f.str("rp_seo_description")).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect()));
+        input.meta.push((crate::seo::META_NOINDEX.into(), if f.has("rp_seo_noindex") { "1".into() } else { String::new() }));
+    }
     let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)).cloned().collect();
     for t in taxes {
         if t.hierarchical {
@@ -485,6 +490,16 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
             "<div class=\"postbox\"><h2 class=\"hndle\">Discussion</h2><div class=\"inside\"><label style=\"font-weight:400\"><input type=\"checkbox\" name=\"comment_status\" value=\"open\"{}> Allow comments</label><label style=\"font-weight:400\"><input type=\"checkbox\" name=\"ping_status\" value=\"open\"{}> Allow pingbacks &amp; trackbacks</label></div></div>",
             if p.comment_status == "open" { " checked" } else { "" },
             if p.ping_status == "open" { " checked" } else { "" }
+        ));
+    }
+    // Search & sharing: this page's title and description in search results and links, and whether
+    // search engines may list it.
+    if pt.public && crate::seo::enabled(app) {
+        side.push_str(&format!(
+            "<div class=\"postbox\"><h2 class=\"hndle\">Search &amp; sharing</h2><div class=\"inside\" x-data=\"{{ d: {} }}\"><input type=\"hidden\" name=\"rp_seo_present\" value=\"1\"><label for=\"rp_seo_title\">Title in search results</label><input type=\"text\" name=\"rp_seo_title\" id=\"rp_seo_title\" value=\"{}\" placeholder=\"The page title\" maxlength=\"120\" style=\"width:100%\"><label for=\"rp_seo_description\">Description</label><textarea name=\"rp_seo_description\" id=\"rp_seo_description\" rows=\"3\" maxlength=\"300\" style=\"width:100%\" x-model=\"d\" placeholder=\"From the excerpt or the first words\"></textarea><p class=\"description\" :style=\"d.length > 160 ? 'color:#b32d2e' : ''\"><span x-text=\"d.length\"></span>/160 characters (search engines show about 160)</p><label style=\"font-weight:400\"><input type=\"checkbox\" name=\"rp_seo_noindex\" value=\"1\"{}> Hide from search engines</label></div></div>",
+            esc_attr(&serde_json::to_string(&app.post_meta(id, crate::seo::META_DESCRIPTION)).unwrap_or_default()),
+            esc_attr(&app.post_meta(id, crate::seo::META_TITLE)),
+            if crate::util::truthy(&json!(app.post_meta(id, crate::seo::META_NOINDEX))) { " checked" } else { "" }
         ));
     }
     if id > 0 {
