@@ -124,3 +124,4 @@ Links to the site's own pages, posts, categories or media are never typed addres
 ## Deliver
 - AGENTS.md lists every option and which template uses it.
 - preview_theme the home page, a post, a page, search and 404; check_project; then propose_install.
+- screenshot_preview the key pages (desktop and ~390px mobile) and actually look: spacing, hierarchy, overflow, contrast, broken images. Fix what looks off before proposing. (Falls back to text when the server has no browser.)

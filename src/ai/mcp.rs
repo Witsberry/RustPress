@@ -64,7 +64,15 @@ pub fn handle(app: &App, rc: &RunCtx, req: &Value) -> Option<Value> {
             let name = req.pointer("/params/name").and_then(|n| n.as_str()).unwrap_or("");
             let args = req.pointer("/params/arguments").cloned().unwrap_or(json!({}));
             match tools::execute(app, &rc, name, &args) {
-                Ok(t) => Ok(json!({"content": [{"type": "text", "text": t}], "isError": false})),
+                Ok(o) => {
+                    let mut content = vec![json!({"type": "text", "text": o.text})];
+                    if let Some(img) = o.image {
+                        // MCP image content: the client (a vision model) can look at it.
+                        use base64::Engine;
+                        content.push(json!({"type": "image", "data": base64::engine::general_purpose::STANDARD.encode(&img.bytes), "mimeType": img.mime}));
+                    }
+                    Ok(json!({"content": content, "isError": false}))
+                }
                 Err(e) => Ok(json!({"content": [{"type": "text", "text": e}], "isError": true})),
             }
         }

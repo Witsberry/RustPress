@@ -27,6 +27,25 @@ pub struct RunCtx {
     pub conversation: String,
 }
 
+/// An image a tool hands back for a vision model to look at (e.g. a page screenshot).
+pub struct Shot {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+/// What a tool returns: text for the model, and optionally an image to show it.
+#[derive(Default)]
+pub struct Output {
+    pub text: String,
+    pub image: Option<Shot>,
+}
+
+impl Output {
+    pub fn text(t: impl Into<String>) -> Self {
+        Output { text: t.into(), image: None }
+    }
+}
+
 fn obj(props: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": props, "required": required})
 }
@@ -68,6 +87,7 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "write_file", ability: "code", risk: "draft", description: "Create or replace a text file in a workspace project (whole content).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "string"}}), &["project", "path", "content"]) },
         Tool { name: "delete_file", ability: "code", risk: "draft", description: "Delete a file in a workspace project.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}}), &["project", "path"]) },
         Tool { name: "preview_theme", ability: "code", risk: "read", description: "Check a workspace theme renders, and get a private preview link for the owner (only administrators see the preview).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string", "description": "Page to render, e.g. / or /hello-world/"}}), &["project"]) },
+        Tool { name: "screenshot_preview", ability: "code", risk: "read", description: "Render a workspace theme page in a headless browser and look at it as an image — so you can see the real layout, spacing, colours and any overflow, not just the HTML. Use it to check a design and catch visual problems before propose_install. Needs a browser on the server; if there's none it falls back to the HTML text and says so. Returns the top of the page (a tall viewport); give a width for mobile (e.g. 390) or desktop (default 1280).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string", "description": "Page to render, e.g. / or /hello-world/"}, "width": {"type": "integer", "description": "viewport width in pixels; default 1280, use ~390 for mobile"}}), &["project"]) },
         Tool { name: "create_draft", ability: "content", risk: "draft", description: "Create a new post or page as a draft (block markup or HTML). The owner publishes it.", schema: || obj(json!({"type": {"type": "string", "enum": ["post", "page"]}, "title": {"type": "string"}, "content": {"type": "string"}, "excerpt": {"type": "string"}}), &["title", "content"]) },
         Tool { name: "propose_content_update", ability: "content", risk: "ask", description: "Propose changes to an existing post or page. The owner reviews the diff and approves.", schema: || obj(json!({"id": {"type": "integer"}, "title": {"type": "string"}, "content": {"type": "string"}, "excerpt": {"type": "string"}, "reason": {"type": "string"}}), &["id", "reason"]) },
         Tool { name: "propose_publish", ability: "content", risk: "ask", description: "Ask the owner to publish a draft.", schema: || obj(json!({"id": {"type": "integer"}, "reason": {"type": "string"}}), &["id"]) },
@@ -77,7 +97,7 @@ pub fn all() -> Vec<Tool> {
 }
 
 /// Read-only tools the “review” ability (Security Reviewer, QA Tester) gets.
-const REVIEW_TOOLS: &[&str] = &["list_projects", "list_files", "read_file", "check_project", "list_installed_files", "read_installed_file", "list_imports", "list_import_files", "read_import_file", "preview_theme"];
+const REVIEW_TOOLS: &[&str] = &["list_projects", "list_files", "read_file", "check_project", "list_installed_files", "read_installed_file", "list_imports", "list_import_files", "read_import_file", "preview_theme", "screenshot_preview"];
 
 fn allowed(t: &Tool, abilities: &[String]) -> bool {
     t.ability == "*" || abilities.iter().any(|a| a == t.ability) || (abilities.iter().any(|a| a == "review") && REVIEW_TOOLS.contains(&t.name))
@@ -259,14 +279,55 @@ fn save_media_from_url(app: &App, rc: &RunCtx, args: &Value) -> Result<String, S
     Ok(format!("Saved to the media library: ID {id}, {link}"))
 }
 
+/// Render a workspace theme page and photograph it in a headless browser, so the model sees the
+/// real layout. Falls back to a text description when there's no browser on the server.
+fn screenshot_preview(app: &App, _rc: &RunCtx, args: &Value) -> Result<Output, String> {
+    let project = a_str(args, "project");
+    let d = workspace::project_dir(app, &project)?;
+    if workspace::project_kind(&d) != "theme" {
+        return Err("That project is not a theme (style.css needs a “Theme Name:” header).".into());
+    }
+    let path = a_str(args, "path");
+    let path = if path.is_empty() { "/".to_string() } else { path };
+    if crate::tailwind::input(&d).is_some() {
+        crate::tailwind::build(app, &d).map_err(|e| format!("The theme's Tailwind CSS failed to build: {e}"))?;
+    }
+    let (status, html) = crate::themes::with_preview(&project, || crate::frontend::render_path(app, &path)).map_err(|e| format!("The theme failed to render {path}: {e}"))?;
+    let link = app.admin_url(&format!("ai/preview?project={project}"));
+
+    if !crate::ai::shots::available() {
+        // No browser: give what preview_theme would, and say why there's no picture.
+        let text = crate::util::strip_tags(&html);
+        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(1500).collect();
+        return Ok(Output::text(format!(
+            "No headless browser on the server, so no screenshot. Install Chromium or Google Chrome (or set RP_CHROME) to see pages. Rendered {path} with status {status}. Visible text starts: {text}\nPreview link for the owner: {link}"
+        )));
+    }
+
+    let width = args.get("width").and_then(|v| v.as_u64()).unwrap_or(1280) as u32;
+    let height = if width < 600 { 2400 } else { 1800 };
+    match crate::ai::shots::capture(&html, width, height) {
+        Ok(jpeg) => Ok(Output {
+            text: format!("Screenshot of {path} at {width}px wide (status {status}). This is the top of the page; render a specific sub-page to see more. Preview link for the owner: {link}"),
+            image: Some(Shot { mime: "image/jpeg".into(), bytes: jpeg }),
+        }),
+        Err(e) => {
+            // The browser failed: don't fail the tool, fall back to the HTML text.
+            let text = crate::util::strip_tags(&html);
+            let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(1200).collect();
+            Ok(Output::text(format!("Couldn't take a screenshot ({e}). Rendered {path} with status {status}. Visible text starts: {text}\nPreview link for the owner: {link}")))
+        }
+    }
+}
+
 fn a_str(args: &Value, k: &str) -> String {
     args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string()
 }
 
-/// Run a tool for an agent. Returns text for the model (errors are returned as `Err`).
-pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, String> {
+/// Run a tool for an agent. Returns text (and sometimes an image) for the model; errors are `Err`.
+pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Output, String> {
     if name.starts_with("mcp__") {
-        return run_external_tool(app, rc, name, args);
+        return run_external_tool(app, rc, name, args).map(Output::text);
     }
     let Some(tool) = all().into_iter().find(|t| t.name == name) else {
         // A tool from a plugin?
@@ -280,7 +341,7 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Strin
         }
         let res = run_plugin_tool(app, rc, &t, args);
         audit(app, json!({"event": "tool", "tool": name, "plugin": t.source, "risk": t.risk, "agent": rc.agent, "user": rc.user, "conversation": rc.conversation, "args": args.to_string().chars().take(2000).collect::<String>(), "ok": res.is_ok(), "error": res.as_ref().err()}));
-        return res;
+        return res.map(Output::text);
     };
     if !allowed(&tool, &rc.abilities) {
         return Err(format!("This agent is not allowed to use {name} (needs the “{}” ability).", tool.ability));
@@ -290,7 +351,8 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Strin
     if !app.current_user_can("manage_options") {
         return Err("Only administrators can run agents.".into());
     }
-    let res = run(app, rc, name, args);
+    // The screenshot tool is the one that can hand back an image; the rest return text.
+    let res = if name == "screenshot_preview" { screenshot_preview(app, rc, args) } else { run(app, rc, name, args).map(Output::text) };
     let shown_args = {
         let mut a = args.clone();
         if let Some(c) = a.get_mut("content") {

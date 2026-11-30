@@ -21,6 +21,7 @@ pub mod mcp_client;
 pub mod providers;
 pub mod rest;
 pub mod schedule;
+pub mod shots;
 pub mod skills;
 pub mod tools;
 pub mod wasm_build;

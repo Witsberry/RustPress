@@ -8,6 +8,7 @@
 
 use crate::ai::{self, providers, tools, Agent};
 use crate::app::{App, AppRef};
+use base64::Engine;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -733,9 +734,9 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
             let name = call["name"].as_str().unwrap_or("");
             set_activity(app, id, &describe_call(name, &call["args"]));
             let res = if stop.load(Ordering::SeqCst) { Err("Stopped by the owner.".to_string()) } else { tools::execute(app, &ctx, name, &call["args"]) };
-            let (content, is_error) = match res {
-                Ok(t) => (t, false),
-                Err(e) => (e, true),
+            let (content, is_error, image) = match res {
+                Ok(o) => (o.text, false, o.image),
+                Err(e) => (e, true, None),
             };
             // Huge results are resent every turn; keep the start and say so.
             let content = if content.len() > 60_000 {
@@ -751,7 +752,12 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
             if !is_error {
                 change_event(app, id, &content);
             }
-            results.push(json!({"id": call["id"], "name": name, "content": content, "is_error": is_error}));
+            let mut result = json!({"id": call["id"], "name": name, "content": content, "is_error": is_error});
+            if let Some(img) = image {
+                // Carried back to a vision model as an image block (providers that can show it).
+                result["image"] = json!({"mime": img.mime, "data": base64::engine::general_purpose::STANDARD.encode(&img.bytes)});
+            }
+            results.push(result);
         }
         let asked = results.iter().any(|r| r["content"].as_str().is_some_and(|t| t.starts_with(QUESTION_MARK)));
         update(app, id, |c| {

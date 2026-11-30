@@ -566,6 +566,7 @@ None of these are needed for a normal site. Install them only for what you use:
 | plugins written in JavaScript | nothing for sandboxed plugins (`"runtime": "js"`, the default agents use); `node` 18 or later for Node services (`"runtime": "http"`) |
 | plugins written in Python | `python3` |
 | Tailwind themes (the AI theme builder) | nothing: the Tailwind tool is downloaded once and checked. Offline servers: install `tailwindcss` yourself or set `RP_TAILWIND` |
+| agents seeing rendered pages (`screenshot_preview`) | optional: Chromium or Google Chrome on the server (`sudo apt install chromium`), or set `RP_CHROME` to its path. Without it, previews fall back to the page's HTML/text |
 | AI agents through Claude Code or Gemini CLI | that program, logged in as the user RustPress runs as. They run with only RustPress's tools (no shell or file access) and none of the server's environment. Codex CLI is not offered: it always keeps a shell that could read the site's secrets; use the OpenAI provider instead |
 
 | building Rust → WebAssembly plugins on the server (AI agents, `rp plugin build`) | Rust for the user RustPress runs as: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh`, then `rustup target add wasm32-unknown-unknown` (about 1 GB), and the bubblewrap sandbox (`sudo apt install bubblewrap`); builds are refused without it |
@@ -737,6 +738,7 @@ variables override it:
 | `RP_SAFE_MODE=1` | safe mode |
 | `RP_PHP` | PHP program for plugins |
 | `RP_TAILWIND` | path to a `tailwindcss` program |
+| `RP_CHROME` | path to a Chromium/Chrome/Edge program, for agent `screenshot_preview` |
 | `RP_PHP_PER_CALL=1` | start PHP for every plugin call instead of keeping it running |
 | `RP_UPDATE_API`, `RP_UPDATE_REPO` | where update checks look (default: GitHub, `Witsberry/RustPress`) |
 

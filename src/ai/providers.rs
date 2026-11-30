@@ -300,7 +300,19 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .map(|r| json!({"type": "tool_result", "tool_use_id": r["id"], "content": r["content"].as_str().unwrap_or(""), "is_error": r["is_error"].as_bool().unwrap_or(false)}))
+                    .map(|r| {
+                        let text = r["content"].as_str().unwrap_or("");
+                        let is_error = r["is_error"].as_bool().unwrap_or(false);
+                        // A tool that returned an image (e.g. a screenshot): show it to the model.
+                        if let Some(img) = r.get("image").filter(|v| v.is_object()) {
+                            json!({"type": "tool_result", "tool_use_id": r["id"], "is_error": is_error, "content": [
+                                {"type": "text", "text": text},
+                                {"type": "image", "source": {"type": "base64", "media_type": img["mime"], "data": img["data"]}},
+                            ]})
+                        } else {
+                            json!({"type": "tool_result", "tool_use_id": r["id"], "content": text, "is_error": is_error})
+                        }
+                    })
                     .collect();
                 messages.push(json!({"role": "user", "content": content}));
             }
@@ -435,7 +447,10 @@ fn openai(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
             }
             Some("tool") => {
                 for r in m["results"].as_array().into_iter().flatten() {
-                    let content = if r["is_error"].as_bool().unwrap_or(false) { format!("ERROR: {}", r["content"].as_str().unwrap_or("")) } else { r["content"].as_str().unwrap_or("").to_string() };
+                    let mut content = if r["is_error"].as_bool().unwrap_or(false) { format!("ERROR: {}", r["content"].as_str().unwrap_or("")) } else { r["content"].as_str().unwrap_or("").to_string() };
+                    if r.get("image").is_some_and(|v| v.is_object()) {
+                        content.push_str("\n(An image was captured but this model can't view images; rely on the text.)");
+                    }
                     messages.push(json!({"role": "tool", "tool_call_id": r["id"], "content": content}));
                 }
             }
@@ -527,7 +542,18 @@ fn gemini(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
                 }
             }
             Some("tool") => {
-                let parts: Vec<Value> = m["results"].as_array().into_iter().flatten().map(|r| json!({"functionResponse": {"name": r["name"], "response": {"result": r["content"], "is_error": r["is_error"]}}})).collect();
+                let parts: Vec<Value> = m["results"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|r| {
+                        let mut text = r["content"].as_str().unwrap_or("").to_string();
+                        if r.get("image").is_some_and(|v| v.is_object()) {
+                            text.push_str("\n(An image was captured but can't be shown here; rely on the text.)");
+                        }
+                        json!({"functionResponse": {"name": r["name"], "response": {"result": text, "is_error": r["is_error"]}}})
+                    })
+                    .collect();
                 contents.push(json!({"role": "user", "parts": parts}));
             }
             _ => {}
