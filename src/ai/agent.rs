@@ -113,6 +113,7 @@ pub fn unread_chats(app: &App, user: i64) -> usize {
 
 pub fn delete(app: &App, id: &str) {
     cancel(id);
+    ai::attachments::forget(app, id);
     if let Some(p) = path(app, id) {
         let _ = std::fs::remove_file(p);
     }
@@ -194,10 +195,17 @@ pub fn cancel(id: &str) -> bool {
 
 /// Send a message and start the agent in the background.
 pub fn send(app: &AppRef, id: &str, user: i64, text: &str) -> Result<(), String> {
+    send_with(app, id, user, text, &Value::Null)
+}
+
+/// A message with files attached (see attachments.rs).
+pub fn send_with(app: &AppRef, id: &str, user: i64, text: &str, attachments: &Value) -> Result<(), String> {
     if crate::cgi::is_plain() {
         return Err("AI agents need RustPress to keep running, and on this host it runs as plain CGI (a new program for every request), so a chat would stop as soon as the page loads. Run RustPress with FastCGI or `rp serve`, or build with the agents on your own computer and import the result here (Plugins/Themes › Upload). See HOSTING.md › Shared hosting.".into());
     }
+    let atts = ai::attachments::checked(app, id, attachments);
     let text = text.trim();
+    let text = if text.is_empty() && !atts.is_empty() { "(see the attached files)" } else { text };
     if text.is_empty() {
         return Err("Write a message first.".into());
     }
@@ -225,9 +233,13 @@ pub fn send(app: &AppRef, id: &str, user: i64, text: &str) -> Result<(), String>
         let full = if notes.is_empty() { text.to_string() } else { format!("[Updates since your last turn]\n{}\n\n{text}", notes.join("\n")) };
         c["notes"] = json!([]);
         if let Some(m) = c["messages"].as_array_mut() {
-            m.push(json!({"role": "user", "text": full}));
+            let mut msg = json!({"role": "user", "text": full});
+            if !atts.is_empty() {
+                msg["attachments"] = json!(atts);
+            }
+            m.push(msg);
         }
-        push_event(c, "user", text, json!({}));
+        push_event(c, "user", text, json!({"attachments": atts.iter().map(|a| a["name"].clone()).collect::<Vec<_>>()}));
         if c["title"] == "New chat" {
             c["title"] = json!(text.chars().take(60).collect::<String>());
         }
@@ -679,6 +691,7 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
             event(app, id, "status", &format!("Could not compact the conversation: {e}"), json!({}));
         }
         let msgs = load(app, id).and_then(|c| c["messages"].as_array().cloned()).unwrap_or_default();
+        let msgs = ai::attachments::expand(app, id, msgs, false);
         set_activity(app, id, &format!("Thinking… ({})", if agent.model.is_empty() { p.name.as_str() } else { agent.model.as_str() }));
         let mut draft = Draft::new(app, id);
         let reply = match providers::chat(&p, &agent.model, &agent.effort, &system, &msgs, &defs, &mut |t, thinking| if thinking { draft.think(t) } else { draft.push(t) }) {
@@ -902,7 +915,8 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
     };
     let bin = if p.command.trim().is_empty() { ai::which(bin_name).ok_or(format!("The `{bin_name}` command was not found on this server. Install {label} and log in, or set its path on the provider."))? } else { p.command.trim().to_string() };
     let conv = load(app, id).ok_or("No such conversation.")?;
-    let prompt = conv["messages"].as_array().and_then(|m| m.last()).and_then(|m| m["text"].as_str()).unwrap_or("").to_string();
+    let last = conv["messages"].as_array().and_then(|m| m.last()).cloned().map(|m| ai::attachments::expand(app, id, vec![m], true).remove(0)).unwrap_or(Value::Null);
+    let prompt = last["text"].as_str().unwrap_or("").to_string();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mcp_args: Vec<String> = vec!["mcp".into(), "--root".into(), app.cfg.root.to_string_lossy().to_string(), "--conversation".into(), id.to_string()];
     let ws = ai::workspace::root(app);

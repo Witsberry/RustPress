@@ -260,7 +260,23 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
     let mut messages = Vec::new();
     for m in msgs {
         match m["role"].as_str() {
-            Some("user") => messages.push(json!({"role": "user", "content": m["text"].as_str().unwrap_or("")})),
+            Some("user") => {
+                let parts = m["parts"].as_array().cloned().unwrap_or_default();
+                if parts.is_empty() {
+                    messages.push(json!({"role": "user", "content": m["text"].as_str().unwrap_or("")}));
+                } else {
+                    let mut content: Vec<Value> = parts
+                        .iter()
+                        .map(|p| match p["kind"].as_str() {
+                            Some("image") => json!({"type": "image", "source": {"type": "base64", "media_type": p["mime"], "data": p["data"]}}),
+                            Some("pdf") => json!({"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": p["data"]}, "title": p["name"]}),
+                            _ => json!({"type": "text", "text": p["text"]}),
+                        })
+                        .collect();
+                    content.push(json!({"type": "text", "text": m["text"].as_str().unwrap_or("")}));
+                    messages.push(json!({"role": "user", "content": content}));
+                }
+            }
             Some("assistant") => {
                 if m["raw"]["kind"] == "anthropic" {
                     messages.push(json!({"role": "assistant", "content": m["raw"]["content"]}));
@@ -387,7 +403,23 @@ fn openai(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
     let mut messages = vec![json!({"role": "system", "content": system})];
     for m in msgs {
         match m["role"].as_str() {
-            Some("user") => messages.push(json!({"role": "user", "content": m["text"]})),
+            Some("user") => {
+                let parts = m["parts"].as_array().cloned().unwrap_or_default();
+                if parts.is_empty() {
+                    messages.push(json!({"role": "user", "content": m["text"]}));
+                } else {
+                    let mut content: Vec<Value> = parts
+                        .iter()
+                        .map(|p| match p["kind"].as_str() {
+                            Some("image") => json!({"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", p["mime"].as_str().unwrap_or("image/png"), p["data"].as_str().unwrap_or(""))}}),
+                            Some("pdf") => json!({"type": "file", "file": {"filename": p["name"], "file_data": format!("data:application/pdf;base64,{}", p["data"].as_str().unwrap_or(""))}}),
+                            _ => json!({"type": "text", "text": p["text"]}),
+                        })
+                        .collect();
+                    content.push(json!({"type": "text", "text": m["text"]}));
+                    messages.push(json!({"role": "user", "content": content}));
+                }
+            }
             Some("assistant") => {
                 let calls: Vec<Value> = m["calls"]
                     .as_array()
@@ -464,7 +496,19 @@ fn gemini(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
     let mut contents = Vec::new();
     for m in msgs {
         match m["role"].as_str() {
-            Some("user") => contents.push(json!({"role": "user", "parts": [{"text": m["text"]}]})),
+            Some("user") => {
+                let mut parts: Vec<Value> = m["parts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|p| match p["kind"].as_str() {
+                        Some("image") | Some("pdf") => json!({"inline_data": {"mime_type": p["mime"], "data": p["data"]}}),
+                        _ => json!({"text": p["text"]}),
+                    })
+                    .collect();
+                parts.push(json!({"text": m["text"]}));
+                contents.push(json!({"role": "user", "parts": parts}));
+            }
             Some("assistant") => {
                 if m["raw"]["kind"] == "gemini" {
                     contents.push(json!({"role": "model", "parts": m["raw"]["content"]}));

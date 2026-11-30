@@ -33,6 +33,7 @@ fn obj(props: Value, required: &[&str]) -> Value {
 
 pub fn all() -> Vec<Tool> {
     vec![
+        Tool { name: "use_attachment", ability: "content", risk: "draft", description: "Put an image or PDF the owner attached to this chat into the media library (to use on a page, as a logo or site icon, as a download). Only when the owner's words ask for the file itself on the site; a screenshot or mock-up to recreate is a reference, not media.", schema: || obj(json!({"attachment": {"type": "string", "description": "the attachment id from the message"}, "title": {"type": "string"}, "alt": {"type": "string"}}), &["attachment"]) },
         Tool { name: "find_icons", ability: "*", risk: "read", description: "Search the bundled Lucide icon set (1,500+ icons, ISC licence) by words: returns names and tags. Use one icon set for a whole theme: these.", schema: || obj(json!({"query": {"type": "string", "description": "e.g. \"shopping cart\", \"phone call\", \"arrow right\""}}), &["query"]) },
         Tool { name: "get_icon", ability: "*", risk: "read", description: "An icon from the bundled set as inline SVG (24 grid, currentColor, aria-hidden unless you give a label for a standalone icon). Put it in the theme's icons partial. For an icon the set lacks, draw one on the same 24 grid with the same stroke width, caps and joins.", schema: || obj(json!({"name": {"type": "string"}, "size": {"type": "integer", "description": "pixels, default 24"}, "stroke_width": {"type": "number", "description": "default 2; keep one value for the whole theme"}, "label": {"type": "string", "description": "only for icons that stand alone without text"}}), &["name"]) },
         Tool { name: "make_image", ability: "content", risk: "draft", description: "Turn an SVG you wrote (illustration, social share image 1200×630, hero graphic, pattern, logo or site icon 512×512) into a media library item: format svg (kept as cleaned vector), png or webp (drawn by the server). Scripts, links and external files are removed; text uses the server's fonts, so prefer outlined shapes for logos. Returns the media ID and address; give a meaningful alt text.", schema: || obj(json!({"svg": {"type": "string"}, "format": {"type": "string", "enum": ["png", "webp", "svg"]}, "width": {"type": "integer", "description": "pixels for png/webp (default 1200)"}, "height": {"type": "integer"}, "title": {"type": "string"}, "alt": {"type": "string"}}), &["svg", "title"]) },
@@ -213,6 +214,13 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Strin
 
 fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, String> {
     match name {
+        "use_attachment" => {
+            if rc.conversation.is_empty() {
+                return Err("Attachments belong to a chat; there is none here.".into());
+            }
+            let (id, url) = crate::ai::attachments::to_media(app, &rc.conversation, &a_str(args, "attachment"), &a_str(args, "title"), &a_str(args, "alt"))?;
+            Ok(format!("Saved to the media library: ID {id}, {url}"))
+        }
         "find_icons" => {
             let found = crate::graphics::find_icons_json(&a_str(args, "query"));
             Ok(format!("Icons from {} of {} ({}): {found}", "Lucide", crate::graphics::icon_count(), crate::graphics::ICON_LICENSE))

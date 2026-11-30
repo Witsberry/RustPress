@@ -58,8 +58,22 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             // Replying means the owner has seen everything so far.
             agent::mark_read(app, id, u64::MAX);
             let appref = crate::ai::app_ref().ok_or_else(|| err(500, "rp_ai_unavailable", "Agents run only in the web server."))?;
-            agent::send(&appref, id, uid, &r.text("text").or_else(|| r.s("text")).unwrap_or_default()).map_err(bad)?;
+            let atts = r.params.get("attachments").cloned().unwrap_or(Value::Null);
+            agent::send_with(&appref, id, uid, &r.text("text").or_else(|| r.s("text")).unwrap_or_default(), &atts).map_err(bad)?;
             ok(json!({"started": true}))
+        }
+        // Files for the next message: images, PDFs, text files, theme or plugin zips.
+        ("POST", ["conversations", id, "attachments"]) => {
+            own(id)?;
+            if r.files.is_empty() || r.files.len() > 10 {
+                return Err(bad("Attach between 1 and 10 files.".into()));
+            }
+            let mut out = Vec::new();
+            for f in &r.files {
+                out.push(crate::ai::attachments::store(app, id, &f.filename, &f.data).map_err(bad)?);
+            }
+            crate::ai::audit(app, json!({"event": "attachments", "conversation": id, "files": out.iter().map(|a| a["name"].clone()).collect::<Vec<_>>(), "user": uid}));
+            ok(json!({"attachments": out}))
         }
         ("POST", ["conversations", id, "stop"]) => {
             own(id)?;
