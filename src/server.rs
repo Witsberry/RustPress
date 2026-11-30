@@ -288,6 +288,30 @@ async fn stop_signal() -> bool {
     }
 }
 
+/// For processes that run plugin code without serving the site themselves (the command line, CGI
+/// and FastCGI): answer the plugins' host calls on a private loopback port, so they reach this
+/// process directly instead of going out through the site's public address. If the port can't be
+/// opened, plugins fall back to the public address (their tokens are valid in every process).
+pub fn start_local_host_api(app: AppRef) {
+    let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else { return };
+    let Ok(addr) = listener.local_addr() else { return };
+    if listener.set_nonblocking(true).is_err() {
+        return;
+    }
+    crate::app::set_local_api(addr);
+    std::thread::Builder::new()
+        .name("rp-host-api".into())
+        .spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() else { return };
+            rt.block_on(async move {
+                let Ok(listener) = tokio::net::TcpListener::from_std(listener) else { return };
+                let router = axum::Router::new().fallback(handler).with_state(app);
+                let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await;
+            });
+        })
+        .ok();
+}
+
 pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result<()> {
     // gzip/brotli for clients that accept it (HTML, CSS, JS, JSON, SVG…; not already-compressed
     // images or archives).

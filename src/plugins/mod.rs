@@ -368,8 +368,15 @@ impl PluginManager {
         self.active.read().contains_key(slug)
     }
 
-    pub fn slug_for_token(&self, token: &str) -> Option<String> {
-        self.active.read().values().find(|l| l.token == token).map(|l| l.info.slug.clone())
+    /// The plugin a host-API token belongs to. Tokens are `<slug>:<signature>`, signed with the
+    /// site's secret key, so every process of the site (the server, CGI requests, the command line,
+    /// other servers behind a load balancer) accepts the same plugin's calls.
+    pub fn slug_for_token(&self, app: &App, token: &str) -> Option<String> {
+        let (slug, _) = token.rsplit_once(':')?;
+        if !crate::util::ct_eq(host_token(app, slug).as_bytes(), token.as_bytes()) {
+            return None;
+        }
+        self.find(app, slug).map(|p| p.slug)
     }
 
     fn start(&self, info: &PluginInfo) -> Result<Runtime, String> {
@@ -413,14 +420,14 @@ impl PluginManager {
         let slug = info.slug.clone();
         if let Some(stamp) = &stamp {
             if let Some(d) = read_describe_cache(app, &slug, stamp) {
-                let loaded = Arc::new(Loaded { info, runtime, token: crate::util::random_token(40) });
+                let loaded = Arc::new(Loaded { token: host_token(app, &slug), info, runtime });
                 self.active.write().insert(slug.clone(), loaded);
                 register(app, &slug, d);
                 self.errors.write().remove(&slug);
                 return Ok(());
             }
         }
-        let loaded = Arc::new(Loaded { info, runtime, token: crate::util::random_token(40) });
+        let loaded = Arc::new(Loaded { token: host_token(app, &slug), info, runtime });
         self.active.write().insert(slug.clone(), loaded);
         let reply = match self.call(app, &slug, "describe", "", &[]) {
             Ok(r) => r,
@@ -638,6 +645,11 @@ pub fn active_slugs(app: &App) -> Vec<String> {
 }
 
 /// The context every plugin request carries: who is asking, and how to call back.
+/// A plugin's host-API token (see slug_for_token).
+pub fn host_token(app: &App, slug: &str) -> String {
+    format!("{slug}:{}", &crate::util::hmac_hex(&app.cfg.secret_key, &format!("plugin-host|{slug}"))[..40])
+}
+
 fn context(app: &App, l: &Loaded) -> Value {
     let uid = current_user_id();
     crate::visitor::remember_session(uid, &crate::app::session_token());

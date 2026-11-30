@@ -144,7 +144,7 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
     let mut c = ctx();
     let auth = req.header("authorization").to_string();
     if let Some(token) = auth.strip_prefix("Bearer ") {
-        match app.plugins.slug_for_token(token.trim()) {
+        match app.plugins.slug_for_token(app, token.trim()) {
             Some(slug) => {
                 c.user_id = plugin_acting_user(app);
                 c.plugin = Some(slug);

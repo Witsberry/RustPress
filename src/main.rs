@@ -172,6 +172,10 @@ fn main() {
         Ok(a) => a,
         Err(e) => fail(&format!("could not start: {e}")),
     };
+    // Commands that may run plugin code answer the plugins' host calls themselves.
+    if ["plugin", "cron", "mcp", "import", "cgi"].contains(&cmd.as_str()) {
+        server::start_local_host_api(app.clone());
+    }
     match cmd.as_str() {
         "cleanup" => {
             let dry = has(&args, "--dry-run");
