@@ -201,3 +201,29 @@ pub fn do_action_plugins(app: &App, hook: &str, args: &[Value]) {
         }
     }
 }
+
+thread_local! {
+    static REQUEST_INIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A new request: init hasn't run for it yet.
+pub fn reset_request_init() {
+    REQUEST_INIT.with(|f| f.set(false));
+}
+
+/// WordPress runs `init` and `wp_loaded` on every request (and `admin_init` in the admin);
+/// plugins handle forms and redirects there. Once per request, and only when the page is built
+/// (a page served from the page cache skips it, as with WordPress page caches).
+pub fn request_init(app: &App, admin: bool) {
+    if REQUEST_INIT.with(|f| f.replace(true)) {
+        return;
+    }
+    for hook in ["init", "wp_loaded"] {
+        if app.hooks.has(hook) {
+            let _ = do_action(app, hook, &[]);
+        }
+    }
+    if admin && app.hooks.has("admin_init") {
+        let _ = do_action(app, "admin_init", &[]);
+    }
+}

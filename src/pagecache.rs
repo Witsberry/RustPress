@@ -179,6 +179,7 @@ pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
         && (ctype.starts_with("text/html") || ctype.contains("xml"))
         && !resp.headers.iter().any(|(h, v)| h.eq_ignore_ascii_case("set-cookie") || (h.eq_ignore_ascii_case("cache-control") && (v.contains("no-store") || v.contains("private"))))
         && resp.body.len() < (4 << 20)
+        && !crate::visitor::has_pending() // a plugin set a cookie: this page is the visitor's own
         && crate::hooks::filter_bool(app, "rp_page_cacheable", true, &[serde_json::json!(req.path)])
         && crate::cache::page_generation() as u64 == generation; // nothing changed while rendering
     if shareable {

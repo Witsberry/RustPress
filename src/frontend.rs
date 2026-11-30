@@ -231,6 +231,7 @@ pub fn visible(app: &App, p: &Post) -> bool {
 
 /// Handle a public request (the counterpart of index.php → wp-blog-header.php).
 pub fn handle(app: &App, req: &Req) -> Resp {
+    crate::hooks::request_init(app, false);
     let r = handle_page(app, req);
     // wp_headers: plugins may add HTTP headers to pages (not cookies: those stay the core's).
     if !app.hooks.has("wp_headers") {

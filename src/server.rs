@@ -17,6 +17,8 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     crate::themes::forget_list();
     crate::reqcache::begin();
     crate::assets::reset();
+    crate::visitor::begin(&req);
+    crate::hooks::reset_request_init();
     crate::plugins::scope::begin_request(&req.path);
     let started = std::time::Instant::now();
     let _ = crate::db::take_stats();
@@ -103,6 +105,11 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
         let _ = crate::hooks::do_action(app, "shutdown", &[serde_json::json!(path)]);
     }
     fire_purged(app);
+    // Cookies plugins set (rp_<plugin>_…) go out with the response.
+    let mut resp = resp;
+    for c in crate::visitor::end() {
+        resp.headers.push(("Set-Cookie".into(), c));
+    }
     crate::reqcache::end();
     crate::plugins::scope::end_request();
     resp

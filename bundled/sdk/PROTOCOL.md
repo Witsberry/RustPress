@@ -120,6 +120,23 @@ deletePostMeta`; PHP `rp_register_meta_box`, `add_meta_box`, `register_post_meta
 `get_post_meta`, `update_post_meta`, `delete_post_meta`; Python `add_meta_box`, `register_meta`,
 `get_post_meta`, `update_post_meta`.
 
+## The visitor's request and cookies
+
+`context.request` during a visitor's request: `{"id", "method", "path", "get": {…}, "cookies": {…},
+"ip", "user_agent", "referer", "https", "post"}`. `cookies` holds only the plugin's own cookies,
+named `rp_<slug>_<name>` in the browser and `<name>` here; the login cookie and other plugins'
+cookies are never shown. `post` is the editor form while a post is saved (else null). In
+scheduled tasks and the command line there is no request (only `post`, null).
+
+`{"op": "set_cookie", "request": "<context.request.id>", "name", "value", "max_age": seconds (0 =
+until the browser closes, -1 = delete), "path": "/", "http_only": true, "same_site": "Lax"}` sets
+`rp_<slug>_<name>` on the response (Secure on https; values up to 3,500 characters: keep data on
+the server and an id in the cookie). Pages for visitors carrying `rp_` cookies are never shared by
+the page cache or the Cloudflare rule, and a page that sets one isn't cached.
+
+`init` and `wp_loaded` (and `admin_init` in the admin) run on every request, as in WordPress,
+except for pages served from the page cache.
+
 ## Public addresses
 
 A plugin can answer at the site root: `"pages": [{"path": "/sitemap.xml", "methods": ["GET"]}]` in

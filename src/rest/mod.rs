@@ -121,6 +121,7 @@ pub fn plugin_acting_user(app: &App) -> i64 {
 
 /// Serve /rp-json/… (also /wp-json/ for WordPress API clients, or ?rest_route=…).
 pub fn handle(app: &App, req: &Req) -> Resp {
+    crate::hooks::request_init(app, false);
     // Browsers on allowed front-end origins (Settings › Headless) may call the API.
     let cors = crate::headless::cors_headers(app, req.header("origin"));
     if req.method == "OPTIONS" {

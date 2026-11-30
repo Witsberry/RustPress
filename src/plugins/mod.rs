@@ -583,8 +583,9 @@ fn context(app: &App, l: &Loaded) -> Value {
         "is_admin": ctx().is_admin,
         "api": {"base": app.plugin_api_base(), "token": l.token},
         "version": crate::app::VERSION,
-        // The editor form while a post is saved (save_post), else null.
-        "request": {"post": crate::fields::submitted()},
+        // The visitor's request: method, path, get, the plugin's own cookies, ip, user agent,
+        // referer; post = the editor form while a post is saved.
+        "request": crate::visitor::for_plugin(&l.info.slug),
         // The page being rendered (front end only): url, is.*, title, post, archive, search, paged.
         "query": crate::frontend::current_query(),
     })
@@ -982,6 +983,7 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         n if n.starts_with("db_") => crate::dbtools::plugin_op(app, slug, op),
         "get_post_meta" | "update_post_meta" | "delete_post_meta" => post_meta_op(app, slug, &perms, op),
         "http" => http_op(app, slug, &perms, op),
+        "set_cookie" => crate::visitor::set_cookie_op(slug, op),
         // The object cache (shared through Redis/Valkey/Memcached when configured).
         n if n.starts_with("cache_") => crate::cache::plugin_op(slug, op),
         "apply_filters" => json!({"value": hooks::apply_filters(app, op["hook"].as_str().unwrap_or(""), op["value"].clone(), op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))}),
@@ -1121,6 +1123,7 @@ pub fn serve_page(app: &App, req: &crate::http::Req) -> Option<crate::http::Resp
     if crate::safe_mode::active() {
         return None;
     }
+    crate::hooks::request_init(app, false);
     const PRIVATE: &[&str] = &["authorization", "proxy-authorization", "x-rp-nonce", "x-wp-nonce", "x-wp-rs-token"];
     let mut headers = serde_json::Map::new();
     for (k, v) in req.headers.iter() {

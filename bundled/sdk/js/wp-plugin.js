@@ -199,6 +199,13 @@ module.exports = function createPlugin() {
     // plugin.json limits it). Public addresses only; 15 s, 5 MB. Body: a string, or JSON for objects.
     //   const r = await rp.http('POST', 'https://api.stripe.com/v1/payment_intents', { headers: { Authorization: 'Bearer ' + key }, body: 'amount=1000&currency=eur' });
     //   r → { status, headers, body, json }
+    // The visitor's request: { method, path, get, cookies (this plugin's own), ip, user_agent, referer, https }.
+    request: () => (ctx && ctx.request) || {},
+    getCookie: (name) => (((ctx && ctx.request) || {}).cookies || {})[name],
+    // A cookie for this visitor, stored as rp_<plugin>_<name> (only this plugin sees it; pages for
+    // visitors carrying it aren't shared by caches). o: { maxAge: seconds (0 = session, -1 = delete),
+    // path, httpOnly (default true), sameSite ('Lax') }.
+    setCookie: (name, value, o = {}) => host({ op: 'set_cookie', request: ((ctx && ctx.request) || {}).id, name, value: String(value), max_age: o.maxAge || 0, path: o.path || '/', http_only: o.httpOnly !== false, same_site: o.sameSite || 'Lax' }),
     http: async (method, url, o = {}) => host({ op: 'http', method, url, headers: o.headers || {}, body: o.body === undefined ? null : o.body, timeout: o.timeout || 15 }),
     registerAiTool: (name, o, callback) => { state.aiTools[name] = { description: o.description || '', inputSchema: o.inputSchema || { type: 'object', properties: {} }, risk: o.risk || 'ask', ability: o.ability || 'content', callback }; },
     registerPage: (path, callback, methods = ['GET']) => { state.pages['/' + String(path).replace(/^\//, '')] = { callback, methods: [].concat(methods).map((m) => String(m).toUpperCase()) }; },

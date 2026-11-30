@@ -45,6 +45,23 @@ $__wprs_raw = ( PHP_SAPI === 'cli-server' ) ? file_get_contents( 'php://input' )
 $GLOBALS['__wprs_request'] = json_decode( (string) $__wprs_raw, true ) ?: array( 'kind' => 'describe', 'args' => array(), 'context' => array() );
 unset( $__wprs_raw );
 
+// The visitor's request, the PHP way: $_GET, $_COOKIE (this plugin's own cookies) and $_SERVER.
+$__wprs_req = $GLOBALS['__wprs_request']['context']['request'] ?? array();
+if ( is_array( $__wprs_req ) && isset( $__wprs_req['method'] ) ) {
+	$_GET    = (array) ( $__wprs_req['get'] ?? array() );
+	$_COOKIE = (array) ( $__wprs_req['cookies'] ?? array() );
+	$_SERVER['REQUEST_METHOD']  = (string) $__wprs_req['method'];
+	$_SERVER['REQUEST_URI']     = (string) ( $__wprs_req['path'] ?? '/' ) . ( empty( $_GET ) ? '' : '?' . http_build_query( $_GET ) );
+	$_SERVER['REMOTE_ADDR']     = (string) ( $__wprs_req['ip'] ?? '' );
+	$_SERVER['HTTP_USER_AGENT'] = (string) ( $__wprs_req['user_agent'] ?? '' );
+	$_SERVER['HTTP_REFERER']    = (string) ( $__wprs_req['referer'] ?? '' );
+	if ( ! empty( $__wprs_req['https'] ) ) {
+		$_SERVER['HTTPS'] = 'on';
+	}
+	$_REQUEST = array_merge( $_GET, $_COOKIE );
+}
+unset( $__wprs_req );
+
 // While the editor saves a post, plugins' save_post handlers read the form as $_POST.
 if ( ! empty( $GLOBALS['__wprs_request']['context']['request']['post'] ) && is_array( $GLOBALS['__wprs_request']['context']['request']['post'] ) ) {
 	$_POST = $GLOBALS['__wprs_request']['context']['request']['post'];
@@ -991,6 +1008,29 @@ function checked( $a, $b = true, $echo = true ) {
  * Calling other websites (needs the "network" permission; list hosts with a "Network:" header to
  * limit it). Only public addresses; 15 s and 5 MB at most. WordPress's response shape.
  */
+/*
+ * A cookie for this visitor, stored as rp_<plugin>_<name>; this plugin reads it back as
+ * $_COOKIE['<name>']. Same arguments as PHP's setcookie() (expires: a Unix time, 0 = session).
+ */
+function rp_setcookie( $name, $value = '', $expires = 0, $path = '/', $domain = '', $secure = false, $httponly = true ) {
+	if ( is_array( $expires ) ) {
+		$o        = $expires;
+		$expires  = (int) ( $o['expires'] ?? 0 );
+		$path     = (string) ( $o['path'] ?? '/' );
+		$httponly = $o['httponly'] ?? true;
+		$same     = (string) ( $o['samesite'] ?? 'Lax' );
+	}
+	$max_age = 0;
+	if ( $expires > 0 ) {
+		$max_age = $expires > time() ? $expires - time() : -1;
+	}
+	$r = __wprs_host( array( 'op' => 'set_cookie', 'request' => __wprs_ctx( 'request.id', '' ), 'name' => (string) $name, 'value' => (string) $value, 'max_age' => $max_age, 'path' => $path ?: '/', 'http_only' => (bool) $httponly, 'same_site' => $same ?? 'Lax', 'secure' => (bool) $secure ) );
+	if ( ! empty( $r['ok'] ) ) {
+		$_COOKIE[ $name ] = (string) $value;
+	}
+	return ! empty( $r['ok'] );
+}
+
 function wp_remote_request( $url, $args = array() ) {
 	$r = __wprs_host( array(
 		'op'      => 'http',

@@ -1,0 +1,140 @@
+//! The visitor's request as plugins see it (`context().request`), and cookies plugins set.
+//!
+//! * Plugins see the method, path, query arguments, the visitor's address, user agent and referer,
+//!   and only their **own** cookies: `rp_<slug>_<name>` (shown to the plugin as `<name>`). They never
+//!   see the login cookie, RustPress's other cookies or other plugins' cookies.
+//! * A plugin sets a cookie with the host op `set_cookie`; it is always named `rp_<slug>_<name>`, so it
+//!   can't replace anyone else's, and pages for visitors carrying it are never shared by the page
+//!   cache or a CDN (any `rp_` cookie makes a page per-visitor). HttpOnly and SameSite=Lax by default,
+//!   Secure on https.
+//! * Plugins running as separate programs make host calls from another thread, so cookies are
+//!   collected by the request's id (in the context) and added when the response goes out.
+
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+#[derive(Clone, Default)]
+struct Info {
+    id: String,
+    method: String,
+    path: String,
+    get: Vec<(String, String)>,
+    cookies: HashMap<String, String>,
+    ip: String,
+    user_agent: String,
+    referer: String,
+    https: bool,
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Info>> = const { RefCell::new(None) };
+}
+
+/// Cookies to send, by request id.
+static PENDING: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Default::default);
+
+pub fn begin(req: &crate::http::Req) {
+    let info = Info {
+        id: crate::util::random_token(16),
+        method: req.method.clone(),
+        path: req.path.clone(),
+        get: req.get.0.iter().take(100).cloned().collect(),
+        cookies: req.cookies().clone(),
+        ip: req.remote.clone(),
+        user_agent: req.header("user-agent").chars().take(300).collect(),
+        referer: req.header("referer").chars().take(500).collect(),
+        https: req.header("x-forwarded-proto") == "https",
+    };
+    CURRENT.with(|c| *c.borrow_mut() = Some(info));
+}
+
+/// Cookies plugins set during this request, as Set-Cookie values; the request is over.
+pub fn end() -> Vec<String> {
+    let id = CURRENT.with(|c| c.borrow_mut().take().map(|i| i.id));
+    id.and_then(|id| PENDING.lock().remove(&id)).unwrap_or_default()
+}
+
+/// Whether a plugin set a cookie during this request (the page is then this visitor's own).
+pub fn has_pending() -> bool {
+    CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())).is_some_and(|id| PENDING.lock().get(&id).is_some_and(|l| !l.is_empty()))
+}
+
+/// `rp_my_shop_` for plugin `my-shop`.
+fn prefix(slug: &str) -> String {
+    format!("rp_{}_", slug.replace('-', "_").to_ascii_lowercase())
+}
+
+/// The request for this plugin's context (null outside a visitor's request: scheduled tasks…).
+pub fn for_plugin(slug: &str) -> Value {
+    CURRENT.with(|c| {
+        let Some(i) = c.borrow().clone() else { return json!({"post": crate::fields::submitted()}) };
+        let p = prefix(slug);
+        let cookies: Map<String, Value> = i.cookies.iter().filter_map(|(k, v)| k.strip_prefix(&p).map(|n| (n.to_string(), json!(v)))).collect();
+        let mut get = Map::new();
+        for (k, v) in &i.get {
+            get.insert(k.clone(), json!(v));
+        }
+        json!({
+            "id": i.id,
+            "method": i.method,
+            "path": i.path,
+            "get": get,
+            "cookies": cookies,
+            "ip": i.ip,
+            "user_agent": i.user_agent,
+            "referer": i.referer,
+            "https": i.https,
+            "post": crate::fields::submitted(),
+        })
+    })
+}
+
+/// The host op: `{"op": "set_cookie", "request": "<id>", "name", "value", "max_age": seconds
+/// (0 = until the browser closes, negative = delete), "path": "/", "http_only": true,
+/// "same_site": "Lax"|"Strict"|"None"}`.
+pub fn set_cookie_op(slug: &str, op: &Value) -> Value {
+    let name = op["name"].as_str().unwrap_or("");
+    if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return json!({"error": "Cookie names are 1–64 letters, digits, _ or -."});
+    }
+    let value = op["value"].as_str().map(String::from).unwrap_or_else(|| if op["value"].is_null() { String::new() } else { op["value"].to_string() });
+    if value.len() > 3500 {
+        return json!({"error": "A cookie holds at most 3,500 characters; keep the data on the server (plugin tables or the cache) and the id in the cookie."});
+    }
+    // The request this belongs to: the id from the context (other processes), or this thread's.
+    let id = op["request"].as_str().map(String::from).filter(|s| !s.is_empty()).or_else(|| CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())));
+    let Some(id) = id else { return json!({"error": "There's no visitor request to set a cookie on (scheduled tasks and the command line have none)."}) };
+    let https = CURRENT.with(|c| c.borrow().as_ref().map(|i| i.https)).unwrap_or(false) || op["secure"] == true;
+    let path = op["path"].as_str().filter(|p| p.starts_with('/') && !p.contains([';', ',', ' ', '\r', '\n'])).unwrap_or("/");
+    let same = match op["same_site"].as_str().unwrap_or("Lax") {
+        "Strict" => "Strict",
+        "None" if https => "None",
+        _ => "Lax",
+    };
+    let max_age = op["max_age"].as_i64().unwrap_or(0);
+    let mut c = format!("{}{name}={}; Path={path}; SameSite={same}", prefix(slug), crate::util::url_encode(&value));
+    if max_age < 0 {
+        c.push_str("; Max-Age=0");
+    } else if max_age > 0 {
+        c.push_str(&format!("; Max-Age={}", max_age.min(400 * 86_400)));
+    }
+    if op["http_only"] != false {
+        c.push_str("; HttpOnly");
+    }
+    if https {
+        c.push_str("; Secure");
+    }
+    let mut pending = PENDING.lock();
+    // Bounded: a request id nobody collects (a broken plugin) can't grow this forever.
+    if pending.len() > 10_000 {
+        pending.clear();
+    }
+    let list = pending.entry(id).or_default();
+    if list.len() < 30 {
+        list.push(c);
+    }
+    json!({"ok": true})
+}

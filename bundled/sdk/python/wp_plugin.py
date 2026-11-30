@@ -214,6 +214,21 @@ def localize_script(handle, name, data):
     add_inline_script(handle, "var %s = %s;" % (safe, json.dumps(data).replace("<", "\\u003c")), "before")
 
 
+def request():
+    """The visitor's request: method, path, get, cookies (this plugin's own), ip, user_agent, referer, https."""
+    return context.get("request") or {}
+
+
+def get_cookie(name):
+    return (request().get("cookies") or {}).get(name)
+
+
+def set_cookie(name, value, max_age=0, path="/", http_only=True, same_site="Lax"):
+    """Stored as rp_<plugin>_<name>; only this plugin sees it. max_age: seconds (0 = session, -1 = delete)."""
+    return host({"op": "set_cookie", "request": request().get("id"), "name": name, "value": str(value), "max_age": max_age,
+                 "path": path, "http_only": http_only, "same_site": same_site})
+
+
 def http(method, url, headers=None, body=None, timeout=15):
     """Call another website through the site (needs the "network" permission): {status, headers, body, json}."""
     return host({"op": "http", "method": method, "url": url, "headers": headers or {}, "body": body, "timeout": timeout})

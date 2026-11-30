@@ -98,6 +98,7 @@ fn safe_redirect(app: &App, to: &str) -> String {
 }
 
 pub fn handle(app: &App, req: &Req) -> Resp {
+    crate::hooks::request_init(app, false);
     let action = req.param("action");
     match action.as_str() {
         "logout" => logout(app, req),

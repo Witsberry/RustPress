@@ -97,6 +97,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         let to = format!("{}?redirect_to={}&reauth=1", crate::routes::LOGIN, util::url_encode(&req.full_path()));
         return Resp::redirect(&app.site_url(&to));
     }
+    crate::hooks::request_init(app, true);
     let s = Screen { app, req, uid };
     let (file, _) = crate::routes::admin_screen(req.path.trim_start_matches(crate::routes::ADMIN));
     let file = file.as_str();

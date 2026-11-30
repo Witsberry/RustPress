@@ -83,6 +83,7 @@ mod brand;
 mod cdn;
 mod fields;
 mod assets;
+mod visitor;
 mod cgi;
 mod password;
 
