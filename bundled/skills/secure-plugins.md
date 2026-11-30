@@ -58,6 +58,11 @@ description: Writing and reviewing safe RustPress plugins and themes in any lang
 ## Files
 - Only inside the plugin's own folder or uploads; validate extensions and sizes; never trust client file names;
   never build paths from input without stripping `..` and separators.
+- Anything not every visitor may have (invoices, paid downloads, exports, customer documents) goes in the
+  plugin's private files (`rp_file_put`, `rp.files.put`), never the media library (its addresses are public).
+  Hand one out with `{file: …}` only after checking the visitor may have it (signed in, owns the order, the
+  download hasn't expired); never pick the file from a path in the request: look it up from your own records.
+- A hook another plugin fired (`context.fired_by` is set) carries that plugin's data: validate it like input.
 
 ## OWASP Top 10, as it applies here (check every item; any hit is a blocker)
 - **Remote code execution (first, always):** no eval/new Function/assert/create_function/preg_replace /e, no

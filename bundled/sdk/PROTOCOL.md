@@ -56,6 +56,11 @@ plugin can't be deactivated or deleted while something active needs it (the Plug
 which). Active plugins load requirements first; one whose requirement is gone doesn't load (its
 row shows why) instead of failing half way.
 
+A minimum version is `(>=1.2)`, `>=1.2`, `(>=v2)` or `(>=1.2-beta)`; ranges and other operators
+(`>=2, <3`, `<3`, `~1.2`) aren't supported, and a requirement RustPress can't read keeps the
+package off (its row says how to write it). Requirements are checked again whenever plugins
+load. Plugins that require each other can still be turned off one by one.
+
 Declare only hard needs. Anything optional is an integration you check for: `isPluginActive(slug)`
 / `is_plugin_active()` and listen to the other plugin's hooks. Packages talk through hooks and
 REST routes, never by reading each other's tables, options or files.

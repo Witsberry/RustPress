@@ -72,7 +72,11 @@ Plugins are small, focused and reusable; each does one job well and composes wit
 - **Offer your own contracts.** Fire slug-prefixed hooks at the points others will want to extend
   (`do_action('shop_core_order_paid', $id)`, `apply_filters('shop_core_cart_total', $total, $cart)`),
   expose REST routes for data, keep their names and arguments stable (add, don't change; bump the
-  version when a contract changes) and list them in AGENTS.md as the plugin's API.
+  version when a contract changes) and list them in AGENTS.md as the plugin's API. You may fire
+  only your own hooks, those of plugins you require, and shared ones nobody owns (`the_content`);
+  RustPress refuses `init`, `save_post`, `rp_…` and other plugins' hooks. Listeners run as the
+  visitor, never as an administrator, so check capabilities as usual; `context.fired_by` says which
+  plugin fired a hook when it wasn't the core.
 - **Behaviour, not looks.** Plugins provide data and features with minimal, overridable markup
   (templates in `templates/`, CSS custom properties, classes with the slug prefix) so any theme can
   restyle them; never style the theme's own elements.

@@ -445,6 +445,11 @@ needs no manifest; the PHP SDK is prepended automatically and provides `add_filt
 `register_taxonomy`, `register_block_type`, `add_menu_page`/`add_options_page`, `get_option`,
 `update_option`, `get_posts`, `esc_html` & co., `WP_REST_Request`/`WP_REST_Response`/`WP_Error`.
 
+**Plugins keep private files and hand them out themselves**: invoices, paid downloads and exports
+go in the plugin's own folder (`rp_file_put()`, `rp.files.put()`), which is never served directly;
+a page or route returns `{file: 'invoices/42.pdf'}` once the plugin has checked who's asking.
+Images, PDFs and QR codes a plugin makes go back as bytes (`body_base64`).
+
 **Plugins can answer at the site root**, like an SEO plugin serving `/sitemap.xml` without a
 file on disk: `rp_register_page( '/sitemap.xml', $callback )` in PHP, `wp.registerPage(path, cb)`
 in JavaScript (`{name}` segments and a trailing `*` match). A plugin's address replaces the
