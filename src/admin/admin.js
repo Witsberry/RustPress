@@ -414,7 +414,7 @@ document.addEventListener('alpine:init', () => {
     return {
       id: m.id, url, mime, isImage: mime.startsWith('image/'),
       thumb: mime.startsWith('image/') ? ((sizes.medium && sizes.medium.source_url) || (sizes.thumbnail && sizes.thumbnail.source_url) || url) : '',
-      title: (m.title && (m.title.rendered !== undefined ? m.title.rendered : m.title.raw)) || m.title || file,
+      title: (m.title && (m.title.raw !== undefined ? m.title.raw : m.title.rendered)) || m.title || file,
       alt: m.alt_text || m.alt || '', filename: file, ext: (file.split('.').pop() || '').toUpperCase(),
       width: (m.media_details && m.media_details.width) || 0, height: (m.media_details && m.media_details.height) || 0,
       date: m.date || '', edit: cfg.editBase ? cfg.editBase + m.id + '&action=edit' : '',
@@ -449,7 +449,7 @@ document.addEventListener('alpine:init', () => {
     close() { this.finish(null); },
     done() { if (this.allowed(this.sel)) this.finish(this.sel); },
     async fetchPage(p) {
-      const params = new URLSearchParams({ per_page: '40', page: String(p), _fields: 'id,title,source_url,media_details,mime_type,alt_text,date' });
+      const params = new URLSearchParams({ per_page: '40', page: String(p), context: 'edit', _fields: 'id,title,source_url,media_details,mime_type,alt_text,date' });
       if (this.q.trim()) params.set('search', this.q.trim());
       if (this.filter) params.set('media_type', this.filter);
       const r = await fetch(cfg.restRoot + 'wp/v2/media?' + params, { headers: { 'X-WP-Nonce': cfg.restNonce }, credentials: 'same-origin' });
