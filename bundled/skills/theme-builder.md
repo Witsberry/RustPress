@@ -73,13 +73,16 @@ Links to the site's own pages, posts, categories or media are never typed addres
 - Breadcrumbs as `<nav aria-label="Breadcrumb">` with an ordered list on deep pages.
 
 ## Icons and graphics
-- One icon set for the whole theme: Lucide (ISC), Tabler (MIT) or Heroicons (MIT), copied as inline
-  SVG into a `parts/icons.html` macro (`viewBox="0 0 24 24"`, `stroke="currentColor"`, one stroke
+- One icon set for the whole theme: the bundled Lucide set (find_icons, get_icon; ISC) or Tabler
+  (MIT) / Heroicons (MIT), copied as inline SVG into a `parts/icons.html` macro (`viewBox="0 0 24 24"`, `stroke="currentColor"`, one stroke
   width, `aria-hidden="true"`), noting the set and its licence in AGENTS.md. Never icon fonts, never
   emoji as icons, never mixed sets.
 - An icon the set lacks is drawn to match: same 24 grid, stroke width, caps and joins, 2 px padding.
 - Illustrations and decorative graphics are SVG (small, themeable with tokens); photos come from the
   media library. Never hot-link images from other sites.
+- Graphics the site needs as images (social share image 1200×630, a site icon 512×512, a hero
+  illustration) are drawn as SVG from the design tokens and saved with make_image (png or webp, or
+  the cleaned svg); set the site icon and logo in Settings › General when the owner agrees.
 
 ## Never (the generic AI look)
 - Purple/indigo/blue-violet gradients, glassmorphism, neon glows, gradient text, random blobs.

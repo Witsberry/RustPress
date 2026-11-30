@@ -87,6 +87,7 @@ mod query;
 mod csrf;
 mod rewrite;
 mod wpdb;
+mod graphics;
 mod cdn;
 mod fields;
 mod assets;
