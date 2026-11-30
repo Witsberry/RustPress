@@ -58,7 +58,16 @@ class _Context(dict):
 context = _Context()
 
 
+# RustPress names for the core hooks that carry WordPress's wp_ prefix: rp_head is wp_head.
+_WP_HOOKS = {"body_open", "cron", "dashboard_setup", "footer", "generate_attachment_metadata", "get_attachment_url", "handle_upload_prefilter", "head", "headers", "insert_comment", "insert_post", "insert_post_data", "loaded", "login", "login_failed", "logout", "mail", "mail_failed", "mail_from", "mail_from_name", "nav_menu_objects", "set_comment_status", "sitemaps_enabled", "sitemaps_urls", "update_nav_menu"}
+
+
+def _hook_name(hook):
+    return "wp_" + hook[3:] if isinstance(hook, str) and hook.startswith("rp_") and hook[3:] in _WP_HOOKS else hook
+
+
 def add_filter(hook, cb, priority=10, accepted_args=1, kind="filter"):
+    hook = _hook_name(hook)
     _state["filters"].append({"type": kind, "hook": hook, "cb": cb, "priority": priority, "args": accepted_args})
 
 

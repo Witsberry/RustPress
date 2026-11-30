@@ -15,7 +15,10 @@ module.exports = function createPlugin() {
   const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, blocks: {}, activate: [], deactivate: [] };
   let ctx = {};
 
-  const add = (type) => (hook, cb, priority = 10, acceptedArgs = 1) => state.filters.push({ type, hook, cb, priority, acceptedArgs });
+  // RustPress names for the core hooks that carry WordPress's wp_ prefix: rp_head is wp_head.
+  const WP_HOOKS = new Set(['body_open','cron','dashboard_setup','footer','generate_attachment_metadata','get_attachment_url','handle_upload_prefilter','head','headers','insert_comment','insert_post','insert_post_data','loaded','login','login_failed','logout','mail','mail_failed','mail_from','mail_from_name','nav_menu_objects','set_comment_status','sitemaps_enabled','sitemaps_urls','update_nav_menu']);
+  const hookName = (h) => (typeof h === 'string' && h.startsWith('rp_') && WP_HOOKS.has(h.slice(3)) ? 'wp_' + h.slice(3) : h);
+  const add = (type) => (hook, cb, priority = 10, acceptedArgs = 1) => state.filters.push({ type, hook: hookName(hook), cb, priority, acceptedArgs });
 
   async function host(op) {
     if (typeof __rp_host === 'function') return JSON.parse(__rp_host(JSON.stringify(op)));

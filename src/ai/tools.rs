@@ -43,7 +43,7 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "propose_skill", ability: "*", risk: "ask", description: "Propose a new or improved skill (reusable instructions for agents) when you learned something worth keeping: conventions of this site, a checklist, a workflow. The owner approves it. Keep it compact and complete.", schema: || obj(json!({"name": {"type": "string", "description": "lowercase-with-dashes"}, "description": {"type": "string", "description": "when to use it, one sentence"}, "body": {"type": "string", "description": "Markdown instructions"}, "reason": {"type": "string"}}), &["name", "description", "body", "reason"]) },
         Tool { name: "list_agents", ability: "*", risk: "read", description: "The other agents on this site (your teammates): what each is for and what it may do.", schema: || obj(json!({}), &[]) },
         Tool { name: "ask_agent", ability: "*", risk: "draft", description: "Hand a sub-task to the teammate best suited for it (e.g. design work to the theme agent, writing to the content agent) and get its report back. Give a complete, self-contained task. It works with its own tools; live changes it proposes still need the owner's approval.", schema: || obj(json!({"agent": {"type": "string", "description": "Teammate name or id"}, "task": {"type": "string"}}), &["agent", "task"]) },
-        Tool { name: "rustpress_docs", ability: "site", risk: "read", description: "Reference documentation: how RustPress themes (templates, context variables), plugins (PHP SDK, other languages), content blocks, and how to write AGENTS.md project docs. Read before building.", schema: || obj(json!({"topic": {"type": "string", "enum": ["themes", "plugins", "content", "docs"]}}), &["topic"]) },
+        Tool { name: "rustpress_docs", ability: "site", risk: "read", description: "Reference documentation: themes (templates, context variables), plugins (how they work, a task → API cheat sheet), the complete SDK for each plugin language (sdk-js, sdk-php, sdk-python, sdk-rust: every function with its comments), content blocks, and how to write AGENTS.md. Read before building; never guess an API: if it isn't in the SDK, it doesn't exist (ask_owner or use the REST API through host calls).", schema: || obj(json!({"topic": {"type": "string", "enum": ["themes", "plugins", "sdk-js", "sdk-php", "sdk-python", "sdk-rust", "content", "docs"], "description": "plugins: how plugins work and a task → API cheat sheet; sdk-*: the complete SDK source with every function and its comments (read the one for the plugin's language before writing code)"}}), &["topic"]) },
         Tool { name: "list_content", ability: "site", risk: "read", description: "List posts or pages, newest first.", schema: || obj(json!({"type": {"type": "string", "description": "post, page or a custom post type", "default": "post"}, "status": {"type": "string", "description": "publish, draft, pending, private or any"}, "search": {"type": "string"}, "limit": {"type": "integer"}}), &[]) },
         Tool { name: "read_content", ability: "site", risk: "read", description: "Read one post or page with its full content (block markup).", schema: || obj(json!({"id": {"type": "integer"}}), &["id"]) },
         Tool { name: "list_installed_files", ability: "code", risk: "read", description: "List the files of an installed theme or plugin (read-only).", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "slug": {"type": "string"}}), &["kind", "slug"]) },
@@ -575,7 +575,11 @@ pub fn docs(topic: &str) -> String {
     match topic {
         "themes" => THEME_DOCS.to_string(),
         "docs" => DOCS_DOCS.to_string(),
-        "plugins" => format!("{PLUGIN_DOCS}\n\n## Plugin protocol (all languages)\n\n{}", include_str!("../../bundled/sdk/PROTOCOL.md")),
+        "plugins" => format!("{PLUGIN_DOCS}\n\n{SDK_CHEATSHEET}\n\n## Plugin protocol (all languages)\n\n{}", include_str!("../../bundled/sdk/PROTOCOL.md")),
+        "sdk-js" => format!("# JavaScript SDK (runtime \"js\" in the sandbox, or Node.js): the complete source\n\nIn the sandbox: `const wp = require('rustpress')();` … `wp.run();`. Only this module can be required.\n\n```js\n{}\n```", include_str!("../../bundled/sdk/js/wp-plugin.js")),
+        "sdk-php" => format!("# PHP SDK: the complete source (prepended to every PHP plugin; WordPress-style functions)\n\n```php\n{}\n```", include_str!("../../bundled/sdk/php/wp-plugin.php")),
+        "sdk-python" => format!("# Python SDK: the complete source\n\n```python\n{}\n```", include_str!("../../bundled/sdk/python/wp_plugin.py")),
+        "sdk-rust" => format!("# Rust SDK (compiled to WebAssembly): the complete source\n\n```rust\n{}\n```", include_str!("../../bundled/sdk/rust/src/lib.rs")),
         _ => CONTENT_DOCS.to_string(),
     }
 }
@@ -614,6 +618,61 @@ theme_css, theme_uri (no trailing slash), latest_posts (converted themes).
 Keep templates small: shared pieces in parts/, CSS split by concern if large (assets/css/*.css linked from parts/base.html).
 Write AGENTS.md (topic “docs”). Run check_project before propose_install."#;
 
+const SDK_CHEATSHEET: &str = r##"## Task → API (read the full SDK topic for signatures)
+
+Names: everything you create is RustPress-named, never WordPress-named: plugin and theme names, slugs,
+options, meta keys, tables, functions, classes, CSS classes, routes and AI tools use the plugin's own slug or
+`rp`, never `wp`/`wordpress`. Hooks: use `rp_head`, `rp_footer`, `rp_body_open`, `rp_loaded`, `rp_mail`… (the
+SDKs map them to the core's WordPress-compatible names); hooks without a wp_ prefix keep their names
+(`the_content`, `init`). In JavaScript call the SDK object `rp`. Exceptions: code ported from WordPress may keep
+its WordPress function calls (the PHP SDK provides them), and REST paths like `/wp/v2/posts` are the API's own.
+
+| task | JavaScript (`rp.` …) | PHP |
+|---|---|---|
+| change output | `addFilter('the_content', fn, prio)` | `add_filter( 'the_content', $fn )` |
+| print in head / footer | `addAction('rp_head' / 'rp_footer', () => html)`: return the HTML (async allowed) | `add_action( 'rp_footer', function () { echo …; } )` |
+| settings / admin page | `addMenuPage(slug, title, async (req) => html, 'manage_options')`; req = {method, get, post}; save on POST with `updateOption`. The core checks the capability and adds and checks a nonce for your `<form method="post">`. | `add_options_page( $title, $menu, 'manage_options', $slug, $cb )` / `add_menu_page(…)`; read `$_POST`, `update_option` |
+| read / save a setting | `await getOption(name)`, `await updateOption(name, value)`; your own `<slug>_…` names need no permission | `get_option( $name )`, `update_option( $name, $value )` |
+| current user | `context().user` → `{id, roles: ['editor']}` (0 and [] for visitors) | `rp_current_user_roles()`, `wp_get_current_user()->roles`, `current_user_can( $cap )`, `is_user_logged_in()` |
+| the page being rendered | `context().query`: `is` {home, front_page, single, page, singular, archive, search, 404, paged}, `post` {id, type, slug, title, url, …}, `title`, `url`, `template`; null in the admin and REST | `rp_query( 'is.404' )`, `is_404()`, `is_singular()`, `get_post_type()`, `get_queried_object_id()` |
+| in the admin? | `context().is_admin` | `is_admin()` |
+| site info | `context().site` {name, description, home, url, language} | `get_bloginfo( 'name' )`, `home_url()` |
+| escape output | `esc(s)` (HTML text and attributes); values inside a script: `JSON.stringify(v).replace(/</g, '\\u003c')` | `esc_html`, `esc_attr`, `esc_url`, `wp_json_encode` |
+| shortcode / block | `addShortcode(tag, (atts, content) => html)`, `registerBlockType(name, (attrs, content) => html)` | `add_shortcode`, `register_block_type` |
+| REST route | `registerRestRoute('slug/v1', '/items/{id}', {methods: 'GET', callback: (req) => data, permission_callback: (req) => true})` | `register_rest_route( 'slug/v1', '/items/(?P<id>\d+)', array( 'methods' => 'GET', 'callback' => …, 'permission_callback' => … ) )` |
+| public address | `registerPage('/path', (req) => html or {status, body, headers})` | `rp_register_page( '/path', $cb )` |
+| own data | `db.createTable/insert/select/count/update/delete`, `cache.get/set/delete/incr` | `rp_db_*`, `wp_cache_*`, transients |
+| content, users (the site's REST API) | `await api('GET', '/wp/v2/posts?per_page=3')` (needs the matching permission) | `rp_api( 'GET', '/wp/v2/posts?per_page=3' )` |
+| log, email, schedule | `log(msg, level)`, `await sendMail(to, subject, message)`, `scheduleEvent(ts, 'daily', hook)` | `rp_log`, `wp_mail`, `wp_schedule_event` |
+| AI tool | `registerAiTool(name, {description, inputSchema, risk}, cb)` | `rp_register_ai_tool` |
+
+Example (sandboxed JS): a tracking script in the footer for visitors, not for administrators or editors and not on
+404 pages, with a settings page.
+```js
+const rp = require('rustpress')();
+const valid = (id) => /^G-[A-Z0-9]{4,12}$/.test(id || '');
+rp.addAction('rp_footer', async () => {
+  const c = rp.context(), q = c.query;
+  if (!q || q.is['404'] || c.user.roles.some((r) => r === 'administrator' || r === 'editor')) return '';
+  const id = await rp.getOption('ga_tracker_id');
+  if (!valid(id)) return '';
+  const js = (v) => JSON.stringify(v).replace(/</g, '\\u003c');
+  return `<script async src="https://www.googletagmanager.com/gtag/js?id=${rp.esc(id)}"></script>` +
+    `<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag('js',new Date());gtag('config',${js(id)},{page_type:${js(q.post ? q.post.type : 'archive')}});</script>`;
+});
+rp.addMenuPage('ga-tracker', 'Google Analytics', async (req) => {
+  let note = '';
+  if (req.method === 'POST') {
+    const id = String(req.post.id || '').trim();
+    if (id && !valid(id)) note = '<p>That isn’t a Measurement ID (G-XXXXXXX).</p>';
+    else { await rp.updateOption('ga_tracker_id', id); note = '<p>Saved.</p>'; }
+  }
+  const id = (await rp.getOption('ga_tracker_id')) || '';
+  return `<div class="wrap"><h1>Google Analytics</h1>${note}<form method="post"><label>Measurement ID <input name="id" value="${rp.esc(id)}" placeholder="G-XXXXXXX"></label> <button class="button button-primary">Save</button></form></div>`;
+}, 'manage_options');
+rp.run();
+```"##;
+
 const PLUGIN_DOCS: &str = r#"# RustPress plugins
 
 Structure: split code into small, loosely coupled files (one concern each: hooks, admin page, REST, assets),
@@ -630,7 +689,7 @@ recommended, and say why in one line each. Wait for the answer.
   (a few ms per call). Needs PHP on the server. Good when porting WordPress PHP code.
 - JavaScript (Node.js, HTTP service): a long-running server; best for busy plugins, many requests, calling external
   APIs, websockets/streams, or when an npm library is needed.
-- Python (process or HTTP service): best for data processing, AI/ML or scientific libraries; slower start than PHP.
+- Python (kept running like PHP): best for data processing, AI/ML or scientific libraries. Needs Python on the server.
 - Rust → WebAssembly: fastest and fully sandboxed inside the core (fuel-limited, no file or network access), ideal for
   hot paths run on every page (content filters on busy sites) and for untrusted code. check_project compiles it on
   the server into plugin.wasm (needs Rust and the wasm32 target there; if missing, check_project says how to install

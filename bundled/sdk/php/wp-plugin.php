@@ -144,12 +144,23 @@ function wp_get_schedules() {
 
 /* ------------------------------------------------------------------ hooks */
 
+/* RustPress names for the core hooks that carry WordPress's wp_ prefix: rp_head is wp_head. */
+function rp_hook_name( $hook ) {
+	static $wp = array( 'body_open', 'cron', 'dashboard_setup', 'footer', 'generate_attachment_metadata', 'get_attachment_url', 'handle_upload_prefilter', 'head', 'headers', 'insert_comment', 'insert_post', 'insert_post_data', 'loaded', 'login', 'login_failed', 'logout', 'mail', 'mail_failed', 'mail_from', 'mail_from_name', 'nav_menu_objects', 'set_comment_status', 'sitemaps_enabled', 'sitemaps_urls', 'update_nav_menu' );
+	if ( is_string( $hook ) && 0 === strpos( $hook, 'rp_' ) && in_array( substr( $hook, 3 ), $wp, true ) ) {
+		return 'wp_' . substr( $hook, 3 );
+	}
+	return $hook;
+}
+
 function add_filter( $hook, $callback, $priority = 10, $accepted_args = 1 ) {
+	$hook = rp_hook_name( $hook );
 	$GLOBALS['__wprs']['filters'][ $hook ][] = array( 'cb' => $callback, 'priority' => (int) $priority, 'args' => (int) $accepted_args, 'type' => 'filter' );
 	return true;
 }
 
 function add_action( $hook, $callback, $priority = 10, $accepted_args = 1 ) {
+	$hook = rp_hook_name( $hook );
 	$GLOBALS['__wprs']['filters'][ $hook ][] = array( 'cb' => $callback, 'priority' => (int) $priority, 'args' => (int) $accepted_args, 'type' => 'action' );
 	return true;
 }
@@ -362,6 +373,10 @@ function __wprs_host( $op ) {
 }
 
 /** Call any REST route of the site, e.g. wp_rs_api('GET', '/wp/v2/posts?per_page=3'). */
+/* The site's REST API from the plugin (needs the matching permission): rp_api( 'GET', '/wp/v2/posts?per_page=3' ). */
+function rp_api( $method, $path, $body = null ) {
+	return wp_rs_api( $method, $path, $body );
+}
 function wp_rs_api( $method, $path, $body = null ) {
 	$r = __wprs_host( array( 'op' => 'rest', 'method' => $method, 'path' => $path, 'body' => $body ) );
 	return $r['data'] ?? null;
@@ -566,6 +581,27 @@ function get_permalink( $post = 0 ) {
 
 function get_current_user_id() {
 	return (int) __wprs_ctx( 'user.id', 0 );
+}
+/* The signed-in visitor (ID 0 when nobody is): ID, roles, and has_cap() like WP_User. */
+function wp_get_current_user() {
+	return new class() {
+		public $ID;
+		public $roles;
+		public function __construct() {
+			$this->ID    = get_current_user_id();
+			$this->roles = array_values( (array) __wprs_ctx( 'user.roles', array() ) );
+		}
+		public function exists() {
+			return $this->ID > 0;
+		}
+		public function has_cap( $cap ) {
+			return current_user_can( $cap );
+		}
+	};
+}
+/* The current user's roles, e.g. array( 'editor' ); empty for visitors. */
+function rp_current_user_roles() {
+	return array_values( (array) __wprs_ctx( 'user.roles', array() ) );
 }
 function is_user_logged_in() {
 	return get_current_user_id() > 0;
