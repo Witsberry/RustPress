@@ -1,9 +1,9 @@
 //! The visitor's request as plugins see it (`context().request`), and cookies plugins set.
 //!
 //! * Plugins see the method, path, query arguments, the visitor's address, user agent and referer,
-//!   and only their **own** cookies: `rp_<slug>_<name>` (shown to the plugin as `<name>`). They never
+//!   and only their **own** cookies: `rp_<slug>__<name>` (shown to the plugin as `<name>`). They never
 //!   see the login cookie, RustPress's other cookies or other plugins' cookies.
-//! * A plugin sets a cookie with the host op `set_cookie`; it is always named `rp_<slug>_<name>`, so it
+//! * A plugin sets a cookie with the host op `set_cookie`; it is always named `rp_<slug>__<name>`, so it
 //!   can't replace anyone else's, and pages for visitors carrying it are never shared by the page
 //!   cache or a CDN (any `rp_` cookie makes a page per-visitor). HttpOnly and SameSite=Lax by default,
 //!   Secure on https.
@@ -33,6 +33,32 @@ thread_local! {
     static CURRENT: RefCell<Option<Info>> = const { RefCell::new(None) };
 }
 
+/// Requests being answered now: plugins in other processes name theirs by id, and only these
+/// ids are accepted (so nothing piles up under ids no request will collect).
+static LIVE: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
+
+fn live(id: &str) -> bool {
+    LIVE.lock().contains(id)
+}
+
+/// Ends the request's records when dropped, also when answering it failed part way.
+pub struct RequestGuard(String);
+
+impl Drop for RequestGuard {
+    fn drop(&mut self) {
+        LIVE.lock().remove(&self.0);
+        PENDING.lock().remove(&self.0);
+        REDIRECTS.lock().remove(&self.0);
+        SESSIONS.lock().remove(&self.0);
+        CURRENT.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.as_ref().is_some_and(|i| i.id == self.0) {
+                *c = None;
+            }
+        });
+    }
+}
+
 /// Cookies to send, by request id.
 static PENDING: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Default::default);
 
@@ -58,12 +84,8 @@ pub fn redirect_op(app: &crate::app::App, op: &Value) -> Value {
         }
     }
     let id = op["request"].as_str().map(String::from).filter(|s| !s.is_empty()).or_else(|| CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())));
-    let Some(id) = id else { return json!({"error": "There's no visitor request to redirect."}) };
-    let mut r = REDIRECTS.lock();
-    if r.len() > 10_000 {
-        r.clear();
-    }
-    r.insert(id, (url, status));
+    let Some(id) = id.filter(|i| live(i)) else { return json!({"error": "There's no visitor request to redirect (or it has been answered)."}) };
+    REDIRECTS.lock().insert(id, (url, status));
     json!({"ok": true})
 }
 
@@ -80,11 +102,7 @@ static SESSIONS: LazyLock<Mutex<HashMap<String, (i64, String)>>> = LazyLock::new
 /// Remember this request's user and session (called when a plugin's context is built).
 pub fn remember_session(uid: i64, token: &str) {
     let Some(id) = CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())) else { return };
-    let mut s = SESSIONS.lock();
-    if s.len() > 10_000 {
-        s.clear();
-    }
-    s.insert(id, (uid, token.to_string()));
+    SESSIONS.lock().insert(id, (uid, token.to_string()));
 }
 
 /// The user and session of a request (by id, or this thread's request).
@@ -93,9 +111,12 @@ pub fn session_of(request: Option<&str>) -> Option<(i64, String)> {
     SESSIONS.lock().get(&id).cloned()
 }
 
-pub fn begin(req: &crate::http::Req) {
+#[must_use]
+pub fn begin(req: &crate::http::Req) -> RequestGuard {
+    let id = crate::util::random_token(16);
+    LIVE.lock().insert(id.clone());
     let info = Info {
-        id: crate::util::random_token(16),
+        id: id.clone(),
         method: req.method.clone(),
         path: req.path.clone(),
         get: req.get.0.iter().take(100).cloned().collect(),
@@ -106,6 +127,7 @@ pub fn begin(req: &crate::http::Req) {
         https: req.header("x-forwarded-proto") == "https",
     };
     CURRENT.with(|c| *c.borrow_mut() = Some(info));
+    RequestGuard(id)
 }
 
 /// Cookies plugins set during this request, as Set-Cookie values; the request is over.
@@ -122,9 +144,11 @@ pub fn has_pending() -> bool {
     CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())).is_some_and(|id| PENDING.lock().get(&id).is_some_and(|l| !l.is_empty()) || REDIRECTS.lock().contains_key(&id))
 }
 
-/// `rp_my_shop_` for plugin `my-shop`.
+/// `rp_my-shop__` for plugin `my-shop`: the double underscore can't appear in a cookie name a
+/// plugin chooses, so no plugin's prefix covers another's cookies or the core's (`rp_safe_mode`,
+/// `rp_commenter_…`).
 fn prefix(slug: &str) -> String {
-    format!("rp_{}_", slug.replace('-', "_").to_ascii_lowercase())
+    format!("rp_{}__", slug.to_ascii_lowercase())
 }
 
 /// The request for this plugin's context (null outside a visitor's request: scheduled tasks…).
@@ -157,8 +181,8 @@ pub fn for_plugin(slug: &str) -> Value {
 /// "same_site": "Lax"|"Strict"|"None"}`.
 pub fn set_cookie_op(slug: &str, op: &Value) -> Value {
     let name = op["name"].as_str().unwrap_or("");
-    if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-        return json!({"error": "Cookie names are 1–64 letters, digits, _ or -."});
+    if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') || name.contains("__") || name.starts_with('_') {
+        return json!({"error": "Cookie names are 1–64 letters, digits, _ or - (not starting with _ or containing __)."});
     }
     let value = op["value"].as_str().map(String::from).unwrap_or_else(|| if op["value"].is_null() { String::new() } else { op["value"].to_string() });
     if value.len() > 3500 {
@@ -166,7 +190,7 @@ pub fn set_cookie_op(slug: &str, op: &Value) -> Value {
     }
     // The request this belongs to: the id from the context (other processes), or this thread's.
     let id = op["request"].as_str().map(String::from).filter(|s| !s.is_empty()).or_else(|| CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())));
-    let Some(id) = id else { return json!({"error": "There's no visitor request to set a cookie on (scheduled tasks and the command line have none)."}) };
+    let Some(id) = id.filter(|i| live(i)) else { return json!({"error": "There's no visitor request to set a cookie on (scheduled tasks and the command line have none, and an answered request takes no more)."}) };
     let https = CURRENT.with(|c| c.borrow().as_ref().map(|i| i.https)).unwrap_or(false) || op["secure"] == true;
     let path = op["path"].as_str().filter(|p| p.starts_with('/') && !p.contains([';', ',', ' ', '\r', '\n'])).unwrap_or("/");
     let same = match op["same_site"].as_str().unwrap_or("Lax") {
@@ -188,10 +212,6 @@ pub fn set_cookie_op(slug: &str, op: &Value) -> Value {
         c.push_str("; Secure");
     }
     let mut pending = PENDING.lock();
-    // Bounded: a request id nobody collects (a broken plugin) can't grow this forever.
-    if pending.len() > 10_000 {
-        pending.clear();
-    }
     let list = pending.entry(id).or_default();
     if list.len() < 30 {
         list.push(c);

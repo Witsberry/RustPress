@@ -325,7 +325,7 @@ def get_cookie(name):
 
 
 def set_cookie(name, value, max_age=0, path="/", http_only=True, same_site="Lax"):
-    """Stored as rp_<plugin>_<name>; only this plugin sees it. max_age: seconds (0 = session, -1 = delete)."""
+    """Stored as rp_<plugin>__<name>; only this plugin sees it. max_age: seconds (0 = session, -1 = delete)."""
     return host({"op": "set_cookie", "request": request().get("id"), "name": name, "value": str(value), "max_age": max_age,
                  "path": path, "http_only": http_only, "same_site": same_site})
 

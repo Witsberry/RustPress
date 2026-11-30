@@ -17,7 +17,7 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     crate::themes::forget_list();
     crate::reqcache::begin();
     crate::assets::reset();
-    crate::visitor::begin(&req);
+    let _visitor = crate::visitor::begin(&req);
     crate::hooks::reset_request_init();
     crate::plugins::scope::begin_request(&req.path);
     let started = std::time::Instant::now();
@@ -124,7 +124,7 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
         Some((url, status)) => crate::http::Resp::new(status, "text/plain; charset=UTF-8", Vec::new()).header("Location", &url).header("Cache-Control", "no-store"),
         None => resp,
     };
-    // Cookies plugins set (rp_<plugin>_…) go out with the response.
+    // Cookies plugins set (rp_<plugin>__…) go out with the response.
     for c in crate::visitor::end() {
         resp.headers.push(("Set-Cookie".into(), c));
     }

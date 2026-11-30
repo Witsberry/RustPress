@@ -299,7 +299,7 @@ pub fn redirect(req: &Request, url: &str, status: u16, safe: bool) -> bool {
     host(json!({"op": "redirect", "request": req.request_id(), "url": url, "status": status, "safe": safe}))["ok"] == true
 }
 
-/// A cookie for this visitor, stored as `rp_<plugin>_<name>` (max_age seconds; 0 session, -1 delete).
+/// A cookie for this visitor, stored as `rp_<plugin>__<name>` (max_age seconds; 0 session, -1 delete).
 pub fn set_cookie(req: &Request, name: &str, value: &str, max_age: i64) -> Value {
     host(json!({"op": "set_cookie", "request": req.request_id(), "name": name, "value": value, "max_age": max_age}))
 }

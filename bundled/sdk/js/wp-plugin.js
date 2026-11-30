@@ -252,7 +252,7 @@ module.exports = function createPlugin() {
     // The visitor's request: { method, path, get, cookies (this plugin's own), ip, user_agent, referer, https }.
     request: () => (ctx && ctx.request) || {},
     getCookie: (name) => (((ctx && ctx.request) || {}).cookies || {})[name],
-    // A cookie for this visitor, stored as rp_<plugin>_<name> (only this plugin sees it; pages for
+    // A cookie for this visitor, stored as rp_<plugin>__<name> (only this plugin sees it; pages for
     // visitors carrying it aren't shared by caches). o: { maxAge: seconds (0 = session, -1 = delete),
     // path, httpOnly (default true), sameSite ('Lax') }.
     setCookie: (name, value, o = {}) => host({ op: 'set_cookie', request: ((ctx && ctx.request) || {}).id, name, value: String(value), max_age: o.maxAge || 0, path: o.path || '/', http_only: o.httpOnly !== false, same_site: o.sameSite || 'Lax' }),

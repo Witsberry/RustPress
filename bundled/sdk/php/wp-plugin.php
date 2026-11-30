@@ -1990,7 +1990,7 @@ function checked( $a, $b = true, $echo = true ) {
  * limit it). Only public addresses; 15 s and 5 MB at most. WordPress's response shape.
  */
 /*
- * A cookie for this visitor, stored as rp_<plugin>_<name>; this plugin reads it back as
+ * A cookie for this visitor, stored as rp_<plugin>__<name>; this plugin reads it back as
  * $_COOKIE['<name>']. Same arguments as PHP's setcookie() (expires: a Unix time, 0 = session).
  */
 function rp_setcookie( $name, $value = '', $expires = 0, $path = '/', $domain = '', $secure = false, $httponly = true ) {
