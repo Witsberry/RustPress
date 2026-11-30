@@ -89,7 +89,8 @@ const CSS: &str = r#"
 .rp-chat .sugg button{border:1px solid var(--ai-line);background:#fff;border-radius:999px;padding:6px 12px;cursor:pointer;font:inherit}
 .rp-modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:100000;padding:16px}
 .rp-modal>div{background:#fff;border-radius:10px;max-width:980px;width:100%;max-height:90vh;overflow:auto;padding:18px}
-@media(max-width:782px){.rp-chat{grid-template-columns:1fr;height:auto}.rp-chat aside{border-right:0;border-bottom:1px solid var(--ai-line)}.rp-chat aside .new{grid-template-columns:1fr auto;border-bottom:0}.rp-chat aside ul{display:none}.rp-chat .log{min-height:55vh}.rp-chat header{flex-wrap:wrap}}
+.rp-chats-toggle{display:none}
+@media(max-width:782px){.rp-chat{grid-template-columns:1fr;height:auto}.rp-chat aside{border-right:0;border-bottom:1px solid var(--ai-line)}.rp-chat aside .new{grid-template-columns:1fr auto;border-bottom:0}.rp-chat aside ul{display:none;max-height:55vh;overflow:auto}.rp-chat aside.open ul{display:block}.rp-chats-toggle{display:block!important;width:calc(100% - 20px);margin:0 10px 10px}.rp-chat .log{min-height:55vh}.rp-chat header{flex-wrap:wrap}}
 "#;
 
 fn wrap(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
@@ -116,7 +117,7 @@ pub fn chat(s: &Screen) -> Resp {
     let body = format!(
         r##"<div style="display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap"><h1 style="margin:0 0 10px">AI</h1><div><a class="button" href="{changes_url}">Changes{pending_badge}</a> <a class="button" href="{agents_url}">Agents</a></div></div>
 <div class="rp-chat" id="rp-chat">
- <aside><div class="new"><select id="rp-agent" aria-label="Agent">{options}</select><button class="button button-primary" id="rp-new" type="button">New chat</button></div><ul id="rp-convs"></ul></aside>
+ <aside id="rp-aside"><div class="new"><select id="rp-agent" aria-label="Agent">{options}</select><button class="button button-primary" id="rp-new" type="button">New chat</button></div><button type="button" class="button rp-chats-toggle" id="rp-chats-toggle" aria-expanded="false" aria-controls="rp-convs">Chats</button><ul id="rp-convs"></ul></aside>
  <main>
   <header><div><b id="rp-title">Choose or start a chat</b> <span class="chip" id="rp-agent-name" hidden></span></div><div style="display:flex;gap:6px;align-items:center"><span class="chip" id="rp-tokens" hidden></span><button class="button" id="rp-notify" type="button" title="Get a browser notification when an agent needs you or finishes while you're on another tab">🔔 Notify me</button><button class="button" id="rp-import-btn" type="button" title="Upload a WordPress theme or plugin (.zip) for agents to study">Upload WordPress zip</button><input type="file" id="rp-import" accept=".zip" hidden><button class="button" id="rp-del" type="button" hidden>Delete</button></div></header>
   <div class="log" id="rp-log"><div class="welcome"><h2>What should we build?</h2><p>Agents look at your site, build in their own workspace, and ask before changing anything live. You can roll every change back.</p>
@@ -201,6 +202,9 @@ async function open(id){{cur=id;seq=0;readSent=0;live=false;$('rp-log').innerHTM
 async function newChat(){{const c=await api('conversations',{{method:'POST',json:{{agent:$('rp-agent').value}}}});await open(c.id);$('rp-text').focus();}}
 async function send(text){{if(!text.trim())return;if(!cur)await newChat();$('rp-text').value='';try{{await api('conversations/'+cur+'/messages',{{method:'POST',json:{{text}}}});setRunning(true);poll();}}catch(err){{add('<div class="notice-line err">'+esc(err.message)+'</div>');}}}}
 $('rp-new').onclick=newChat;
+// Phones: the chat list opens from the Chats button (open when there's no chat yet) and closes on a pick.
+const aside=$('rp-aside'),tgl=$('rp-chats-toggle');function listOpen(o){{aside.classList.toggle('open',o);tgl.setAttribute('aria-expanded',o?'true':'false');}}
+tgl.onclick=()=>listOpen(!aside.classList.contains('open'));$('rp-convs').addEventListener('click',()=>{{if(matchMedia('(max-width:782px)').matches)listOpen(false);}});if(!new URLSearchParams(location.search).get('chat'))listOpen(true);
 $('rp-title').onclick=e=>{{const a=e.target.closest('[data-open]');if(a){{e.preventDefault();open(a.dataset.open);}}}};
 notifyLabel();
 $('rp-notify').onclick=async()=>{{if(!window.Notification){{alertLine(new Error('This browser does not support notifications.'));return;}}if(notifyOn()){{try{{localStorage.setItem('rp-notify','0');}}catch(_){{}}notifyLabel();return;}}const p=await Notification.requestPermission();if(p==='granted'){{try{{localStorage.setItem('rp-notify','1');}}catch(_){{}}}}else alertLine(new Error('Notifications are blocked for this site in your browser settings.'));notifyLabel();}};
