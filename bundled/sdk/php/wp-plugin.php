@@ -1083,6 +1083,521 @@ function get_page_by_path( $page_path, $output = 'OBJECT', $post_type = 'page' )
 	$posts = get_posts( array( 'name' => basename( trim( (string) $page_path, '/' ) ), 'post_type' => $post_type, 'posts_per_page' => 1 ) );
 	return $posts[0] ?? null;
 }
+// ------------------------------------------------------------------ writing content
+// Through the site's REST API with this plugin's permissions (content:write to change posts,
+// terms and comments; users to change users). Errors come back as WP_Error like WordPress.
+
+/** A REST call that returns [status, data]. */
+function __wprs_rest( $method, $path, $body = null ) {
+	$r = __wprs_host( array( 'op' => 'rest', 'method' => $method, 'path' => $path, 'body' => $body ) );
+	return array( (int) ( $r['status'] ?? 500 ), $r['data'] ?? null );
+}
+function __wprs_rest_error( $status, $data, $code = 'rest_error' ) {
+	return new WP_Error( is_array( $data ) && isset( $data['code'] ) ? $data['code'] : $code, is_array( $data ) && isset( $data['message'] ) ? $data['message'] : 'The request failed (' . $status . ').', array( 'status' => $status ) );
+}
+/** The REST collection of a content type (posts, pages, media, or its rest_base). */
+function __wprs_rest_base( $type ) {
+	$map = array( 'post' => 'posts', 'page' => 'pages', 'attachment' => 'media' );
+	if ( isset( $map[ $type ] ) ) {
+		return $map[ $type ];
+	}
+	static $cache = array();
+	if ( ! isset( $cache[ $type ] ) ) {
+		list( $st, $d ) = __wprs_rest( 'GET', '/wp/v2/types/' . rawurlencode( $type ) );
+		$cache[ $type ] = ( 200 === $st && ! empty( $d['rest_base'] ) ) ? $d['rest_base'] : $type;
+	}
+	return $cache[ $type ];
+}
+function __wprs_post_body( $postarr ) {
+	$keys = array( 'post_title' => 'title', 'post_content' => 'content', 'post_excerpt' => 'excerpt', 'post_status' => 'status', 'post_name' => 'slug', 'post_author' => 'author', 'post_parent' => 'parent', 'menu_order' => 'menu_order', 'post_password' => 'password', 'comment_status' => 'comment_status', 'ping_status' => 'ping_status', 'post_date' => 'date', 'post_date_gmt' => 'date_gmt' );
+	$body = array();
+	foreach ( $keys as $wp => $rest ) {
+		if ( array_key_exists( $wp, $postarr ) ) {
+			$body[ $rest ] = $postarr[ $wp ];
+		}
+	}
+	if ( isset( $body['date'] ) ) {
+		$body['date'] = str_replace( ' ', 'T', (string) $body['date'] );
+	}
+	if ( ! empty( $postarr['meta_input'] ) && is_array( $postarr['meta_input'] ) ) {
+		$body['meta'] = $postarr['meta_input'];
+	}
+	if ( ! empty( $postarr['post_category'] ) ) {
+		$body['categories'] = array_map( 'intval', (array) $postarr['post_category'] );
+	}
+	if ( ! empty( $postarr['tags_input'] ) ) {
+		$body['tags'] = array_map( 'intval', array_filter( (array) $postarr['tags_input'], 'is_numeric' ) );
+	}
+	if ( isset( $postarr['_thumbnail_id'] ) ) {
+		$body['featured_media'] = (int) $postarr['_thumbnail_id'];
+	}
+	return $body;
+}
+/** wp_insert_post(): the new post's ID, or 0 / WP_Error ($wp_error). */
+function wp_insert_post( $postarr, $wp_error = false, $fire_after_hooks = true ) {
+	$postarr = is_object( $postarr ) ? get_object_vars( $postarr ) : (array) $postarr;
+	if ( ! empty( $postarr['ID'] ) ) {
+		return wp_update_post( $postarr, $wp_error );
+	}
+	$type = $postarr['post_type'] ?? 'post';
+	$body = __wprs_post_body( $postarr );
+	if ( ! isset( $body['status'] ) ) {
+		$body['status'] = 'draft';
+	}
+	list( $st, $d ) = __wprs_rest( 'POST', '/wp/v2/' . __wprs_rest_base( $type ), $body );
+	if ( $st >= 300 || empty( $d['id'] ) ) {
+		return $wp_error ? __wprs_rest_error( $st, $d, 'db_insert_error' ) : 0;
+	}
+	$id = (int) $d['id'];
+	// Meta the REST API doesn't show (keys not registered for it).
+	foreach ( (array) ( $postarr['meta_input'] ?? array() ) as $k => $v ) {
+		if ( ! isset( $d['meta'][ $k ] ) ) {
+			update_post_meta( $id, $k, $v );
+		}
+	}
+	foreach ( (array) ( $postarr['tax_input'] ?? array() ) as $tax => $terms ) {
+		wp_set_object_terms( $id, $terms, $tax );
+	}
+	unset( $GLOBALS['__wprs_posts'][ $id ] );
+	return $id;
+}
+function wp_update_post( $postarr = array(), $wp_error = false, $fire_after_hooks = true ) {
+	$postarr = is_object( $postarr ) ? get_object_vars( $postarr ) : (array) $postarr;
+	$id      = (int) ( $postarr['ID'] ?? 0 );
+	$current = $id ? get_post( $id ) : null;
+	if ( ! $current ) {
+		return $wp_error ? new WP_Error( 'invalid_post', 'Invalid post ID.' ) : 0;
+	}
+	list( $st, $d ) = __wprs_rest( 'POST', '/wp/v2/' . __wprs_rest_base( $current->post_type ) . '/' . $id, __wprs_post_body( $postarr ) );
+	if ( $st >= 300 ) {
+		return $wp_error ? __wprs_rest_error( $st, $d, 'db_update_error' ) : 0;
+	}
+	foreach ( (array) ( $postarr['meta_input'] ?? array() ) as $k => $v ) {
+		if ( ! isset( $d['meta'][ $k ] ) ) {
+			update_post_meta( $id, $k, $v );
+		}
+	}
+	foreach ( (array) ( $postarr['tax_input'] ?? array() ) as $tax => $terms ) {
+		wp_set_object_terms( $id, $terms, $tax );
+	}
+	unset( $GLOBALS['__wprs_posts'][ $id ] );
+	return $id;
+}
+function wp_delete_post( $postid = 0, $force_delete = false ) {
+	$p = get_post( $postid );
+	if ( ! $p ) {
+		return false;
+	}
+	list( $st ) = __wprs_rest( 'DELETE', '/wp/v2/' . __wprs_rest_base( $p->post_type ) . '/' . (int) $p->ID . ( $force_delete ? '?force=true' : '' ) );
+	unset( $GLOBALS['__wprs_posts'][ $p->ID ] );
+	return $st < 300 ? $p : false;
+}
+function wp_trash_post( $post_id = 0 ) {
+	return wp_delete_post( $post_id, false );
+}
+function wp_count_posts( $type = 'post', $perm = '' ) {
+	$counts = array( 'publish' => 0, 'draft' => 0, 'pending' => 0, 'private' => 0, 'future' => 0, 'trash' => 0 );
+	foreach ( array_keys( $counts ) as $status ) {
+		$q = new WP_Query( array( 'post_type' => $type, 'post_status' => $status, 'posts_per_page' => 1, 'fields' => 'ids' ) );
+		$counts[ $status ] = $q->found_posts;
+	}
+	return (object) $counts;
+}
+function get_edit_post_link( $post = 0, $context = 'display' ) {
+	$p = get_post( $post ?: null );
+	return $p ? admin_url( 'post.php?post=' . (int) $p->ID . '&action=edit' ) : '';
+}
+function set_post_thumbnail( $post, $thumbnail_id ) {
+	$p = get_post( $post );
+	return $p ? (bool) wp_update_post( array( 'ID' => $p->ID, '_thumbnail_id' => (int) $thumbnail_id ) ) : false;
+}
+
+// ------------------------------------------------------------------ terms
+
+/** A term, the shape WordPress code expects. */
+#[AllowDynamicProperties]
+class WP_Term {
+	public $term_id = 0;
+	public $name = '';
+	public $slug = '';
+	public $term_group = 0;
+	public $term_taxonomy_id = 0;
+	public $taxonomy = '';
+	public $description = '';
+	public $parent = 0;
+	public $count = 0;
+	public $filter = 'raw';
+	public function __construct( $d = array() ) {
+		foreach ( (array) $d as $k => $v ) {
+			$this->$k = $v;
+		}
+	}
+}
+function __wprs_tax_base( $taxonomy ) {
+	$map = array( 'category' => 'categories', 'post_tag' => 'tags' );
+	if ( isset( $map[ $taxonomy ] ) ) {
+		return $map[ $taxonomy ];
+	}
+	static $cache = array();
+	if ( ! isset( $cache[ $taxonomy ] ) ) {
+		list( $st, $d ) = __wprs_rest( 'GET', '/wp/v2/taxonomies/' . rawurlencode( $taxonomy ) );
+		$cache[ $taxonomy ] = ( 200 === $st && ! empty( $d['rest_base'] ) ) ? $d['rest_base'] : $taxonomy;
+	}
+	return $cache[ $taxonomy ];
+}
+function __wprs_term( $t, $taxonomy ) {
+	return new WP_Term( array( 'term_id' => (int) $t['id'], 'term_taxonomy_id' => (int) $t['id'], 'name' => (string) $t['name'], 'slug' => (string) $t['slug'], 'taxonomy' => (string) ( $t['taxonomy'] ?? $taxonomy ), 'description' => (string) ( $t['description'] ?? '' ), 'parent' => (int) ( $t['parent'] ?? 0 ), 'count' => (int) ( $t['count'] ?? 0 ) ) );
+}
+/** get_terms( array( 'taxonomy' => 'product_cat', 'hide_empty' => false, 'parent' => 0, 'search', 'slug', 'include', 'number', 'orderby', 'order', 'fields' ) ). */
+function get_terms( $args = array(), $deprecated = '' ) {
+	if ( is_string( $args ) && '' !== $args && ! str_contains( $args, '=' ) ) {
+		$args = wp_parse_args( $deprecated, array( 'taxonomy' => $args ) );
+	}
+	$args = wp_parse_args( $args, array( 'taxonomy' => 'category', 'hide_empty' => true, 'number' => 100 ) );
+	$out  = array();
+	foreach ( (array) $args['taxonomy'] as $tax ) {
+		$q = array( 'per_page' => min( 100, max( 1, (int) ( $args['number'] ?: 100 ) ) ), 'hide_empty' => $args['hide_empty'] ? 'true' : 'false' );
+		foreach ( array( 'search', 'parent', 'orderby', 'order', 'post' ) as $k ) {
+			if ( isset( $args[ $k ] ) && '' !== $args[ $k ] ) {
+				$q[ $k ] = $args[ $k ];
+			}
+		}
+		if ( ! empty( $args['slug'] ) ) {
+			$q['slug'] = implode( ',', (array) $args['slug'] );
+		}
+		if ( ! empty( $args['include'] ) ) {
+			$q['include'] = implode( ',', wp_parse_id_list( $args['include'] ) );
+		}
+		if ( ! empty( $args['object_ids'] ) ) {
+			$q['post'] = (int) ( (array) $args['object_ids'] )[0];
+		}
+		list( $st, $list ) = __wprs_rest( 'GET', '/wp/v2/' . __wprs_tax_base( $tax ) . '?' . http_build_query( $q ) );
+		if ( $st >= 300 ) {
+			return __wprs_rest_error( $st, $list, 'invalid_taxonomy' );
+		}
+		foreach ( (array) $list as $t ) {
+			$out[] = __wprs_term( $t, $tax );
+		}
+	}
+	$fields = $args['fields'] ?? 'all';
+	if ( 'ids' === $fields ) {
+		return wp_list_pluck( $out, 'term_id' );
+	}
+	if ( 'names' === $fields ) {
+		return wp_list_pluck( $out, 'name' );
+	}
+	if ( 'id=>name' === $fields ) {
+		return wp_list_pluck( $out, 'name', 'term_id' );
+	}
+	return $out;
+}
+function get_term( $term, $taxonomy = '', $output = 'OBJECT' ) {
+	if ( $term instanceof WP_Term ) {
+		return $term;
+	}
+	$taxonomy = $taxonomy ? $taxonomy : 'category';
+	list( $st, $t ) = __wprs_rest( 'GET', '/wp/v2/' . __wprs_tax_base( $taxonomy ) . '/' . (int) $term );
+	return ( 200 === $st && ! empty( $t['id'] ) ) ? __wprs_term( $t, $taxonomy ) : null;
+}
+function get_term_by( $field, $value, $taxonomy = '', $output = 'OBJECT' ) {
+	if ( 'id' === $field || 'term_id' === $field ) {
+		return get_term( (int) $value, $taxonomy ) ?: false;
+	}
+	$args = array( 'taxonomy' => $taxonomy, 'hide_empty' => false, 'number' => 100 );
+	if ( 'slug' === $field ) {
+		$args['slug'] = $value;
+	} else {
+		$args['search'] = $value;
+	}
+	foreach ( (array) get_terms( $args ) as $t ) {
+		if ( ( 'slug' === $field && $t->slug === $value ) || ( 'name' === $field && 0 === strcasecmp( $t->name, (string) $value ) ) ) {
+			return $t;
+		}
+	}
+	return false;
+}
+function term_exists( $term, $taxonomy = '', $parent = null ) {
+	$t = is_numeric( $term ) ? get_term( (int) $term, $taxonomy ) : ( get_term_by( 'slug', sanitize_title( $term ), $taxonomy ) ?: get_term_by( 'name', $term, $taxonomy ) );
+	return $t ? array( 'term_id' => $t->term_id, 'term_taxonomy_id' => $t->term_taxonomy_id ) : null;
+}
+function wp_insert_term( $term, $taxonomy, $args = array() ) {
+	$body = array( 'name' => (string) $term );
+	foreach ( array( 'slug', 'description', 'parent' ) as $k ) {
+		if ( isset( $args[ $k ] ) ) {
+			$body[ $k ] = $args[ $k ];
+		}
+	}
+	list( $st, $d ) = __wprs_rest( 'POST', '/wp/v2/' . __wprs_tax_base( $taxonomy ), $body );
+	if ( $st >= 300 || empty( $d['id'] ) ) {
+		return __wprs_rest_error( $st, $d, 'term_exists' );
+	}
+	return array( 'term_id' => (int) $d['id'], 'term_taxonomy_id' => (int) $d['id'] );
+}
+function wp_update_term( $term_id, $taxonomy, $args = array() ) {
+	list( $st, $d ) = __wprs_rest( 'POST', '/wp/v2/' . __wprs_tax_base( $taxonomy ) . '/' . (int) $term_id, array_intersect_key( (array) $args, array_flip( array( 'name', 'slug', 'description', 'parent' ) ) ) );
+	return $st >= 300 ? __wprs_rest_error( $st, $d ) : array( 'term_id' => (int) $term_id, 'term_taxonomy_id' => (int) $term_id );
+}
+function wp_delete_term( $term, $taxonomy, $args = array() ) {
+	list( $st ) = __wprs_rest( 'DELETE', '/wp/v2/' . __wprs_tax_base( $taxonomy ) . '/' . (int) $term . '?force=true' );
+	return $st < 300;
+}
+/** The terms of a post. */
+function wp_get_post_terms( $post_id = 0, $taxonomy = 'post_tag', $args = array() ) {
+	$terms = get_terms( array_merge( (array) $args, array( 'taxonomy' => $taxonomy, 'hide_empty' => false, 'object_ids' => (int) $post_id, 'post' => (int) $post_id ) ) );
+	return $terms;
+}
+function wp_get_object_terms( $object_ids, $taxonomies, $args = array() ) {
+	$out = array();
+	foreach ( (array) $object_ids as $id ) {
+		foreach ( (array) $taxonomies as $tax ) {
+			$out = array_merge( $out, (array) wp_get_post_terms( $id, $tax, $args ) );
+		}
+	}
+	return $out;
+}
+function get_the_terms( $post, $taxonomy ) {
+	$p = get_post( $post );
+	if ( ! $p ) {
+		return false;
+	}
+	$terms = wp_get_post_terms( $p->ID, $taxonomy );
+	return $terms ? $terms : false;
+}
+function get_the_category( $post_id = false ) {
+	return (array) get_the_terms( $post_id ? $post_id : null, 'category' );
+}
+function get_the_tags( $post_id = 0 ) {
+	return get_the_terms( $post_id ? $post_id : null, 'post_tag' );
+}
+function get_categories( $args = '' ) {
+	return get_terms( array_merge( array( 'taxonomy' => 'category' ), wp_parse_args( $args ) ) );
+}
+function get_tags( $args = '' ) {
+	return get_terms( array_merge( array( 'taxonomy' => 'post_tag' ), wp_parse_args( $args ) ) );
+}
+function has_term( $term = '', $taxonomy = '', $post = null ) {
+	$terms = get_the_terms( $post, $taxonomy );
+	if ( ! $terms ) {
+		return false;
+	}
+	if ( '' === $term || array() === $term ) {
+		return true;
+	}
+	foreach ( (array) $term as $t ) {
+		foreach ( $terms as $x ) {
+			if ( (string) $t === (string) $x->term_id || $t === $x->slug || $t === $x->name ) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+function has_category( $category = '', $post = null ) {
+	return has_term( $category, 'category', $post );
+}
+function has_tag( $tag = '', $post = null ) {
+	return has_term( $tag, 'post_tag', $post );
+}
+function get_term_link( $term, $taxonomy = '' ) {
+	list( $st, $t ) = __wprs_rest( 'GET', '/wp/v2/' . __wprs_tax_base( $taxonomy ?: ( is_object( $term ) ? $term->taxonomy : 'category' ) ) . '/' . (int) ( is_object( $term ) ? $term->term_id : $term ) );
+	return ( 200 === $st && ! empty( $t['link'] ) ) ? $t['link'] : new WP_Error( 'invalid_term', 'Empty Term.' );
+}
+/** Set a post's terms (IDs, slugs or names; new names are created). $append keeps the old ones. */
+function wp_set_object_terms( $object_id, $terms, $taxonomy, $append = false ) {
+	$p = get_post( $object_id );
+	if ( ! $p ) {
+		return new WP_Error( 'invalid_post', 'Invalid post ID.' );
+	}
+	$ids = array();
+	foreach ( (array) $terms as $t ) {
+		if ( is_int( $t ) || ( is_string( $t ) && ctype_digit( $t ) ) ) {
+			$ids[] = (int) $t;
+			continue;
+		}
+		$found = get_term_by( 'slug', sanitize_title( $t ), $taxonomy ) ?: get_term_by( 'name', $t, $taxonomy );
+		if ( $found ) {
+			$ids[] = $found->term_id;
+		} else {
+			$new = wp_insert_term( $t, $taxonomy );
+			if ( ! is_wp_error( $new ) ) {
+				$ids[] = $new['term_id'];
+			}
+		}
+	}
+	if ( $append ) {
+		$ids = array_merge( wp_list_pluck( (array) wp_get_post_terms( $p->ID, $taxonomy ), 'term_id' ), $ids );
+	}
+	$ids = array_values( array_unique( array_map( 'intval', $ids ) ) );
+	list( $st, $d ) = __wprs_rest( 'POST', '/wp/v2/' . __wprs_rest_base( $p->post_type ) . '/' . (int) $p->ID, array( __wprs_tax_base( $taxonomy ) => $ids ) );
+	return $st >= 300 ? __wprs_rest_error( $st, $d ) : $ids;
+}
+function wp_set_post_terms( $post_id = 0, $terms = '', $taxonomy = 'post_tag', $append = false ) {
+	$terms = is_string( $terms ) ? array_filter( array_map( 'trim', explode( ',', $terms ) ) ) : $terms;
+	return wp_set_object_terms( $post_id, $terms, $taxonomy, $append );
+}
+function wp_set_post_categories( $post_id = 0, $post_categories = array(), $append = false ) {
+	return wp_set_object_terms( $post_id, array_map( 'intval', (array) $post_categories ), 'category', $append );
+}
+
+// ------------------------------------------------------------------ users and comments
+
+/** A user, the shape WordPress code expects (no password hash, no email unless allowed). */
+function __wprs_user( $u ) {
+	$user = new WP_User( (int) ( $u['id'] ?? 0 ) );
+	$user->display_name  = (string) ( $u['name'] ?? '' );
+	$user->user_nicename = (string) ( $u['slug'] ?? '' );
+	$user->user_login    = (string) ( $u['username'] ?? ( $u['slug'] ?? '' ) );
+	$user->user_email    = (string) ( $u['email'] ?? '' );
+	$user->user_url      = (string) ( $u['url'] ?? '' );
+	$user->description   = (string) ( $u['description'] ?? '' );
+	$user->roles         = (array) ( $u['roles'] ?? array() );
+	return $user;
+}
+/** get_users( array( 'role', 'include', 'search', 'number', 'orderby', 'order', 'fields' ) ) (needs the users permission). */
+function get_users( $args = array() ) {
+	$args = wp_parse_args( $args, array( 'number' => 100 ) );
+	$q    = array( 'per_page' => min( 100, max( 1, (int) $args['number'] ) ), 'context' => 'edit' );
+	if ( ! empty( $args['role'] ) ) {
+		$q['roles'] = implode( ',', (array) $args['role'] );
+	}
+	if ( ! empty( $args['role__in'] ) ) {
+		$q['roles'] = implode( ',', (array) $args['role__in'] );
+	}
+	if ( ! empty( $args['include'] ) ) {
+		$q['include'] = implode( ',', wp_parse_id_list( $args['include'] ) );
+	}
+	if ( ! empty( $args['search'] ) ) {
+		$q['search'] = trim( (string) $args['search'], '*' );
+	}
+	foreach ( array( 'orderby', 'order' ) as $k ) {
+		if ( ! empty( $args[ $k ] ) ) {
+			$q[ $k ] = strtolower( (string) $args[ $k ] );
+		}
+	}
+	list( $st, $list ) = __wprs_rest( 'GET', '/wp/v2/users?' . http_build_query( $q ) );
+	if ( $st >= 300 ) {
+		return array();
+	}
+	$users = array_map( '__wprs_user', (array) $list );
+	if ( 'ID' === ( $args['fields'] ?? '' ) || 'ids' === ( $args['fields'] ?? '' ) ) {
+		return wp_list_pluck( $users, 'ID' );
+	}
+	return $users;
+}
+function get_userdata( $user_id ) {
+	list( $st, $u ) = __wprs_rest( 'GET', '/wp/v2/users/' . (int) $user_id . '?context=edit' );
+	if ( 200 !== $st ) {
+		list( $st, $u ) = __wprs_rest( 'GET', '/wp/v2/users/' . (int) $user_id );
+	}
+	return ( 200 === $st && ! empty( $u['id'] ) ) ? __wprs_user( $u ) : false;
+}
+function get_user_by( $field, $value ) {
+	if ( 'id' === $field || 'ID' === $field ) {
+		return get_userdata( (int) $value );
+	}
+	$search = array( 'search' => (string) $value, 'number' => 20 );
+	foreach ( get_users( $search ) as $u ) {
+		if ( ( 'email' === $field && 0 === strcasecmp( $u->user_email, (string) $value ) ) || ( 'login' === $field && $u->user_login === $value ) || ( 'slug' === $field && $u->user_nicename === $value ) ) {
+			return $u;
+		}
+	}
+	return false;
+}
+/** get_comments( array( 'post_id', 'status' => 'approve', 'number', 'parent', 'order' ) ). */
+function get_comments( $args = '' ) {
+	$args = wp_parse_args( $args, array( 'number' => 50 ) );
+	$q    = array( 'per_page' => min( 100, max( 1, (int) $args['number'] ) ) );
+	if ( ! empty( $args['post_id'] ) ) {
+		$q['post'] = (int) $args['post_id'];
+	}
+	if ( isset( $args['parent'] ) ) {
+		$q['parent'] = (int) $args['parent'];
+	}
+	if ( ! empty( $args['status'] ) && 'approve' !== $args['status'] ) {
+		$q['status'] = 'hold' === $args['status'] ? 'hold' : $args['status'];
+	}
+	if ( ! empty( $args['order'] ) ) {
+		$q['order'] = strtolower( (string) $args['order'] );
+	}
+	list( $st, $list ) = __wprs_rest( 'GET', '/wp/v2/comments?' . http_build_query( $q ) );
+	if ( $st >= 300 ) {
+		return array();
+	}
+	$out = array();
+	foreach ( (array) $list as $c ) {
+		$out[] = (object) array( 'comment_ID' => (string) $c['id'], 'comment_post_ID' => (string) ( $c['post'] ?? 0 ), 'comment_author' => (string) ( $c['author_name'] ?? '' ), 'comment_content' => wp_strip_all_tags( (string) ( $c['content']['rendered'] ?? '' ) ), 'comment_date' => str_replace( 'T', ' ', (string) ( $c['date'] ?? '' ) ), 'comment_parent' => (string) ( $c['parent'] ?? 0 ), 'user_id' => (string) ( $c['author'] ?? 0 ), 'comment_approved' => 'approved' === ( $c['status'] ?? '' ) ? '1' : '0' );
+	}
+	if ( ! empty( $args['count'] ) ) {
+		return count( $out );
+	}
+	return $out;
+}
+function get_comment( $comment = null ) {
+	list( $st, $c ) = __wprs_rest( 'GET', '/wp/v2/comments/' . (int) ( is_object( $comment ) ? $comment->comment_ID : $comment ) );
+	if ( 200 !== $st ) {
+		return null;
+	}
+	return (object) array( 'comment_ID' => (string) $c['id'], 'comment_post_ID' => (string) $c['post'], 'comment_author' => (string) ( $c['author_name'] ?? '' ), 'comment_content' => wp_strip_all_tags( (string) ( $c['content']['rendered'] ?? '' ) ), 'comment_date' => str_replace( 'T', ' ', (string) $c['date'] ), 'comment_parent' => (string) $c['parent'] );
+}
+function wp_insert_comment( $commentdata ) {
+	$body = array( 'post' => (int) ( $commentdata['comment_post_ID'] ?? 0 ), 'content' => (string) ( $commentdata['comment_content'] ?? '' ), 'author_name' => (string) ( $commentdata['comment_author'] ?? '' ), 'author_email' => (string) ( $commentdata['comment_author_email'] ?? '' ), 'parent' => (int) ( $commentdata['comment_parent'] ?? 0 ) );
+	if ( isset( $commentdata['comment_approved'] ) ) {
+		$body['status'] = $commentdata['comment_approved'] ? 'approved' : 'hold';
+	}
+	list( $st, $d ) = __wprs_rest( 'POST', '/wp/v2/comments', $body );
+	return ( $st < 300 && ! empty( $d['id'] ) ) ? (int) $d['id'] : false;
+}
+
+// ------------------------------------------------------------------ media
+
+function wp_get_attachment_url( $attachment_id = 0 ) {
+	list( $st, $m ) = __wprs_rest( 'GET', '/wp/v2/media/' . (int) $attachment_id . '?_fields=source_url' );
+	return ( 200 === $st && ! empty( $m['source_url'] ) ) ? $m['source_url'] : false;
+}
+/** [url, width, height, is_intermediate] for a size (thumbnail, medium, large, full). */
+function wp_get_attachment_image_src( $attachment_id, $size = 'thumbnail', $icon = false ) {
+	list( $st, $m ) = __wprs_rest( 'GET', '/wp/v2/media/' . (int) $attachment_id . '?_fields=source_url,media_details' );
+	if ( 200 !== $st || empty( $m['source_url'] ) ) {
+		return false;
+	}
+	$s = is_string( $size ) ? ( $m['media_details']['sizes'][ $size ] ?? null ) : null;
+	if ( $s ) {
+		return array( $s['source_url'], (int) $s['width'], (int) $s['height'], true );
+	}
+	return array( $m['source_url'], (int) ( $m['media_details']['width'] ?? 0 ), (int) ( $m['media_details']['height'] ?? 0 ), false );
+}
+function wp_get_attachment_image( $attachment_id, $size = 'thumbnail', $icon = false, $attr = '' ) {
+	$src = wp_get_attachment_image_src( $attachment_id, $size );
+	if ( ! $src ) {
+		return '';
+	}
+	$attr = wp_parse_args( $attr, array( 'alt' => '', 'loading' => 'lazy', 'decoding' => 'async', 'class' => 'attachment-' . ( is_string( $size ) ? $size : 'custom' ) ) );
+	$html = '<img src="' . esc_url( $src[0] ) . '" width="' . (int) $src[1] . '" height="' . (int) $src[2] . '"';
+	foreach ( $attr as $k => $v ) {
+		$html .= ' ' . esc_attr( $k ) . '="' . esc_attr( $v ) . '"';
+	}
+	return $html . ' />';
+}
+function get_the_post_thumbnail_url( $post = null, $size = 'post-thumbnail' ) {
+	$id = get_post_thumbnail_id( $post );
+	if ( ! $id ) {
+		return false;
+	}
+	$src = wp_get_attachment_image_src( $id, 'post-thumbnail' === $size ? 'large' : $size );
+	return $src ? $src[0] : false;
+}
+function get_the_post_thumbnail( $post = null, $size = 'post-thumbnail', $attr = '' ) {
+	$id = get_post_thumbnail_id( $post );
+	return $id ? wp_get_attachment_image( $id, 'post-thumbnail' === $size ? 'large' : $size, false, $attr ) : '';
+}
+function the_post_thumbnail( $size = 'post-thumbnail', $attr = '' ) {
+	echo get_the_post_thumbnail( null, $size, $attr );
+}
+function wp_upload_dir( $time = null, $create_dir = true, $refresh_cache = false ) {
+	$base = rtrim( (string) __wprs_ctx( 'site.home', '' ), '/' ) . '/rp-content/uploads';
+	return array( 'path' => '', 'url' => $base, 'subdir' => '', 'basedir' => '', 'baseurl' => $base, 'error' => 'Plugins upload files with media_sideload (rp_api POST /wp/v2/media); the folder itself is the core\'s.' );
+}
+
 function wp_reset_postdata() {
 	$GLOBALS['post'] = null;
 }
@@ -1179,21 +1694,47 @@ function get_current_user_id() {
 	return (int) __wprs_ctx( 'user.id', 0 );
 }
 /* The signed-in visitor (ID 0 when nobody is): ID, roles, and has_cap() like WP_User. */
+/** A user, the shape WordPress code expects (never a password hash). */
+#[AllowDynamicProperties]
+class WP_User {
+	public $ID = 0;
+	public $roles = array();
+	public $user_login = '';
+	public $user_email = '';
+	public $user_nicename = '';
+	public $user_url = '';
+	public $display_name = '';
+	public $description = '';
+	public $caps = array();
+	public function __construct( $id = 0, $name = '', $site_id = '' ) {
+		if ( is_object( $id ) ) {
+			foreach ( get_object_vars( $id ) as $k => $v ) {
+				$this->$k = $v;
+			}
+			return;
+		}
+		$this->ID = (int) $id;
+	}
+	public function exists() {
+		return $this->ID > 0;
+	}
+	public function has_cap( $cap, ...$args ) {
+		return $this->ID > 0 && user_can( $this->ID, $cap, ...$args );
+	}
+	public function get( $key ) {
+		return $this->$key ?? '';
+	}
+	public function has_prop( $key ) {
+		return isset( $this->$key );
+	}
+	public function __get( $key ) {
+		return 'data' === $key ? $this : null;
+	}
+}
 function wp_get_current_user() {
-	return new class() {
-		public $ID;
-		public $roles;
-		public function __construct() {
-			$this->ID    = get_current_user_id();
-			$this->roles = array_values( (array) __wprs_ctx( 'user.roles', array() ) );
-		}
-		public function exists() {
-			return $this->ID > 0;
-		}
-		public function has_cap( $cap ) {
-			return current_user_can( $cap );
-		}
-	};
+	$u        = new WP_User( get_current_user_id() );
+	$u->roles = array_values( (array) __wprs_ctx( 'user.roles', array() ) );
+	return $u;
 }
 /* The current user's roles, e.g. array( 'editor' ); empty for visitors. */
 /* Roles (needs the "users" permission; site-wide capabilities also "site"). */
