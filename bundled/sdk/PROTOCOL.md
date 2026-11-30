@@ -415,8 +415,25 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   (JavaScript), `rp_db_create_table / rp_db_insert / rp_db_select / rp_db_count / rp_db_update /
   rp_db_delete / rp_db_drop_table` (PHP).
 
+* Private files (invoices, digital downloads, exports, generated images), in the plugin's own
+  folder `rp-content/plugin-files/<slug>/`, which is never served directly:
+  `{"op": "file_put", "path": "invoices/42.pdf", "data": "…" | "data_base64": "…"}` → `{"size"}`,
+  `{"op": "file_get", "path", "base64": true}` → `{"data" | "data_base64", "size"}` (up to 10 MB),
+  `{"op": "file_delete", "path"}`, `{"op": "file_exists", "path"}` → `{"value"}`,
+  `{"op": "file_list", "prefix"}` → `{"files": [{path, size, modified}]}`. Paths are letters,
+  digits, `.`, `-` and `_` with `/` between folders; 50 MB a file, 2 GB a plugin
+  (`plugin_files_quota_mb`). SDKs: `rp.files.put/get/delete/exists/list` (JavaScript),
+  `rp_file_put/get/delete/exists/list` (PHP), `file_put/get/delete/exists/list` (Python and Rust).
+
+  To hand a file to a visitor, after your own checks (bought it? signed in?), a plugin page or
+  REST route answers `{"file": "invoices/42.pdf", "download_name": "Invoice 42.pdf"}`
+  (`"inline": true` shows images, PDFs, audio and video in the browser; stored HTML, XML, SVG and
+  scripts are always downloads). Bytes the plugin made (a QR code, a chart, a PDF) go back as
+  `{"body_base64": "…", "headers": {"Content-Type": "image/png"}}`. REST routes send files up to
+  50 MB; pages up to 512 MB.
+
   When the plugin is removed, the owner can delete its data with it: its tables, options and
-  metadata named after it (`<slug>_…`, `_<slug>_…`) and its scheduled tasks. Name your options,
+  metadata named after it (`<slug>_…`, `_<slug>_…`), its scheduled tasks and its private files. Name your options,
   meta keys and cron hooks with the slug so they're found.
 
 * **Background jobs** (work that shouldn't slow a page: syncing an order, sending to an API,

@@ -301,6 +301,67 @@ pub fn queue_cancel(id: i64, unique: &str) -> u64 {
     host(json!({"op": "queue_cancel", "id": id, "unique": unique}))["cancelled"].as_u64().unwrap_or(0)
 }
 
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Standard base64 (for bytes in host calls and `body_base64` replies).
+pub fn base64_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { B64[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut buf, mut bits) = (0u32, 0);
+    for b in s.bytes().filter(|b| !b.is_ascii_whitespace() && *b != b'=') {
+        buf = buf << 6 | B64.iter().position(|x| *x == b)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Keep a private file (rp-content/plugin-files/<slug>/, never served directly). Hand it to a
+/// visitor from a page or route after your own checks: reply with
+/// `json!({"file": "invoices/42.pdf", "download_name": "Invoice 42.pdf"})` (`"inline": true` shows it).
+pub fn file_put(path: &str, data: &[u8]) -> Result<u64, String> {
+    let r = host(json!({"op": "file_put", "path": path, "data_base64": base64_encode(data)}));
+    match r["size"].as_u64() {
+        Some(n) => Ok(n),
+        None => Err(r["error"].as_str().unwrap_or("the file wasn't saved").to_string()),
+    }
+}
+
+/// A private file's bytes (up to 10 MB).
+pub fn file_get(path: &str) -> Result<Vec<u8>, String> {
+    let r = host(json!({"op": "file_get", "path": path, "base64": true}));
+    match r["data_base64"].as_str() {
+        Some(b) => base64_decode(b).ok_or_else(|| "bad data".to_string()),
+        None => Err(r["error"].as_str().unwrap_or("no such file").to_string()),
+    }
+}
+
+pub fn file_delete(path: &str) -> bool {
+    host(json!({"op": "file_delete", "path": path}))["deleted"].as_bool().unwrap_or(false)
+}
+
+pub fn file_exists(path: &str) -> bool {
+    host(json!({"op": "file_exists", "path": path}))["value"].as_bool().unwrap_or(false)
+}
+
+/// `[{path, size, modified}]` under `prefix`.
+pub fn file_list(prefix: &str) -> Vec<Value> {
+    host(json!({"op": "file_list", "prefix": prefix}))["files"].as_array().cloned().unwrap_or_default()
+}
+
 /// For optional integrations: is another plugin running? (Check, never assume; `requires` in
 /// plugin.json is for hard needs.) Reads the request's context.
 pub fn is_plugin_active(req: &Request, slug: &str) -> bool {
@@ -467,5 +528,18 @@ mod tests {
         assert!(serde_json::to_value(r).unwrap().get("filters").is_some());
         let req: Request = serde_json::from_str(r#"{"kind":"filter","hook":"the_title","args":["Hi"]}"#).unwrap();
         assert_eq!(T.handle(&req).result.unwrap(), json!("[Hi]"));
+    }
+}
+
+#[cfg(test)]
+mod base64_tests {
+    #[test]
+    fn round_trips() {
+        for (raw, enc) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(super::base64_encode(raw.as_bytes()), enc);
+            assert_eq!(super::base64_decode(enc).unwrap(), raw.as_bytes());
+        }
+        let bytes: Vec<u8> = (0..=255).collect();
+        assert_eq!(super::base64_decode(&super::base64_encode(&bytes)).unwrap(), bytes);
     }
 }

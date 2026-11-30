@@ -36,6 +36,9 @@ description: How to build RustPress plugins the right way, in any language: ask 
 - **Data:** content in post types, taxonomies and meta; settings in options; growing records in
   plugin tables; never SQL (the same code must run on SQLite, MySQL and PostgreSQL). One query per
   list (WP_Query / queryPosts with meta_query and tax_query), never one per item. Load data-access.
+  Files only the plugin hands out (invoices, paid downloads, exports) go in its private files
+  (`rp.files.put` / `rp_file_put`), served from a page or route with `{file: …}` after checking
+  who asks; never in the public media library.
 - **Output:** escape everything (`esc`, `esc_html`, `esc_attr`, `esc_url`); return only the fields a
   visitor may see; per-visitor pages are not cacheable.
 - **Speed:** nothing slow on page views; slow or failure-prone work (calling another service, sending

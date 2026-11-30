@@ -600,11 +600,13 @@ pub struct PluginData {
     pub tables: Vec<(String, i64)>,
     pub meta: Vec<(&'static str, String, i64)>,
     pub cron: usize,
+    /// Bytes in the plugin's private files folder.
+    pub files: u64,
 }
 
 impl PluginData {
     pub fn is_empty(&self) -> bool {
-        self.options.is_empty() && self.tables.is_empty() && self.meta.is_empty() && self.cron == 0
+        self.options.is_empty() && self.tables.is_empty() && self.meta.is_empty() && self.cron == 0 && self.files == 0
     }
 
     pub fn summary(&self) -> String {
@@ -620,6 +622,9 @@ impl PluginData {
         }
         if self.cron > 0 {
             p.push(format!("{} scheduled task(s)", self.cron));
+        }
+        if self.files > 0 {
+            p.push(format!("{} of files", crate::util::size_format(self.files)));
         }
         if p.is_empty() { "no data".into() } else { p.join(", ") }
     }
@@ -655,6 +660,7 @@ pub fn plugin_data(app: &App, slug: &str) -> PluginData {
         }
     }
     d.cron = crate::cron::list(app).iter().filter(|e| own_hook(slug, &e.hook)).count();
+    d.files = crate::plugins::files::dir(app, slug).map(|p| crate::plugins::files::size_of(&p)).unwrap_or(0);
     d
 }
 
@@ -680,6 +686,9 @@ pub fn remove_plugin_data(app: &App, slug: &str) -> PluginData {
     }
     for e in crate::cron::list(app).into_iter().filter(|e| crate::plugins::permissions::own_hook(slug, &e.hook)) {
         crate::cron::unschedule(app, e.timestamp, &e.hook, &e.args);
+    }
+    if let Some(dir) = crate::plugins::files::dir(app, slug) {
+        let _ = std::fs::remove_dir_all(dir);
     }
     crate::plugins::scope::save_owner_scope(app, slug, None);
     let mut known = app.opt_json(KNOWN);

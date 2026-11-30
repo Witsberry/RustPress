@@ -247,6 +247,47 @@ def queue_cancel(job_id=0, unique=""):
     return (host({"op": "queue_cancel", "id": job_id, "unique": unique}) or {}).get("cancelled", 0)
 
 
+def file_put(path, data):
+    """Keep a private file (rp-content/plugin-files/<slug>/, never served directly): str or bytes.
+    Hand it to a visitor from a page or route after your own checks:
+    return {"file": "invoices/42.pdf", "download_name": "Invoice 42.pdf"} ("inline": True shows it)."""
+    import base64
+    op = {"op": "file_put", "path": path}
+    if isinstance(data, (bytes, bytearray)):
+        op["data_base64"] = base64.b64encode(bytes(data)).decode()
+    else:
+        op["data"] = str(data)
+    r = host(op) or {}
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return r.get("size", 0)
+
+
+def file_get(path, binary=False):
+    """A private file's contents: str, or bytes with binary=True (up to 10 MB)."""
+    import base64
+    r = host({"op": "file_get", "path": path, "base64": bool(binary)}) or {}
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return base64.b64decode(r["data_base64"]) if binary else r.get("data", "")
+
+
+def file_delete(path):
+    return bool((host({"op": "file_delete", "path": path}) or {}).get("deleted"))
+
+
+def file_exists(path):
+    return bool((host({"op": "file_exists", "path": path}) or {}).get("value"))
+
+
+def file_list(prefix=""):
+    """[{path, size, modified}] of the plugin's private files under prefix."""
+    r = host({"op": "file_list", "prefix": prefix}) or {}
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return r.get("files", [])
+
+
 def is_plugin_active(slug):
     """For optional integrations: check, never assume (Requires Plugins is for hard needs)."""
     return str(slug).lower() in (context.get("active_plugins") or [])

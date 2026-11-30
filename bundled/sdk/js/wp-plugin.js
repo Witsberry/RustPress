@@ -210,6 +210,17 @@ module.exports = function createPlugin() {
       push: async (hook, args = [], o = {}) => { const r = await host({ op: 'queue_push', hook, args: [].concat(args), delay: o.delay || 0, attempts: o.attempts || 3, backoff: o.backoff || [], timeout: o.timeout || 0, unique: o.unique || '', queue: o.queue || '' }); if (r && r.error) throw new Error(r.error); return r && r.id; },
       cancel: async (o = {}) => { const r = await host({ op: 'queue_cancel', id: o.id || 0, unique: o.unique || '' }); return r ? r.cancelled : 0; },
     },
+    // Private files (rp-content/plugin-files/<slug>/, never served directly): invoices, downloads,
+    // exports. Text, or base64 for bytes ({base64: true}). Hand one to a visitor from a page or
+    // route after your own checks: return { file: 'invoices/42.pdf', download_name: 'Invoice 42.pdf' }
+    // (add inline: true to show images, PDFs, video in the browser). Bytes you made: { body_base64, headers }.
+    files: {
+      put: async (path, data, o = {}) => { const r = await host(Object.assign({ op: 'file_put', path }, o.base64 ? { data_base64: data } : { data: String(data) })); if (r && r.error) throw new Error(r.error); return r.size; },
+      get: async (path, o = {}) => { const r = await host({ op: 'file_get', path, base64: !!o.base64 }); if (r && r.error) throw new Error(r.error); return o.base64 ? r.data_base64 : r.data; },
+      delete: async (path) => { const r = await host({ op: 'file_delete', path }); return !!(r && r.deleted); },
+      exists: async (path) => { const r = await host({ op: 'file_exists', path }); return !!(r && r.value); },
+      list: async (prefix = '') => { const r = await host({ op: 'file_list', prefix }); if (r && r.error) throw new Error(r.error); return r.files || []; },
+    },
     // Optional integrations: check, never assume (`Requires Plugins` is for hard needs).
     isPluginActive: (slug) => ((ctx && ctx.active_plugins) || []).includes(String(slug).toLowerCase()),
     pluginVersion: async (slug) => { const r = await host({ op: 'plugin_active', slug: String(slug) }); return r && r.installed ? r.version : null; },
