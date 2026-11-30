@@ -53,6 +53,7 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "rustpress_docs", ability: "site", risk: "read", description: "Reference documentation: themes (templates, context variables), plugins (how they work, a task → API cheat sheet), the complete SDK for each plugin language (sdk-js, sdk-php, sdk-python, sdk-rust: every function with its comments), content blocks, and how to write AGENTS.md. Read before building; never guess an API: if it isn't in the SDK, it doesn't exist (ask_owner or use the REST API through host calls).", schema: || obj(json!({"topic": {"type": "string", "enum": ["themes", "plugins", "sdk-js", "sdk-php", "sdk-python", "sdk-rust", "content", "docs"], "description": "plugins: how plugins work and a task → API cheat sheet; sdk-*: the complete SDK source with every function and its comments (read the one for the plugin's language before writing code)"}}), &["topic"]) },
         Tool { name: "list_content", ability: "site", risk: "read", description: "List posts or pages, newest first.", schema: || obj(json!({"type": {"type": "string", "description": "post, page or a custom post type", "default": "post"}, "status": {"type": "string", "description": "publish, draft, pending, private or any"}, "search": {"type": "string"}, "limit": {"type": "integer"}}), &[]) },
         Tool { name: "read_content", ability: "site", risk: "read", description: "Read one post or page with its full content (block markup).", schema: || obj(json!({"id": {"type": "integer"}}), &["id"]) },
+        Tool { name: "list_media", ability: "site", risk: "read", description: "Search or list the media library (items already uploaded): returns each item's ID, address, title, alt text, type and size. Use it to reuse media that's already on the site — a logo, a photo, a PDF — on a page or in a theme, instead of uploading again. To add new media use use_attachment, make_image or save_media_from_url.", schema: || obj(json!({"search": {"type": "string", "description": "words in the file name, title or alt text"}, "type": {"type": "string", "enum": ["image", "video", "audio", "pdf"], "description": "narrow to one kind; omit for all"}, "limit": {"type": "integer", "description": "at most 100, default 20"}}), &[]) },
         Tool { name: "list_installed_files", ability: "code", risk: "read", description: "List the files of an installed theme or plugin (read-only).", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "slug": {"type": "string"}}), &["kind", "slug"]) },
         Tool { name: "read_installed_file", ability: "code", risk: "read", description: "Read a file of an installed theme or plugin (read-only).", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "slug": {"type": "string"}, "path": {"type": "string"}}), &["kind", "slug", "path"]) },
         Tool { name: "list_imports", ability: "code", risk: "read", description: "List WordPress themes/plugins the owner uploaded for you to study and recreate.", schema: || obj(json!({}), &[]) },
@@ -584,6 +585,39 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                 return Err("Not allowed.".into());
             }
             Ok(format!("#{} {} [{}] type={} slug={}\nURL: {}\nExcerpt: {}\n\n{}", p.id, p.title, p.status, p.post_type, p.name, app.permalink(&p), p.excerpt, p.content))
+        }
+        "list_media" => {
+            let mime_prefix = match a_str(args, "type").as_str() {
+                "image" => Some("image/".into()),
+                "video" => Some("video/".into()),
+                "audio" => Some("audio/".into()),
+                "pdf" => Some("application/pdf".into()),
+                _ => None,
+            };
+            let q = PostQuery {
+                post_type: vec!["attachment".into()],
+                status: vec!["inherit".into(), "publish".into(), "private".into()],
+                search: args.get("search").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from),
+                mime_prefix,
+                per_page: args.get("limit").and_then(|v| v.as_i64()).unwrap_or(20).clamp(1, 100),
+                ..Default::default()
+            };
+            let (posts, total) = app.query_posts(&q);
+            let lines: Vec<String> = posts
+                .iter()
+                .map(|p| {
+                    let alt = app.post_meta(p.id, "_wp_attachment_image_alt");
+                    let meta = crate::media::metadata(app, p.id);
+                    let dims = match (meta["width"].as_u64(), meta["height"].as_u64()) {
+                        (Some(w), Some(h)) => format!(" {w}×{h}"),
+                        _ => String::new(),
+                    };
+                    let kind = &p.mime_type;
+                    let title = if p.title.trim().is_empty() { "(no title)" } else { &p.title };
+                    format!("#{} {}{} — {} — {}{}", p.id, title, if alt.is_empty() { String::new() } else { format!(" (alt: {alt})") }, kind, crate::media::attachment_url(app, p), dims)
+                })
+                .collect();
+            Ok(format!("{total} in the media library\n{}", lines.join("\n")))
         }
         "list_installed_files" | "read_installed_file" => {
             let slug = workspace::slug(&a_str(args, "slug"));
