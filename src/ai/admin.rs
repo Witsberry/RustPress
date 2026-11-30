@@ -93,7 +93,7 @@ const CSS: &str = r#"
 @media(max-width:782px){.rp-chat{grid-template-columns:1fr;height:auto}.rp-chat aside{border-right:0;border-bottom:1px solid var(--ai-line)}.rp-chat aside .new{grid-template-columns:1fr auto;border-bottom:0}.rp-chat aside ul{display:none;max-height:55vh;overflow:auto}.rp-chat aside.open ul{display:block}.rp-chats-toggle{display:block!important;width:calc(100% - 20px);margin:0 10px 10px}.rp-chat .log{min-height:55vh}.rp-chat header{flex-wrap:wrap}}
 "#;
 
-fn wrap(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
+pub fn wrap(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
     page(s, title, active, &format!("<style>{CSS}</style><div class=\"wrap rp-ai\">{body}</div>"))
 }
 

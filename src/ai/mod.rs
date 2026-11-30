@@ -14,6 +14,7 @@ pub mod admin;
 pub mod agent;
 pub mod changes;
 pub mod check;
+pub mod connections;
 pub mod mcp;
 pub mod providers;
 pub mod rest;

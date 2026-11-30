@@ -52,6 +52,18 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     } else if path == crate::routes::CRON || path == "/wp-cron.php" {
         let n = crate::cron::run_due(app);
         Resp::text(200, &format!("{n} event(s) run"))
+    } else if path == crate::ai::connections::ENDPOINT {
+        crate::ai::connections::mcp_endpoint(app, &req)
+    } else if path == "/.well-known/oauth-protected-resource" || path.starts_with("/.well-known/oauth-protected-resource/") {
+        crate::ai::connections::protected_resource(app)
+    } else if path == "/.well-known/oauth-authorization-server" || path.starts_with("/.well-known/oauth-authorization-server/") {
+        crate::ai::connections::authorization_server(app)
+    } else if path == "/rp-oauth/register" {
+        crate::ai::connections::register(app, &req)
+    } else if path == "/rp-oauth/authorize" {
+        crate::ai::connections::authorize(app, &req)
+    } else if path == "/rp-oauth/token" {
+        crate::ai::connections::token(app, &req)
     } else if path == "/rp-csrf" {
         crate::csrf::issue(app, &req)
     } else if path == "/xmlrpc.php" {

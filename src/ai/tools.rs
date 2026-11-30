@@ -107,6 +107,11 @@ fn plugin_tool_description(t: &crate::app::PluginAiTool) -> String {
 }
 
 /// Tool definitions in a neutral shape: name, description, JSON schema.
+/// A tool's risk ("read", "draft", "ask"): core tools and plugins' tools.
+pub fn risk_of(app: &App, name: &str) -> Option<String> {
+    all().into_iter().find(|t| t.name == name).map(|t| t.risk.to_string()).or_else(|| app.registry.read().ai_tools.iter().find(|t| t.name == name).map(|t| t.risk.clone()))
+}
+
 /// Web access for agents (AI › Agents › Web access): off unless the owner turns it on.
 pub fn web_enabled(app: &App) -> bool {
     crate::ai::settings(app)["web_access"] == true

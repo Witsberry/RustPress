@@ -239,7 +239,7 @@ pub struct PageDecl {
 /// Addresses that belong to the core; plugins can't take them over.
 pub fn reserved_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
-    ["/rp-admin", "/rp-json", "/rp-content", "/rp-login", "/rp-cron", "/rp-comments", "/rp-log", "/wp-admin", "/wp-json", "/wp-content", "/wp-login.php", "/wp-cron.php", "/xmlrpc.php"]
+    ["/rp-admin", "/rp-json", "/rp-content", "/rp-login", "/rp-cron", "/rp-comments", "/rp-log", "/rp-mcp", "/rp-oauth", "/rp-csrf", "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server", "/wp-admin", "/wp-json", "/wp-content", "/wp-login.php", "/wp-cron.php", "/xmlrpc.php"]
         .iter()
         .any(|r| p == *r || p.starts_with(&format!("{r}/")) || p.starts_with(&format!("{r}?")))
 }

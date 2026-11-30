@@ -4,8 +4,9 @@
 //! MCP client on the server (`--user ID [--abilities site,content,code,deploy]`). The same guard
 //! rails apply: abilities, administrator check, workspace-only writes, approvals for live changes.
 //!
-//! The same server answers over HTTP at `POST /rp-json/rp/v1/ai/mcp` for AI apps elsewhere
-//! (authenticated with an administrator's application password; `?abilities=content,site`).
+//! Over HTTP it answers at `/rp-mcp` for connections the owner created (AI › Connections: scoped
+//! keys or OAuth, see connections.rs). The older `POST /rp-json/rp/v1/ai/mcp` with an
+//! administrator's application password still works with the content and site abilities only.
 //! Tools that plugins register (`rp_register_ai_tool`, `wp.registerAiTool`) are listed with the
 //! core's, so a shop plugin can let agents create products.
 
