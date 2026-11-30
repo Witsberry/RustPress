@@ -1,10 +1,32 @@
 ---
 name: theme-builder
-description: How to build RustPress themes that owners can run themselves: dynamic, option-driven, reusable, fast and responsive, with no generic AI look. Load before creating or changing any theme.
+description: How to build RustPress themes the right way: brief first, design tokens and typography before templates, option-driven and linked by ID, accessible (WCAG 2.2 AA) on mobile and desktop, search- and agent-readable, fast, with consistent icons. Load before creating or changing any theme.
 ---
 # Theme builder
 
-## Defaults (unless the owner says otherwise)
+## Order of work (never skip a step)
+1. **Brief.** Read site_overview, the content and Settings. Then ask_owner, in one message with
+   recommended defaults, for what you can't infer: what the site is for and who it serves, the tone
+   (2–3 adjectives), brand colours and fonts if any, a logo and icon (Settings › General › Site Icon /
+   Site Logo; offer to make them), pages it needs, and for search and AI assistants: the organization
+   or person behind it, profiles elsewhere, a one-sentence summary (Settings › SEO, used for JSON-LD
+   and llms.txt). Fill Settings › SEO with what they answer.
+2. **Design tokens before any template.** In `tailwind.css` `@theme` (or `:root` custom properties):
+   colour roles (bg, surface, text, muted, border, accent, accent-contrast, focus, success, warning,
+   danger) for light and dark, a type scale (modular, 1.2–1.333, fluid with clamp() for display
+   sizes), font families (system stack or at most 2 self-hosted WOFF2 with `font-display: swap`),
+   line heights, a 4/8 spacing scale, radii, one shadow scale, motion durations. Check every
+   text/background pair for contrast (4.5:1 body, 3:1 large text and UI) before using it. Write the
+   tokens and the type pairing (and why it suits this site) at the top of AGENTS.md.
+3. **Layout and components** from tokens only: no raw hex values, pixel sizes or font names in
+   templates. `parts/base.html` holds the document and `{% block main %}` (plugin templates extend
+   it), header, navigation, footer.
+4. **Templates** for every view (front page, posts, pages, archives, search, 404), with real
+   content and the empty, long-title and no-image cases.
+5. **Theme options** (`theme-options.json`) for everything an owner might change, then preview and
+   check (below) before proposing it.
+
+## Defaults (unless the owner says otherwise)## Defaults (unless the owner says otherwise)
 - Start from the Tailwind starter (create_project kind=theme). Tailwind v4 classes in templates; tokens in `tailwind.css` `@theme`; compiled CSS, never a CDN script.
 - Every theme ships `theme-options.json` (Appearance › Theme Options, live preview). Anything an owner might want to change is an option: logo, colours, hero/intro copy, images, buttons, section toggles, footer text and links, social links, layout choices (select), counts.
 - Images are `image` options (owner picks from the Media Library) or come from posts (featured images). Never hard-code image URLs or bundle stock photos. Always a graceful fallback when empty (hide the block, show title text).
@@ -25,9 +47,36 @@ Links to the site's own pages, posts, categories or media are never typed addres
 - System font stack or at most 2 self-hosted WOFF2 files. No icon fonts; inline SVG for the few icons needed.
 - One compiled stylesheet; keep it small (no unused component libraries).
 
-## Responsive and accessible
-- Mobile first; test 360, 768, 1024, 1440. Fluid type with clamp() where it helps. Touch targets ≥ 44px.
-- Semantic landmarks, one h1, visible focus, skip link, alt text, sufficient contrast (load the accessibility skill).
+## Accessible on every device (WCAG 2.2 AA, load the accessibility skill)
+- Mobile first; check 360, 768, 1024, 1440 wide and at 200% zoom: no horizontal scroll, nothing cut off.
+- `<html lang>`, a skip link to `<main id="main">`, landmarks (`header`, `nav aria-label`, `main`,
+  `footer`), one h1, headings in order, lists for lists.
+- Keyboard: everything reachable and usable with Tab/Enter/Escape in a sensible order; menus and
+  dialogs trap and return focus; a visible focus ring from the `focus` token (never `outline: none`
+  without a replacement).
+- Targets at least 24×24 px (44×44 for main actions); spacing so they don't touch.
+- Text contrast 4.5:1, large text and controls 3:1; never colour alone for meaning.
+- Images: `alt` (empty for decoration), width/height; icons `aria-hidden="true"` next to text, or a
+  label when they stand alone.
+- Forms: visible `<label>`s, `autocomplete`, errors in text next to the field and announced.
+- Motion: respects `prefers-reduced-motion`; nothing flashes; no autoplaying sound.
+
+## Read well by search engines and AI agents
+- The core prints descriptions, link previews, JSON-LD, robots and llms.txt; never add your own.
+- Meaningful, stable HTML: real `<a href>` links and `<button>`s with visible text, `<time
+  datetime>`, `<article>`, `<nav aria-label>`, `<figure>`/`<figcaption>`, tables with headers.
+- Everything important is in the HTML, not only drawn by scripts; buttons and links say what they
+  do ("Read the 2026 report", not "Click here"); one URL per piece of content.
+- Breadcrumbs as `<nav aria-label="Breadcrumb">` with an ordered list on deep pages.
+
+## Icons and graphics
+- One icon set for the whole theme: Lucide (ISC), Tabler (MIT) or Heroicons (MIT), copied as inline
+  SVG into a `parts/icons.html` macro (`viewBox="0 0 24 24"`, `stroke="currentColor"`, one stroke
+  width, `aria-hidden="true"`), noting the set and its licence in AGENTS.md. Never icon fonts, never
+  emoji as icons, never mixed sets.
+- An icon the set lacks is drawn to match: same 24 grid, stroke width, caps and joins, 2 px padding.
+- Illustrations and decorative graphics are SVG (small, themeable with tokens); photos come from the
+  media library. Never hot-link images from other sites.
 
 ## Never (the generic AI look)
 - Purple/indigo/blue-violet gradients, glassmorphism, neon glows, gradient text, random blobs.
