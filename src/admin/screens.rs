@@ -999,23 +999,14 @@ pub fn plugin_install(s: &Screen) -> Resp {
     page(s, "Add Plugins", "plugin-install.php", &body)
 }
 
-/// A setting that holds an image from the media library: preview, upload, choose, remove.
+/// A setting that holds an image from the media library (the media dialog: choose or upload).
 fn image_row(s: &Screen, key: &str, label: &str, desc: &str) -> String {
     let app = s.app;
     let id = app.opt_i64(key, 0);
-    let url = if id > 0 && app.get_post(id).is_some() { crate::media::size_url(app, id, "thumbnail") } else { String::new() };
     let warn = if key == "site_icon" { crate::siteicon::error(app).map(|e| format!("<p class=\"description\" style=\"color:#b32d2e\">This image can't be used as the icon: {}</p>", esc_html(&e))).unwrap_or_default() } else { String::new() };
     format!(
-        r#"<tr><th>{label}</th><td><div class="image-picker" x-data="imagePicker({id}, {url}, {nonce})">
-<input type="hidden" name="{key}" :value="id">
-<img class="ip-preview{wide}" x-show="url" :src="url" alt="">
-<div class="ip-row"><label class="button">Upload<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" hidden @change="upload($event)"></label><button type="button" class="button" @click="open()" :aria-expanded="lib">Choose from library</button><button type="button" class="button-link-delete" x-show="id" @click="clear()">Remove</button><span x-show="busy">Uploading…</span></div>
-<div class="ip-lib" x-show="lib" x-cloak><span x-show="loading">Loading…</span><template x-for="m in items" :key="m.id"><button type="button" @click="pick(m)" :title="m.title"><img :src="m.thumb" :alt="m.title"></button></template><span x-show="!loading && !items.length">No images yet; upload one.</span></div>
-<p class="ajax-error" x-show="error" x-text="error" x-cloak></p></div><p class="description">{desc}</p>{warn}</td></tr>"#,
-        id = id.max(0),
-        url = esc_attr(&serde_json::to_string(&url).unwrap_or_default()),
-        nonce = esc_attr(&serde_json::to_string(&s.nonce("media-form")).unwrap_or_default()),
-        wide = if key == "site_logo" { " wide" } else { "" },
+        r#"<tr><th><label for="{key}">{label}</label></th><td>{field}<p class="description">{desc}</p>{warn}</td></tr>"#,
+        field = crate::media::field_html(app, key, key, id.max(0), "image", label),
     )
 }
 

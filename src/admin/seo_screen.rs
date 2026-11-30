@@ -49,7 +49,6 @@ pub fn screen(s: &Screen) -> Resp {
     let sel = |cur: &Value, v: &str| if cur.as_str() == Some(v) { " selected" } else { "" };
     let chk = |b: bool| if b { " checked" } else { "" };
     let og = st["og_image"].as_i64().unwrap_or(0);
-    let og_url = if og > 0 && app.get_post(og).is_some() { crate::media::size_url(app, og, "thumbnail") } else { String::new() };
     let public_types: Vec<(String, String)> = app.registry.read().post_types.iter().filter(|t| t.public && t.name != "attachment").map(|t| (t.name.clone(), t.label.clone())).collect();
     let chosen: Vec<String> = st["llms"]["types"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect();
     let private = app.opt("blog_public") == "0";
@@ -61,7 +60,7 @@ pub fn screen(s: &Screen) -> Resp {
 <h2 class="title">Search results and link previews</h2>
 <table class="form-table">
 <tr><th><label for="description">Home page description</label></th><td><textarea name="description" id="description" rows="2" class="large-text" maxlength="300" placeholder="{tagline}">{description}</textarea><p class="description">Shown under your site's name in search results. Empty: the tagline. Other pages use their excerpt.</p></td></tr>
-<tr><th>Default share image</th><td><div class="image-picker" x-data="imagePicker({og}, {og_url}, {media_nonce})"><input type="hidden" name="og_image" :value="id"><img class="ip-preview wide" x-show="url" :src="url" alt=""><div class="ip-row"><label class="button">Upload<input type="file" accept="image/png,image/jpeg,image/webp" hidden @change="upload($event)"></label><button type="button" class="button" @click="open()" :aria-expanded="lib">Choose from library</button><button type="button" class="button-link-delete" x-show="id" @click="clear()">Remove</button><span x-show="busy">Uploading…</span></div><div class="ip-lib" x-show="lib" x-cloak><template x-for="m in items" :key="m.id"><button type="button" @click="pick(m)" :title="m.title"><img :src="m.thumb" :alt="m.title"></button></template></div><p class="ajax-error" x-show="error" x-text="error" x-cloak></p></div><p class="description">For link previews of pages without a featured image (1200 × 630 px works everywhere). Empty: the site logo.</p></td></tr>
+<tr><th><label for="og_image">Default share image</label></th><td>{og_field}<p class="description">For link previews of pages without a featured image (1200 × 630 px works everywhere). Empty: the site logo.</p></td></tr>
 <tr><th><label for="twitter">X (Twitter) account</label></th><td><input name="twitter" id="twitter" type="text" class="regular-text" value="{twitter}" placeholder="@yoursite"></td></tr>
 <tr><th>Search results pages</th><td><label><input type="checkbox" name="noindex_search" value="1"{noindex_search}> Keep this site's search results out of search engines (recommended)</label></td></tr>
 </table>
@@ -91,9 +90,7 @@ pub fn screen(s: &Screen) -> Resp {
         nonce = s.nonce_field("rp-seo"),
         tagline = esc_attr(&app.opt("blogdescription")),
         description = esc_html(st["description"].as_str().unwrap_or("")),
-        og = og,
-        og_url = esc_attr(&serde_json::to_string(&og_url).unwrap_or_default()),
-        media_nonce = esc_attr(&serde_json::to_string(&s.nonce("media-form")).unwrap_or_default()),
+        og_field = crate::media::field_html(app, "og_image", "og_image", og, "image", "default share image"),
         twitter = sv(&st["twitter"]),
         noindex_search = chk(st["noindex_search"] != false),
         etype = esc_attr(e["type"].as_str().unwrap_or("Organization")),

@@ -345,6 +345,15 @@ shown to this user). Every user can hide any box (Screen Options) and move it up
 other column (arrow buttons or drag and drop); a hidden plugin widget isn't asked for at all.
 Sidebar widgets are blocks: the widget screen offers every plugin block type.
 
+Choosing media in admin pages: every admin screen has the media library dialog (upload with drag
+and drop and progress, the library with search and type filter, alt text and title editing).
+`const m = await rpMedia.open({type: 'image' | '', title, button})` resolves to `{id, url, thumb,
+title, alt, mime, filename, width, height, isImage}` or `null` (closed). WordPress code works too:
+`wp.media({title, button: {text}, library: {type: 'image'}}).on('select', …).open()` and
+`frame.state().get('selection').first().toJSON()`. Meta box and settings fields of type `image` or
+`file` use it by themselves (they store the attachment id). In a block's own editor UI,
+`ctx.chooseMedia({type: 'image'})`.
+
 Row links on the content lists: filter `post_row_actions` (`page_row_actions` for hierarchical types)
 gets `{edit, trash, view}` (HTML links) and the post `{ID, post_type, post_title, post_status,
 post_name, post_author}`; return the object with links added or removed. Added links are cleaned

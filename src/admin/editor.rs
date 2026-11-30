@@ -461,11 +461,9 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
     }
     if pt.supports.iter().any(|x| x == "thumbnail") {
         let current = app.post_meta(id, "_thumbnail_id").parse::<i64>().unwrap_or(0);
-        let opts: String = images.iter().map(|i| format!("<option value=\"{}\"{}>{}</option>", i["id"], if i["id"] == json!(current) { " selected" } else { "" }, esc_html(i["title"].as_str().unwrap_or("")))).collect();
-        let preview = images.iter().find(|i| i["id"] == json!(current)).map(|i| format!("<img src=\"{}\" alt=\"\" style=\"max-width:100%;margin-top:8px\">", esc_attr(i["url"].as_str().unwrap_or("")))).unwrap_or_default();
         side.push_str(&format!(
-            "<div class=\"postbox\"><h2 class=\"hndle\">Featured image</h2><div class=\"inside\"><select name=\"_thumbnail_id\" aria-label=\"Featured image\"><option value=\"0\">None</option>{opts}</select>{preview}<p><a href=\"{}\">Upload new media</a></p></div></div>",
-            esc_attr(&s.url("media-new.php"))
+            "<div class=\"postbox\"><h2 class=\"hndle\"><label for=\"_thumbnail_id\">Featured image</label></h2><div class=\"inside\">{}</div></div>",
+            crate::media::field_html(app, "_thumbnail_id", "_thumbnail_id", current, "image", "featured image")
         ));
     }
     if pt.hierarchical {
@@ -580,7 +578,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
 </template>
 <template x-if="b.type === 'image'">
 <div><img class="img-preview" x-show="b.src" :src="b.src" alt="">
-<div class="row"><select aria-label="Choose from Media Library" @change="pickImage(b, $event.target.value)"><option value="">Choose from Media Library…</option><template x-for="m in images" :key="m.id"><option :value="m.id" x-text="m.title" :selected="m.id === b.mediaId"></option></template></select>
+<div class="row"><button type="button" class="button" @click="chooseImage(b)" x-text="b.mediaId || b.src ? 'Replace image' : 'Choose or upload image'"></button>
 <input type="text" x-model="b.src" @input="b.mediaId = 0" placeholder="or paste an image URL" style="flex:1" aria-label="Image URL"></div>
 <div class="row"><input type="text" x-model="b.alt" placeholder="Alternative text" style="flex:1" aria-label="Alternative text"><input type="text" x-model="b.caption" placeholder="Caption" style="flex:1" aria-label="Caption"></div></div>
 </template>
@@ -595,7 +593,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
 <template x-if="f.type === 'textarea' || f.type === 'html'"><textarea rows="3" x-model="b.attrs[f.key]" :placeholder="f.placeholder" :aria-label="f.label"></textarea></template>
 <template x-if="f.type === 'select' || f.type === 'radio'"><select x-model="b.attrs[f.key]" :aria-label="f.label"><template x-for="o in f.choices" :key="o.value"><option :value="o.value" x-text="o.label" :selected="String(b.attrs[f.key]) === o.value"></option></template></select></template>
 <template x-if="f.type === 'number'"><input type="number" x-model.number="b.attrs[f.key]" :min="f.min" :max="f.max" :step="f.step || 'any'" :aria-label="f.label"></template>
-<template x-if="f.type === 'image'"><div class="row"><img class="pb-thumb" x-show="b.attrs[f.key]" :src="imageUrl(b.attrs[f.key])" alt=""><select :aria-label="f.label" @change="b.attrs[f.key] = Number($event.target.value) || 0"><option value="">Choose from Media Library…</option><template x-for="m in images" :key="m.id"><option :value="m.id" x-text="m.title" :selected="String(m.id) === String(b.attrs[f.key])"></option></template></select></div></template>
+<template x-if="f.type === 'image'"><div class="row"><img class="pb-thumb" x-show="b.attrs[f.key]" :src="imageUrl(b.attrs[f.key])" alt=""><button type="button" class="button" @click="chooseAttrImage(b, f.key)" :aria-label="f.label" x-text="b.attrs[f.key] ? 'Replace image' : 'Choose image'"></button> <button type="button" class="button-link-delete" x-show="b.attrs[f.key]" @click="b.attrs[f.key] = 0; preview(b)">Remove</button></div></template>
 <template x-if="['text', 'url', 'email', 'date', 'time', 'datetime', 'color', 'file', 'post', 'user'].includes(f.type)"><input :type="inputType(f)" x-model="b.attrs[f.key]" :placeholder="f.placeholder" :aria-label="f.label"></template>
 <p class="pb-help" x-show="f.description" x-text="f.description"></p>
 </div></template>

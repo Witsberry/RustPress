@@ -353,15 +353,8 @@ fn input(app: &App, f: &Field, name: &str, value: &str, id: &str) -> String {
             options(f).iter().map(|(ov, ol)| format!("<option value=\"{}\"{}>{}</option>", esc_attr(ov), if ov == value { " selected" } else { "" }, esc_html(ol))).collect::<String>()
         ),
         "radio" => options(f).iter().map(|(ov, ol)| format!("<label style=\"margin-right:12px\"><input type=\"radio\" name=\"{n}\" value=\"{}\"{}> {}</label>", esc_attr(ov), if ov == value { " checked" } else { "" }, esc_html(ol))).collect(),
-        "image" | "file" => {
-            let mime = if f.kind == "image" { "image/" } else { "" };
-            let items = app.db.rows("SELECT ID, post_title, post_mime_type FROM {posts} WHERE post_type='attachment' AND post_mime_type LIKE ?1 ORDER BY ID DESC LIMIT 300", &crate::db::params![format!("{mime}%")]);
-            let preview = value.parse::<i64>().ok().filter(|id| *id > 0 && f.kind == "image").and_then(|id| app.get_post(id)).map(|p| format!("<img src=\"{}\" alt=\"\" style=\"display:block;max-width:160px;max-height:120px;margin-top:6px;border-radius:4px\">", esc_attr(&crate::media::attachment_url(app, &p)))).unwrap_or_default();
-            format!(
-                "<select name=\"{n}\" id=\"{i}\"{req}><option value=\"\">None</option>{}</select>{preview}",
-                items.iter().map(|r| format!("<option value=\"{}\"{}>{}</option>", r.i64(0), if r.i64(0).to_string() == value { " selected" } else { "" }, esc_html(&if r.str(1).is_empty() { format!("#{}", r.i64(0)) } else { r.str(1) }))).collect::<String>()
-            )
-        }
+        // The media library dialog (choose or upload); the stored value is the attachment id.
+        "image" | "file" => crate::media::field_html(app, name, id, value.parse().unwrap_or(0), &f.kind, &f.label),
         "post" => {
             let pt = if f.post_type.is_empty() { "post" } else { f.post_type.as_str() };
             let items = app.db.rows("SELECT ID, post_title FROM {posts} WHERE post_type=?1 AND post_status IN ('publish','draft','pending','private','future') ORDER BY post_title LIMIT 500", &crate::db::params![pt]);

@@ -395,12 +395,13 @@ pub fn bare_page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
     let head_assets = crate::assets::print(app, false);
     let html = format!(
         r#"<!DOCTYPE html><html lang="en-US"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} &lsaquo; {site} &#8212; {PRODUCT}</title>{fav}<style>{CSS}body.rp-fullscreen{{margin:0;padding:0;min-height:100vh}}</style><script>var wpApiSettings={api};var rpAdmin={admin};var ajaxurl={ajax};</script><script defer src="{admin_js}"></script><script defer src="{alpine}"></script>{head_assets}{admin_head}</head>
-<body class="wp-admin rp-fullscreen">{body}{footer}</body></html>"#,
+<body class="wp-admin rp-fullscreen">{body}{media}{footer}</body></html>"#,
+        media = media_modal(s),
         title = esc_html(title),
         site = esc_html(&app.blogname()),
         fav = crate::brand::icons_for(app),
         api = json!({"root": app.rest_url("/"), "nonce": s.nonce("wp_rest"), "versionString": "wp/v2/"}).to_string().replace("</", "<\\/"),
-        admin = json!({"ajaxUrl": s.url("admin-ajax.php"), "restRoot": app.rest_url("/"), "restNonce": s.nonce("wp_rest"), "dashboard": s.url("")}).to_string().replace("</", "<\\/"),
+        admin = admin_config(s, true),
         ajax = json!(s.url("admin-ajax.php")),
         admin_js = esc_attr(&format!("{}?ver={}", s.url("js/admin.js"), asset_ver())),
         alpine = esc_attr(&format!("{}?ver={}", s.url("js/alpine.min.js"), asset_ver())),
@@ -454,7 +455,8 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
 <div id="adminmenuwrap"><ul id="adminmenu">{menu_html}</ul></div>
 <div id="wpcontent"><div class="wrap-notices">{notices}</div>{body}
 <p style="color:#646970;margin:40px 2px 0;font-size:12px">Thank you for creating with {PRODUCT} {VERSION} · {db}</p></div>
-{admin_footer}{pwjs}</body></html>"#,
+{media}{admin_footer}{pwjs}</body></html>"#,
+        media = media_modal(s),
         admin_footer = format!("{}{}", hooks::do_action(app, "admin_footer", &[]), crate::assets::print(app, true)),
         pwjs = crate::password::script(),
         fav = crate::brand::icons_for(app),
@@ -471,7 +473,7 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
             "{}<script>var wpApiSettings={};var rpAdmin={};var ajaxurl={};</script><script defer src=\"{}\"></script><script defer src=\"{}\"></script>{}{}",
             if app.opt_json("rp_browser_logs").as_bool().unwrap_or(true) { crate::logs::browser_script(true) } else { String::new() },
             json!({"root": app.rest_url("/"), "nonce": s.nonce("wp_rest"), "versionString": "wp/v2/"}).to_string().replace("</", "<\\/"),
-            json!({"ajaxUrl": s.url("admin-ajax.php"), "restRoot": app.rest_url("/"), "restNonce": s.nonce("wp_rest")}).to_string().replace("</", "<\\/"),
+            admin_config(s, false),
             json!(s.url("admin-ajax.php")),
             esc_attr(&format!("{}?ver={}", s.url("js/admin.js"), asset_ver())),
             esc_attr(&format!("{}?ver={}", s.url("js/alpine.min.js"), asset_ver())),
@@ -618,6 +620,54 @@ fn dashboard(s: &Screen) -> Resp {
     }
     html.push_str("</div></div>");
     page(s, "Dashboard", "index.php", &html)
+}
+
+/// `rpAdmin` for the admin's scripts (and plugins' admin scripts).
+fn admin_config(s: &Screen, fullscreen: bool) -> String {
+    let app = s.app;
+    let mut c = json!({"ajaxUrl": s.url("admin-ajax.php"), "restRoot": app.rest_url("/"), "restNonce": s.nonce("wp_rest"), "editBase": s.url("post.php?post=")});
+    if fullscreen {
+        c["dashboard"] = json!(s.url(""));
+    }
+    if s.can("upload_files") {
+        // rpMedia.open() (the media library dialog) uploads with this.
+        c["mediaNonce"] = json!(s.nonce("media-form"));
+    }
+    c.to_string().replace("</", "<\\/")
+}
+
+/// The media library dialog, once per admin page (opened by rpMedia.open / wp.media()).
+fn media_modal(s: &Screen) -> String {
+    if !s.can("upload_files") {
+        return String::new();
+    }
+    r##"<div class="rp-mm" x-data="mediaModal()" x-show="open" x-cloak @rp-media-open.window="start($event.detail)" @keydown.escape="close()" @keydown.tab="trap($event)">
+<div class="rp-mm-backdrop" @click="close()"></div>
+<div class="rp-mm-dialog" role="dialog" aria-modal="true" aria-labelledby="rp-mm-title">
+<header><h2 id="rp-mm-title" x-text="opts.title || 'Media Library'"></h2><button type="button" class="rp-mm-x" @click="close()" aria-label="Close dialog">&times;</button></header>
+<div class="rp-mm-tabs" role="tablist"><button type="button" role="tab" :aria-selected="(tab === 'upload').toString()" @click="tab = 'upload'">Upload files</button><button type="button" role="tab" :aria-selected="(tab === 'library').toString()" @click="tab = 'library'">Media Library</button></div>
+<div class="rp-mm-body">
+<section class="rp-mm-upload" x-show="tab === 'upload'" :class="drag && 'drag'" @dragover.prevent="drag = true" @dragleave.prevent="drag = false" @drop.prevent="dropped($event)">
+<p class="rp-mm-big">Drop files to upload</p><p>or</p><label class="button button-primary rp-mm-pick">Select Files<input type="file" multiple :accept="accept" @change="files($event)" class="screen-reader-text"></label>
+<ul class="rp-mm-uploads"><template x-for="(u, i) in uploads" :key="i"><li><span x-text="u.name"></span><progress max="100" :value="u.pct" x-show="!u.error"></progress><span class="ajax-error" x-text="u.error"></span></li></template></ul>
+</section>
+<section class="rp-mm-library" x-show="tab === 'library'" @dragover.prevent="tab = 'upload'; drag = true">
+<div class="rp-mm-main">
+<div class="rp-mm-toolbar"><select x-model="filter" @change="reload()" aria-label="Filter media by type" :disabled="!!fixedType"><option value="">All media items</option><option value="image">Images</option><option value="video">Video</option><option value="audio">Audio</option><option value="application">Documents</option></select><input type="search" class="rp-mm-search" placeholder="Search media" aria-label="Search media" x-model="q" @input.debounce.300ms="reload()"></div>
+<ul class="rp-mm-grid" role="listbox" aria-label="Media items"><template x-for="(m, i) in items" :key="m.id"><li><button type="button" role="option" :aria-selected="(!!sel && sel.id === m.id).toString()" :class="sel && sel.id === m.id && 'selected'" :disabled="!allowed(m)" @click="select(m)" @dblclick="select(m); done()" @keydown="gridKey($event, i)" @keydown.enter.prevent="sel && sel.id === m.id ? done() : select(m)"><img x-show="m.thumb" :src="m.thumb" alt="" loading="lazy"><span class="rp-mm-file" x-show="!m.thumb" x-text="m.ext || 'FILE'"></span><span class="screen-reader-text" x-text="m.title"></span></button></li></template></ul>
+<p class="rp-mm-note" x-show="loading">Loading…</p><p class="rp-mm-note" x-show="!loading && !items.length && !error">No media items found. <button type="button" class="button-link" @click="tab = 'upload'">Upload files</button></p><p class="ajax-error" x-show="error" x-text="error"></p>
+<p x-show="more && !loading"><button type="button" class="button" @click="loadMore()">Load more</button></p>
+</div>
+<aside class="rp-mm-details" x-show="sel" aria-label="Attachment details"><template x-if="sel"><div>
+<h3>Attachment details</h3><img x-show="sel.thumb" :src="sel.thumb" alt=""><p class="rp-mm-meta"><b x-text="sel.filename"></b><br><span x-text="sel.mime"></span><span x-show="sel.width"> · <span x-text="sel.width + ' × ' + sel.height"></span> pixels</span></p>
+<label x-show="sel.isImage">Alternative text<textarea rows="2" x-model="sel.alt" @change="saveDetails('alt')" aria-describedby="rp-mm-alt-help"></textarea></label><p id="rp-mm-alt-help" class="description" x-show="sel.isImage">Describe the image for people who can't see it. Leave empty if it is only decorative.</p>
+<label>Title<input type="text" x-model="sel.title" @change="saveDetails('title')"></label><p class="description" x-text="saving"></p>
+<p><a :href="sel.url" target="_blank" rel="noopener">View file</a><span x-show="sel.edit"> · <a :href="sel.edit" target="_blank" rel="noopener">Edit more details</a></span></p></div></template></aside>
+</section>
+</div>
+<footer><span class="rp-mm-hint" x-show="sel && !allowed(sel)">Choose an image.</span><button type="button" class="button" @click="close()">Cancel</button><button type="button" class="button button-primary" :disabled="!allowed(sel)" @click="done()" x-text="opts.button || 'Select'"></button></footer>
+</div></div>"##
+        .to_string()
 }
 
 /// The user meta that keeps a user's dashboard: `{"hidden": [ids], "order": {"normal": [ids], "side": [ids]}}`.

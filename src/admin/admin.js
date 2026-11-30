@@ -282,6 +282,8 @@ document.addEventListener('alpine:init', () => {
           get attributes() { return JSON.parse(JSON.stringify(b.attrs)); },
           setAttributes(obj) { Object.assign(b.attrs, obj || {}); self.preview(b); },
           images: this.images,
+          // The media library dialog: await ctx.chooseMedia({type: 'image'}) → {id, url, alt, …} or null.
+          chooseMedia: (o) => rpMedia.open(o || { type: 'image' }).then((m) => { if (m) self.remember(m); return m; }),
         });
       } catch (e) { el.textContent = 'This block\'s editor failed: ' + e.message; }
     },
@@ -381,6 +383,16 @@ document.addEventListener('alpine:init', () => {
       if (e.key === 'Backspace' && b.type === 'paragraph' && !e.target.textContent && this.blocks.length > 1) { e.preventDefault(); this.blocks.splice(i, 1); const prev = this.blocks[Math.max(0, i - 1)]; if (prev) this.focus(prev.id); }
     },
     pickImage(b, id) { const m = this.images.find((x) => String(x.id) === String(id)); if (m) { b.mediaId = m.id; b.src = m.url; b.alt = b.alt || m.alt; } },
+    // The media library dialog (choose or upload); what is picked joins the editor's list.
+    remember(m) { if (!this.images.some((x) => x.id === m.id)) this.images.unshift({ id: m.id, title: m.title, url: m.url, alt: m.alt }); },
+    async chooseImage(b) {
+      const m = await rpMedia.open({ type: 'image', title: 'Choose an image', button: 'Use this image' }).catch(() => null);
+      if (m) { this.remember(m); b.mediaId = m.id; b.src = m.url; b.alt = b.alt || m.alt; }
+    },
+    async chooseAttrImage(b, key) {
+      const m = await rpMedia.open({ type: 'image', title: 'Choose an image', button: 'Use this image' }).catch(() => null);
+      if (m) { this.remember(m); b.attrs[key] = m.id; this.preview(b); }
+    },
     toggleCode() {
       if (!this.codeMode) { this.code = this.serialize(); this.codeMode = true; }
       else { this.blocks = this.parse(this.code).map((b) => this.withId(b)); this.codeMode = false; }
@@ -389,33 +401,164 @@ document.addEventListener('alpine:init', () => {
   }));
   // An image setting (site icon, logo): upload a new one or choose from the media library; the form
   // sends the attachment's ID.
-  Alpine.data('imagePicker', (id, url, nonce) => ({
-    id, url, lib: false, items: [], loading: false, busy: false, error: '',
-    open() {
-      this.lib = !this.lib;
-      if (!this.lib || this.items.length) return;
+  // ---------------------------------------------------------------- media library dialog
+  // One dialog for the whole admin, like WordPress's: upload (drag and drop, progress) or pick
+  // from the library (search, type filter, more on demand), see and edit the details, select.
+  //   const m = await rpMedia.open({type: 'image', title: 'Choose an image', button: 'Use this image'});
+  //   // m: null when closed, or {id, url, thumb, title, alt, mime, filename, width, height, isImage}
+  const toItem = (m) => {
+    const sizes = (m.media_details && m.media_details.sizes) || {};
+    const mime = m.mime_type || m.mime || '';
+    const url = m.source_url || m.url || '';
+    const file = url.split('/').pop() || '';
+    return {
+      id: m.id, url, mime, isImage: mime.startsWith('image/'),
+      thumb: mime.startsWith('image/') ? ((sizes.medium && sizes.medium.source_url) || (sizes.thumbnail && sizes.thumbnail.source_url) || url) : '',
+      title: (m.title && (m.title.rendered !== undefined ? m.title.rendered : m.title.raw)) || m.title || file,
+      alt: m.alt_text || m.alt || '', filename: file, ext: (file.split('.').pop() || '').toUpperCase(),
+      width: (m.media_details && m.media_details.width) || 0, height: (m.media_details && m.media_details.height) || 0,
+      date: m.date || '', edit: cfg.editBase ? cfg.editBase + m.id + '&action=edit' : '',
+    };
+  };
+  window.rpMedia = {
+    open(opts = {}) {
+      if (!cfg.mediaNonce) return Promise.reject(new Error('You are not allowed to upload or choose media.'));
+      return new Promise((resolve) => window.dispatchEvent(new CustomEvent('rp-media-open', { detail: { opts, resolve } })));
+    },
+  };
+  Alpine.data('mediaModal', () => ({
+    open: false, tab: 'library', opts: {}, resolve: null, back: null,
+    items: [], page: 1, more: false, loading: false, q: '', filter: '', sel: null, error: '', drag: false, uploads: [], saving: '',
+    get fixedType() { return this.opts.type === 'image' ? 'image' : ''; },
+    get accept() { return this.opts.type === 'image' ? 'image/*' : ''; },
+    allowed(m) { return !!m && (this.opts.type !== 'image' || m.isImage); },
+    start({ opts, resolve }) {
+      if (this.resolve) this.resolve(null);
+      this.opts = opts || {}; this.resolve = resolve; this.back = document.activeElement;
+      this.sel = null; this.error = ''; this.uploads = []; this.q = ''; this.filter = this.fixedType;
+      this.open = true; this.tab = 'library'; document.body.classList.add('rp-mm-lock');
+      this.reload();
+      this.$nextTick(() => { const f = this.$root.querySelector('.rp-mm-search'); if (f) f.focus(); });
+    },
+    finish(value) {
+      const r = this.resolve; this.resolve = null; this.open = false;
+      document.body.classList.remove('rp-mm-lock');
+      if (r) r(value);
+      if (this.back && this.back.focus) this.back.focus();
+    },
+    close() { this.finish(null); },
+    done() { if (this.allowed(this.sel)) this.finish(this.sel); },
+    async fetchPage(p) {
+      const params = new URLSearchParams({ per_page: '40', page: String(p), _fields: 'id,title,source_url,media_details,mime_type,alt_text,date' });
+      if (this.q.trim()) params.set('search', this.q.trim());
+      if (this.filter) params.set('media_type', this.filter);
+      const r = await fetch(cfg.restRoot + 'wp/v2/media?' + params, { headers: { 'X-WP-Nonce': cfg.restNonce }, credentials: 'same-origin' });
+      if (!r.ok) throw new Error('The media library didn\'t load.');
+      const list = await r.json();
+      this.more = p < Number(r.headers.get('X-WP-TotalPages') || 1);
+      return (Array.isArray(list) ? list : []).map(toItem);
+    },
+    async reload() {
+      this.loading = true; this.error = ''; this.page = 1;
+      try { this.items = await this.fetchPage(1); } catch (e) { this.items = []; this.error = e.message; }
+      this.loading = false;
+    },
+    async loadMore() {
       this.loading = true;
-      fetch(rpAdmin.restRoot + 'wp/v2/media?media_type=image&per_page=60&_fields=id,title,source_url,media_details,mime_type', { headers: { 'X-WP-Nonce': rpAdmin.restNonce }, credentials: 'same-origin' })
-        .then((r) => r.json())
-        .then((list) => { this.items = (Array.isArray(list) ? list : []).map((m) => ({ id: m.id, title: (m.title && m.title.rendered) || '', url: m.source_url, thumb: (m.media_details && m.media_details.sizes && m.media_details.sizes.thumbnail && m.media_details.sizes.thumbnail.source_url) || m.source_url })); })
-        .catch(() => { this.error = 'The media library didn\'t load.'; })
-        .finally(() => { this.loading = false; });
+      try { this.page++; this.items = this.items.concat(await this.fetchPage(this.page)); } catch (e) { this.error = e.message; }
+      this.loading = false;
     },
-    pick(m) { this.id = m.id; this.url = m.thumb || m.url; this.lib = false; this.error = ''; },
-    upload(e) {
-      const f = e.target.files[0];
-      if (!f) return;
-      const body = new FormData();
-      body.append('action', 'upload-attachment'); body.append('_wpnonce', nonce); body.append('async-upload', f);
-      this.busy = true; this.error = '';
-      fetch(rpAdmin.ajaxUrl, { method: 'POST', body, credentials: 'same-origin' })
-        .then((r) => r.json())
-        .then((r) => { if (r.success) { this.id = r.data.id; this.url = r.data.url; this.items = []; } else this.error = (r.data && r.data.message) || 'The upload failed.'; })
-        .catch(() => { this.error = 'The upload failed; check your connection.'; })
-        .finally(() => { this.busy = false; e.target.value = ''; });
+    select(m) { this.sel = m; },
+    // Arrow keys move through the grid; Enter selects (and Enter again uses it).
+    gridKey(e, i) {
+      const cols = Math.max(1, Math.round(this.$root.querySelector('.rp-mm-grid').clientWidth / 130));
+      const to = { ArrowRight: i + 1, ArrowLeft: i - 1, ArrowDown: i + cols, ArrowUp: i - cols }[e.key];
+      if (to === undefined || to < 0 || to >= this.items.length) return;
+      e.preventDefault();
+      const btns = this.$root.querySelectorAll('.rp-mm-grid button');
+      if (btns[to]) { btns[to].focus(); this.sel = this.items[to]; }
     },
-    clear() { this.id = 0; this.url = ''; },
+    files(e) { this.send([...e.target.files]); e.target.value = ''; },
+    dropped(e) { this.drag = false; this.send([...(e.dataTransfer && e.dataTransfer.files) || []]); },
+    async send(list) {
+      for (const f of list) {
+        if (this.opts.type === 'image' && !f.type.startsWith('image/')) { this.uploads.push({ name: f.name, pct: 0, error: 'Not an image.' }); continue; }
+        const u = Alpine.reactive({ name: f.name, pct: 0, error: '', done: false });
+        this.uploads.push(u);
+        try {
+          const d = await upload('upload-attachment', { _wpnonce: cfg.mediaNonce, 'async-upload': f }, (p) => { u.pct = p; });
+          u.done = true; u.pct = 100;
+          const m = toItem({ id: d.id, source_url: d.url, mime_type: d.mime, title: { rendered: d.title }, alt_text: '' });
+          this.items.unshift(m); this.sel = m; this.tab = 'library';
+        } catch (err) { u.error = err.message; }
+      }
+    },
+    async saveDetails(field) {
+      if (!this.sel) return;
+      const m = this.sel; this.saving = 'Saving…';
+      try {
+        const r = await fetch(cfg.restRoot + 'wp/v2/media/' + m.id, { method: 'POST', headers: { 'X-WP-Nonce': cfg.restNonce, 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(field === 'alt' ? { alt_text: m.alt } : { title: m.title }) });
+        this.saving = r.ok ? 'Saved.' : 'Couldn\'t save.';
+      } catch (_) { this.saving = 'Couldn\'t save.'; }
+      setTimeout(() => { this.saving = ''; }, 1500);
+    },
+    // Keep Tab inside the dialog while it is open.
+    trap(e) {
+      const f = [...this.$root.querySelectorAll('.rp-mm-dialog button:not([disabled]), .rp-mm-dialog input, .rp-mm-dialog select, .rp-mm-dialog textarea, .rp-mm-dialog a[href]')].filter((x) => x.offsetParent !== null);
+      if (!f.length) return;
+      const first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    },
   }));
+
+  // A form field holding a media item's id: preview, Choose/Replace, Remove.
+  Alpine.data('mediaField', (id, item, type) => ({
+    id, item: item || null, type: type || 'image', error: '',
+    async choose() {
+      try {
+        const m = await rpMedia.open({ type: this.type, title: this.type === 'image' ? 'Choose an image' : 'Choose a file', button: this.type === 'image' ? 'Use this image' : 'Use this file' });
+        if (m) { this.id = m.id; this.item = m; this.changed(); }
+      } catch (e) { this.error = e.message; }
+    },
+    clear() { this.id = 0; this.item = null; this.changed(); },
+    // Forms that react to edits (live previews, unsaved-changes notes) hear about it.
+    changed() {
+      const input = this.$root.querySelector('input[type=hidden]');
+      input.value = this.id ? String(this.id) : '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    },
+  }));
+
+  // WordPress's wp.media() for ported plugins: frame.on('select', …), frame.open(),
+  // frame.state().get('selection').first().toJSON().
+  window.wp = window.wp || {};
+  if (!window.wp.media) {
+    window.wp.media = (o = {}) => {
+      const on = {}; let chosen = null;
+      const lib = (o.library && o.library.type) || '';
+      const json = (m) => m && ({ id: m.id, url: m.url, alt: m.alt, title: m.title, filename: m.filename, mime: m.mime, type: (m.mime || '').split('/')[0], subtype: (m.mime || '').split('/')[1] || '', width: m.width, height: m.height, sizes: { full: { url: m.url, width: m.width, height: m.height } } });
+      const selection = { first: () => ({ toJSON: () => json(chosen) }), toJSON: () => (chosen ? [json(chosen)] : []), map: (fn) => (chosen ? [fn({ toJSON: () => json(chosen) })] : []) };
+      const frame = {
+        on(ev, cb) { (on[ev] = on[ev] || []).push(cb); return frame; },
+        off(ev) { delete on[ev]; return frame; },
+        open() {
+          rpMedia.open({ type: String(lib).startsWith('image') ? 'image' : '', title: o.title, button: o.button && o.button.text }).then((m) => {
+            chosen = m;
+            (on[m ? 'select' : 'close'] || []).forEach((cb) => cb());
+            if (m) (on.close || []).forEach((cb) => cb());
+          });
+          (on.open || []).forEach((cb) => cb());
+          return frame;
+        },
+        close() { return frame; },
+        state: () => ({ get: () => selection }),
+      };
+      return frame;
+    };
+  }
+
   // Appearance › Menus: build a menu from pages, posts, categories, tags and custom links.
   let menuSeq = 0;
   Alpine.data('menuEditor', (items, sources) => ({

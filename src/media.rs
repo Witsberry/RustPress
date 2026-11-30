@@ -437,3 +437,28 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     }
     Some(r)
 }
+
+/// A form field holding a media item's id, with the media library dialog (rpMedia) to choose or
+/// upload one: preview, Choose / Replace, Remove. `kind`: "image" (images only) or "file" (any).
+/// `id_attr` is the input's id (for a `<label for>`); the label text is for screen readers.
+pub fn field_html(app: &App, name: &str, id_attr: &str, value: i64, kind: &str, label: &str) -> String {
+    let kind = if kind == "image" { "image" } else { "file" };
+    let item = app.get_post(value).filter(|p| p.post_type == "attachment").map(|p| {
+        let url = attachment_url(app, &p);
+        let is_image = p.mime_type.starts_with("image/");
+        let file = url.rsplit('/').next().unwrap_or("").to_string();
+        serde_json::json!({"id": p.id, "url": url, "thumb": if is_image { url.clone() } else { String::new() }, "title": crate::util::strip_tags(&p.title), "mime": p.mime_type, "isImage": is_image, "filename": file, "ext": file.rsplit('.').next().unwrap_or("").to_uppercase()})
+    });
+    let value = if item.is_some() { value } else { 0 };
+    let esc = crate::util::esc_attr;
+    format!(
+        r#"<div class="rp-media-field" x-data="mediaField({value}, {item}, '{kind}')"><input type="hidden" name="{name}"{id_attr} value="{v}"><div class="mf-preview" x-show="item" x-cloak><template x-if="item"><div><img x-show="item.thumb" :src="item.thumb" alt=""><span class="mf-file" x-show="!item.thumb"><span class="mf-ext" x-text="item.ext"></span> <span x-text="item.title"></span></span></div></template></div><div class="mf-actions"><button type="button" class="button" @click="choose()" :aria-label="(id ? 'Replace ' : 'Choose ') + '{label_js}'"><span x-text="id ? 'Replace' : '{choose}'">{choose}</span></button> <button type="button" class="button-link-delete" x-show="id" x-cloak @click="clear()" aria-label="Remove {label_attr}">Remove</button><span class="ajax-error" x-show="error" x-text="error"></span></div></div>"#,
+        item = esc(&item.map(|i| i.to_string()).unwrap_or_else(|| "null".into())),
+        name = esc(name),
+        id_attr = if id_attr.is_empty() { String::new() } else { format!(" id=\"{}\"", esc(id_attr)) },
+        v = if value > 0 { value.to_string() } else { String::new() },
+        choose = if kind == "image" { "Choose image" } else { "Choose file" },
+        label_js = esc(&label.replace(['\\', '\''], "")),
+        label_attr = esc(label),
+    )
+}
