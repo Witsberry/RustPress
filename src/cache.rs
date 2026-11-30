@@ -628,9 +628,14 @@ fn object_generation() -> i64 {
 /// Every plugin's cached data is gone (old keys expire on their own).
 pub fn flush_objects() {
     let c = get();
-    let next = if c.is_shared() { c.incr("obj_gen", 1) } else { None };
+    // A timestamp in milliseconds, never below the last one: an evicted counter can't restart at
+    // 1 and bring back data cached under an old number.
     let mut g = OBJ_GEN.lock();
-    g.0 = next.unwrap_or(g.0 + 1);
+    let next = (chrono::Utc::now().timestamp_millis()).max(g.0 + 1);
+    if c.is_shared() {
+        c.set("obj_gen", next.to_string().as_bytes(), 0);
+    }
+    g.0 = next;
     g.1 = Instant::now();
 }
 
