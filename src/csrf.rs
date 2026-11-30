@@ -22,6 +22,8 @@ use crate::http::Resp;
 use serde_json::json;
 
 pub const COOKIE: &str = "csrftoken";
+/// On https: a cookie name subdomains can't set (no Domain, Path=/, Secure).
+pub const COOKIE_HOST: &str = "__Host-csrftoken";
 pub const FIELD: &str = "_rp_csrf";
 pub const OPTION_EXCEPT: &str = "rp_csrf_except";
 
@@ -33,15 +35,21 @@ fn host_of(url: &str) -> String {
     url.split("://").nth(1).unwrap_or(url).split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase()
 }
 
-/// A new signed token: random part + "." + its signature.
-fn mint(app: &App) -> String {
+/// A new signed token for this user: random part + "." + its signature (over the user too, so a
+/// token minted for one visitor or account is no use for another).
+fn mint(app: &App, uid: i64) -> String {
     let r = crate::util::random_token(24);
-    format!("{r}.{}", &crate::util::hmac_hex(&app.cfg.secret_key, &format!("csrf|{r}"))[..20])
+    format!("{r}.{}", &crate::util::hmac_hex(&app.cfg.secret_key, &format!("csrf|{r}|{uid}"))[..20])
 }
 
-fn signed_ok(app: &App, token: &str) -> bool {
+fn signed_ok(app: &App, token: &str, uid: i64) -> bool {
     let Some((r, sig)) = token.split_once('.') else { return false };
-    r.len() == 24 && crate::util::ct_eq(crate::util::hmac_hex(&app.cfg.secret_key, &format!("csrf|{r}"))[..20].as_bytes(), sig.as_bytes())
+    r.len() == 24 && crate::util::ct_eq(crate::util::hmac_hex(&app.cfg.secret_key, &format!("csrf|{r}|{uid}"))[..20].as_bytes(), sig.as_bytes())
+}
+
+/// The token cookie a request carries (the __Host- one first).
+pub fn cookie_of<'a>(lookup: impl Fn(&str) -> Option<&'a str>) -> Option<&'a str> {
+    lookup(COOKIE_HOST).or_else(|| lookup(COOKIE))
 }
 
 /// Does this path match one of the site's exceptions (`/webhooks/*`, `/checkout/return`)?
@@ -83,7 +91,7 @@ pub fn allowed(app: &App, method: &str, header: &dyn Fn(&str) -> String, cookie:
     // Neither says it's ours: a valid token decides.
     let sent = Some(header("x-csrf-token")).filter(|t| !t.is_empty()).or_else(|| field.map(String::from)).unwrap_or_default();
     match cookie {
-        Some(c) if !sent.is_empty() && signed_ok(app, c) => crate::util::ct_eq(c.as_bytes(), sent.as_bytes()),
+        Some(c) if !sent.is_empty() && signed_ok(app, c, crate::app::current_user_id()) => crate::util::ct_eq(c.as_bytes(), sent.as_bytes()),
         _ => false,
     }
 }
@@ -91,7 +99,8 @@ pub fn allowed(app: &App, method: &str, header: &dyn Fn(&str) -> String, cookie:
 /// Check a request the server received.
 pub fn check_req(app: &App, req: &crate::http::Req) -> bool {
     let field = req.post.get(FIELD).map(String::from);
-    allowed(app, &req.method, &|h| req.header(h).to_string(), req.cookies().get(COOKIE).map(String::as_str), field.as_deref())
+    let cookies = req.cookies();
+    allowed(app, &req.method, &|h| req.header(h).to_string(), cookie_of(|n| cookies.get(n).map(String::as_str)), field.as_deref())
 }
 
 /// 419, as JSON for scripts and as a page for forms.
@@ -105,12 +114,14 @@ pub fn rejected(app: &App, wants_json: bool) -> Resp {
 
 /// `GET /rp-csrf`: a token for this browser (sets the signed cookie when it has none).
 pub fn issue(app: &App, req: &crate::http::Req) -> Resp {
-    let existing = req.cookies().get(COOKIE).filter(|c| signed_ok(app, c)).cloned();
-    let token = existing.clone().unwrap_or_else(|| mint(app));
+    let uid = crate::app::current_user_id();
+    let cookies = req.cookies();
+    let existing = cookie_of(|n| cookies.get(n).map(String::as_str)).filter(|c| signed_ok(app, c, uid)).map(String::from);
+    let token = existing.clone().unwrap_or_else(|| mint(app, uid));
     let mut r = Resp::json(200, &json!({"token": token, "header": "X-CSRF-Token", "field": FIELD})).header("Cache-Control", "no-store, private");
     if existing.is_none() {
         let secure = req.header("x-forwarded-proto") == "https" || app.home_url("/").starts_with("https://");
-        r = r.header("Set-Cookie", &format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict{}", if secure { "; Secure" } else { "" }));
+        r = if secure { r.header("Set-Cookie", &format!("{COOKIE_HOST}={token}; Path=/; HttpOnly; SameSite=Strict; Secure")) } else { r.header("Set-Cookie", &format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict")) };
     }
     r
 }

@@ -218,7 +218,9 @@ pub fn handle(app: &App, req: &Req) -> Resp {
 /// Run a plugin's wp_ajax_* action and send back what it printed.
 fn plugin_action(app: &App, req: &Req, hook: &str) -> Resp {
     let action = req.param("action");
-    let exempt = app.registry.read().csrf_except_ajax.iter().any(|(a, _)| *a == action) || crate::csrf::site_exempt(app, &format!("/rp-admin/admin-ajax.php?action={action}"));
+    // A plugin's exemption counts only when every handler of the action is that plugin's own.
+    let owner = app.registry.read().csrf_except_ajax.iter().find(|(a, _)| *a == action).map(|(_, s)| s.clone());
+    let exempt = owner.is_some_and(|slug| app.hooks.handlers(hook).iter().all(|h| h.source == slug)) || crate::csrf::site_exempt(app, &format!("/rp-admin/admin-ajax.php?action={action}"));
     if !exempt && !crate::csrf::check_req(app, req) {
         return crate::csrf::rejected(app, true);
     }

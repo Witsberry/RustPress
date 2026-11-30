@@ -284,6 +284,19 @@ pub fn internal_request(app: &App, method: &str, path: &str, body: Value) -> (u1
     }
 }
 
+/// Puts the request context back when a cross-plugin call ends.
+struct CtxRestore(Option<crate::app::RequestCtx>);
+impl Drop for CtxRestore {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.take() {
+            crate::app::set_ctx(c);
+        }
+    }
+}
+fn scopeguard_ctx(prev: crate::app::RequestCtx, active: bool) -> CtxRestore {
+    CtxRestore(active.then_some(prev))
+}
+
 fn route_request(app: &App, r: &RestReq) -> Result {
     hooks::do_action(app, "rest_api_init", &[]);
     let route = r.route.trim_end_matches('/');
@@ -308,12 +321,22 @@ fn route_request(app: &App, r: &RestReq) -> Result {
         if pr.csrf && !crate::csrf::site_exempt(app, &format!("/rp-json{route}")) {
             let hdr = |name: &str| r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).unwrap_or_default();
             let cookie_hdr = hdr("cookie");
-            let token_cookie = cookie_hdr.split(';').map(str::trim).find_map(|c| c.strip_prefix(&format!("{}=", crate::csrf::COOKIE))).map(String::from);
+            let jar: Vec<(&str, &str)> = cookie_hdr.split(';').filter_map(|c| c.trim().split_once('=')).collect();
+            let token_cookie = crate::csrf::cookie_of(|n| jar.iter().find(|(k, _)| *k == n).map(|(_, v)| *v)).map(String::from);
             let field = r.s(crate::csrf::FIELD);
             if !crate::csrf::allowed(app, m, &hdr, token_cookie.as_deref(), field.as_deref()) {
                 return Err(err(419, "rp_csrf", "This request came from another site, or the page is too old. Reload the page and try again."));
             }
         }
+        // A plugin calling another plugin's route (with its own token) does so as a visitor, never
+        // as the administrator it acts as for its own host calls.
+        let caller = ctx().plugin;
+        let cross_plugin = caller.as_ref().is_some_and(|c| *c != pr.source);
+        let prev_ctx = ctx();
+        if cross_plugin {
+            crate::app::set_ctx(crate::app::RequestCtx { user_id: 0, plugin: None, ..ctx() });
+        }
+        let _restore = scopeguard_ctx(prev_ctx, cross_plugin);
         // Never hand a plugin the visitor's credentials (session cookie, authorization, nonces).
         const PRIVATE: &[&str] = &["cookie", "authorization", "proxy-authorization", "x-rp-nonce", "x-wp-nonce", "x-wp-rs-token"];
         let headers: Map<String, Value> = r.headers.iter().filter(|(k, _)| !PRIVATE.contains(&k.to_ascii_lowercase().as_str())).map(|(k, v)| (k.clone(), json!(v))).collect();
