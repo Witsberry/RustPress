@@ -46,6 +46,14 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
         "id": crate::ai::new_id("c"), "kind": kind, "args": args, "summary": summary, "reason": reason,
         "status": "pending", "conversation": conversation, "agent": agent, "user": user, "created": now(),
     });
+    // A tool call is approved with exactly these arguments: show all of them, not a summary.
+    if matches!(kind, "mcp_tool" | "plugin_tool") {
+        let full = serde_json::to_string_pretty(&args["args"]).unwrap_or_default();
+        if full.len() > 100_000 {
+            return Err("The arguments are too long for the owner to review (over 100,000 characters); pass less.".into());
+        }
+        c["diff"] = json!(format!("Arguments, exactly as they will be sent:\n{full}"));
+    }
     match kind {
         "install" => {
             let project = args["project"].as_str().unwrap_or("");
