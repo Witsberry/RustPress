@@ -15,8 +15,35 @@ pub fn parse(r: &str) -> (String, Option<String>) {
         None => (r, ""),
     };
     let min = rest.trim_matches(|c: char| c == '(' || c == ')' || c == '>' || c == '=' || c.is_whitespace());
-    let min = (!min.is_empty() && min.chars().all(|c| c.is_ascii_digit() || c == '.')).then(|| min.to_string());
+    let min = min.strip_prefix('v').unwrap_or(min);
+    let numeric = min.split(['-', '+']).next().unwrap_or("");
+    let min = (!numeric.is_empty() && numeric.chars().all(|c| c.is_ascii_digit() || c == '.') && !min.contains([',', '<', ' '])).then(|| min.to_string());
     (slug.trim().to_ascii_lowercase(), min)
+}
+
+/// Whether a requirement can be read: a slug, and if given a minimum like `1.2`, `v2`, `1.2-beta`.
+/// Ranges and other operators (`<3`, `>=1, <2`) aren't supported; unreadable ones are never met.
+pub fn readable(r: &str) -> bool {
+    let r = r.trim();
+    let (slug, min) = parse(r);
+    if slug.is_empty() || !slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return false;
+    }
+    let rest = r[r.find(['(', '>', '=', ' ']).unwrap_or(r.len())..].trim();
+    if rest.is_empty() {
+        return true;
+    }
+    let inner = rest.trim_start_matches('(').trim_end_matches(')').trim();
+    let ver = inner.strip_prefix(">=").unwrap_or(inner).trim();
+    let ok = |v: &str| {
+        let v = v.strip_prefix('v').unwrap_or(v);
+        let (num, suffix) = match v.find(['-', '+']) {
+            Some(i) => (&v[..i], &v[i + 1..]),
+            None => (v, ""),
+        };
+        !num.is_empty() && num.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) && suffix.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
+    };
+    min.is_some() || ok(ver) && rest.starts_with(['(', '>'])
 }
 
 fn parts(v: &str) -> Vec<u64> {
@@ -39,12 +66,16 @@ pub fn at_least(have: &str, want: &str) -> bool {
 pub fn missing(app: &App, requires: &[String], requires_core: &str) -> Vec<String> {
     let mut out = Vec::new();
     let core = env!("CARGO_PKG_VERSION");
-    if !requires_core.trim().is_empty() && !at_least(core, requires_core) {
+    if !requires_core.trim().is_empty() && (parts(requires_core).is_empty() || !at_least(core, requires_core)) {
         out.push(format!("RustPress {} or newer (this site runs {core})", requires_core.trim()));
     }
     for r in requires {
         let (slug, min) = parse(r);
         if slug.is_empty() {
+            continue;
+        }
+        if !readable(r) {
+            out.push(format!("“{}” (a requirement RustPress can't read; write it as slug or slug (>=1.2))", r.trim()));
             continue;
         }
         let want = |what: &str| match &min {
@@ -90,5 +121,12 @@ mod tests {
         assert_eq!(parse("shop-core (latest)"), ("shop-core".into(), None));
         assert!(at_least("1.10", "1.9") && at_least("1.2", "1.2.0") && !at_least("0.1.3", "0.1.4") && at_least("2.0.0-beta", "2"));
         assert!(needs(&["a (>=1)".into(), "b".into()], "a") && !needs(&["ab".into()], "a"));
+        assert_eq!(parse("shop-core (>=1.2-beta)"), ("shop-core".into(), Some("1.2-beta".into())));
+        for ok in ["shop-core", "shop-core (>=1.2)", "shop-core>=1.2", "shop-core (>=1.2-beta)", "shop-core (>=v2)"] {
+            assert!(readable(ok), "{ok}");
+        }
+        for bad in ["shop-core (>=2, <3)", "shop-core (<3)", "shop-core (latest)", "shop core", "shop-core (~1.2)", "shop/core"] {
+            assert!(!readable(bad), "{bad}");
+        }
     }
 }

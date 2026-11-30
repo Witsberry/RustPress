@@ -526,9 +526,11 @@ impl PluginManager {
             match found.iter().find(|p| p.slug == slug) {
                 Some(info) => {
                     // A requirement that is gone or failed: this one waits (it would break without it).
-                    let unmet: Vec<String> = info.manifest.requires.iter().map(|r| deps::parse(r).0).filter(|r| !self.is_active(r)).collect();
+                    // Checked again on every start: a requirement may have been replaced by an older
+                    // version, removed, or RustPress downgraded since it was turned on.
+                    let unmet = deps::missing(app, &info.manifest.requires, &info.manifest.requires_rustpress);
                     if !unmet.is_empty() {
-                        let e = format!("Not loaded: it requires {}, which isn't running.", unmet.join(", "));
+                        let e = format!("Not loaded: it requires {}.", unmet.join(", "));
                         app.log(&format!("plugin {slug}: {e}"));
                         self.errors.write().insert(slug.clone(), e);
                         continue;
@@ -547,7 +549,7 @@ impl PluginManager {
     /// Installed plugins that list `slug` in their requirements (with whether each is active),
     /// and the active theme (and its parent) when they need it.
     pub fn dependents(&self, app: &App, slug: &str) -> Vec<(String, bool)> {
-        let mut out: Vec<(String, bool)> = self.discover(app).into_iter().filter(|p| deps::needs(&p.manifest.requires, slug)).map(|p| (p.manifest.name.clone(), p.active)).collect();
+        let mut out: Vec<(String, bool)> = self.discover(app).into_iter().filter(|p| p.slug != slug && deps::needs(&p.manifest.requires, slug)).map(|p| (p.manifest.name.clone(), p.active)).collect();
         for t in crate::themes::active_chain(app) {
             if deps::needs(&t.requires, slug) {
                 out.push((format!("the theme “{}”", t.name), true));
@@ -558,7 +560,22 @@ impl PluginManager {
 
     /// A plugin can't be turned off while an active plugin needs it.
     pub fn can_deactivate(&self, app: &App, slug: &str) -> Result<(), String> {
-        let active: Vec<String> = self.dependents(app, slug).into_iter().filter(|(_, a)| *a).map(|(n, _)| n).collect();
+        // Plugins that require each other (a cycle) can still be turned off: the others then
+        // don't load until it's back.
+        let found = self.discover(app);
+        let mut needed_by_it: Vec<String> = Vec::new();
+        let mut todo = vec![slug.to_string()];
+        while let Some(s) = todo.pop() {
+            for r in found.iter().find(|p| p.slug == s).map(|p| p.manifest.requires.clone()).unwrap_or_default() {
+                let r = deps::parse(&r).0;
+                if !needed_by_it.contains(&r) {
+                    needed_by_it.push(r.clone());
+                    todo.push(r);
+                }
+            }
+        }
+        let in_cycle: Vec<String> = found.iter().filter(|p| needed_by_it.contains(&p.slug)).map(|p| p.manifest.name.clone()).collect();
+        let active: Vec<String> = self.dependents(app, slug).into_iter().filter(|(n, a)| *a && !in_cycle.contains(n)).map(|(n, _)| n).collect();
         if active.is_empty() { Ok(()) } else { Err(format!("This plugin is required by {}. Deactivate {} first.", active.join(", "), if active.len() == 1 { "it" } else { "them" })) }
     }
 
