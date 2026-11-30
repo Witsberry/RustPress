@@ -266,7 +266,9 @@ pub fn run_due(app: &App) -> usize {
         due
     };
     let started = std::time::Instant::now();
+    let mut ran = 0;
     for e in &due {
+        ran += 1;
         let args: Vec<Value> = e.args.as_array().cloned().unwrap_or_default();
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks::do_action_reporting(app, &e.hook, &args))) {
             Ok(failed) => {
@@ -287,6 +289,16 @@ pub fn run_due(app: &App) -> usize {
         if started.elapsed() > std::time::Duration::from_secs(240) {
             break;
         }
+    }
+    // Stopped early: one-off events that didn't get their turn go back on the schedule (recurring
+    // ones already have their next run).
+    let left: Vec<&Event> = due[ran..].iter().filter(|e| e.schedule.is_none()).collect();
+    if !left.is_empty() {
+        let mut cron = load(app);
+        for e in left {
+            insert(&mut cron, e.timestamp, &e.hook, &e.args, None, None);
+        }
+        save(app, cron);
     }
     hooks::do_action(app, "wp_cron", &[]);
     app.update_option("rp_cron_last_run", &now().to_string());
