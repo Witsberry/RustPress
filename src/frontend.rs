@@ -745,7 +745,7 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
         let dir = if crate::theme_options::schema(&t.dir).is_some() || t.template.is_empty() { t.dir.clone() } else { app.cfg.themes_dir().join(&t.template) };
         // The customizer's live preview posts unsaved values; only the administrator sees them.
         let overrides = (req.method == "POST" && req.post.str("rp_customize") == "1" && current_user_id() > 0 && app.current_user_can("manage_options") && app.verify_nonce(&req.post.str("_wpnonce"), "theme-options", current_user_id(), &crate::app::session_token()))
-            .then(|| crate::theme_options::schema(&dir).map(|s| crate::theme_options::from_form(&s, &req.post)))
+            .then(|| crate::theme_options::schema(&dir).map(|s| crate::theme_options::from_form(app, &s, &req.post)))
             .flatten();
         let (opts, css) = crate::theme_options::context_with(app, &dir, &t.slug, overrides);
         c.insert("options".into(), opts);

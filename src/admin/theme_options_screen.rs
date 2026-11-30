@@ -12,6 +12,53 @@ fn image_preview(app: &crate::app::App, id: i64) -> String {
     format!("<img src=\"{}\" alt=\"\">", esc_attr(&crate::media::size_url(app, id, "thumbnail")))
 }
 
+/// Choices for what a link points at: the home page, pages, recent posts and other content,
+/// categories and tags, media, or a custom address.
+fn link_targets(app: &crate::app::App, selected: &str) -> String {
+    let opt = |v: String, label: &str| format!("<option value=\"{}\"{}>{}</option>", esc_attr(&v), if v == selected { " selected" } else { "" }, esc_html(label));
+    let mut out = String::new();
+    out.push_str(&format!("<option value=\"post:0\"{}>— Choose —</option>", if selected == "post:0" { " selected" } else { "" }));
+    out.push_str(&opt("home".into(), "Home page"));
+    let types: Vec<(String, String)> = app.registry.read().post_types.iter().filter(|t| t.public && t.name != "attachment").map(|t| (t.name.clone(), t.label.clone())).collect();
+    for (name, label) in types {
+        let (items, _) = app.query_posts(&crate::posts::PostQuery { post_type: vec![name.clone()], per_page: if name == "page" { 500 } else { 100 }, orderby: if name == "page" { "title".into() } else { "date".into() }, order: if name == "page" { "ASC".into() } else { "DESC".into() }, ..Default::default() });
+        if items.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("<optgroup label=\"{}\">", esc_attr(&label)));
+        for p in items {
+            out.push_str(&opt(format!("post:{}", p.id), &crate::util::strip_tags(&p.title)));
+        }
+        out.push_str("</optgroup>");
+    }
+    let taxes: Vec<(String, String)> = app.registry.read().taxonomies.iter().filter(|t| t.public).map(|t| (t.name.clone(), t.label.clone())).collect();
+    for (name, label) in taxes {
+        let (terms, _) = app.get_terms(&name, &crate::terms::TermQuery { hide_empty: false, limit: 200, ..Default::default() });
+        if terms.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("<optgroup label=\"{}\">", esc_attr(&label)));
+        for t in terms {
+            out.push_str(&opt(format!("term:{}", t.term_id), &t.name));
+        }
+        out.push_str("</optgroup>");
+    }
+    let (files, _) = app.query_posts(&crate::posts::PostQuery { post_type: vec!["attachment".into()], status: vec!["inherit".into()], per_page: 100, ..Default::default() });
+    if !files.is_empty() {
+        out.push_str("<optgroup label=\"Media\">");
+        for p in files {
+            out.push_str(&opt(format!("media:{}", p.id), &crate::util::strip_tags(&p.title)));
+        }
+        out.push_str("</optgroup>");
+    }
+    // A target that isn't in the lists (an older post, something deleted) stays selectable.
+    if !out.contains(&format!("value=\"{}\"", esc_attr(selected))) && selected != "custom" {
+        out.push_str(&opt(selected.to_string(), &format!("{selected} (not found)")));
+    }
+    out.push_str(&opt("custom".into(), "Custom address…"));
+    out
+}
+
 fn field(app: &crate::app::App, f: &Value, name: &str, value: &Value) -> String {
     let label = esc_html(f["label"].as_str().unwrap_or(f["id"].as_str().unwrap_or("")));
     let help = f["help"].as_str().map(|h| format!("<p class=\"description\">{}</p>", esc_html(h))).unwrap_or_default();
@@ -43,11 +90,35 @@ fn field(app: &crate::app::App, f: &Value, name: &str, value: &Value) -> String 
         }
         "link" => {
             let o = cur.as_object().cloned().unwrap_or_default();
+            let url = val(o.get("url").unwrap_or(&Value::Null));
+            // Old values (address only) are custom links; new ones name what they point at.
+            let target = o.get("target").and_then(|t| t.as_str()).map(String::from).unwrap_or_else(|| if url.is_empty() { "post:0".into() } else { "custom".into() });
+            let missing = target != "custom" && target != "post:0" && crate::theme_options::target_url(app, &target).is_none();
             format!(
-                "<input type=\"text\" name=\"{n}[text]\" value=\"{}\" placeholder=\"Text\" class=\"regular-text\"> <input type=\"url\" name=\"{n}[url]\" value=\"{}\" placeholder=\"https://\" class=\"regular-text\"> <label><input type=\"checkbox\" name=\"{n}[new_tab]\" value=\"1\"{}> new tab</label>",
+                "<div class=\"rp-link\" x-data=\"{{ t: '{t}' }}\"><input type=\"text\" name=\"{n}[text]\" value=\"{}\" placeholder=\"Text (empty: the page's title)\" class=\"regular-text\" aria-label=\"{label}: text\"> <select name=\"{n}[target]\" x-model=\"t\" aria-label=\"{label}: links to\">{}</select> <input type=\"url\" name=\"{n}[url]\" value=\"{}\" placeholder=\"https://\" class=\"regular-text\" x-show=\"t === 'custom'\" aria-label=\"{label}: address\"> <label><input type=\"checkbox\" name=\"{n}[new_tab]\" value=\"1\"{}> new tab</label>{}</div>",
                 esc_attr(&val(o.get("text").unwrap_or(&Value::Null))),
-                esc_attr(&val(o.get("url").unwrap_or(&Value::Null))),
-                if o.get("new_tab").map(crate::util::truthy).unwrap_or(false) { " checked" } else { "" }
+                link_targets(app, &target),
+                esc_attr(&url),
+                if o.get("new_tab").map(crate::util::truthy).unwrap_or(false) { " checked" } else { "" },
+                if missing { format!("<p class=\"description\" style=\"color:#b32d2e\">What this linked to was deleted or unpublished; it links to its last address ({}). Choose another.</p>", esc_html(&url)) } else { String::new() },
+                t = esc_attr(&target),
+            )
+        }
+        "page" | "post" => {
+            let pt = f["post_type"].as_str().unwrap_or(if f["type"] == "page" { "page" } else { "post" });
+            let id = cur.as_i64().or_else(|| cur.as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
+            let (items, _) = app.query_posts(&crate::posts::PostQuery { post_type: vec![pt.to_string()], per_page: 500, orderby: "title".into(), order: "ASC".into(), ..Default::default() });
+            format!(
+                "<select name=\"{n}\" aria-label=\"{label}\"><option value=\"\">— None —</option>{}</select>",
+                items.iter().map(|p| format!("<option value=\"{}\"{}>{}</option>", p.id, if p.id == id { " selected" } else { "" }, esc_html(&crate::util::strip_tags(&p.title)))).collect::<String>()
+            )
+        }
+        "file" => {
+            let id = cur.as_i64().or_else(|| cur.as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
+            let (items, _) = app.query_posts(&crate::posts::PostQuery { post_type: vec!["attachment".into()], status: vec!["inherit".into()], per_page: 300, ..Default::default() });
+            format!(
+                "<select name=\"{n}\" aria-label=\"{label}\"><option value=\"\">— None —</option>{}</select>",
+                items.iter().map(|p| format!("<option value=\"{}\"{}>{} ({})</option>", p.id, if p.id == id { " selected" } else { "" }, esc_html(&crate::util::strip_tags(&p.title)), esc_html(&p.mime_type))).collect::<String>()
             )
         }
         "repeater" => {
@@ -85,7 +156,7 @@ pub fn screen(s: &Screen) -> Resp {
         if !s.check("theme-options") {
             return expired(app);
         }
-        crate::theme_options::save(app, &theme.slug, crate::theme_options::from_form(&schema, &s.req.post));
+        crate::theme_options::save(app, &theme.slug, crate::theme_options::from_form(app, &schema, &s.req.post));
         crate::ai::audit(app, serde_json::json!({"event": "theme_options_saved", "theme": theme.slug, "user": s.uid}));
         msg = notice("success", &format!("Saved. <a href=\"{}\" target=\"_blank\">View site</a>", esc_attr(&app.home_url("/"))));
     }

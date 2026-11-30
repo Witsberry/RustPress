@@ -13,9 +13,11 @@ description: How to build RustPress themes that owners can run themselves: dynam
 
 ## theme-options.json
 `{"sections":[{"id","title","description","fields":[{"id","type","label","help","default"}]}]}`.
-Types: text, textarea, richtext, url, number, color, toggle (`text` = checkbox label), select (`options` {value: label}), image, link ({text,url,new_tab}), repeater (`fields`, `item` = singular name).
-Templates: `options.<id>`; images → `{url, alt, width, height, srcset, sizes, thumbnail, medium, medium_large, large}`; colours/numbers also as CSS variables `--opt-<id>` (tie Tailwind tokens to them: `--color-accent: var(--opt-accent, <fallback>)`).
+Types: text, textarea, richtext, url, number, color, toggle (`text` = checkbox label), select (`options` {value: label}), image, file (any media item), page / post (one item; `post_type` for other types), link, repeater (`fields`, `item` = singular name).
+Templates: `options.<id>`; images → `{url, alt, width, height, srcset, sizes, thumbnail, medium, medium_large, large}`; file → `{id, url, title, mime}`; page/post → `{id, url, title}`; colours/numbers also as CSS variables `--opt-<id>` (tie Tailwind tokens to them: `--color-accent: var(--opt-accent, <fallback>)`).
 Check values before using: `{% if options.hero_image %}`, `{% if options.cta.url %}`.
+
+Links to the site's own pages, posts, categories or media are never typed addresses. Use a `link` option (the owner picks a page, post, category, media file, the home page, or "Custom address" for other sites), a `page`/`post` option, or the menus (`nav`). They store what they point at, so the address follows when a slug, the permalink structure or the media location changes. Templates get `options.cta` → `{text, url, new_tab, target, title, broken}` (`text` falls back to the page's title; `broken` when what it pointed at was deleted or unpublished: hide the link then). Never hard-code `/about/`, `/shop/` or `/rp-content/uploads/…` in templates or option defaults; for a link default leave the target empty so the owner chooses.
 
 ## Performance first
 - No JS unless a feature needs it; when needed, small, `defer`, progressive enhancement.

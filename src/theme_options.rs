@@ -13,9 +13,18 @@
 //!   {"id": "features", "type": "repeater", "label": "Features", "fields": [ … ]}
 //! ]}]}
 //! ```
-//! Types: text, textarea, richtext, url, number, color, toggle, select, image, link, repeater.
+//! Types: text, textarea, richtext, url, number, color, toggle, select, image, file, page, post,
+//! link, repeater.
 //! Images are attachment IDs; templates get `{id, url, alt, width, height, srcset, sizes,
-//! thumbnail, medium, medium_large, large}`. Colors and numbers are also CSS variables
+//! thumbnail, medium, medium_large, large}`. `file` is any media item (`{id, url, title, mime}`).
+//! `page` / `post` (with `"post_type"`) store the item's ID; templates get `{id, url, title}`.
+//!
+//! Links point at what they link to, not at an address: a `link` stores `{"text", "target":
+//! "post:12" | "term:5" | "media:7" | "home" | "custom", "url", "new_tab"}` and templates get the
+//! item's address as it is now, so changing a slug, the permalink structure or where media lives
+//! never breaks it. Only `"custom"` links (and `url` fields) keep the address that was typed. A
+//! link to something deleted or unpublished falls back to the last address it had, with
+//! `broken: true`. Colors and numbers are also CSS variables
 //! (`--opt-<id>`) in `theme_options_css`, handy for Tailwind (`bg-[var(--opt-accent)]`).
 
 use crate::app::App;
@@ -63,16 +72,69 @@ fn image(app: &App, v: &Value) -> Value {
     out
 }
 
+/// What a link target ("post:12", "term:5", "media:7", "home") points at now: (address, title).
+pub fn target_url(app: &App, target: &str) -> Option<(String, String)> {
+    if target == "home" {
+        return Some((app.home_url("/"), app.blogname()));
+    }
+    let (kind, id) = target.split_once(':')?;
+    let id: i64 = id.parse().ok().filter(|n| *n > 0)?;
+    match kind {
+        "post" => app.get_post(id).filter(|p| p.status == "publish" && p.post_type != "attachment").map(|p| (app.permalink(&p), crate::util::strip_tags(&p.title))),
+        "media" => app.get_post(id).filter(|p| p.post_type == "attachment").map(|p| (crate::media::attachment_url(app, &p), crate::util::strip_tags(&p.title))),
+        "term" => app.get_term(id).map(|t| (app.term_link(&t), t.name.clone())),
+        _ => None,
+    }
+}
+
+/// A valid target string, or None.
+fn clean_target(t: &str) -> Option<String> {
+    let t = t.trim();
+    if t == "home" || t == "custom" {
+        return Some(t.to_string());
+    }
+    let (kind, id) = t.split_once(':')?;
+    (["post", "term", "media"].contains(&kind) && id.parse::<i64>().is_ok_and(|n| n > 0)).then(|| t.to_string())
+}
+
+fn post_ref(app: &App, v: &Value, post_type: &str) -> Value {
+    let id = v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).unwrap_or(0);
+    match (id > 0).then(|| app.get_post(id)).flatten().filter(|p| p.status == "publish" && (post_type.is_empty() || p.post_type == post_type)) {
+        Some(p) => json!({"id": id, "url": app.permalink(&p), "title": crate::util::strip_tags(&p.title)}),
+        None => Value::Null,
+    }
+}
+
 /// One field's value for templates (defaults applied, images and links expanded).
 fn resolve(app: &App, f: &Value, raw: Option<&Value>) -> Value {
     let raw = raw.filter(|v| !v.is_null() && v.as_str() != Some("")).cloned().unwrap_or_else(|| f["default"].clone());
     match f["type"].as_str().unwrap_or("text") {
         "image" => image(app, &raw),
+        "file" => {
+            let id = raw.as_i64().or_else(|| raw.as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
+            match (id > 0).then(|| app.get_post(id)).flatten().filter(|p| p.post_type == "attachment") {
+                Some(p) => json!({"id": id, "url": crate::media::attachment_url(app, &p), "title": crate::util::strip_tags(&p.title), "mime": p.mime_type}),
+                None => Value::Null,
+            }
+        }
+        "page" => post_ref(app, &raw, f["post_type"].as_str().unwrap_or("page")),
+        "post" => post_ref(app, &raw, f["post_type"].as_str().unwrap_or("post")),
         "toggle" => json!(crate::util::truthy(&raw)),
         "number" => raw.as_f64().or_else(|| raw.as_str().and_then(|s| s.parse().ok())).map(|n| json!(n)).unwrap_or(Value::Null),
         "link" => {
             let o = raw.as_object().cloned().unwrap_or_default();
-            json!({"text": o.get("text").cloned().unwrap_or(json!("")), "url": o.get("url").cloned().unwrap_or(json!("")), "new_tab": o.get("new_tab").map(crate::util::truthy).unwrap_or(false)})
+            let target = o.get("target").and_then(|t| t.as_str()).and_then(clean_target).unwrap_or_else(|| "custom".into());
+            let saved_url = o.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string();
+            let text = o.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            let (url, title, broken) = if target == "custom" {
+                (saved_url, String::new(), false)
+            } else {
+                match target_url(app, &target) {
+                    Some((u, t)) => (u, t, false),
+                    None => (saved_url, String::new(), true),
+                }
+            };
+            json!({"text": if text.is_empty() { title.clone() } else { text }, "url": url, "new_tab": o.get("new_tab").map(crate::util::truthy).unwrap_or(false), "target": target, "title": title, "broken": broken})
         }
         "repeater" => {
             let fields = f["fields"].as_array().cloned().unwrap_or_default();
@@ -129,24 +191,24 @@ pub fn context_with(app: &App, dir: &Path, slug: &str, overrides: Option<Map<Str
 }
 
 /// Read the posted form back into stored values (validated against the schema).
-pub fn from_form(schema: &Value, form: &crate::http::Params) -> Map<String, Value> {
+pub fn from_form(app: &App, schema: &Value, form: &crate::http::Params) -> Map<String, Value> {
     let mut out = Map::new();
     for f in fields(schema) {
         let id = f["id"].as_str().unwrap_or("").to_string();
         if id.is_empty() {
             continue;
         }
-        out.insert(id.clone(), field_from_form(&f, form, &format!("opt[{id}]")));
+        out.insert(id.clone(), field_from_form(app, &f, form, &format!("opt[{id}]")));
     }
     out
 }
 
-fn field_from_form(f: &Value, form: &crate::http::Params, name: &str) -> Value {
+fn field_from_form(app: &App, f: &Value, form: &crate::http::Params, name: &str) -> Value {
     let get = |k: &str| form.str(k);
     match f["type"].as_str().unwrap_or("text") {
         "toggle" => json!(form.has(name)),
         "number" => get(name).trim().parse::<f64>().map(|n| json!(n)).unwrap_or(Value::Null),
-        "image" => get(name).trim().parse::<i64>().map(|n| json!(n)).unwrap_or(Value::Null),
+        "image" | "file" | "page" | "post" => get(name).trim().parse::<i64>().ok().filter(|n| *n > 0).map(|n| json!(n)).unwrap_or(Value::Null),
         "color" => {
             let c = get(name).trim().to_string();
             if c.starts_with('#') && c.len() <= 9 && c[1..].chars().all(|ch| ch.is_ascii_hexdigit()) { json!(c) } else { Value::Null }
@@ -156,7 +218,12 @@ fn field_from_form(f: &Value, form: &crate::http::Params, name: &str) -> Value {
             let v = get(name);
             if f["options"].get(&v).is_some() { json!(v) } else { Value::Null }
         }
-        "link" => json!({"text": get(&format!("{name}[text]")), "url": crate::util::esc_url(get(&format!("{name}[url]")).trim()), "new_tab": form.has(&format!("{name}[new_tab]"))}),
+        "link" => {
+            let target = clean_target(&get(&format!("{name}[target]"))).unwrap_or_else(|| "custom".into());
+            // Linked items keep their current address as a fallback in case they're deleted later.
+            let url = if target == "custom" { crate::util::esc_url(get(&format!("{name}[url]")).trim()) } else { target_url(app, &target).map(|(u, _)| u).unwrap_or_default() };
+            json!({"text": get(&format!("{name}[text]")), "target": target, "url": url, "new_tab": form.has(&format!("{name}[new_tab]"))})
+        }
         "repeater" => {
             let n: usize = get(&format!("{name}[count]")).parse().unwrap_or(0).min(100);
             let subs = f["fields"].as_array().cloned().unwrap_or_default();
@@ -164,7 +231,7 @@ fn field_from_form(f: &Value, form: &crate::http::Params, name: &str) -> Value {
                 let mut o = Map::new();
                 for sf in &subs {
                     let sid = sf["id"].as_str().unwrap_or("");
-                    o.insert(sid.to_string(), field_from_form(sf, form, &format!("{name}[{i}][{sid}]")));
+                    o.insert(sid.to_string(), field_from_form(app, sf, form, &format!("{name}[{i}][{sid}]")));
                 }
                 Value::Object(o)
             }).collect::<Vec<_>>())
