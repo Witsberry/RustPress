@@ -110,6 +110,18 @@ Describe `"meta_boxes": [{"id", "title", "post_types": ["product"], "context": "
   default, and `show_in_rest` (also for keys starting with `_`). The REST API returns typed values
   and refuses values of the wrong type.
 
+Boxes may also target user profiles (`"object": "user"`) or terms (`"object": "term", "taxonomies":
+["category"]`): their fields appear on the profile and term edit screens and are saved as user or term
+meta. The profile screens fire `show_user_profile` / `edit_user_profile` (print fields) and
+`personal_options_update` / `edit_user_profile_update` (save; the form is in `context.request.post` /
+`$_POST`); term screens fire `{taxonomy}_edit_form_fields` and `edited_{taxonomy}`.
+
+User, term and comment meta: `get_user_meta` / `update_user_meta` / `delete_user_meta` (`user_id`,
+`key`, `value`), the same for `term` (`term_id`) and `comment` (`comment_id`). Keys named after the
+plugin need no permission (for users: the signed-in user's own account); others need `users` /
+`content:read` / `content:write`. Roles, capabilities, user level, sessions, passwords and the core's
+`rp_`/`wp_` keys are never readable or writable.
+
 Host operations: `{"op": "get_post_meta", "post_id", "key"}` (empty key: all), `update_post_meta`
 (`value`), `delete_post_meta`. Keys the plugin declared, or named after it (`<slug>_…`,
 `_<slug>_…`), need no permission; others need `content:read` / `content:write`. Keys starting

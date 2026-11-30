@@ -406,9 +406,21 @@ pub fn term_edit(s: &Screen) -> Resp {
             return expired(app);
         }
         let f = &s.req.post;
-        match app.update_term(id, &tax.name, Some(&f.str("name")), Some(&f.str("slug")), Some(&f.str("description")), if tax.hierarchical { Some(f.i64("parent").max(0)) } else { None }) {
-            Ok(_) => return Resp::redirect(&s.url(&format!("edit-tags.php?taxonomy={}&updated=1", tax.name))),
-            Err(e) => msg = notice("error", &esc_html(&e)),
+        match crate::fields::save_object(app, "term", &tax.name, id, f) {
+            Err(errors) => msg = notice("error", &format!("<strong>Nothing was saved:</strong> {}", esc_html(&errors.join("; ")))),
+            Ok(()) => {
+                // Drawn fields are saved by edited_{taxonomy} / edited_term handlers, which see the form.
+                crate::fields::set_submitted(Some(crate::fields::submitted_for_plugins(f)));
+                let r = app.update_term(id, &tax.name, Some(&f.str("name")), Some(&f.str("slug")), Some(&f.str("description")), if tax.hierarchical { Some(f.i64("parent").max(0)) } else { None });
+                if r.is_ok() {
+                    let _ = crate::hooks::do_action(app, &format!("edited_{}", tax.name), &[json!(id), json!(t.term_taxonomy_id)]);
+                }
+                crate::fields::set_submitted(None);
+                match r {
+                    Ok(_) => return Resp::redirect(&s.url(&format!("edit-tags.php?taxonomy={}&updated=1", tax.name))),
+                    Err(e) => msg = notice("error", &esc_html(&e)),
+                }
+            }
         }
     }
     let parent_row = if tax.hierarchical {
@@ -421,7 +433,7 @@ pub fn term_edit(s: &Screen) -> Resp {
         r#"<div class="wrap"><h1>Edit {singular}</h1><hr class="wp-header-end">{msg}<form method="post">{nonce}<table class="form-table">
 <tr><th><label for="name">Name</label></th><td><input name="name" id="name" type="text" class="regular-text" value="{name}" required></td></tr>
 <tr><th><label for="slug">Slug</label></th><td><input name="slug" id="slug" type="text" class="regular-text" value="{slug}"></td></tr>{parent_row}
-<tr><th><label for="description">Description</label></th><td><textarea name="description" id="description" rows="5" class="large-text">{desc}</textarea></td></tr></table>
+<tr><th><label for="description">Description</label></th><td><textarea name="description" id="description" rows="5" class="large-text">{desc}</textarea></td></tr>{plugin_rows}</table>{plugin_fields}
 <p class="submit"><button class="button button-primary">Update</button> <a href="{back}">Back to {label}</a></p></form></div>"#,
         singular = esc_html(&tax.singular),
         label = esc_html(&tax.label),
@@ -430,6 +442,8 @@ pub fn term_edit(s: &Screen) -> Resp {
         slug = esc_attr(&t.slug),
         desc = esc_html(&t.description),
         back = esc_attr(&s.url(&format!("edit-tags.php?taxonomy={}", tax.name))),
+        plugin_rows = crate::util::kses_form(&crate::hooks::do_action(app, &format!("{}_edit_form_fields", tax.name), &[json!({"term_id": t.term_id, "name": t.name, "slug": t.slug, "taxonomy": tax.name}), json!(tax.name)])),
+        plugin_fields = crate::fields::render_object(app, "term", &tax.name, t.term_id),
     );
     page(s, &format!("Edit {}", tax.singular), &format!("edit-tags.php?taxonomy={}", tax.name), &body)
 }
@@ -604,6 +618,14 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
                 if !own && f.has("role") && s.can("promote_users") {
                     app.set_user_role(user_id, &f.str("role"));
                 }
+                // Plugins' profile fields: declared ones checked and saved; drawn ones saved by
+                // their personal_options_update / edit_user_profile_update handlers ($_POST).
+                if let Err(errors) = crate::fields::save_object(app, "user", "", user_id, f) {
+                    msg = notice("error", &format!("<strong>Some fields weren't saved:</strong> {}", esc_html(&errors.join("; "))));
+                }
+                crate::fields::set_submitted(Some(crate::fields::submitted_for_plugins(f)));
+                let _ = crate::hooks::do_action(app, if own { "personal_options_update" } else { "edit_user_profile_update" }, &[json!(user_id)]);
+                crate::fields::set_submitted(None);
                 if own && !p1.is_empty() {
                     // A new password signs you out everywhere; sign this browser back in.
                     let cookie = app.create_session(user_id, false, &s.req.remote, &s.req.user_agent());
@@ -660,6 +682,7 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
 <tr><th><label for="pass1">New Password</label></th><td><input type="password" name="pass1" id="pass1" class="regular-text" autocomplete="new-password"><p class="description">Leave blank to keep the current password.</p></td></tr>
 <tr><th><label for="pass2">Repeat New Password</label></th><td><input type="password" name="pass2" id="pass2" class="regular-text" autocomplete="new-password"></td></tr>
 <tr><th>Sessions</th><td>{sessions} active session{sp}.</td></tr></table>
+{plugin_fields}
 <p class="submit"><button class="button button-primary">{button}</button></p></form>
 <h2 id="application-passwords">Application Passwords</h2><p>Application passwords allow authentication via the REST API (HTTP Basic auth) without your real password.</p>{new_pw_html}
 <form method="post">{nonce}<input type="hidden" name="action" value="new-app-password"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><label for="app_password_name">New Application Password Name</label><input type="text" name="app_password_name" id="app_password_name" class="regular-text" placeholder="e.g. Mobile app"><button class="button">Add New Application Password</button></div></form>
@@ -676,6 +699,11 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
         bio = esc_html(&app.user_meta(u.id, "description")),
         sp = if sessions == 1 { "" } else { "s" },
         button = if own { "Update Profile" } else { "Update User" },
+        plugin_fields = format!(
+            "{}{}",
+            crate::fields::render_object(app, "user", "", u.id),
+            crate::util::kses_form(&crate::hooks::do_action(app, if own { "show_user_profile" } else { "edit_user_profile" }, &[json!({"ID": u.id, "user_login": u.login, "user_email": u.email, "display_name": u.display_name, "roles": app.user_roles(u.id)})]))
+        ),
         app_table = if app_pw_rows.is_empty() { String::new() } else { format!("<table class=\"wp-list-table\" style=\"margin-top:12px\"><thead><tr><th>Name</th><th>Created</th><th>Last Used</th><th>Revoke</th></tr></thead><tbody>{app_pw_rows}</tbody></table>") },
     );
     page(s, &title, if own { "profile.php" } else { "users.php" }, &body)

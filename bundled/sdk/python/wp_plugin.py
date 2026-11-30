@@ -159,10 +159,42 @@ def clear_scheduled_hook(hook, args=None):
     return (r or {}).get("value", 0)
 
 
-def add_meta_box(box_id, title, post_types=("post",), fields=(), context="normal", keys=(), capability=""):
+def add_meta_box(box_id, title, post_types=("post",), fields=(), context="normal", keys=(), capability="", object="post", taxonomies=()):
     """A box of fields on the post editor that RustPress draws, checks and saves as post meta
     (field types as in the JS/PHP SDKs). Drawn-by-yourself boxes aren't available in Python."""
-    _state.setdefault("meta_boxes", []).append({"id": box_id, "title": title, "post_types": list(post_types), "fields": list(fields), "context": context, "keys": list(keys), "capability": capability})
+    _state.setdefault("meta_boxes", []).append({"id": box_id, "title": title, "post_types": list(post_types), "fields": list(fields), "context": context, "keys": list(keys), "capability": capability, "object": object, "taxonomies": list(taxonomies)})
+
+
+def _meta(op, id_field, obj_id, key, value=None):
+    a = {"op": op, id_field: obj_id, "key": key}
+    if value is not None:
+        a["value"] = value
+    r = host(a)
+    return (r or {}).get("value") if op.startswith("get_") else r
+
+
+def get_user_meta(user_id, key=""):
+    return _meta("get_user_meta", "user_id", user_id, key)
+
+
+def update_user_meta(user_id, key, value):
+    return _meta("update_user_meta", "user_id", user_id, key, value)
+
+
+def get_term_meta(term_id, key=""):
+    return _meta("get_term_meta", "term_id", term_id, key)
+
+
+def update_term_meta(term_id, key, value):
+    return _meta("update_term_meta", "term_id", term_id, key, value)
+
+
+def get_comment_meta(comment_id, key=""):
+    return _meta("get_comment_meta", "comment_id", comment_id, key)
+
+
+def update_comment_meta(comment_id, key, value):
+    return _meta("update_comment_meta", "comment_id", comment_id, key, value)
 
 
 def register_meta(post_type, key, type="string", default=None, show_in_rest=False, description=""):

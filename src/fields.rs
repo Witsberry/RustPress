@@ -73,6 +73,12 @@ pub struct MetaBox {
     pub keys: Vec<String>,
     #[serde(default)]
     pub capability: String,
+    /// What the fields belong to: "post" (default), "user" (profile screens) or "term".
+    #[serde(default)]
+    pub object: String,
+    /// For "term" boxes: the taxonomies (default category).
+    #[serde(default)]
+    pub taxonomies: Vec<String>,
     #[serde(skip_deserializing)]
     pub source: String,
 }
@@ -112,8 +118,15 @@ pub fn check_box(slug: &str, mut b: MetaBox) -> Option<MetaBox> {
         warn(format!("meta box id “{}” must be letters, digits, - and _; ignored", b.id));
         return None;
     }
+    b.object = match b.object.as_str() {
+        "user" | "term" => b.object.clone(),
+        _ => "post".into(),
+    };
     if b.post_types.is_empty() {
         b.post_types = vec!["post".into()];
+    }
+    if b.object == "term" && b.taxonomies.is_empty() {
+        b.taxonomies = vec!["category".into()];
     }
     if b.context != "side" {
         b.context = "normal".into();
@@ -184,7 +197,7 @@ fn rest_type(kind: &str) -> &'static str {
 pub fn registered_for(app: &App, post_type: &str) -> Vec<RegisteredMeta> {
     let reg = app.registry.read();
     let mut out: Vec<RegisteredMeta> = reg.registered_meta.iter().filter(|m| m.post_type == "*" || m.post_type == post_type).cloned().collect();
-    for b in reg.meta_boxes.iter().filter(|b| b.post_types.iter().any(|t| t == post_type || t == "*")) {
+    for b in reg.meta_boxes.iter().filter(|b| b.object == "post" && b.post_types.iter().any(|t| t == post_type || t == "*")) {
         for f in &b.fields {
             if !out.iter().any(|m| m.key == f.key) {
                 out.push(RegisteredMeta { post_type: post_type.into(), key: f.key.clone(), kind: rest_type(&f.kind).into(), default: f.default.clone(), show_in_rest: f.show_in_rest.unwrap_or(!f.key.starts_with('_')), description: f.label.clone(), source: b.source.clone() });
@@ -221,7 +234,51 @@ pub fn untyped(kind: &str, v: &Value) -> Result<String, String> {
 
 /// Boxes for the editor of this post type.
 pub fn boxes_for(app: &App, post_type: &str) -> Vec<MetaBox> {
-    app.registry.read().meta_boxes.iter().filter(|b| b.post_types.iter().any(|t| t == post_type || t == "*")).cloned().collect()
+    app.registry.read().meta_boxes.iter().filter(|b| b.object == "post" && b.post_types.iter().any(|t| t == post_type || t == "*")).cloned().collect()
+}
+
+/// Boxes for user profiles, or for the terms of a taxonomy.
+pub fn boxes_for_object(app: &App, object: &str, taxonomy: &str) -> Vec<MetaBox> {
+    app.registry.read().meta_boxes.iter().filter(|b| b.object == object && (object != "term" || b.taxonomies.iter().any(|t| t == taxonomy || t == "*"))).cloned().collect()
+}
+
+/// The fields of user or term boxes as form-table sections (`id` 0: a new one).
+pub fn render_object(app: &App, object: &str, taxonomy: &str, id: i64) -> String {
+    let mt = if object == "user" { crate::db::MetaType::User } else { crate::db::MetaType::Term };
+    let mut out = String::new();
+    for b in boxes_for_object(app, object, taxonomy) {
+        if !b.capability.is_empty() && !app.current_user_can(&b.capability) {
+            continue;
+        }
+        let rows: String = b
+            .fields
+            .iter()
+            .map(|f| {
+                let stored = if id > 0 { app.db.get_meta(mt, id, &f.key) } else { None };
+                format!("<div class=\"rpf-box\" style=\"max-width:640px;margin-bottom:14px\">{}</div>", field_row(app, f, &stored.unwrap_or_else(|| default_str(f))))
+            })
+            .collect();
+        out.push_str(&format!("<h2>{}</h2>{rows}", esc_html(&b.title)));
+    }
+    out
+}
+
+/// Check and save the user or term fields from a form. Errors list every wrong field.
+pub fn save_object(app: &App, object: &str, taxonomy: &str, id: i64, form: &crate::http::Params) -> Result<(), Vec<String>> {
+    let boxes: Vec<MetaBox> = boxes_for_object(app, object, taxonomy).into_iter().filter(|b| b.capability.is_empty() || app.current_user_can(&b.capability)).collect();
+    let values = collect_boxes(app, &boxes, form)?;
+    let mt = if object == "user" { crate::db::MetaType::User } else { crate::db::MetaType::Term };
+    for (k, v) in values {
+        if v.is_empty() {
+            app.db.delete_meta(mt, id, &k);
+        } else {
+            app.db.update_meta(mt, id, &k, &v);
+        }
+    }
+    if object == "term" {
+        crate::pagecache::content_changed_by("term fields");
+    }
+    Ok(())
 }
 
 /// Keys the declared boxes of this post type own (kept out of the generic Custom Fields box).
@@ -455,12 +512,14 @@ fn clean_repeater(app: &App, f: &Field, form: &crate::http::Params) -> Result<St
 
 /// Read the declared boxes' fields from the editor form. Errors list every field that's wrong.
 pub fn collect(app: &App, post_type: &str, form: &crate::http::Params) -> Result<Vec<(String, String)>, Vec<String>> {
+    let boxes: Vec<MetaBox> = boxes_for(app, post_type).into_iter().filter(|b| b.capability.is_empty() || app.current_user_can(&b.capability)).collect();
+    collect_boxes(app, &boxes, form)
+}
+
+fn collect_boxes(app: &App, boxes: &[MetaBox], form: &crate::http::Params) -> Result<Vec<(String, String)>, Vec<String>> {
     let mut out = Vec::new();
     let mut errors = Vec::new();
-    for b in boxes_for(app, post_type) {
-        if !b.capability.is_empty() && !app.current_user_can(&b.capability) {
-            continue;
-        }
+    for b in boxes {
         for f in &b.fields {
             if f.kind == "repeater" {
                 if form.has(&format!("rpfield[{}][present]", f.key)) {

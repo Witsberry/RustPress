@@ -996,6 +996,84 @@ fn roles_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> V
     json!({"ok": true})
 }
 
+/// User, term and comment meta for plugins. Keys named after the plugin (`<slug>_…`,
+/// `_<slug>_…`) need no permission; others need users / content:read / content:write. Sensitive
+/// keys (roles, user level, sessions, application passwords, the core's own) are never reachable.
+fn other_meta_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Value {
+    let name = op["op"].as_str().unwrap_or("");
+    let (verb, kind) = name.split_once('_').map(|(v, rest)| (v, rest.trim_end_matches("_meta"))).unwrap_or(("get", "user"));
+    let write = verb != "get";
+    let key = op["key"].as_str().unwrap_or("");
+    let id_field = match kind {
+        "user" => "user_id",
+        "term" => "term_id",
+        _ => "comment_id",
+    };
+    let id = op[id_field].as_i64().or_else(|| op[id_field].as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
+    let prefix = &app.db.prefix;
+    let sensitive = |k: &str| {
+        let l = k.to_ascii_lowercase();
+        l.starts_with(prefix.as_str()) || l.starts_with("wp_") || l.starts_with("rp_") || l.starts_with("_wp_") || l.starts_with("_rp_") || l.contains("capabilities") || l.contains("user_level") || l.contains("session_tokens") || l.contains("application_password") || l.contains("password") || l == "use_ssl" || l == "rich_editing"
+    };
+    if key.is_empty() && !write {
+        // Everything readable (with the permission), minus the sensitive keys.
+    } else if key.is_empty() || key.len() > 190 || sensitive(key) {
+        return json!({"error": format!("“{key}” can't be used by plugins.")});
+    }
+    let own = !key.is_empty() && permissions::own_option(slug, key.trim_start_matches('_'));
+    let need = match (kind, write) {
+        ("user", _) => "users",
+        (_, false) => "content:read",
+        (_, true) => "content:write",
+    };
+    let uid = crate::app::current_user_id();
+    // Plugins may keep their own data on the signed-in visitor's own account (a customer's
+    // address); anyone else's needs the permission.
+    let self_service = kind == "user" && uid > 0 && id == uid;
+    if !(own && (kind != "user" || self_service || permissions::has(perms, need))) && !permissions::has(perms, need) {
+        return json!({"error": permissions::denied(slug, need, &format!("{} the {kind} meta “{key}”", if write { "change" } else { "read" }))});
+    }
+    let exists = match kind {
+        "user" => app.get_user(id).is_some(),
+        "term" => app.get_term(id).is_some(),
+        _ => app.get_comment(id).is_some(),
+    };
+    if !exists {
+        return json!({"error": format!("No {kind} {id}.")});
+    }
+    let mt = match kind {
+        "user" => crate::db::MetaType::User,
+        "term" => crate::db::MetaType::Term,
+        _ => crate::db::MetaType::Comment,
+    };
+    match verb {
+        "get" if key.is_empty() => {
+            let all: serde_json::Map<String, Value> = app.db.get_all_meta(mt, id).into_iter().filter(|(k, _)| !sensitive(k)).map(|(k, v)| (k, json!(v))).collect();
+            json!({"value": all})
+        }
+        "get" => json!({"value": app.db.get_meta(mt, id, key)}),
+        "update" => {
+            let v = match &op["value"] {
+                Value::String(s) => s.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            if v.len() > 1 << 20 {
+                return json!({"error": "Meta values are at most 1 MB."});
+            }
+            app.db.update_meta(mt, id, key, &v);
+            if kind != "user" {
+                crate::pagecache::content_changed_by(&format!("{kind} meta {key}"));
+            }
+            json!({"ok": true})
+        }
+        _ => {
+            app.db.delete_meta(mt, id, key);
+            json!({"ok": true})
+        }
+    }
+}
+
 pub fn host_op(app: &App, slug: &str, op: &Value) -> Value {
     // A plugin that keeps re-triggering hooks through host calls would nest calls (each a new
     // plugin instance) until the stack runs out; stop it well before that.
@@ -1095,6 +1173,7 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         n if n.starts_with("db_") => crate::dbtools::plugin_op(app, slug, op),
         "get_post_meta" | "update_post_meta" | "delete_post_meta" => post_meta_op(app, slug, &perms, op),
         "http" => http_op(app, slug, &perms, op),
+        "get_user_meta" | "update_user_meta" | "delete_user_meta" | "get_term_meta" | "update_term_meta" | "delete_term_meta" | "get_comment_meta" | "update_comment_meta" | "delete_comment_meta" => other_meta_op(app, slug, &perms, op),
         "set_cookie" => crate::visitor::set_cookie_op(slug, op),
         "add_role" | "remove_role" | "add_cap" | "remove_cap" | "get_role" | "get_roles" | "set_user_role" => roles_op(app, slug, &perms, op),
         "user_can" => {

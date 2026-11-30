@@ -178,13 +178,25 @@ module.exports = function createPlugin() {
     //   rp.addMetaBox('product-data', { title: 'Product', postTypes: ['product'], context: 'normal',
     //     fields: [{ key: 'price', label: 'Price', type: 'number', min: 0, step: 0.01, required: true },
     //              { key: 'size', type: 'select', options: ['S', 'M', 'L'] }] });
-    addMetaBox: (id, o, render) => { state.metaBoxes[id] = { id, title: o.title || id, post_types: [].concat(o.postTypes || o.post_types || 'post'), context: o.context || 'normal', fields: o.fields || [], keys: o.keys || [], capability: o.capability || '', callback: render || null }; },
+    // object: 'post' (default), 'user' (profile screens) or 'term' (with taxonomies: ['category']).
+    addMetaBox: (id, o, render) => { state.metaBoxes[id] = { id, title: o.title || id, object: o.object || 'post', post_types: [].concat(o.postTypes || o.post_types || 'post'), taxonomies: [].concat(o.taxonomies || []), context: o.context || 'normal', fields: o.fields || [], keys: o.keys || [], capability: o.capability || '', callback: render || null }; },
     // Post meta with a type (string, integer, number, boolean, array, object); showInRest puts it
     // in the REST API's `meta` (also for keys starting with _).
     registerMeta: (postType, key, o = {}) => { state.meta.push({ post_type: postType || '*', key, type: o.type || 'string', default: o.default === undefined ? null : o.default, show_in_rest: !!o.showInRest, description: o.description || '' }); },
     getPostMeta: async (postId, key = '') => { const r = await host({ op: 'get_post_meta', post_id: postId, key }); return r ? r.value : null; },
     updatePostMeta: (postId, key, value) => host({ op: 'update_post_meta', post_id: postId, key, value }),
     deletePostMeta: (postId, key) => host({ op: 'delete_post_meta', post_id: postId, key }),
+    // User, term and comment meta: keys named after the plugin need no permission (a user's own
+    // when they're signed in); others need users / content:read / content:write.
+    getUserMeta: async (userId, key = '') => { const r = await host({ op: 'get_user_meta', user_id: userId, key }); return r ? r.value : null; },
+    updateUserMeta: (userId, key, value) => host({ op: 'update_user_meta', user_id: userId, key, value }),
+    deleteUserMeta: (userId, key) => host({ op: 'delete_user_meta', user_id: userId, key }),
+    getTermMeta: async (termId, key = '') => { const r = await host({ op: 'get_term_meta', term_id: termId, key }); return r ? r.value : null; },
+    updateTermMeta: (termId, key, value) => host({ op: 'update_term_meta', term_id: termId, key, value }),
+    deleteTermMeta: (termId, key) => host({ op: 'delete_term_meta', term_id: termId, key }),
+    getCommentMeta: async (commentId, key = '') => { const r = await host({ op: 'get_comment_meta', comment_id: commentId, key }); return r ? r.value : null; },
+    updateCommentMeta: (commentId, key, value) => host({ op: 'update_comment_meta', comment_id: commentId, key, value }),
+    deleteCommentMeta: (commentId, key) => host({ op: 'delete_comment_meta', comment_id: commentId, key }),
     // Scripts and styles. Called while the plugin loads: added on every page of `where` ('front',
     // 'admin', 'login'); called inside a hook (rp_enqueue_scripts / admin_enqueue_scripts): that
     // page only. `src`: a file in a folder of the plugin ('assets/app.js') or an https address.

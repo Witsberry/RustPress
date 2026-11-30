@@ -371,6 +371,8 @@ function rp_register_meta_box( $id, $args ) {
 		'fields'     => array_values( (array) ( $args['fields'] ?? array() ) ),
 		'keys'       => array_values( (array) ( $args['keys'] ?? array() ) ),
 		'capability' => (string) ( $args['capability'] ?? '' ),
+		'object'     => (string) ( $args['object'] ?? 'post' ),
+		'taxonomies' => array_values( (array) ( $args['taxonomies'] ?? array() ) ),
 	);
 }
 /* WordPress's add_meta_box(): the callback prints the box (receives the post); save in save_post from $_POST. */
@@ -421,6 +423,38 @@ function update_post_meta( $post_id, $key, $value, $prev_value = '' ) {
 	$r = __wprs_host( array( 'op' => 'update_post_meta', 'post_id' => (int) $post_id, 'key' => (string) $key, 'value' => is_scalar( $value ) ? (string) $value : serialize( $value ) ) );
 	return ! empty( $r['ok'] );
 }
+function __wprs_meta( $op, $id_field, $id, $key, $value = null ) {
+	$a = array( 'op' => $op, $id_field => (int) $id, 'key' => (string) $key );
+	if ( null !== $value ) {
+		$a['value'] = is_scalar( $value ) ? (string) $value : serialize( $value );
+	}
+	return __wprs_host( $a );
+}
+function __wprs_meta_get( $kind, $id, $key, $single ) {
+	$r = __wprs_meta( "get_{$kind}_meta", "{$kind}_id", $id, $key );
+	$v = $r['value'] ?? null;
+	if ( '' === $key ) {
+		return array_map( function ( $x ) { return array( maybe_unserialize( $x ) ); }, (array) $v );
+	}
+	if ( null === $v ) {
+		return $single ? '' : array();
+	}
+	$v = maybe_unserialize( $v );
+	return $single ? $v : array( $v );
+}
+function get_user_meta( $user_id, $key = '', $single = false ) { return __wprs_meta_get( 'user', $user_id, $key, $single ); }
+function update_user_meta( $user_id, $key, $value, $prev = '' ) { return ! empty( __wprs_meta( 'update_user_meta', 'user_id', $user_id, $key, $value )['ok'] ); }
+function add_user_meta( $user_id, $key, $value, $unique = false ) { return update_user_meta( $user_id, $key, $value ); }
+function delete_user_meta( $user_id, $key, $value = '' ) { return ! empty( __wprs_meta( 'delete_user_meta', 'user_id', $user_id, $key )['ok'] ); }
+function get_term_meta( $term_id, $key = '', $single = false ) { return __wprs_meta_get( 'term', $term_id, $key, $single ); }
+function update_term_meta( $term_id, $key, $value, $prev = '' ) { return ! empty( __wprs_meta( 'update_term_meta', 'term_id', $term_id, $key, $value )['ok'] ); }
+function add_term_meta( $term_id, $key, $value, $unique = false ) { return update_term_meta( $term_id, $key, $value ); }
+function delete_term_meta( $term_id, $key, $value = '' ) { return ! empty( __wprs_meta( 'delete_term_meta', 'term_id', $term_id, $key )['ok'] ); }
+function get_comment_meta( $comment_id, $key = '', $single = false ) { return __wprs_meta_get( 'comment', $comment_id, $key, $single ); }
+function update_comment_meta( $comment_id, $key, $value, $prev = '' ) { return ! empty( __wprs_meta( 'update_comment_meta', 'comment_id', $comment_id, $key, $value )['ok'] ); }
+function add_comment_meta( $comment_id, $key, $value, $unique = false ) { return update_comment_meta( $comment_id, $key, $value ); }
+function delete_comment_meta( $comment_id, $key, $value = '' ) { return ! empty( __wprs_meta( 'delete_comment_meta', 'comment_id', $comment_id, $key )['ok'] ); }
+
 function add_post_meta( $post_id, $key, $value, $unique = false ) {
 	return update_post_meta( $post_id, $key, $value );
 }
