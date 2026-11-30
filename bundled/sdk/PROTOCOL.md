@@ -281,6 +281,17 @@ by its address, e.g. from a row link). Empty: under Plugins. `fullscreen: true` 
 the whole window, without the admin menu and toolbar (page builders); it still gets the admin's
 styles, `rpAdmin` {ajaxUrl, restRoot, restNonce, dashboard} and the plugin's admin assets.
 
+Settings screens the core draws: an admin page with `"sections": [{"id", "title", "fields": [...]}]`
+(and optional `"description"`) is drawn, checked and saved by the core: each field (types as in meta
+boxes) is an option named by its `key` (the plugin's own `<slug>_…` options, or any with the
+`options` permission). No `admin_page` call is made; after a save the `rp_settings_saved` action
+gets the page slug and the saved values.
+
+WordPress-style registration in hooks works: the PHP SDK runs a plugin's `plugins_loaded`,
+`after_setup_theme` and `init` callbacks before every call (and `admin_menu`, `rest_api_init`,
+`widgets_init` while describing and before the calls that need them), like WordPress runs them
+before anything else. Keep them quick and free of side effects that shouldn't repeat.
+
 Row links on the content lists: filter `post_row_actions` (`page_row_actions` for hierarchical types)
 gets `{edit, trash, view}` (HTML links) and the post `{ID, post_type, post_title, post_status,
 post_name, post_author}`; return the object with links added or removed. Added links are cleaned

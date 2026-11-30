@@ -1012,6 +1012,35 @@ pub fn plugin_page(s: &Screen) -> Resp {
     if s.req.is_post() && !s.check(&format!("plugin-page_{slug}")) {
         return expired(app);
     }
+    // A settings screen the core draws: sections of fields, each saved as an option.
+    if !p.settings.is_empty() {
+        let mut msg = String::new();
+        if s.req.is_post() {
+            match crate::fields::collect_settings(app, &p.settings, &s.req.post) {
+                Ok(values) => {
+                    for (k, v) in &values {
+                        if v.is_empty() {
+                            app.delete_option(k);
+                        } else {
+                            app.update_option(k, v);
+                        }
+                    }
+                    let saved: serde_json::Map<String, serde_json::Value> = values.into_iter().map(|(k, v)| (k, json!(v))).collect();
+                    crate::hooks::do_action(app, "rp_settings_saved", &[json!(slug), serde_json::Value::Object(saved)]);
+                    msg = notice("success", "Settings saved.");
+                }
+                Err(errors) => msg = notice("error", &format!("<p>Nothing was saved. Please fix:</p><ul>{}</ul>", errors.iter().map(|e| format!("<li>{}</li>", esc_html(e))).collect::<String>())),
+            }
+        }
+        let body = format!(
+            "<div class=\"wrap\"><h1>{}</h1><hr class=\"wp-header-end\">{msg}{}<form method=\"post\" class=\"rp-settings\">{}{}<p class=\"submit\"><button type=\"submit\" class=\"button button-primary\">Save Changes</button></p></form></div>",
+            esc_html(&p.title),
+            if p.description.is_empty() { String::new() } else { format!("<p style=\"max-width:760px\">{}</p>", esc_html(&p.description)) },
+            s.nonce_field(&format!("plugin-page_{slug}")),
+            crate::fields::render_settings(app, &p.settings)
+        );
+        return page(s, &p.title, &format!("admin.php?page={slug}"), &body);
+    }
     let args = json!({
         "method": s.req.method,
         "get": s.req.get.0.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>(),
@@ -1023,6 +1052,10 @@ pub fn plugin_page(s: &Screen) -> Resp {
     };
     // Forms printed by the plugin get a nonce so the core can check them.
     let html = html.replace("</form>", &format!("{}</form>", s.nonce_field(&format!("plugin-page_{slug}"))));
+    // Settings API forms post to options.php: they come back to this screen, where the plugin
+    // saves its own registered settings (see the PHP SDK's __wprs_save_settings).
+    let here = esc_attr(&s.url(&format!("admin.php?page={slug}")));
+    let html = ["action=\"options.php\"", "action='options.php'", &format!("action=\"{}\"", esc_attr(&s.url("options.php"))), &format!("action=\"{}\"", s.url("options.php"))].iter().fold(html, |h, from| h.replace(from, &format!("action=\"{here}\"")));
     if p.fullscreen {
         return super::bare_page(s, &p.title, &format!("admin.php?page={slug}"), &html);
     }

@@ -139,6 +139,12 @@ pub struct AdminPageDecl {
     /// The whole window, without the admin menu and toolbar (page builders, full-screen apps).
     #[serde(default)]
     pub fullscreen: bool,
+    /// A settings screen the core draws, checks and saves: sections of fields whose keys are
+    /// option names ({"id", "title", "description", "fields": [...]}).
+    #[serde(default)]
+    pub sections: Vec<crate::fields::MetaBox>,
+    #[serde(default)]
+    pub description: String,
 }
 
 /// What a plugin tells the core it wants, in answer to `describe`.
@@ -633,6 +639,8 @@ fn register(app: &App, slug: &str, d: Describe) {
     for a in &d.actions {
         app.hooks.add(&a.hook, a.priority, a.accepted_args.max(1), Callback::Plugin(slug.into()), slug, &format!("{slug}: action"));
     }
+    // Before the registry lock: finding the plugin may read the registry.
+    let perms = app.plugins.find(app, slug).map(|p| p.manifest.permissions).unwrap_or(Some(vec![]));
     let mut reg = app.registry.write();
     for s in d.shortcodes {
         reg.shortcodes.insert(s, Callback::Plugin(slug.into()));
@@ -659,8 +667,28 @@ fn register(app: &App, slug: &str, d: Describe) {
         tx.source = slug.into();
         reg.register_taxonomy(tx);
     }
-    for p in d.admin_pages {
+    for mut p in d.admin_pages {
+        // Settings sections: every field is an option this plugin may write.
+        let mut settings = Vec::new();
+        for mut b in std::mem::take(&mut p.sections) {
+            b.object = "option".into();
+            if b.id.is_empty() {
+                b.id = format!("{}-{}", p.slug, settings.len() + 1);
+            }
+            b.fields.retain(|f| {
+                let ok = permissions::option_allowed(&perms, slug, &f.key, true);
+                if !ok {
+                    crate::logs::warning(&format!("plugin:{slug}"), &format!("settings page {}: option “{}” isn't the plugin's own (name it {}_…) and it lacks the options permission; field skipped", p.slug, f.key, slug.replace('-', "_")));
+                }
+                ok
+            });
+            if let Some(b) = crate::fields::check_box(slug, b) {
+                settings.push(b);
+            }
+        }
         reg.admin_pages.push(AdminPage {
+            settings,
+            description: p.description.chars().take(1000).collect(),
             title: if p.title.is_empty() { p.slug.clone() } else { p.title.clone() },
             menu_title: if p.menu_title.is_empty() { if p.title.is_empty() { p.slug.clone() } else { p.title.clone() } } else { p.menu_title },
             capability: if p.capability.is_empty() { "manage_options".into() } else { p.capability },

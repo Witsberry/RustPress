@@ -108,6 +108,9 @@ pub struct AdminPage {
     pub icon: String,
     pub position: Option<f64>,
     pub fullscreen: bool,
+    /// A settings screen the core draws and saves (sections of fields, each an option).
+    pub settings: Vec<crate::fields::MetaBox>,
+    pub description: String,
     pub source: String,
 }
 

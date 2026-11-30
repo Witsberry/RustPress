@@ -677,6 +677,16 @@ function add_comments_page( $page_title, $menu_title, $capability, $menu_slug, $
 function add_plugins_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
 	return add_submenu_page( 'plugins.php', $page_title, $menu_title, $capability, $menu_slug, $callback );
 }
+/**
+ * A settings screen the core draws, checks and saves (no form to write): rp_add_settings_page( 'shop-settings',
+ * array( 'title' => 'Shop', 'parent' => 'options-general.php', 'sections' => array( array( 'id' => 'general',
+ * 'title' => 'General', 'fields' => array( array( 'key' => 'shop_currency', 'label' => 'Currency', 'type' => 'select',
+ * 'options' => array( 'USD', 'EUR' ), 'default' => 'USD' ) ) ) ) ) ). Field types as in rp_register_meta_box; keys
+ * are options named <plugin>_…; read them with get_option(). The rp_settings_saved action fires after a save.
+ */
+function rp_add_settings_page( $slug, $args = array() ) {
+	__wprs_admin_page( $args['title'] ?? $slug, $args['menu_title'] ?? ( $args['title'] ?? $slug ), $args['capability'] ?? 'manage_options', $slug, '', array( 'parent' => $args['parent'] ?? 'options-general.php', 'top_level' => ! empty( $args['top_level'] ), 'icon' => $args['icon'] ?? '', 'position' => $args['position'] ?? null, 'sections' => array_values( (array) ( $args['sections'] ?? array() ) ), 'description' => (string) ( $args['description'] ?? '' ) ) );
+}
 /** A whole-window screen without the admin menu (page builders); $parent as add_submenu_page (null: no menu entry). */
 function rp_add_fullscreen_page( $page_title, $capability, $menu_slug, $callback, $parent = null, $menu_title = '' ) {
 	add_submenu_page( $parent, $page_title, $menu_title ? $menu_title : $page_title, $capability, $menu_slug, $callback );
@@ -739,7 +749,9 @@ function get_option( $name, $default = false ) {
 	$r = __wprs_host( array( 'op' => 'get_option', 'name' => $name ) );
 	$v = $r['value'] ?? null;
 	if ( null === $v ) {
-		$v = $default;
+		// Not stored: the caller's default, else a registered default (register_setting). Not
+		// cached, so a later update_option is seen.
+		return ( false === $default && has_filter( 'default_option_' . $name ) ) ? apply_filters( 'default_option_' . $name, $default, $name, false ) : $default;
 	} elseif ( is_string( $v ) && ( '{' === substr( $v, 0, 1 ) || '[' === substr( $v, 0, 1 ) ) ) {
 		$d = json_decode( $v, true );
 		$v = ( null === $d ) ? $v : $d;
@@ -2130,6 +2142,119 @@ function check_ajax_referer( $action = -1, $query_arg = false, $stop = true ) {
 	return $r;
 }
 
+// ------------------------------------------------------------------ Settings API
+// register_setting(), add_settings_section(), add_settings_field(), settings_fields(),
+// do_settings_sections(), add_settings_error(), settings_errors(), like WordPress. Forms that
+// post to options.php are sent back to the plugin's own screen, where the group's registered
+// settings are saved (through their sanitize_callback) before the screen is drawn again.
+
+$GLOBALS['__wprs_settings'] = array( 'registered' => array(), 'sections' => array(), 'fields' => array(), 'errors' => array() );
+
+function register_setting( $option_group, $option_name, $args = array() ) {
+	if ( is_callable( $args ) ) {
+		$args = array( 'sanitize_callback' => $args );
+	}
+	$args = wp_parse_args( $args, array( 'type' => 'string', 'default' => false, 'sanitize_callback' => null ) );
+	$GLOBALS['__wprs_settings']['registered'][ $option_group ][ $option_name ] = $args;
+	if ( false !== $args['default'] ) {
+		add_filter( 'default_option_' . $option_name, function () use ( $args ) { return $args['default']; } );
+	}
+}
+function unregister_setting( $option_group, $option_name ) {
+	unset( $GLOBALS['__wprs_settings']['registered'][ $option_group ][ $option_name ] );
+}
+function get_registered_settings() {
+	$out = array();
+	foreach ( $GLOBALS['__wprs_settings']['registered'] as $group => $list ) {
+		foreach ( $list as $name => $args ) {
+			$out[ $name ] = $args + array( 'group' => $group );
+		}
+	}
+	return $out;
+}
+function add_settings_section( $id, $title, $callback, $page, $args = array() ) {
+	$GLOBALS['__wprs_settings']['sections'][ $page ][ $id ] = array( 'id' => $id, 'title' => $title, 'callback' => $callback, 'args' => $args );
+}
+function add_settings_field( $id, $title, $callback, $page, $section = 'default', $args = array() ) {
+	$GLOBALS['__wprs_settings']['fields'][ $page ][ $section ][ $id ] = array( 'id' => $id, 'title' => $title, 'callback' => $callback, 'args' => $args );
+}
+/** The hidden fields a settings form needs (the core adds its nonce to the form). */
+function settings_fields( $option_group ) {
+	echo '<input type="hidden" name="option_page" value="' . esc_attr( $option_group ) . '" />';
+	echo '<input type="hidden" name="action" value="update" />';
+}
+function do_settings_sections( $page ) {
+	$sections = $GLOBALS['__wprs_settings']['sections'][ $page ] ?? array();
+	foreach ( $sections as $section ) {
+		if ( ! empty( $section['args']['before_section'] ) ) {
+			echo $section['args']['before_section'];
+		}
+		if ( $section['title'] ) {
+			echo '<h2>' . esc_html( $section['title'] ) . '</h2>';
+		}
+		if ( $section['callback'] ) {
+			call_user_func( $section['callback'], $section );
+		}
+		if ( ! empty( $GLOBALS['__wprs_settings']['fields'][ $page ][ $section['id'] ] ) ) {
+			echo '<table class="form-table" role="presentation">';
+			do_settings_fields( $page, $section['id'] );
+			echo '</table>';
+		}
+		if ( ! empty( $section['args']['after_section'] ) ) {
+			echo $section['args']['after_section'];
+		}
+	}
+}
+function do_settings_fields( $page, $section ) {
+	foreach ( $GLOBALS['__wprs_settings']['fields'][ $page ][ $section ] ?? array() as $field ) {
+		$class = empty( $field['args']['class'] ) ? '' : ' class="' . esc_attr( $field['args']['class'] ) . '"';
+		echo '<tr' . $class . '>';
+		if ( ! empty( $field['args']['label_for'] ) ) {
+			echo '<th scope="row"><label for="' . esc_attr( $field['args']['label_for'] ) . '">' . esc_html( $field['title'] ) . '</label></th>';
+		} else {
+			echo '<th scope="row">' . esc_html( $field['title'] ) . '</th>';
+		}
+		echo '<td>';
+		call_user_func( $field['callback'], $field['args'] );
+		echo '</td></tr>';
+	}
+}
+function add_settings_error( $setting, $code, $message, $type = 'error' ) {
+	$GLOBALS['__wprs_settings']['errors'][] = array( 'setting' => $setting, 'code' => $code, 'message' => $message, 'type' => $type );
+}
+function get_settings_errors( $setting = '', $sanitize = false ) {
+	return array_values( array_filter( $GLOBALS['__wprs_settings']['errors'], function ( $e ) use ( $setting ) { return '' === $setting || $e['setting'] === $setting; } ) );
+}
+function settings_errors( $setting = '', $sanitize = false, $hide_on_update = false ) {
+	foreach ( get_settings_errors( $setting ) as $e ) {
+		$type = in_array( $e['type'], array( 'error', 'success', 'warning', 'info', 'updated' ), true ) ? ( 'updated' === $e['type'] ? 'success' : $e['type'] ) : 'error';
+		echo '<div id="setting-error-' . esc_attr( $e['code'] ) . '" class="notice notice-' . esc_attr( $type ) . ' settings-error is-dismissible"><p><strong>' . wp_kses_post( $e['message'] ) . '</strong></p></div>';
+	}
+}
+/** Save a posted settings group: only its registered options, each through its sanitize_callback. */
+function __wprs_save_settings( $group ) {
+	$registered = $GLOBALS['__wprs_settings']['registered'][ $group ] ?? null;
+	if ( ! $registered ) {
+		add_settings_error( 'general', 'unknown_group', 'These settings are not registered.', 'error' );
+		return;
+	}
+	if ( ! current_user_can( apply_filters( 'option_page_capability_' . $group, 'manage_options' ) ) ) {
+		add_settings_error( 'general', 'forbidden', 'Sorry, you are not allowed to manage these options.', 'error' );
+		return;
+	}
+	foreach ( $registered as $name => $args ) {
+		$value = $_POST[ $name ] ?? null;
+		if ( ! empty( $args['sanitize_callback'] ) && is_callable( $args['sanitize_callback'] ) ) {
+			$value = call_user_func( $args['sanitize_callback'], $value );
+		}
+		$value = apply_filters( 'sanitize_option_' . $name, $value, $name, null );
+		update_option( $name, $value );
+	}
+	if ( ! get_settings_errors() ) {
+		add_settings_error( 'general', 'settings_updated', 'Settings saved.', 'success' );
+	}
+}
+
 // ------------------------------------------------------------------ redirects
 
 /** Send the visitor elsewhere (any http(s) address, e.g. a payment page). `exit;` after it is fine. */
@@ -2516,7 +2641,7 @@ function __wprs_describe() {
 	}
 	$pages = array();
 	foreach ( $s['admin_pages'] as $p ) {
-		$pages[] = array( 'slug' => $p['slug'], 'title' => $p['title'], 'menu_title' => $p['menu_title'], 'capability' => $p['capability'], 'parent' => $p['parent'] ?? '', 'top_level' => ! empty( $p['top_level'] ), 'icon' => $p['icon'] ?? '', 'position' => $p['position'] ?? null, 'fullscreen' => ! empty( $p['fullscreen'] ) );
+		$pages[] = array( 'slug' => $p['slug'], 'title' => $p['title'], 'menu_title' => $p['menu_title'], 'capability' => $p['capability'], 'parent' => $p['parent'] ?? '', 'top_level' => ! empty( $p['top_level'] ), 'icon' => $p['icon'] ?? '', 'position' => $p['position'] ?? null, 'fullscreen' => ! empty( $p['fullscreen'] ), 'sections' => $p['sections'] ?? array(), 'description' => $p['description'] ?? '' );
 	}
 	return array(
 		'filters'     => array_values( $filters ),
@@ -2537,13 +2662,64 @@ function __wprs_describe() {
 	);
 }
 
+/**
+ * What WordPress has run before anything else happens: plugins_loaded, after_setup_theme and
+ * init (where plugins register content types, shortcodes, blocks and handlers), then the hooks
+ * this call needs ($more: admin_menu, rest_api_init…). Each runs once per call; a failing
+ * callback is logged and skipped.
+ */
+function __wprs_bootstrap( $more = array() ) {
+	static $done = array();
+	foreach ( array_merge( array( 'muplugins_loaded', 'plugins_loaded', 'after_setup_theme', 'init' ), $more ) as $hook ) {
+		if ( isset( $done[ $hook ] ) ) {
+			continue;
+		}
+		$done[ $hook ] = '';
+		ob_start();
+		foreach ( __wprs_sorted( $hook ) as $h ) {
+			if ( 'action' !== $h['type'] ) {
+				continue;
+			}
+			try {
+				call_user_func_array( $h['cb'], array_slice( array( '' ), 0, max( 0, $h['args'] ) ) );
+			} catch ( __WPRS_Exit $e ) {
+				break;
+			} catch ( Throwable $e ) {
+				error_log_rs( "$hook: " . get_class( $e ) . ': ' . $e->getMessage() );
+			}
+		}
+		$done[ $hook ] = ob_get_clean();
+	}
+	return $done;
+}
+
 function __wprs_handle( $req ) {
 	$kind = $req['kind'] ?? 'describe';
 	$hook = $req['hook'] ?? '';
 	$args = $req['args'] ?? array();
+	if ( 'describe' !== $kind ) {
+		$more = array();
+		if ( 'admin_page' === $kind ) {
+			$more = array( 'admin_menu' );
+		} elseif ( 'rest' === $kind ) {
+			$more = array( 'rest_api_init' );
+		} elseif ( 'widget' === $kind ) {
+			$more = array( 'widgets_init' );
+		}
+		$ran = __wprs_bootstrap( $more );
+		// The core asking for one of those hooks: it has just run.
+		if ( 'action' === $kind && isset( $ran[ $hook ] ) ) {
+			return array( 'result' => null, 'output' => $ran[ $hook ] );
+		}
+	}
 	$s    = $GLOBALS['__wprs'];
 	switch ( $kind ) {
 		case 'describe':
+			// WordPress plugins register in hooks: content types in init, menus in admin_menu,
+			// REST routes in rest_api_init, widgets in widgets_init. All of them run first.
+			$GLOBALS['__wprs_describing'] = true;
+			__wprs_bootstrap( array( 'admin_menu', 'widgets_init', 'rest_api_init' ) );
+			$GLOBALS['__wprs_describing'] = false;
 			return array( 'result' => __wprs_describe() );
 
 		case 'filter':
@@ -2633,10 +2809,22 @@ function __wprs_handle( $req ) {
 			if ( ! empty( $args[0]['post'] ) ) {
 				$_POST = (array) $args[0]['post'];
 			}
-			$_GET = (array) ( $args[0]['get'] ?? array() );
+			$_GET     = (array) ( $args[0]['get'] ?? array() );
+			$_REQUEST = array_merge( $_GET, $_POST );
 			$_SERVER['REQUEST_METHOD'] = $args[0]['method'] ?? 'GET';
 			ob_start();
-			call_user_func( $s['admin_pages'][ $hook ]['cb'] );
+			try {
+				// What WordPress has run by the time a screen renders: admin_init (where plugins
+				// register settings, sections and fields).
+				__wprs_bootstrap( array( 'admin_init' ) );
+				// A Settings API form (settings_fields) posted back here: save the group.
+				if ( 'POST' === $_SERVER['REQUEST_METHOD'] && ! empty( $_POST['option_page'] ) && 'update' === ( $_POST['action'] ?? '' ) ) {
+					__wprs_save_settings( (string) $_POST['option_page'] );
+				}
+				call_user_func( $s['admin_pages'][ $hook ]['cb'] );
+			} catch ( __WPRS_Exit $e ) {
+				// exit after a redirect or printing: what was printed is the page.
+			}
 			return array( 'output' => ob_get_clean() );
 
 		case 'rest':

@@ -119,7 +119,7 @@ pub fn check_box(slug: &str, mut b: MetaBox) -> Option<MetaBox> {
         return None;
     }
     b.object = match b.object.as_str() {
-        "user" | "term" => b.object.clone(),
+        "user" | "term" | "option" => b.object.clone(),
         _ => "post".into(),
     };
     if b.post_types.is_empty() {
@@ -261,6 +261,31 @@ pub fn render_object(app: &App, object: &str, taxonomy: &str, id: i64) -> String
         out.push_str(&format!("<h2>{}</h2>{rows}", esc_html(&b.title)));
     }
     out
+}
+
+/// A settings screen's sections (fields are options), as form rows.
+pub fn render_settings(app: &App, boxes: &[MetaBox]) -> String {
+    let mut out = String::new();
+    for b in boxes {
+        let rows: String = b
+            .fields
+            .iter()
+            .map(|f| {
+                let stored = app.option(&f.key);
+                format!("<div class=\"rpf-box\" style=\"max-width:640px;margin-bottom:14px\">{}</div>", field_row(app, f, &stored.unwrap_or_else(|| default_str(f))))
+            })
+            .collect();
+        if !b.title.is_empty() {
+            out.push_str(&format!("<h2>{}</h2>", esc_html(&b.title)));
+        }
+        out.push_str(&rows);
+    }
+    out
+}
+
+/// Check a settings screen's form; the options to save, or every wrong field.
+pub fn collect_settings(app: &App, boxes: &[MetaBox], form: &crate::http::Params) -> Result<Vec<(String, String)>, Vec<String>> {
+    collect_boxes(app, boxes, form)
 }
 
 /// Check and save the user or term fields from a form. Errors list every wrong field.

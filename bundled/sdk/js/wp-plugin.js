@@ -178,6 +178,14 @@ module.exports = function createPlugin() {
     registerPostType: (name, args = {}) => state.postTypes.push(Object.assign({ name, label: name[0].toUpperCase() + name.slice(1) + 's', public: true }, args)),
     registerTaxonomy: (name, objectTypes, args = {}) => state.taxonomies.push(Object.assign({ name, label: name, object_types: [].concat(objectTypes) }, args)),
     addMenuPage: menuPage,
+    // A settings screen the core draws, checks and saves (no HTML to write): fields as in
+    // addMetaBox, each key an option named <plugin>_…:
+    //   rp.addSettingsPage('shop-settings', {title: 'Shop', parent: 'options-general.php', sections: [
+    //     {id: 'general', title: 'General', fields: [{key: 'shop_currency', label: 'Currency', type: 'select', options: ['USD', 'EUR'], default: 'USD'}]}]});
+    // Read them with getOption('shop_currency'); the rp_settings_saved action fires after a save.
+    addSettingsPage: (slug, o = {}) => {
+      state.adminPages[slug] = { slug, title: o.title || slug, menu_title: o.menuTitle || o.title || slug, capability: o.capability || 'manage_options', parent: o.parent === undefined ? 'options-general.php' : o.parent, top_level: !!o.topLevel, icon: o.icon || '', position: typeof o.position === 'number' ? o.position : null, fullscreen: false, description: o.description || '', sections: (o.sections || []).map((x) => ({ id: x.id || '', title: x.title || '', fields: x.fields || [] })) };
+    },
     addSubmenuPage: (parent, slug, title, callback, opts = 'manage_options') => {
       const o = typeof opts === 'string' ? { capability: opts } : (opts || {});
       menuPage(slug, title, callback, Object.assign({}, o, { parent: parent || 'none', topLevel: false }));
