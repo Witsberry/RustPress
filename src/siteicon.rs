@@ -45,11 +45,8 @@ fn source_bytes(app: &App, id: i64) -> Result<(Vec<u8>, String), String> {
 
 /// An SVG drawn at `size`×`size` (kept in proportion, centred).
 pub fn render_svg(data: &[u8], size: u32) -> Result<RgbaImage, String> {
-    let mut opt = resvg::usvg::Options::default();
-    opt.fontdb_mut().load_system_fonts();
-    // No files or addresses: an SVG only draws what it contains.
-    opt.resources_dir = None;
-    opt.image_href_resolver = resvg::usvg::ImageHrefResolver { resolve_data: resvg::usvg::ImageHrefResolver::default_data_resolver(), resolve_string: Box::new(|_, _| None) };
+    let opt = crate::graphics::options();
+    let _turn = crate::graphics::drawing_turn();
     let tree = resvg::usvg::Tree::from_data(data, &opt).map_err(|e| format!("not a valid SVG: {e}"))?;
     let (w, h) = (tree.size().width(), tree.size().height());
     let scale = size as f32 / w.max(h);
@@ -149,7 +146,8 @@ pub fn ready(app: &App) -> Option<String> {
     if state["failed"].as_i64() == Some(id) {
         return None;
     }
-    let _g = LOCK.lock();
+    // One request makes the files; the others don't wait for it (they go without the icon once).
+    let Some(_g) = LOCK.try_lock() else { return None };
     if let Some(h) = current(&app.opt_json(STATE)) {
         return Some(h);
     }

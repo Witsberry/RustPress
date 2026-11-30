@@ -76,12 +76,59 @@ fn parse(svg: &str) -> Result<resvg::usvg::Tree, String> {
     if svg.len() > 2_000_000 {
         return Err("The SVG is larger than 2 MB.".into());
     }
-    let mut opt = resvg::usvg::Options::default();
-    opt.fontdb_mut().load_system_fonts();
-    opt.resources_dir = None;
+    let mut opt = options();
     // No files or addresses: an SVG draws only what it contains (embedded data: images are fine).
-    opt.image_href_resolver = resvg::usvg::ImageHrefResolver { resolve_data: resvg::usvg::ImageHrefResolver::default_data_resolver(), resolve_string: Box::new(|_, _| None) };
+    opt.image_href_resolver = safe_images();
     resvg::usvg::Tree::from_data(svg.as_bytes(), &opt).map_err(|e| format!("Not a valid SVG: {e}"))
+}
+
+/// The system fonts, found once (scanning them takes a while) and shared by every drawing.
+static FONTS: LazyLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|| {
+    let mut db = resvg::usvg::fontdb::Database::new();
+    db.load_system_fonts();
+    std::sync::Arc::new(db)
+});
+
+/// One drawing at a time: each can take a few hundred megabytes and a core.
+static DRAWING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn drawing_turn() -> std::sync::MutexGuard<'static, ()> {
+    DRAWING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Options for reading an untrusted SVG: shared fonts, no files or addresses, safe images.
+pub fn options() -> resvg::usvg::Options<'static> {
+    let mut opt = resvg::usvg::Options::default();
+    opt.fontdb = FONTS.clone();
+    opt.resources_dir = None;
+    opt.image_href_resolver = safe_images();
+    opt
+}
+
+/// What an SVG may embed: raster data: images only (no nested SVG, no files or addresses), each
+/// at most 4096 px a side and 40 megapixels in all, checked from the header before anything is
+/// decoded, so a tiny file that unpacks to gigabytes is refused.
+pub fn safe_images() -> resvg::usvg::ImageHrefResolver<'static> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let budget = std::sync::Arc::new(AtomicU64::new(40_000_000));
+    let default = resvg::usvg::ImageHrefResolver::default_data_resolver();
+    resvg::usvg::ImageHrefResolver {
+        resolve_data: Box::new(move |mime, data, opts| {
+            let Ok(size) = imagesize::blob_size(&data) else { return None };
+            if size.width == 0 || size.height == 0 || size.width > 4096 || size.height > 4096 {
+                return None;
+            }
+            let px = (size.width * size.height) as u64;
+            if budget.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(px)).is_err() {
+                return None;
+            }
+            match default(mime, data, opts)? {
+                resvg::usvg::ImageKind::SVG(_) => None,
+                kind => Some(kind),
+            }
+        }),
+        resolve_string: Box::new(|_, _| None),
+    }
 }
 
 /// The SVG re-written by usvg: only drawing remains (no script, events, foreignObject, links).
@@ -92,6 +139,7 @@ pub fn clean_svg(svg: &str) -> Result<String, String> {
 
 /// Draw an SVG at a width (height follows its proportions unless given).
 pub fn rasterize(svg: &str, width: u32, height: Option<u32>) -> Result<image::RgbaImage, String> {
+    let _turn = drawing_turn();
     let tree = parse(svg)?;
     let (w, h) = (tree.size().width(), tree.size().height());
     let width = width.clamp(16, 4096);
@@ -163,5 +211,13 @@ mod tests {
         let img = rasterize(dirty, 40, None).unwrap();
         assert_eq!(img.dimensions(), (40, 40));
         assert_eq!(img.get_pixel(20, 20).0, [255, 0, 0, 255]);
+        // A PNG header claiming 100000×100000 pixels is refused before decoding.
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&100_000u32.to_be_bytes());
+        png.extend_from_slice(&100_000u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        use base64::Engine;
+        let bomb = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image width="10" height="10" href="data:image/png;base64,{}"/></svg>"#, base64::engine::general_purpose::STANDARD.encode(&png));
+        assert!(!clean_svg(&bomb).unwrap().contains("<image"));
     }
 }
