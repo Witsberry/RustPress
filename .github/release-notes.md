@@ -33,6 +33,9 @@ you allow it, use attached files, draw icons and images, and gather requirements
 **Built-in SEO**: descriptions, link previews, JSON-LD, robots.txt, `llms.txt` and Markdown
 versions of pages, plus a site icon made in every size from one image.
 
+**Agents know all of it.** The SDK references, the plugin protocol and the skills agents load
+(plugin-builder, secure-plugins) cover everything above.
+
 **Security.** This release went through two security reviews; every finding is fixed (plugin SQL,
 CSRF, OAuth, hooks between plugins, job queue, file serving and more).
 
