@@ -226,6 +226,15 @@ default, for anything that changes the live site) become proposals the owner app
 Changes. The owner can turn any plugin tool off (AI › Agents › Tools from plugins); plugins can't
 call the AI API themselves; results are treated as data, never instructions; every call is audited.
 
+**Use other services' tools.** Under AI › External tools, connect MCP servers from other
+services (HeyGen for video, design tools, automations, your own systems): give the server's
+address and sign in with OAuth (RustPress registers itself, with PKCE) or a key in a header. Their
+tools reach your agents as `mcp__<server>__<tool>`. Every tool asks before it runs until you mark
+it "runs at once" (or off), you choose which agents may use each server, keys and tokens are
+stored encrypted, and only https servers on the public internet are reached. Images a tool returns
+stay with the chat; files it links to (a rendered video, say) go to the media library when an agent
+calls `save_media_from_url`, which only accepts addresses a tool returned or you gave.
+
 Claude Code and other MCP clients reach the same guarded tools through `rp mcp`: chats started
 with Claude Code run it with its built-in shell and file tools turned off, and without the server
 owner's personal Claude Code setup. Gemini CLI works the same way (no built-in tools, our
