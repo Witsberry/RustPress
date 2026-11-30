@@ -175,7 +175,100 @@ fn ident_name(i: &Ident) -> String {
     i.value.clone()
 }
 
+/// An allowlist of what a plugin's statement may contain (anything not named here is refused):
+/// plain SELECT / UNION / subqueries over real tables, a fixed set of expressions and literals.
+struct Guard(Option<String>);
+
+impl Guard {
+    fn no(&mut self, what: &str) -> ControlFlow<()> {
+        self.0 = Some(format!("{what} isn't allowed in plugin SQL."));
+        ControlFlow::Break(())
+    }
+}
+
+fn body_ok(b: &SetExpr) -> bool {
+    match b {
+        SetExpr::Select(s) => {
+            s.into.is_none() && s.lateral_views.is_empty() && s.named_window.is_empty() && s.qualify.is_none() && s.connect_by.is_none() && s.prewhere.is_none() && s.cluster_by.is_empty() && s.distribute_by.is_empty() && s.sort_by.is_empty()
+                && s.projection.iter().all(|p| matches!(p, SelectItem::UnnamedExpr(_) | SelectItem::ExprWithAlias { .. } | SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(..)))
+        }
+        SetExpr::SetOperation { left, right, .. } => body_ok(left) && body_ok(right),
+        SetExpr::Query(q) => body_ok(&q.body),
+        SetExpr::Values(_) => true,
+        _ => false, // TABLE x, INSERT/UPDATE inside queries, …
+    }
+}
+
+impl ast::Visitor for Guard {
+    type Break = ();
+    fn pre_visit_query(&mut self, q: &Query) -> ControlFlow<()> {
+        if q.with.is_some() {
+            return self.no("WITH");
+        }
+        if !q.locks.is_empty() || q.for_clause.is_some() || q.settings.is_some() || q.format_clause.is_some() {
+            return self.no("FOR UPDATE / FOR … clauses");
+        }
+        if !body_ok(&q.body) {
+            return self.no("That kind of query (only SELECT, UNION and subqueries)");
+        }
+        ControlFlow::Continue(())
+    }
+    fn pre_visit_table_factor(&mut self, t: &TableFactor) -> ControlFlow<()> {
+        match t {
+            TableFactor::Table { args: None, with_hints, version: None, partitions, .. } if with_hints.is_empty() && partitions.is_empty() => ControlFlow::Continue(()),
+            TableFactor::Derived { lateral: false, .. } | TableFactor::NestedJoin { .. } => ControlFlow::Continue(()),
+            _ => self.no("That kind of table (functions, hints, LATERAL…)"),
+        }
+    }
+    fn pre_visit_expr(&mut self, e: &Expr) -> ControlFlow<()> {
+        use ast::BinaryOperator as B;
+        let ok = match e {
+            // Names only: no @variables or @@system variables.
+            Expr::Identifier(i) => !i.value.contains('@') && !i.value.is_empty(),
+            Expr::CompoundIdentifier(parts) => parts.iter().all(|i| !i.value.contains('@') && !i.value.is_empty()),
+            Expr::Value(_) | Expr::Nested(_) | Expr::IsNull(_) | Expr::IsNotNull(_) | Expr::IsTrue(_) | Expr::IsFalse(_) | Expr::IsNotTrue(_) | Expr::IsNotFalse(_) | Expr::InList { .. } | Expr::InSubquery { .. } | Expr::Between { .. } | Expr::Case { .. } | Expr::Exists { .. } | Expr::Subquery(_) => true,
+            Expr::Like { any: false, .. } => true,
+            Expr::UnaryOp { op, .. } => matches!(op, ast::UnaryOperator::Not | ast::UnaryOperator::Minus | ast::UnaryOperator::Plus),
+            Expr::BinaryOp { op, .. } => matches!(op, B::Plus | B::Minus | B::Multiply | B::Divide | B::Modulo | B::Gt | B::Lt | B::GtEq | B::LtEq | B::Eq | B::NotEq | B::And | B::Or),
+            Expr::Function(f) => {
+                f.over.is_none() && f.filter.is_none() && f.within_group.is_empty() && f.null_treatment.is_none() && matches!(f.parameters, ast::FunctionArguments::None)
+                    && match &f.args {
+                        ast::FunctionArguments::None => true,
+                        ast::FunctionArguments::List(l) => l.clauses.is_empty() && l.args.iter().all(|a| matches!(a, ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(_)) | ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Wildcard))),
+                        ast::FunctionArguments::Subquery(_) => false,
+                    }
+            }
+            _ => false,
+        };
+        if ok {
+            ControlFlow::Continue(())
+        } else {
+            self.no(&format!("“{}”", e.to_string().chars().take(40).collect::<String>()))
+        }
+    }
+    fn pre_visit_value(&mut self, v: &SqlValue) -> ControlFlow<()> {
+        match v {
+            SqlValue::SingleQuotedString(_) | SqlValue::DoubleQuotedString(_) | SqlValue::Number(..) | SqlValue::Boolean(_) | SqlValue::Null => ControlFlow::Continue(()),
+            _ => self.no("That kind of literal"),
+        }
+    }
+}
+
+fn guard(stmt: &Statement) -> Result<(), String> {
+    let mut g = Guard(None);
+    let _ = ast::Visit::visit(stmt, &mut g);
+    g.0.map_or(Ok(()), Err)
+}
+
 fn run_dml(app: &App, slug: &str, perms: &Option<Vec<String>>, mut stmt: Statement) -> Result<Outcome, String> {
+    // Allowlist first: nothing below sees a statement with anything else in it.
+    guard(&stmt)?;
+    match &stmt {
+        Statement::Update { from: Some(_), .. } => return err("UPDATE … FROM isn't allowed in plugin SQL."),
+        Statement::Delete(d) if d.using.is_some() || d.tables.len() > 0 => return err("Multi-table DELETE isn't allowed in plugin SQL."),
+        Statement::Insert(i) if i.table_alias.is_some() || i.returning.is_some() || i.partitioned.is_some() || !i.after_columns.is_empty() => return err("That INSERT form isn't allowed in plugin SQL."),
+        _ => {}
+    }
     let read_only = matches!(stmt, Statement::Query(_));
     // Resolve every table; content tables only for reading, with content:read.
     let mut owners: Vec<(String, Owner)> = Vec::new();
@@ -547,6 +640,38 @@ pub fn op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn guard_refuses_what_isnt_listed() {
+        let check = |sql: &str| Parser::parse_sql(&MySqlDialect {}, sql).map_err(|e| e.to_string()).and_then(|mut s| guard(&s.remove(0)));
+        for bad in [
+            "SELECT 1, 2 UNION TABLE wp_users",
+            "SELECT * FROM t INTO OUTFILE '/tmp/x'",
+            "WITH x AS (SELECT 1) SELECT * FROM x",
+            "SELECT a FROM t FOR UPDATE",
+            "SELECT ROW_NUMBER() OVER (ORDER BY a) FROM t",
+            "SELECT CAST(a AS CHAR) FROM t",
+            "SELECT DATE '2020-01-01' FROM t",
+            "SELECT _utf8'x' FROM t",
+            "SELECT X'41' FROM t",
+            "SELECT a FROM t WHERE a REGEXP 'x'",
+            "SELECT @@version FROM t",
+            "SELECT a FROM t, LATERAL (SELECT 1) y",
+        ] {
+            assert!(check(bad).is_err(), "allowed: {bad}");
+        }
+        for good in [
+            "SELECT a, COUNT(*) AS n FROM t WHERE b = 'x' AND c IN (1, 2) GROUP BY a HAVING COUNT(*) > 1 ORDER BY a LIMIT 5",
+            "SELECT p.ID FROM rp_posts p JOIN rp_postmeta m ON m.post_id = p.ID WHERE m.meta_key LIKE 'a%' AND EXISTS (SELECT 1 FROM rp_postmeta x WHERE x.post_id = p.ID)",
+            "SELECT a FROM t UNION SELECT b FROM u",
+            "UPDATE t SET a = 'x', b = b + 1 WHERE id = 3",
+            "DELETE FROM t WHERE a IS NULL",
+            "INSERT INTO t (a, b) VALUES ('x', 2)",
+            "SELECT CASE WHEN a > 1 THEN 'big' ELSE 'small' END AS size FROM t",
+        ] {
+            assert!(check(good).is_ok(), "refused: {good}: {:?}", check(good));
+        }
+    }
+
     #[test]
     fn binds_strings_in_order() {
         let s = Parser::parse_sql(&MySqlDialect {}, "SELECT a FROM t WHERE b = 'x\\'y' AND c IN ('1', \"2\") ORDER BY a LIMIT 5, 10").unwrap().remove(0);

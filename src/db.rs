@@ -321,8 +321,9 @@ impl Db {
                 builder = builder.ssl_opts(ssl);
             }
             let builder = builder.init(vec![
-                // WordPress relaxes the SQL mode the same way (wpdb::set_sql_mode).
-                "SET SESSION sql_mode = ''",
+                // A relaxed SQL mode, like WordPress's (wpdb::set_sql_mode), without backslash escapes in string literals: SQL's standard quoting ('' for '), so text
+                // can never break out of its quotes. The core binds every value as a parameter.
+                "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'",
                 "SET NAMES utf8mb4",
             ]);
             let pool = mysql::Pool::new(builder).map_err(|e| format!("could not connect to MySQL/MariaDB: {e}"))?;
