@@ -6,6 +6,10 @@ had changed, and each time Cloudflare's cache was purged too. The theme's CSS is
 when its templates or CSS change, and the cache is emptied only when the built CSS is actually
 different. The server log says which file triggered each rebuild.
 
+**Agents and the MCP server can reuse media.** A new `list_media` tool lets the built-in AI
+agents and the `rp mcp` server search the media library and put an image, video or PDF that's
+already uploaded onto a page or into a theme, instead of uploading it again.
+
 ## Download
 
 | system | file |
