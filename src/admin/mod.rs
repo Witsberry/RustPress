@@ -101,11 +101,12 @@ pub fn handle(app: &App, req: &Req) -> Resp {
     let s = Screen { app, req, uid };
     let (file, _) = crate::routes::admin_screen(req.path.trim_start_matches(crate::routes::ADMIN));
     let file = file.as_str();
-    // Subscribers only get their profile, as in WordPress.
-    if !s.can("edit_posts") && !matches!(file, "profile.php" | "index.php") {
+    // Subscribers only get their profile, as in WordPress. Roles made for a custom content type
+    // (a librarian with edit_books) reach that type's screens, which check their own capabilities.
+    let custom_editor = matches!(file, "edit.php" | "post.php" | "post-new.php") && app.custom_type_editor(uid);
+    if !s.can("edit_posts") && !custom_editor && !matches!(file, "profile.php" | "index.php") {
         return die_forbidden(app);
     }
-    hooks::do_action(app, "admin_init", &[]);
     let resp = match file {
         "index.php" => {
             if !s.can("edit_posts") {

@@ -62,6 +62,10 @@ pub struct PostType {
     pub rewrite_slug: String,
     #[serde(default)]
     pub menu_icon: String,
+    /// Capabilities like a WordPress custom type: "product" → edit_products, edit_others_products,
+    /// publish_products… (empty: the posts' capabilities; "page": the pages').
+    #[serde(default)]
+    pub capability_type: String,
     #[serde(default)]
     pub source: String,
 }

@@ -233,11 +233,31 @@ impl App {
         self.set_user_meta(id, &format!("{}user_level", self.db.prefix), &level.to_string());
     }
 
+    /// Capability plurals of content types with their own capability_type ("books").
+    fn custom_plurals(&self) -> Vec<String> {
+        self.registry.read().post_types.iter().map(|t| t.name.clone()).collect::<Vec<_>>().iter().map(|n| self.cap_plural(n)).filter(|p| p != "posts" && p != "pages").collect()
+    }
+
+    /// Whether the user may edit some content type that has its own capabilities.
+    pub fn custom_type_editor(&self, id: i64) -> bool {
+        let caps = self.user_caps(id);
+        self.custom_plurals().iter().any(|p| caps.iter().any(|c| c == &format!("edit_{p}")))
+    }
+
     /// All primitive capabilities a user has through their roles.
     pub fn user_caps(&self, id: i64) -> Vec<String> {
         let roles = self.roles();
         let mut caps = Vec::new();
-        for r in self.user_roles(id) {
+        let user_roles = self.user_roles(id);
+        // Administrators can do everything with content types that bring their own capabilities.
+        if user_roles.iter().any(|r| r == "administrator") {
+            for p in self.custom_plurals() {
+                for verb in ["edit", "edit_others", "edit_published", "edit_private", "publish", "read_private", "delete", "delete_others", "delete_published", "delete_private"] {
+                    caps.push(format!("{verb}_{p}"));
+                }
+            }
+        }
+        for r in user_roles {
             if let Some(m) = roles[&r]["capabilities"].as_object() {
                 caps.extend(m.iter().filter(|(_, v)| crate::util::truthy(v)).map(|(k, _)| k.clone()));
             }
@@ -267,10 +287,23 @@ impl App {
         self.user_can(current_user_id(), cap, Some(object_id))
     }
 
+    /// "posts", "pages", or a custom type's own plural (capability_type "product" → "products").
+    pub fn cap_plural(&self, post_type: &str) -> String {
+        if post_type == "page" {
+            return "pages".into();
+        }
+        match self.post_type(post_type).map(|t| t.capability_type).filter(|c| !c.is_empty() && c != "post") {
+            Some(c) if c == "page" => "pages".into(),
+            Some(c) => format!("{c}s"),
+            None => "posts".into(),
+        }
+    }
+
     fn map_meta_cap(&self, user_id: i64, cap: &str, object_id: Option<i64>) -> Vec<String> {
         let post_caps = |verb: &str, id: i64| -> Vec<String> {
             let Some(p) = self.get_post(id) else { return vec!["do_not_allow".into()] };
-            let plural = if p.post_type == "page" { "pages" } else { "posts" };
+            let plural = self.cap_plural(&p.post_type);
+            let plural = plural.as_str();
             if p.post_type == "attachment" && verb == "edit" {
                 // Your own media needs upload_files; other people's needs edit_others_posts.
                 return if p.author == user_id { vec!["upload_files".into()] } else { vec!["upload_files".into(), "edit_others_posts".into()] };
@@ -304,8 +337,7 @@ impl App {
                 None => vec!["do_not_allow".into()],
             },
             ("publish_post", Some(id)) => match self.get_post(id) {
-                Some(p) if p.post_type == "page" => vec!["publish_pages".into()],
-                Some(_) => vec!["publish_posts".into()],
+                Some(p) => vec![format!("publish_{}", self.cap_plural(&p.post_type))],
                 None => vec!["do_not_allow".into()],
             },
             ("edit_user", Some(id)) | ("delete_user", Some(id)) | ("promote_user", Some(id)) => {

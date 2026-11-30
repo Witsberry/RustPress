@@ -26,8 +26,8 @@ pub fn list(s: &Screen) -> Resp {
     let app = s.app;
     let pt_name = post_type_of(s);
     let Some(pt) = app.post_type(&pt_name) else { return crate::login::die(app, "Invalid post type.", "<p>Invalid post type.</p>", 400) };
-    let cap = if pt.name == "page" { "edit_pages" } else { "edit_posts" };
-    if !s.can(cap) {
+    let cap = format!("edit_{}", app.cap_plural(&pt.name));
+    if !s.can(&cap) {
         return super::die_forbidden(app);
     }
     let q = if pt.name == "post" { String::new() } else { format!("post_type={}", pt.name) };
@@ -255,12 +255,12 @@ fn save(s: &Screen, id: i64) -> Resp {
     }
     let pt_name = if id > 0 { app.get_post(id).map(|p| p.post_type).unwrap_or_default() } else { f.str("post_type") };
     let Some(pt) = app.post_type(&pt_name) else { return expired(app) };
-    let is_page = pt.name == "page";
-    if id > 0 && !s.can_for("edit_post", id) || id == 0 && !s.can(if is_page { "edit_pages" } else { "edit_posts" }) {
+    if id > 0 && !s.can_for("edit_post", id) || id == 0 && !s.can(&format!("edit_{}", app.cap_plural(&pt.name))) {
         return super::die_forbidden(app);
     }
     let mut status = f.str("post_status");
-    let can_publish = s.can(if is_page { "publish_pages" } else { "publish_posts" });
+    let plural = app.cap_plural(&pt.name);
+    let can_publish = s.can(&format!("publish_{plural}"));
     if (status == "publish" || status == "private" || status == "future") && !can_publish {
         status = "pending".into();
     }
@@ -284,7 +284,7 @@ fn save(s: &Screen, id: i64) -> Resp {
         sticky: if pt.name == "post" { Some(f.has("sticky")) } else { None },
         ..Default::default()
     };
-    if f.has("post_author") && s.can(if is_page { "edit_others_pages" } else { "edit_others_posts" }) {
+    if f.has("post_author") && s.can(&format!("edit_others_{plural}")) {
         input.author = Some(f.i64("post_author"));
     }
     if pt.hierarchical {
@@ -338,7 +338,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
     let is_page = pt.name == "page";
     match &existing {
         Some(p) if !s.can_for("edit_post", p.id) => return super::die_forbidden(app),
-        None if !s.can(if is_page { "edit_pages" } else { "edit_posts" }) => return super::die_forbidden(app),
+        None if !s.can(&format!("edit_{}", app.cap_plural(&pt.name))) => return super::die_forbidden(app),
         _ => {}
     }
     let p = existing.clone().unwrap_or(Post { post_type: pt.name.clone(), status: "draft".into(), comment_status: if is_page || app.opt("default_comment_status") == "closed" { "closed".into() } else { "open".into() }, ping_status: "open".into(), author: s.uid, ..Default::default() });

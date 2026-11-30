@@ -229,6 +229,38 @@ def set_cookie(name, value, max_age=0, path="/", http_only=True, same_site="Lax"
                  "path": path, "http_only": http_only, "same_site": same_site})
 
 
+def add_role(role, name, capabilities=("read",)):
+    """Needs the "users" permission (site-wide capabilities also "site")."""
+    return host({"op": "add_role", "role": role, "name": name, "capabilities": list(capabilities)})
+
+
+def remove_role(role):
+    return host({"op": "remove_role", "role": role})
+
+
+def add_cap(role, cap):
+    return host({"op": "add_cap", "role": role, "cap": cap})
+
+
+def remove_cap(role, cap):
+    return host({"op": "remove_cap", "role": role, "cap": cap})
+
+
+def get_roles():
+    r = host({"op": "get_roles"})
+    return (r or {}).get("value") or {}
+
+
+def current_user_can(cap, object_id=0):
+    uid = (context.get("user") or {}).get("id") or 0
+    r = host({"op": "user_can", "user_id": uid, "cap": cap, "object_id": object_id})
+    return bool((r or {}).get("value"))
+
+
+def set_user_role(user_id, role):
+    return host({"op": "set_user_role", "user_id": user_id, "role": role})
+
+
 def http(method, url, headers=None, body=None, timeout=15):
     """Call another website through the site (needs the "network" permission): {status, headers, body, json}."""
     return host({"op": "http", "method": method, "url": url, "headers": headers or {}, "body": body, "timeout": timeout})

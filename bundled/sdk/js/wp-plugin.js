@@ -206,6 +206,18 @@ module.exports = function createPlugin() {
     // visitors carrying it aren't shared by caches). o: { maxAge: seconds (0 = session, -1 = delete),
     // path, httpOnly (default true), sameSite ('Lax') }.
     setCookie: (name, value, o = {}) => host({ op: 'set_cookie', request: ((ctx && ctx.request) || {}).id, name, value: String(value), max_age: o.maxAge || 0, path: o.path || '/', http_only: o.httpOnly !== false, same_site: o.sameSite || 'Lax' }),
+    // Roles and capabilities (needs the "users" permission; site-wide capabilities need "site").
+    //   await rp.addRole('shop_manager', 'Shop manager', ['read', 'edit_products', 'manage_shop']);
+    //   await rp.addCap('administrator', 'manage_shop');
+    addRole: (role, name, capabilities = ['read']) => host({ op: 'add_role', role, name, capabilities }),
+    removeRole: (role) => host({ op: 'remove_role', role }),
+    addCap: (role, cap) => host({ op: 'add_cap', role, cap }),
+    removeCap: (role, cap) => host({ op: 'remove_cap', role, cap }),
+    getRole: async (role) => { const r = await host({ op: 'get_role', role }); return r ? r.value : null; },
+    getRoles: async () => { const r = await host({ op: 'get_roles' }); return r ? r.value : {}; },
+    setUserRole: (userId, role) => host({ op: 'set_user_role', user_id: userId, role }),
+    // Whether the current user has a capability (the core's check: roles, custom capabilities, ownership).
+    currentUserCan: async (cap, objectId = 0) => { const r = await host({ op: 'user_can', user_id: ((ctx && ctx.user) || {}).id || 0, cap, object_id: objectId }); return !!(r && r.value); },
     http: async (method, url, o = {}) => host({ op: 'http', method, url, headers: o.headers || {}, body: o.body === undefined ? null : o.body, timeout: o.timeout || 15 }),
     registerAiTool: (name, o, callback) => { state.aiTools[name] = { description: o.description || '', inputSchema: o.inputSchema || { type: 'object', properties: {} }, risk: o.risk || 'ask', ability: o.ability || 'content', callback }; },
     registerPage: (path, callback, methods = ['GET']) => { state.pages['/' + String(path).replace(/^\//, '')] = { callback, methods: [].concat(methods).map((m) => String(m).toUpperCase()) }; },

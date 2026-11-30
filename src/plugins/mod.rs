@@ -884,6 +884,118 @@ fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Va
     json!({"status": status, "headers": headers, "body": text, "json": json_body})
 }
 
+/// Capabilities that control the whole site: granting them needs the "site" permission too.
+const POWERFUL_CAPS: &[&str] = &[
+    "manage_options", "edit_users", "create_users", "delete_users", "promote_users", "remove_users", "list_users", "install_plugins", "activate_plugins", "edit_plugins", "delete_plugins", "update_plugins",
+    "install_themes", "switch_themes", "edit_themes", "delete_themes", "update_themes", "edit_theme_options", "update_core", "unfiltered_html", "unfiltered_upload", "import", "export", "edit_files", "manage_network",
+];
+
+/// Roles and capabilities (shop manager, customer, member…). Changing them needs the "users"
+/// permission; granting site-wide capabilities, "site" too. The core's roles can't be removed and
+/// a plugin removes only roles it added; the administrator role can only gain capabilities.
+fn roles_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Value {
+    let name = op["op"].as_str().unwrap_or("");
+    let key = format!("{}user_roles", app.db.prefix);
+    let mut roles = app.roles();
+    if name == "get_roles" {
+        return json!({"value": roles});
+    }
+    let role = op["role"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    if name == "get_role" {
+        return json!({"value": roles.get(&role).cloned()});
+    }
+    if !permissions::has(perms, "users") {
+        return json!({"error": permissions::denied(slug, "users", "change roles and capabilities")});
+    }
+    let valid = |s: &str| !s.is_empty() && s.len() <= 60 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !valid(&role) {
+        return json!({"error": "Role names are letters, digits, _ and -."});
+    }
+    let powerful = |caps: &[String]| caps.iter().find(|c| POWERFUL_CAPS.contains(&c.as_str())).cloned();
+    let caps_of = |v: &Value| -> Vec<String> {
+        match v {
+            Value::Object(m) => m.iter().filter(|(_, g)| crate::util::truthy(g)).map(|(k, _)| k.clone()).collect(),
+            Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+            Value::String(s) => vec![s.clone()],
+            _ => vec![],
+        }
+    };
+    let core = ["administrator", "editor", "author", "contributor", "subscriber"];
+    match name {
+        "add_role" => {
+            if roles.get(&role).is_some() {
+                return json!({"ok": false, "error": format!("The role “{role}” already exists.")});
+            }
+            let caps = caps_of(&op["capabilities"]);
+            if let Some(c) = powerful(&caps).filter(|_| !permissions::has(perms, "site")) {
+                return json!({"error": permissions::denied(slug, "site", &format!("give a role the “{c}” capability"))});
+            }
+            if !caps.iter().all(|c| valid(c)) {
+                return json!({"error": "Capability names are letters, digits, _ and -."});
+            }
+            let display = op["name"].as_str().unwrap_or(&role).chars().take(60).collect::<String>();
+            roles[&role] = json!({"name": crate::util::strip_tags(&display), "capabilities": caps.iter().map(|c| (c.clone(), json!(true))).collect::<serde_json::Map<_, _>>(), "rp_plugin": slug});
+        }
+        "remove_role" => {
+            if core.contains(&role.as_str()) {
+                return json!({"error": "The core's roles can't be removed."});
+            }
+            match roles.get(&role) {
+                Some(r) if r["rp_plugin"] == slug => {
+                    roles.as_object_mut().map(|o| o.remove(&role));
+                }
+                Some(_) => return json!({"error": format!("The role “{role}” was added by someone else.")}),
+                None => return json!({"ok": true}),
+            }
+        }
+        "add_cap" | "remove_cap" => {
+            let cap = op["cap"].as_str().unwrap_or("");
+            if !valid(cap) {
+                return json!({"error": "Capability names are letters, digits, _ and -."});
+            }
+            if roles.get(&role).is_none() {
+                return json!({"error": format!("No role “{role}”.")});
+            }
+            let grant = name == "add_cap" && op["grant"] != false;
+            if grant && POWERFUL_CAPS.contains(&cap) && !permissions::has(perms, "site") {
+                return json!({"error": permissions::denied(slug, "site", &format!("give a role the “{cap}” capability"))});
+            }
+            if !grant && role == "administrator" {
+                return json!({"error": "The administrator role can only gain capabilities."});
+            }
+            if !grant && core.contains(&role.as_str()) && !permissions::has(perms, "site") {
+                return json!({"error": permissions::denied(slug, "site", "take capabilities from the core's roles")});
+            }
+            if grant {
+                roles[&role]["capabilities"][cap] = json!(true);
+            } else if let Some(m) = roles[&role]["capabilities"].as_object_mut() {
+                m.remove(cap);
+            }
+        }
+        "set_user_role" => {
+            let uid = op["user_id"].as_i64().unwrap_or(0);
+            if roles.get(&role).is_none() {
+                return json!({"error": format!("No role “{role}”.")});
+            }
+            if role == "administrator" || (app.user_roles(uid).iter().any(|r| r == "administrator")) {
+                return json!({"error": "Plugins can't make or change administrators."});
+            }
+            let role_caps = caps_of(&roles[&role]["capabilities"]);
+            if powerful(&role_caps).is_some() && !permissions::has(perms, "site") {
+                return json!({"error": permissions::denied(slug, "site", &format!("give a user the role “{role}”"))});
+            }
+            if app.get_user(uid).is_none() {
+                return json!({"error": format!("No user {uid}.")});
+            }
+            app.set_user_role(uid, &role);
+            return json!({"ok": true});
+        }
+        _ => {}
+    }
+    app.update_option_json(&key, &roles);
+    json!({"ok": true})
+}
+
 pub fn host_op(app: &App, slug: &str, op: &Value) -> Value {
     // A plugin that keeps re-triggering hooks through host calls would nest calls (each a new
     // plugin instance) until the stack runs out; stop it well before that.
@@ -984,6 +1096,12 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         "get_post_meta" | "update_post_meta" | "delete_post_meta" => post_meta_op(app, slug, &perms, op),
         "http" => http_op(app, slug, &perms, op),
         "set_cookie" => crate::visitor::set_cookie_op(slug, op),
+        "add_role" | "remove_role" | "add_cap" | "remove_cap" | "get_role" | "get_roles" | "set_user_role" => roles_op(app, slug, &perms, op),
+        "user_can" => {
+            let uid = op["user_id"].as_i64().unwrap_or(0);
+            let obj = op["object_id"].as_i64().filter(|o| *o > 0);
+            json!({"value": uid > 0 && app.user_can(uid, op["cap"].as_str().unwrap_or(""), obj)})
+        }
         // The object cache (shared through Redis/Valkey/Memcached when configured).
         n if n.starts_with("cache_") => crate::cache::plugin_op(slug, op),
         "apply_filters" => json!({"value": hooks::apply_filters(app, op["hook"].as_str().unwrap_or(""), op["value"].clone(), op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))}),

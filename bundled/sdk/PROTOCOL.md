@@ -137,6 +137,19 @@ the page cache or the Cloudflare rule, and a page that sets one isn't cached.
 `init` and `wp_loaded` (and `admin_init` in the admin) run on every request, as in WordPress,
 except for pages served from the page cache.
 
+## Roles and capabilities
+
+Host operations (need the `users` permission): `{"op": "add_role", "role", "name", "capabilities":
+["read", …]}`, `remove_role` (only roles this plugin added; never the core's), `add_cap` /
+`remove_cap` (`role`, `cap`; the administrator role only gains), `set_user_role` (`user_id`, `role`;
+never to or from administrator), `get_role`, `get_roles`, `user_can` (`user_id`, `cap`,
+`object_id`: the core's check with ownership and custom types). Granting site-wide capabilities
+(manage_options, edit_users, install_plugins, unfiltered_html…) also needs `site`.
+
+A post type with `"capability_type": "book"` uses edit_books, edit_others_books,
+edit_published_books, publish_books, delete_books… for its items and screens; administrators have
+them all, other roles get them with `add_cap`.
+
 ## Public addresses
 
 A plugin can answer at the site root: `"pages": [{"path": "/sitemap.xml", "methods": ["GET"]}]` in

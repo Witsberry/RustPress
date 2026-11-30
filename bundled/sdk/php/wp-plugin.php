@@ -817,6 +817,50 @@ function wp_get_current_user() {
 	};
 }
 /* The current user's roles, e.g. array( 'editor' ); empty for visitors. */
+/* Roles (needs the "users" permission; site-wide capabilities also "site"). */
+class WP_Role {
+	public $name;
+	public $capabilities;
+	public function __construct( $role, $capabilities = array() ) {
+		$this->name         = $role;
+		$this->capabilities = (array) $capabilities;
+	}
+	public function add_cap( $cap, $grant = true ) {
+		$r = __wprs_host( array( 'op' => 'add_cap', 'role' => $this->name, 'cap' => (string) $cap, 'grant' => (bool) $grant ) );
+		if ( ! empty( $r['ok'] ) ) {
+			$this->capabilities[ $cap ] = (bool) $grant;
+		}
+	}
+	public function remove_cap( $cap ) {
+		$r = __wprs_host( array( 'op' => 'remove_cap', 'role' => $this->name, 'cap' => (string) $cap ) );
+		if ( ! empty( $r['ok'] ) ) {
+			unset( $this->capabilities[ $cap ] );
+		}
+	}
+	public function has_cap( $cap ) {
+		return ! empty( $this->capabilities[ $cap ] );
+	}
+}
+function add_role( $role, $display_name, $capabilities = array() ) {
+	$r = __wprs_host( array( 'op' => 'add_role', 'role' => (string) $role, 'name' => (string) $display_name, 'capabilities' => (object) $capabilities ) );
+	return ! empty( $r['ok'] ) ? new WP_Role( $role, $capabilities ) : null;
+}
+function remove_role( $role ) {
+	__wprs_host( array( 'op' => 'remove_role', 'role' => (string) $role ) );
+}
+function get_role( $role ) {
+	$r = __wprs_host( array( 'op' => 'get_role', 'role' => (string) $role ) );
+	return empty( $r['value'] ) ? null : new WP_Role( $role, $r['value']['capabilities'] ?? array() );
+}
+function get_editable_roles() {
+	$r = __wprs_host( array( 'op' => 'get_roles' ) );
+	return (array) ( $r['value'] ?? array() );
+}
+function rp_set_user_role( $user_id, $role ) {
+	$r = __wprs_host( array( 'op' => 'set_user_role', 'user_id' => (int) $user_id, 'role' => (string) $role ) );
+	return ! empty( $r['ok'] );
+}
+
 function rp_current_user_roles() {
 	return array_values( (array) __wprs_ctx( 'user.roles', array() ) );
 }
@@ -824,22 +868,18 @@ function is_user_logged_in() {
 	return get_current_user_id() > 0;
 }
 function current_user_can( $capability, ...$args ) {
-	$roles = (array) __wprs_ctx( 'user.roles', array() );
-	if ( in_array( 'administrator', $roles, true ) ) {
-		return true;
+	$uid = get_current_user_id();
+	if ( $uid <= 0 ) {
+		return false;
 	}
-	$map = array(
-		'editor'      => array( 'read', 'edit_posts', 'publish_posts', 'edit_others_posts', 'edit_pages', 'moderate_comments', 'manage_categories', 'upload_files' ),
-		'author'      => array( 'read', 'edit_posts', 'publish_posts', 'upload_files' ),
-		'contributor' => array( 'read', 'edit_posts' ),
-		'subscriber'  => array( 'read' ),
-	);
-	foreach ( $roles as $r ) {
-		if ( in_array( $capability, $map[ $r ] ?? array(), true ) ) {
-			return true;
-		}
-	}
-	return false;
+	// The core's check (roles, custom capabilities, ownership of the post in $args[0]).
+	$r = __wprs_host( array( 'op' => 'user_can', 'user_id' => $uid, 'cap' => (string) $capability, 'object_id' => (int) ( $args[0] ?? 0 ) ) );
+	return ! empty( $r['value'] );
+}
+function user_can( $user, $capability, ...$args ) {
+	$uid = is_object( $user ) ? (int) $user->ID : (int) $user;
+	$r   = __wprs_host( array( 'op' => 'user_can', 'user_id' => $uid, 'cap' => (string) $capability, 'object_id' => (int) ( $args[0] ?? 0 ) ) );
+	return ! empty( $r['value'] );
 }
 function is_admin() {
 	return (bool) __wprs_ctx( 'is_admin', false );
