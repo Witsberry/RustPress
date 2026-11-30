@@ -125,7 +125,12 @@ pub fn handle(app: &App, req: &Req) -> Resp {
     // A plugin's host call is part of the request that plugin is answering, not a new one: firing
     // `init` for it would call the plugins again (each host call in an `init` callback starting
     // another `init`, until the call times out).
-    let host_call = req.method == "POST" && (req.path.ends_with("/rp/v1/host") || req.get.str("rest_route").trim_end_matches('/') == "/rp/v1/host");
+    // Only a real host call: the route the request is answered by (rest_route wins, as below) and a
+    // valid plugin token.
+    let route = if req.get.has("rest_route") { req.get.str("rest_route") } else { req.path.trim_start_matches("/rp-json").trim_start_matches("/wp-json").to_string() };
+    let host_call = req.method == "POST"
+        && route.trim_end_matches('/') == "/rp/v1/host"
+        && req.header("authorization").strip_prefix("Bearer ").is_some_and(|t| app.plugins.slug_for_token(app, t.trim()).is_some());
     if !host_call {
         crate::hooks::request_init(app, false);
     }
