@@ -227,10 +227,19 @@ impl Accum {
 /// One model turn: system prompt, history, tool definitions (`{name, description, schema}`).
 /// `on_text` receives the reply text as it streams in.
 pub fn chat(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Value], tools: &[Value], on_text: &mut dyn FnMut(&str, bool)) -> Result<Reply, String> {
+    // Providers without their own web search keep only the web tools the core can run.
+    let core_web: Vec<Value> = tools.iter().filter(|t| t["web"] != true || t["available_without_native"] == true).map(|t| {
+        let mut t = t.clone();
+        if let Some(o) = t.as_object_mut() {
+            o.remove("web");
+            o.remove("available_without_native");
+        }
+        t
+    }).collect();
     match p.kind.as_str() {
         "anthropic" => anthropic(p, model, effort, system, msgs, tools, on_text),
-        "gemini" => gemini(p, model, system, msgs, tools, on_text),
-        "openai" | "compatible" => openai(p, model, system, msgs, tools, on_text),
+        "gemini" => gemini(p, model, system, msgs, &core_web, on_text),
+        "openai" | "compatible" => openai(p, model, system, msgs, &core_web, on_text),
         k if crate::ai::is_cli(k) => Err("Command-line agents run through their own loop.".into()),
         other => Err(format!("Unknown provider kind “{other}”.")),
     }
@@ -282,7 +291,16 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
             _ => {}
         }
     }
-    let tools: Vec<Value> = tools.iter().map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["schema"]})).collect();
+    // Web access: Claude's own web search and fetch replace the core's tools.
+    let web = tools.iter().any(|t| t["web"] == true);
+    let mut tools: Vec<Value> = tools.iter().filter(|t| t["web"] != true).map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["schema"]})).collect();
+    if web {
+        // Dynamic filtering variants on current models; the basic ones on older models.
+        let current = ["fable", "mythos", "opus-5", "opus-4-8", "opus-4-7", "opus-4-6", "sonnet-5", "sonnet-4-6"].iter().any(|m| model.contains(m));
+        let (search, fetch) = if current { ("web_search_20260209", "web_fetch_20260209") } else { ("web_search_20250305", "web_fetch_20250910") };
+        tools.push(json!({"type": search, "name": "web_search", "max_uses": 8}));
+        tools.push(json!({"type": fetch, "name": "web_fetch", "max_uses": 8, "max_content_tokens": 40000}));
+    }
     // Prompt caching: the stable prefix (tools, system, earlier turns) is cached between turns.
     let mut body = json!({"model": model, "max_tokens": 64000, "stream": true, "cache_control": {"type": "ephemeral"}, "system": system, "messages": messages});
     if !tools.is_empty() {
@@ -301,18 +319,51 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
         body["fallbacks"] = json!("default");
         req = req.set("anthropic-beta", "server-side-fallback-2026-07-01");
     }
-    let v = post_stream(req, &body, "anthropic", on_text)?;
-    let content = v["content"].as_array().cloned().unwrap_or_default();
+    let mut v = post_stream(req.clone(), &body, "anthropic", on_text)?;
+    let mut content = v["content"].as_array().cloned().unwrap_or_default();
+    // A long server-tool turn (web search) can pause: send it back to let the model continue. The
+    // assistant's turn is everything it produced, paused part and continuation together.
+    let mut usage_in = 0u64;
+    let mut usage_out = 0u64;
+    for _ in 0..4 {
+        if v["stop_reason"] != "pause_turn" {
+            break;
+        }
+        usage_in += v.pointer("/usage/input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+        usage_out += v.pointer("/usage/output_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+        let mut msgs = body["messages"].as_array().cloned().unwrap_or_default();
+        msgs.push(json!({"role": "assistant", "content": content.clone()}));
+        body["messages"] = json!(msgs);
+        v = post_stream(req.clone(), &body, "anthropic", on_text)?;
+        content.extend(v["content"].as_array().cloned().unwrap_or_default());
+    }
     let mut text = String::new();
     let mut calls = Vec::new();
     let mut had_fallback = false;
+    let mut sources: Vec<(String, String)> = Vec::new();
     for b in &content {
         match b["type"].as_str() {
-            Some("text") => text.push_str(b["text"].as_str().unwrap_or("")),
+            Some("text") => {
+                text.push_str(b["text"].as_str().unwrap_or(""));
+                // Web search citations: the pages the answer relied on.
+                for c in b["citations"].as_array().into_iter().flatten() {
+                    if let Some(u) = c["url"].as_str() {
+                        if !sources.iter().any(|(x, _)| x == u) {
+                            sources.push((u.to_string(), c["title"].as_str().unwrap_or(u).to_string()));
+                        }
+                    }
+                }
+            }
             Some("tool_use") => calls.push(json!({"id": b["id"], "name": b["name"], "args": b["input"]})),
             Some("fallback") => had_fallback = true,
             _ => {}
         }
+    }
+    if !sources.is_empty() {
+        let list: String = sources.iter().take(12).map(|(u, t)| format!("\n- [{}]({u})", t.replace(['[', ']'], ""))).collect();
+        let extra = format!("\n\nSources:{list}");
+        on_text(&extra, false);
+        text.push_str(&extra);
     }
     let stop = v["stop_reason"].as_str().unwrap_or("").to_string();
     if stop == "refusal" && text.is_empty() {
@@ -323,9 +374,9 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
         text,
         calls,
         raw,
-        tokens_in: v.pointer("/usage/input_tokens").and_then(|x| x.as_u64()).unwrap_or(0) + v.pointer("/usage/cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0) + v.pointer("/usage/cache_creation_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+        tokens_in: usage_in + v.pointer("/usage/input_tokens").and_then(|x| x.as_u64()).unwrap_or(0) + v.pointer("/usage/cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0) + v.pointer("/usage/cache_creation_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
         tokens_cached: v.pointer("/usage/cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
-        tokens_out: v.pointer("/usage/output_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+        tokens_out: usage_out + v.pointer("/usage/output_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
         stop,
     })
 }

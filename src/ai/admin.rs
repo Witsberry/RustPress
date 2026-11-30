@@ -366,6 +366,17 @@ pub fn agents_screen(s: &Screen) -> Resp {
                 ai::save_config(app, &cfg);
                 msg = notice("success", "Settings saved.");
             }
+            "web_access" => {
+                cfg["settings"]["web_access"] = json!(p.has("web_access"));
+                let key = p.str("brave_key");
+                if p.has("forget_brave") {
+                    cfg["settings"]["brave_key"] = json!("");
+                } else if !key.trim().is_empty() && !key.contains('•') {
+                    cfg["settings"]["brave_key"] = json!(ai::encrypt(app, key.trim()));
+                }
+                ai::save_config(app, &cfg);
+                msg = notice("success", "Web access saved.");
+            }
             "plugin_tools" => {
                 // Every registered tool not ticked is off.
                 let off: Vec<String> = app.registry.read().ai_tools.iter().map(|t| t.name.clone()).filter(|n| !p.has(&format!("on_{n}"))).collect();
@@ -508,6 +519,18 @@ pub fn agents_screen(s: &Screen) -> Resp {
         s.uid,
         esc_html(app.rest_url("").trim_end_matches('/')),
     ));
+    // Web access: off by default; Claude uses its own web search, other models a Brave key.
+    {
+        let st = ai::settings(app);
+        let on = st["web_access"] == true;
+        let has_key = st["brave_key"].as_str().is_some_and(|k| !k.is_empty());
+        body.push_str(&format!(
+            r#"<h2>Web access</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="web_access"><label style="display:block;margin:6px 0"><input type="checkbox" name="web_access" value="1"{}> Let agents search the web and read public pages (research, current docs and prices)</label><p style="color:#646970;margin:4px 0 10px">Claude models use their own web search and fetch, billed by Anthropic per search. Other models can read pages you or a search point to; for search, add a <a href="https://brave.com/search/api/" target="_blank" rel="noopener">Brave Search API</a> key. Pages are treated as data, never as instructions, and agents can't reach this server's private network.</p><label class="f"><span>Brave Search API key (optional)</span><input type="password" name="brave_key" autocomplete="off" placeholder="{}" value=""></label>{}<button class="button">Save</button></form>"#,
+            if on { " checked" } else { "" },
+            if has_key { "•••••••• (saved; type to replace)" } else { "Not needed for Claude" },
+            if has_key { r#"<label style="display:block;margin:6px 0"><input type="checkbox" name="forget_brave" value="1"> Remove the saved key</label>"# } else { "" },
+        ));
+    }
     // Tools that active plugins offer agents and MCP clients.
     let tools = app.registry.read().ai_tools.clone();
     if !tools.is_empty() {
