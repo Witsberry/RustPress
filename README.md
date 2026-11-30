@@ -256,6 +256,37 @@ Working as a team:
   the tool it runs, the teammate it waits for). Browser notifications (opt-in) call you back when
   an agent needs you or finishes while you are on another tab.
 
+## Scheduled tasks and background jobs
+
+Scheduled posts, email, WordPress-style cron events (`wp_schedule_event`) and plugins' background
+jobs all run by themselves inside `rp serve`: events every 30 seconds, jobs as soon as they are due
+(`queue_workers` workers, default 2). **No cron job is needed** on a VPS, in Docker or on platforms
+like Render, Railway or Fly.io.
+
+Without `rp serve` (shared hosting with CGI/FastCGI, serverless) add a system cron job that runs
+every minute, either the command or the address:
+
+```
+* * * * * cd /path/to/site && /path/to/rp cron run >/dev/null 2>&1
+* * * * * curl -fsS https://example.com/rp-cron >/dev/null
+```
+
+- **Retries:** a job that fails runs again after a growing pause (30 s, 2 min, 10 min by default,
+  with jitter) until its attempts are used up; then it waits under Tools › Scheduled tasks to be
+  retried or deleted, and `rp_job_failed` fires. A one-off cron event whose plugin callback fails is
+  retried the same way.
+- **No self-inflicted load:** a hook that fails 5 times in a row rests (1 minute, doubling up to an
+  hour) instead of hammering a service that is down; at most 50 jobs per pass per worker;
+  `/rp-cron` answers at most once every 10 seconds.
+- **Several servers on one database:** run them all. A database lease lets one run the events at a
+  time and each job is claimed by exactly one worker. `background_cron = false` in rp-config.toml
+  turns the built-in runner off on a server (then a cron job must run `rp cron run`).
+- `rp cron list` shows events and job counts; Tools › Scheduled tasks shows both, with failures.
+
+Plugins queue jobs with `rp.queue.push(hook, args, {delay, attempts, backoff, unique})` (JS),
+`wp_rs_queue_push()` or Action Scheduler's `as_enqueue_async_action()` /
+`as_schedule_single_action()` (PHP), `queue_push()` (Python, Rust); see PROTOCOL.md.
+
 ## Safety nets
 
 * **Plugin permissions.** A plugin declares what it needs (`Permissions: content:read, options`

@@ -1459,6 +1459,8 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             let obj = op["object_id"].as_i64().filter(|o| *o > 0);
             json!({"value": uid > 0 && app.user_can(uid, op["cap"].as_str().unwrap_or(""), obj)})
         }
+        // Background jobs with retries (see queue.rs).
+        "queue_push" | "queue_cancel" => crate::queue::plugin_op(app, slug, op),
         // The object cache (shared through Redis/Valkey/Memcached when configured).
         n if n.starts_with("cache_") => crate::cache::plugin_op(slug, op),
         // Hooks across packages: the caller runs its own callbacks; these run everyone else's

@@ -50,8 +50,10 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     } else if path == crate::routes::ADMIN || path.starts_with("/rp-admin/") {
         crate::admin::handle(app, &req)
     } else if path == crate::routes::CRON || path == "/wp-cron.php" {
-        let n = crate::cron::run_due(app);
-        Resp::text(200, &format!("{n} event(s) run"))
+        match crate::cron::run_due_throttled(app) {
+            Some(n) => Resp::text(200, &format!("{n} event(s) run")).header("Cache-Control", "no-store"),
+            None => Resp::text(200, "Ran recently.").header("Cache-Control", "no-store"),
+        }
     } else if path == crate::ai::connections::ENDPOINT {
         crate::ai::connections::mcp_endpoint(app, &req)
     } else if path == "/.well-known/oauth-protected-resource" || path.starts_with("/.well-known/oauth-protected-resource/") {

@@ -48,6 +48,13 @@ pub fn screen(s: &Screen) -> Resp {
                 crate::ai::schedule::delete(app, &p.str("id"));
                 notice("success", "Task deleted.")
             }
+            "job_retry" => notice("success", &format!("{} job(s) will run again.", crate::queue::retry(app, Some(p.i64("id"))))),
+            "job_retry_all" => notice("success", &format!("{} failed job(s) will run again.", crate::queue::retry(app, None))),
+            "job_delete" => notice("success", &format!("{} job(s) deleted.", crate::queue::delete(app, p.i64("id")))),
+            "clear_failures" => {
+                crate::cron::clear_failures(app);
+                notice("success", "Cleared.")
+            }
             _ => String::new(),
         };
     }
@@ -117,14 +124,83 @@ pub fn screen(s: &Screen) -> Resp {
             if task_rows.is_empty() { "<tr><td colspan=\"5\">No AI tasks yet.</td></tr>".to_string() } else { task_rows }
         )
     };
+    // Background jobs (queue.rs).
+    let st = crate::queue::stats(app);
+    let job_form = |act: &str, id: i64, text: &str| format!("<form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"{act}\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button{}\">{text}</button></form>", if act == "job_delete" { " button-link-delete" } else { "" });
+    let job_rows = |status: &str| -> String {
+        let jobs = crate::queue::list(app, status, 50);
+        if jobs.is_empty() {
+            return format!("<tr><td colspan=\"5\">{}</td></tr>", if status == "failed" { "No failed jobs." } else { "Nothing waiting." });
+        }
+        jobs.iter()
+            .map(|j| {
+                let id = j["id"].as_i64().unwrap_or(0);
+                let when = if status == "failed" { j["finished_at"].as_i64().unwrap_or(0) } else { j["available_at"].as_i64().unwrap_or(0) };
+                format!(
+                    "<tr><td><code>{}</code><br><small style=\"color:#646970\">{} · #{id}</small></td><td>{}<br><small style=\"color:#646970\">{}</small></td><td>{}/{}</td><td><small>{}</small></td><td>{}</td></tr>",
+                    esc_html(j["hook"].as_str().unwrap_or("")),
+                    esc_html(j["plugin"].as_str().unwrap_or("")),
+                    esc_html(&crate::cron::relative(when)),
+                    esc_html(&fmt(when)),
+                    j["attempts"].as_i64().unwrap_or(0),
+                    j["max_attempts"].as_i64().unwrap_or(0),
+                    esc_html(&j["error"].as_str().unwrap_or("").chars().take(300).collect::<String>()),
+                    if status == "failed" { format!("{} {}", job_form("job_retry", id, "Retry"), job_form("job_delete", id, "Delete")) } else { job_form("job_delete", id, "Delete") },
+                )
+            })
+            .collect()
+    };
+    let resting: String = crate::queue::resting_list().iter().map(|(p, h, until)| format!("<li><code>{}</code> from {} rests until {} (it failed 5 times in a row)</li>", esc_html(h), esc_html(p), esc_html(&fmt(*until)))).collect();
+    let failures: String = crate::cron::failures(app)
+        .iter()
+        .take(20)
+        .map(|f| format!("<tr><td><code>{}</code><br><small style=\"color:#646970\">{}</small></td><td>{}</td><td><small>{}</small></td><td>{}</td></tr>", esc_html(f["hook"].as_str().unwrap_or("")), esc_html(f["plugin"].as_str().unwrap_or("")), esc_html(&fmt(f["at"].as_i64().unwrap_or(0))), esc_html(f["error"].as_str().unwrap_or("")), if f["retried"] == true { "retried as a job" } else { "runs at its next time" }))
+        .collect();
+    let failures_section = if failures.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<h3>Recent event failures</h3><table class="wp-list-table"><thead><tr><th>Event</th><th>When</th><th>Error</th><th></th></tr></thead><tbody>{failures}</tbody></table><form method="post" style="margin-top:6px">{nonce}<input type="hidden" name="do" value="clear_failures"><button class="button">Clear the list</button></form>"#)
+    };
+    let mode = if app.cfg.background_cron {
+        "This server runs scheduled events every 30 seconds and background jobs as soon as they are due, by itself."
+    } else {
+        "<b>The server doesn't run them by itself</b> (<code>background_cron = false</code> in rp-config.toml): a system cron job must."
+    };
     let body = format!(
         r#"<div class="wrap"><h1>Scheduled tasks</h1><hr class="wp-header-end">{msg}
-<p>Events run in the background every 30 seconds while the server runs — no visitors needed. Last run: {last}. A system cron job can also call <code>{cron_url}</code>.</p>
-<form method="post" style="margin:0 0 12px">{nonce}<input type="hidden" name="do" value="run_due"><button class="button">Run due events now</button></form>
+<p>{mode} Last run: {last}.</p>
+<details class="postbox" style="padding:8px 16px;max-width:900px"><summary style="cursor:pointer;font-weight:600">How scheduled tasks run (and how to set up a cron job)</summary>
+<ul style="list-style:disc;padding-left:20px">
+<li><b><code>rp serve</code></b> (a VPS, Docker, a platform like Render or Fly.io): nothing to set up. Events run every 30 seconds and {workers} job workers run plugins' background jobs; no visitors needed.</li>
+<li><b>Shared hosting or CGI</b> (no long-running server): add a cron job in your control panel that runs every minute:<br><code>* * * * * cd {root} &amp;&amp; ./rp cron run &gt;/dev/null 2&gt;&amp;1</code><br>or, where only web requests are possible:<br><code>* * * * * curl -fsS {cron_url} &gt;/dev/null</code></li>
+<li><b>Several servers on one database:</b> run them all; a lease in the database lets only one run the events at a time, and each job is claimed by exactly one worker. To run events from a cron job only, set <code>background_cron = false</code> in rp-config.toml on the servers that shouldn't.</li>
+<li><b>Failures:</b> a failed job runs again after a pause that grows each time (30 seconds, 2 minutes, 10 minutes by default, with a little randomness so failures don't retry all at once), then is kept below to retry or delete. A plugin hook that fails 5 times in a row rests (from a minute up to an hour) instead of hammering a service that is down. <code>{cron_url}</code> answers at most once every 10 seconds.</li>
+</ul></details>
+<form method="post" style="margin:12px 0">{nonce}<input type="hidden" name="do" value="run_due"><button class="button">Run due events now</button></form>
 <table class="wp-list-table"><thead><tr><th>Hook</th><th>Next run</th><th>Repeats</th><th>Arguments</th><th></th></tr></thead><tbody>{rows}</tbody></table>
+{failures_section}
+<h2 style="margin-top:28px">Background jobs</h2>
+<p>Waiting: <b>{pending}</b> ({due} due now) · Running: <b>{running}</b> · Failed: <b>{failed}</b> · Done in the last day: <b>{done}</b></p>
+{resting}
+<h3>Failed</h3>
+<table class="wp-list-table"><thead><tr><th>Job</th><th>Failed</th><th>Attempts</th><th>Error</th><th></th></tr></thead><tbody>{failed_rows}</tbody></table>
+{retry_all}
+<h3>Waiting</h3>
+<table class="wp-list-table"><thead><tr><th>Job</th><th>Runs</th><th>Attempts</th><th>Last error</th><th></th></tr></thead><tbody>{pending_rows}</tbody></table>
 <h2 style="margin-top:28px">AI agent tasks</h2>{ai_section}</div>"#,
         last = last.map(|t| esc_html(&crate::cron::relative(t).replace("overdue", "ago"))).unwrap_or_else(|| "not yet".into()),
         cron_url = esc_html(&app.site_url(crate::routes::CRON)),
+        root = esc_html(&app.cfg.root.display().to_string()),
+        workers = app.cfg.queue_workers.clamp(1, 16),
+        pending = st["pending"],
+        due = st["due"],
+        running = st["running"],
+        failed = st["failed"],
+        done = st["done"],
+        resting = if resting.is_empty() { String::new() } else { format!("<ul class=\"notice notice-warning\" style=\"padding:8px 24px\">{resting}</ul>") },
+        failed_rows = job_rows("failed"),
+        pending_rows = job_rows("pending"),
+        retry_all = if st["failed"].as_i64().unwrap_or(0) > 1 { format!("<form method=\"post\" style=\"margin-top:6px\">{nonce}<input type=\"hidden\" name=\"do\" value=\"job_retry_all\"><button class=\"button\">Retry all failed</button></form>") } else { String::new() },
     );
     page(s, "Scheduled tasks", "cron.php", &body)
 }

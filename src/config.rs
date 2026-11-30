@@ -35,6 +35,13 @@ pub struct Config {
     /// Run without plugins and with the default theme (recovering from a broken plugin or theme).
     #[serde(default)]
     pub safe_mode: bool,
+    /// Background job workers per server process (see Tools › Scheduled Tasks).
+    #[serde(default = "default_queue_workers")]
+    pub queue_workers: usize,
+    /// Run scheduled tasks and jobs inside `rp serve` (every 30 seconds). Turn off on servers
+    /// where a system cron job runs `rp cron run` instead.
+    #[serde(default = "default_true")]
+    pub background_cron: bool,
     /// Seconds a plugin call may take before it is abandoned.
     #[serde(default = "default_plugin_timeout")]
     pub plugin_timeout_secs: u64,
@@ -98,6 +105,14 @@ fn default_log_lines() -> usize {
 fn yes() -> bool {
     true
 }
+fn default_queue_workers() -> usize {
+    2
+}
+
+fn default_true() -> bool {
+    true
+}
+
 fn default_plugin_timeout() -> u64 {
     10
 }
@@ -132,6 +147,8 @@ impl Config {
                 safe_mode: false,
                 disallow_file_edit: false,
                 plugin_timeout_secs: default_plugin_timeout(),
+                queue_workers: default_queue_workers(),
+                background_cron: true,
                 php_binary: None,
                 php_options: Vec::new(),
                 check_updates: true,

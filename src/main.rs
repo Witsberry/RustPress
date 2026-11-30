@@ -10,7 +10,8 @@
 //!   rp import   FILE.xml [--author LOGIN] [--no-attachments]   WordPress export file (WXR)
 //!   rp export-content [FILE.xml] [--content post|page|all]      WordPress export file
 //!   rp media    regenerate                   rebuild image sizes (after changing Settings › Media)
-//!   rp cron     list | run                   scheduled events (rp serve runs them by itself)
+//!   rp cron     list | run                   scheduled events and background jobs (rp serve runs them by itself;
+//!                                            without it, run `rp cron run` every minute from a system cron job)
 //!   rp option   get NAME | set NAME VALUE
 //!   rp user     create LOGIN EMAIL PASSWORD [ROLE] | app-password LOGIN NAME
 //!   rp cache    status | flush               the cache (memory, or Redis/Valkey/Memcached from cache_url)
@@ -75,6 +76,7 @@ mod logs;
 mod throttle;
 mod reqcache;
 mod pagecache;
+mod queue;
 mod minify;
 mod headless;
 mod dbtools;
@@ -328,11 +330,13 @@ fn main() {
             }
         },
         "cron" => match pos.get(1).map(|s| s.as_str()) {
-            Some("run") => println!("Ran {} due event(s).", cgi::cron_job(&app)),
+            Some("run") => println!("Ran {} due event(s) and the due background jobs.", cgi::cron_job(&app)),
             _ => {
                 for e in cron::list(&app) {
                     println!("{:<12} {:<40} {:<11} {}", cron::relative(e.timestamp), e.hook, e.schedule.as_deref().unwrap_or("once"), e.args);
                 }
+                let st = queue::stats(&app);
+                println!("\nBackground jobs: {} waiting ({} due), {} running, {} failed, {} done in the last day.", st["pending"], st["due"], st["running"], st["failed"], st["done"]);
             }
         },
         "import" => {

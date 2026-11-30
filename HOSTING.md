@@ -178,7 +178,8 @@ journalctl -u rustpress -f             # the log
 sudo systemctl reload rustpress        # restart without downtime, e.g. after editing rp-config.toml
 ```
 
-Scheduled posts, email and other background jobs run inside the server; you don't need a cron job.
+Scheduled posts, email, cron events and plugins' background jobs (with retries) run inside the
+server; you don't need a cron job. See README › "Scheduled tasks and background jobs".
 
 ### HTTPS with Caddy (easiest)
 
@@ -353,13 +354,15 @@ keep running. RustPress runs there as `rp cgi`, started by the web server:
    written as `.htaccess.rustpress` (add `--force` to replace it; the old one is kept).
 4. **Open your domain**: the setup wizard starts. Pick SQLite (simplest) or your host's MySQL
    database (create it in the panel first; the wizard asks for its name, user and password).
-5. **Add a cron job** (hPanel › Advanced › Cron Jobs; cPanel › Cron Jobs), every 5 minutes, with
-   the command `rp cgi-setup` printed, like:
+5. **Add a cron job** (hPanel › Advanced › Cron Jobs; cPanel › Cron Jobs), every minute (every 5
+   minutes if your host allows no less), with the command `rp cgi-setup` printed, like:
    ```
-   */5 * * * * /home/you/rustpress/rp cron run --root /home/you/rustpress/site >/dev/null 2>&1
+   * * * * * /home/you/rustpress/rp cron run --root /home/you/rustpress/site >/dev/null 2>&1
    ```
-   This publishes scheduled posts, sends queued email, cleans up and checks for updates. Without
-   it, RustPress does the same after visits (at most once a minute), so a quiet site may be late.
+   This publishes scheduled posts, sends queued email, runs plugins' background jobs (and their
+   retries), cleans up and checks for updates. Without it, RustPress does the same after visits
+   (at most once a minute), so a quiet site may be late. Hosts that only allow web requests:
+   `curl -fsS https://your-domain/rp-cron >/dev/null`.
 
 **Updating:** Dashboard › Updates works as usual, or `~/rustpress/rp update` over SSH. Running
 FastCGI processes finish their requests and the web server starts the new version.
@@ -755,13 +758,13 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 | `rp db optimize [--revisions N]` | clean and compact the database (also runs weekly) |
 | `rp cgi [--fcgi-listen ADDR]` | run under a web server: FastCGI or CGI (see Shared hosting) |
 | `rp cgi-setup --public DIR [--force]` | write the start scripts and .htaccess for shared hosting |
-| `rp cron run` | run scheduled tasks, cleanup and the update check once (for a cron job) |
+| `rp cron run` | run scheduled tasks, due background jobs, cleanup and the update check once (for a cron job) |
 | `rp cache status \| flush` | check the cache server; make every cached page stale |
 | `rp cleanup [--dry-run]` | clear stale working files, old backups and trash (runs daily by itself) |
 | `rp import FILE.xml [--allow-local-attachments]` / `rp export-content [FILE.xml]` | WordPress export files (attachments are downloaded into the Media Library; from public addresses only unless the flag is given, for an old site on this machine or network) |
 | `rp export DIR` | the public site as static HTML |
 | `rp media regenerate` | rebuild image sizes |
-| `rp cron list \| run` | scheduled events |
+| `rp cron list \| run` | scheduled events and background job counts |
 | `rp help` | all commands |
 
 ### Signals

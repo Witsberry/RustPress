@@ -265,6 +265,40 @@ if ( ! function_exists( 'is_plugin_active' ) ) {
 	}
 }
 
+/**
+ * Background jobs with retries: $hook (registered with add_action) runs later in a worker; throw
+ * to fail it and it runs again after a growing pause (30 s, 2 min, 10 min by default).
+ * $opts: delay, attempts, backoff (seconds per retry), timeout, unique, queue. Returns the job id.
+ */
+function wp_rs_queue_push( $hook, $args = array(), $opts = array() ) {
+	$r = __wprs_host( array_merge( array( 'attempts' => 3 ), (array) $opts, array( 'op' => 'queue_push', 'hook' => (string) $hook, 'args' => array_values( (array) $args ) ) ) );
+	if ( is_array( $r ) && ! empty( $r['error'] ) ) {
+		throw new RuntimeException( $r['error'] );
+	}
+	return (int) ( $r['id'] ?? 0 );
+}
+
+function wp_rs_queue_cancel( $id = 0, $unique = '' ) {
+	$r = __wprs_host( array( 'op' => 'queue_cancel', 'id' => (int) $id, 'unique' => (string) $unique ) );
+	return (int) ( $r['cancelled'] ?? 0 );
+}
+
+// Action Scheduler (WooCommerce's job library) functions, on the RustPress queue.
+function __wprs_as_key( $hook, $args, $group ) {
+	return 'as:' . md5( $hook . '|' . wp_json_encode( array_values( (array) $args ) ) . '|' . $group );
+}
+if ( ! function_exists( 'as_enqueue_async_action' ) ) {
+	function as_enqueue_async_action( $hook, $args = array(), $group = '', $unique = false, $priority = 10 ) {
+		return wp_rs_queue_push( $hook, $args, array( 'queue' => $group, 'unique' => $unique ? __wprs_as_key( $hook, $args, $group ) : '' ) );
+	}
+	function as_schedule_single_action( $timestamp, $hook, $args = array(), $group = '', $unique = false, $priority = 10 ) {
+		return wp_rs_queue_push( $hook, $args, array( 'queue' => $group, 'delay' => max( 0, (int) $timestamp - time() ), 'unique' => $unique ? __wprs_as_key( $hook, $args, $group ) : '' ) );
+	}
+	function as_unschedule_action( $hook, $args = array(), $group = '' ) {
+		return wp_rs_queue_cancel( 0, __wprs_as_key( $hook, $args, $group ) ) > 0 ? 1 : null;
+	}
+}
+
 /** The installed version of another plugin (null when it isn't installed). */
 function wp_rs_plugin_version( $slug ) {
 	$r = __wprs_host( array( 'op' => 'plugin_active', 'slug' => (string) $slug ) );

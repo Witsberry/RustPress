@@ -410,6 +410,23 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   metadata named after it (`<slug>_…`, `_<slug>_…`) and its scheduled tasks. Name your options,
   meta keys and cron hooks with the slug so they're found.
 
+* **Background jobs** (work that shouldn't slow a page: syncing an order, sending to an API,
+  rebuilding an index). `{"op": "queue_push", "hook": "myslug_sync_order", "args": [42], "delay": 0,
+  "attempts": 3, "backoff": [30, 120, 600], "timeout": 120, "unique": "order-42", "queue": "sync"}`
+  → `{"id"}`; `{"op": "queue_cancel", "id"}` (or `"unique"`) → `{"cancelled"}`. A worker calls the
+  plugin's action `hook` with `args` (register it with addAction / add_action). Throw (or reply
+  `{"error"}`) to fail it: it runs again after the next backoff step (the last one repeats, plus up to
+  20% jitter) until `attempts` are used, then it is kept as failed (Tools › Scheduled tasks: retry or
+  delete) and the `rp_job_failed` action fires with `{id, plugin, hook, args, attempts, error}`.
+  `unique` keeps one waiting job per key (pushing again returns the same id). A hook failing 5 times
+  in a row rests from a minute up to an hour. Each job is claimed by one worker even with several
+  servers; arguments are limited to 64 KB (pass ids, not data); at most 10,000 waiting jobs per
+  plugin. SDKs: `await rp.queue.push(hook, args, {delay, attempts, backoff, unique})` /
+  `rp.queue.cancel({id | unique})` (JS); `wp_rs_queue_push( $hook, $args, $opts )`,
+  `wp_rs_queue_cancel()` and Action Scheduler's `as_enqueue_async_action()`,
+  `as_schedule_single_action()`, `as_unschedule_action()` (PHP); `queue_push()` / `queue_cancel()`
+  (Python, Rust).
+
 The token is also accepted by every REST route (`Authorization: Bearer …`), acting as the site's
 first administrator. WASM plugins use the `wp.host_call` import for the same operations.
 

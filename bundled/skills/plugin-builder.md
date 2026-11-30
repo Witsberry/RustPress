@@ -38,7 +38,9 @@ description: How to build RustPress plugins the right way, in any language: ask 
   list (WP_Query / queryPosts with meta_query and tax_query), never one per item. Load data-access.
 - **Output:** escape everything (`esc`, `esc_html`, `esc_attr`, `esc_url`); return only the fields a
   visitor may see; per-visitor pages are not cacheable.
-- **Speed:** nothing slow on page views; heavy work in scheduled tasks; scripts only where used
+- **Speed:** nothing slow on page views; slow or failure-prone work (calling another service, sending
+  in bulk, rebuilding) goes to a background job (`rp.queue.push` / `wp_rs_queue_push`, retried with
+  backoff; `unique` for work requested repeatedly), recurring work to a scheduled event; scripts only where used
   (`where`), `defer`, no frameworks for small widgets.
 - **Accessibility:** plugin UI follows the accessibility skill (labels, keyboard, focus, contrast).
 - **Translations:** user-facing strings through `__()` / `esc_html__()` in PHP.

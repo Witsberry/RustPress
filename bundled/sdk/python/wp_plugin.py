@@ -231,6 +231,22 @@ def apply_filters(hook, value, *args):
     return value
 
 
+def queue_push(hook, args=None, delay=0, attempts=3, backoff=None, timeout=0, unique="", queue=""):
+    """Run hook (registered with add_action) later in a background worker, with retries: raise to
+    fail it and it runs again after a growing pause (30 s, 2 min, 10 min by default). Returns the
+    job id; `unique` keeps a single waiting job per key."""
+    r = host({"op": "queue_push", "hook": hook, "args": list(args or []), "delay": delay, "attempts": attempts,
+              "backoff": list(backoff or []), "timeout": timeout, "unique": unique, "queue": queue}) or {}
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return r.get("id")
+
+
+def queue_cancel(job_id=0, unique=""):
+    """Cancel a waiting job by id or unique key; returns how many."""
+    return (host({"op": "queue_cancel", "id": job_id, "unique": unique}) or {}).get("cancelled", 0)
+
+
 def is_plugin_active(slug):
     """For optional integrations: check, never assume (Requires Plugins is for hard needs)."""
     return str(slug).lower() in (context.get("active_plugins") or [])

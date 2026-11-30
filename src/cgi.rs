@@ -255,6 +255,7 @@ pub fn background(app: &App) {
     crate::app::set_ctx(crate::app::RequestCtx::default());
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::cron::run_due(app);
+        crate::queue::work(app);
         crate::housekeeping::daily(app);
         crate::update::background_check(app);
         crate::server::fire_purged(app);
@@ -266,6 +267,8 @@ pub fn cron_job(app: &App) -> usize {
     touch(&stamp(app, "cron-job.stamp"));
     crate::app::set_ctx(crate::app::RequestCtx::default());
     let n = crate::cron::run_due(app);
+    crate::queue::work(app);
+    crate::queue::prune(app);
     crate::housekeeping::daily(app);
     crate::update::background_check(app);
     crate::server::fire_purged(app);

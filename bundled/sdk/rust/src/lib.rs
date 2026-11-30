@@ -277,6 +277,30 @@ pub fn apply_filters(hook: &str, value: Value, args: Vec<Value>) -> Value {
     }
 }
 
+/// Run `hook` later in a background worker, with retries (return an error from it to fail it;
+/// it runs again after a growing pause). `opts`: `{"delay", "attempts", "backoff": [secs…],
+/// "timeout", "unique", "queue"}`. Returns the job id.
+pub fn queue_push(hook: &str, args: Vec<Value>, opts: Value) -> Result<i64, String> {
+    let mut op = json!({"op": "queue_push", "hook": hook, "args": args});
+    if let (Some(o), Some(extra)) = (op.as_object_mut(), opts.as_object()) {
+        for (k, v) in extra {
+            if !matches!(k.as_str(), "op" | "hook" | "args") {
+                o.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let r = host(op);
+    match r["id"].as_i64() {
+        Some(id) => Ok(id),
+        None => Err(r["error"].as_str().unwrap_or("the job wasn't queued").to_string()),
+    }
+}
+
+/// Cancel a waiting job by id (or 0 and a unique key); returns how many.
+pub fn queue_cancel(id: i64, unique: &str) -> u64 {
+    host(json!({"op": "queue_cancel", "id": id, "unique": unique}))["cancelled"].as_u64().unwrap_or(0)
+}
+
 /// For optional integrations: is another plugin running? (Check, never assume; `requires` in
 /// plugin.json is for hard needs.) Reads the request's context.
 pub fn is_plugin_active(req: &Request, slug: &str) -> bool {

@@ -189,6 +189,18 @@ pub fn do_action(app: &App, hook: &str, args: &[Value]) -> String {
 
 /// do_action() without one plugin's callbacks (see apply_filters_except).
 pub fn do_action_except(app: &App, hook: &str, args: &[Value], skip: Option<&str>) -> String {
+    do_action_inner(app, hook, args, skip, &mut Vec::new())
+}
+
+/// do_action() that also says which plugins failed: (plugin, error). Scheduled events use it to
+/// retry just the part that failed.
+pub fn do_action_reporting(app: &App, hook: &str, args: &[Value]) -> Vec<(String, String)> {
+    let mut failed = Vec::new();
+    do_action_inner(app, hook, args, None, &mut failed);
+    failed
+}
+
+fn do_action_inner(app: &App, hook: &str, args: &[Value], skip: Option<&str>, failed: &mut Vec<(String, String)>) -> String {
     let mut handlers = app.hooks.handlers(hook);
     if let Some(skip) = skip {
         handlers.retain(|h| !matches!(&h.callback, Callback::Plugin(s) if s == skip));
@@ -217,7 +229,10 @@ pub fn do_action_except(app: &App, hook: &str, args: &[Value], skip: Option<&str
                         output.push_str(&o);
                     }
                 }
-                Err(e) => app.log(&format!("plugin {slug} failed on action {hook}: {e}")),
+                Err(e) => {
+                    app.log(&format!("plugin {slug} failed on action {hook}: {e}"));
+                    failed.push((slug.clone(), e));
+                }
             },
         }
     }

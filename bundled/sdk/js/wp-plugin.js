@@ -203,6 +203,13 @@ module.exports = function createPlugin() {
     //   const total = await rp.applyFilters('myshop_cart_total', subtotal, cart);
     doAction,
     applyFilters,
+    // Background jobs with retries: the hook (registered with addAction) runs later in a worker;
+    // throw to fail it and it runs again after a growing pause (30 s, 2 min, 10 min by default).
+    //   await rp.queue.push('myslug_sync_order', [orderId], {delay: 0, attempts: 5, backoff: [10, 60, 300], unique: 'order-' + orderId});
+    queue: {
+      push: async (hook, args = [], o = {}) => { const r = await host({ op: 'queue_push', hook, args: [].concat(args), delay: o.delay || 0, attempts: o.attempts || 3, backoff: o.backoff || [], timeout: o.timeout || 0, unique: o.unique || '', queue: o.queue || '' }); if (r && r.error) throw new Error(r.error); return r && r.id; },
+      cancel: async (o = {}) => { const r = await host({ op: 'queue_cancel', id: o.id || 0, unique: o.unique || '' }); return r ? r.cancelled : 0; },
+    },
     // Optional integrations: check, never assume (`Requires Plugins` is for hard needs).
     isPluginActive: (slug) => ((ctx && ctx.active_plugins) || []).includes(String(slug).toLowerCase()),
     pluginVersion: async (slug) => { const r = await host({ op: 'plugin_active', slug: String(slug) }); return r && r.installed ? r.version : null; },

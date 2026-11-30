@@ -4,8 +4,15 @@
 //! `{ "<timestamp>": { "<hook>": { "<md5 of serialized args>": {"schedule", "args", "interval"} } }, "version": 2 }`
 //! so events already in an imported WordPress database show up and keep running.
 //!
-//! A background thread in `rp serve` runs due events every 30 seconds — no visitors needed.
-//! `/rp-cron` (and `/wp-cron.php`) run them on demand for setups that prefer a system cron job.
+//! A background thread in `rp serve` runs due events every 30 seconds — no visitors needed, and
+//! background job workers (queue.rs) run plugins' jobs as soon as they are due. Without
+//! `rp serve` (CGI, shared hosting) a system cron job runs them: `rp cron run` every minute, or
+//! a request to `/rp-cron` (also `/wp-cron.php`).
+//!
+//! Several processes or servers on one database never run the same event twice: a run takes a
+//! lease in the database first (and a lock file per machine). A plugin callback that fails on a
+//! one-off event is retried through the job queue with backoff; failures are listed under
+//! Tools › Scheduled Tasks.
 
 use crate::app::App;
 use crate::hooks;
@@ -185,17 +192,57 @@ pub fn clear_hook(app: &App, hook: &str, args: &Value) -> usize {
     n
 }
 
+const LEASE: &str = "rp_cron_lease";
+const FAILURES: &str = "rp_cron_failures";
+
+/// A lease in the database: whoever updates it first runs the events (other processes and
+/// servers on the same database see it taken). Timestamps are zero-padded so they compare as text.
+fn take_lease(app: &App, seconds: i64) -> Option<String> {
+    use crate::db::Val;
+    let t = now();
+    let mine = format!("{:012}", t + seconds);
+    if app.db.query_i64("SELECT COUNT(*) FROM {options} WHERE option_name = ?", &[Val::Text(LEASE.into())]) == 0 {
+        let _ = app.db.execute("INSERT INTO {options} (option_name, option_value, autoload) VALUES (?, '000000000000', 'no')", &[Val::Text(LEASE.into())]);
+    }
+    let won = app.db.execute("UPDATE {options} SET option_value = ? WHERE option_name = ? AND option_value < ?", &[Val::Text(mine.clone()), Val::Text(LEASE.into()), Val::Text(format!("{t:012}"))]).unwrap_or(0) == 1;
+    won.then_some(mine)
+}
+
+fn release_lease(app: &App, mine: &str) {
+    use crate::db::Val;
+    let _ = app.db.execute("UPDATE {options} SET option_value = ? WHERE option_name = ? AND option_value = ?", &[Val::Text(format!("{:012}", now() - 1)), Val::Text(LEASE.into()), Val::Text(mine.into())]);
+}
+
+/// Note a failed event (shown under Tools › Scheduled Tasks; the last 50).
+fn note_failure(app: &App, hook: &str, plugin: &str, error: &str, retried: bool) {
+    let mut f = app.opt_json(FAILURES).as_array().cloned().unwrap_or_default();
+    f.insert(0, json!({"at": now(), "hook": hook, "plugin": plugin, "error": error.chars().take(500).collect::<String>(), "retried": retried}));
+    f.truncate(50);
+    app.update_option_json(FAILURES, &json!(f));
+}
+
+/// Recent event failures, newest first.
+pub fn failures(app: &App) -> Vec<Value> {
+    app.opt_json(FAILURES).as_array().cloned().unwrap_or_default()
+}
+
+pub fn clear_failures(app: &App) {
+    app.delete_option(FAILURES);
+}
+
 /// Run every due event once. Recurring events are rescheduled before they run, like WordPress.
 pub fn run_due(app: &App) -> usize {
     app.publish_due_posts();
     crate::mail::process_queue(app);
+    let _g = match LOCK.try_lock() {
+        Some(g) => g,
+        None => return 0, // another run is in progress
+    };
+    // …or in another process on this machine (FastCGI processes, a cron job)…
+    let Some(_file_lock) = crate::cgi::try_lock(&app.cfg.content_path().join("cache").join("cron.lock")) else { return 0 };
+    // …or on another server using the same database.
+    let Some(lease) = take_lease(app, 300) else { return 0 };
     let due: Vec<Event> = {
-        let _g = match LOCK.try_lock() {
-            Some(g) => g,
-            None => return 0, // another run is in progress
-        };
-        // …or in another process (several FastCGI processes, a cron job, a worker).
-        let Some(_file_lock) = crate::cgi::try_lock(&app.cfg.content_path().join("cache").join("cron.lock")) else { return 0 };
         let t = now();
         let mut cron = load(app);
         let due: Vec<Event> = list_from(&cron).into_iter().filter(|e| e.timestamp <= t).take(100).collect();
@@ -218,16 +265,47 @@ pub fn run_due(app: &App) -> usize {
         }
         due
     };
+    let started = std::time::Instant::now();
     for e in &due {
         let args: Vec<Value> = e.args.as_array().cloned().unwrap_or_default();
-        let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks::do_action(app, &e.hook, &args))).is_ok();
-        if !ok {
-            app.log(&format!("cron: the event {} failed", e.hook));
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks::do_action_reporting(app, &e.hook, &args))) {
+            Ok(failed) => {
+                for (plugin, error) in failed {
+                    // A one-off event would be lost: the plugin's part runs again as a job (with
+                    // backoff). A recurring one simply runs at its next time.
+                    let retried = e.schedule.is_none()
+                        && crate::queue::push(app, crate::queue::NewJob { source: plugin.clone(), hook: e.hook.clone(), args: args.clone(), delay: crate::queue::backoff_for(&[], 1), attempts: 3, unique: format!("cron:{}:{}", e.hook, key(&e.args)), ..Default::default() }).is_ok();
+                    note_failure(app, &e.hook, &plugin, &error, retried);
+                }
+            }
+            Err(_) => {
+                app.log(&format!("cron: the event {} crashed", e.hook));
+                note_failure(app, &e.hook, "", "crashed", false);
+            }
+        }
+        // Keep the lease while a long batch runs.
+        if started.elapsed() > std::time::Duration::from_secs(240) {
+            break;
         }
     }
     hooks::do_action(app, "wp_cron", &[]);
     app.update_option("rp_cron_last_run", &now().to_string());
+    release_lease(app, &lease);
     due.len()
+}
+
+/// `/rp-cron` from outside: at most once every 10 seconds per process, so a burst of requests
+/// (a misconfigured monitor, an attack) can't make the site run its schedule over and over.
+pub fn run_due_throttled(app: &App) -> Option<usize> {
+    static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let t = now();
+    let last = LAST.load(std::sync::atomic::Ordering::Relaxed);
+    if t - last < 10 || LAST.compare_exchange(last, t, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::Relaxed).is_err() {
+        return None;
+    }
+    let n = run_due(app);
+    crate::queue::work(app);
+    Some(n)
 }
 
 fn list_from(cron: &Map<String, Value>) -> Vec<Event> {
@@ -266,6 +344,9 @@ pub fn start(app: crate::app::AppRef) {
                     run_due(&app);
                 }));
             }
+            if app.cfg.background_cron {
+                crate::queue::start(app.clone());
+            }
             loop {
             std::thread::sleep(std::time::Duration::from_secs(30));
             if !app.is_installed() {
@@ -273,7 +354,11 @@ pub fn start(app: crate::app::AppRef) {
             }
             crate::app::set_ctx(crate::app::RequestCtx::default());
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_due(&app);
+                // Off when a system cron job runs `rp cron run` instead (background_cron = false).
+                if app.cfg.background_cron {
+                    run_due(&app);
+                }
+                crate::queue::prune(&app);
                 app.plugins.check_memory(&app);
                 crate::housekeeping::daily(&app);
                 crate::update::background_check(&app);
