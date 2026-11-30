@@ -69,6 +69,7 @@ server and exports a static demo site to `dist/`.
 | `rp export-content [FILE.xml] [--content post\|page\|all]` | write a WordPress export file |
 | `rp media regenerate` | rebuild image sizes |
 | `rp cron list \| run` | scheduled events (the server runs them by itself) |
+| `rp cache flush` | clear every cache (pages on all servers, plugins' cached data, templates, Cloudflare); also **Clear cache** in the admin toolbar and Settings › Speed |
 | `rp option get NAME \| set NAME VALUE` | read or change a setting |
 | `rp user create LOGIN EMAIL PASSWORD [ROLE]` | add a user |
 | `rp mcp --user ID [--abilities site,content,code,deploy]` | the site's AI tools as an MCP server (stdio; also over HTTP at `/rp-json/rp/v1/ai/mcp`) |

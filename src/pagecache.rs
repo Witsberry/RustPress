@@ -73,6 +73,26 @@ pub fn content_changed() {
     c.1 = 0;
 }
 
+/// "Clear cache" (toolbar, Settings › Speed, `rp cache flush`): cached pages on every server,
+/// plugins' cached data, compiled templates, asset hashes, and the CDN when one is set up.
+/// Returns what was done, for the notice.
+pub fn clear_all(app: &App, who: &str) -> String {
+    crate::themes::flush_templates();
+    crate::fingerprint::forget();
+    crate::cache::flush_objects();
+    content_changed_by(&format!("cache cleared by {who}"));
+    let mut done = String::from("Cached pages, plugins' cached data and compiled templates were cleared");
+    if crate::cdn::configured(app) {
+        match crate::cdn::purge_now(app) {
+            Ok(()) => done.push_str(", and Cloudflare emptied its cache"),
+            Err(e) => done.push_str(&format!("; Cloudflare didn't: {e}")),
+        }
+    }
+    crate::logs::info("cache", &format!("{done} ({who})."));
+    done.push('.');
+    done
+}
+
 /// Option writes that never change what visitors see (bookkeeping) don't empty the cache.
 pub fn option_is_internal(name: &str) -> bool {
     name.starts_with("_transient") || name.starts_with("_site_transient") || name == "cron" || name == "rewrite_rules"

@@ -603,7 +603,35 @@ pub fn sweep_files(max_bytes: u64) -> (usize, u64) {
 // ------------------------------------------------------------ object cache for plugins
 
 fn group_key(slug: &str, group: &str) -> String {
-    format!("p:{slug}:{}", if group.is_empty() { "default" } else { group })
+    format!("p{}:{slug}:{}", object_generation(), if group.is_empty() { "default" } else { group })
+}
+
+static OBJ_GEN: LazyLock<Mutex<(i64, Instant)>> = LazyLock::new(|| Mutex::new((0, Instant::now() - Duration::from_secs(60))));
+
+/// Plugins' cached data, all of it: a number in every key, raised by "Clear cache" (shared
+/// through the cache server and re-read at most every second, like the page generation).
+fn object_generation() -> i64 {
+    let c = get();
+    if !c.is_shared() {
+        return OBJ_GEN.lock().0;
+    }
+    let mut g = OBJ_GEN.lock();
+    if g.1.elapsed() >= Duration::from_secs(1) {
+        if let Some(v) = c.get("obj_gen").and_then(|v| String::from_utf8(v).ok()).and_then(|s| s.trim().parse().ok()) {
+            g.0 = v;
+        }
+        g.1 = Instant::now();
+    }
+    g.0
+}
+
+/// Every plugin's cached data is gone (old keys expire on their own).
+pub fn flush_objects() {
+    let c = get();
+    let next = if c.is_shared() { c.incr("obj_gen", 1) } else { None };
+    let mut g = OBJ_GEN.lock();
+    g.0 = next.unwrap_or(g.0 + 1);
+    g.1 = Instant::now();
 }
 
 /// Keys live under a version number per group, so a group can be emptied at once without

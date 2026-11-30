@@ -47,6 +47,11 @@ pub fn forget(app: &App) {
     app.delete_option(OPTION);
 }
 
+/// Is a CDN (Cloudflare) purge set up?
+pub fn configured(app: &App) -> bool {
+    cloudflare(app).is_some()
+}
+
 /// Purge everything in the zone now. Returns Cloudflare's answer as an error when it refuses.
 pub fn purge_now(app: &App) -> Result<(), String> {
     let Some((zone, token)) = cloudflare(app) else { return Err("Cloudflare isn't set up.".into()) };

@@ -27,6 +27,11 @@ const LEN: usize = 10;
 static ESC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(?:https?:&#x2f;&#x2f;[^"'\s<>&]*)?&#x2f;(?:rp|wp)-content&#x2f;[^"'\s<>]*"#).unwrap());
 
 /// The content hash of a file (cached until it changes).
+/// Forget every file's hash (they are worked out again on use).
+pub fn forget() {
+    HASHES.lock().clear();
+}
+
 pub fn hash(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() {

@@ -127,6 +127,7 @@ pub fn screen(s: &Screen) -> Resp {
     let opt = |v: i64, label: &str| format!("<option value=\"{v}\"{}>{label}</option>", if cdn == v { " selected" } else { "" });
     let body = format!(
         r#"<div class="wrap"><h1>Speed</h1><hr class="wp-header-end">{msg}
+<div class="postbox" style="max-width:760px"><div class="inside" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:240px"><b>Clear cache</b><br><span class="description">Empties cached pages on every server, plugins' cached data and compiled templates{clear_cdn}. Changes you make clear what they affect by themselves; use this after editing files directly.</span></div>{clear_form}</div></div>
 <form method="post">{nonce}<input type="hidden" name="do" value="save">
 <h2>On this server</h2>
 <table class="form-table"><tr><th>Page cache</th><td><label><input type="checkbox" name="page_cache" value="1"{on}> Keep finished pages in memory for visitors who aren't logged in</label>
@@ -169,6 +170,8 @@ pub fn screen(s: &Screen) -> Resp {
             String::new()
         },
         rule = esc_html(&crate::cdn::cloudflare_rule()),
+        clear_form = super::clear_cache_form(s, "", "button button-primary"),
+        clear_cdn = if crate::cdn::configured(app) { ", and purges Cloudflare" } else { "" },
     );
     page(s, "Speed", "options-speed.php", &body)
 }

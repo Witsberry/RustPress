@@ -146,6 +146,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "options-mail.php" => mail_screen::screen(&s),
         "options-headless.php" => headless_screen::screen(&s),
         "options-speed.php" => speed_screen::screen(&s),
+        "clear-cache" => clear_cache(&s),
         "options-seo.php" => seo_screen::screen(&s),
         "update-core.php" => updates_screen::screen(&s),
         "logs.php" => logs_screen::screen(&s),
@@ -441,6 +442,9 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         menu_html.push_str("</li>");
     }
     let mut notices = hooks::do_action(app, "admin_notices", &[]);
+    if s.req.get.str("rp_cleared") == "1" && s.can("manage_options") {
+        notices.insert_str(0, &notice("success", &esc_html(&app.opt("rp_cache_cleared_note"))));
+    }
     if crate::safe_mode::active() {
         let off = if crate::safe_mode::global() { "Restart without <code>--safe-mode</code> (or set <code>safe_mode = false</code>) to turn it off.".to_string() } else { format!("<a href=\"{}\">Turn off safe mode</a>", esc_attr(&s.url(&format!("safe-mode?on=0&_wpnonce={}", s.nonce("rp-safe-mode"))))) };
         notices.insert_str(0, &notice("warning", &format!("<b>Safe mode is on.</b> Plugins are off and the default theme is used{}. {off}", if crate::safe_mode::global() { "" } else { " — only for you" })));
@@ -451,7 +455,7 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
     let html = format!(
         r#"<!DOCTYPE html><html lang="en-US"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} &lsaquo; {site} &#8212; {PRODUCT}</title>{fav}<style>{CSS}</style>{head}</head>
 <body class="wp-admin" x-data="{{ menu: false }}" :class="menu && 'menu-open'" @keydown.escape="menu = false">
-<div id="wpadminbar"><div class="ab-left"><button id="menu-toggle" aria-label="Menu" :aria-expanded="menu" @click="menu = !menu">{i_menu}</button><a class="ab-logo" href="{dashboard}" title="{PRODUCT}">{logo}</a><a href="{home}">{i_home}<span>{site}</span></a><a href="{new}">{i_plus}<span>New</span></a></div><div class="ab-right"><a href="{profile}">{i_user}<span>Howdy, {name}</span></a><a href="{logout}">{i_logout}<span>Log Out</span></a></div></div>
+<div id="wpadminbar"><div class="ab-left"><button id="menu-toggle" aria-label="Menu" :aria-expanded="menu" @click="menu = !menu">{i_menu}</button><a class="ab-logo" href="{dashboard}" title="{PRODUCT}">{logo}</a><a href="{home}">{i_home}<span>{site}</span></a><a href="{new}">{i_plus}<span>New</span></a></div><div class="ab-right">{clear_cache}<a href="{profile}">{i_user}<span>Howdy, {name}</span></a><a href="{logout}">{i_logout}<span>Log Out</span></a></div></div>
 <div id="adminmenuwrap"><ul id="adminmenu">{menu_html}</ul></div>
 <div id="wpcontent"><div class="wrap-notices">{notices}</div>{body}
 <p style="color:#646970;margin:40px 2px 0;font-size:12px">Thank you for creating with {PRODUCT} {VERSION} · {db}</p></div>
@@ -483,6 +487,7 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         home = esc_attr(&app.home_url("/")),
         new = esc_attr(&s.url("post-new.php")),
         profile = esc_attr(&s.url("profile.php")),
+        clear_cache = clear_cache_button(s, "ab-clear-cache"),
         name = esc_html(&user.display_name),
         logout = esc_attr(&crate::login::logout_url(app)),
         db = esc_html(&format!("{:?}", app.db.dialect)),
@@ -620,6 +625,43 @@ fn dashboard(s: &Screen) -> Resp {
     }
     html.push_str("</div></div>");
     page(s, "Dashboard", "index.php", &html)
+}
+
+/// "Clear cache" (toolbar and Settings › Speed): a small form, so it is a POST with a nonce.
+pub fn clear_cache_button(s: &Screen, class: &str) -> String {
+    clear_cache_form(s, class, "")
+}
+
+pub fn clear_cache_form(s: &Screen, class: &str, button_class: &str) -> String {
+    if !s.can("manage_options") {
+        return String::new();
+    }
+    let back = s.req.full_path();
+    format!(
+        r#"<form method="post" action="{}" class="{class}">{}<input type="hidden" name="back" value="{}"><button type="submit" class="{button_class}" title="Empty the page cache, plugins' cached data and compiled templates{}">{}<span>Clear cache</span></button></form>"#,
+        esc_attr(&s.url("clear-cache")),
+        s.nonce_field("rp-clear-cache"),
+        esc_attr(&back),
+        if crate::cdn::configured(s.app) { ", and purge Cloudflare" } else { "" },
+        svg("refresh", 16),
+    )
+}
+
+fn clear_cache(s: &Screen) -> Resp {
+    if !s.can("manage_options") {
+        return die_forbidden(s.app);
+    }
+    if !s.req.is_post() || !s.check("rp-clear-cache") {
+        return expired(s.app);
+    }
+    let who = s.app.get_user(s.uid).map(|u| u.login).unwrap_or_else(|| format!("user #{}", s.uid));
+    let done = crate::pagecache::clear_all(s.app, &who);
+    s.app.update_option("rp_cache_cleared_note", &done);
+    // Back to the screen it was pressed on (admin addresses only).
+    let back = s.req.post.str("back");
+    let back = if back.starts_with(crate::routes::ADMIN) && !back.starts_with("//") && !back.contains(['\r', '\n', '\\']) { back } else { format!("{}/", crate::routes::ADMIN) };
+    let sep = if back.contains('?') { '&' } else { '?' };
+    Resp::redirect(&s.app.site_url(&format!("{back}{sep}rp_cleared=1")))
 }
 
 /// `rpAdmin` for the admin's scripts (and plugins' admin scripts).
