@@ -137,6 +137,24 @@ fn current_user_id_now() -> i64 {
     crate::app::current_user_id()
 }
 
+/// The private host-API port answers plugin host calls only: anything else (the site, the admin,
+/// logins) is 404, and forwarded-address headers are dropped, so other local users can't use it
+/// to reach the site around the front web server or its limits.
+async fn host_only(state: State<AppRef>, info: ConnectInfo<SocketAddr>, request: Request) -> Response {
+    let path = request.uri().path().to_string();
+    let host_call = request.method() == axum::http::Method::POST
+        && (path == format!("{}/rp/v1/host", crate::routes::REST) || path == "/wp-json/rp/v1/host")
+        && request.headers().get("authorization").and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("Bearer ") && v.contains(':'));
+    if !host_call {
+        return axum::response::IntoResponse::into_response((axum::http::StatusCode::NOT_FOUND, "Not found"));
+    }
+    let (mut parts, body) = request.into_parts();
+    for h in ["x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip", "forwarded", "cookie"] {
+        parts.headers.remove(h);
+    }
+    handler(state, info, Request::from_parts(parts, body)).await
+}
+
 async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     // Large bodies (uploads, imports) only for requests that carry a login or credentials;
@@ -317,7 +335,7 @@ pub fn start_local_host_api(app: AppRef) {
             let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() else { return };
             rt.block_on(async move {
                 let Ok(listener) = tokio::net::TcpListener::from_std(listener) else { return };
-                let router = axum::Router::new().fallback(handler).with_state(app);
+                let router = axum::Router::new().fallback(host_only).with_state(app);
                 let _ = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await;
             });
         })
@@ -325,6 +343,9 @@ pub fn start_local_host_api(app: AppRef) {
 }
 
 pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result<()> {
+    // Plugins' host calls get their own port and threads: a page waiting on a plugin can't use
+    // up the threads the plugin needs to call back (set first, so it is the address plugins get).
+    start_local_host_api(app.clone());
     // gzip/brotli for clients that accept it (HTML, CSS, JS, JSON, SVG…; not already-compressed
     // images or archives).
     let router = axum::Router::new().fallback(handler).with_state(app.clone()).layer(tower_http::compression::CompressionLayer::new());
