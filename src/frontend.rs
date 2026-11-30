@@ -875,6 +875,9 @@ fn post_comment(app: &App, req: &Req) -> Resp {
     if !req.is_post() {
         return Resp::text(405, "Method not allowed").header("Allow", "POST");
     }
+    if !crate::csrf::site_exempt(app, "/rp-comments") && !crate::csrf::check_req(app, req) {
+        return crate::csrf::rejected(app, false);
+    }
     let p = &req.post;
     let c = NewComment {
         post_id: p.i64("comment_post_ID"),

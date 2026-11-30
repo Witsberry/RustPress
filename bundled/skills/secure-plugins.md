@@ -26,8 +26,19 @@ description: Writing and reviewing safe RustPress plugins and themes in any lang
 - Validate against allowed values (allow-lists), limit lengths, check types before use.
 
 ## State changes (CSRF) and capabilities
-- Forms and actions need a nonce. If the SDK lacks one, use a random token stored in your own option, compared with
-  `hash_equals` (PHP) or a constant-time compare, regenerated per form.
+- The core refuses requests that change something (POST, PUT, PATCH, DELETE) to your public
+  addresses, admin-ajax actions and REST routes when they come from another site with the visitor's
+  cookies (419 Page Expired, like Laravel). Your own forms and `fetch` calls pass without extra work.
+  That's the floor, not the whole job: every form and action still carries a nonce you check
+  (`wp_nonce_field` + `check_admin_referer`, `check_ajax_referer`, `rp.createNonce` /
+  `rp.verifyNonce`, `create_nonce` / `verify_nonce`), and never change anything on GET.
+- Turn the check off only for an address that must accept posts from another site through the
+  visitor's browser (a payment page posting back): `rp_register_page( $path, $cb, array( 'POST' ),
+  array( 'csrf' => false ) )`, `registerPage(path, cb, ['POST'], {csrf: false})`, `'csrf' => false` on
+  a REST route, `rp_csrf_except_ajax( $action )`. Then verify the request yourself (the gateway's
+  signature). Webhooks from other servers carry no cookies and need no exception.
+- API clients authenticate with application passwords (Authorization header, no cookies); browsers
+  on the site use the login cookie plus the REST nonce. Never accept a password or token in a URL.
 - Check the capability (`manage_options` for settings) inside the handler, not only in the menu.
 
 ## REST routes

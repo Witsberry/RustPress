@@ -283,6 +283,7 @@ function register_rest_route( $namespace, $route, $args = array(), $override = f
 			'methods'   => array_map( 'strtoupper', $methods ),
 			'callback'  => $a['callback'] ?? null,
 			'permission_callback' => $a['permission_callback'] ?? null,
+			'csrf'      => ( $a['csrf'] ?? true ) !== false,
 		);
 	}
 	return true;
@@ -379,8 +380,14 @@ function register_block_type_from_metadata( $path, $args = array() ) {
  * {name} matches one path segment, a trailing * the rest. The callback gets
  * array( method, path, params, body, headers ) and returns HTML, or array( 'status', 'body', 'headers' ).
  */
-function rp_register_page( $path, $callback, $methods = array( 'GET' ) ) {
-	$GLOBALS['__wprs']['public_pages'][ '/' . ltrim( $path, '/' ) ] = array( 'cb' => $callback, 'methods' => (array) $methods );
+function rp_register_page( $path, $callback, $methods = array( 'GET' ), $args = array() ) {
+	// 'csrf' => false: accept posts from other sites carrying the visitor's cookies (a payment
+	// page posting back). Webhooks from other servers carry no cookies and need nothing.
+	$GLOBALS['__wprs']['public_pages'][ '/' . ltrim( $path, '/' ) ] = array( 'cb' => $callback, 'methods' => (array) $methods, 'csrf' => ( $args['csrf'] ?? true ) !== false );
+}
+/** An admin-ajax action (wp_ajax_<action>) that accepts requests from other sites. */
+function rp_csrf_except_ajax( $action ) {
+	$GLOBALS['__wprs']['csrf_except_ajax'][] = (string) $action;
 }
 
 /*
@@ -1964,7 +1971,7 @@ function __wprs_describe() {
 	}
 	$routes = array();
 	foreach ( $s['routes'] as $r ) {
-		$routes[] = array( 'namespace' => $r['namespace'], 'route' => $r['route'], 'methods' => $r['methods'] );
+		$routes[] = array( 'namespace' => $r['namespace'], 'route' => $r['route'], 'methods' => $r['methods'], 'csrf' => $r['csrf'] ?? true );
 	}
 	$pages = array();
 	foreach ( $s['admin_pages'] as $p ) {
@@ -1980,7 +1987,8 @@ function __wprs_describe() {
 		'post_types'  => $s['post_types'],
 		'taxonomies'  => $s['taxonomies'],
 		'admin_pages' => $pages,
-		'pages'       => array_map( function ( $path ) use ( $s ) { return array( 'path' => $path, 'methods' => $s['public_pages'][ $path ]['methods'] ); }, array_keys( $s['public_pages'] ) ),
+		'pages'       => array_map( function ( $path ) use ( $s ) { return array( 'path' => $path, 'methods' => $s['public_pages'][ $path ]['methods'], 'csrf' => $s['public_pages'][ $path ]['csrf'] ?? true ); }, array_keys( $s['public_pages'] ) ),
+		'csrf_except_ajax' => array_values( array_unique( $s['csrf_except_ajax'] ?? array() ) ),
 		'ai_tools'    => array_map( function ( $name ) use ( $s ) { $t = $s['ai_tools'][ $name ]; unset( $t['cb'] ); $t['name'] = $name; return $t; }, array_keys( $s['ai_tools'] ) ),
 		'meta_boxes'  => array_values( array_map( function ( $b ) { $b['render'] = ! empty( $b['cb'] ); unset( $b['cb'], $b['cb_args'] ); return $b; }, $s['meta_boxes'] ) ),
 		'meta'        => $s['meta'],

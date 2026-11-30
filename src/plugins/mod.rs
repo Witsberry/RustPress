@@ -103,6 +103,13 @@ pub struct RouteDecl {
     pub route: String,
     #[serde(default)]
     pub methods: Vec<String>,
+    /// false: accept requests from other sites carrying the visitor's cookies (see csrf.rs).
+    #[serde(default = "yes")]
+    pub csrf: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -171,6 +178,9 @@ pub struct Describe {
     /// Scripts and styles added on every page of the places they name.
     #[serde(default)]
     pub assets: Vec<crate::assets::Asset>,
+    /// admin-ajax actions (wp_ajax_<action>) that accept requests from other sites.
+    #[serde(default)]
+    pub csrf_except_ajax: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -191,6 +201,9 @@ pub struct PageDecl {
     pub path: String,
     #[serde(default)]
     pub methods: Vec<String>,
+    /// false: accept posts from other sites carrying the visitor's cookies (see csrf.rs).
+    #[serde(default = "yes")]
+    pub csrf: bool,
 }
 
 /// Addresses that belong to the core; plugins can't take them over.
@@ -670,7 +683,17 @@ fn register(app: &App, slug: &str, d: Describe) {
             crate::logs::warning(&format!("plugin:{slug}"), &format!("public address “{path}” is already taken by {}; ignored", other.source));
             continue;
         }
-        reg.pages.push(crate::app::PluginPage { path, methods: if pg.methods.is_empty() { vec!["GET".into()] } else { pg.methods.iter().map(|m| m.to_uppercase()).collect() }, source: slug.into() });
+        reg.pages.push(crate::app::PluginPage { path, methods: if pg.methods.is_empty() { vec!["GET".into()] } else { pg.methods.iter().map(|m| m.to_uppercase()).collect() }, source: slug.into(), csrf: pg.csrf });
+    }
+    // Only actions this plugin answers (wp_ajax_<action> / wp_ajax_nopriv_<action>) can be exempted.
+    for a in d.csrf_except_ajax {
+        let own = d.actions.iter().any(|h| h.hook == format!("wp_ajax_{a}") || h.hook == format!("wp_ajax_nopriv_{a}"));
+        if own && !a.is_empty() {
+            reg.csrf_except_ajax.retain(|(x, _)| *x != a);
+            reg.csrf_except_ajax.push((a, slug.to_string()));
+        } else {
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("csrf_except_ajax “{a}”: the plugin doesn't answer that action; ignored"));
+        }
     }
     let assets = crate::assets::check(slug, d.assets);
     reg.assets.retain(|a| !(a.source == slug && assets.iter().any(|x| x.handle == a.handle)));
@@ -716,7 +739,7 @@ fn register(app: &App, slug: &str, d: Describe) {
         // Matched against the part of the path after "/<namespace>" only (see rest::route_request),
         // so whatever the route's regex says, it can't match a path outside the plugin's namespace.
         let pattern = Regex::new(&format!("^(?:{})$", route_regex(&route))).ok();
-        reg.routes.push(PluginRoute { namespace: ns, route, methods: if r.methods.is_empty() { vec!["GET".into()] } else { r.methods }, source: slug.into(), pattern });
+        reg.routes.push(PluginRoute { namespace: ns, route, methods: if r.methods.is_empty() { vec!["GET".into()] } else { r.methods }, source: slug.into(), pattern, csrf: r.csrf });
     }
 }
 
@@ -1331,8 +1354,10 @@ fn describe_stamp(info: &PluginInfo) -> String {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
     h.update(env!("CARGO_PKG_VERSION"));
-    for (path, _) in BUNDLED_SDK {
+    // The SDK's contents, not only its names: a changed SDK changes what plugins register.
+    for (path, text) in BUNDLED_SDK {
         h.update(path);
+        h.update(text);
     }
     let mut files: Vec<(String, u64, u128)> = Vec::new();
     let mut stack = vec![info.dir.clone()];
@@ -1403,6 +1428,10 @@ pub fn serve_page(app: &App, req: &crate::http::Req) -> Option<crate::http::Resp
     let page = app.registry.read().pages.iter().find(|p| page_matches(&p.path, &req.path) && p.methods.iter().any(|m| *m == req.method || (req.method == "HEAD" && m == "GET"))).cloned()?;
     if crate::safe_mode::active() {
         return None;
+    }
+    // Changes from other sites carrying the visitor's cookies are refused (csrf.rs).
+    if page.csrf && !crate::csrf::site_exempt(app, &req.path) && !crate::csrf::check_req(app, req) {
+        return Some(crate::csrf::rejected(app, req.header("accept").contains("json") || req.header("content-type").contains("json")));
     }
     crate::hooks::request_init(app, false);
     const PRIVATE: &[&str] = &["authorization", "proxy-authorization", "x-rp-nonce", "x-wp-nonce", "x-wp-rs-token"];

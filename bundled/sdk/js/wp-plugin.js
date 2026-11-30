@@ -45,11 +45,12 @@ module.exports = function createPlugin() {
       shortcodes: Object.keys(state.shortcodes),
       blocks: Object.keys(state.blocks).filter((n) => !state.blockTypes[n]),
       block_types: Object.values(state.blockTypes),
-      routes: state.routes.map((r) => ({ namespace: r.namespace, route: r.route, methods: r.methods })),
+      routes: state.routes.map((r) => ({ namespace: r.namespace, route: r.route, methods: r.methods, csrf: r.csrf !== false })),
       post_types: state.postTypes,
       taxonomies: state.taxonomies,
       admin_pages: Object.values(state.adminPages).map(({ callback, ...p }) => p),
-      pages: Object.entries(state.pages).map(([path, p]) => ({ path, methods: p.methods })),
+      pages: Object.entries(state.pages).map(([path, p]) => ({ path, methods: p.methods, csrf: p.csrf !== false })),
+      csrf_except_ajax: state.csrfExceptAjax || [],
       meta_boxes: Object.values(state.metaBoxes).map(({ callback, ...b }) => Object.assign(b, { render: !!callback })),
       meta: state.meta,
       assets: state.assets,
@@ -172,7 +173,7 @@ module.exports = function createPlugin() {
     },
     registerRestRoute: (namespace, route, opts) => {
       const methods = [].concat(opts.methods || 'GET').flatMap((m) => String(m).split(',')).map((m) => m.trim().toUpperCase());
-      state.routes.push({ namespace: namespace.replace(/^\/|\/$/g, ''), route: '/' + route.replace(/^\//, ''), methods, callback: opts.callback, permission_callback: opts.permission_callback });
+      state.routes.push({ namespace: namespace.replace(/^\/|\/$/g, ''), route: '/' + route.replace(/^\//, ''), methods, callback: opts.callback, permission_callback: opts.permission_callback, csrf: opts.csrf !== false });
     },
     registerPostType: (name, args = {}) => state.postTypes.push(Object.assign({ name, label: name[0].toUpperCase() + name.slice(1) + 's', public: true }, args)),
     registerTaxonomy: (name, objectTypes, args = {}) => state.taxonomies.push(Object.assign({ name, label: name, object_types: [].concat(objectTypes) }, args)),
@@ -259,7 +260,10 @@ module.exports = function createPlugin() {
     currentUserCan: async (cap, objectId = 0) => { const r = await host({ op: 'user_can', user_id: ((ctx && ctx.user) || {}).id || 0, cap, object_id: objectId }); return !!(r && r.value); },
     http: async (method, url, o = {}) => host({ op: 'http', method, url, headers: o.headers || {}, body: o.body === undefined ? null : o.body, timeout: o.timeout || 15 }),
     registerAiTool: (name, o, callback) => { state.aiTools[name] = { description: o.description || '', inputSchema: o.inputSchema || { type: 'object', properties: {} }, risk: o.risk || 'ask', ability: o.ability || 'content', callback }; },
-    registerPage: (path, callback, methods = ['GET']) => { state.pages['/' + String(path).replace(/^\//, '')] = { callback, methods: [].concat(methods).map((m) => String(m).toUpperCase()) }; },
+    // registerPage(path, cb, ['POST'], {csrf: false}) accepts posts from other sites carrying the
+    // visitor's cookies (a payment page posting back); webhooks from servers need nothing.
+    registerPage: (path, callback, methods = ['GET'], o = {}) => { state.pages['/' + String(path).replace(/^\//, '')] = { callback, methods: [].concat(methods).map((m) => String(m).toUpperCase()), csrf: o.csrf !== false }; },
+    csrfExceptAjax: (action) => { (state.csrfExceptAjax = state.csrfExceptAjax || []).push(String(action)); },
     onActivate: (cb) => state.activate.push(cb),
     onDeactivate: (cb) => state.deactivate.push(cb),
     response: (data, status = 200, headers = {}) => ({ __response: true, data, status, headers }),

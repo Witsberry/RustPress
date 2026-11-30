@@ -119,6 +119,7 @@ pub struct PluginRoute {
     pub source: String,
     #[serde(skip)]
     pub pattern: Option<regex::Regex>,
+    pub csrf: bool,
 }
 
 /// A public address a plugin answers at the site root (`/sitemap.xml`, `/feeds/{name}.json`).
@@ -127,6 +128,7 @@ pub struct PluginPage {
     pub path: String,
     pub methods: Vec<String>,
     pub source: String,
+    pub csrf: bool,
 }
 
 /// A tool a plugin offers the site's AI agents and MCP clients (`my_shop__create_product`).
@@ -159,6 +161,8 @@ pub struct Registry {
     pub shortcodes: HashMap<String, Callback>,
     pub blocks: HashMap<String, Callback>,
     pub block_types: Vec<crate::blocks::BlockType>,
+    /// admin-ajax actions exempt from the CSRF check: (action, plugin).
+    pub csrf_except_ajax: Vec<(String, String)>,
     pub admin_pages: Vec<AdminPage>,
     pub routes: Vec<PluginRoute>,
 }
@@ -202,6 +206,7 @@ impl Registry {
         self.shortcodes.retain(|_, c| !matches!(c, Callback::Plugin(s) if s == source));
         self.blocks.retain(|_, c| !matches!(c, Callback::Plugin(s) if s == source));
         self.block_types.retain(|b| b.source != source);
+        self.csrf_except_ajax.retain(|(_, s)| s != source);
         self.admin_pages.retain(|p| p.source != source);
         self.routes.retain(|r| r.source != source);
         self.pages.retain(|r| r.source != source);

@@ -211,6 +211,15 @@ are made for the request's user and session, last 12–24 hours, and are namespa
 they never match the core's or another plugin's. admin-ajax passes `_wpnonce` / `_ajax_nonce`
 through to `wp_ajax_*` handlers for checking.
 
+CSRF: requests that change something (POST, PUT, PATCH, DELETE) to a plugin's public address,
+admin-ajax action or REST route, and to the comment form, are refused with 419 when they carry
+cookies and the browser doesn't show they came from this site (`Sec-Fetch-Site: same-origin`, or
+an `Origin`/`Referer` with this host), unless they carry a valid token (`X-CSRF-Token` header or
+`_rp_csrf` field, from `GET /rp-csrf`, matching its signed `csrftoken` cookie). Requests without
+cookies (webhooks, application passwords) pass. Exceptions: `"csrf": false` on a page or route,
+`"csrf_except_ajax": ["action"]` (only actions the plugin answers), and Settings › General ›
+"Accept posts from other sites".
+
 `init` and `wp_loaded` (and `admin_init` in the admin) run on every request, as in WordPress,
 except for pages served from the page cache.
 

@@ -1038,7 +1038,7 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
     }
     let section = if file == "options.php" { s.req.param("option_page") } else { file.trim_start_matches("options-").trim_end_matches(".php").to_string() };
     let fields: &[&str] = match section.as_str() {
-        "general" => &["blogname", "blogdescription", "site_icon", "site_logo", "siteurl", "home", "admin_email", "users_can_register", "default_role", "gmt_offset", "date_format", "time_format", "start_of_week"],
+        "general" => &["blogname", "blogdescription", "site_icon", "site_logo", "siteurl", "home", "admin_email", "users_can_register", "default_role", "gmt_offset", "date_format", "time_format", "start_of_week", "rp_csrf_except"],
         "writing" => &["default_category", "default_post_format"],
         "reading" => &["show_on_front", "page_on_front", "page_for_posts", "posts_per_page", "posts_per_rss", "rss_use_excerpt", "blog_public"],
         "discussion" => &["default_comment_status", "default_ping_status", "require_name_email", "comment_registration", "close_comments_for_old_posts", "close_comments_days_old", "thread_comments", "thread_comments_depth", "comment_moderation", "comment_previously_approved", "show_avatars"],
@@ -1064,6 +1064,10 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
                 let v = if choice == "custom" { s.req.post.str("permalink_structure") } else { choice };
                 let v = if v.is_empty() || v.starts_with('/') { v } else { format!("/{v}") };
                 app.update_option(f, &v);
+            } else if *f == "rp_csrf_except" {
+                // Paths only, one per line (a trailing * matches the rest).
+                let v: Vec<String> = s.req.post.str(f).lines().map(|l| l.trim().to_string()).filter(|l| l.starts_with('/') && l.len() <= 200 && !l.contains(char::is_whitespace)).take(50).collect();
+                app.update_option(f, &v.join("\n"));
             } else if *f == "site_icon" || *f == "site_logo" {
                 // An image from the media library (0: none).
                 let id = s.req.post.i64(f).max(0);
@@ -1125,6 +1129,7 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
                     format!("<tr><th>Date Format</th><td>{date_radios}</td></tr>"),
                     format!("<tr><th>Time Format</th><td>{time_radios}</td></tr>"),
                     format!("<tr><th><label for=\"start_of_week\">Week Starts On</label></th><td><select name=\"start_of_week\" id=\"start_of_week\">{days}</select></td></tr>"),
+                    format!("<tr><th><label for=\"rp_csrf_except\">Accept posts from other sites</label></th><td><textarea name=\"rp_csrf_except\" id=\"rp_csrf_except\" rows=\"3\" class=\"large-text code\" placeholder=\"/checkout/return&#10;/webhooks/*\">{}</textarea><p class=\"description\">Forms and requests that change something must come from this site, or they are refused (419 Page Expired), so other sites can't act in your visitors' name. List addresses that must accept them anyway, one per line (<code>*</code> at the end matches the rest), such as a payment page that posts back through the visitor's browser. Webhooks from other servers carry no cookies and need no entry.</p></td></tr>", esc_html(&app.opt("rp_csrf_except"))),
                 ]
                 .concat(),
             )

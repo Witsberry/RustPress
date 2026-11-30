@@ -304,6 +304,16 @@ fn route_request(app: &App, r: &RestReq) -> Result {
         })
         .cloned();
     if let Some(pr) = plugin_route {
+        // Changes from other sites carrying the visitor's cookies are refused (csrf.rs).
+        if pr.csrf && !crate::csrf::site_exempt(app, &format!("/rp-json{route}")) {
+            let hdr = |name: &str| r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).unwrap_or_default();
+            let cookie_hdr = hdr("cookie");
+            let token_cookie = cookie_hdr.split(';').map(str::trim).find_map(|c| c.strip_prefix(&format!("{}=", crate::csrf::COOKIE))).map(String::from);
+            let field = r.s(crate::csrf::FIELD);
+            if !crate::csrf::allowed(app, m, &hdr, token_cookie.as_deref(), field.as_deref()) {
+                return Err(err(419, "rp_csrf", "This request came from another site, or the page is too old. Reload the page and try again."));
+            }
+        }
         // Never hand a plugin the visitor's credentials (session cookie, authorization, nonces).
         const PRIVATE: &[&str] = &["cookie", "authorization", "proxy-authorization", "x-rp-nonce", "x-wp-nonce", "x-wp-rs-token"];
         let headers: Map<String, Value> = r.headers.iter().filter(|(k, _)| !PRIVATE.contains(&k.to_ascii_lowercase().as_str())).map(|(k, v)| (k.clone(), json!(v))).collect();

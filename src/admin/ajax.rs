@@ -217,6 +217,11 @@ pub fn handle(app: &App, req: &Req) -> Resp {
 
 /// Run a plugin's wp_ajax_* action and send back what it printed.
 fn plugin_action(app: &App, req: &Req, hook: &str) -> Resp {
+    let action = req.param("action");
+    let exempt = app.registry.read().csrf_except_ajax.iter().any(|(a, _)| *a == action) || crate::csrf::site_exempt(app, &format!("/rp-admin/admin-ajax.php?action={action}"));
+    if !exempt && !crate::csrf::check_req(app, req) {
+        return crate::csrf::rejected(app, true);
+    }
     // Nonces stay in: the plugin checks its own (check_ajax_referer); they are namespaced to it, so
     // they are no use for anything else.
     let params: serde_json::Map<String, Value> = req.get.0.iter().chain(req.post.0.iter()).map(|(k, v)| (k.clone(), json!(v))).collect();

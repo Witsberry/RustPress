@@ -52,6 +52,8 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     } else if path == crate::routes::CRON || path == "/wp-cron.php" {
         let n = crate::cron::run_due(app);
         Resp::text(200, &format!("{n} event(s) run"))
+    } else if path == "/rp-csrf" {
+        crate::csrf::issue(app, &req)
     } else if path == "/xmlrpc.php" {
         Resp::text(405, "XML-RPC is not supported; use the REST API at /rp-json/.")
     } else {
