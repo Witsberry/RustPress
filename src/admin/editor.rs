@@ -134,6 +134,37 @@ pub fn list(s: &Screen) -> Resp {
             let view = if p.status == "publish" { "View" } else { "Preview" };
             actions.push(format!("<span class=\"view\"><a href=\"{}\">{view}</a></span>", esc_attr(&app.permalink(p))));
         }
+        // post_row_actions / page_row_actions: plugins add links ("Edit with Builder", "Duplicate").
+        let row_hook = if pt.hierarchical { "page_row_actions" } else { "post_row_actions" };
+        if app.hooks.has(row_hook) {
+            let keys = if p.status == "trash" { vec!["untrash", "delete"] } else { vec!["edit", "trash", "view"] };
+            let mut have = serde_json::Map::new();
+            let mut i = 0;
+            for k in keys {
+                if let Some(a) = actions.get(i).filter(|a| a.starts_with(&format!("<span class=\"{k}\">"))) {
+                    have.insert(k.to_string(), json!(a));
+                    i += 1;
+                }
+            }
+            let original = have.clone();
+            let post = json!({"ID": p.id, "post_type": p.post_type, "post_title": p.title, "post_status": p.status, "post_name": p.name, "post_author": p.author});
+            if let serde_json::Value::Object(out) = crate::hooks::apply_filters(app, row_hook, serde_json::Value::Object(have), &[post]) {
+                actions = out
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let html = v.as_str()?;
+                        // The core's own links stay as they are; anything a plugin wrote is cleaned.
+                        if original.get(k).and_then(|o| o.as_str()) == Some(html) {
+                            Some(html.to_string())
+                        } else {
+                            let k: String = k.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
+                            Some(format!("<span class=\"{k}\">{}</span>", util::kses(html)))
+                        }
+                    })
+                    .take(20)
+                    .collect();
+            }
+        }
         let mut cols = String::new();
         for t in &taxes {
             let names: Vec<String> = app.object_terms(p.id, &t.name).iter().map(|x| format!("<a href=\"{}\">{}</a>", esc_attr(&base(&format!("{}={}", if t.name == "category" { "category_name" } else { &t.name }, x.slug))), esc_html(&x.name))).collect();

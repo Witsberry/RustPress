@@ -219,6 +219,21 @@ inputSchema, risk, ability}, cb)`, `rp_register_ai_tool( $name, $args, $cb )`.
 Plugin REST routes are served at `/rp-json/<namespace><route>`; admin pages at
 `/rp-admin/page?page=<slug>`.
 
+Admin pages: `{"slug", "title", "menu_title", "capability", "parent", "top_level", "icon", "position",
+"fullscreen"}`. `top_level: true` makes a menu of its own (at `position`: 2 Dashboard, 5 Posts, 10
+Media, 20 Pages, 25 Comments, 60 Appearance, 65 Plugins, 70 Users, 75 Tools, 80 Settings; default
+after Settings), with itself as the first item. `parent` puts the page under a core menu
+(`options-general.php`, `tools.php`, `themes.php`, `users.php`, `index.php`, `upload.php`,
+`edit.php`, `edit.php?post_type=product`), under another page's slug, or nowhere (`"none"`: reached
+by its address, e.g. from a row link). Empty: under Plugins. `fullscreen: true` renders the page as
+the whole window, without the admin menu and toolbar (page builders); it still gets the admin's
+styles, `rpAdmin` {ajaxUrl, restRoot, restNonce, dashboard} and the plugin's admin assets.
+
+Row links on the content lists: filter `post_row_actions` (`page_row_actions` for hierarchical types)
+gets `{edit, trash, view}` (HTML links) and the post `{ID, post_type, post_title, post_status,
+post_name, post_author}`; return the object with links added or removed. Added links are cleaned
+(no scripts or event handlers).
+
 ## Calling the core
 
 On the front end, `context.query` describes the page being rendered: `url`, `is` (home,

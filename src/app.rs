@@ -103,6 +103,11 @@ pub struct AdminPage {
     pub title: String,
     pub menu_title: String,
     pub capability: String,
+    pub parent: String,
+    pub top_level: bool,
+    pub icon: String,
+    pub position: Option<f64>,
+    pub fullscreen: bool,
     pub source: String,
 }
 

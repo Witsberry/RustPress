@@ -168,12 +168,14 @@ struct MenuItem {
     icon: &'static str,
     subs: Vec<(String, String)>,
     badge: i64,
+    /// WordPress menu position (2 Dashboard … 80 Settings).
+    pos: f64,
 }
 
 fn menu(s: &Screen) -> Vec<MenuItem> {
     let app = s.app;
     let mut m = Vec::new();
-    let item = |title: &str, file: &str, icon: &'static str, subs: Vec<(String, String)>| MenuItem { title: title.into(), url: s.url(file), icon, subs, badge: 0 };
+    let item = |title: &str, file: &str, icon: &'static str, subs: Vec<(String, String)>| MenuItem { title: title.into(), url: s.url(file), icon, subs, badge: 0, pos: 0.0 };
     if s.can("edit_posts") {
         if s.can("manage_options") {
             let mut d = item("Dashboard", "index.php", "dashboard", vec![("Home".into(), s.url("index.php")), ("Updates".into(), s.url("update-core.php"))]);
@@ -184,8 +186,8 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         }
     }
     for pt in app.registry.read().post_types.iter().filter(|p| p.show_ui && p.name != "attachment") {
-        let cap = if pt.name == "page" { "edit_pages" } else { "edit_posts" };
-        if !s.can(cap) {
+        // Content types with their own capabilities (capability_type) show for roles that have them.
+        if !s.can(&format!("edit_{}", app.cap_plural(&pt.name))) {
             continue;
         }
         let q = if pt.name == "post" { String::new() } else { format!("?post_type={}", pt.name) };
@@ -199,7 +201,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
             "page" => "page",
             _ => "folder",
         };
-        m.push(MenuItem { title: pt.label.clone(), url: s.url(&format!("edit.php{q}")), icon, subs, badge: 0 });
+        m.push(MenuItem { title: pt.label.clone(), url: s.url(&format!("edit.php{q}")), icon, subs, badge: 0, pos: 0.0 });
         if pt.name == "post" && s.can("upload_files") {
             m.push(item("Media", "upload.php", "media", vec![("Library".into(), s.url("upload.php")), ("Add New Media File".into(), s.url("media-new.php"))]));
         }
@@ -227,11 +229,6 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
                 subs.push(("Plugin File Editor".to_string(), s.url("plugin-editor.php")));
             }
         }
-        for p in app.registry.read().admin_pages.iter() {
-            if s.can(&p.capability) {
-                subs.push((p.menu_title.clone(), s.url(&format!("admin.php?page={}", p.slug))));
-            }
-        }
         m.push(item("Plugins", "plugins.php", "plugins", subs));
     }
     if s.can("list_users") {
@@ -248,7 +245,61 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
             ["General", "Writing", "Reading", "Discussion", "Media", "Permalinks", "Speed", "Email", "Headless"].iter().map(|n| (n.to_string(), s.url(&format!("options-{}.php", match *n { "Permalinks" => "permalink".to_string(), "Email" => "mail".to_string(), _ => n.to_lowercase() })))).collect(),
         ));
     }
+    // WordPress's positions for the core menus; content types keep their place after Pages.
+    let mut after_pages = 20.0;
+    for it in m.iter_mut() {
+        it.pos = match it.title.as_str() {
+            "Dashboard" => 2.0,
+            "Posts" => 5.0,
+            "Media" => 10.0,
+            "Pages" => 20.0,
+            "Comments" => 25.0,
+            "AI" => 58.0,
+            "Appearance" => 60.0,
+            "Plugins" => 65.0,
+            "Users" | "Profile" => 70.0,
+            "Tools" => 75.0,
+            "Settings" => 80.0,
+            _ => {
+                after_pages += 0.01;
+                after_pages
+            }
+        };
+    }
+    plugin_menus(s, &mut m);
+    m.sort_by(|a, b| a.pos.total_cmp(&b.pos));
     m
+}
+
+/// Plugin admin pages: menus of their own (add_menu_page), items under a core menu or another
+/// plugin's menu (add_submenu_page, add_options_page…), or under Plugins.
+fn plugin_menus(s: &Screen, m: &mut Vec<MenuItem>) {
+    let pages: Vec<crate::app::AdminPage> = s.app.registry.read().admin_pages.iter().filter(|p| s.can(&p.capability)).cloned().collect();
+    let link = |slug: &str| s.url(&format!("admin.php?page={slug}"));
+    for p in pages.iter().filter(|p| p.top_level) {
+        m.push(MenuItem { title: p.menu_title.clone(), url: link(&p.slug), icon: icons::known(&p.icon).unwrap_or("plugins"), subs: vec![(p.menu_title.clone(), link(&p.slug))], badge: 0, pos: p.position.unwrap_or(99.0) });
+    }
+    // parent "none": reachable by its address only (a builder opened from "Edit with …" links).
+    for p in pages.iter().filter(|p| !p.top_level && p.parent != "none") {
+        let target = if p.parent.is_empty() {
+            s.url("plugins.php")
+        } else if p.parent.contains(".php") {
+            s.url(&p.parent)
+        } else {
+            link(&p.parent)
+        };
+        let entry = (p.menu_title.clone(), link(&p.slug));
+        match m.iter_mut().find(|g| g.url == target) {
+            Some(g) => {
+                if g.subs.is_empty() {
+                    g.subs.push((g.title.clone(), g.url.clone()));
+                }
+                g.subs.push(entry);
+            }
+            // The menu it belongs to isn't shown to this user: its own entry.
+            None => m.push(MenuItem { title: p.menu_title.clone(), url: link(&p.slug), icon: icons::known(&p.icon).unwrap_or("plugins"), subs: vec![], badge: 0, pos: p.position.unwrap_or(99.0) }),
+        }
+    }
 }
 
 /// A URL as (path, query pairs), without scheme and host.
@@ -329,6 +380,29 @@ fn menu_current(items: &[MenuItem], current: &str, parent: &str) -> (Option<usiz
         }
     }
     (best.map(|(_, g)| g), None)
+}
+
+/// A whole-window admin screen for a plugin (page builders): the admin's styles, scripts and API
+/// settings and the plugin's assets, but no menu or toolbar (rpAdmin.dashboard links back).
+pub fn bare_page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
+    let app = s.app;
+    crate::assets::collect(app, "admin", &[json!(active)]);
+    let head_assets = crate::assets::print(app, false);
+    let html = format!(
+        r#"<!DOCTYPE html><html lang="en-US"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} &lsaquo; {site} &#8212; {PRODUCT}</title>{fav}<style>{CSS}body.rp-fullscreen{{margin:0;padding:0;min-height:100vh}}</style><script>var wpApiSettings={api};var rpAdmin={admin};var ajaxurl={ajax};</script><script defer src="{admin_js}"></script><script defer src="{alpine}"></script>{head_assets}{admin_head}</head>
+<body class="wp-admin rp-fullscreen">{body}{footer}</body></html>"#,
+        title = esc_html(title),
+        site = esc_html(&app.blogname()),
+        fav = crate::brand::favicon_link(),
+        api = json!({"root": app.rest_url("/"), "nonce": s.nonce("wp_rest"), "versionString": "wp/v2/"}).to_string().replace("</", "<\\/"),
+        admin = json!({"ajaxUrl": s.url("admin-ajax.php"), "restRoot": app.rest_url("/"), "restNonce": s.nonce("wp_rest"), "dashboard": s.url("")}).to_string().replace("</", "<\\/"),
+        ajax = json!(s.url("admin-ajax.php")),
+        admin_js = esc_attr(&format!("{}?ver={}", s.url("js/admin.js"), asset_ver())),
+        alpine = esc_attr(&format!("{}?ver={}", s.url("js/alpine.min.js"), asset_ver())),
+        admin_head = hooks::do_action(app, "admin_head", &[]),
+        footer = format!("{}{}", hooks::do_action(app, "admin_footer", &[]), crate::assets::print(app, true)),
+    );
+    Resp::html(html).header("Cache-Control", "no-store, private")
 }
 
 /// The admin page frame: toolbar, menu, notices and content.
@@ -788,7 +862,7 @@ mod menu_tests {
     use super::{menu_current, MenuItem};
 
     fn item(url: &str, subs: &[&str]) -> MenuItem {
-        MenuItem { title: String::new(), url: format!("http://x/rp-admin/{url}"), icon: "", subs: subs.iter().map(|s| (String::new(), format!("http://x/rp-admin/{s}"))).collect(), badge: 0 }
+        MenuItem { title: String::new(), url: format!("http://x/rp-admin/{url}"), icon: "", subs: subs.iter().map(|s| (String::new(), format!("http://x/rp-admin/{s}"))).collect(), badge: 0, pos: 0.0 }
     }
 
     #[test]

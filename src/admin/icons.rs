@@ -39,6 +39,12 @@ fn paths(name: &str) -> &'static str {
     }
 }
 
+/// The icon's name if the admin has it (plugin menus and blocks name one).
+pub fn known(name: &str) -> Option<&'static str> {
+    const NAMES: &[&str] = &["home", "dashboard", "post", "edit", "media", "image", "page", "file", "folder", "comments", "appearance", "plugins", "users", "user", "tools", "settings", "ai", "plus", "pencil", "search", "menu", "list", "quote", "code", "shortcode", "html", "clock"];
+    NAMES.iter().find(|n| **n == name).copied()
+}
+
 /// An inline SVG icon of `size` pixels.
 pub fn svg(name: &str, size: u32) -> String {
     format!(

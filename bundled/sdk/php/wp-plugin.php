@@ -614,18 +614,65 @@ function __wprs_rel_src( $src ) {
 	return $src;
 }
 
+function __wprs_admin_page( $page_title, $menu_title, $capability, $menu_slug, $callback, $extra ) {
+	$GLOBALS['__wprs']['admin_pages'][ $menu_slug ] = array_merge(
+		array( 'slug' => $menu_slug, 'title' => $page_title, 'menu_title' => $menu_title, 'capability' => $capability, 'cb' => $callback, 'parent' => '', 'top_level' => false, 'icon' => '', 'position' => null, 'fullscreen' => false ),
+		$extra
+	);
+}
+/** A menu of its own; add_submenu_page( $menu_slug, … ) adds its sub-items. */
 function add_menu_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '', $icon = '', $position = null ) {
-	$GLOBALS['__wprs']['admin_pages'][ $menu_slug ] = array( 'slug' => $menu_slug, 'title' => $page_title, 'menu_title' => $menu_title, 'capability' => $capability, 'cb' => $callback );
+	$icon = is_string( $icon ) ? preg_replace( '/^dashicons-/', '', $icon ) : '';
+	__wprs_admin_page( $page_title, $menu_title, $capability, $menu_slug, $callback, array( 'top_level' => true, 'icon' => $icon, 'position' => is_numeric( $position ) ? (float) $position : null ) );
 	return 'toplevel_page_' . $menu_slug;
 }
-function add_submenu_page( $parent, $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
-	return add_menu_page( $page_title, $menu_title, $capability, $menu_slug, $callback );
+/** Under a core menu ('options-general.php', 'edit.php?post_type=product'…), a plugin menu's slug, or null (no menu entry). */
+function add_submenu_page( $parent, $page_title, $menu_title, $capability, $menu_slug, $callback = '', $position = null ) {
+	$existing = $GLOBALS['__wprs']['admin_pages'][ $menu_slug ] ?? null;
+	if ( $existing && $existing['top_level'] && $parent === $menu_slug ) {
+		// WordPress's way to name a menu's first item: the top-level page stays as it is.
+		if ( $callback ) {
+			$GLOBALS['__wprs']['admin_pages'][ $menu_slug ]['cb'] = $callback;
+		}
+		return $parent . '_page_' . $menu_slug;
+	}
+	__wprs_admin_page( $page_title, $menu_title, $capability, $menu_slug, $callback, array( 'parent' => ( null === $parent || '' === $parent ) ? 'none' : (string) $parent ) );
+	return $parent . '_page_' . $menu_slug;
 }
 function add_options_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
-	return add_menu_page( $page_title, $menu_title, $capability, $menu_slug, $callback );
+	return add_submenu_page( 'options-general.php', $page_title, $menu_title, $capability, $menu_slug, $callback );
 }
 function add_management_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
-	return add_menu_page( $page_title, $menu_title, $capability, $menu_slug, $callback );
+	return add_submenu_page( 'tools.php', $page_title, $menu_title, $capability, $menu_slug, $callback );
+}
+function add_theme_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
+	return add_submenu_page( 'themes.php', $page_title, $menu_title, $capability, $menu_slug, $callback );
+}
+function add_users_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
+	return add_submenu_page( 'users.php', $page_title, $menu_title, $capability, $menu_slug, $callback );
+}
+function add_dashboard_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
+	return add_submenu_page( 'index.php', $page_title, $menu_title, $capability, $menu_slug, $callback );
+}
+function add_posts_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
+	return add_submenu_page( 'edit.php', $page_title, $menu_title, $capability, $menu_slug, $callback );
+}
+function add_pages_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
+	return add_submenu_page( 'edit.php?post_type=page', $page_title, $menu_title, $capability, $menu_slug, $callback );
+}
+function add_media_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
+	return add_submenu_page( 'upload.php', $page_title, $menu_title, $capability, $menu_slug, $callback );
+}
+function add_comments_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
+	return add_submenu_page( 'edit-comments.php', $page_title, $menu_title, $capability, $menu_slug, $callback );
+}
+function add_plugins_page( $page_title, $menu_title, $capability, $menu_slug, $callback = '' ) {
+	return add_submenu_page( 'plugins.php', $page_title, $menu_title, $capability, $menu_slug, $callback );
+}
+/** A whole-window screen without the admin menu (page builders); $parent as add_submenu_page (null: no menu entry). */
+function rp_add_fullscreen_page( $page_title, $capability, $menu_slug, $callback, $parent = null, $menu_title = '' ) {
+	add_submenu_page( $parent, $page_title, $menu_title ? $menu_title : $page_title, $capability, $menu_slug, $callback );
+	$GLOBALS['__wprs']['admin_pages'][ $menu_slug ]['fullscreen'] = true;
 }
 
 function register_activation_hook( $file, $callback ) {
@@ -1334,7 +1381,7 @@ function __wprs_describe() {
 	}
 	$pages = array();
 	foreach ( $s['admin_pages'] as $p ) {
-		$pages[] = array( 'slug' => $p['slug'], 'title' => $p['title'], 'menu_title' => $p['menu_title'], 'capability' => $p['capability'] );
+		$pages[] = array( 'slug' => $p['slug'], 'title' => $p['title'], 'menu_title' => $p['menu_title'], 'capability' => $p['capability'], 'parent' => $p['parent'] ?? '', 'top_level' => ! empty( $p['top_level'] ), 'icon' => $p['icon'] ?? '', 'position' => $p['position'] ?? null, 'fullscreen' => ! empty( $p['fullscreen'] ) );
 	}
 	return array(
 		'filters'     => array_values( $filters ),

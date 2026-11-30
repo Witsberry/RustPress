@@ -1003,6 +1003,9 @@ pub fn plugin_page(s: &Screen) -> Resp {
     };
     // Forms printed by the plugin get a nonce so the core can check them.
     let html = html.replace("</form>", &format!("{}</form>", s.nonce_field(&format!("plugin-page_{slug}"))));
+    if p.fullscreen {
+        return super::bare_page(s, &p.title, &format!("admin.php?page={slug}"), &html);
+    }
     page(s, &p.title, &format!("admin.php?page={slug}"), &html)
 }
 

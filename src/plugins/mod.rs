@@ -114,6 +114,24 @@ pub struct AdminPageDecl {
     pub menu_title: String,
     #[serde(default)]
     pub capability: String,
+    /// Where the page sits in the admin menu: a core screen ("options-general.php", "tools.php",
+    /// "themes.php", "users.php", "index.php", "upload.php", "edit.php?post_type=product") or
+    /// another plugin page's slug (its submenu), or "none" (no menu entry). Empty: under Plugins,
+    /// unless `top_level`.
+    #[serde(default)]
+    pub parent: String,
+    /// A menu of its own (add_menu_page); pages naming it as parent become its sub-items.
+    #[serde(default)]
+    pub top_level: bool,
+    #[serde(default)]
+    pub icon: String,
+    /// WordPress menu positions: 2 Dashboard, 5 Posts, 10 Media, 20 Pages, 25 Comments,
+    /// 60 Appearance, 65 Plugins, 70 Users, 75 Tools, 80 Settings (default: after Settings).
+    #[serde(default)]
+    pub position: Option<f64>,
+    /// The whole window, without the admin menu and toolbar (page builders, full-screen apps).
+    #[serde(default)]
+    pub fullscreen: bool,
 }
 
 /// What a plugin tells the core it wants, in answer to `describe`.
@@ -632,6 +650,11 @@ fn register(app: &App, slug: &str, d: Describe) {
             title: if p.title.is_empty() { p.slug.clone() } else { p.title.clone() },
             menu_title: if p.menu_title.is_empty() { if p.title.is_empty() { p.slug.clone() } else { p.title.clone() } } else { p.menu_title },
             capability: if p.capability.is_empty() { "manage_options".into() } else { p.capability },
+            parent: p.parent.chars().filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '"' | '\'' | ' ')).take(120).collect(),
+            top_level: p.top_level,
+            icon: p.icon.chars().filter(|c| c.is_ascii_lowercase() || *c == '-').take(30).collect(),
+            position: p.position.filter(|x| x.is_finite()),
+            fullscreen: p.fullscreen,
             slug: p.slug,
             source: slug.into(),
         });

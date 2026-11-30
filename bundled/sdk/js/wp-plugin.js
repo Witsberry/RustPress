@@ -48,7 +48,7 @@ module.exports = function createPlugin() {
       routes: state.routes.map((r) => ({ namespace: r.namespace, route: r.route, methods: r.methods })),
       post_types: state.postTypes,
       taxonomies: state.taxonomies,
-      admin_pages: Object.values(state.adminPages).map(({ slug, title, menu_title, capability }) => ({ slug, title, menu_title, capability })),
+      admin_pages: Object.values(state.adminPages).map(({ callback, ...p }) => p),
       pages: Object.entries(state.pages).map(([path, p]) => ({ path, methods: p.methods })),
       meta_boxes: Object.values(state.metaBoxes).map(({ callback, ...b }) => Object.assign(b, { render: !!callback })),
       meta: state.meta,
@@ -150,6 +150,14 @@ module.exports = function createPlugin() {
     }
   }
 
+  // menuPage(slug, title, cb, 'manage_options') goes under Plugins; with options:
+  // {capability, menuTitle, parent: 'options-general.php' | 'edit.php?post_type=product' | 'my-shop' | 'none',
+  //  topLevel: true, icon, position, fullscreen: true}.
+  function menuPage(slug, title, callback, opts = 'manage_options') {
+    const o = typeof opts === 'string' ? { capability: opts } : (opts || {});
+    state.adminPages[slug] = { slug, title, menu_title: o.menuTitle || title, capability: o.capability || 'manage_options', parent: o.parent || '', top_level: !!o.topLevel, icon: o.icon || '', position: typeof o.position === 'number' ? o.position : null, fullscreen: !!o.fullscreen, callback };
+  }
+
   return {
     addFilter: add('filter'),
     addAction: add('action'),
@@ -168,7 +176,11 @@ module.exports = function createPlugin() {
     },
     registerPostType: (name, args = {}) => state.postTypes.push(Object.assign({ name, label: name[0].toUpperCase() + name.slice(1) + 's', public: true }, args)),
     registerTaxonomy: (name, objectTypes, args = {}) => state.taxonomies.push(Object.assign({ name, label: name, object_types: [].concat(objectTypes) }, args)),
-    addMenuPage: (slug, title, callback, capability = 'manage_options') => { state.adminPages[slug] = { slug, title, menu_title: title, capability, callback }; },
+    addMenuPage: menuPage,
+    addSubmenuPage: (parent, slug, title, callback, opts = 'manage_options') => {
+      const o = typeof opts === 'string' ? { capability: opts } : (opts || {});
+      menuPage(slug, title, callback, Object.assign({}, o, { parent: parent || 'none', topLevel: false }));
+    },
     // A public address at the site root: registerPage('/sitemap.xml', (req) => ({ status: 200, body, headers: { 'Content-Type': 'application/xml' } })).
     // {name} matches one path segment, a trailing * the rest; return HTML or { status, body, headers }.
     // A tool for the site's AI agents and MCP clients. risk: 'read' (looks only), 'draft' (creates
