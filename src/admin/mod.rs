@@ -161,6 +161,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "ai/changes" => crate::ai::admin::changes_screen(&s),
         "ai/skills" => crate::ai::admin::skills_screen(&s),
         "ai/connections" => crate::ai::connections::screen(&s),
+        "ai/tools" => crate::ai::admin::external_tools_screen(&s),
         "ai/preview" => crate::ai::admin::preview(&s),
         "install.php" => Resp::redirect(&s.url("")),
         _ => crate::login::die(app, "Not found", "<p>This admin screen does not exist.</p>", 404),
@@ -222,7 +223,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         m.push(item("Appearance", "themes.php", "appearance", vec![("Themes".into(), s.url("themes.php")), ("Theme Options".into(), s.url("theme-options.php")), ("Add New Theme".into(), s.url("theme-install.php")), ("Theme File Editor".into(), s.url("theme-editor.php")), ("Menus".into(), s.url("nav-menus.php")), ("Widgets".into(), s.url("widgets.php"))]));
     }
     if s.can("manage_options") {
-        let mut ai_item = item("AI", "ai", "ai", vec![("Chat".into(), s.url("ai")), ("Agents".into(), s.url("ai/agents")), ("Skills".into(), s.url("ai/skills")), ("Changes".into(), s.url("ai/changes")), ("Connections".into(), s.url("ai/connections"))]);
+        let mut ai_item = item("AI", "ai", "ai", vec![("Chat".into(), s.url("ai")), ("Agents".into(), s.url("ai/agents")), ("Skills".into(), s.url("ai/skills")), ("Changes".into(), s.url("ai/changes")), ("External tools".into(), s.url("ai/tools")), ("Connections".into(), s.url("ai/connections"))]);
         // Changes waiting for approval plus chats with replies the owner hasn't read.
         ai_item.badge = (crate::ai::changes::pending_count(app) + crate::ai::agent::unread_chats(app, crate::app::current_user_id())) as i64;
         m.push(ai_item);

@@ -660,9 +660,15 @@ pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
 /// connection (redirects included) resolves its host, so DNS tricks can't reach the server's
 /// own network.
 pub fn public_http(timeout_secs: u64) -> ureq::Agent {
+    public_http_with(timeout_secs, 5)
+}
+
+/// The same, following at most `redirects` redirects (0 for calls that carry credentials, so a
+/// redirect can't hand them to another host).
+pub fn public_http_with(timeout_secs: u64, redirects: u32) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(timeout_secs))
-        .redirects(5)
+        .redirects(redirects)
         .resolver(|addr: &str| -> std::io::Result<Vec<std::net::SocketAddr>> {
             use std::net::ToSocketAddrs;
             let all: Vec<std::net::SocketAddr> = addr.to_socket_addrs()?.collect();

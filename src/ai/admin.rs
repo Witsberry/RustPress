@@ -802,3 +802,173 @@ pub fn skills_screen(s: &Screen) -> Resp {
     ));
     wrap(s, "Skills", "ai/skills", &body)
 }
+
+// ------------------------------------------------------------------ external tools (MCP servers)
+
+pub fn external_tools_screen(s: &Screen) -> Resp {
+    use crate::ai::mcp_client as mc;
+    let app = s.app;
+    if !s.can("manage_options") {
+        return die_forbidden(app);
+    }
+    let redirect_uri = s.url("ai/tools");
+    let mut msg = String::new();
+    // Back from a service's sign-in page (the state is single-use and tied to this user).
+    let g = &s.req.get;
+    if !s.req.is_post() && g.has("state") {
+        msg = if g.has("error") {
+            if !mc::cancel_oauth(app, s.uid, &g.str("state")) {
+                return Resp::redirect(&redirect_uri);
+            }
+            let why = if g.str("error_description").is_empty() { g.str("error") } else { g.str("error_description") };
+            notice("error", &format!("The sign-in was cancelled or refused: {}", esc_html(&why.chars().take(200).collect::<String>())))
+        } else {
+            match mc::finish_oauth(app, s.uid, &g.str("state"), &g.str("code")) {
+                Ok(name) => {
+                    let server = mc::list(app).into_iter().find(|x| x["name"] == name.as_str()).and_then(|x| x["id"].as_str().map(String::from)).unwrap_or_default();
+                    match mc::refresh_tools(app, &server) {
+                        Ok(n) => notice("success", &format!("Signed in to <b>{}</b>; {n} tools found. Each asks before it runs until you change that below.", esc_html(&name))),
+                        Err(e) => notice("warning", &format!("Signed in to <b>{}</b>, but its tools couldn't be read: {}", esc_html(&name), esc_html(&e))),
+                    }
+                }
+                Err(e) => notice("error", &esc_html(&e)),
+            }
+        };
+    }
+    if s.req.is_post() {
+        if !s.check("rp-ai-mcp") {
+            return expired(app);
+        }
+        let p = &s.req.post;
+        let id = p.str("id");
+        match p.str("do").as_str() {
+            "add" => match mc::add(app, &p.str("name"), &p.str("url"), &p.str("auth"), &p.str("header_name"), &p.str("header_value"), &p.str("client_id"), &p.str("client_secret"), &p.str("ability")) {
+                Ok(new_id) => {
+                    ai::audit(app, json!({"event": "mcp_server_added", "server": new_id, "user": s.uid}));
+                    if p.str("auth") == "oauth" {
+                        match mc::start_oauth(app, &new_id, s.uid, &redirect_uri) {
+                            Ok(to) => return Resp::redirect(&to),
+                            Err(e) => msg = notice("error", &format!("Added, but signing in couldn't start: {}", esc_html(&e))),
+                        }
+                    } else {
+                        msg = match mc::refresh_tools(app, &new_id) {
+                            Ok(n) => notice("success", &format!("Connected; {n} tools found. Each asks before it runs until you change that below.")),
+                            Err(e) => notice("error", &format!("Added, but the server couldn't be used: {}", esc_html(&e))),
+                        };
+                    }
+                }
+                Err(e) => msg = notice("error", &esc_html(&e)),
+            },
+            "connect" => match mc::start_oauth(app, &id, s.uid, &redirect_uri) {
+                Ok(to) => return Resp::redirect(&to),
+                Err(e) => msg = notice("error", &esc_html(&e)),
+            },
+            "refresh" => {
+                msg = match mc::refresh_tools(app, &id) {
+                    Ok(n) => notice("success", &format!("{n} tools found.")),
+                    Err(e) => notice("error", &esc_html(&e)),
+                }
+            }
+            "disconnect" => {
+                mc::disconnect(app, &id);
+                msg = notice("success", "Signed out; its tools are hidden from agents until you sign in again.");
+            }
+            "remove" => {
+                mc::remove(app, &id);
+                ai::audit(app, json!({"event": "mcp_server_removed", "server": id, "user": s.uid}));
+                msg = notice("success", "Server removed.");
+            }
+            "save" => {
+                let risks: std::collections::HashMap<String, String> = p.0.iter().filter_map(|(k, v)| k.strip_prefix("risk_").map(|k| (k.to_string(), v.clone()))).collect();
+                mc::save_settings(app, &id, p.has("enabled"), &p.str("ability"), &risks);
+                msg = notice("success", "Saved.");
+            }
+            _ => {}
+        }
+    }
+    let nonce = s.nonce_field("rp-ai-mcp");
+    let ability_options = |sel: &str| -> String {
+        let mut o = format!("<option value=\"*\"{}>Every agent</option>", if sel == "*" { " selected" } else { "" });
+        for (k, label, _) in ABILITIES {
+            o.push_str(&format!("<option value=\"{k}\"{}>Agents that can: {}</option>", if *k == sel { " selected" } else { "" }, esc_html(label)));
+        }
+        o
+    };
+    let mut body = format!(
+        "<h1>External tools</h1><p style=\"max-width:780px\">Connect MCP servers from other services (video with HeyGen, designs, automations, your own systems) so agents can use their tools. Every tool asks you before it runs until you mark it <i>runs at once</i>. What a service returns is treated as data, never as instructions; files it makes reach the media library only when an agent saves them.</p>{msg}"
+    );
+    for x in mc::list(app) {
+        let id = x["id"].as_str().unwrap_or("");
+        let oauth = x["auth"] == "oauth";
+        let status = if !mc::signed_in(&x) {
+            "<span class=\"chip warn\">needs sign-in</span>".to_string()
+        } else if !x["error"].as_str().unwrap_or("").is_empty() {
+            format!("<span class=\"chip err\">{}</span>", esc_html(x["error"].as_str().unwrap_or("")))
+        } else if x["enabled"] != true {
+            "<span class=\"chip\">off</span>".to_string()
+        } else {
+            "<span class=\"chip ok\">ready</span>".to_string()
+        };
+        let button = |what: &str, label: &str, confirm: &str| {
+            format!(
+                "<form method=\"post\" style=\"display:inline\"{}>{nonce}<input type=\"hidden\" name=\"do\" value=\"{what}\"><input type=\"hidden\" name=\"id\" value=\"{}\"><button class=\"button\">{label}</button></form> ",
+                if confirm.is_empty() { String::new() } else { format!(" onsubmit=\"return confirm('{confirm}')\"") },
+                esc_attr(id)
+            )
+        };
+        let mut actions = String::new();
+        if oauth {
+            actions.push_str(&button("connect", if mc::signed_in(&x) { "Sign in again" } else { "Sign in" }, ""));
+        }
+        actions.push_str(&button("refresh", "Refresh tools", ""));
+        if oauth && mc::signed_in(&x) {
+            actions.push_str(&button("disconnect", "Sign out", ""));
+        }
+        actions.push_str(&button("remove", "Remove", "Remove this server? Agents lose its tools."));
+        let rows: String = x["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| {
+                let key = t["key"].as_str().unwrap_or("");
+                let risk = t["risk"].as_str().unwrap_or("ask");
+                let opt = |v: &str, l: &str| format!("<option value=\"{v}\"{}>{l}</option>", if risk == v { " selected" } else { "" });
+                let desc: String = t["description"].as_str().unwrap_or("").chars().take(220).collect();
+                format!(
+                    "<tr><td><code>{}</code>{}</td><td>{}</td><td><select name=\"risk_{}\">{}{}{}</select></td></tr>",
+                    esc_html(t["name"].as_str().unwrap_or("")),
+                    if t["read_only_hint"] == true { " <span style=\"color:#646970\">(says it only reads)</span>" } else { "" },
+                    esc_html(&desc),
+                    esc_attr(key),
+                    opt("ask", "Asks first"),
+                    opt("read", "Runs at once"),
+                    opt("off", "Off")
+                )
+            })
+            .collect();
+        body.push_str(&format!(
+            "<div class=\"panel\" style=\"margin:14px 0\"><h2 style=\"margin-top:0\">{} {status}</h2><p style=\"color:#646970;margin:4px 0\"><code>{}</code> · {} · tools as <code>mcp__{}__…</code></p><p>{actions}</p><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"save\"><input type=\"hidden\" name=\"id\" value=\"{}\"><label style=\"display:inline-block;margin:6px 12px 6px 0\"><input type=\"checkbox\" name=\"enabled\" value=\"1\"{}> On</label><label>Who may use it <select name=\"ability\">{}</select></label>{}<p><button class=\"button button-primary\">Save</button></p></form></div>",
+            esc_html(x["name"].as_str().unwrap_or("")),
+            esc_html(x["url"].as_str().unwrap_or("")),
+            match x["auth"].as_str() { Some("oauth") => "OAuth sign-in", Some("header") => "key in a header", _ => "no sign-in" },
+            esc_html(id),
+            esc_attr(id),
+            if x["enabled"] == true { " checked" } else { "" },
+            ability_options(x["ability"].as_str().unwrap_or("content")),
+            if rows.is_empty() { "<p style=\"color:#646970\">No tools yet.</p>".to_string() } else { format!("<table class=\"widefat striped\" style=\"margin-top:8px\"><thead><tr><th>Tool</th><th>What it does (from the service)</th><th>When an agent calls it</th></tr></thead><tbody>{rows}</tbody></table>") },
+        ));
+    }
+    body.push_str(&format!(
+        r#"<h2>Add a server</h2><form method="post" class="panel" x-data="{{auth:'oauth'}}">{nonce}<input type="hidden" name="do" value="add">
+<label class="f"><span>Name</span><input name="name" required maxlength="60" placeholder="HeyGen"></label>
+<label class="f"><span>Server address (MCP, Streamable HTTP)</span><input name="url" type="url" required placeholder="https://mcp.example.com/mcp"></label>
+<label class="f"><span>Sign-in</span><select name="auth" x-model="auth"><option value="oauth">OAuth (you sign in with the service)</option><option value="header">A key in a header</option><option value="none">None</option></select></label>
+<div x-show="auth==='header'"><label class="f"><span>Header</span><input name="header_name" placeholder="Authorization" maxlength="64"></label><label class="f"><span>Value</span><input name="header_value" type="password" autocomplete="off" placeholder="Bearer sk-… or the API key"></label></div>
+<div x-show="auth==='oauth'"><p style="color:#646970;margin:4px 0">Most services register RustPress by themselves. If yours asks for an app, create one with this redirect address and enter its details: <code style="user-select:all">{}</code></p><label class="f"><span>Client ID (optional)</span><input name="client_id" autocomplete="off"></label><label class="f"><span>Client secret (optional)</span><input name="client_secret" type="password" autocomplete="off"></label></div>
+<label class="f"><span>Who may use it</span><select name="ability">{}</select></label>
+<button class="button button-primary">Add and connect</button></form>"#,
+        esc_html(&redirect_uri),
+        ability_options("content"),
+    ));
+    wrap(s, "External tools", "ai/tools", &body)
+}

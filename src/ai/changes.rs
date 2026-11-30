@@ -264,6 +264,15 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
             let out = crate::ai::tools::call_plugin_tool(app, slug, tool, &args["args"], user, c["agent"].as_str().unwrap_or(""))?;
             Ok((out.chars().take(4000).collect(), json!({})))
         }
+        "mcp_tool" => {
+            match crate::ai::mcp_client::find(app, args["key"].as_str().unwrap_or(""), None) {
+                Some((srv, t)) if srv["id"] == args["server"] && t["name"] == args["tool"] => {}
+                _ => return Err("That external tool is no longer available (the server was changed or removed).".into()),
+            }
+            crate::app::set_current_user(user);
+            let out = crate::ai::mcp_client::call(app, args["key"].as_str().unwrap_or(""), &args["args"], c["conversation"].as_str().unwrap_or(""))?;
+            Ok((out.chars().take(4000).collect(), json!({})))
+        }
         other => Err(format!("Unknown change kind “{other}”.")),
     })();
     c["decided_by"] = json!(user);
