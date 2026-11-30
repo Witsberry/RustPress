@@ -391,6 +391,18 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     if !allowed {
         return None;
     }
+    // Never hidden files or folders (.env, .git, .htaccess) anywhere.
+    if rel.split('/').any(|seg| seg.starts_with('.')) {
+        return None;
+    }
+    // A plugin's entry file is the code its runtime runs (server-side JavaScript too): not a download.
+    if plugin_file {
+        let mut parts = rel.splitn(3, '/');
+        let (_, slug, inner) = (parts.next(), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        if app.plugins.find(app, slug).is_some_and(|p| p.manifest.entry.as_deref().is_some_and(|e| !e.is_empty() && e.trim_start_matches("./") == inner)) {
+            return None;
+        }
+    }
     let file = app.cfg.content_path().join(rel);
     let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     if ["php", "toml", "sqlite", "db", "json", "wat", "wasm", "py", "rb", "sh", "js"].contains(&ext.as_str()) && !rel.starts_with("uploads/") && !(ext == "js" && (rel.starts_with("themes/") || workspace || plugin_file)) {
