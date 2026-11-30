@@ -217,7 +217,9 @@ pub fn handle(app: &App, req: &Req) -> Resp {
 
 /// Run a plugin's wp_ajax_* action and send back what it printed.
 fn plugin_action(app: &App, req: &Req, hook: &str) -> Resp {
-    let params: serde_json::Map<String, Value> = req.get.0.iter().chain(req.post.0.iter()).filter(|(k, _)| k != "_wpnonce" && k != "_ajax_nonce").map(|(k, v)| (k.clone(), json!(v))).collect();
+    // Nonces stay in: the plugin checks its own (check_ajax_referer); they are namespaced to it, so
+    // they are no use for anything else.
+    let params: serde_json::Map<String, Value> = req.get.0.iter().chain(req.post.0.iter()).map(|(k, v)| (k.clone(), json!(v))).collect();
     let out = crate::hooks::do_action(app, hook, &[Value::Object(params)]);
     let ct = if out.trim_start().starts_with('{') || out.trim_start().starts_with('[') { "application/json; charset=UTF-8" } else { "text/html; charset=UTF-8" };
     Resp::new(200, ct, out).header("Cache-Control", "no-store")

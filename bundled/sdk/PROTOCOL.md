@@ -189,6 +189,15 @@ until the browser closes, -1 = delete), "path": "/", "http_only": true, "same_si
 the server and an id in the cookie). Pages for visitors carrying `rp_` cookies are never shared by
 the page cache or the Cloudflare rule, and a page that sets one isn't cached.
 
+`{"op": "redirect", "request", "url", "status": 302, "safe": false}` sends the visitor elsewhere
+when the request ends (any http(s) address, e.g. a payment page; `safe: true` only this site).
+
+Nonces for the plugin's forms and AJAX: `{"op": "nonce_create", "request", "action"}` →
+`{"nonce"}`, `{"op": "nonce_verify", "request", "action", "nonce"}` → `{"valid": bool}`. They
+are made for the request's user and session, last 12–24 hours, and are namespaced to the plugin:
+they never match the core's or another plugin's. admin-ajax passes `_wpnonce` / `_ajax_nonce`
+through to `wp_ajax_*` handlers for checking.
+
 `init` and `wp_loaded` (and `admin_init` in the admin) run on every request, as in WordPress,
 except for pages served from the page cache.
 

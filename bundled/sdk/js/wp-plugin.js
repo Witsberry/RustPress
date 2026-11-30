@@ -238,6 +238,13 @@ module.exports = function createPlugin() {
     // visitors carrying it aren't shared by caches). o: { maxAge: seconds (0 = session, -1 = delete),
     // path, httpOnly (default true), sameSite ('Lax') }.
     setCookie: (name, value, o = {}) => host({ op: 'set_cookie', request: ((ctx && ctx.request) || {}).id, name, value: String(value), max_age: o.maxAge || 0, path: o.path || '/', http_only: o.httpOnly !== false, same_site: o.sameSite || 'Lax' }),
+    // Nonces for your own forms and AJAX (namespaced to this plugin): put createNonce('save-cart')
+    // in the form or script, check it with verifyNonce(value, 'save-cart') when it comes back.
+    createNonce: async (action = '-1') => { const r = await host({ op: 'nonce_create', request: ((ctx && ctx.request) || {}).id, action: String(action) }); if (r && r.error) throw new Error(r.error); return r.nonce; },
+    verifyNonce: async (nonce, action = '-1') => { if (!nonce) return false; const r = await host({ op: 'nonce_verify', request: ((ctx && ctx.request) || {}).id, action: String(action), nonce: String(nonce) }); return !!(r && r.valid); },
+    // Send the visitor elsewhere when this request ends: redirect('/thank-you/'), or another site
+    // (a payment page); {safe: true} keeps it on this site.
+    redirect: (url, status = 302, o = {}) => host({ op: 'redirect', request: ((ctx && ctx.request) || {}).id, url: String(url), status, safe: !!o.safe }),
     // Roles and capabilities (needs the "users" permission; site-wide capabilities need "site").
     //   await rp.addRole('shop_manager', 'Shop manager', ['read', 'edit_products', 'manage_shop']);
     //   await rp.addCap('administrator', 'manage_shop');

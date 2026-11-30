@@ -36,6 +36,63 @@ thread_local! {
 /// Cookies to send, by request id.
 static PENDING: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Default::default);
 
+/// A redirect a plugin asked for (wp_redirect), by request id: (address, status).
+static REDIRECTS: LazyLock<Mutex<HashMap<String, (String, u16)>>> = LazyLock::new(Default::default);
+
+/// The host op: `{"op": "redirect", "request", "url", "status": 302, "safe": false}`. `safe`
+/// (wp_safe_redirect) keeps it on this site; otherwise any http(s) address (a payment page).
+pub fn redirect_op(app: &crate::app::App, op: &Value) -> Value {
+    let url = op["url"].as_str().unwrap_or("").trim();
+    let status = match op["status"].as_u64().unwrap_or(302) {
+        s @ (301 | 302 | 303 | 307 | 308) => s as u16,
+        _ => 302,
+    };
+    let url = if url.starts_with('/') && !url.starts_with("//") { app.home_url(url) } else { url.to_string() };
+    if !(url.starts_with("https://") || url.starts_with("http://")) || url.contains(['\r', '\n', '\0']) || url.len() > 2000 {
+        return json!({"error": "Redirects go to an http(s) address or a path on this site."});
+    }
+    if op["safe"] == true {
+        let host = |u: &str| u.split("://").nth(1).and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("").to_ascii_lowercase();
+        if host(&url) != host(&app.home_url("/")) && host(&url) != host(&app.site_url("/")) {
+            return json!({"error": "wp_safe_redirect only goes to this site; use wp_redirect for other sites."});
+        }
+    }
+    let id = op["request"].as_str().map(String::from).filter(|s| !s.is_empty()).or_else(|| CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())));
+    let Some(id) = id else { return json!({"error": "There's no visitor request to redirect."}) };
+    let mut r = REDIRECTS.lock();
+    if r.len() > 10_000 {
+        r.clear();
+    }
+    r.insert(id, (url, status));
+    json!({"ok": true})
+}
+
+/// The redirect for this request, if a plugin asked for one.
+pub fn take_redirect() -> Option<(String, u16)> {
+    let id = CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone()))?;
+    REDIRECTS.lock().remove(&id)
+}
+
+/// Who a request is for (user, session token), by request id: plugins running as separate
+/// programs make nonces for the request they are answering.
+static SESSIONS: LazyLock<Mutex<HashMap<String, (i64, String)>>> = LazyLock::new(Default::default);
+
+/// Remember this request's user and session (called when a plugin's context is built).
+pub fn remember_session(uid: i64, token: &str) {
+    let Some(id) = CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())) else { return };
+    let mut s = SESSIONS.lock();
+    if s.len() > 10_000 {
+        s.clear();
+    }
+    s.insert(id, (uid, token.to_string()));
+}
+
+/// The user and session of a request (by id, or this thread's request).
+pub fn session_of(request: Option<&str>) -> Option<(i64, String)> {
+    let id = request.filter(|r| !r.is_empty()).map(String::from).or_else(|| CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())))?;
+    SESSIONS.lock().get(&id).cloned()
+}
+
 pub fn begin(req: &crate::http::Req) {
     let info = Info {
         id: crate::util::random_token(16),
@@ -54,12 +111,15 @@ pub fn begin(req: &crate::http::Req) {
 /// Cookies plugins set during this request, as Set-Cookie values; the request is over.
 pub fn end() -> Vec<String> {
     let id = CURRENT.with(|c| c.borrow_mut().take().map(|i| i.id));
+    if let Some(id) = &id {
+        SESSIONS.lock().remove(id);
+    }
     id.and_then(|id| PENDING.lock().remove(&id)).unwrap_or_default()
 }
 
 /// Whether a plugin set a cookie during this request (the page is then this visitor's own).
 pub fn has_pending() -> bool {
-    CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())).is_some_and(|id| PENDING.lock().get(&id).is_some_and(|l| !l.is_empty()))
+    CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())).is_some_and(|id| PENDING.lock().get(&id).is_some_and(|l| !l.is_empty()) || REDIRECTS.lock().contains_key(&id))
 }
 
 /// `rp_my_shop_` for plugin `my-shop`.

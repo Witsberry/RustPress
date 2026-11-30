@@ -51,6 +51,7 @@ $__wprs_req = $GLOBALS['__wprs_request']['context']['request'] ?? array();
 if ( is_array( $__wprs_req ) && isset( $__wprs_req['method'] ) ) {
 	$_GET    = (array) ( $__wprs_req['get'] ?? array() );
 	$_COOKIE = (array) ( $__wprs_req['cookies'] ?? array() );
+	$_REQUEST = $_GET;
 	$_SERVER['REQUEST_METHOD']  = (string) $__wprs_req['method'];
 	$_SERVER['REQUEST_URI']     = (string) ( $__wprs_req['path'] ?? '/' ) . ( empty( $_GET ) ? '' : '?' . http_build_query( $_GET ) );
 	$_SERVER['REMOTE_ADDR']     = (string) ( $__wprs_req['ip'] ?? '' );
@@ -1094,13 +1095,13 @@ function esc_js( $text ) {
 	return addslashes( (string) $text );
 }
 function __( $text, $domain = 'default' ) {
-	return $text;
+	return has_filter( 'gettext' ) ? apply_filters( 'gettext', $text, $text, $domain ) : $text;
 }
 function _x( $text, $context, $domain = 'default' ) {
-	return $text;
+	return has_filter( 'gettext_with_context' ) ? apply_filters( 'gettext_with_context', $text, $text, $context, $domain ) : $text;
 }
 function _e( $text, $domain = 'default' ) {
-	echo $text;
+	echo __( $text, $domain );
 }
 function esc_html__( $text, $domain = 'default' ) {
 	return esc_html( $text );
@@ -1112,7 +1113,8 @@ function esc_attr__( $text, $domain = 'default' ) {
 	return esc_attr( $text );
 }
 function _n( $single, $plural, $number, $domain = 'default' ) {
-	return 1 === (int) $number ? $single : $plural;
+	$t = 1 === (int) $number ? $single : $plural;
+	return has_filter( 'ngettext' ) ? apply_filters( 'ngettext', $t, $single, $plural, $number, $domain ) : $t;
 }
 function number_format_i18n( $number, $decimals = 0 ) {
 	return number_format( (float) $number, $decimals );
@@ -1254,8 +1256,349 @@ function rp_http( $method, $url, $args = array() ) {
 function is_wp_error( $thing ) {
 	return $thing instanceof WP_Error;
 }
+/** The reply for a call that ended early (exit, wp_send_json): what it printed. */
+function __wprs_output_reply( $out ) {
+	$kind = $GLOBALS['__wprs_request']['kind'] ?? '';
+	if ( 'page' === $kind || 'rest' === $kind ) {
+		$json  = json_decode( $out, true );
+		$reply = 'rest' === $kind
+			? array( 'result' => array( 'status' => 200, 'data' => null === $json ? $out : $json ) )
+			: array( 'result' => array( 'status' => 200, 'body' => $out, 'headers' => null === $json ? array() : array( 'Content-Type' => 'application/json; charset=UTF-8' ) ) );
+	} else {
+		$reply = array( 'result' => null, 'output' => $out );
+	}
+	if ( ! empty( $GLOBALS['__wprs_assets'] ) ) {
+		$reply['assets'] = $GLOBALS['__wprs_assets'];
+	}
+	return $reply;
+}
+
+/** Ends a wp_send_json() / AJAX answer (the SDK catches it; nothing after it runs). */
+class __WPRS_Exit extends Exception {}
+
 function wp_die( $message = '', $title = '', $args = array() ) {
+	if ( wp_doing_ajax() ) {
+		echo is_scalar( $message ) ? (string) $message : '-1';
+		throw new __WPRS_Exit();
+	}
 	throw new RuntimeException( is_string( $message ) ? $message : 'wp_die' );
+}
+function wp_doing_ajax() {
+	return false !== strpos( (string) __wprs_ctx( 'request.path', '' ), 'admin-ajax' ) || ! empty( $GLOBALS['__wprs_doing_ajax'] );
+}
+
+// ------------------------------------------------------------------ nonces
+// Nonces are made by the core for this plugin only (the action is namespaced to it), for the
+// visitor's request being answered: wp_create_nonce() in a form or script, wp_verify_nonce() /
+// check_admin_referer() / check_ajax_referer() when it comes back.
+
+function wp_create_nonce( $action = -1 ) {
+	$r = __wprs_host( array( 'op' => 'nonce_create', 'request' => __wprs_ctx( 'request.id', '' ), 'action' => (string) $action ) );
+	return (string) ( $r['nonce'] ?? '' );
+}
+function wp_verify_nonce( $nonce, $action = -1 ) {
+	if ( ! is_string( $nonce ) || '' === $nonce ) {
+		return false;
+	}
+	$r = __wprs_host( array( 'op' => 'nonce_verify', 'request' => __wprs_ctx( 'request.id', '' ), 'action' => (string) $action, 'nonce' => $nonce ) );
+	return empty( $r['valid'] ) ? false : 1;
+}
+function wp_nonce_field( $action = -1, $name = '_wpnonce', $referer = true, $display = true ) {
+	$name  = esc_attr( $name );
+	$field = '<input type="hidden" id="' . $name . '" name="' . $name . '" value="' . esc_attr( wp_create_nonce( $action ) ) . '" />';
+	if ( $referer ) {
+		$field .= '<input type="hidden" name="_wp_http_referer" value="' . esc_attr( (string) ( $_SERVER['REQUEST_URI'] ?? '' ) ) . '" />';
+	}
+	if ( $display ) {
+		echo $field;
+	}
+	return $field;
+}
+function wp_nonce_url( $url, $action = -1, $name = '_wpnonce' ) {
+	return add_query_arg( $name, wp_create_nonce( $action ), str_replace( '&amp;', '&', (string) $url ) );
+}
+function check_admin_referer( $action = -1, $query_arg = '_wpnonce' ) {
+	$r = wp_verify_nonce( (string) ( $_REQUEST[ $query_arg ] ?? '' ), $action );
+	if ( ! $r ) {
+		wp_die( 'The link you followed has expired.', 'Something went wrong.', array( 'response' => 403 ) );
+	}
+	return $r;
+}
+function check_ajax_referer( $action = -1, $query_arg = false, $stop = true ) {
+	if ( $query_arg ) {
+		$nonce = $_REQUEST[ $query_arg ] ?? '';
+	} else {
+		$nonce = $_REQUEST['_ajax_nonce'] ?? ( $_REQUEST['_wpnonce'] ?? '' );
+	}
+	$r = wp_verify_nonce( (string) $nonce, $action );
+	if ( $stop && false === $r ) {
+		echo '-1';
+		throw new __WPRS_Exit();
+	}
+	return $r;
+}
+
+// ------------------------------------------------------------------ redirects
+
+/** Send the visitor elsewhere (any http(s) address, e.g. a payment page). `exit;` after it is fine. */
+function wp_redirect( $location, $status = 302, $x_redirect_by = 'RustPress' ) {
+	$r = __wprs_host( array( 'op' => 'redirect', 'request' => __wprs_ctx( 'request.id', '' ), 'url' => (string) $location, 'status' => (int) $status ) );
+	return ! empty( $r['ok'] );
+}
+/** Only to this site (falls back to the admin dashboard, like WordPress). */
+function wp_safe_redirect( $location, $status = 302, $x_redirect_by = 'RustPress' ) {
+	$r = __wprs_host( array( 'op' => 'redirect', 'request' => __wprs_ctx( 'request.id', '' ), 'url' => (string) $location, 'status' => (int) $status, 'safe' => true ) );
+	if ( empty( $r['ok'] ) ) {
+		return wp_redirect( admin_url(), $status );
+	}
+	return true;
+}
+function wp_validate_redirect( $location, $fallback = '' ) {
+	$host = function ( $u ) { return strtolower( (string) parse_url( (string) $u, PHP_URL_HOST ) ); };
+	$location = (string) $location;
+	if ( '' !== $location && ( '/' === $location[0] && '//' !== substr( $location, 0, 2 ) || $host( $location ) === $host( home_url() ) ) ) {
+		return $location;
+	}
+	return $fallback;
+}
+
+// ------------------------------------------------------------------ everyday helpers
+
+function add_query_arg( ...$args ) {
+	if ( is_array( $args[0] ?? null ) ) {
+		$params = $args[0];
+		$url    = $args[1] ?? ( $_SERVER['REQUEST_URI'] ?? '' );
+	} else {
+		$params = array( (string) ( $args[0] ?? '' ) => $args[1] ?? '' );
+		$url    = $args[2] ?? ( $_SERVER['REQUEST_URI'] ?? '' );
+	}
+	$url      = (string) $url;
+	$fragment = '';
+	if ( false !== ( $h = strpos( $url, '#' ) ) ) {
+		$fragment = substr( $url, $h );
+		$url      = substr( $url, 0, $h );
+	}
+	$base  = $url;
+	$query = array();
+	if ( false !== ( $q = strpos( $url, '?' ) ) ) {
+		$base = substr( $url, 0, $q );
+		parse_str( substr( $url, $q + 1 ), $query );
+	}
+	foreach ( $params as $k => $v ) {
+		if ( false === $v || null === $v ) {
+			unset( $query[ $k ] );
+		} else {
+			$query[ $k ] = $v;
+		}
+	}
+	$qs = http_build_query( $query );
+	return $base . ( '' === $qs ? '' : '?' . $qs ) . $fragment;
+}
+function remove_query_arg( $key, $query = false ) {
+	$keys = (array) $key;
+	return add_query_arg( array_fill_keys( $keys, false ), false === $query ? ( $_SERVER['REQUEST_URI'] ?? '' ) : $query );
+}
+function wp_parse_args( $args, $defaults = array() ) {
+	if ( is_object( $args ) ) {
+		$args = get_object_vars( $args );
+	} elseif ( ! is_array( $args ) ) {
+		parse_str( (string) $args, $args );
+	}
+	return is_array( $defaults ) && $defaults ? array_merge( $defaults, $args ) : $args;
+}
+function wp_list_pluck( $list, $field, $index_key = null ) {
+	$out = array();
+	foreach ( (array) $list as $k => $item ) {
+		$v = is_object( $item ) ? ( $item->$field ?? null ) : ( $item[ $field ] ?? null );
+		if ( null === $index_key ) {
+			$out[ $k ] = $v;
+		} else {
+			$out[ is_object( $item ) ? $item->$index_key : $item[ $index_key ] ] = $v;
+		}
+	}
+	return $out;
+}
+function wp_list_filter( $list, $args = array(), $operator = 'AND' ) {
+	return array_filter( (array) $list, function ( $item ) use ( $args, $operator ) {
+		$matched = 0;
+		foreach ( $args as $k => $v ) {
+			$iv = is_object( $item ) ? ( $item->$k ?? null ) : ( $item[ $k ] ?? null );
+			if ( $iv == $v ) {
+				$matched++;
+			}
+		}
+		$op = strtoupper( $operator );
+		return 'AND' === $op ? $matched === count( $args ) : ( 'OR' === $op ? $matched > 0 : 0 === $matched );
+	} );
+}
+function wp_array_slice_assoc( $array, $keys ) {
+	return array_intersect_key( (array) $array, array_flip( (array) $keys ) );
+}
+function trailingslashit( $value ) {
+	return untrailingslashit( $value ) . '/';
+}
+function untrailingslashit( $value ) {
+	return rtrim( (string) $value, '/\\' );
+}
+function wp_parse_url( $url, $component = -1 ) {
+	return parse_url( (string) $url, $component );
+}
+function stripslashes_deep( $value ) {
+	return map_deep( $value, function ( $v ) { return is_string( $v ) ? stripslashes( $v ) : $v; } );
+}
+function map_deep( $value, $callback ) {
+	if ( is_array( $value ) ) {
+		foreach ( $value as $k => $v ) {
+			$value[ $k ] = map_deep( $v, $callback );
+		}
+		return $value;
+	}
+	return call_user_func( $callback, $value );
+}
+// RustPress never adds slashes to request data, so these are no-ops kept for ported code.
+function wp_unslash( $value ) {
+	return $value;
+}
+function wp_slash( $value ) {
+	return $value;
+}
+function sanitize_textarea_field( $str ) {
+	return trim( wp_strip_all_tags( (string) $str ) );
+}
+function sanitize_file_name( $name ) {
+	$name = preg_replace( '/[^A-Za-z0-9._-]+/', '-', (string) $name );
+	$name = trim( preg_replace( '/-+/', '-', $name ), '.-' );
+	return '' === $name ? 'file' : $name;
+}
+function sanitize_hex_color( $color ) {
+	return preg_match( '/^#([A-Fa-f0-9]{3}){1,2}$/', (string) $color ) ? (string) $color : null;
+}
+function wp_kses( $content, $allowed_html = array(), $allowed_protocols = array() ) {
+	// The core's sanitizer for post content (scripts, handlers and bad URLs never survive).
+	return wp_kses_post( $content );
+}
+function wp_kses_data( $content ) {
+	return wp_kses_post( $content );
+}
+function wp_generate_password( $length = 12, $special_chars = true, $extra_special_chars = false ) {
+	$chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' . ( $special_chars ? '!@#$%^&*()' : '' ) . ( $extra_special_chars ? '-_ []{}<>~`+=,.;:/?|' : '' );
+	$out   = '';
+	for ( $i = 0; $i < $length; $i++ ) {
+		$out .= $chars[ random_int( 0, strlen( $chars ) - 1 ) ];
+	}
+	return $out;
+}
+function wp_rand( $min = 0, $max = 0 ) {
+	return random_int( (int) $min, $max ? (int) $max : 4294967295 );
+}
+function wp_generate_uuid4() {
+	$b    = random_bytes( 16 );
+	$b[6] = chr( ord( $b[6] ) & 0x0f | 0x40 );
+	$b[8] = chr( ord( $b[8] ) & 0x3f | 0x80 );
+	return vsprintf( '%s%s-%s-%s-%s-%s%s%s', str_split( bin2hex( $b ), 4 ) );
+}
+function human_time_diff( $from, $to = 0 ) {
+	$to   = $to ? (int) $to : time();
+	$diff = abs( $to - (int) $from );
+	foreach ( array( 31536000 => 'year', 2592000 => 'month', 604800 => 'week', 86400 => 'day', 3600 => 'hour', 60 => 'min' ) as $secs => $name ) {
+		if ( $diff >= $secs ) {
+			$n = (int) round( $diff / $secs );
+			return $n . ' ' . $name . ( 1 === $n ? '' : 's' );
+		}
+	}
+	return max( 1, $diff ) . ' second' . ( 1 === max( 1, $diff ) ? '' : 's' );
+}
+function size_format( $bytes, $decimals = 0 ) {
+	$units = array( 'TB' => 1099511627776, 'GB' => 1073741824, 'MB' => 1048576, 'KB' => 1024, 'B' => 1 );
+	foreach ( $units as $u => $mag ) {
+		if ( (float) $bytes >= $mag ) {
+			return number_format( $bytes / $mag, $decimals ) . ' ' . $u;
+		}
+	}
+	return '0 B';
+}
+function is_ssl() {
+	return ! empty( $_SERVER['HTTPS'] );
+}
+function wp_is_mobile() {
+	return (bool) preg_match( '/Mobile|Android|Silk\/|Kindle|BlackBerry|Opera Mini|Opera Mobi/', (string) ( $_SERVER['HTTP_USER_AGENT'] ?? '' ) );
+}
+function submit_button( $text = null, $type = 'primary', $name = 'submit', $wrap = true, $other_attributes = null ) {
+	echo get_submit_button( $text, $type, $name, $wrap, $other_attributes );
+}
+function get_submit_button( $text = null, $type = 'primary large', $name = 'submit', $wrap = true, $other_attributes = '' ) {
+	$classes = 'button' . implode( '', array_map( function ( $t ) { return in_array( $t, array( 'primary', 'secondary', 'delete', 'small', 'large' ), true ) ? ' button-' . $t : ''; }, explode( ' ', (string) $type ) ) );
+	$attrs   = '';
+	if ( is_array( $other_attributes ) ) {
+		foreach ( $other_attributes as $k => $v ) {
+			$attrs .= ' ' . esc_attr( $k ) . '="' . esc_attr( $v ) . '"';
+		}
+	}
+	$button = '<button type="submit" name="' . esc_attr( $name ) . '" id="' . esc_attr( $name ) . '" class="' . esc_attr( $classes ) . '"' . $attrs . '>' . esc_html( null === $text ? 'Save Changes' : $text ) . '</button>';
+	return $wrap ? '<p class="submit">' . $button . '</p>' : $button;
+}
+
+// ------------------------------------------------------------------ translation
+// Strings come back as written (the site's language is English); `gettext` filters still run, so
+// a translation plugin can translate them.
+
+function load_plugin_textdomain( $domain, $deprecated = false, $plugin_rel_path = false ) {
+	return true;
+}
+function load_theme_textdomain( $domain, $path = false ) {
+	return true;
+}
+function get_locale() {
+	return 'en_US';
+}
+function determine_locale() {
+	return 'en_US';
+}
+function get_user_locale( $user = 0 ) {
+	return 'en_US';
+}
+function is_rtl() {
+	return false;
+}
+function translate( $text, $domain = 'default' ) {
+	return __( $text, $domain );
+}
+function _nx( $single, $plural, $number, $context, $domain = 'default' ) {
+	return _n( $single, $plural, $number, $domain );
+}
+function _n_noop( $singular, $plural, $domain = null ) {
+	return array( 'singular' => $singular, 'plural' => $plural, 'domain' => $domain );
+}
+function translate_nooped_plural( $nooped, $count, $domain = 'default' ) {
+	return _n( $nooped['singular'], $nooped['plural'], $count, $domain );
+}
+function esc_attr_e( $text, $domain = 'default' ) {
+	echo esc_attr( __( $text, $domain ) );
+}
+function esc_html_x( $text, $context, $domain = 'default' ) {
+	return esc_html( _x( $text, $context, $domain ) );
+}
+function esc_attr_x( $text, $context, $domain = 'default' ) {
+	return esc_attr( _x( $text, $context, $domain ) );
+}
+function _ex( $text, $context, $domain = 'default' ) {
+	echo _x( $text, $context, $domain );
+}
+
+// ------------------------------------------------------------------ JSON answers (AJAX, routes)
+
+function wp_send_json( $response, $status_code = null, $flags = 0 ) {
+	echo wp_json_encode( $response, $flags );
+	throw new __WPRS_Exit();
+}
+function wp_send_json_success( $data = null, $status_code = null, $flags = 0 ) {
+	wp_send_json( null === $data ? array( 'success' => true ) : array( 'success' => true, 'data' => $data ), $status_code, $flags );
+}
+function wp_send_json_error( $data = null, $status_code = null, $flags = 0 ) {
+	if ( is_wp_error( $data ) ) {
+		$data = array( array( 'code' => $data->get_error_code(), 'message' => $data->get_error_message() ) );
+	}
+	wp_send_json( null === $data ? array( 'success' => false ) : array( 'success' => false, 'data' => $data ), $status_code, $flags );
 }
 function __return_true() {
 	return true;
@@ -1422,11 +1765,20 @@ function __wprs_handle( $req ) {
 			return array( 'result' => $value );
 
 		case 'action':
+			// admin-ajax.php: the request's fields are $_POST / $_REQUEST, like WordPress.
+			if ( 0 === strpos( $hook, 'wp_ajax_' ) && is_array( $args[0] ?? null ) ) {
+				$_POST    = $args[0];
+				$_REQUEST = array_merge( $_GET, $_POST );
+			}
 			ob_start();
-			foreach ( __wprs_sorted( $hook ) as $h ) {
-				if ( 'action' === $h['type'] ) {
-					call_user_func_array( $h['cb'], array_slice( $args, 0, max( 0, $h['args'] ) ) );
+			try {
+				foreach ( __wprs_sorted( $hook ) as $h ) {
+					if ( 'action' === $h['type'] ) {
+						call_user_func_array( $h['cb'], array_slice( $args, 0, max( 0, $h['args'] ) ) );
+					}
 				}
+			} catch ( __WPRS_Exit $e ) {
+				// wp_send_json(), wp_die() in AJAX: what was printed is the answer.
 			}
 			return array( 'result' => null, 'output' => ob_get_clean() );
 
@@ -1538,19 +1890,45 @@ register_shutdown_function( function () {
 		$reply = array( 'error' => 'PHP fatal error: ' . $fatal['message'] . ' in ' . basename( $fatal['file'] ) . ':' . $fatal['line'] );
 	} else {
 		$GLOBALS['__wprs_dispatching'] = true;
+		// WordPress code often ends with `exit;` (after wp_redirect, wp_send_json or printing a
+		// page). PHP then skips the rest of this function, but still flushes output buffers: this
+		// one turns what was printed into the reply.
+		$GLOBALS['__wprs_replied'] = false;
+		$GLOBALS['__wprs_early']   = '';
+		ob_start( function ( $buffer, $phase ) {
+			if ( ! empty( $GLOBALS['__wprs_replied'] ) ) {
+				return $buffer;
+			}
+			if ( ! ( $phase & PHP_OUTPUT_HANDLER_FINAL ) ) {
+				$GLOBALS['__wprs_early'] .= $buffer; // flushed early: keep it for the reply
+				return '';
+			}
+			return "\n" . json_encode( __wprs_output_reply( $GLOBALS['__wprs_early'] . $buffer ), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR ) . "\n";
+		}, 0 );
 		try {
 			$reply = __wprs_handle( $GLOBALS['__wprs_request'] );
 			if ( ! empty( $GLOBALS['__wprs_assets'] ) && is_array( $reply ) && 'describe' !== ( $GLOBALS['__wprs_request']['kind'] ?? '' ) ) {
 				$reply['assets'] = $GLOBALS['__wprs_assets'];
 			}
+		} catch ( __WPRS_Exit $e ) {
+			// wp_send_json() outside an AJAX action: what was printed is the answer.
+			$parts = array();
+			while ( ob_get_level() > 1 ) {
+				array_unshift( $parts, ob_get_clean() );
+			}
+			$GLOBALS['__wprs_replied'] = true;
+			$out = $GLOBALS['__wprs_early'] . ob_get_clean() . implode( '', $parts );
+			$reply = __wprs_output_reply( $out );
 		} catch ( Throwable $e ) {
+			$GLOBALS['__wprs_replied'] = true;
 			while ( ob_get_level() > 0 ) {
 				ob_end_clean();
 			}
 			$reply = array( 'error' => get_class( $e ) . ': ' . $e->getMessage() );
 		}
 	}
-	if ( PHP_SAPI === 'cli-server' ) {
+	$GLOBALS['__wprs_replied'] = true;
+	if ( PHP_SAPI === 'cli-server' && ! headers_sent() ) {
 		header( 'Content-Type: application/json' );
 	}
 	echo "\n" . json_encode( $reply, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR ) . "\n";

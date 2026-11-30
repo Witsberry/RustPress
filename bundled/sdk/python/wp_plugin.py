@@ -279,6 +279,26 @@ def set_cookie(name, value, max_age=0, path="/", http_only=True, same_site="Lax"
                  "path": path, "http_only": http_only, "same_site": same_site})
 
 
+def create_nonce(action="-1"):
+    """A nonce for your own form or AJAX call (namespaced to this plugin)."""
+    r = host({"op": "nonce_create", "request": request().get("id"), "action": str(action)}) or {}
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return r.get("nonce", "")
+
+
+def verify_nonce(nonce, action="-1"):
+    if not nonce:
+        return False
+    r = host({"op": "nonce_verify", "request": request().get("id"), "action": str(action), "nonce": str(nonce)}) or {}
+    return bool(r.get("valid"))
+
+
+def redirect(url, status=302, safe=False):
+    """Send the visitor elsewhere when this request ends (safe=True: only on this site)."""
+    return host({"op": "redirect", "request": request().get("id"), "url": str(url), "status": status, "safe": safe})
+
+
 def add_role(role, name, capabilities=("read",)):
     """Needs the "users" permission (site-wide capabilities also "site")."""
     return host({"op": "add_role", "role": role, "name": name, "capabilities": list(capabilities)})

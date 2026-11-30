@@ -597,6 +597,7 @@ pub fn active_slugs(app: &App) -> Vec<String> {
 /// The context every plugin request carries: who is asking, and how to call back.
 fn context(app: &App, l: &Loaded) -> Value {
     let uid = current_user_id();
+    crate::visitor::remember_session(uid, &crate::app::session_token());
     json!({
         "plugin": l.info.slug,
         "site": {"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "url": app.site_url("/"), "language": "en-US"},
@@ -1133,6 +1134,25 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
     let name = op["op"].as_str().unwrap_or("");
     let perms = app.plugins.find(app, slug).map(|p| p.manifest.permissions).unwrap_or(Some(vec![]));
     match name {
+        // Nonces for the plugin's own forms and AJAX (wp_create_nonce / wp_verify_nonce), always
+        // namespaced to the plugin: it can't make the core's nonces or another plugin's.
+        "redirect" => crate::visitor::redirect_op(app, op),
+        "nonce_create" | "nonce_verify" => {
+            let action = op["action"].as_str().unwrap_or("-1");
+            if action.len() > 200 {
+                return json!({"error": "Nonce actions are at most 200 characters."});
+            }
+            let Some((uid, token)) = crate::visitor::session_of(op["request"].as_str()) else {
+                return json!({"error": "Nonces belong to a visitor's request; there is none here (scheduled tasks and the command line have none)."});
+            };
+            let scoped = format!("plugin:{slug}:{action}");
+            if name == "nonce_create" {
+                json!({"nonce": app.create_nonce(&scoped, uid, &token)})
+            } else {
+                let n = op["nonce"].as_str().unwrap_or("");
+                json!({"valid": app.verify_nonce(n, &scoped, uid, &token)})
+            }
+        }
         "get_option" => {
             let n = op["name"].as_str().unwrap_or("");
             if !permissions::option_allowed(&perms, slug, n, false) {

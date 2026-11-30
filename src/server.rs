@@ -105,8 +105,12 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
         let _ = crate::hooks::do_action(app, "shutdown", &[serde_json::json!(path)]);
     }
     fire_purged(app);
+    // A redirect a plugin asked for (wp_redirect) replaces the page.
+    let mut resp = match crate::visitor::take_redirect() {
+        Some((url, status)) => crate::http::Resp::new(status, "text/plain; charset=UTF-8", Vec::new()).header("Location", &url).header("Cache-Control", "no-store"),
+        None => resp,
+    };
     // Cookies plugins set (rp_<plugin>_…) go out with the response.
-    let mut resp = resp;
     for c in crate::visitor::end() {
         resp.headers.push(("Set-Cookie".into(), c));
     }
