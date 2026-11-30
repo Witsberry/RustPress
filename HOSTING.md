@@ -538,7 +538,8 @@ one cache server in `rp-config.toml`:
 cache_url = "redis://:password@10.0.0.5:6379/0"   # or valkey://…, rediss:// / valkeys:// (TLS), memcached://10.0.0.6:11211
 ```
 
-Cached pages are then shared by every server, and a change on one invalidates them on all (within a
+Or set it in the admin: **Settings › Speed › Cache server** (test the connection, then Save; RustPress
+restarts on it without dropping requests). Cached pages are then shared by every server, and a change on one invalidates them on all (within a
 second). Plugins' object caches (`wp_cache_*`, transients, `wp.cache`) live there too. Keys are
 prefixed per site, so several sites can share one cache server. `rp cache status` checks the
 connection and `rp cache flush` makes every cached page stale; Tools › Site Health shows it too. If

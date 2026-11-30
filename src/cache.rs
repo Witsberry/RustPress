@@ -91,6 +91,38 @@ pub fn get() -> &'static Cache {
     CACHE.get_or_init(|| Cache { remote: None, files: None, prefix: "rp:".into(), down_until: AtomicI64::new(0), last_warned: AtomicI64::new(0), memory: Mutex::new(Memory::default()) })
 }
 
+/// Connect to a cache server described by `url` and check it answers (for the admin, before
+/// saving it). Empty or `memory` is always fine.
+pub fn test_url(url: &str) -> Result<String, String> {
+    match parse(url)? {
+        None => Ok("in memory".into()),
+        Some(r) => {
+            let c = Cache { remote: Some(r), files: None, prefix: "rp:test:".into(), down_until: AtomicI64::new(0), last_warned: AtomicI64::new(0), memory: Mutex::new(Memory::default()) };
+            let out = c.ping()?;
+            // A write and a read, so a read-only or full server is caught too.
+            if !c.set("probe", b"ok", 10) || c.get("probe").as_deref() != Some(&b"ok"[..]) {
+                return Err("connected, but storing a value failed (read-only, full, or not allowed)".into());
+            }
+            c.delete("probe");
+            Ok(out)
+        }
+    }
+}
+
+/// The address without its password, for showing.
+pub fn safe_url(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => match rest.rsplit_once('@') {
+            Some((auth, host)) => {
+                let user = auth.split_once(':').map(|(u, _)| u).unwrap_or("");
+                format!("{scheme}://{}{}@{host}", user, if auth.contains(':') || !auth.is_empty() { ":••••" } else { "" })
+            }
+            None => url.to_string(),
+        },
+        None => url.to_string(),
+    }
+}
+
 fn parse(url: &str) -> Result<Option<Remote>, String> {
     let url = url.trim();
     if url.is_empty() || url == "memory" {

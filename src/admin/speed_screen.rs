@@ -34,6 +34,28 @@ pub fn screen(s: &Screen) -> Resp {
                     Err(e) => notice("error", &esc_html(&e)),
                 };
             }
+            "cache_test" | "cache_save" => {
+                let mut url = p.str("cache_url").trim().to_string();
+                // A password left out means "keep the saved one".
+                if url.contains(":••••@") {
+                    if let Some(pw) = app.cfg.cache_url.split_once("://").and_then(|(_, r)| r.rsplit_once('@')).and_then(|(a, _)| a.split_once(':')).map(|(_, p)| p.to_string()) {
+                        url = url.replace(":••••@", &format!(":{pw}@"));
+                    }
+                }
+                match crate::cache::test_url(&url) {
+                    Err(e) => msg = notice("error", &format!("Couldn't use that cache server: {}", esc_html(&e))),
+                    Ok(how) if p.str("do") == "cache_test" => msg = notice("success", &format!("Connected: {}. Press Save to use it.", esc_html(&how))),
+                    Ok(_) if std::env::var_os("RP_CACHE_URL").is_some() => msg = notice("error", "The cache is set by the RP_CACHE_URL environment variable on this server, which wins over the setting here; change it there."),
+                    Ok(_) => match app.cfg.set_values(&[("cache_url", &url)]) {
+                        Ok(()) => {
+                            app.log(&format!("Cache server set to {}", crate::cache::safe_url(&url)));
+                            crate::server::restart_soon();
+                            msg = notice("success", "Saved. RustPress is restarting to use it (visitors keep being served); reload this page in a few seconds.");
+                        }
+                        Err(e) => msg = notice("error", &esc_html(&e)),
+                    },
+                }
+            }
             "forget" => {
                 crate::cdn::forget(app);
                 msg = notice("success", "Cloudflare settings removed.");
@@ -84,8 +106,25 @@ pub fn screen(s: &Screen) -> Resp {
         reasons.len().min(15),
         if rows.is_empty() { "<tr><td>Nothing has emptied the cache since the server started.</td></tr>".to_string() } else { rows }
     );
-    let opt = |v: i64, label: &str| format!("<option value=\"{v}\"{}>{label}</option>", if cdn == v { " selected" } else { "" });
     let nonce = s.nonce_field("rp-speed");
+    let cache_env = std::env::var_os("RP_CACHE_URL").is_some();
+    let cache_now = crate::cache::get();
+    let cache_status = match cache_now.ping() {
+        Ok(s) => format!("<span style=\"color:#007017\">● {} ({})</span>", esc_html(&cache_now.describe()), esc_html(&s)),
+        Err(e) => format!("<span style=\"color:#b32d2e\">● {}: can't reach it ({})</span>", esc_html(&cache_now.describe()), esc_html(&e)),
+    };
+    let cache_section = format!(
+        r#"<h2>Cache server (Redis, Valkey, Memcached)</h2>
+<p>Optional. One server needs none: pages are kept in memory. A cache server lets several RustPress servers share cached pages, keeps the cache across restarts, and gives plugins a shared object cache. Now: {cache_status}</p>
+<form method="post">{nonce}<table class="form-table"><tr><th><label for="cache_url">Address</label></th><td><input name="cache_url" id="cache_url" class="large-text code" value="{cache_url}" placeholder="redis://:password@127.0.0.1:6379/0" autocomplete="off"{ro}>
+<p class="description">Examples: <code>redis://127.0.0.1:6379</code> · <code>redis://:password@10.0.0.5:6379/1</code> · <code>rediss://user:password@host:6380</code> (TLS) · <code>valkey://127.0.0.1:6379</code> · <code>memcached://127.0.0.1:11211</code>. Leave empty for memory. Saved in <code>rp-config.toml</code>, not in the database; the password is never shown again.{env_note}</p></td></tr></table>
+<p><button class="button" name="do" value="cache_test"{dis}>Test connection</button> <button class="button button-primary" name="do" value="cache_save"{dis}>Save and restart</button></p></form>"#,
+        cache_url = esc_attr(&crate::cache::safe_url(&app.cfg.cache_url)),
+        ro = if cache_env { " readonly" } else { "" },
+        dis = if cache_env { " disabled" } else { "" },
+        env_note = if cache_env { " <b>Set by RP_CACHE_URL on this server: change it there.</b>" } else { "" },
+    );
+    let opt = |v: i64, label: &str| format!("<option value=\"{v}\"{}>{label}</option>", if cdn == v { " selected" } else { "" });
     let body = format!(
         r#"<div class="wrap"><h1>Speed</h1><hr class="wp-header-end">{msg}
 <form method="post">{nonce}<input type="hidden" name="do" value="save">
@@ -104,6 +143,7 @@ pub fn screen(s: &Screen) -> Resp {
 <p class="description">My Profile › API Tokens › Create Token › Custom token, with the permission <b>Zone › Cache Purge › Purge</b> for this zone only. Stored encrypted; plugins can't read it.</p></td></tr></table>
 <p class="submit"><button class="button button-primary">Save Changes</button></p></form>
 {health}
+{cache_section}
 {cf_actions}
 <h2>The Cloudflare cache rule</h2>
 <p>Cloudflare doesn't keep web pages unless a rule says so. In Cloudflare: <b>Caching › Cache Rules › Create rule</b>, name it “RustPress pages”, choose <b>Custom filter expression › Edit expression</b> and paste:</p>
