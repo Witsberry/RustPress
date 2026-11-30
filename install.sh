@@ -55,7 +55,7 @@ base="https://github.com/$REPO/releases/download/v$version"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
-say "Downloading RustPress $version for $os-$arch…"
+say "Downloading RustPress $version for $os-${arch}…"
 get "$base/$name.tar.gz" "$tmp/$name.tar.gz" || fail "download failed: $base/$name.tar.gz"
 get "$base/SHA256SUMS.txt" "$tmp/SHA256SUMS.txt" || fail "couldn't download the checksums"
 
