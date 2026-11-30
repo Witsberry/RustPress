@@ -693,6 +693,7 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
         }
         let msgs = load(app, id).and_then(|c| c["messages"].as_array().cloned()).unwrap_or_default();
         let msgs = ai::attachments::expand(app, id, msgs, false);
+        let msgs = ai::attachments::prune_screenshots(msgs);
         set_activity(app, id, &format!("Thinking… ({})", if agent.model.is_empty() { p.name.as_str() } else { agent.model.as_str() }));
         let mut draft = Draft::new(app, id);
         let reply = match providers::chat(&p, &agent.model, &agent.effort, &system, &msgs, &defs, &mut |t, thinking| if thinking { draft.think(t) } else { draft.push(t) }) {

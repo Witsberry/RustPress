@@ -97,6 +97,42 @@ pub fn checked(app: &App, conversation: &str, list: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// How many of the most recent screenshots keep their image in what we send the model.
+const SCREENSHOTS_KEPT: usize = 2;
+
+/// Screenshots (from `screenshot_preview`) are large and go stale the moment the agent changes the
+/// page, so only the most recent few are worth their tokens. In the messages we send the model,
+/// strip the image from older screenshot results and leave a line of text in its place — the agent
+/// can always shoot again. The stored conversation keeps every image; this only shapes one request.
+pub fn prune_screenshots(mut msgs: Vec<Value>) -> Vec<Value> {
+    // Where every screenshot image sits (message index, result index), oldest first.
+    let mut spots = Vec::new();
+    for (mi, m) in msgs.iter().enumerate() {
+        if m["role"] != "tool" {
+            continue;
+        }
+        for (ri, r) in m["results"].as_array().into_iter().flatten().enumerate() {
+            if r.get("image").is_some_and(|v| v.is_object()) {
+                spots.push((mi, ri));
+            }
+        }
+    }
+    if spots.len() <= SCREENSHOTS_KEPT {
+        return msgs;
+    }
+    let strip = spots.len() - SCREENSHOTS_KEPT;
+    for &(mi, ri) in &spots[..strip] {
+        if let Some(r) = msgs[mi]["results"].as_array_mut().and_then(|a| a.get_mut(ri)) {
+            if let Some(o) = r.as_object_mut() {
+                o.remove("image");
+            }
+            let text = r["content"].as_str().unwrap_or("").to_string();
+            r["content"] = json!(format!("{text}\n[Earlier screenshot dropped to save tokens; call screenshot_preview again if you need to see the page as it is now.]"));
+        }
+    }
+    msgs
+}
+
 /// Messages with their attachments expanded into `parts` for the providers:
 /// {"kind": "image"|"pdf", "mime", "data" (base64)} or {"kind": "text", "text"}.
 pub fn expand(app: &App, conversation: &str, msgs: Vec<Value>, cli: bool) -> Vec<Value> {
@@ -165,5 +201,44 @@ pub fn to_media(app: &App, conversation: &str, id: &str, title: &str, alt: &str)
 pub fn forget(app: &App, conversation: &str) {
     if let Ok(d) = dir(app, conversation) {
         let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use serde_json::json;
+
+    fn shot(n: &str) -> serde_json::Value {
+        json!({"role": "tool", "results": [{"id": n, "name": "screenshot_preview", "content": format!("Screenshot {n}"), "is_error": false, "image": {"mime": "image/jpeg", "data": "AAAA"}}]})
+    }
+
+    #[test]
+    fn keeps_only_the_last_two_screenshots() {
+        let msgs = vec![
+            json!({"role": "user", "text": "build a theme"}),
+            shot("a"),
+            json!({"role": "assistant", "text": "fixing"}),
+            shot("b"),
+            shot("c"),
+            shot("d"),
+        ];
+        let out = super::prune_screenshots(msgs);
+        let has_image = |m: &serde_json::Value| m["results"][0].get("image").is_some_and(|v| v.is_object());
+        // a and b stripped, c and d kept.
+        assert!(!has_image(&out[1]), "oldest should be stripped");
+        assert!(!has_image(&out[3]), "second-oldest should be stripped");
+        assert!(has_image(&out[4]), "recent kept");
+        assert!(has_image(&out[5]), "newest kept");
+        // Stripped results keep their text and gain a note.
+        assert!(out[1]["results"][0]["content"].as_str().unwrap().contains("dropped to save tokens"));
+        assert!(out[1]["results"][0]["content"].as_str().unwrap().contains("Screenshot a"));
+    }
+
+    #[test]
+    fn leaves_a_short_history_alone() {
+        let msgs = vec![shot("a"), shot("b")];
+        let out = super::prune_screenshots(msgs);
+        assert!(out[0]["results"][0].get("image").is_some());
+        assert!(out[1]["results"][0].get("image").is_some());
     }
 }
