@@ -176,7 +176,7 @@ pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
     MISSES.fetch_add(1, Ordering::Relaxed);
     let ctype = resp.headers.iter().find(|(h, _)| h.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
     let shareable = resp.status == 200
-        && (ctype.starts_with("text/html") || ctype.contains("xml"))
+        && (ctype.starts_with("text/html") || ctype.contains("xml") || ctype.starts_with("text/markdown"))
         && !resp.headers.iter().any(|(h, v)| h.eq_ignore_ascii_case("set-cookie") || (h.eq_ignore_ascii_case("cache-control") && (v.contains("no-store") || v.contains("private"))))
         && resp.body.len() < (4 << 20)
         && !crate::visitor::has_pending() // a plugin set a cookie: this page is the visitor's own

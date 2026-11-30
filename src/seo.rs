@@ -19,6 +19,10 @@ pub const META_DESCRIPTION: &str = "_rp_seo_description";
 pub const META_NOINDEX: &str = "_rp_seo_noindex";
 
 pub fn settings(app: &App) -> Value {
+    crate::reqcache::value("seo_settings", || settings_uncached(app))
+}
+
+fn settings_uncached(app: &App) -> Value {
     let mut s = app.opt_json(OPTION);
     if !s.is_object() {
         s = json!({});
@@ -400,6 +404,12 @@ fn readable(app: &App, p: &crate::posts::Post) -> bool {
     p.status == "publish" && p.password.is_empty() && !crate::util::truthy(&json!(app.post_meta(p.id, META_NOINDEX))) && app.registry.read().post_type(&p.post_type).is_some_and(|t| t.public)
 }
 
+/// One page's Markdown twin may be served: readable, and no plugin (members-only content, a paywall)
+/// says otherwise through `rp_ai_readable` (bool, post id, post type).
+pub fn markdown_allowed(app: &App, p: &crate::posts::Post) -> bool {
+    settings(app)["llms"]["enabled"] != false && app.opt("blog_public") != "0" && readable(app, p) && crate::hooks::filter_bool(app, "rp_ai_readable", true, &[json!(p.id), json!(p.post_type)])
+}
+
 /// The address of a page's Markdown version: `/about/` → `/about.md`.
 pub fn markdown_url(url: &str) -> String {
     let base = url.split(['?', '#']).next().unwrap_or(url);
@@ -421,7 +431,13 @@ fn listed(app: &App) -> Vec<(String, Vec<crate::posts::Post>)> {
             continue;
         }
         let (posts, _) = app.query_posts(&crate::posts::PostQuery { post_type: vec![t.clone()], per_page: if t == "page" { 300 } else { 100 }, orderby: if t == "page" { "menu_order".into() } else { "date".into() }, order: if t == "page" { "ASC".into() } else { "DESC".into() }, ..Default::default() });
-        let posts: Vec<_> = posts.into_iter().filter(|p| readable(app, p)).collect();
+        let gated = app.hooks.has("rp_ai_readable");
+        let posts: Vec<_> = posts.into_iter().filter(|p| readable(app, p) && (!gated || crate::hooks::filter_bool(app, "rp_ai_readable", true, &[json!(p.id), json!(p.post_type)]))).collect();
+        // One call per type, not per page: `rp_llms_posts` (ids, post type) returns the ids to list.
+        let ids: Vec<i64> = posts.iter().map(|p| p.id).collect();
+        let keep = crate::hooks::apply_filters(app, "rp_llms_posts", json!(ids), &[json!(t)]);
+        let keep: std::collections::HashSet<i64> = keep.as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+        let posts: Vec<_> = posts.into_iter().filter(|p| keep.contains(&p.id)).collect();
         if !posts.is_empty() {
             out.push((pt.label.clone(), posts));
         }

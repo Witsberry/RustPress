@@ -288,8 +288,12 @@ fn handle_page(app: &App, req: &Req) -> Resp {
     app.publish_due_posts();
     match req.path.as_str() {
         "/robots.txt" => return robots(app),
-        "/llms.txt" => return markdown_resp(crate::seo::llms_txt(app)),
-        "/llms-full.txt" => return markdown_resp(crate::seo::llms_full(app)),
+        // The same gates as pages: a maintenance-mode or members-only plugin redirects here too.
+        "/llms.txt" | "/llms-full.txt" => {
+            hooks::do_action(app, "wp", &[json!("llms"), json!(req.path)]);
+            hooks::do_action(app, "template_redirect", &[]);
+            return markdown_resp(if req.path == "/llms.txt" { crate::seo::llms_txt(app) } else { crate::seo::llms_full(app) });
+        }
         p if p.ends_with(".md") => {
             if let Some(r) = markdown_page(app, req) {
                 return r;
@@ -975,7 +979,10 @@ fn markdown_page(app: &App, req: &Req) -> Option<Resp> {
     let mut r = req.clone();
     r.path = format!("{stem}/");
     let Resolved { view: View::Single(p), .. } = resolve(app, &r) else { return None };
-    let ok = p.status == "publish" && p.password.is_empty() && !crate::util::truthy(&json!(app.post_meta(p.id, crate::seo::META_NOINDEX))) && app.registry.read().post_type(&p.post_type).is_some_and(|t| t.public) && crate::seo::settings(app)["llms"]["enabled"] != false;
+    // As for the page itself: plugins see the request and may redirect (login, paywall, maintenance).
+    hooks::do_action(app, "wp", &[json!("single"), json!(r.path)]);
+    hooks::do_action(app, "template_redirect", &[]);
+    let ok = crate::seo::markdown_allowed(app, &p);
     Some(markdown_resp(ok.then(|| crate::seo::markdown_of(app, &p))))
 }
 

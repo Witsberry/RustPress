@@ -439,7 +439,7 @@ The core prints a description, robots rules, Open Graph and Twitter tags and one
 per page (Settings › SEO). Filters: `rp_schema_graph` (the graph's node list and the query; add your
 `Product`, `Event`, `FAQPage`… nodes, linking `isPartOf`/`mainEntityOfPage` to `<url>#webpage` and
 `publisher` to `<home>#organization`), `rp_seo_output` (return false to print none of it, for an SEO
-plugin), `rp_llms_txt` (the /llms.txt text), `robots_txt` (the robots.txt text). Per-page overrides
+plugin), `rp_llms_txt` (the /llms.txt text), `rp_ai_readable` (bool, post id, post type: may `/slug.md` be served; keep members-only content out), `rp_llms_posts` (ids, post type: which pages llms.txt and llms-full.txt list), `robots_txt` (the robots.txt text). Per-page overrides
 live in `_rp_seo_title`, `_rp_seo_description`, `_rp_seo_noindex` (core-only meta).
 
 ## Page cache hooks
