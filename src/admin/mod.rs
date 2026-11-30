@@ -37,8 +37,10 @@ pub const HLJS_JS: &str = include_str!("vendor/highlight.min.js");
 pub const HLJS_CSS: &str = include_str!("vendor/hljs-vs2015.min.css");
 
 /// Version tag for script URLs, so browsers fetch new scripts after an update.
+/// Changes whenever the admin script or styles change (they are cached for a year).
 fn asset_ver() -> String {
-    crate::util::sha256_hex(format!("{}{}", ADMIN_JS.len(), crate::app::VERSION).as_bytes())[..8].to_string()
+    static VER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::util::sha256_hex(format!("{ADMIN_JS}{CSS}{}", crate::app::VERSION).as_bytes())[..8].to_string());
+    VER.clone()
 }
 
 /// Context for one admin screen.
