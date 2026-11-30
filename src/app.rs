@@ -153,6 +153,7 @@ pub struct Registry {
     pub taxonomies: Vec<Taxonomy>,
     pub shortcodes: HashMap<String, Callback>,
     pub blocks: HashMap<String, Callback>,
+    pub block_types: Vec<crate::blocks::BlockType>,
     pub admin_pages: Vec<AdminPage>,
     pub routes: Vec<PluginRoute>,
 }
@@ -195,6 +196,7 @@ impl Registry {
         self.taxonomies.retain(|t| t.source != source);
         self.shortcodes.retain(|_, c| !matches!(c, Callback::Plugin(s) if s == source));
         self.blocks.retain(|_, c| !matches!(c, Callback::Plugin(s) if s == source));
+        self.block_types.retain(|b| b.source != source);
         self.admin_pages.retain(|p| p.source != source);
         self.routes.retain(|r| r.source != source);
         self.pages.retain(|r| r.source != source);

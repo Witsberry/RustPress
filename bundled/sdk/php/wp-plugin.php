@@ -35,6 +35,7 @@ $GLOBALS['__wprs'] = array(
 	'meta_boxes'   => array(),
 	'meta'         => array(),
 	'blocks'      => array(),
+	'block_types' => array(),
 	'activate'    => array(),
 	'deactivate'  => array(),
 	'actions'     => array(),
@@ -320,11 +321,56 @@ function register_taxonomy( $name, $object_type, $args = array() ) {
 	return true;
 }
 
+/**
+ * register_block_type( 'shop/card', array( 'render_callback' => $cb, 'title' => 'Product card',
+ * 'attributes' => array( 'title' => array( 'type' => 'string', 'default' => '' ) ) ) ), or a folder
+ * with a block.json (its "render": "file:./render.php" is included with $attributes and $content).
+ * Blocks with a title or attributes appear in the editor with a settings form and a live preview.
+ */
 function register_block_type( $name, $args = array() ) {
-	if ( isset( $args['render_callback'] ) ) {
-		$GLOBALS['__wprs']['blocks'][ $name ] = $args['render_callback'];
+	if ( is_string( $name ) && ( is_dir( $name ) || substr( $name, -10 ) === 'block.json' ) ) {
+		$file = is_dir( $name ) ? rtrim( $name, '/' ) . '/block.json' : $name;
+		$meta = is_file( $file ) ? json_decode( (string) file_get_contents( $file ), true ) : null;
+		if ( ! is_array( $meta ) || empty( $meta['name'] ) ) {
+			return false;
+		}
+		$dir = dirname( $file );
+		if ( ! isset( $args['render_callback'] ) && isset( $meta['render'] ) && strpos( $meta['render'], 'file:' ) === 0 ) {
+			$render_file = realpath( $dir . '/' . ltrim( substr( $meta['render'], 5 ), './' ) );
+			if ( $render_file && strpos( $render_file, realpath( $dir ) ) === 0 ) {
+				$args['render_callback'] = function ( $attributes, $content ) use ( $render_file ) {
+					$block = (object) array( 'attributes' => $attributes );
+					ob_start();
+					include $render_file;
+					return ob_get_clean();
+				};
+			}
+		}
+		$args = array_merge( $meta, $args );
+		$name = $meta['name'];
+	}
+	$GLOBALS['__wprs']['blocks'][ $name ] = $args['render_callback'] ?? function ( $attributes, $content ) { return $content; };
+	if ( isset( $args['title'] ) || ! empty( $args['attributes'] ) ) {
+		$GLOBALS['__wprs']['block_types'][ $name ] = array(
+			'name'        => $name,
+			'title'       => (string) ( $args['title'] ?? '' ),
+			'description' => (string) ( $args['description'] ?? '' ),
+			'category'    => (string) ( $args['category'] ?? '' ),
+			'icon'        => is_string( $args['icon'] ?? null ) ? $args['icon'] : '',
+			'keywords'    => array_values( (array) ( $args['keywords'] ?? array() ) ),
+			'attributes'  => (object) ( $args['attributes'] ?? array() ),
+			'post_types'  => array_values( (array) ( $args['post_types'] ?? array() ) ),
+			'preview'     => (bool) ( $args['preview'] ?? true ),
+		);
 	}
 	return true;
+}
+function unregister_block_type( $name ) {
+	unset( $GLOBALS['__wprs']['blocks'][ $name ], $GLOBALS['__wprs']['block_types'][ $name ] );
+	return true;
+}
+function register_block_type_from_metadata( $path, $args = array() ) {
+	return register_block_type( $path, $args );
 }
 
 /**
@@ -1294,7 +1340,8 @@ function __wprs_describe() {
 		'filters'     => array_values( $filters ),
 		'actions'     => array_values( $actions ),
 		'shortcodes'  => array_keys( $s['shortcodes'] ),
-		'blocks'      => array_keys( $s['blocks'] ),
+		'blocks'      => array_values( array_diff( array_keys( $s['blocks'] ), array_keys( $s['block_types'] ) ) ),
+		'block_types' => array_values( $s['block_types'] ),
 		'routes'      => $routes,
 		'post_types'  => $s['post_types'],
 		'taxonomies'  => $s['taxonomies'],

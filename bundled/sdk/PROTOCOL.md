@@ -77,7 +77,7 @@ A non-empty `error` is logged and the hook continues as if the plugin returned n
 ## Scripts and styles
 
 Describe `"assets": [{"handle", "src", "type": "script"|"style", "deps": [], "version", "in_footer":
-true, "strategy": "defer"|"async"|"", "module": false, "media": "all", "where": ["front"|"admin"|"login"],
+true, "strategy": "defer"|"async"|"", "module": false, "media": "all", "where": ["front"|"admin"|"login"|"editor"],
 "inline_before": [], "inline_after": []}]`: added on every page of those places (within the plugin's
 scope). Any reply may also carry `"assets"`: added to the page being built (what `wp_enqueue_script`
 inside `wp_enqueue_scripts`, `admin_enqueue_scripts` (argument: the screen) or `login_enqueue_scripts`
@@ -86,6 +86,28 @@ this site, or an http(s) address. RustPress prints each handle once, dependencie
 head scripts in the head, other scripts before `</body>`, with `?ver=`. Inline code for a handle is
 printed with it (`</script>` escaped). Browser files (js, css, images, fonts, media) in a plugin's
 sub-folders are served at `/rp-content/plugins/<slug>/…`; its main and server files are not.
+
+## Blocks in the editor
+
+Describe `"block_types": [{"name": "shop/card", "title": "Product card", "description", "category",
+"icon": "image", "keywords": [], "post_types": [], "preview": true, "attributes": {…}}]` (names
+`namespace/name`, lower-case, not `core/`). `attributes` is WordPress's map — `{"heading": {"type":
+"string", "default": "Sale"}, "count": {"type": "integer", "minimum": 1}, "size": {"type": "string",
+"enum": ["s", "m"]}, "dark": {"type": "boolean"}, "items": {"type": "array"}}`, with an optional
+`"control"` (text, textarea, html, number, url, email, date, time, datetime, color, checkbox, select,
+radio, image, file, post, user) and `"label"`, `"description"` — or a list of fields like meta boxes.
+The editor offers the block under "From plugins", shows the attributes as a settings form and a live
+preview (your render, in a frame that runs no scripts), and saves `<!-- wp:shop/card {"heading":"…"} /-->`
+(only values that differ from the default). Every page view renders it with `{"kind": "block",
+"hook": "shop/card", "args": [attributes, inner_html, name]}`; `attributes` holds only declared keys
+(plus `className`, `align`, `anchor`), typed, with defaults, and values that don't fit (an unknown
+choice, a bad colour, a `javascript:` link) replaced by the default. Escape them in the HTML anyway.
+
+Editor-only scripts: assets with `"where": ["editor"]`, or enqueued inside `enqueue_block_editor_assets`.
+They run before the editor starts; `rpBlocks.registerEdit(name, (el, ctx) => {…})` replaces the
+settings form with your own UI in `el`: `ctx.attributes` (a copy), `ctx.setAttributes({…})` (saves and
+refreshes the preview), `ctx.name`, `ctx.postId`, `ctx.images` (the media library's images). Array
+and object attributes (a slider's slides, a builder's layout) are edited this way.
 
 ## Custom fields (meta boxes)
 
@@ -177,7 +199,7 @@ without the site's login cookies or credentials; it may set its own cookies, not
 ```json
 {"filters": [{"hook": "the_content", "priority": 10, "accepted_args": 1}],
  "actions": [{"hook": "wp_footer", "priority": 10, "accepted_args": 1}],
- "shortcodes": ["hello"], "blocks": ["acme/notice"],
+ "shortcodes": ["hello"], "blocks": ["acme/notice"], "block_types": [{"name": "acme/card", "title": "Card", "attributes": {}}],
  "routes": [{"namespace": "acme/v1", "route": "/items/{id}", "methods": ["GET"]}],
  "post_types": [{"name": "book", "label": "Books", "public": true, "supports": ["title", "editor"]}],
  "taxonomies": [{"name": "genre", "label": "Genres", "object_types": ["book"], "hierarchical": true}],

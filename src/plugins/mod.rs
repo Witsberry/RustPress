@@ -127,6 +127,9 @@ pub struct Describe {
     pub shortcodes: Vec<String>,
     #[serde(default)]
     pub blocks: Vec<String>,
+    /// Blocks offered in the editor, with their settings (rendered by the plugin's `block` call).
+    #[serde(default)]
+    pub block_types: Vec<crate::blocks::BlockType>,
     #[serde(default)]
     pub routes: Vec<RouteDecl>,
     #[serde(default)]
@@ -604,6 +607,17 @@ fn register(app: &App, slug: &str, d: Describe) {
     }
     for b in d.blocks {
         reg.blocks.insert(b, Callback::Plugin(slug.into()));
+    }
+    for b in d.block_types {
+        if let Some(b) = crate::blocks::check_type(slug, b) {
+            if reg.block_types.iter().any(|x| x.name == b.name && x.source != slug) {
+                crate::logs::warning(&format!("plugin:{slug}"), &format!("block “{}” is already offered by another plugin; ignored", b.name));
+                continue;
+            }
+            reg.blocks.insert(b.name.clone(), Callback::Plugin(slug.into()));
+            reg.block_types.retain(|x| x.name != b.name);
+            reg.block_types.push(b);
+        }
     }
     for mut pt in d.post_types {
         pt.source = slug.into();

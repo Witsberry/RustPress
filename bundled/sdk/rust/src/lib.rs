@@ -91,6 +91,7 @@ pub struct Registration {
     actions: Vec<Value>,
     shortcodes: Vec<String>,
     blocks: Vec<String>,
+    block_types: Vec<Value>,
     routes: Vec<Value>,
     post_types: Vec<Value>,
     taxonomies: Vec<Value>,
@@ -112,6 +113,13 @@ impl Registration {
     }
     pub fn block(&mut self, name: &str) -> &mut Self {
         self.blocks.push(name.into());
+        self
+    }
+    /// A block offered in the editor with a settings form and live preview, e.g.
+    /// `json!({"name": "shop/card", "title": "Card", "attributes": {"title": {"type": "string"}}})`;
+    /// it is rendered by the plugin's `block` call like any block.
+    pub fn block_type(&mut self, definition: Value) -> &mut Self {
+        self.block_types.push(definition);
         self
     }
     pub fn route(&mut self, namespace: &str, route: &str, methods: &[&str]) -> &mut Self {

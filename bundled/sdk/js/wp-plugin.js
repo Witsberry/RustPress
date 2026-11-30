@@ -12,7 +12,7 @@
 'use strict';
 
 module.exports = function createPlugin() {
-  const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, metaBoxes: {}, meta: [], assets: [], blocks: {}, activate: [], deactivate: [] };
+  const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, metaBoxes: {}, meta: [], assets: [], blocks: {}, blockTypes: {}, activate: [], deactivate: [] };
   let ctx = {};
 
   // RustPress names for the core hooks that carry WordPress's wp_ prefix: rp_head is wp_head.
@@ -43,7 +43,8 @@ module.exports = function createPlugin() {
       filters: decl('filter'),
       actions: decl('action'),
       shortcodes: Object.keys(state.shortcodes),
-      blocks: Object.keys(state.blocks),
+      blocks: Object.keys(state.blocks).filter((n) => !state.blockTypes[n]),
+      block_types: Object.values(state.blockTypes),
       routes: state.routes.map((r) => ({ namespace: r.namespace, route: r.route, methods: r.methods })),
       post_types: state.postTypes,
       taxonomies: state.taxonomies,
@@ -153,7 +154,14 @@ module.exports = function createPlugin() {
     addFilter: add('filter'),
     addAction: add('action'),
     addShortcode: (tag, cb) => { state.shortcodes[tag] = cb; },
-    registerBlockType: (name, render) => { state.blocks[name] = render; },
+    // registerBlockType('shop/card', (attrs, content) => html), or with editor settings:
+    // registerBlockType('shop/card', { title, description, category, icon, attributes: {title: {type: 'string', default: ''}}, postTypes, preview, render }).
+    registerBlockType: (name, opts) => {
+      if (typeof opts === 'function') { state.blocks[name] = opts; return; }
+      const o = opts || {};
+      state.blocks[name] = o.render || ((a, content) => content || '');
+      state.blockTypes[name] = { name, title: o.title || '', description: o.description || '', category: o.category || '', icon: o.icon || '', keywords: o.keywords || [], attributes: o.attributes || {}, post_types: o.postTypes || o.post_types || [], preview: o.preview !== false };
+    },
     registerRestRoute: (namespace, route, opts) => {
       const methods = [].concat(opts.methods || 'GET').flatMap((m) => String(m).split(',')).map((m) => m.trim().toUpperCase());
       state.routes.push({ namespace: namespace.replace(/^\/|\/$/g, ''), route: '/' + route.replace(/^\//, ''), methods, callback: opts.callback, permission_callback: opts.permission_callback });

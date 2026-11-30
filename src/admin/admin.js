@@ -168,17 +168,88 @@ document.addEventListener('alpine:init', () => {
     icons: {},
     types: { paragraph: 'Paragraph', heading: 'Heading', list: 'List', quote: 'Quote', image: 'Image', code: 'Code', separator: 'Separator', shortcode: 'Shortcode', html: 'Custom HTML' },
     seq: 0,
+    // Blocks from plugins: name -> {title, fields, preview, icon}.
+    pluginTypes: {},
+    blockCfg: {},
     init() {
       this.images = JSON.parse(document.getElementById('media-data').textContent || '[]');
       this.icons = window.RP_ICONS || {};
+      const bt = document.getElementById('block-types');
+      this.blockCfg = bt ? JSON.parse(bt.textContent || '{}') : {};
+      (this.blockCfg.types || []).forEach((t) => {
+        t.fields.forEach((f) => { f.choices = (f.options || []).map((o) => (o !== null && typeof o === 'object') ? { value: String(o.value), label: String(o.label || o.value) } : { value: String(o), label: String(o) }); });
+        this.pluginTypes[t.name] = t;
+      });
       const raw = this.$refs.content.value;
       this.blocks = this.parse(raw).map((b) => this.withId(b));
       if (!this.blocks.length) this.blocks.push(this.withId({ type: 'paragraph', text: '' }));
       // Layouts this editor doesn't know (columns, groups, nested list items) open as code.
-      if (/<!--\s+wp:(?!(?:core\/)?(?:paragraph|heading|list|quote|image|code|separator|shortcode|html)\s)[a-z]/.test(raw)) {
+      const core = ['paragraph', 'heading', 'list', 'quote', 'image', 'code', 'separator', 'shortcode', 'html'];
+      const names = [...raw.matchAll(/<!--\s+wp:([a-z][a-z0-9_\/-]*)\s/g)].map((m) => m[1].replace(/^core\//, ''));
+      if (names.some((n) => !core.includes(n) && !this.pluginTypes[n])) {
         this.codeMode = true;
         this.code = raw;
       }
+      this.blocks.forEach((b) => { if (this.isPlugin(b)) this.preview(b); });
+    },
+    isPlugin(b) { return !!this.pluginTypes[b.type]; },
+    pluginTitle(b) { const t = this.pluginTypes[b.type]; return t ? t.title : ''; },
+    pluginFields(b) { const t = this.pluginTypes[b.type]; return t ? t.fields.filter((f) => f.type !== 'json') : []; },
+    hasCustomEdit(b) { return !!(window.rpBlocks && window.rpBlocks.edits[b.type]); },
+    defaults(name) {
+      const a = {};
+      (this.pluginTypes[name] ? this.pluginTypes[name].fields : []).forEach((f) => { a[f.key] = f['default'] !== undefined && f['default'] !== null ? JSON.parse(JSON.stringify(f['default'])) : (f.type === 'checkbox' ? false : (f.type === 'json' ? null : '')); });
+      return a;
+    },
+    // Saved attributes over the defaults; a choice that's no longer offered shows the default (as rendered).
+    loadAttrs(name, attrs) {
+      const a = Object.assign(this.defaults(name), attrs || {});
+      this.pluginTypes[name].fields.forEach((f) => { if ((f.type === 'select' || f.type === 'radio') && !f.choices.some((c) => c.value === String(a[f.key]))) a[f.key] = this.defaults(name)[f.key]; });
+      return a;
+    },
+    inputType(f) { return ({ number: 'number', url: 'url', email: 'email', date: 'date', time: 'time', datetime: 'datetime-local', color: 'color', file: 'number', post: 'number', user: 'number' })[f.type] || 'text'; },
+    imageUrl(id) { const m = this.images.find((x) => String(x.id) === String(id)); return m ? m.url : ''; },
+    // The plugin's own editing UI: rpBlocks.registerEdit('shop/card', (el, ctx) => { … }).
+    mountEdit(el, b) {
+      const fn = window.rpBlocks && window.rpBlocks.edits[b.type];
+      if (!fn) return;
+      const self = this;
+      try {
+        fn(el, {
+          name: b.type,
+          postId: this.blockCfg.postId,
+          get attributes() { return JSON.parse(JSON.stringify(b.attrs)); },
+          setAttributes(obj) { Object.assign(b.attrs, obj || {}); self.preview(b); },
+          images: this.images,
+        });
+      } catch (e) { el.textContent = 'This block\'s editor failed: ' + e.message; }
+    },
+    // Rendered by the plugin exactly as on the site, shown in a frame that can't run scripts.
+    preview(b) {
+      const t = this.pluginTypes[b.type];
+      if (!t || !t.preview) return;
+      clearTimeout(b.timer);
+      b.timer = setTimeout(() => {
+        const body = new URLSearchParams({ action: 'rp-block-preview', _ajax_nonce: this.blockCfg.previewNonce, name: b.type, attributes: JSON.stringify(b.attrs), post_id: this.blockCfg.postId || 0, post_type: this.blockCfg.postType || 'post' });
+        b.loading = true;
+        fetch(this.blockCfg.ajaxUrl, { method: 'POST', credentials: 'same-origin', body })
+          .then((r) => r.json())
+          .then((r) => { b.previewError = r.success ? '' : ((r.data && r.data.message) || 'The preview failed.'); if (r.success) b.html = r.data.html; })
+          .catch(() => { b.previewError = 'The preview failed; check your connection.'; })
+          .finally(() => { b.loading = false; });
+      }, 350);
+    },
+    srcdoc(b) {
+      const css = this.blockCfg.themeCss ? '<link rel="stylesheet" href="' + this.esc(this.blockCfg.themeCss) + '">' : '';
+      return '<!DOCTYPE html><html><head><meta charset="utf-8"><base target="_blank">' + css + '<style>body{margin:12px;background:#fff}</style></head><body>' + (b.html || '') + '</body></html>';
+    },
+    fitFrame(el) { try { el.style.height = Math.min(800, Math.max(60, el.contentDocument.documentElement.scrollHeight + 4)) + 'px'; } catch (_) {} },
+    // Attributes as WordPress saves them: no "--", "<", ">" or "&" that could end the comment.
+    attrJson(b) {
+      const d = this.defaults(b.type), out = {};
+      Object.keys(b.attrs || {}).forEach((k) => { if (JSON.stringify(b.attrs[k]) !== JSON.stringify(d[k])) out[k] = b.attrs[k]; });
+      if (!Object.keys(out).length) return '';
+      return ' ' + JSON.stringify(out).replace(/--/g, '\\u002d\\u002d').replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026').replace(/\\"/g, '\\u0022');
     },
     withId(b) { b.id = ++this.seq; return b; },
     esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); },
@@ -211,6 +282,7 @@ document.addEventListener('alpine:init', () => {
         else if (name === 'separator') out.push({ type: 'separator', text: '' });
         else if (name === 'shortcode') out.push({ type: 'shortcode', text: html });
         else if (name === 'html') out.push({ type: 'html', text: html });
+        else if (this.pluginTypes[name]) out.push({ type: name, attrs: this.loadAttrs(name, attrs), inner: m[3] ? '' : html, html: '', loading: false, previewError: '' });
         else out.push({ type: 'html', text: m[0] });
       }
       return out;
@@ -226,14 +298,17 @@ document.addEventListener('alpine:init', () => {
           case 'code': return '<!-- wp:code -->\n<pre class="wp-block-code"><code>' + this.esc(b.text || '') + '</code></pre>\n<!-- /wp:code -->';
           case 'separator': return '<!-- wp:separator -->\n<hr class="wp-block-separator has-alpha-channel-opacity"/>\n<!-- /wp:separator -->';
           case 'shortcode': return '<!-- wp:shortcode -->\n' + (b.text || '') + '\n<!-- /wp:shortcode -->';
-          default: return /^\s*<!--\s+wp:/.test(b.text || '') ? b.text : '<!-- wp:html -->\n' + (b.text || '') + '\n<!-- /wp:html -->';
+          default:
+            if (this.isPlugin(b)) return b.inner ? '<!-- wp:' + b.type + this.attrJson(b) + ' -->\n' + b.inner + '\n<!-- /wp:' + b.type + ' -->' : '<!-- wp:' + b.type + this.attrJson(b) + ' /-->';
+            return /^\s*<!--\s+wp:/.test(b.text || '') ? b.text : '<!-- wp:html -->\n' + (b.text || '') + '\n<!-- /wp:html -->';
         }
       }).join('\n\n');
     },
     add(type, at) {
-      const b = this.withId(type === 'heading' ? { type, level: 2, text: '' } : { type, text: '' });
+      const b = this.withId(this.pluginTypes[type] ? { type, attrs: this.defaults(type), inner: '', html: '', loading: false, previewError: '' } : (type === 'heading' ? { type, level: 2, text: '' } : { type, text: '' }));
       const i = at === undefined ? this.blocks.length : at;
       this.blocks.splice(i, 0, b);
+      if (this.isPlugin(b)) this.$nextTick(() => this.preview(this.blocks[i]));
       this.focus(b.id);
     },
     move(i, d) { const j = i + d; if (j < 0 || j >= this.blocks.length) return; this.blocks.splice(j, 0, this.blocks.splice(i, 1)[0]); },

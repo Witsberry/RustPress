@@ -20,7 +20,7 @@ import re
 import sys
 import urllib.request
 
-_state = {"filters": [], "shortcodes": {}, "routes": [], "post_types": [], "taxonomies": []}
+_state = {"filters": [], "shortcodes": {}, "routes": [], "post_types": [], "taxonomies": [], "blocks": {}, "block_types": {}}
 class _Context(dict):
     """The current request's context (query, site, api), kept per thread: when the plugin runs as
     a service several requests may be in flight, each on its own thread."""
@@ -92,6 +92,24 @@ def action(hook, priority=10, accepted_args=1):
 def shortcode(tag):
     def deco(fn):
         _state["shortcodes"][tag] = fn
+        return fn
+    return deco
+
+
+def register_block_type(name, render=None, title="", description="", category="", icon="", attributes=None, post_types=(), preview=True, keywords=()):
+    """A block rendered on every page view: render(attributes, content) returns HTML. With a title or
+    attributes ({"title": {"type": "string", "default": ""}}, WordPress's format) it appears in the
+    editor with a settings form and a live preview."""
+    _state["blocks"][name] = render or (lambda attrs, content: content or "")
+    if title or attributes:
+        _state["block_types"][name] = {"name": name, "title": title, "description": description, "category": category, "icon": icon,
+                                       "attributes": attributes or {}, "post_types": list(post_types), "preview": bool(preview), "keywords": list(keywords)}
+
+
+def block(name, **opts):
+    """Decorator form of register_block_type: @block("shop/card", title="Card", attributes={...})."""
+    def deco(fn):
+        register_block_type(name, fn, **opts)
         return fn
     return deco
 
@@ -316,6 +334,7 @@ def delete_option(name):
 def _describe():
     decl = lambda t: [{"hook": f["hook"], "priority": f["priority"], "accepted_args": f["args"]} for f in _state["filters"] if f["type"] == t]
     return {"filters": decl("filter"), "actions": decl("action"), "shortcodes": list(_state["shortcodes"]),
+            "blocks": [n for n in _state["blocks"] if n not in _state["block_types"]], "block_types": list(_state["block_types"].values()),
             "routes": [{"namespace": r["namespace"], "route": r["route"], "methods": r["methods"]} for r in _state["routes"]],
             "post_types": _state["post_types"], "taxonomies": _state["taxonomies"],
             "meta_boxes": _state.get("meta_boxes", []), "meta": _state.get("meta", []), "assets": _state.get("assets", [])}
@@ -354,6 +373,9 @@ def _handle(req):
     if kind == "shortcode":
         cb = _state["shortcodes"].get(hook)
         return {"result": str(cb(args[0] or {}, args[1] if len(args) > 1 else None, hook))} if cb else {"error": "unknown shortcode"}
+    if kind == "block":
+        cb = _state["blocks"].get(hook)
+        return {"result": str(cb(args[0] if args and isinstance(args[0], dict) else {}, args[1] if len(args) > 1 else ""))} if cb else {"error": "unknown block"}
     if kind == "rest":
         r = args[0] if args else {}
         for route in _state["routes"]:

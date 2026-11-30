@@ -5,11 +5,216 @@
 //! as their saved HTML; dynamic blocks are rendered by a registered callback (core or plugin).
 
 use crate::app::App;
+use crate::fields::Field;
 use crate::hooks::{self, Callback};
 use regex::Regex;
-use serde::Serialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 use std::sync::LazyLock;
+
+/// A block a plugin offers in the editor (register_block_type with metadata, `rp.registerBlockType`).
+///
+/// `attributes` is either WordPress's map (`{"title": {"type": "string", "default": "Hi"}}`, with
+/// an optional `"control"` such as "color", "image", "textarea") or a list of fields like meta
+/// boxes use. The editor shows them as a settings form with a live preview the plugin renders;
+/// a plugin script can replace the form with its own editing UI (`rpBlocks.registerEdit`).
+/// The block is saved as `<!-- wp:ns/name {attrs} /-->` and rendered on every page view.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct BlockType {
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    /// Inserter group: "text", "media", "design", "widgets", "embed" or the plugin's own word.
+    #[serde(default)]
+    pub category: String,
+    /// One of the admin's icon names (image, list, quote, code, plugins…).
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub attributes: Value,
+    /// Content types the block is offered on (empty: all).
+    #[serde(default)]
+    pub post_types: Vec<String>,
+    /// Show the server-rendered preview under the form (default yes).
+    #[serde(default)]
+    pub preview: Option<bool>,
+    #[serde(skip_deserializing)]
+    pub fields: Vec<Field>,
+    #[serde(skip_deserializing)]
+    pub source: String,
+}
+
+/// Attribute controls a block can use (meta-box field types without repeaters, plus "json": kept
+/// as sent, for values a plugin's own editing UI manages).
+const ATTR_TYPES: &[&str] = &["text", "textarea", "html", "number", "url", "email", "date", "time", "datetime", "color", "checkbox", "select", "radio", "image", "file", "post", "user", "json"];
+
+fn valid_block_name(n: &str) -> bool {
+    let Some((ns, name)) = n.split_once('/') else { return false };
+    let part = |p: &str| !p.is_empty() && p.len() <= 60 && p.starts_with(|c: char| c.is_ascii_lowercase()) && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    ns != "core" && part(ns) && part(name)
+}
+
+fn ucfirst(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+fn valid_attr_key(k: &str) -> bool {
+    !k.is_empty() && k.len() <= 64 && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Fields from WordPress's attribute map or a field list.
+fn attr_fields(attrs: &Value) -> Vec<Field> {
+    match attrs {
+        Value::Array(list) => list.iter().filter_map(|v| serde_json::from_value::<Field>(v.clone()).ok()).collect(),
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, spec)| {
+                let ty = spec["type"].as_str().unwrap_or("string");
+                let mut spec_obj = spec.as_object().cloned().unwrap_or_default();
+                spec_obj.insert("key".into(), json!(key));
+                spec_obj.remove("type");
+                let mut f: Field = serde_json::from_value(Value::Object(spec_obj)).unwrap_or_else(|_| Field { key: key.clone(), ..Default::default() });
+                let options: Vec<Value> = spec["enum"].as_array().cloned().unwrap_or_default();
+                f.kind = match spec["control"].as_str() {
+                    Some(c) => c.to_string(),
+                    None if !options.is_empty() => "select".into(),
+                    None => match ty {
+                        "number" | "integer" => "number".into(),
+                        "boolean" => "checkbox".into(),
+                        "array" | "object" => "json".into(),
+                        _ => "text".into(),
+                    },
+                };
+                if f.options.is_empty() {
+                    f.options = options;
+                }
+                if f.min.is_none() {
+                    f.min = spec["minimum"].as_f64();
+                }
+                if f.max.is_none() {
+                    f.max = spec["maximum"].as_f64();
+                }
+                if ty == "integer" && f.step.is_none() {
+                    f.step = Some(1.0);
+                }
+                f
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Check a block type from a plugin; None (with a log line) if it can't be used.
+pub fn check_type(slug: &str, mut b: BlockType) -> Option<BlockType> {
+    let warn = |m: String| crate::logs::warning(&format!("plugin:{slug}"), &m);
+    if !valid_block_name(&b.name) {
+        warn(format!("block “{}” needs a name like “my-plugin/card” (lower-case, not core/); ignored", b.name));
+        return None;
+    }
+    let mut fields = attr_fields(&b.attributes);
+    fields.retain(|f| {
+        let ok = valid_attr_key(&f.key) && (f.kind.is_empty() || ATTR_TYPES.contains(&f.kind.as_str()));
+        if !ok {
+            warn(format!("block {}: attribute “{}” of type “{}” isn't valid; skipped", b.name, f.key, f.kind));
+        }
+        ok
+    });
+    fields.truncate(60);
+    for f in fields.iter_mut() {
+        if f.kind.is_empty() {
+            f.kind = "text".into();
+        }
+        if f.label.is_empty() {
+            f.label = ucfirst(&f.key.replace(['_', '-'], " "));
+        }
+    }
+    b.fields = fields;
+    if b.title.trim().is_empty() {
+        b.title = ucfirst(&b.name.split('/').nth(1).unwrap_or("").replace(['-', '_'], " "));
+    }
+    b.title = b.title.chars().take(80).collect();
+    b.description = b.description.chars().take(300).collect();
+    b.category = b.category.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(30).collect();
+    b.icon = b.icon.chars().filter(|c| c.is_ascii_lowercase() || *c == '-').take(30).collect();
+    b.keywords.truncate(10);
+    b.source = slug.to_string();
+    Some(b)
+}
+
+/// The declared type of a block, if a plugin declared one.
+pub fn block_type(app: &App, name: &str) -> Option<BlockType> {
+    app.registry.read().block_types.iter().find(|b| b.name == name).cloned()
+}
+
+/// Block types offered on the editor of this content type.
+pub fn types_for(app: &App, post_type: &str) -> Vec<BlockType> {
+    app.registry
+        .read()
+        .block_types
+        .iter()
+        .filter(|b| b.post_types.is_empty() || b.post_types.iter().any(|t| t == post_type))
+        .filter(|b| crate::plugins::scope::allows(app, &b.source))
+        .cloned()
+        .collect()
+}
+
+/// Attributes as the block's render gets them: declared ones with their defaults and the right
+/// types (anything that doesn't fit falls back to the default), undeclared ones left out
+/// (except `className`, `align` and `anchor`, which every block has).
+pub fn prepare_attrs(bt: &BlockType, attrs: &Value) -> Value {
+    let mut out = Map::new();
+    for f in &bt.fields {
+        let v = &attrs[&f.key];
+        let fallback = || f.default.clone();
+        let val = match f.kind.as_str() {
+            _ if v.is_null() => fallback(),
+            "json" => v.clone(),
+            "number" => {
+                let n = v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
+                match n {
+                    Some(n) if f.min.is_none_or(|m| n >= m) && f.max.is_none_or(|m| n <= m) => {
+                        if n.fract() == 0.0 && n.abs() < 9e15 {
+                            json!(n as i64)
+                        } else {
+                            json!(n)
+                        }
+                    }
+                    _ => fallback(),
+                }
+            }
+            "checkbox" => json!(v.as_bool().unwrap_or_else(|| matches!(v.as_str(), Some("1" | "true" | "on" | "yes")) || v.as_i64() == Some(1))),
+            "image" | "file" | "post" | "user" => v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).filter(|n| *n >= 0).map(Value::from).unwrap_or_else(fallback),
+            "select" | "radio" => {
+                let s = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+                let ok = f.options.iter().any(|o| o.as_str().map(String::from).or_else(|| o["value"].as_str().map(String::from)).or_else(|| (!o["value"].is_null()).then(|| o["value"].to_string())).or_else(|| (!o.is_object()).then(|| o.to_string())).as_deref() == Some(s.as_str()));
+                if ok {
+                    if v.is_string() { json!(s) } else { v.clone() }
+                } else {
+                    fallback()
+                }
+            }
+            "color" => v.as_str().filter(|s| s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())).map(|s| json!(s.to_ascii_lowercase())).unwrap_or_else(fallback),
+            "url" => v.as_str().map(crate::util::esc_url_raw).filter(|u| !u.is_empty()).map(Value::from).unwrap_or_else(fallback),
+            "email" => v.as_str().filter(|s| crate::util::is_email(s)).map(Value::from).unwrap_or_else(fallback),
+            "html" => v.as_str().map(|s| json!(crate::util::kses(s))).unwrap_or_else(fallback),
+            "textarea" => v.as_str().map(|s| json!(crate::util::strip_tags(s))).unwrap_or_else(fallback),
+            _ => v.as_str().map(|s| json!(crate::util::strip_tags(s).replace(['\n', '\r'], " "))).or_else(|| v.is_number().then(|| json!(v.to_string()))).unwrap_or_else(fallback),
+        };
+        out.insert(f.key.clone(), val);
+    }
+    for k in ["className", "align", "anchor"] {
+        if let Some(s) = attrs[k].as_str() {
+            let clean: String = s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' ')).take(200).collect();
+            out.insert(k.into(), json!(clean));
+        }
+    }
+    Value::Object(out)
+}
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Block {
@@ -118,7 +323,11 @@ pub fn render_block(app: &App, b: &Block) -> String {
     let Some(name) = &b.name else { return html };
     let cb = app.registry.read().blocks.get(name).cloned();
     if let Some(cb) = cb {
-        let args = [b.attrs.clone(), Value::String(html.clone()), json!(name)];
+        let attrs = match block_type(app, name) {
+            Some(bt) => prepare_attrs(&bt, &b.attrs),
+            None => b.attrs.clone(),
+        };
+        let args = [attrs, Value::String(html.clone()), json!(name)];
         html = match cb {
             Callback::Native(f) => f(app, &args).as_str().unwrap_or_default().to_string(),
             Callback::Plugin(slug) => match app.plugins.call(app, &slug, "block", name, &args) {
@@ -151,6 +360,40 @@ pub fn strip_block_comments(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn block_types() {
+        assert!(valid_block_name("shop/product-card"));
+        assert!(!valid_block_name("core/paragraph"));
+        assert!(!valid_block_name("Shop/x"));
+        assert!(!valid_block_name("noslash"));
+        let bt = check_type(
+            "shop",
+            BlockType {
+                name: "shop/card".into(),
+                attributes: json!({
+                    "title": {"type": "string", "default": "Hi"},
+                    "count": {"type": "integer", "default": 3, "minimum": 1},
+                    "size": {"type": "string", "enum": ["s", "m"], "default": "m"},
+                    "dark": {"type": "boolean"},
+                    "tint": {"type": "string", "control": "color", "default": "#000000"},
+                    "items": {"type": "array", "default": []}
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(bt.title, "Card");
+        let a = prepare_attrs(&bt, &json!({"title": "<b>Yo</b>", "count": "5", "size": "xl", "dark": 1, "tint": "red", "items": [1, 2], "evil": "x", "className": "a\"b"}));
+        assert_eq!(a["title"], "Yo");
+        assert_eq!(a["count"], 5);
+        assert_eq!(a["size"], "m");
+        assert_eq!(a["dark"], true);
+        assert_eq!(a["tint"], "#000000");
+        assert_eq!(a["items"], json!([1, 2]));
+        assert!(a.get("evil").is_none());
+        assert_eq!(a["className"], "ab");
+        assert_eq!(prepare_attrs(&bt, &json!({}))["title"], "Hi");
+    }
     #[test]
     fn parse_nested() {
         let c = "<!-- wp:group --><div><!-- wp:paragraph {\"x\":1} --><p>Hi</p><!-- /wp:paragraph --><!-- wp:spacer /--></div><!-- /wp:group -->tail";

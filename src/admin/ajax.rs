@@ -166,6 +166,30 @@ pub fn handle(app: &App, req: &Req) -> Resp {
                 Err(e) => failure(400, &e),
             }
         }
+        // The editor's live preview of a plugin block: rendered exactly like on the site.
+        "rp-block-preview" => {
+            if !nonce_ok("block-preview") {
+                return failure(403, "The link you followed has expired.");
+            }
+            let post_id = req.post.i64("post_id");
+            let post_type = req.post.str("post_type");
+            let allowed = if post_id > 0 { s.can_for("edit_post", post_id) } else { s.can(&format!("edit_{}", app.cap_plural(if post_type.is_empty() { "post" } else { &post_type }))) };
+            if !allowed {
+                return failure(403, "Sorry, you are not allowed to edit this.");
+            }
+            let name = req.post.str("name");
+            let Some(bt) = crate::blocks::block_type(app, &name) else { return failure(404, "This block isn't offered by an active plugin.") };
+            if !crate::plugins::scope::allows(app, &bt.source) {
+                return failure(404, "This block isn't offered by an active plugin.");
+            }
+            let raw = req.post.str("attributes");
+            if raw.len() > 200_000 {
+                return failure(413, "The block's settings are too large.");
+            }
+            let attrs: Value = serde_json::from_str(&raw).unwrap_or(json!({}));
+            let b = crate::blocks::Block { name: Some(name), attrs: if attrs.is_object() { attrs } else { json!({}) }, ..Default::default() };
+            success(json!({"html": crate::blocks::render_block(app, &b)}))
+        }
         "add-term" => {
             if !nonce_ok("add-tag") {
                 return failure(403, "The link you followed has expired.");

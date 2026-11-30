@@ -480,6 +480,30 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         .chain(std::iter::once((String::new(), String::new())))
         .map(|(k, v)| format!("<tr><td><input type=\"text\" name=\"meta_key[]\" value=\"{}\" placeholder=\"Name\" style=\"width:100%\"></td><td><textarea name=\"meta_value[]\" rows=\"1\" style=\"width:100%\" placeholder=\"Value\">{}</textarea></td></tr>", esc_attr(&k), esc_html(&v)))
         .collect();
+    // Blocks from plugins: settings form, live preview, or the plugin's own editing UI.
+    let plugin_types = crate::blocks::types_for(app, &pt.name);
+    let block_types_json = json!({
+        "types": plugin_types.iter().map(|b| json!({
+            "name": b.name, "title": b.title, "description": b.description, "category": b.category,
+            "icon": super::svg(if b.icon.is_empty() { "plugins" } else { &b.icon }, 16),
+            "fields": b.fields, "preview": b.preview.unwrap_or(true), "keywords": b.keywords,
+        })).collect::<Vec<_>>(),
+        "previewNonce": s.nonce("block-preview"),
+        "ajaxUrl": s.url("admin-ajax.php"),
+        "postId": id,
+        "postType": pt.name,
+        "themeCss": crate::themes::asset_url(app, "style.css"),
+    });
+    let plugin_inserter = if plugin_types.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<div class=\"inserter plugin-blocks\"><span>From plugins:</span>{}</div>",
+            plugin_types.iter().map(|b| format!("<button type=\"button\" class=\"button button-icon\" title=\"{}\" @click=\"add('{}')\">{}{}</button>", esc_attr(&b.description), esc_attr(&b.name), super::svg(if b.icon.is_empty() { "plugins" } else { &b.icon }, 16), esc_html(&b.title))).collect::<String>()
+        )
+    };
+    // Scripts and styles for the editor only (enqueue_block_editor_assets, assets "where": ["editor"]).
+    crate::assets::collect(app, "editor", &[json!(pt.name)]);
     let body = format!(
         r#"<div class="wrap"><h1>{heading}</h1>{new_link}<hr class="wp-header-end">{msg}
 <form name="post" id="post" method="post" action="{action}" x-data="blockEditor" x-init="visibility = '{visibility}'" @submit="beforeSubmit()">{nonce}
@@ -495,7 +519,8 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
 <template x-for="(b, i) in blocks" :key="b.id">
 <div class="block" :data-block="b.id">
 <div class="block-head">
-<select aria-label="Block type" x-model="b.type"><template x-for="(label, key) in types" :key="key"><option :value="key" x-text="label" :selected="key === b.type"></option></template></select>
+<select x-show="!isPlugin(b)" aria-label="Block type" x-model="b.type"><template x-for="(label, key) in types" :key="key"><option :value="key" x-text="label" :selected="key === b.type"></option></template></select>
+<strong class="block-title" x-show="isPlugin(b)" x-text="pluginTitle(b)"></strong>
 <select x-show="b.type === 'heading'" aria-label="Heading level" x-model.number="b.level"><option value="2">H2</option><option value="3">H3</option><option value="4">H4</option></select>
 <label x-show="b.type === 'list'" class="block-opt"><input type="checkbox" x-model="b.ordered"> numbered</label>
 <span class="block-tools"><button type="button" title="Move up" aria-label="Move up" @click="move(i, -1)" x-html="icons.up"></button><button type="button" title="Move down" aria-label="Move down" @click="move(i, 1)" x-html="icons.down"></button><button type="button" title="Remove block" aria-label="Remove block" @click="remove(i)" x-html="icons.close"></button></span>
@@ -514,16 +539,38 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
 <div class="row"><input type="text" x-model="b.alt" placeholder="Alternative text" style="flex:1" aria-label="Alternative text"><input type="text" x-model="b.caption" placeholder="Caption" style="flex:1" aria-label="Caption"></div></div>
 </template>
 <template x-if="b.type === 'separator'"><hr></template>
+<template x-if="isPlugin(b)">
+<div class="plugin-block">
+<template x-if="hasCustomEdit(b)"><div class="plugin-block-edit" x-init="mountEdit($el, b)"></div></template>
+<template x-if="!hasCustomEdit(b)"><div class="plugin-block-form" @input="preview(b)" @change="preview(b)">
+<template x-for="f in pluginFields(b)" :key="f.key"><div class="pb-field">
+<template x-if="f.type === 'checkbox'"><label class="pb-check"><input type="checkbox" x-model="b.attrs[f.key]"> <span x-text="f.label"></span></label></template>
+<template x-if="f.type !== 'checkbox'"><label class="pb-label" x-text="f.label"></label></template>
+<template x-if="f.type === 'textarea' || f.type === 'html'"><textarea rows="3" x-model="b.attrs[f.key]" :placeholder="f.placeholder" :aria-label="f.label"></textarea></template>
+<template x-if="f.type === 'select' || f.type === 'radio'"><select x-model="b.attrs[f.key]" :aria-label="f.label"><template x-for="o in f.choices" :key="o.value"><option :value="o.value" x-text="o.label" :selected="String(b.attrs[f.key]) === o.value"></option></template></select></template>
+<template x-if="f.type === 'number'"><input type="number" x-model.number="b.attrs[f.key]" :min="f.min" :max="f.max" :step="f.step || 'any'" :aria-label="f.label"></template>
+<template x-if="f.type === 'image'"><div class="row"><img class="pb-thumb" x-show="b.attrs[f.key]" :src="imageUrl(b.attrs[f.key])" alt=""><select :aria-label="f.label" @change="b.attrs[f.key] = Number($event.target.value) || 0"><option value="">Choose from Media Library…</option><template x-for="m in images" :key="m.id"><option :value="m.id" x-text="m.title" :selected="String(m.id) === String(b.attrs[f.key])"></option></template></select></div></template>
+<template x-if="['text', 'url', 'email', 'date', 'time', 'datetime', 'color', 'file', 'post', 'user'].includes(f.type)"><input :type="inputType(f)" x-model="b.attrs[f.key]" :placeholder="f.placeholder" :aria-label="f.label"></template>
+<p class="pb-help" x-show="f.description" x-text="f.description"></p>
+</div></template>
+<p class="pb-help" x-show="!pluginFields(b).length">This block has no settings.</p>
+</div></template>
+<div class="pb-preview" x-show="pluginTypes[b.type].preview">
+<div class="pb-status" x-show="b.loading || b.previewError" x-text="b.previewError || 'Updating preview…'" :class="b.previewError && 'is-error'"></div>
+<iframe title="Block preview" sandbox="allow-same-origin" :srcdoc="srcdoc(b)" @load="fitFrame($el)"></iframe>
+</div>
+</div>
+</template>
 </div></div>
 </template>
 </div>
-<div class="inserter"><span>Add block:</span>{inserter}</div></div>
+<div class="inserter"><span>Add block:</span>{inserter}</div>{plugin_inserter}</div>
 <textarea id="code-editor" x-show="codeMode" x-cloak x-model="code" aria-label="Code editor"></textarea>
 {excerpt_box}
 {boxes_normal}
 <div class="postbox"><h2 class="hndle">Custom Fields</h2><div class="inside"><table style="width:100%">{custom_fields}</table></div></div>
 </div><div class="side">{side}</div></div></form></div>
-<script type="application/json" id="media-data">{media}</script><script>window.RP_ICONS={icons_json};</script>"#,
+<script type="application/json" id="media-data">{media}</script><script type="application/json" id="block-types">{block_types}</script><script>window.RP_ICONS={icons_json};window.rpBlocks=window.rpBlocks||{{edits:{{}},registerEdit:function(n,f){{this.edits[n]=f;}}}};</script>"#,
         heading = if id == 0 { format!("Add New {}", esc_html(&pt.singular)) } else { format!("Edit {}", esc_html(&pt.singular)) },
         new_link = if id > 0 { format!(" <a href=\"{}\" class=\"page-title-action\">Add New {}</a>", esc_attr(&s.url(&format!("post-new.php{}", if pt.name == "post" { String::new() } else { format!("?post_type={}", pt.name) }))), esc_html(&pt.singular)) } else { String::new() },
         msg = notice("success", &message),
@@ -535,6 +582,8 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         content = esc_html(&p.content),
         media = serde_json::to_string(&images).unwrap_or_default().replace("</", "<\\/"),
         icons_json = super::icons::editor_json(),
+        block_types = serde_json::to_string(&block_types_json).unwrap_or_default().replace("</", "<\\/").replace("<!--", "<\\!--"),
+        plugin_inserter = plugin_inserter,
         visibility = visibility,
         inserter = [("paragraph", "Paragraph"), ("heading", "Heading"), ("list", "List"), ("quote", "Quote"), ("image", "Image"), ("code", "Code"), ("shortcode", "Shortcode"), ("separator", "Separator"), ("html", "HTML")].iter().map(|(k, label)| format!("<button type=\"button\" class=\"button button-icon\" @click=\"add('{k}')\">{}{label}</button>", super::svg(k, 16))).collect::<String>(),
     );

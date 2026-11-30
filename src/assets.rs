@@ -1,9 +1,11 @@
 //! Scripts and styles from plugins: WordPress's enqueue model.
 //!
 //! * Declared (`"assets"` in describe; `rp.enqueueScript/enqueueStyle` in JS): added on every
-//!   page of the places they name (front, admin, login), within the plugin's scope.
+//!   page of the places they name (front, admin, login, editor: the post editor only), within
+//!   the plugin's scope.
 //! * Enqueued while the page is built (PHP's `wp_enqueue_script` inside `wp_enqueue_scripts`,
-//!   `admin_enqueue_scripts` or `login_enqueue_scripts`): plugin replies carry `"assets"`.
+//!   `admin_enqueue_scripts`, `login_enqueue_scripts` or `enqueue_block_editor_assets`): plugin
+//!   replies carry `"assets"`.
 //!
 //! Every handle is printed once, after its dependencies; styles and head scripts go in the head,
 //! the rest at the end of the body. `src` is a path inside the plugin (`assets/app.js`) or an
@@ -39,7 +41,7 @@ pub struct Asset {
     /// Styles: media attribute.
     #[serde(default)]
     pub media: String,
-    /// Declared assets: "front", "admin", "login" (default front).
+    /// Declared assets: "front", "admin", "login", "editor" (default front).
     #[serde(default, rename = "where")]
     pub places: Vec<String>,
     #[serde(default)]
@@ -138,6 +140,7 @@ pub fn collect(app: &App, place: &str, args: &[Value]) {
     declared(app, place);
     let action = match place {
         "admin" => "admin_enqueue_scripts",
+        "editor" => "enqueue_block_editor_assets",
         "login" => "login_enqueue_scripts",
         _ => "wp_enqueue_scripts",
     };
@@ -239,7 +242,7 @@ pub fn check(slug: &str, list: Vec<Asset>) -> Vec<Asset> {
                 return None;
             }
             a.kind = if a.kind == "style" { "style".into() } else { "script".into() };
-            a.places.retain(|p| ["front", "admin", "login"].contains(&p.as_str()));
+            a.places.retain(|p| ["front", "admin", "login", "editor"].contains(&p.as_str()));
             a.source = slug.to_string();
             Some(a)
         })
