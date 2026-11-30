@@ -753,7 +753,18 @@ pub fn themes(s: &Screen) -> Resp {
             esc_html(&t.name),
             format!("{}<a class=\"button\" href=\"{}\" title=\"Download as .zip\">Export</a>{}", if is_active { String::new() } else { format!("<a class=\"button button-primary\" href=\"{}\">Activate</a> ", esc_attr(&s.action_url(&format!("themes.php?action=activate&stylesheet={}", t.slug), &format!("switch-theme_{}", t.slug)))) }, esc_attr(&super::packages::export_url(s, "theme", &t.slug)), if is_active || t.slug == crate::themes::DEFAULT_THEME || app.opt("template") == t.slug || !s.can("delete_themes") && !s.can("manage_options") { String::new() } else { format!(" <a class=\"button-link-delete\" style=\"margin-left:6px\" href=\"{}\" onclick=\"return confirm('Delete this theme and its files?')\">Delete</a>", esc_attr(&s.action_url(&format!("themes.php?action=delete&stylesheet={}", t.slug), &format!("delete-theme_{}", t.slug)))) }),
             esc_html(&t.description),
-            if t.template.is_empty() { String::new() } else { format!(" <em>(child of {})</em>", esc_html(&t.template)) },
+            {
+                let mut note = if t.template.is_empty() { String::new() } else { format!(" <em>(child of {})</em>", esc_html(&t.template)) };
+                if !t.requires.is_empty() || !t.requires_rustpress.is_empty() {
+                    let missing = crate::plugins::deps::missing(app, &t.requires, &t.requires_rustpress);
+                    let needs: Vec<String> = t.requires.iter().cloned().chain((!t.requires_rustpress.is_empty()).then(|| format!("RustPress {}+", t.requires_rustpress))).collect();
+                    note.push_str(&format!("<br><span style=\"font-size:12px\">Requires: {}</span>", esc_html(&needs.join(", "))));
+                    if !missing.is_empty() {
+                        note.push_str(&format!("<br><span style=\"font-size:12px;color:#b32d2e\">Missing: {}</span>", esc_html(&missing.join(", "))));
+                    }
+                }
+                note
+            },
         ));
     }
     let body = format!(
@@ -854,8 +865,15 @@ pub fn plugins(s: &Screen) -> Resp {
         }
         let deps = app.plugins.dependents(app, &p.slug);
         let mut dep_note = String::new();
-        if !p.manifest.requires.is_empty() {
-            dep_note.push_str(&format!("<div style=\"color:#646970;margin-top:4px\">Requires: {}</div>", esc_html(&p.manifest.requires.join(", "))));
+        if !p.manifest.requires.is_empty() || !p.manifest.requires_rustpress.is_empty() {
+            let needs: Vec<String> = p.manifest.requires.iter().cloned().chain((!p.manifest.requires_rustpress.is_empty()).then(|| format!("RustPress {}+", p.manifest.requires_rustpress))).collect();
+            dep_note.push_str(&format!("<div style=\"color:#646970;margin-top:4px\">Requires: {}</div>", esc_html(&needs.join(", "))));
+            if !p.active {
+                let missing = crate::plugins::deps::missing(app, &p.manifest.requires, &p.manifest.requires_rustpress);
+                if !missing.is_empty() {
+                    dep_note.push_str(&format!("<div style=\"color:#b32d2e;margin-top:2px\">Missing: {}</div>", esc_html(&missing.join(", "))));
+                }
+            }
         }
         if !deps.is_empty() {
             dep_note.push_str(&format!("<div style=\"color:#646970;margin-top:4px\">Required by: {}</div>", esc_html(&deps.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>().join(", "))));

@@ -22,6 +22,10 @@ pub struct ThemeInfo {
     pub dir: PathBuf,
     /// "block" or "classic" when converted from a WordPress theme.
     pub converted: String,
+    /// Plugins it needs (`Requires Plugins:` in style.css, as for plugins).
+    pub requires: Vec<String>,
+    /// The oldest RustPress it works on (`Requires RustPress:`).
+    pub requires_rustpress: String,
 }
 
 fn header(text: &str, name: &str) -> String {
@@ -43,7 +47,7 @@ fn read_theme(dir: PathBuf, slug: String) -> Option<ThemeInfo> {
         // A parent theme is named by its folder slug; anything else (paths) is ignored.
         let t = header(head, "Template");
         if !t.is_empty() && t.len() <= 100 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { t } else { String::new() }
-    }, converted: header(head, "RustPress Converted"), dir })
+    }, converted: header(head, "RustPress Converted"), requires: header(head, "Requires Plugins").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(), requires_rustpress: header(head, "Requires RustPress"), dir })
 }
 
 thread_local! {
@@ -140,9 +144,32 @@ pub fn dirs(app: &App) -> Vec<PathBuf> {
     v
 }
 
+/// The active theme and its parent (child first).
+pub fn active_chain(app: &App) -> Vec<ThemeInfo> {
+    let all = list(app);
+    let stylesheet = app.opt("stylesheet");
+    let template = app.opt("template");
+    all.into_iter().filter(|t| t.slug == stylesheet || (!template.is_empty() && t.slug == template)).collect()
+}
+
 /// switch_theme()
 pub fn switch(app: &App, slug: &str) -> Result<(), String> {
-    let t = list(app).into_iter().find(|t| t.slug == slug).ok_or("The requested theme does not exist.")?;
+    let all = list(app);
+    let t = all.iter().find(|t| t.slug == slug).cloned().ok_or("The requested theme does not exist.")?;
+    // A child theme needs its parent, and both their plugins.
+    let parent = if t.template.is_empty() || t.template == t.slug { None } else { Some(all.iter().find(|p| p.slug == t.template).cloned().ok_or_else(|| format!("This theme is a child of “{}”, which isn't installed. Install it first.", t.template))?) };
+    let mut requires = t.requires.clone();
+    let mut core = t.requires_rustpress.clone();
+    if let Some(p) = &parent {
+        requires.extend(p.requires.iter().cloned());
+        if crate::plugins::deps::at_least(&p.requires_rustpress, &core) {
+            core = p.requires_rustpress.clone();
+        }
+    }
+    let missing = crate::plugins::deps::missing(app, &requires, &core);
+    if !missing.is_empty() {
+        return Err(crate::plugins::deps::message("This theme", &missing));
+    }
     let old = app.opt("stylesheet");
     app.update_option("stylesheet", &t.slug);
     app.update_option("template", if t.template.is_empty() { &t.slug } else { &t.template });

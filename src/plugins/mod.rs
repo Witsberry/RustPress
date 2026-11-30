@@ -13,6 +13,7 @@
 //! request `{"kind", "hook", "args", "context"}` → reply `{"result", "output", "error"}`.
 //! Kinds: describe, activate, deactivate, filter, action, shortcode, block, rest, admin_page.
 
+pub mod deps;
 pub mod installer;
 pub mod permissions;
 pub mod scope;
@@ -64,6 +65,9 @@ pub struct Manifest {
     /// Plugins this one needs (slugs), from a `Requires Plugins:` header or `requires_plugins`.
     #[serde(default, alias = "requires_plugins")]
     pub requires: Vec<String>,
+    /// The oldest RustPress it works on (`Requires RustPress:` header).
+    #[serde(default, alias = "requires_rp")]
+    pub requires_rustpress: String,
     /// Where the plugin's filters and actions run (see `scope`); empty: everywhere.
     #[serde(default)]
     pub scope: Option<scope::Scope>,
@@ -486,11 +490,37 @@ impl PluginManager {
 
     /// Load every plugin listed in `active_plugins` (wp-settings.php does the same).
     pub fn load_active(&self, app: &App) {
-        let wanted = active_slugs(app);
         let found = self.discover(app);
+        // Requirements first, so a plugin's hooks are there before the plugins built on it.
+        let mut wanted = Vec::new();
+        fn visit(slug: &str, found: &[PluginInfo], active: &[String], seen: &mut Vec<String>, out: &mut Vec<String>) {
+            if seen.iter().any(|s| s == slug) || !active.iter().any(|a| a == slug) {
+                return;
+            }
+            seen.push(slug.to_string());
+            if let Some(p) = found.iter().find(|p| p.slug == slug) {
+                for r in &p.manifest.requires {
+                    visit(&deps::parse(r).0, found, active, seen, out);
+                }
+            }
+            out.push(slug.to_string());
+        }
+        let active = active_slugs(app);
+        let mut seen = Vec::new();
+        for slug in &active {
+            visit(slug, &found, &active, &mut seen, &mut wanted);
+        }
         for slug in wanted {
             match found.iter().find(|p| p.slug == slug) {
                 Some(info) => {
+                    // A requirement that is gone or failed: this one waits (it would break without it).
+                    let unmet: Vec<String> = info.manifest.requires.iter().map(|r| deps::parse(r).0).filter(|r| !self.is_active(r)).collect();
+                    if !unmet.is_empty() {
+                        let e = format!("Not loaded: it requires {}, which isn't running.", unmet.join(", "));
+                        app.log(&format!("plugin {slug}: {e}"));
+                        self.errors.write().insert(slug.clone(), e);
+                        continue;
+                    }
                     if let Err(e) = self.load(app, info.clone()) {
                         app.log(&format!("plugin {slug} could not load: {e}"));
                         self.errors.write().insert(slug.clone(), e);
@@ -502,9 +532,16 @@ impl PluginManager {
     }
 
     /// activate_plugin()
-    /// Installed plugins that list `slug` in their requirements (with whether each is active).
+    /// Installed plugins that list `slug` in their requirements (with whether each is active),
+    /// and the active theme (and its parent) when they need it.
     pub fn dependents(&self, app: &App, slug: &str) -> Vec<(String, bool)> {
-        self.discover(app).into_iter().filter(|p| p.manifest.requires.iter().any(|r| r == slug)).map(|p| (p.manifest.name.clone(), p.active)).collect()
+        let mut out: Vec<(String, bool)> = self.discover(app).into_iter().filter(|p| deps::needs(&p.manifest.requires, slug)).map(|p| (p.manifest.name.clone(), p.active)).collect();
+        for t in crate::themes::active_chain(app) {
+            if deps::needs(&t.requires, slug) {
+                out.push((format!("the theme “{}”", t.name), true));
+            }
+        }
+        out
     }
 
     /// A plugin can't be turned off while an active plugin needs it.
@@ -520,9 +557,9 @@ impl PluginManager {
         }
         let info = self.find(app, slug).ok_or("Plugin file does not exist.")?;
         // Required plugins must be installed and active first.
-        let missing: Vec<String> = info.manifest.requires.iter().filter(|r| !self.is_active(r)).map(|r| if self.find(app, r).is_some() { format!("{r} (installed, not active)") } else { format!("{r} (not installed)") }).collect();
+        let missing = deps::missing(app, &info.manifest.requires, &info.manifest.requires_rustpress);
         if !missing.is_empty() {
-            return Err(format!("This plugin requires: {}. Install and activate {} first.", missing.join(", "), if missing.len() == 1 { "it" } else { "them" }));
+            return Err(deps::message("This plugin", &missing));
         }
         if let Err(e) = self.load(app, info) {
             self.errors.write().insert(slug.to_string(), e.clone());
@@ -933,7 +970,8 @@ pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
         command: None,
         url: None,
         serve: None,
-        requires: field("Requires Plugins").split(',').map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
+        requires: field("Requires Plugins").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+        requires_rustpress: field("Requires RustPress"),
         scope: scope::from_headers(&head),
         network: field("Network").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
         permissions: if crate::util::header_field(&head, "Permissions").is_some() {

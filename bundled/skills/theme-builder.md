@@ -1,6 +1,6 @@
 ---
 name: theme-builder
-description: How to build RustPress themes the right way: brief first, design tokens and typography before templates, option-driven and linked by ID, accessible (WCAG 2.2 AA) on mobile and desktop, search- and agent-readable, fast, with consistent icons. Load before creating or changing any theme.
+description: How to build RustPress themes the right way: brief first, design tokens and typography before templates, option-driven and linked by ID, accessible (WCAG 2.2 AA) on mobile and desktop, search- and agent-readable, fast, with consistent icons; presentation only (features belong in plugins, required plugins declared). Load before creating or changing any theme.
 ---
 # Theme builder
 
@@ -29,12 +29,28 @@ description: How to build RustPress themes the right way: brief first, design to
 5. **Theme options** (`theme-options.json`) for everything an owner might change, then preview and
    check (below) before proposing it.
 
-## Defaults (unless the owner says otherwise)## Defaults (unless the owner says otherwise)
+## Defaults (unless the owner says otherwise)
 - Start from the Tailwind starter (create_project kind=theme). Tailwind v4 classes in templates; tokens in `tailwind.css` `@theme`; compiled CSS, never a CDN script.
 - Every theme ships `theme-options.json` (Appearance › Theme Options, live preview). Anything an owner might want to change is an option: logo, colours, hero/intro copy, images, buttons, section toggles, footer text and links, social links, layout choices (select), counts.
 - Images are `image` options (owner picks from the Media Library) or come from posts (featured images). Never hard-code image URLs or bundle stock photos. Always a graceful fallback when empty (hide the block, show title text).
 - Content comes from the site: posts, pages, menus (`nav`), categories, site name/description, options. No hard-coded marketing copy, lorem ipsum, fake testimonials, fake stats or invented company facts. Template text is limited to UI labels ("Search", "Older posts").
 - Repeating structures (features, links, team, FAQ) are `repeater` options or real content, never copy-pasted markup.
+
+## Themes present; plugins do
+A theme is the look of a site: layout, typography, colour, templates. Anything that should survive
+a theme change is a plugin's job, so switching themes never loses content or features.
+- **Never in a theme:** content types, taxonomies, custom fields that store data, shortcodes or
+  blocks people put in content, forms that save or send, SEO or analytics code, payments. Propose a
+  small plugin for those (and ask the owner) instead.
+- **Plugin features the theme styles:** if the design needs one (a shop, events, bookings), check
+  whether a plugin provides it (list_plugins) and style its markup and templates; declare it only
+  when the theme truly can't work without it: `Requires Plugins: shop-core` in `style.css` (and
+  `Requires RustPress: 0.1.4` when needed). RustPress then won't activate the theme until it's there.
+  Optional ones are checked in templates and hidden when absent; a missing plugin never breaks a page.
+- **Loose coupling:** templates use the core's data (`posts`, `nav`, `options`, `site`) and a
+  plugin's documented template data or blocks only; never its tables, options or private classes.
+- **Reusable:** no site-specific copy, addresses or IDs in templates (theme options and the site's
+  content instead); a child theme changes only what it contains.
 
 ## theme-options.json
 `{"sections":[{"id","title","description","fields":[{"id","type","label","help","default"}]}]}`.

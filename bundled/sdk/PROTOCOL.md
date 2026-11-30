@@ -43,6 +43,23 @@ talks to every plugin with the same JSON messages; only the transport differs.
 
 A folder with a classic PHP plugin file (a `Plugin Name:` header comment) needs no manifest.
 
+### What a plugin needs: `requires`
+
+```json
+{"requires": ["shop-core", "payments (>=1.2)"], "requires_rustpress": "0.1.4"}
+```
+
+PHP header comment (and a theme's `style.css`): `Requires Plugins: shop-core, payments (>=1.2)` and
+`Requires RustPress: 0.1.4`. A package is not activated until every plugin it requires is
+installed, active and at least the version given, and the site runs that RustPress. A required
+plugin can't be deactivated or deleted while something active needs it (the Plugins screen says
+which). Active plugins load requirements first; one whose requirement is gone doesn't load (its
+row shows why) instead of failing half way.
+
+Declare only hard needs. Anything optional is an integration you check for: `isPluginActive(slug)`
+/ `is_plugin_active()` and listen to the other plugin's hooks. Packages talk through hooks and
+REST routes, never by reading each other's tables, options or files.
+
 ## Request
 
 ```json
