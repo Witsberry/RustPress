@@ -14,6 +14,17 @@ pub fn posts_route(app: &App, r: &RestReq, post_type: &str, seg: &[&str], id: Op
         ("POST", 3, _) if post_type == "attachment" => upload_media(app, r),
         ("POST", 3, _) => save_post(app, r, post_type, None),
         ("GET" | "HEAD", 4, _) => get_post(app, r, id, post_type),
+        ("POST" | "PUT" | "PATCH", 4, _) if post_type == "attachment" => {
+            // Media: the post fields, and the image's alternative text (after the edit was allowed).
+            let res = save_post(app, r, post_type, id)?;
+            match (id, r.s("alt_text")) {
+                (Some(id), Some(alt)) => {
+                    app.set_post_meta(id, "_wp_attachment_image_alt", &util::strip_tags(&alt).chars().take(300).collect::<String>());
+                    get_post(app, r, Some(id), post_type)
+                }
+                _ => Ok(res),
+            }
+        }
         ("POST" | "PUT" | "PATCH", 4, _) => save_post(app, r, post_type, id),
         ("DELETE", 4, _) => delete_post(app, r, id, post_type),
         ("GET", 5, Some("revisions")) => revisions(app, id),
