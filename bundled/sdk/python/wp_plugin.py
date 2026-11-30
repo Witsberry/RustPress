@@ -209,7 +209,7 @@ def do_action(hook, *args):
         r = f["cb"](*list(args)[: f["args"]])
         out += r if isinstance(r, str) else ""
     if _elsewhere(hook):
-        r = host({"op": "do_action", "hook": hook, "args": list(args)}) or {}
+        r = host({"op": "do_action", "hook": hook, "args": list(args), "request": request().get("id")}) or {}
         if r.get("error"):
             raise RuntimeError(r["error"])
         out += r.get("output") or ""
@@ -223,7 +223,7 @@ def apply_filters(hook, value, *args):
     for f in _own("filter", hook):
         value = f["cb"](*([value] + list(args))[: max(1, f["args"])])
     if _elsewhere(hook):
-        r = host({"op": "apply_filters", "hook": hook, "value": value, "args": list(args)}) or {}
+        r = host({"op": "apply_filters", "hook": hook, "value": value, "args": list(args), "request": request().get("id")}) or {}
         if r.get("error"):
             raise RuntimeError(r["error"])
         if r.get("value") is not None:

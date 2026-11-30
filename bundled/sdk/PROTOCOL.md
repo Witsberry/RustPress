@@ -455,12 +455,18 @@ then every other package's, as in WordPress:
 | Python | `do_action("shop_core_order_paid", id)` | `apply_filters("shop_core_cart_total", t, cart)` | `is_plugin_active("shop-core")`, `plugin_version()` |
 | Rust | `do_action("shop_core_order_paid", vec![json!(id)])` | `apply_filters("shop_core_cart_total", json!(t), vec![cart])` | `is_plugin_active(&req, "shop-core")`, `plugin_version()` |
 
-Host calls: `{"op": "do_action" | "apply_filters", "hook", "args", "value"}` run every other
-package's callbacks (`"include_self": true` adds the caller's); `{"op": "plugin_active", "slug"}`
-→ `{"active", "installed", "version"}`. The lifecycle actions only the core fires (`init`,
-`plugins_loaded`, `admin_menu`, `rest_api_init`, `wp_head`, `template_redirect`, …) never travel
-between plugins, and a hook already running 32 times at once (plugins calling each other in a
-loop) is stopped. Document every hook you fire in AGENTS.md: it is your plugin's API.
+Host calls: `{"op": "do_action" | "apply_filters", "hook", "args", "value", "request"}` run every
+other package's callbacks (`"include_self": true` adds the caller's); `{"op": "plugin_active",
+"slug"}` → `{"active", "installed", "version"}`. The SDKs pass `request` (the visitor's request
+id) for you: listeners run as that visitor, never as an administrator, and see the plugin that
+fired the hook in `context.fired_by`.
+
+Which hooks a plugin may fire: its own (named with its slug), those of plugins it lists in
+`requires`, and shared WordPress-style hooks no plugin owns (`the_content`, …). Never the lifecycle actions only the core fires
+(`init`, `plugins_loaded`, `admin_menu`, `rest_api_init`, `wp_head`, `template_redirect`, …),
+hooks starting with `rp_`, actions the core itself handles (`save_post`, …), or scheduled
+events' hooks. A plugin with 16 such calls already running (plugins calling each other in a loop)
+is stopped. Document every hook you fire in AGENTS.md: it is your plugin's API.
 
 * **Request:** `plugins_loaded`, `init`, `wp_loaded`, `parse_request`, `wp`, `template_redirect`,
   `template_include`, `template_context`, `wp_headers` (filter: extra HTTP headers, no cookies),

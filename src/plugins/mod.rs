@@ -727,6 +727,38 @@ pub fn host_token(app: &App, slug: &str) -> String {
     format!("{slug}:{}", &crate::util::hmac_hex(&app.cfg.secret_key, &format!("plugin-host|{slug}"))[..40])
 }
 
+thread_local! {
+    /// The plugin whose host call is running a hook right now (None when the core fires it).
+    static FIRED_BY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// May this plugin fire this hook for other packages? Its own hooks (named after it) and those of
+/// plugins it declares it requires; shared WordPress-style hooks nobody owns; never the core's
+/// lifecycle or reserved (`rp_…`) hooks, actions the core handles itself, scheduled events'
+/// hooks, or another plugin's hooks.
+fn may_fire(app: &App, slug: &str, hook: &str, action: bool) -> Result<(), String> {
+    if permissions::own_hook(slug, hook) {
+        return Ok(());
+    }
+    if (action && hooks::core_fired(hook)) || hook.starts_with("rp_") || hook.starts_with("wp_rs_") {
+        return Err(format!("{hook} is fired by RustPress itself; plugins can't fire it."));
+    }
+    let required: Vec<String> = app.plugins.find(app, slug).map(|p| p.manifest.requires.iter().map(|r| crate::plugins::deps::parse(r).0).collect()).unwrap_or_default();
+    if let Some(owner) = app.plugins.discover(app).into_iter().map(|p| p.slug).find(|o| o != slug && o.len() >= 3 && permissions::own_hook(o, hook)) {
+        if !required.iter().any(|r| *r == owner) {
+            return Err(format!("{hook} belongs to the plugin “{owner}”; only it (or plugins that declare they require it) can fire it."));
+        }
+        return Ok(());
+    }
+    if action && app.hooks.has_core(hook) {
+        return Err(format!("RustPress itself handles {hook}; plugins can't fire it."));
+    }
+    if action && crate::cron::list(app).iter().any(|e| e.hook == hook) {
+        return Err(format!("{hook} is a scheduled event's hook; only its owner can fire it."));
+    }
+    Ok(())
+}
+
 fn context(app: &App, l: &Loaded) -> Value {
     let uid = current_user_id();
     crate::visitor::remember_session(uid, &crate::app::session_token());
@@ -744,6 +776,8 @@ fn context(app: &App, l: &Loaded) -> Value {
         "query": crate::frontend::current_query(),
         // Hooks other plugins listen to: firing one of these reaches them too.
         "hooks_elsewhere": app.hooks.listened_by_others(&l.info.slug),
+        // Which plugin fired the hook being answered, when another plugin fired it (else null).
+        "fired_by": FIRED_BY.with(|f| f.borrow().clone()),
         "active_plugins": app.plugins.active_list_slugs(),
     })
 }
@@ -1474,11 +1508,11 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             if hook.is_empty() || hook.len() > 200 {
                 return json!({"error": "Give a hook name."});
             }
-            if name == "do_action" && hooks::core_fired(hook) {
-                return json!({"error": format!("{hook} is fired by RustPress itself; plugins can't fire it.")});
+            if let Err(e) = may_fire(app, slug, hook, name == "do_action") {
+                return json!({"error": e});
             }
-            // Plugins firing a hook back and forth (each call arrives on another thread) stop once
-            // the same hook is running 32 times at once, instead of filling every worker.
+            // Plugins firing hooks back and forth (each call arrives on another thread) stop once
+            // one plugin has 16 such calls running at once, instead of filling every worker.
             static IN_FLIGHT: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, u32>>> = std::sync::LazyLock::new(Default::default);
             struct Running(String);
             impl Drop for Running {
@@ -1494,16 +1528,25 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             }
             {
                 let mut m = IN_FLIGHT.lock();
-                let n = m.entry(hook.to_string()).or_insert(0);
-                if *n >= 32 {
-                    return json!({"error": format!("{hook} is already running 32 times at once (plugins calling each other in a loop?); stopped.")});
+                let n = m.entry(slug.to_string()).or_insert(0);
+                if *n >= 16 {
+                    return json!({"error": format!("{slug} already has 16 hooks running through other packages (plugins calling each other in a loop?); stopped.")});
                 }
                 *n += 1;
             }
-            let _running = Running(hook.to_string());
+            let _running = Running(slug.to_string());
             let skip = (op["include_self"] != true).then_some(slug);
             let args = op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
-            if name == "apply_filters" { json!({"value": hooks::apply_filters_except(app, hook, op["value"].clone(), args, skip)}) } else { json!({"output": hooks::do_action_except(app, hook, args, skip)}) }
+            // Listeners run as the visitor whose request this is (never as the administrator plugin
+            // tokens act as), and are told which plugin fired the hook.
+            let uid = crate::visitor::session_of(op["request"].as_str()).map(|(u, _)| u).unwrap_or(0);
+            let prev = ctx();
+            crate::app::set_ctx(crate::app::RequestCtx { user_id: uid, plugin: None, ..prev.clone() });
+            let prev_fired = FIRED_BY.with(|f| f.replace(Some(slug.to_string())));
+            let out = if name == "apply_filters" { json!({"value": hooks::apply_filters_except(app, hook, op["value"].clone(), args, skip)}) } else { json!({"output": hooks::do_action_except(app, hook, args, skip)}) };
+            FIRED_BY.with(|f| *f.borrow_mut() = prev_fired);
+            crate::app::set_ctx(prev);
+            out
         }
         // Is another plugin there (and which version)? For optional integrations.
         "plugin_active" => {

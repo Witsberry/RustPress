@@ -249,7 +249,7 @@ function apply_filters( $hook, $value, ...$args ) {
 }
 
 function wp_rs_apply_filters( $hook, $value, ...$args ) {
-	$r = __wprs_host( array( 'op' => 'apply_filters', 'hook' => $hook, 'value' => $value, 'args' => $args ) );
+	$r = __wprs_host( array( 'op' => 'apply_filters', 'hook' => $hook, 'value' => $value, 'args' => $args, 'request' => __wprs_ctx( 'request.id', '' ) ) );
 	return ( is_array( $r ) && array_key_exists( 'value', $r ) ) ? $r['value'] : $value;
 }
 
@@ -306,7 +306,7 @@ function wp_rs_plugin_version( $slug ) {
 }
 
 function wp_rs_do_action( $hook, ...$args ) {
-	$r = __wprs_host( array( 'op' => 'do_action', 'hook' => $hook, 'args' => $args ) );
+	$r = __wprs_host( array( 'op' => 'do_action', 'hook' => $hook, 'args' => $args, 'request' => __wprs_ctx( 'request.id', '' ) ) );
 	return $r['output'] ?? '';
 }
 

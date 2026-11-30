@@ -178,7 +178,7 @@ module.exports = function createPlugin() {
       if (typeof r === 'string') output += r;
     }
     if (elsewhere(hook)) {
-      const r = await host({ op: 'do_action', hook, args });
+      const r = await host({ op: 'do_action', hook, args, request: ((ctx && ctx.request) || {}).id });
       if (r && r.error) throw new Error(r.error);
       if (r && typeof r.output === 'string') output += r.output;
     }
@@ -188,7 +188,7 @@ module.exports = function createPlugin() {
     hook = hookName(hook);
     for (const f of ownSorted('filter', hook)) value = await f.cb(...[value, ...args].slice(0, Math.max(1, f.acceptedArgs)));
     if (elsewhere(hook)) {
-      const r = await host({ op: 'apply_filters', hook, value, args });
+      const r = await host({ op: 'apply_filters', hook, value, args, request: ((ctx && ctx.request) || {}).id });
       if (r && r.error) throw new Error(r.error);
       if (r && r.value !== undefined && r.value !== null) value = r.value;
     }

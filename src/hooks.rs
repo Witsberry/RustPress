@@ -61,6 +61,11 @@ impl HookKind {
 }
 
 impl Hooks {
+    /// Whether the core itself handles this hook (its callbacks do real work: webhooks, AI tasks…).
+    pub fn has_core(&self, hook: &str) -> bool {
+        self.table.read().get(hook).is_some_and(|l| l.iter().any(|h| h.source == "core"))
+    }
+
     /// add_filter() / add_action(). Plugins' handlers are removed together (`remove_source`).
     pub fn add(&self, hook: &str, priority: i32, accepted_args: usize, callback: Callback, source: &str, label: &str) {
         let mut t = self.table.write();
