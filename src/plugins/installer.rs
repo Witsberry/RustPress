@@ -42,6 +42,7 @@ fn clean_path(p: &Path) -> Option<PathBuf> {
 impl PluginManager {
     /// Install an uploaded plugin file. `replace` overwrites an existing, inactive plugin.
     pub fn install_upload(&self, app: &App, filename: &str, data: &[u8], replace: bool) -> Result<Installed, String> {
+        self.rediscover();
         crate::cgi::bump_state(app);
         if app.cfg.disallow_file_mods {
             return Err("Installing plugins is turned off on this site (disallow_file_mods in rp-config.toml).".into());

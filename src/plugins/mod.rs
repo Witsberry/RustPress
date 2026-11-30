@@ -313,6 +313,8 @@ pub struct PluginManager {
     engine: wasmtime::Engine,
     active: RwLock<HashMap<String, Arc<Loaded>>>,
     errors: RwLock<HashMap<String, String>>,
+    /// The plugins folder as last read (manifests are read from disk at most every 2 seconds).
+    discovered: parking_lot::Mutex<Option<(std::time::Instant, Vec<PluginInfo>)>>,
 }
 
 impl PluginManager {
@@ -326,6 +328,7 @@ impl PluginManager {
             engine: wasm::engine(),
             active: RwLock::new(HashMap::new()),
             errors: RwLock::new(HashMap::new()),
+            discovered: parking_lot::Mutex::new(None),
         }
     }
 
@@ -361,7 +364,28 @@ impl PluginManager {
     }
 
     pub fn find(&self, app: &App, slug: &str) -> Option<PluginInfo> {
-        self.discover(app).into_iter().find(|p| p.slug == slug)
+        if let Some(l) = self.active.read().get(slug) {
+            return Some(l.info.clone());
+        }
+        self.discovered(app).into_iter().find(|p| p.slug == slug)
+    }
+
+    /// discover(), reused for 2 seconds (hot paths ask for manifests many times per request).
+    fn discovered(&self, app: &App) -> Vec<PluginInfo> {
+        let mut d = self.discovered.lock();
+        if let Some((at, list)) = d.as_ref() {
+            if at.elapsed() < std::time::Duration::from_secs(2) {
+                return list.clone();
+            }
+        }
+        let list = self.discover(app);
+        *d = Some((std::time::Instant::now(), list.clone()));
+        list
+    }
+
+    /// Forget the cached folder listing (after installing, activating, deactivating, deleting).
+    pub fn rediscover(&self) {
+        *self.discovered.lock() = None;
     }
 
     pub fn is_active(&self, slug: &str) -> bool {
@@ -371,12 +395,13 @@ impl PluginManager {
     /// The plugin a host-API token belongs to. Tokens are `<slug>:<signature>`, signed with the
     /// site's secret key, so every process of the site (the server, CGI requests, the command line,
     /// other servers behind a load balancer) accepts the same plugin's calls.
+    /// Only active plugins: a deactivated plugin's token stops working in every process.
     pub fn slug_for_token(&self, app: &App, token: &str) -> Option<String> {
         let (slug, _) = token.rsplit_once(':')?;
         if !crate::util::ct_eq(host_token(app, slug).as_bytes(), token.as_bytes()) {
             return None;
         }
-        self.find(app, slug).map(|p| p.slug)
+        (self.is_active(slug) || active_slugs(app).iter().any(|s| s == slug)).then(|| slug.to_string())
     }
 
     fn start(&self, info: &PluginInfo) -> Result<Runtime, String> {
@@ -489,6 +514,7 @@ impl PluginManager {
     }
 
     pub fn activate(&self, app: &App, slug: &str) -> Result<(), String> {
+        self.rediscover();
         if self.is_active(slug) {
             return Ok(());
         }
@@ -516,6 +542,7 @@ impl PluginManager {
 
     /// deactivate_plugins()
     pub fn deactivate(&self, app: &App, slug: &str) {
+        self.rediscover();
         if self.is_active(slug) {
             let _ = self.call(app, slug, "deactivate", "", &[]);
         }
@@ -535,6 +562,7 @@ impl PluginManager {
     }
 
     pub fn delete(&self, app: &App, slug: &str) -> Result<(), String> {
+        self.rediscover();
         if app.cfg.disallow_file_mods {
             return Err("Removing plugins is turned off on this site (disallow_file_mods in rp-config.toml).".into());
         }
@@ -1445,10 +1473,15 @@ fn describe_stamp(info: &PluginInfo) -> String {
     let mut h = sha2::Sha256::new();
     h.update(env!("CARGO_PKG_VERSION"));
     // The SDK's contents, not only its names: a changed SDK changes what plugins register.
-    for (path, text) in BUNDLED_SDK {
-        h.update(path);
-        h.update(text);
-    }
+    static SDK_HASH: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+        let mut h = sha2::Sha256::new();
+        for (path, text) in BUNDLED_SDK {
+            h.update(path);
+            h.update(text);
+        }
+        h.finalize().to_vec()
+    });
+    h.update(&*SDK_HASH);
     let mut files: Vec<(String, u64, u128)> = Vec::new();
     let mut stack = vec![info.dir.clone()];
     while let Some(d) = stack.pop() {

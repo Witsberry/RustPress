@@ -86,7 +86,7 @@ impl Hooks {
         v
     }
 
-    fn handlers(&self, hook: &str) -> Vec<Handler> {
+    pub fn handlers(&self, hook: &str) -> Vec<Handler> {
         let t = self.table.read();
         let mut out = t.get(hook).cloned().unwrap_or_default();
         if let Some(all) = t.get("all") {
@@ -187,6 +187,17 @@ pub fn do_action(app: &App, hook: &str, args: &[Value]) -> String {
         }
     }
     output
+}
+
+/// Run only the core's own (native) callbacks of an action: at boot, before plugins can call back
+/// into the site (they get `init` on every request instead).
+pub fn do_action_native(app: &App, hook: &str, args: &[Value]) {
+    for h in app.hooks.handlers(hook) {
+        if let Callback::Native(f) = &h.callback {
+            let args: Vec<Value> = args.iter().take(h.accepted_args).cloned().collect();
+            let _ = f(app, &args);
+        }
+    }
 }
 
 /// Run only the plugin callbacks of an action. Used once the server is listening: at boot,

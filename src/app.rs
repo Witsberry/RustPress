@@ -305,8 +305,11 @@ impl App {
             } else {
                 app.plugins.load_active(&app);
             }
-            hooks::do_action(&app, "plugins_loaded", &[]);
-            hooks::do_action(&app, "init", &[]);
+            // Only the core's callbacks: a plugin answering `init` here could call back into a site
+            // that isn't listening yet (and under CGI, start another copy of it). Plugins get
+            // plugins_loaded/init with their first request.
+            hooks::do_action_native(&app, "plugins_loaded", &[]);
+            hooks::do_action_native(&app, "init", &[]);
         }
         Ok(app)
     }
