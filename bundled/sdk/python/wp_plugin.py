@@ -214,6 +214,11 @@ def localize_script(handle, name, data):
     add_inline_script(handle, "var %s = %s;" % (safe, json.dumps(data).replace("<", "\\u003c")), "before")
 
 
+def http(method, url, headers=None, body=None, timeout=15):
+    """Call another website through the site (needs the "network" permission): {status, headers, body, json}."""
+    return host({"op": "http", "method": method, "url": url, "headers": headers or {}, "body": body, "timeout": timeout})
+
+
 def get_option(name):
     r = host({"op": "get_option", "name": name})
     return r and r.get("value")

@@ -987,13 +987,63 @@ function checked( $a, $b = true, $echo = true ) {
 	}
 	return $r;
 }
+/*
+ * Calling other websites (needs the "network" permission; list hosts with a "Network:" header to
+ * limit it). Only public addresses; 15 s and 5 MB at most. WordPress's response shape.
+ */
+function wp_remote_request( $url, $args = array() ) {
+	$r = __wprs_host( array(
+		'op'      => 'http',
+		'url'     => (string) $url,
+		'method'  => strtoupper( (string) ( $args['method'] ?? 'GET' ) ),
+		'headers' => (object) ( $args['headers'] ?? array() ),
+		'body'    => isset( $args['body'] ) ? ( is_array( $args['body'] ) ? http_build_query( $args['body'] ) : (string) $args['body'] ) : null,
+		'timeout' => (int) ( $args['timeout'] ?? 15 ),
+	) );
+	if ( ! is_array( $r ) || isset( $r['error'] ) ) {
+		return new WP_Error( 'http_request_failed', is_array( $r ) ? $r['error'] : 'The request failed.' );
+	}
+	return array(
+		'headers'  => $r['headers'] ?? array(),
+		'body'     => $r['body'] ?? '',
+		'response' => array( 'code' => (int) ( $r['status'] ?? 0 ), 'message' => '' ),
+	);
+}
 function wp_remote_get( $url, $args = array() ) {
-	$body = @file_get_contents( $url );
-	return false === $body ? new WP_Error( 'http_request_failed', 'Request failed' ) : array( 'body' => $body, 'response' => array( 'code' => 200 ) );
+	return wp_remote_request( $url, array_merge( $args, array( 'method' => 'GET' ) ) );
+}
+function wp_remote_post( $url, $args = array() ) {
+	return wp_remote_request( $url, array_merge( $args, array( 'method' => 'POST' ) ) );
+}
+function wp_remote_head( $url, $args = array() ) {
+	return wp_remote_request( $url, array_merge( $args, array( 'method' => 'HEAD' ) ) );
+}
+function wp_safe_remote_get( $url, $args = array() ) {
+	return wp_remote_get( $url, $args );
+}
+function wp_safe_remote_post( $url, $args = array() ) {
+	return wp_remote_post( $url, $args );
+}
+function wp_safe_remote_request( $url, $args = array() ) {
+	return wp_remote_request( $url, $args );
 }
 function wp_remote_retrieve_body( $response ) {
 	return is_array( $response ) ? ( $response['body'] ?? '' ) : '';
 }
+function wp_remote_retrieve_response_code( $response ) {
+	return is_array( $response ) ? (int) ( $response['response']['code'] ?? 0 ) : '';
+}
+function wp_remote_retrieve_headers( $response ) {
+	return is_array( $response ) ? ( $response['headers'] ?? array() ) : array();
+}
+function wp_remote_retrieve_header( $response, $header ) {
+	return is_array( $response ) ? ( $response['headers'][ strtolower( $header ) ] ?? '' ) : '';
+}
+/* The RustPress way: rp_http( 'POST', 'https://api.stripe.com/v1/…', array( 'headers' => …, 'body' => … ) ) → array( status, headers, body, json ). */
+function rp_http( $method, $url, $args = array() ) {
+	return __wprs_host( array( 'op' => 'http', 'method' => strtoupper( $method ), 'url' => (string) $url, 'headers' => (object) ( $args['headers'] ?? array() ), 'body' => $args['body'] ?? null, 'timeout' => (int) ( $args['timeout'] ?? 15 ) ) );
+}
+
 function is_wp_error( $thing ) {
 	return $thing instanceof WP_Error;
 }

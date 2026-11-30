@@ -13,6 +13,7 @@
 //! | `users`         | the users API |
 //! | `site`          | settings, plugins and themes APIs |
 //! | `mail`          | sending email from the site (wp_mail) |
+//! | `network`       | calling other websites (payments, shipping, APIs); limited to the hosts in `network` when listed |
 //! | `full`          | everything (same as declaring nothing) |
 //!
 //! WebAssembly plugins are fully sandboxed, so for them this is the whole boundary. Process
@@ -26,6 +27,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("users", "Users"),
     ("site", "Settings, plugins & themes"),
     ("mail", "Send email"),
+    ("network", "Call other websites"),
 ];
 
 /// Public settings any plugin may read.

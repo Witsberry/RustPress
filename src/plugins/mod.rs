@@ -67,6 +67,10 @@ pub struct Manifest {
     /// Where the plugin's filters and actions run (see `scope`); empty: everywhere.
     #[serde(default)]
     pub scope: Option<scope::Scope>,
+    /// Hosts the plugin calls over the internet (with the "network" permission): `api.stripe.com`,
+    /// `*.paypal.com`. Empty with "network": any public host.
+    #[serde(default)]
+    pub network: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -753,6 +757,7 @@ pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
         serve: None,
         requires: field("Requires Plugins").split(',').map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
         scope: scope::from_headers(&head),
+        network: field("Network").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
         permissions: if crate::util::header_field(&head, "Permissions").is_some() {
             // Declared (possibly empty, or "none"): only what is listed.
             Some(field("Permissions").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty() && x != "none").collect())
@@ -813,6 +818,69 @@ fn post_meta_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) 
             json!({"ok": true})
         }
     }
+}
+
+/// An HTTP request to another site for a plugin (payments, shipping, external APIs). Needs the
+/// "network" permission (and, when the plugin lists hosts, one of them); only public addresses
+/// (no local or private networks, also after redirects); 15 s and 5 MB at most.
+fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Value {
+    let url = op["url"].as_str().unwrap_or("").trim();
+    let Some((scheme, rest)) = url.split_once("://") else { return json!({"error": "The address must start with https:// or http://."}) };
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "https" | "http") {
+        return json!({"error": "Only http and https addresses."});
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("").to_ascii_lowercase();
+    if !permissions::has(perms, "network") {
+        return json!({"error": permissions::denied(slug, "network", &format!("call {host}"))});
+    }
+    let allowed = app.plugins.find(app, slug).map(|p| p.manifest.network).unwrap_or_default();
+    if !allowed.is_empty() && !allowed.iter().any(|a| a == &host || a.strip_prefix("*.").is_some_and(|d| host.ends_with(&format!(".{d}")) || host == d)) {
+        return json!({"error": format!("The plugin “{slug}” may only call {} (its network list); not {host}.", allowed.join(", "))});
+    }
+    let method = op["method"].as_str().unwrap_or("GET").to_ascii_uppercase();
+    if !["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].contains(&method.as_str()) {
+        return json!({"error": format!("Unknown method {method}.")});
+    }
+    let timeout = op["timeout"].as_u64().unwrap_or(15).clamp(1, 15);
+    let mut req = crate::util::public_http(timeout).request(&method, url).set("User-Agent", &format!("RustPress/{} ({slug})", crate::app::VERSION));
+    for (k, v) in op["headers"].as_object().into_iter().flatten() {
+        let v = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+        if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !k.eq_ignore_ascii_case("host") && !v.contains(['\r', '\n']) {
+            req = req.set(k, &v);
+        }
+    }
+    let body = match &op["body"] {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone().into_bytes()),
+        other => {
+            req = req.set("Content-Type", "application/json");
+            Some(other.to_string().into_bytes())
+        }
+    };
+    let started = std::time::Instant::now();
+    let resp = match body {
+        Some(b) => req.send_bytes(&b),
+        None => req.call(),
+    };
+    let resp = match resp {
+        Ok(r) => r,
+        Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => {
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("request to {host} failed: {e}"));
+            return json!({"error": format!("The request to {host} failed: {e}")});
+        }
+    };
+    let status = resp.status();
+    let headers: serde_json::Map<String, Value> = resp.headers_names().into_iter().filter_map(|n| resp.header(&n).map(|v| (n.to_ascii_lowercase(), json!(v)))).collect();
+    let mut data = Vec::new();
+    use std::io::Read as _;
+    if resp.into_reader().take(5 << 20).read_to_end(&mut data).is_err() {
+        return json!({"error": format!("Reading the answer from {host} failed.")});
+    }
+    let text = String::from_utf8_lossy(&data).to_string();
+    let json_body = serde_json::from_str::<Value>(&text).ok();
+    let _ = started;
+    json!({"status": status, "headers": headers, "body": text, "json": json_body})
 }
 
 pub fn host_op(app: &App, slug: &str, op: &Value) -> Value {
@@ -913,6 +981,7 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         // The plugin's own tables (declared columns, bound values; no SQL from plugins).
         n if n.starts_with("db_") => crate::dbtools::plugin_op(app, slug, op),
         "get_post_meta" | "update_post_meta" | "delete_post_meta" => post_meta_op(app, slug, &perms, op),
+        "http" => http_op(app, slug, &perms, op),
         // The object cache (shared through Redis/Valkey/Memcached when configured).
         n if n.starts_with("cache_") => crate::cache::plugin_op(slug, op),
         "apply_filters" => json!({"value": hooks::apply_filters(app, op["hook"].as_str().unwrap_or(""), op["value"].clone(), op["args"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))}),

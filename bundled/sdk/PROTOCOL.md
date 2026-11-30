@@ -185,6 +185,13 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   `{"op": "cache_incr", "group", "key", "by": 1}` → `{"value"}`, `{"op": "cache_flush_group", "group"}`.
   SDKs: `wp_cache_get/set/add/replace/delete/incr/decr/flush_group`, `get/set/delete_transient`
   (PHP), `wp.cache.get/set/delete/incr/flushGroup` (JavaScript).
+* `{"op": "http", "method": "POST", "url": "https://api.example.com/…", "headers": {}, "body": "…" or
+  JSON, "timeout": 15}` → `{"status", "headers", "body", "json"}`: calls another website. Needs the
+  `network` permission; `"network": ["api.stripe.com", "*.paypal.com"]` in plugin.json (PHP header
+  `Network:`) limits it to those hosts. Only public addresses (never this server, private or
+  cloud-metadata addresses, also after redirects); at most 15 s and a 5 MB answer. SDKs:
+  `rp.http(method, url, {headers, body})`, `wp_remote_get/post/request` and `rp_http()` (PHP),
+  `http()` (Python).
 * Plugin tables (no SQL; the plugin only reaches its own tables, named `{prefix}p_{slug}_{table}`):
   * `{"op": "db_create_table", "table": "orders", "columns": {"status": "string", "total": "float"}, "indexes": ["status", ["status", "total"]]}`
     creates the table, or adds columns declared since (a column's type can't change). Types: `int`,

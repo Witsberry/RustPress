@@ -195,6 +195,11 @@ module.exports = function createPlugin() {
     addInlineScript: (handle, code, position = 'after') => pushAsset(Object.assign(assetArgs(handle, '', 'script'), position === 'before' ? { inline_before: [String(code)] } : { inline_after: [String(code)] })),
     addInlineStyle: (handle, css) => pushAsset(Object.assign(assetArgs(handle, '', 'style'), { inline_after: [String(css)], inline_only: true })),
     localizeScript: (handle, name, data) => pushAsset(Object.assign(assetArgs(handle, '', 'script'), { inline_before: ['var ' + String(name).replace(/[^A-Za-z0-9_$]/g, '') + ' = ' + JSON.stringify(data).replace(/</g, '\\u003c') + ';'] })),
+    // Call another website (needs the "network" permission; "network": ["api.stripe.com"] in
+    // plugin.json limits it). Public addresses only; 15 s, 5 MB. Body: a string, or JSON for objects.
+    //   const r = await rp.http('POST', 'https://api.stripe.com/v1/payment_intents', { headers: { Authorization: 'Bearer ' + key }, body: 'amount=1000&currency=eur' });
+    //   r → { status, headers, body, json }
+    http: async (method, url, o = {}) => host({ op: 'http', method, url, headers: o.headers || {}, body: o.body === undefined ? null : o.body, timeout: o.timeout || 15 }),
     registerAiTool: (name, o, callback) => { state.aiTools[name] = { description: o.description || '', inputSchema: o.inputSchema || { type: 'object', properties: {} }, risk: o.risk || 'ask', ability: o.ability || 'content', callback }; },
     registerPage: (path, callback, methods = ['GET']) => { state.pages['/' + String(path).replace(/^\//, '')] = { callback, methods: [].concat(methods).map((m) => String(m).toUpperCase()) }; },
     onActivate: (cb) => state.activate.push(cb),
