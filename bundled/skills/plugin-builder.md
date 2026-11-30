@@ -5,9 +5,15 @@ description: How to build RustPress plugins the right way, in any language: ask 
 # Plugin builder
 
 ## Order of work
-1. **Brief.** site_overview, list_endpoints (addresses in use), db_schema (tables and sizes), and the
-   plugins already active. ask_owner, with recommended defaults, for anything the request leaves open
-   (who uses it, what it stores, emails it sends, payment providers, which roles may do what).
+1. **Requirements, from the owner (never decided by you).** site_overview, list_endpoints (addresses
+   in use), db_schema (tables and sizes) and the active plugins first. Then ask_owner with one brief
+   (`questions`, recommended options where sensible) for everything the request leaves open: the
+   problem and goal, who uses it (visitors, customers, editors, administrators) and what each may do,
+   the data it stores and for how long, screens and settings, emails and notifications, payment or
+   other providers, volumes to expect, and what "done" looks like. Write a short spec (scope and
+   out of scope, features, data, roles, integrations, acceptance criteria) and ask the owner to
+   confirm it before writing code. Only when the owner says to decide yourself: choose, and list
+   your assumptions.
 2. **Read the SDK** for the language (rustpress_docs sdk-js / sdk-php / sdk-python / sdk-rust) and
    the plugins cheat sheet. If something isn't there, it doesn't exist: say so and use
    report_core_issue rather than working around the core.

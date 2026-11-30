@@ -5,12 +5,15 @@ description: How to build RustPress themes the right way: brief first, design to
 # Theme builder
 
 ## Order of work (never skip a step)
-1. **Brief.** Read site_overview, the content and Settings. Then ask_owner, in one message with
-   recommended defaults, for what you can't infer: what the site is for and who it serves, the tone
-   (2–3 adjectives), brand colours and fonts if any, a logo and icon (Settings › General › Site Icon /
-   Site Logo; offer to make them), pages it needs, and for search and AI assistants: the organization
-   or person behind it, profiles elsewhere, a one-sentence summary (Settings › SEO, used for JSON-LD
-   and llms.txt). Fill Settings › SEO with what they answer.
+1. **Requirements, from the owner (never decided by you).** Read site_overview, the content and
+   Settings, then ask_owner with one brief (`questions`, recommended options where sensible): what the
+   site is for and its goals, who it serves, the tone (2–3 adjectives), brand colours and fonts,
+   sites they like and dislike, a logo and icon (Settings › General; offer to make them), the pages
+   and sections it needs, calls to action, languages, and for search and AI assistants the
+   organization or person behind it, profiles elsewhere and a one-sentence summary (Settings › SEO,
+   used for JSON-LD and llms.txt). Then write a one-screen spec (goal, audience, pages, sections,
+   options, acceptance criteria) and ask the owner to confirm it. Fill Settings › SEO with the
+   answers. Only when the owner says to decide yourself: choose, and list your assumptions.
 2. **Design tokens before any template.** In `tailwind.css` `@theme` (or `:root` custom properties):
    colour roles (bg, surface, text, muted, border, accent, accent-contrast, focus, success, warning,
    danger) for light and dark, a type scale (modular, 1.2–1.333, fluid with clamp() for display
