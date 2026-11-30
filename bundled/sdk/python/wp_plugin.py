@@ -288,6 +288,11 @@ def query_posts(args=None, meta_keys=(), fields="", content=False):
     return r
 
 
+def add_dashboard_widget(widget_id, title, callback, capability="read"):
+    """A box on the admin dashboard: callback(info) returns its HTML."""
+    _state.setdefault("dashboard_widgets", {})[widget_id] = {"id": widget_id, "title": title, "capability": capability, "cb": callback}
+
+
 def add_rewrite_rule(regex, query, after="bottom"):
     """A custom address: add_rewrite_rule(r"^events/([0-9]{4})/?$", "index.php?post_type=event&event_year=$matches[1]", "top")."""
     _state.setdefault("rewrite_rules", []).append({"regex": regex, "query": query, "after": "top" if after == "top" else "bottom"})
@@ -379,6 +384,7 @@ def _describe():
     return {"filters": decl("filter"), "actions": decl("action"), "shortcodes": list(_state["shortcodes"]),
             "blocks": [n for n in _state["blocks"] if n not in _state["block_types"]], "block_types": list(_state["block_types"].values()),
             "rewrite_rules": _state.get("rewrite_rules", []), "query_vars": _state.get("query_vars", []),
+            "dashboard_widgets": [{k: v for k, v in w.items() if k != "cb"} for w in _state.get("dashboard_widgets", {}).values()],
             "routes": [{"namespace": r["namespace"], "route": r["route"], "methods": r["methods"]} for r in _state["routes"]],
             "post_types": _state["post_types"], "taxonomies": _state["taxonomies"],
             "meta_boxes": _state.get("meta_boxes", []), "meta": _state.get("meta", []), "assets": _state.get("assets", [])}
@@ -417,6 +423,9 @@ def _handle(req):
     if kind == "shortcode":
         cb = _state["shortcodes"].get(hook)
         return {"result": str(cb(args[0] or {}, args[1] if len(args) > 1 else None, hook))} if cb else {"error": "unknown shortcode"}
+    if kind == "dashboard_widget":
+        w = _state.get("dashboard_widgets", {}).get(hook)
+        return {"output": str(w["cb"](args[0] if args else {}))} if w else {"error": "unknown dashboard widget"}
     if kind == "block":
         cb = _state["blocks"].get(hook)
         return {"result": str(cb(args[0] if args and isinstance(args[0], dict) else {}, args[1] if len(args) > 1 else ""))} if cb else {"error": "unknown block"}

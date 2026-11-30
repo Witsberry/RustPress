@@ -200,7 +200,11 @@ pub fn widgets_screen(s: &Screen) -> Resp {
             msg = notice("success", "Widgets saved.");
         }
     }
-    let presets: Vec<Value> = crate::widgets::presets().iter().map(|(k, label, content)| json!({"key": k, "label": label, "content": content})).collect();
+    let mut presets: Vec<Value> = crate::widgets::presets().iter().map(|(k, label, content)| json!({"key": k, "label": label, "content": content})).collect();
+    // Plugins' blocks (and WP_Widget classes, which are blocks) can be widgets too.
+    for b in crate::blocks::types_for(app, "post") {
+        presets.push(json!({"key": b.name, "label": b.title, "content": format!("<!-- wp:{} /-->", b.name)}));
+    }
     let mut areas = String::new();
     for (key, label) in crate::widgets::sidebars(app) {
         let current: Vec<String> = crate::widgets::widgets(app, &key).into_iter().map(|(_, c)| c).collect();

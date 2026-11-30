@@ -52,6 +52,7 @@ module.exports = function createPlugin() {
       pages: Object.entries(state.pages).map(([path, p]) => ({ path, methods: p.methods, csrf: p.csrf !== false })),
       csrf_except_ajax: state.csrfExceptAjax || [],
       rewrite_rules: state.rewriteRules || [],
+      dashboard_widgets: Object.values(state.dashboardWidgets || {}).map(({ callback, ...w }) => w),
       query_vars: state.queryVars || [],
       meta_boxes: Object.values(state.metaBoxes).map(({ callback, ...b }) => Object.assign(b, { render: !!callback })),
       meta: state.meta,
@@ -101,6 +102,10 @@ module.exports = function createPlugin() {
       case 'block': {
         const cb = state.blocks[req.hook];
         return cb ? { result: String(await cb(args[0] || {}, args[1] || '')) } : { error: 'unknown block' };
+      }
+      case 'dashboard_widget': {
+        const w = (state.dashboardWidgets || {})[req.hook];
+        return w ? { output: String(await w.callback(args[0] || {})) } : { error: 'unknown dashboard widget ' + req.hook };
       }
       case 'meta_box': {
         const b = state.metaBoxes[req.hook];
@@ -185,6 +190,8 @@ module.exports = function createPlugin() {
     //   rp.addSettingsPage('shop-settings', {title: 'Shop', parent: 'options-general.php', sections: [
     //     {id: 'general', title: 'General', fields: [{key: 'shop_currency', label: 'Currency', type: 'select', options: ['USD', 'EUR'], default: 'USD'}]}]});
     // Read them with getOption('shop_currency'); the rp_settings_saved action fires after a save.
+    // A box on the admin dashboard: rp.addDashboardWidget('sales', 'Sales today', async () => html, {capability: 'manage_options'}).
+    addDashboardWidget: (id, title, callback, o = {}) => { (state.dashboardWidgets = state.dashboardWidgets || {})[id] = { id, title, capability: o.capability || 'read', context: o.context || 'normal', callback }; },
     addSettingsPage: (slug, o = {}) => {
       state.adminPages[slug] = { slug, title: o.title || slug, menu_title: o.menuTitle || o.title || slug, capability: o.capability || 'manage_options', parent: o.parent === undefined ? 'options-general.php' : o.parent, top_level: !!o.topLevel, icon: o.icon || '', position: typeof o.position === 'number' ? o.position : null, fullscreen: false, description: o.description || '', sections: (o.sections || []).map((x) => ({ id: x.id || '', title: x.title || '', fields: x.fields || [] })) };
     },

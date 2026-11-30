@@ -38,6 +38,7 @@ $GLOBALS['__wprs'] = array(
 	'block_types' => array(),
 	'rewrite_rules' => array(),
 	'query_vars'  => array(),
+	'dashboard_widgets' => array(),
 	'activate'    => array(),
 	'deactivate'  => array(),
 	'actions'     => array(),
@@ -1802,6 +1803,11 @@ function is_user_logged_in() {
 	return get_current_user_id() > 0;
 }
 function current_user_can( $capability, ...$args ) {
+	// While describing (no user), registrations behind a capability check are still seen; the
+	// core checks capabilities again for every screen, and the plugin runs as the real user then.
+	if ( ! empty( $GLOBALS['__wprs_describing'] ) ) {
+		return true;
+	}
 	$uid = get_current_user_id();
 	if ( $uid <= 0 ) {
 		return false;
@@ -2257,6 +2263,87 @@ function __wprs_save_settings( $group ) {
 	}
 }
 
+// ------------------------------------------------------------------ dashboard widgets and widgets
+
+/** A box on the admin dashboard (in wp_dashboard_setup, like WordPress, or anywhere). */
+function wp_add_dashboard_widget( $widget_id, $widget_name, $callback, $control_callback = null, $callback_args = null, $context = 'normal', $priority = 'core' ) {
+	$GLOBALS['__wprs']['dashboard_widgets'][ $widget_id ] = array( 'id' => $widget_id, 'title' => $widget_name, 'context' => $context, 'capability' => 'read', 'cb' => $callback, 'args' => $callback_args );
+}
+
+/**
+ * WordPress's widget class. A registered widget becomes a block (widget/<id_base>) that sidebars
+ * and pages can use; widget() draws it. RustPress extension: $fields (block attributes, e.g.
+ * array( 'title' => array( 'type' => 'string', 'default' => 'Latest' ) )) gives it a settings form.
+ */
+class WP_Widget {
+	public $id_base;
+	public $name;
+	public $widget_options  = array();
+	public $control_options = array();
+	public $fields          = array();
+	public $number          = 1;
+	public $id;
+	public function __construct( $id_base = '', $name = '', $widget_options = array(), $control_options = array() ) {
+		$this->id_base         = $id_base ? strtolower( preg_replace( '/[^a-z0-9_-]+/i', '-', (string) $id_base ) ) : strtolower( preg_replace( '/[^a-z0-9_-]+/i', '-', get_class( $this ) ) );
+		$this->name            = (string) $name;
+		$this->widget_options  = (array) $widget_options;
+		$this->control_options = (array) $control_options;
+		$this->id              = $this->id_base . '-' . $this->number;
+	}
+	public function widget( $args, $instance ) {}
+	public function form( $instance ) {
+		return 'noform';
+	}
+	public function update( $new_instance, $old_instance ) {
+		return $new_instance;
+	}
+	public function get_field_id( $field_name ) {
+		return 'widget-' . $this->id_base . '-' . $this->number . '-' . $field_name;
+	}
+	public function get_field_name( $field_name ) {
+		return 'widget-' . $this->id_base . '[' . $this->number . '][' . $field_name . ']';
+	}
+}
+function register_widget( $widget ) {
+	$w = is_string( $widget ) ? new $widget() : $widget;
+	if ( ! $w instanceof WP_Widget || '' === $w->id_base ) {
+		return;
+	}
+	$attributes = $w->fields ? $w->fields : array( 'title' => array( 'type' => 'string', 'default' => '' ) );
+	register_block_type( 'widget/' . $w->id_base, array(
+		'title'           => $w->name,
+		'description'     => (string) ( $w->widget_options['description'] ?? '' ),
+		'category'        => 'widgets',
+		'icon'            => 'list',
+		'attributes'      => $attributes,
+		'render_callback' => function ( $attrs ) use ( $w ) {
+			$class = (string) ( $w->widget_options['classname'] ?? 'widget_' . $w->id_base );
+			ob_start();
+			$w->widget( array( 'before_widget' => '<section class="widget ' . esc_attr( $class ) . '">', 'after_widget' => '</section>', 'before_title' => '<h2 class="widget-title">', 'after_title' => '</h2>', 'widget_id' => $w->id, 'id' => 'sidebar-1', 'name' => 'Sidebar' ), (array) $attrs );
+			return ob_get_clean();
+		},
+	) );
+}
+function unregister_widget( $widget ) {
+	$w = is_string( $widget ) && class_exists( $widget ) ? new $widget() : $widget;
+	if ( $w instanceof WP_Widget ) {
+		unregister_block_type( 'widget/' . $w->id_base );
+	}
+}
+function the_widget( $widget, $instance = array(), $args = array() ) {
+	$w = is_string( $widget ) ? new $widget() : $widget;
+	if ( $w instanceof WP_Widget ) {
+		$w->widget( wp_parse_args( $args, array( 'before_widget' => '<div class="widget">', 'after_widget' => '</div>', 'before_title' => '<h2 class="widget-title">', 'after_title' => '</h2>' ) ), (array) $instance );
+	}
+}
+function register_sidebar( $args = array() ) {
+	// Sidebars belong to themes (style.css "Sidebars:"); a plugin's request is ignored.
+	return is_array( $args ) ? ( $args['id'] ?? 'sidebar-1' ) : 'sidebar-1';
+}
+function is_active_widget( $callback = false, $widget_id = false, $id_base = false, $skip_inactive = true ) {
+	return false;
+}
+
 // ------------------------------------------------------------------ rewrite rules and query vars
 
 /** add_rewrite_rule( '^events/([0-9]{4})/?$', 'index.php?post_type=event&event_year=$matches[1]', 'top' ). */
@@ -2699,6 +2786,7 @@ function __wprs_describe() {
 		'pages'       => array_map( function ( $path ) use ( $s ) { return array( 'path' => $path, 'methods' => $s['public_pages'][ $path ]['methods'], 'csrf' => $s['public_pages'][ $path ]['csrf'] ?? true ); }, array_keys( $s['public_pages'] ) ),
 		'csrf_except_ajax' => array_values( array_unique( $s['csrf_except_ajax'] ?? array() ) ),
 		'rewrite_rules'    => $s['rewrite_rules'] ?? array(),
+		'dashboard_widgets' => array_values( array_map( function ( $w ) { unset( $w['cb'], $w['args'] ); return $w; }, $s['dashboard_widgets'] ?? array() ) ),
 		// add_filter( 'query_vars', … ) adds to the list, like WordPress.
 		'query_vars'       => array_values( array_unique( array_merge( $s['query_vars'] ?? array(), (array) apply_filters( 'query_vars', array() ) ) ) ),
 		'ai_tools'    => array_map( function ( $name ) use ( $s ) { $t = $s['ai_tools'][ $name ]; unset( $t['cb'] ); $t['name'] = $name; return $t; }, array_keys( $s['ai_tools'] ) ),
@@ -2749,8 +2837,10 @@ function __wprs_handle( $req ) {
 			$more = array( 'admin_menu' );
 		} elseif ( 'rest' === $kind ) {
 			$more = array( 'rest_api_init' );
-		} elseif ( 'widget' === $kind ) {
-			$more = array( 'widgets_init' );
+		} elseif ( 'block' === $kind ) {
+			$more = array( 'widgets_init' ); // register_widget() makes blocks
+		} elseif ( 'dashboard_widget' === $kind ) {
+			$more = array( 'wp_dashboard_setup' );
 		}
 		$ran = __wprs_bootstrap( $more );
 		// The core asking for one of those hooks: it has just run.
@@ -2764,7 +2854,7 @@ function __wprs_handle( $req ) {
 			// WordPress plugins register in hooks: content types in init, menus in admin_menu,
 			// REST routes in rest_api_init, widgets in widgets_init. All of them run first.
 			$GLOBALS['__wprs_describing'] = true;
-			__wprs_bootstrap( array( 'admin_menu', 'widgets_init', 'rest_api_init' ) );
+			__wprs_bootstrap( array( 'admin_menu', 'widgets_init', 'rest_api_init', 'wp_dashboard_setup' ) );
 			$GLOBALS['__wprs_describing'] = false;
 			return array( 'result' => __wprs_describe() );
 
@@ -2847,6 +2937,16 @@ function __wprs_handle( $req ) {
 			ob_start();
 			call_user_func( $s['meta_boxes'][ $hook ]['cb'], $post, array( 'id' => $hook, 'args' => $s['meta_boxes'][ $hook ]['cb_args'] ) );
 			return array( 'output' => ob_get_clean() );
+
+		case 'dashboard_widget':
+			$w = $s['dashboard_widgets'][ $hook ] ?? null;
+			if ( ! $w || ! is_callable( $w['cb'] ) ) {
+				// Not added for this user (wp_dashboard_setup checked a capability): not shown.
+				return array( 'result' => null, 'output' => '' );
+			}
+			ob_start();
+			call_user_func( $w['cb'], '', array( 'id' => $w['id'], 'title' => $w['title'], 'args' => $w['args'] ) );
+			return array( 'result' => null, 'output' => ob_get_clean() );
 
 		case 'admin_page':
 			if ( empty( $s['admin_pages'][ $hook ]['cb'] ) ) {

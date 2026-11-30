@@ -193,6 +193,24 @@ pub struct Describe {
     /// Query variables (the query_vars filter, add_rewrite_tag).
     #[serde(default)]
     pub query_vars: Vec<String>,
+    /// Boxes on the admin dashboard, drawn by the plugin's `dashboard_widget` call.
+    #[serde(default)]
+    pub dashboard_widgets: Vec<DashboardWidgetDecl>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default, serde::Serialize)]
+pub struct DashboardWidgetDecl {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    /// Who sees it (default "read": everyone who can open the dashboard).
+    #[serde(default)]
+    pub capability: String,
+    /// "normal" or "side".
+    #[serde(default)]
+    pub context: String,
+    #[serde(skip_deserializing)]
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -718,6 +736,21 @@ fn register(app: &App, slug: &str, d: Describe) {
             continue;
         }
         reg.pages.push(crate::app::PluginPage { path, methods: if pg.methods.is_empty() { vec!["GET".into()] } else { pg.methods.iter().map(|m| m.to_uppercase()).collect() }, source: slug.into(), csrf: pg.csrf });
+    }
+    for mut w in d.dashboard_widgets.into_iter().take(20) {
+        if w.id.is_empty() || w.id.len() > 60 || !w.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("dashboard widget “{}” needs an id of letters, digits, - and _; ignored", w.id));
+            continue;
+        }
+        w.source = slug.to_string();
+        if w.title.trim().is_empty() {
+            w.title = w.id.replace(['-', '_'], " ");
+        }
+        if w.capability.is_empty() {
+            w.capability = "read".into();
+        }
+        reg.dashboard_widgets.retain(|x| !(x.id == w.id && x.source == slug));
+        reg.dashboard_widgets.push(w);
     }
     let rules = crate::rewrite::check(slug, d.rewrite_rules);
     reg.rewrite_rules.retain(|r| r.source != slug);

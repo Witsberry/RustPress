@@ -303,6 +303,11 @@ WordPress-style registration in hooks works: the PHP SDK runs a plugin's `plugin
 `widgets_init` while describing and before the calls that need them), like WordPress runs them
 before anything else. Keep them quick and free of side effects that shouldn't repeat.
 
+Dashboard widgets: describe `"dashboard_widgets": [{"id", "title", "capability": "read", "context"}]`;
+the dashboard asks `{"kind": "dashboard_widget", "hook": "<id>", "args": [{"id", "title"}]}` for each
+one the user may see and shows the output in a box (empty output: not shown to this user).
+Sidebar widgets are blocks: the widget screen offers every plugin block type.
+
 Row links on the content lists: filter `post_row_actions` (`page_row_actions` for hierarchical types)
 gets `{edit, trash, view}` (HTML links) and the post `{ID, post_type, post_title, post_status,
 post_name, post_author}`; return the object with links added or removed. Added links are cleaned

@@ -165,6 +165,7 @@ pub struct Registry {
     pub blocks: HashMap<String, Callback>,
     pub block_types: Vec<crate::blocks::BlockType>,
     pub rewrite_rules: Vec<crate::rewrite::Rule>,
+    pub dashboard_widgets: Vec<crate::plugins::DashboardWidgetDecl>,
     /// Query variables plugins registered: (name, plugin).
     pub query_vars: Vec<(String, String)>,
     /// admin-ajax actions exempt from the CSRF check: (action, plugin).
@@ -214,6 +215,7 @@ impl Registry {
         self.block_types.retain(|b| b.source != source);
         self.csrf_except_ajax.retain(|(_, s)| s != source);
         self.rewrite_rules.retain(|r| r.source != source);
+        self.dashboard_widgets.retain(|r| r.source != source);
         self.query_vars.retain(|(_, s)| s != source);
         self.admin_pages.retain(|p| p.source != source);
         self.routes.retain(|r| r.source != source);

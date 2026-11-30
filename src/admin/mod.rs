@@ -613,6 +613,18 @@ fn dashboard(s: &Screen) -> Resp {
         esc_attr(&app.rest_url("/")),
         esc_html(&app.rest_url("/")),
     ));
+    // Plugins' dashboard widgets (wp_add_dashboard_widget), each drawn by its plugin.
+    let widgets: Vec<crate::plugins::DashboardWidgetDecl> = app.registry.read().dashboard_widgets.clone();
+    for w in widgets.iter().filter(|w| s.can(&w.capability) && crate::plugins::scope::allows(app, &w.source)) {
+        let body = match app.plugins.call(app, &w.source, "dashboard_widget", &w.id, &[json!({"id": w.id, "title": w.title})]) {
+            Ok(r) => r.output.or_else(|| r.result.and_then(|v| v.as_str().map(String::from))).unwrap_or_default(),
+            Err(e) => format!("<p class=\"description\">This widget failed: {}</p>", esc_html(&e)),
+        };
+        if body.trim().is_empty() {
+            continue; // the plugin doesn't show it to this user
+        }
+        html.push_str(&format!("<div class=\"postbox\" id=\"{}\"><h2 class=\"hndle\">{}</h2><div class=\"inside\">{body}</div></div>", esc_attr(&format!("dw-{}-{}", w.source, w.id)), esc_html(&w.title)));
+    }
     html.push_str(&hooks::do_action(app, "wp_dashboard_setup", &[]));
     html.push_str("</div></div></div>");
     page(s, "Dashboard", "index.php", &html)
