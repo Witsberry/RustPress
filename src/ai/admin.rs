@@ -823,9 +823,8 @@ pub fn external_tools_screen(s: &Screen) -> Resp {
             let why = if g.str("error_description").is_empty() { g.str("error") } else { g.str("error_description") };
             notice("error", &format!("The sign-in was cancelled or refused: {}", esc_html(&why.chars().take(200).collect::<String>())))
         } else {
-            match mc::finish_oauth(app, s.uid, &g.str("state"), &g.str("code")) {
-                Ok(name) => {
-                    let server = mc::list(app).into_iter().find(|x| x["name"] == name.as_str()).and_then(|x| x["id"].as_str().map(String::from)).unwrap_or_default();
+            match mc::finish_oauth(app, s.uid, &g.str("state"), &g.str("code"), g.get("iss")) {
+                Ok((server, name)) => {
                     match mc::refresh_tools(app, &server) {
                         Ok(n) => notice("success", &format!("Signed in to <b>{}</b>; {n} tools found. Each asks before it runs until you change that below.", esc_html(&name))),
                         Err(e) => notice("warning", &format!("Signed in to <b>{}</b>, but its tools couldn't be read: {}", esc_html(&name), esc_html(&e))),
@@ -949,7 +948,7 @@ pub fn external_tools_screen(s: &Screen) -> Resp {
         body.push_str(&format!(
             "<div class=\"panel\" style=\"margin:14px 0\"><h2 style=\"margin-top:0\">{} {status}</h2><p style=\"color:#646970;margin:4px 0\"><code>{}</code> · {} · tools as <code>mcp__{}__…</code></p><p>{actions}</p><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"save\"><input type=\"hidden\" name=\"id\" value=\"{}\"><label style=\"display:inline-block;margin:6px 12px 6px 0\"><input type=\"checkbox\" name=\"enabled\" value=\"1\"{}> On</label><label>Who may use it <select name=\"ability\">{}</select></label>{}<p><button class=\"button button-primary\">Save</button></p></form></div>",
             esc_html(x["name"].as_str().unwrap_or("")),
-            esc_html(x["url"].as_str().unwrap_or("")),
+            esc_html(&mc::shown_url(x["url"].as_str().unwrap_or(""))),
             match x["auth"].as_str() { Some("oauth") => "OAuth sign-in", Some("header") => "key in a header", _ => "no sign-in" },
             esc_html(id),
             esc_attr(id),

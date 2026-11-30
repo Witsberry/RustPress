@@ -220,8 +220,13 @@ fn save_media_from_url(app: &App, rc: &RunCtx, args: &Value) -> Result<String, S
     if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Give a full https address (without a user name or password).".into());
     }
-    if !rc.conversation.is_empty() && !url_known(app, &rc.conversation, url) {
-        return Err("Only addresses an external tool returned in this chat, or the owner gave, can be saved.".into());
+    if rc.conversation.is_empty() {
+        // Outside a chat (MCP clients, connections) nothing shows where an address came from.
+        if !web_enabled(app) {
+            return Err("Outside a chat this needs web access (AI › Agents › Web access).".into());
+        }
+    } else if !crate::ai::mcp_client::link_returned(app, &rc.conversation, url) && !url_known(app, &rc.conversation, url) {
+        return Err("Only files an external tool returned as links in this chat, or addresses the owner gave, can be saved.".into());
     }
     let max = app.opt_i64("upload_max_bytes", 64 << 20).max(1) as u64;
     let resp = crate::util::public_http(300).get(url).set("User-Agent", "RustPress-agent").call().map_err(|e| format!("Couldn't download it: {e}"))?;
@@ -314,8 +319,7 @@ fn url_known(app: &App, conversation: &str, url: &str) -> bool {
             Some("user") => owner.push_str(&m["text"].as_str().unwrap_or("").to_ascii_lowercase()),
             Some("tool") => {
                 for r in m["results"].as_array().into_iter().flatten() {
-                    let name = r["name"].as_str().unwrap_or("");
-                    if (matches!(name, "web_search" | "fetch_url") || name.starts_with("mcp__")) && r["is_error"] != true {
+                    if matches!(r["name"].as_str(), Some("web_search" | "fetch_url")) && r["is_error"] != true {
                         seen.push_str(r["content"].as_str().unwrap_or(""));
                     }
                 }
