@@ -1,18 +1,14 @@
-## What's new in 0.1.2
+## What's new in 0.1.3
 
-**Fast pages behind Cloudflare.** Public pages now tell CDNs they may keep them
-(`Cache-Control: public, max-age=0, s-maxage=…`), while pages for logged-in people and
-commenters are `private, no-store`. The new **Settings › Speed** screen sets how long a CDN may
-keep pages, purges Cloudflare's cache automatically whenever something changes (zone ID and an
-API token with only the Cache Purge permission, stored encrypted), and shows the exact Cloudflare
-Cache Rule to paste. Before, every page went through to the server (`cf-cache-status: DYNAMIC`)
-even though RustPress answered it from memory.
+**Pages stay cached.** Saving a setting to the value it already had emptied the whole page cache,
+and so did database updates that changed nothing. Themes and plugins often do that on every
+visit, so pages were rendered from scratch again and again (and sent as private, so a CDN
+couldn't keep them either). Now only real changes empty the cache, as in WordPress.
 
-Also: a one-line installer for Linux and macOS:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Witsberry/RustPress/main/install.sh | sh
-```
+**Settings › Speed** shows how often pages come from the cache and why they were re-rendered
+(which setting, table or plugin), and warns when the cache is emptied often. It also sets up a
+**cache server** (Redis, Valkey or Memcached): test the connection, save, and RustPress restarts
+on it without dropping requests.
 
 ## Download
 
