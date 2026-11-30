@@ -112,14 +112,17 @@ fn download(app: &App) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn newest_source(dir: &Path, input: &Path) -> SystemTime {
-    let mut newest = std::fs::metadata(input).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+/// The newest modification time among the CSS sources, and the file that has it.
+fn newest_source(dir: &Path, input: &Path) -> (SystemTime, PathBuf) {
+    let mut newest = (std::fs::metadata(input).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH), input.strip_prefix(dir).unwrap_or(input).to_path_buf());
     for rel in crate::archive::files(dir) {
         let r = rel.to_string_lossy();
         let relevant = r.ends_with(".html") || r.ends_with(".js") || r.ends_with(".json") || r == "style.css";
         if relevant {
             if let Ok(t) = std::fs::metadata(dir.join(&rel)).and_then(|m| m.modified()) {
-                newest = newest.max(t);
+                if t > newest.0 {
+                    newest = (t, rel);
+                }
             }
         }
     }
@@ -325,13 +328,17 @@ mod css_tests {
 pub fn build(app: &App, dir: &Path) -> Result<String, String> {
     let input = input(dir).ok_or("This theme doesn't use Tailwind (no “Tailwind:” header in style.css).")?;
     check_css(dir)?;
-    let cli = cli(app)?;
+    build_with(&cli(app)?, dir, &input)
+}
+
+fn build_with(cli: &Path, dir: &Path, input: &Path) -> Result<String, String> {
     let _g = BUILD_LOCK.lock();
     let out = dir.join(OUTPUT);
     if let Some(d) = out.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    let mut cmd = std::process::Command::new(&cli);
+    let before = std::fs::read(&out).ok().map(|b| crate::util::sha256_hex(&b));
+    let mut cmd = std::process::Command::new(cli);
     // No settings or secrets from the server's environment.
     cmd.env_clear();
     for k in ["PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR"] {
@@ -342,7 +349,7 @@ pub fn build(app: &App, dir: &Path) -> Result<String, String> {
     let mut child = cmd
         .current_dir(dir)
         .arg("-i")
-        .arg(&input)
+        .arg(input)
         .arg("-o")
         .arg(&out)
         .arg("--minify")
@@ -368,8 +375,19 @@ pub fn build(app: &App, dir: &Path) -> Result<String, String> {
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(format!("Tailwind failed: {}", err.lines().filter(|l| !l.trim().is_empty()).take(6).collect::<Vec<_>>().join(" ")));
     }
-    crate::pagecache::content_changed_by("theme CSS rebuilt"); // pages link the new CSS
+    // The Tailwind CLI leaves the output untouched when the CSS comes out the same, so its
+    // mtime would stay older than the sources and every check would build again. Mark it as
+    // up to date (not before the newest source, in case a source's clock is ahead).
+    let newest = newest_source(dir, input).0;
+    if let Ok(f) = std::fs::File::options().write(true).open(&out) {
+        let _ = f.set_modified(SystemTime::now().max(newest));
+    }
+    let after = std::fs::read(&out).ok().map(|b| crate::util::sha256_hex(&b));
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+    if before == after {
+        return Ok(format!("{OUTPUT} is up to date ({}).", crate::util::size_format(size)));
+    }
+    crate::pagecache::content_changed_by("theme CSS rebuilt"); // pages link the new CSS
     Ok(format!("Built {OUTPUT} ({}).", crate::util::size_format(size)))
 }
 
@@ -386,10 +404,51 @@ pub fn ensure_built(app: &App, dir: &Path) {
     }
     let out = dir.join(OUTPUT);
     let built = std::fs::metadata(&out).and_then(|m| m.modified()).ok();
-    if built.is_some_and(|b| b >= newest_source(dir, &input)) {
+    let (newest, file) = newest_source(dir, &input);
+    if built.is_some_and(|b| b >= newest) {
         return;
     }
-    if let Err(e) = build(app, dir) {
-        app.log(&format!("tailwind: {} — {e}", dir.display()));
+    let why = if built.is_some() { format!("{} changed", file.display()) } else { format!("{OUTPUT} missing") };
+    match build(app, dir) {
+        Ok(msg) => app.log(&format!("tailwind: {} — {why}: {msg}", dir.display())),
+        Err(e) => app.log(&format!("tailwind: {} — {why}: {e}", dir.display())),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod build_tests {
+    use std::time::{Duration, SystemTime};
+
+    /// The Tailwind CLI skips writing identical output; a build must still mark the output
+    /// current and must not empty the page cache (issue #1).
+    #[test]
+    fn unchanged_output_is_marked_current_and_keeps_the_cache() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("rp-tw-build-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("assets")).unwrap();
+        std::fs::write(d.join("tailwind.css"), "@import \"tailwindcss\";").unwrap();
+        std::fs::write(d.join("index.html"), "<p class=\"p-4\"></p>").unwrap();
+        std::fs::write(d.join(super::OUTPUT), "p{padding:1rem}").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(d.join(super::OUTPUT)).unwrap().set_modified(old).unwrap();
+        // A CLI that, like Tailwind on identical CSS, leaves the output alone.
+        let cli = d.join("fake-tailwind");
+        std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let reasons = crate::pagecache::recent_reasons().len();
+        let msg = super::build_with(&cli, &d, &d.join("tailwind.css")).unwrap();
+        assert!(msg.contains("up to date"), "{msg}");
+        let built = std::fs::metadata(d.join(super::OUTPUT)).unwrap().modified().unwrap();
+        assert!(built >= super::newest_source(&d, &d.join("tailwind.css")).0, "output still older than its sources");
+        assert_eq!(crate::pagecache::recent_reasons().len(), reasons, "page cache emptied for identical CSS");
+
+        // A real change still empties it.
+        std::fs::write(&cli, "#!/bin/sh\necho 'p{padding:2rem}' > assets/build.css\n").unwrap();
+        let msg = super::build_with(&cli, &d, &d.join("tailwind.css")).unwrap();
+        assert!(msg.starts_with("Built"), "{msg}");
+        assert!(crate::pagecache::recent_reasons().iter().any(|(_, r)| r == "theme CSS rebuilt"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
