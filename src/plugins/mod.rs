@@ -728,6 +728,7 @@ impl PluginManager {
             return Err("safe mode: plugins are off".into());
         }
         let loaded = self.active.read().get(slug).cloned().ok_or_else(|| format!("plugin {slug} is not active"))?;
+        let t0 = std::time::Instant::now();
         let rest = json!({
             "hook": hook,
             "args": args,
@@ -736,12 +737,17 @@ impl PluginManager {
         .to_string();
         // `kind` must come first: tiny WASM plugins peek at it without a JSON parser.
         let body = format!("{{\"kind\":{},{}", json!(kind), &rest[1..]);
+        let t1 = std::time::Instant::now();
         let text = match &loaded.runtime {
             Runtime::Wasm(w) => w.call(app, slug, &body)?,
             Runtime::Stdio(p) => p.call(&body, &loaded.token, &app.plugin_api_base())?,
             Runtime::Http(h) => h.call(&body, &loaded.token)?,
         };
+        let t2 = std::time::Instant::now();
         let reply: Reply = serde_json::from_str(text.trim()).map_err(|e| format!("invalid JSON reply ({e}): {}", text.chars().take(300).collect::<String>()))?;
+        if log_calls() {
+            eprintln!("[plugin-cost] {slug} {hook} context {:.2}ms {}B, run {:.2}ms, reply {:.2}ms {}B", (t1 - t0).as_secs_f64() * 1000.0, body.len(), (t2 - t1).as_secs_f64() * 1000.0, t2.elapsed().as_secs_f64() * 1000.0, text.len());
+        }
         if let Some(err) = reply.error.clone().filter(|e| !e.is_empty()) {
             return Err(err);
         }

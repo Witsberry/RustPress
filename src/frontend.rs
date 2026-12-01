@@ -39,7 +39,11 @@ pub fn resolve(app: &App, req: &Req) -> Resolved {
     let rewritten = crate::rewrite::rewrite(app, req, true);
     let r = rewritten.as_ref().unwrap_or(req);
     crate::rewrite::set_vars(app, r);
-    if rewritten.is_some() && !crate::rewrite::has_core_var(r) {
+    let names_content = {
+        let reg = app.registry.read();
+        reg.post_types.iter().filter(|p| p.source != "core").any(|p| r.get.has(&p.name)) || reg.taxonomies.iter().filter(|t| t.source != "core").any(|t| r.get.has(&t.name))
+    };
+    if rewritten.is_some() && !crate::rewrite::has_core_var(r) && !names_content {
         // Only the plugin's variables: the home view, which the plugin replaces (template_include).
         return Resolved { view: View::Home, paged: r.get.i64("paged").max(1), feed: false };
     }
@@ -77,6 +81,31 @@ pub fn resolve(app: &App, req: &Req) -> Resolved {
     res
 }
 
+/// The single post or term a request names with a plugin type's or taxonomy's query variable.
+fn typed_query(app: &App, req: &Req, paged: i64, feed: bool) -> Option<Resolved> {
+    let g = &req.get;
+    let (types, taxes) = {
+        let reg = app.registry.read();
+        (reg.post_types.iter().filter(|p| p.source != "core" && p.public).cloned().collect::<Vec<_>>(), reg.taxonomies.iter().filter(|t| t.source != "core" && t.public).cloned().collect::<Vec<_>>())
+    };
+    for pt in types {
+        let Some(v) = g.get(&pt.name).map(|v| v.trim_matches('/')).filter(|v| !v.is_empty()) else { continue };
+        let p = if pt.hierarchical { app.get_page_by_path(v, &pt.name) } else { app.get_post_by_name(v.rsplit('/').next().unwrap_or(v), &pt.name) };
+        let can_preview = |p: &Post| app.current_user_can_for("edit_post", p.id);
+        let view = p.filter(|p| visible(app, p) || can_preview(p)).map(View::Single).unwrap_or(View::NotFound);
+        if let View::Single(p) = &view {
+            crate::rewrite::set_var(&pt.name, &p.name);
+        }
+        return Some(Resolved { view, paged, feed });
+    }
+    for tx in taxes {
+        let Some(v) = g.get(&tx.name).map(|v| v.trim_matches('/')).filter(|v| !v.is_empty()) else { continue };
+        let slug = v.rsplit('/').next().unwrap_or(v);
+        return Some(Resolved { view: app.get_term_by("slug", slug, &tx.name).map(View::Term).unwrap_or(View::NotFound), paged, feed });
+    }
+    None
+}
+
 fn resolve_core(app: &App, req: &Req) -> Resolved {
     let g = &req.get;
     let mut paged = g.i64("paged").max(1);
@@ -101,6 +130,11 @@ fn resolve_core(app: &App, req: &Req) -> Resolved {
         let pt = g.get("post_type").filter(|t| app.post_type(t).is_some()).unwrap_or("post").to_string();
         let (found, _) = app.query_posts(&crate::posts::PostQuery { post_type: vec![pt], name: Some(n.to_string()), per_page: 1, ..Default::default() });
         return Resolved { view: found.into_iter().next().map(View::Single).unwrap_or(View::NotFound), paged, feed };
+    }
+    // A plugin type's or taxonomy's own query variable, as in WordPress: ?product=slug (a
+    // hierarchical type: parent/child), ?product_cat=slug, ?attribute=brand/dior (the last part).
+    if let Some(v) = typed_query(app, req, paged, feed) {
+        return v;
     }
     if g.has("cat") {
         return Resolved { view: app.get_term_in(g.i64("cat"), "category").map(View::Term).unwrap_or(View::NotFound), paged, feed };
