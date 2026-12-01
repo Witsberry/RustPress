@@ -89,6 +89,8 @@ on first run with fresh secret keys), `rp-content/` (themes, plugins, uploads, A
 | REST API | `/rp-json/` (`wp/v2` routes keep their standard shapes; `/wp-json/` also answers, for existing API clients) |
 | files | `/rp-content/…` (`/wp-content/…` links in old content still resolve) |
 | sitemap, comments, cron | `/sitemap.xml`, `/rp-comments`, `/rp-cron` |
+| realtime (WebSockets, Pusher protocol) | `/rp-ws/app/<key>`; publish at `/rp-ws/apps/<id>/events` |
+| MCP server for AI apps | `/rp-mcp` (AI › Connections) |
 
 Old `/wp-admin/*.php` and `/wp-login.php` links redirect to the new addresses.
 
@@ -178,10 +180,18 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
 * **Agents** get abilities: *read the site*, *write content*, *build themes & plugins*,
   *review code*, *propose installs*. Ready-made: Site Builder, Theme Designer, Plugin Developer,
   Content Writer, Product Owner, Security Reviewer, QA Tester, WordPress Migrator.
-* **Skills** (AI › Skills): instruction packs agents load for a task. Built in: design taste,
-  theme building (option-driven themes, no generic AI look), accessibility, SEO, web
-  performance, copywriting, responsive layout, WordPress migration, secure plugins (with an OWASP
-  Top 10 checklist) and memory safety. Add your own, or download a `SKILL.md` from a URL.
+* **Skills** (AI › Skills): instruction packs agents load for a task.
+  - Built in: design taste, theme building (option-driven themes, no generic AI look), plugin
+    building, plugin AI tools, accessibility, SEO, web performance, copywriting, responsive
+    layout, data access, WordPress migration, secure plugins (with an OWASP Top 10 checklist)
+    and memory safety.
+  - Add your own, or install one from GitHub: paste `npx skills add https://github.com/owner/repo
+    --skill name`, `owner/repo` or a SKILL.md address.
+  - You review a skill before it's installed. Its reference files stay separate, and agents open
+    them only when needed.
+* **Memory** (AI › Memory): agents remember lasting facts about you across chats: who you are,
+  your brand, taste and how you like to work. They use it to tailor suggestions, never to decide
+  for you. You can edit it, clear it or turn it off.
 * **Chat** shows every step: the tools an agent calls, their results, and approval cards.
   Upload a WordPress theme or plugin `.zip` and an agent can study it and rebuild it natively.
 
@@ -253,6 +263,15 @@ Working as a team:
   before proposing an install.
 * **Questions.** Agents ask you for choices (one marked *Recommended*, e.g. which language a plugin
   should be written in), information or permission, then wait for your answer.
+* **Decision gates.** Some decisions are always yours. Before building, agents ask about:
+  - the requirements;
+  - whether a theme or plugin is for this site only or reusable, and its name, author and
+    licence (a reusable one never carries the site's name);
+  - the plugin language;
+  - anything with a cost;
+  - changes to live addresses, and anything that can't be undone.
+
+  `my_access` shows an agent its real abilities and tools, so it never guesses at settings.
 * **Checks.** `check_project` lints PHP, JavaScript, JSON and templates, builds what the project
   needs (Tailwind CSS, Rust plugins), and scans for remote code execution, XSS, injection, SSRF,
   open redirects, weak randomness, XXE, REST routes without permission checks, unsafe
@@ -262,9 +281,15 @@ Working as a team:
 * **Logs.** Agents read the site log (`read_logs`) when something breaks and after previews.
 * **Docs.** Every project carries a compressed `AGENTS.md` (files, hooks, data, permissions,
   decisions, changelog) kept up to date, so the next agent or developer understands it.
-* **Live.** Replies stream in; an activity line shows what the agent is doing (thinking summary,
-  the tool it runs, the teammate it waits for). Browser notifications (opt-in) call you back when
-  an agent needs you or finishes while you are on another tab.
+* **Live.** Replies stream in, and an activity line shows what the agent is doing (thinking
+  summary, the tool it runs, the teammate it waits for). The bell in the admin bar tells you when
+  an agent finishes, asks you something or proposes a change, on any screen. It can also send a
+  browser notification (opt-in) when you're in another tab.
+* **Chat on any device.** The chat has a phone layout with a slide-in chat list. Attach files
+  from the message box, or paste or drop them. Mark a chat and its teammate chats as read in one
+  click; deleting a chat deletes its teammate chats too.
+* **Token use** per chat, including teammate chats: input, cached input and output tokens, and
+  calls, per model, so you can judge the cost.
 
 ## Scheduled tasks and background jobs
 
@@ -514,12 +539,30 @@ programs while compiling. Without the sandbox, nothing is built.
 ## Also included
 
 * **Theme options** with a live customizer (Appearance › Theme Options): themes declare settings
-  in `theme-options.json` (text, colours, Media Library images, links, repeaters), and changes
-  preview in real time before saving.
+  in `theme-options.json` (text, colours, Media Library images, links, repeaters). Changes
+  preview in real time at desktop, tablet and phone widths, and save without reloading.
 * **Tailwind themes**: Tailwind v4 compiled ahead of time (the standalone tool is downloaded and
   checked once).
-* **File editors** for themes and plugins, with syntax checks and automatic undo if a change
-  breaks the site.
+* **File editors** for themes and plugins, in a lightweight VS Code-like layout:
+  - a nested file tree with a filter, which you can resize or hide (Ctrl+B) and which becomes a
+    drawer on phones;
+  - unsaved markers and a status bar;
+  - syntax checks, and automatic undo if a change breaks the site.
+* **Redirects** (Tools › Redirects, REST `rp/v1/redirects`, agent and MCP tools):
+  - 301, 302, 307 and 308 redirects, and 410 for removed pages;
+  - hit counts and CSV import;
+  - applied only where no page answers.
+
+  A published page whose address changes keeps its old address working. Imported WordPress
+  `_wp_old_slug` addresses carry over.
+* **Realtime** (Settings › Realtime): a built-in WebSocket server that speaks the Pusher
+  protocol, so `pusher-js`, Laravel Echo and Pusher server libraries work against your own site.
+  - Supports public, private and presence channels, with per-app keys and allowed origins.
+  - Plugins publish to their own channels.
+  - The page tests the connection and shows the setup for the web server in front of RustPress.
+* **Notifications**: a bell in the admin bar for approvals, agent replies and questions,
+  comments to moderate, new versions and failed jobs. Updates arrive live, with polling as a
+  fallback. Plugins can notify administrators too.
 * **Import and export** of WordPress export files (WXR), with attachments, in the background.
 * **Setup wizard** with a database step (SQLite, MySQL, MariaDB, PostgreSQL), guarded by a
   one-time setup key.

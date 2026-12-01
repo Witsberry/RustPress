@@ -1069,6 +1069,7 @@ SEO is built in: `{{ wp_head }}` prints the description, robots, canonical, Open
 - comments (when shown): {count, list [{id, depth, author, author_url, avatar, date, date_iso, content, pending}], open, max_depth,
   reply_to, reply_to_id, must_log_in, login_url, logout_url, user_name, require_name_email, action}
 - show_sidebar; sidebar {recent_posts, recent_comments, archives, categories, extra}
+- Escaping: {{ x }} escapes once and leaves existing entities (&amp; &#39;) as they are, so titles and names never show entity text; never add |e or escape again yourself. Write plain characters (’ ' & —) in templates and theme-options.json, never entities.
 - Required hooks output (print with |safe): wp_head in <head>; admin_bar and wp_body_open right after <body>; wp_footer before </body>.
 Filters: |date("F j, Y") on MySQL dates, |excerpt(30).
 
