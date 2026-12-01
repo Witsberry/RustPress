@@ -63,6 +63,27 @@ fn check(app: &App, slug: &str) {
     assert_eq!(meta, json!("1,2"), "{slug}: meta read through the SDK");
 }
 
+/// Archive templates get the term as data, and posts get what plugins add in one call (#6).
+fn archive_data(app: &App) {
+    write(&app.cfg.themes_dir().join("zz-theme"), &[("style.css", "/*\nTheme Name: ZZ\n*/")]);
+    write(&app.cfg.themes_dir().join("zz-theme/templates"), &[("index.html", "{{ archive|tojson }}|{{ posts[0].data|tojson }}")]);
+    crate::themes::switch(app, "zz-theme").unwrap();
+    let _ = crate::plugins::take_call_stats();
+    let (status, html) = crate::frontend::render_path(app, "/?cat=1").unwrap();
+    assert_eq!(status, 200, "{html}");
+    let (archive, data) = html.trim().split_once('|').unwrap();
+    let archive: Value = serde_json::from_str(archive).unwrap();
+    assert_eq!(archive["kind"], json!("term"));
+    assert_eq!(archive["name"], json!("Uncategorized"));
+    assert_eq!(archive["term"]["slug"], json!("uncategorized"));
+    assert_eq!(archive["term"]["taxonomy"], json!("category"));
+    assert_eq!(archive["taxonomy"]["name"], json!("category"));
+    let data: Value = serde_json::from_str(data).unwrap();
+    assert_eq!(data["where"], json!("list"));
+    assert!(data["n"].as_i64().is_some_and(|n| n > 0), "{data}");
+    crate::themes::switch(app, "twentyrust").unwrap();
+}
+
 #[test]
 fn every_runtime_answers_the_contract() {
     let (app, root) = site();
@@ -78,10 +99,12 @@ wp.addAction('zz_title', () => {}, 10); // an action on the same hook and priori
 wp.addFilter('zz_title', async (v) => v + '+c:' + (await wp.getOption('blogname')), 20);
 wp.addFilter('zz_batch', (v) => v + '!');
 wp.addFilter('zz_meta', async () => [await wp.getPostMeta(1, 'zz_a'), await wp.getPostMeta(1, 'zz_b')].join(','));
+wp.addFilter('rp_post_data', (data, posts, where) => data.map((d, i) => ({ ...d, n: posts[i].id, where })), 10, 3);
 wp.run();"#),
     ]);
     app.plugins.activate(&app, "zz-js").unwrap();
     check(&app, "zz-js");
+    archive_data(&app);
     app.plugins.deactivate(&app, "zz-js");
 
     if have(&crate::plugins::process::php()) {

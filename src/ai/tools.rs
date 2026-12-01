@@ -1085,9 +1085,12 @@ SEO is built in: `{{ wp_head }}` prints the description, robots, canonical, Open
 - nav: [{title, url, current}] (home + top-level pages)
 - post (singular views): {id, type, slug, status, title (HTML, use |safe), url, content (HTML, |safe), excerpt (|safe),
   date, time, date_iso, modified, author {name, url}, categories [{name,url,slug}], tags [...], comment_count,
-  comments_open, featured_image {url, alt, srcset, sizes, width, height, thumbnail, medium, large} or none, sticky, password_required, password_action, edit_url}
+  comments_open, featured_image {url, alt, srcset, sizes, width, height, thumbnail, medium, large} or none, sticky, password_required, password_action, edit_url,
+  data {…}: fields plugins add (a product's price…) through the `rp_post_data` filter, one call for the whole list}
 - posts (lists): [post...] without full content; found; pagination {current, total, prev, next}
-- archive: {title, description} on archives; search_query
+- archive (on archives): {title (HTML, "Label: <span>name</span>", |safe), name (plain text), description, link, kind ("term", "author", "date", "post_type"),
+  term {id, name, slug, taxonomy, parent, count, description, link} or none, taxonomy {name, label, singular, hierarchical} or none,
+  post_type (name) or none, author {id, name, slug, link} or none}; search_query
 - post_nav: {prev {title,url}, next {title,url}} on single posts
 - comments (when shown): {count, list [{id, depth, author, author_url, avatar, date, date_iso, content, pending}], open, max_depth,
   reply_to, reply_to_id, must_log_in, login_url, logout_url, user_name, require_name_email, action}

@@ -83,6 +83,10 @@ nobody else hears).
 
 `kind` is always the first key.
 
+Themes' posts get plugin data through `rp_post_data`: one filter call per list, value a list of
+objects (one per post, in order), extra arguments the posts (`[{id, type, slug}]`) and `"list"` or
+`"single"`. Return the list with fields added; templates read `post.data.<field>`.
+
 Filters and actions also carry `"priority"`: the core sends one call per priority a plugin
 registered on a hook, and the plugin runs only its callbacks at that priority (so each runs once,
 in order with other plugins'). A sandboxed copy that already has this request's context gets

@@ -600,6 +600,32 @@ pub fn post_card(app: &App, p: &Post, full: bool) -> Value {
     })
 }
 
+/// `post.data` in templates: what plugins add to the page's posts (a product's price, a rating).
+/// One `rp_post_data` filter call for the whole list, not one per post: the value is a list of
+/// objects (one per post, in order) and the extra argument the posts (`id`, `type`, `slug`);
+/// `where` is "list" or "single". A plugin returns the list with its fields added.
+pub fn add_post_data(app: &App, cards: &mut [Value], where_: &str) {
+    for c in cards.iter_mut() {
+        c["data"] = json!({});
+    }
+    if cards.is_empty() || !app.hooks.has("rp_post_data") {
+        return;
+    }
+    let posts: Vec<Value> = cards.iter().map(|c| json!({"id": c["id"], "type": c["type"], "slug": c["slug"]})).collect();
+    let empty: Vec<Value> = cards.iter().map(|_| json!({})).collect();
+    let out = hooks::apply_filters(app, "rp_post_data", json!(empty), &[json!(posts), json!(where_)]);
+    match out.as_array() {
+        Some(list) if list.len() == cards.len() => {
+            for (c, d) in cards.iter_mut().zip(list) {
+                if d.is_object() {
+                    c["data"] = d.clone();
+                }
+            }
+        }
+        _ => crate::logs::warning("plugins", "rp_post_data must return one object per post, in order; ignored"),
+    }
+}
+
 fn sidebar(app: &App) -> Value {
     let (recent, _) = app.query_posts(&PostQuery { per_page: 5, ..Default::default() });
     let (cats, _) = app.get_terms("category", &TermQuery { hide_empty: true, ..Default::default() });
@@ -742,6 +768,9 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
                 title_parts.push(util::strip_tags(&app.the_title(p)));
             }
             edit = Some((p.id, pt.as_ref().map(|x| x.singular.clone()).unwrap_or_else(|| "Post".into())));
+            let mut one = [card];
+            add_post_data(app, &mut one, "single");
+            let [card] = one;
             c.insert("post".into(), card);
             if p.post_type == "post" {
                 c.insert("post_nav".into(), post_nav(app, p));
@@ -781,7 +810,9 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
                 status = 404;
             }
             current_url = base.clone();
-            c.insert("posts".into(), json!(posts.iter().map(|p| post_card(app, p, false)).collect::<Vec<_>>()));
+            let mut cards: Vec<Value> = posts.iter().map(|p| post_card(app, p, false)).collect();
+            add_post_data(app, &mut cards, "list");
+            c.insert("posts".into(), json!(cards));
             c.insert("found".into(), json!(total));
             c.insert(
                 "pagination".into(),
@@ -810,6 +841,24 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
                 }
                 other => {
                     is["archive"] = json!(true);
+                    // What the archive is about, as data (issue #6): the term, author, type or date.
+                    let name = archive_title.split_once("<span>").map(|(_, n)| n.trim_end_matches("</span>")).unwrap_or(&archive_title);
+                    let mut about = json!({"name": util::decode_entities(&util::strip_tags(name)), "link": base.clone(), "kind": match other { View::Term(_) => "term", View::Author(_) => "author", View::Date(..) => "date", View::TypeArchive(_) => "post_type", _ => "archive" }, "term": null, "taxonomy": null, "post_type": null, "author": null});
+                    match other {
+                        View::Term(t) => {
+                            let tax = app.taxonomy(&t.taxonomy);
+                            about["term"] = json!({"id": t.term_id, "name": t.name, "slug": t.slug, "taxonomy": t.taxonomy, "parent": t.parent, "count": t.count, "description": t.description, "link": app.term_link(t)});
+                            about["taxonomy"] = json!({"name": t.taxonomy, "label": tax.as_ref().map(|x| x.label.clone()).unwrap_or_default(), "singular": tax.as_ref().map(|x| x.singular.clone()).unwrap_or_default(), "hierarchical": tax.as_ref().is_some_and(|x| x.hierarchical)});
+                            about["post_type"] = json!(q.post_type.first());
+                        }
+                        View::Author(u) => {
+                            about["author"] = json!({"id": u.id, "name": u.display_name, "slug": u.nicename, "link": app.author_url(u)});
+                        }
+                        View::TypeArchive(pt) => {
+                            about["post_type"] = json!(pt);
+                        }
+                        _ => {}
+                    }
                     match other {
                         View::Term(t) => {
                             let kind = match t.taxonomy.as_str() {
@@ -844,7 +893,9 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
                     candidates.extend(["archive".into(), "index".into()]);
                     title_parts.push(util::strip_tags(&archive_title));
                     let description = c.get("archive_description").cloned().unwrap_or(Value::Null);
-                    c.insert("archive".into(), json!({"title": archive_title, "description": description}));
+                    about["title"] = json!(archive_title);
+                    about["description"] = description;
+                    c.insert("archive".into(), about);
                 }
             }
         }

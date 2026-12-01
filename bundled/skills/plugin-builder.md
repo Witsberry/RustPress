@@ -87,6 +87,11 @@ description: How to build RustPress plugins the right way, in any language: ask 
   `/brand/x/`) `rp.addLinkRewrite('/rpshop_attribute/brand/', '/brand/')` (`rp_add_link_rewrite`,
   `add_link_rewrite`, `.link_rewrite`): the core rewrites the links, answers the new addresses and
   redirects the old ones, with no call per link and no rewrite rules.
+- **Data for themes' post lists** (a price, a rating, stock): the `rp_post_data` filter, called once
+  per list with `(data, posts, where)`: a list of objects (one per post, in order), the posts
+  (`id`, `type`, `slug`) and `"list"` or `"single"`. Register it with 3 accepted arguments, load
+  what you need for all the ids in one query, and return the list with your fields added; templates
+  read them as `post.data.price`. Never a filter per post for this.
 - **Hooks that run per item** (link filters, `the_title`, `the_content` in lists, `post_class`):
   keep them rare and cheap, or use a declarative feature; each is a plugin call per item.
 - **Globals are shared.** A plugin's top-level variables live on between calls and visitors (in
