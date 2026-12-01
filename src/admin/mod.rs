@@ -103,6 +103,13 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
     match req.path.as_str() {
         "/rp-admin/js/alpine.min.js" => return Resp::new(200, "application/javascript; charset=UTF-8", ALPINE_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
         "/rp-admin/js/admin.js" => return Resp::new(200, "application/javascript; charset=UTF-8", ADMIN_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
+        // A plugin's or theme's stylesheet mirrored for right-to-left pages.
+        "/rp-admin/css-rtl" => {
+            return match crate::i18n::rtl_css_body(app, &req.get.str("f")) {
+                Some(css) => Resp::new(200, "text/css; charset=UTF-8", css.as_bytes().to_vec()).header("Cache-Control", "public, max-age=31536000, immutable"),
+                None => Resp::new(404, "text/plain; charset=UTF-8", "Not found"),
+            };
+        }
         // The admin's translations for text scripts add (its address carries their fingerprint).
         "/rp-admin/js/i18n.js" => {
             let locale = crate::i18n::clean(&req.get.str("l")).unwrap_or_default();

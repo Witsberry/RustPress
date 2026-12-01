@@ -102,6 +102,19 @@ fn languages(app: &App) {
     assert_eq!(crate::i18n::dict(app, crate::i18n::CORE, "ar").get("Posts").as_deref(), Some("المقالات"));
     let _ = std::fs::remove_file(app.cfg.plugins_dir().join("zz-js/languages/rustpress-ar.json"));
     assert_eq!(crate::i18n::fill_args("%s items in %s", &["3".into(), "cart".into()]), "3 items in cart");
+    // A `>` inside an attribute doesn't end the tag.
+    let page = crate::http::Resp::new(200, "text/html", "<!DOCTYPE html><html><body><a title=\"a > b\" style=\"margin-left:2px\">Posts</a></body></html>");
+    let out = String::from_utf8(crate::i18n::localize_resp(app, page, "ar").body).unwrap();
+    assert!(out.contains(r#"<a title="a > b" style="margin-right:2px">المقالات</a>"#), "{out}");
+    // A plugin's stylesheet on a right-to-left admin page: its mirrored copy (or its own -rtl.css).
+    write(&app.cfg.plugins_dir().join("zz-js/assets"), &[("admin.css", ".x{margin-left:4px}"), ("own.css", ".y{float:left}"), ("own-rtl.css", ".y{float:right}")]);
+    let link = |f: &str| format!("<!DOCTYPE html><html><head><link rel=\"stylesheet\" href=\"{}?ver=1\"></head><body></body></html>", app.content_url(&format!("plugins/zz-js/assets/{f}")));
+    let out = String::from_utf8(crate::i18n::localize_resp(app, crate::http::Resp::new(200, "text/html", link("admin.css")), "ar").body).unwrap();
+    assert!(out.contains("/rp-admin/css-rtl?f=plugins%2Fzz%2Djs%2Fassets%2Fadmin%2Ecss"), "{out}");
+    assert_eq!(crate::i18n::rtl_css_body(app, "plugins/zz-js/assets/admin.css").as_deref().map(|s| s.as_str()), Some(".x{margin-right:4px}"));
+    let out = String::from_utf8(crate::i18n::localize_resp(app, crate::http::Resp::new(200, "text/html", link("own.css")), "ar").body).unwrap();
+    assert!(out.contains("assets/own-rtl.css"), "{out}");
+    assert!(crate::i18n::rtl_css_body(app, "../rp-config.toml").is_none() && crate::i18n::rtl_css_body(app, "uploads/x.css").is_none());
     app.update_option("WPLANG", "");
     assert_eq!(crate::hooks::apply_filters(app, "zz_i18n", json!(""), &[]), json!("Hello|false|en_US"));
 }

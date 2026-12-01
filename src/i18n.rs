@@ -351,6 +351,27 @@ pub fn packs(app: &App) -> Vec<Value> {
 
 // ------------------------------------------------------------------ admin pages
 
+/// Where the tag starting at `i` ends: the first `>` outside quoted attribute values.
+fn tag_end(html: &str, i: usize) -> usize {
+    let bytes = html.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut j = i + 1;
+    while j < bytes.len() {
+        let c = bytes[j];
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == b'"' || c == b'\'' => quote = Some(c),
+            None if c == b'>' => return j + 1,
+            // A stray `<` before any `>`: this wasn't a tag; let it be text.
+            None if c == b'<' => return j,
+            None => {}
+        }
+        j += 1;
+    }
+    html.len()
+}
+
 /// The first bytes of a tag, lowercased (enough to know which tag it is).
 fn tag_head(tag: &str) -> String {
     tag.bytes().take(12).map(|b| b.to_ascii_lowercase() as char).collect()
@@ -445,7 +466,7 @@ pub fn localize_admin_html(app: &App, html: &str, locale: &str) -> String {
             i = end;
             continue;
         }
-        let end = html[i..].find('>').map(|e| i + e + 1).unwrap_or(html.len());
+        let end = tag_end(html, i);
         let tag = &html[i..end];
         let head = tag_head(tag);
         // Raw-text elements: copied as they are up to their closing tag.
@@ -454,7 +475,11 @@ pub fn localize_admin_html(app: &App, html: &str, locale: &str) -> String {
             let close_end = html[close..].find('>').map(|e| close + e + 1).unwrap_or(html.len());
             let open = if rtl && name != "script" { mirror_style_attr(tag) } else { tag.to_string() };
             out.push_str(&open);
-            out.push_str(&html[end..close]);
+            if rtl && name == "style" {
+                out.push_str(&mirror_cached(&html[end..close]));
+            } else {
+                out.push_str(&html[end..close]);
+            }
             out.push_str(&html[close..close_end]);
             i = close_end;
             continue;
@@ -478,7 +503,11 @@ pub fn localize_admin_html(app: &App, html: &str, locale: &str) -> String {
         } else if (head.starts_with("</td") || head.starts_with("</th")) && content_depth > 0 {
             content_depth -= 1;
         }
-        let tag = if head.starts_with("<html") {
+        // A plugin's or theme's stylesheet on a right-to-left page: its mirrored version.
+        let rtl_link = if rtl && head.starts_with("<link") && tag.contains("stylesheet") { rtl_stylesheet(app, tag) } else { None };
+        let tag = if let Some(t) = rtl_link {
+            t
+        } else if head.starts_with("<html") {
             let rest = &tag[5..];
             let rest = LANG_DIR.replace_all(rest, "").into_owned();
             format!("<html lang=\"{}\" dir=\"{}\"{rest}", lang_attr(locale), dir(locale))
@@ -584,7 +613,6 @@ pub fn localize_resp(app: &App, mut r: crate::http::Resp, locale: &str) -> crate
             return r;
         }
     };
-    let body = if is_rtl(locale) { mirror_style_blocks(&body) } else { body };
     let mut body = localize_admin_html(app, &body, locale);
     let script = admin_script(app, locale);
     if !script.is_empty() {
@@ -596,28 +624,66 @@ pub fn localize_resp(app: &App, mut r: crate::http::Resp, locale: &str) -> crate
     r
 }
 
-/// Every `<style>` block of a page mirrored (blocks seen before are kept mirrored).
-fn mirror_style_blocks(html: &str) -> String {
-    static BLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?s)(<style[^>]*>)(.*?)(</style>)").unwrap());
+/// `<link rel=stylesheet href=…>` of a file under rp-content (plugins, themes) pointed at its
+/// right-to-left version: the `-rtl.css` file next to it when there is one, else the core's
+/// mirrored copy (`/rp-admin/css-rtl`).
+fn rtl_stylesheet(app: &App, tag: &str) -> Option<String> {
+    static HREF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\shref="([^"]+)""#).unwrap());
+    let href = HREF.captures(tag)?.get(1)?.as_str().to_string();
+    let plain = crate::util::decode_entities(&href);
+    let base = app.content_url("");
+    let rel = plain.strip_prefix(base.trim_end_matches('/'))?.trim_start_matches('/').split(['?', '#']).next()?.to_string();
+    let file = rtl_css_file(app, &rel)?;
+    let target = match file.1 {
+        true => app.content_url(&file.0),
+        false => {
+            let v = std::fs::metadata(app.cfg.content_path().join(&rel)).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+            format!("{}?f={}&v={v}", app.admin_url("css-rtl"), crate::util::url_encode(&rel))
+        }
+    };
+    Some(tag.replacen(&href, &crate::util::esc_attr(&target), 1))
+}
+
+/// For a stylesheet under rp-content (`plugins/x/a.css`): (path to use, whether it's the plugin's
+/// own `-rtl.css`). Only `.css` files of plugins and themes, inside the content folder, no links.
+pub fn rtl_css_file(app: &App, rel: &str) -> Option<(String, bool)> {
+    let rel = rel.trim_start_matches('/');
+    if !(rel.starts_with("plugins/") || rel.starts_with("themes/")) || !rel.ends_with(".css") || rel.ends_with("-rtl.css") || rel.split('/').any(|s| s.is_empty() || s == ".." || s.starts_with('.')) {
+        return None;
+    }
+    let root = app.cfg.content_path();
+    let full = root.join(rel);
+    let safe = |p: &Path| p.is_file() && p.ancestors().take_while(|a| *a != root).all(|a| std::fs::symlink_metadata(a).is_ok_and(|m| !m.file_type().is_symlink()));
+    if !safe(&full) {
+        return None;
+    }
+    let own = format!("{}-rtl.css", rel.trim_end_matches(".css"));
+    Some(if safe(&root.join(&own)) { (own, true) } else { (rel.to_string(), false) })
+}
+
+/// The body of `/rp-admin/css-rtl?f=…`: the stylesheet mirrored (cached while it is unchanged).
+pub fn rtl_css_body(app: &App, rel: &str) -> Option<Arc<String>> {
+    let (path, own) = rtl_css_file(app, rel)?;
+    if own {
+        return None;
+    }
+    let css = std::fs::read_to_string(app.cfg.content_path().join(&path)).ok().filter(|c| c.len() <= 4 << 20)?;
+    Some(mirror_cached(&css))
+}
+
+/// A stylesheet mirrored, kept for the next page (the admin's own is the same on every page).
+fn mirror_cached(css: &str) -> Arc<String> {
     static CACHE: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, Arc<String>>>> = std::sync::LazyLock::new(Default::default);
-    BLOCK.replace_all(html, |c: &regex::Captures| {
-        let src = &c[2];
-        let cached = CACHE.lock().get(src).cloned();
-        let m = match cached {
-            Some(m) => m,
-            None => {
-                let m = Arc::new(mirror_css(src));
-                let mut cache = CACHE.lock();
-                if cache.len() > 64 {
-                    cache.clear();
-                }
-                cache.insert(src.to_string(), m.clone());
-                m
-            }
-        };
-        format!("{}{}{}", &c[1], m, &c[3])
-    })
-    .into_owned()
+    if let Some(m) = CACHE.lock().get(css) {
+        return m.clone();
+    }
+    let m = Arc::new(mirror_css(css));
+    let mut cache = CACHE.lock();
+    if cache.len() > 64 {
+        cache.clear();
+    }
+    cache.insert(css.to_string(), m.clone());
+    m
 }
 
 /// The admin's translations for text added after the page loaded (chat, AJAX screens), as a
@@ -707,6 +773,8 @@ fn mirror_one(prop: &str, val: &str) -> (String, String) {
         "border-radius" if parts.len() == 2 && !core.contains('/') => format!("{} {}", parts[1], parts[0]),
         "float" | "clear" | "text-align" | "left" | "right" | "background-position" | "background-position-x" | "transform-origin" | "caption-side" | "justify-content" | "justify-self" | "justify-items" => swap_words(core),
         "transition" | "transition-property" | "will-change" => swap_words(core),
+        // Horizontal moves go the other way: `left:50%;transform:translateX(-50%)` stays centred.
+        "transform" | "translate" => flip_translate_x(core, p == "translate"),
         _ if new_prop != prop => core.to_string(),
         _ => core.to_string(),
     };
@@ -714,6 +782,30 @@ fn mirror_one(prop: &str, val: &str) -> (String, String) {
     // Keep the original spacing style of the value's start.
     let lead = &val[..val.len() - val.trim_start().len()];
     (new_prop, format!("{lead}{}", new_val.trim_start()))
+}
+
+/// `translateX(a)` → `translateX(-a)`, `translate(a, b)` → `translate(-a, b)` (and the `translate`
+/// property's first value).
+fn flip_translate_x(v: &str, property: bool) -> String {
+    static FN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b(translateX|translate3d|translate)\(\s*([^,)]+)").unwrap());
+    let neg = |x: &str| -> String {
+        let x = x.trim();
+        if x == "0" || x.starts_with("var(") || x.starts_with("calc(") {
+            x.to_string()
+        } else if let Some(rest) = x.strip_prefix('-') {
+            rest.to_string()
+        } else {
+            format!("-{x}")
+        }
+    };
+    if property {
+        let parts = split_values(v);
+        return match parts.split_first() {
+            Some((first, rest)) => std::iter::once(neg(first)).chain(rest.iter().map(|x| x.to_string())).collect::<Vec<_>>().join(" "),
+            None => v.to_string(),
+        };
+    }
+    FN.replace_all(v, |c: &regex::Captures| format!("{}({}", &c[1], neg(&c[2]))).into_owned()
 }
 
 /// Space-separated values, not splitting inside parentheses (`calc(1px + 2px)`).
@@ -752,6 +844,8 @@ mod tests {
         let m = mirror_css(css);
         assert_eq!(m, ".a:hover{margin-right:4px;padding:1px 4px 3px 2px;float:right;text-align:left}.b{border-radius:2px 1px 4px 3px;right:0;--x:left}@media (max-width:600px){.c{border-left:1px solid red}}");
         assert_eq!(mirror_declarations("margin-left: 8px; color: red"), "margin-right: 8px; color: red");
+        assert_eq!(mirror_css(".m{left:50%;transform:translateX(-50%)}"), ".m{right:50%;transform:translateX(50%)}");
+        assert_eq!(mirror_declarations("transform: translate(10px, 2px) rotate(3deg)"), "transform: translate(-10px, 2px) rotate(3deg)");
         // Class names that contain left/right are selectors, not declarations.
         assert_eq!(mirror_css(".alignleft,.float-left{color:red}"), ".alignleft,.float-left{color:red}");
     }
