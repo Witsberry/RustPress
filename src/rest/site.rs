@@ -65,6 +65,8 @@ fn core_routes(app: &App) -> Vec<(String, Vec<&'static str>)> {
         ("/rp/v1/hooks", vec!["GET"]),
         ("/rp/v1/options/(?P<name>[^/]+)", vec!["GET", "POST"]),
         ("/rp/v1/themes/(?P<theme>[^/]+)/activate", vec!["POST"]),
+        ("/rp/v1/redirects", vec!["GET", "POST"]),
+        ("/rp/v1/redirects/(?P<id>[\\d]+)", vec!["GET", "POST", "PUT", "PATCH", "DELETE"]),
     ] {
         v.push((r.to_string(), m));
     }
@@ -319,6 +321,41 @@ pub fn rustpress_routes(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             }
             crate::themes::switch(app, slug).map_err(|e| err(400, "rest_theme_invalid", &e))?;
             ok(json!({"active": slug}))
+        }
+        (m, ["redirects", rest @ ..]) if rest.len() <= 1 => {
+            if !app.current_user_can("manage_options") || crate::app::ctx().plugin.is_some() && !app.plugins.find(app, &crate::app::ctx().plugin.unwrap_or_default()).is_some_and(|p| p.manifest.permissions.as_ref().is_none_or(|v| v.iter().any(|x| x == "redirects"))) {
+                return Err(forbidden("Sorry, you are not allowed to manage redirects."));
+            }
+            let id: i64 = rest.first().and_then(|i| i.parse().ok()).unwrap_or(0);
+            let num = |k: &str| r.params.get(k).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+            match (m, id) {
+                ("GET", 0) => {
+                    let per = num("per_page").unwrap_or(50).clamp(1, 500);
+                    let page = num("page").unwrap_or(1).max(1);
+                    let (list, total) = crate::redirects::list(app, &r.s("search").unwrap_or_default(), per, (page - 1) * per);
+                    ok(json!({"total": total, "redirects": list.iter().map(|x| x.json()).collect::<Vec<_>>()}))
+                }
+                ("GET", id) => crate::redirects::get(app, id).map(|x| ok(x.json())).unwrap_or_else(|| Err(err(404, "rest_not_found", "No such redirect."))),
+                ("DELETE", id) if id > 0 => match crate::redirects::delete(app, id) {
+                    Ok(true) => ok(json!({"deleted": true, "id": id})),
+                    _ => Err(err(404, "rest_not_found", "No such redirect.")),
+                },
+                ("POST" | "PUT" | "PATCH", id) => {
+                    let prev = if id > 0 { Some(crate::redirects::get(app, id).ok_or_else(|| err(404, "rest_not_found", "No such redirect."))?) } else { None };
+                    let pick = |k: &str, old: Option<String>| r.s(k).or(old).unwrap_or_default();
+                    let saved = crate::redirects::save(
+                        app,
+                        id,
+                        &pick("source", prev.as_ref().map(|p| p.source.clone())),
+                        &pick("target", prev.as_ref().map(|p| p.target.clone())),
+                        num("code").or(prev.as_ref().map(|p| p.code)).unwrap_or(301),
+                        &pick("note", prev.as_ref().map(|p| p.note.clone())),
+                    )
+                    .map_err(|e| err(400, "rest_invalid_param", &e))?;
+                    ok(crate::redirects::get(app, saved).map(|x| x.json()).unwrap_or_default())
+                }
+                _ => Err(no_route()),
+            }
         }
         ("GET" | "POST", ["options", name]) => {
             if !app.current_user_can("manage_options") {

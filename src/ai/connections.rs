@@ -149,13 +149,17 @@ fn note_use(app: &App, id: &str, ip: &str) {
     });
 }
 
+/// Tools that only make sense inside a chat on the site. Every other tool the built-in agents have
+/// is offered over MCP too (and the other way round): one registry, tools::all().
+pub const CHAT_ONLY: &[&str] = &["ask_owner", "ask_agent"];
+
 /// Is this tool allowed for the connection (mode and allow-list)?
 fn tool_allowed(app: &App, c: &Value, name: &str) -> bool {
     let allow: Vec<&str> = c["tools"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).collect();
     if !allow.is_empty() && !allow.contains(&name) {
         return false;
     }
-    if name == "ask_owner" || name == "ask_agent" {
+    if CHAT_ONLY.contains(&name) {
         return false; // there is no chat to ask in
     }
     let risk = tools::risk_of(app, name).unwrap_or_else(|| "ask".into());
@@ -587,5 +591,20 @@ mod tests {
         assert!(!redirect_ok("ftp://example.com/cb"));
         assert_eq!(redirect_host("https://claude.ai/api/cb"), "claude.ai");
         assert_eq!(redirect_host("http://127.0.0.1:33418/cb"), "127.0.0.1:33418");
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    /// Agents and MCP share tools::all(); only the chat-only ones are held back from MCP.
+    #[test]
+    fn mcp_offers_every_agent_tool() {
+        let names: Vec<&str> = crate::ai::tools::all().iter().map(|t| t.name).collect();
+        for c in super::CHAT_ONLY {
+            assert!(names.contains(c), "{c} is listed as chat-only but isn't a tool");
+        }
+        for must in ["propose_content_update", "list_redirects", "propose_redirect", "list_media", "screenshot_preview"] {
+            assert!(names.contains(&must), "{must} missing");
+        }
     }
 }

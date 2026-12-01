@@ -18,6 +18,7 @@ pub mod plugin_scope;
 pub mod headless_screen;
 pub mod file_editor;
 pub mod theme_options_screen;
+pub mod redirects_screen;
 mod screens;
 
 pub use icons::svg;
@@ -143,6 +144,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "options-general.php" | "options-writing.php" | "options-reading.php" | "options-discussion.php" | "options-media.php" | "options-permalink.php" | "options.php" => screens::settings(&s, file),
         "tools.php" | "site-health.php" => screens::tools(&s),
         "cron.php" => cron_screen::screen(&s),
+        "redirects.php" => redirects_screen::screen(&s),
         "options-mail.php" => mail_screen::screen(&s),
         "options-headless.php" => headless_screen::screen(&s),
         "options-speed.php" => speed_screen::screen(&s),
@@ -244,7 +246,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         m.push(item("Profile", "profile.php", "user", vec![]));
     }
     if s.can("manage_options") {
-        m.push(item("Tools", "tools.php", "tools", vec![("Site Health".into(), s.url("tools.php")), ("Logs".into(), s.url("logs.php")), ("Database".into(), s.url("database.php")), ("Scheduled tasks".into(), s.url("cron.php")), ("Import".into(), s.url("import.php")), ("Export".into(), s.url("export-content.php"))]));
+        m.push(item("Tools", "tools.php", "tools", vec![("Site Health".into(), s.url("tools.php")), ("Logs".into(), s.url("logs.php")), ("Database".into(), s.url("database.php")), ("Scheduled tasks".into(), s.url("cron.php")), ("Redirects".into(), s.url("redirects.php")), ("Import".into(), s.url("import.php")), ("Export".into(), s.url("export-content.php"))]));
         m.push(item(
             "Settings",
             "options-general.php",

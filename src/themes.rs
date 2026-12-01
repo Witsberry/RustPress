@@ -374,6 +374,17 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
         .map(|i| key[i + 1..].iter().filter_map(|d| Some((d.parent()?.file_name()?.to_string_lossy().to_string(), d.clone()))).collect())
         .unwrap_or_default();
     let mut env = minijinja::Environment::new();
+    // Auto-escaping that leaves entities alone: titles, blog names and imported text already hold
+    // `&#39;` or `&amp;`, and escaping them again showed visitors the entity itself. Tags and
+    // quotes are still escaped, so nothing a value holds can open a tag or leave an attribute.
+    env.set_formatter(|out, state, value| {
+        if state.auto_escape() == minijinja::AutoEscape::Html && !value.is_safe() {
+            if let Some(s) = value.as_str() {
+                return out.write_str(&crate::util::esc_html_keep_entities(s)).map_err(minijinja::Error::from);
+            }
+        }
+        minijinja::escape_formatter(out, state, value)
+    });
     env.set_loader(move |name: &str| {
         // Templates may only include files inside the theme (and its parent theme): no `..`,
         // absolute paths, hidden files, or links pointing outside.

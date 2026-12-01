@@ -307,6 +307,12 @@ fn handle_page(app: &App, req: &Req) -> Resp {
         _ => {}
     }
     let r = resolve(app, req);
+    // Old addresses: only when nothing else answers, so a redirect never hides a real page.
+    if matches!(r.view, View::NotFound) && (req.method == "GET" || req.method == "HEAD") {
+        if let Some(resp) = crate::redirects::lookup(app, &req.path) {
+            return resp;
+        }
+    }
     hooks::do_action(app, "parse_request", &[json!(req.path)]);
     // wp: the request is understood (which page, which kind).
     hooks::do_action(app, "wp", &[json!(view_name(&r.view)), json!(req.path)]);

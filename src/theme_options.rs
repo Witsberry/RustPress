@@ -124,8 +124,8 @@ fn resolve(app: &App, f: &Value, raw: Option<&Value>) -> Value {
         "link" => {
             let o = raw.as_object().cloned().unwrap_or_default();
             let target = o.get("target").and_then(|t| t.as_str()).and_then(clean_target).unwrap_or_else(|| "custom".into());
-            let saved_url = o.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string();
-            let text = o.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            let saved_url = stored_url(o.get("url").and_then(|u| u.as_str()).unwrap_or(""));
+            let text = crate::util::decode_entities(o.get("text").and_then(|t| t.as_str()).unwrap_or(""));
             let (url, title, broken) = if target == "custom" {
                 (saved_url, String::new(), false)
             } else {
@@ -147,8 +147,21 @@ fn resolve(app: &App, f: &Value, raw: Option<&Value>) -> Value {
                 Value::Object(o)
             }).collect::<Vec<_>>())
         }
+        "url" => json!(stored_url(raw.as_str().unwrap_or(""))),
+        // Templates escape text themselves: an entity typed into a value or a default ("&#8217;",
+        // "&amp;") would show literally, so values hold plain characters.
+        "text" | "textarea" => match raw.as_str() {
+            Some(t) => json!(crate::util::decode_entities(t)),
+            None => raw,
+        },
         _ => raw,
     }
+}
+
+/// A stored address as plain text for a template (which escapes it). Older versions stored it
+/// HTML-escaped (`&amp;`).
+fn stored_url(u: &str) -> String {
+    crate::util::esc_url_raw(&crate::util::decode_entities(u))
 }
 
 fn fields(schema: &Value) -> Vec<Value> {
@@ -213,7 +226,7 @@ fn field_from_form(app: &App, f: &Value, form: &crate::http::Params, name: &str)
             let c = get(name).trim().to_string();
             if c.starts_with('#') && c.len() <= 9 && c[1..].chars().all(|ch| ch.is_ascii_hexdigit()) { json!(c) } else { Value::Null }
         }
-        "url" => json!(crate::util::esc_url(get(name).trim())),
+        "url" => json!(crate::util::esc_url_raw(get(name).trim())),
         "select" => {
             let v = get(name);
             if f["options"].get(&v).is_some() { json!(v) } else { Value::Null }
@@ -221,7 +234,7 @@ fn field_from_form(app: &App, f: &Value, form: &crate::http::Params, name: &str)
         "link" => {
             let target = clean_target(&get(&format!("{name}[target]"))).unwrap_or_else(|| "custom".into());
             // Linked items keep their current address as a fallback in case they're deleted later.
-            let url = if target == "custom" { crate::util::esc_url(get(&format!("{name}[url]")).trim()) } else { target_url(app, &target).map(|(u, _)| u).unwrap_or_default() };
+            let url = if target == "custom" { crate::util::esc_url_raw(get(&format!("{name}[url]")).trim()) } else { target_url(app, &target).map(|(u, _)| u).unwrap_or_default() };
             json!({"text": get(&format!("{name}[text]")), "target": target, "url": url, "new_tab": form.has(&format!("{name}[new_tab]"))})
         }
         "repeater" => {

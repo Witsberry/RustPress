@@ -159,12 +159,12 @@ pub fn screen(s: &Screen) -> Resp {
 .rp-cust .form-table th{{width:auto;display:block;padding:10px 0 2px}}.rp-cust .form-table td{{display:block;padding:0 0 10px}}.rp-cust .regular-text,.rp-cust .large-text{{width:100%}}
 .rp-prev{{position:sticky;top:46px;border:1px solid #c3c4c7;border-radius:8px;overflow:hidden;background:#fff;display:flex;flex-direction:column;height:calc(100vh - 150px)}}
 .rp-prev header{{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:8px 10px;border-bottom:1px solid #dcdcde;background:#f6f7f7;font-size:12px;color:#646970}}
-.rp-prev iframe{{flex:1;width:100%;border:0;background:#fff}}.rp-prev .dev button{{border:1px solid #c3c4c7;background:#fff;border-radius:4px;padding:2px 8px;cursor:pointer}}.rp-prev .dev button[aria-pressed=true]{{background:#2271b1;color:#fff;border-color:#2271b1}}
+#rp-stage{{flex:1;position:relative;overflow:hidden;background:#e5e5e5}}.rp-prev iframe{{position:absolute;top:0;left:50%;border:0;background:#fff;transform-origin:top left;box-shadow:0 0 0 1px #c3c4c7}}.rp-prev .dev button{{border:1px solid #c3c4c7;background:#fff;border-radius:4px;padding:2px 8px;cursor:pointer}}.rp-prev .dev button[aria-pressed=true]{{background:#2271b1;color:#fff;border-color:#2271b1}}
 .rp-savebar{{position:sticky;bottom:0;background:#f0f0f1;padding:10px 0;display:flex;gap:10px;align-items:center}}
 @media(max-width:1100px){{.rp-cust{{grid-template-columns:1fr}}.rp-prev{{position:static;height:70vh}}}}</style>
 <div class="wrap"><h1>Theme Options <span style="font-size:14px;color:#646970">· {theme}</span></h1><hr class="wp-header-end">{msg}
 <div class="rp-cust"><form method="post" id="rp-opts">{nonce}{sections}<div class="rp-savebar"><button class="button button-primary">Save</button><span class="description" id="rp-dirty"></span></div></form>
-<div class="rp-prev"><header><select id="rp-prev-url" aria-label="Preview page">{pages}</select><span id="rp-prev-state">Live preview · only you see unsaved changes</span><span class="dev"><button type="button" data-w="100%" aria-pressed="true">Desktop</button> <button type="button" data-w="820px" aria-pressed="false">Tablet</button> <button type="button" data-w="390px" aria-pressed="false">Phone</button></span></header><div style="flex:1;display:flex;justify-content:center;background:#e5e5e5"><iframe name="rp-preview" id="rp-preview" title="Live preview" src="{home}" style="max-width:100%"></iframe></div></div></div></div>
+<div class="rp-prev"><header><select id="rp-prev-url" aria-label="Preview page">{pages}</select><span id="rp-prev-state">Live preview · only you see unsaved changes</span><span class="dev"><button type="button" data-w="1280" aria-pressed="true">Desktop</button> <button type="button" data-w="820" aria-pressed="false">Tablet</button> <button type="button" data-w="390" aria-pressed="false">Phone</button> <span id="rp-prev-zoom"></span></span></header><div id="rp-stage"><iframe name="rp-preview" id="rp-preview" title="Live preview" src="{home}"></iframe></div></div></div></div>
 <script>(function(){{
 document.getElementById('rp-opts').addEventListener('click',e=>{{const b=e.target.closest('[data-add],[data-remove],[data-up],[data-down]');if(!b)return;
  if(b.hasAttribute('data-add')){{const rep=b.closest('[data-rep]');const cnt=rep.querySelector('[data-count]');const i=+cnt.value;cnt.value=i+1;b.insertAdjacentHTML('beforebegin',rep.querySelector('template').innerHTML.replace(/__i__/g,i));}}
@@ -186,7 +186,10 @@ function changed(e){{dirty=true;document.getElementById('rp-dirty').textContent=
 form.addEventListener('input',changed);form.addEventListener('change',changed);
 frame.addEventListener('load',()=>{{state.textContent=dirty?'Preview with unsaved changes · only you see them':'Live preview';try{{frame.contentWindow.scrollTo(0,scrollY);}}catch(_){{}}}});
 urlSel.addEventListener('change',()=>{{scrollY=0;dirty?refresh():(frame.src=urlSel.value);}});
-document.querySelectorAll('.rp-prev .dev button').forEach(b=>b.addEventListener('click',()=>{{document.querySelectorAll('.rp-prev .dev button').forEach(x=>x.setAttribute('aria-pressed',x===b));frame.style.width=b.dataset.w;}}));
+const stage=document.getElementById('rp-stage'),zoom=document.getElementById('rp-prev-zoom');let devW=1280;
+function fit(){{const sw=stage.clientWidth,sh=stage.clientHeight;if(!sw)return;const sc=Math.min(1,sw/devW);frame.style.width=devW+'px';frame.style.height=Math.round(sh/sc)+'px';frame.style.transform='translateX(-50%) scale('+sc+')';frame.style.transformOrigin='top center';zoom.textContent=sc<1?Math.round(sc*100)+'%':'';}}
+document.querySelectorAll('.rp-prev .dev button').forEach(b=>b.addEventListener('click',()=>{{document.querySelectorAll('.rp-prev .dev button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));devW=+b.dataset.w;fit();}}));
+if(window.ResizeObserver)new ResizeObserver(fit).observe(stage);else addEventListener('resize',fit);fit();
 form.addEventListener('submit',()=>{{dirty=false;}});
 window.addEventListener('beforeunload',e=>{{if(dirty){{e.preventDefault();e.returnValue='';}}}});
 }})();</script>"#,

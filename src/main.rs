@@ -92,6 +92,7 @@ mod wpdb;
 mod graphics;
 mod cdn;
 mod fields;
+mod redirects;
 mod assets;
 mod visitor;
 mod cgi;

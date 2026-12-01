@@ -473,6 +473,8 @@ impl App {
         }
 
         let old_status = existing.as_ref().map(|e| e.status.clone()).unwrap_or_else(|| "new".into());
+        // A published page whose address changes keeps its old address working (redirects.rs).
+        let old_link = existing.as_ref().filter(|e| e.status == "publish" && !["attachment", "revision", "nav_menu_item"].contains(&e.post_type.as_str()) && (e.name != p.name || e.parent != p.parent)).map(|e| self.permalink(e));
         let id = if let Some(e) = &existing {
             // Keep a revision of the previous version (wp_save_post_revision).
             if (e.content != p.content || e.title != p.title || e.excerpt != p.excerpt) && !["attachment", "revision"].contains(&p.post_type.as_str()) && e.status != "auto-draft" {
@@ -504,6 +506,15 @@ impl App {
             let _ = self.db.execute("UPDATE {posts} SET guid=?1 WHERE ID=?2", &params![guid, id]);
             id
         };
+
+        if let Some(old) = old_link {
+            if let Some(np) = self.get_post(id).filter(|np| np.status == "publish") {
+                let new = self.permalink(&np);
+                if new != old {
+                    crate::redirects::on_slug_change(self, &old, &new);
+                }
+            }
+        }
 
         // Terms: posts always have at least the default category.
         let mut terms = input.terms.clone();

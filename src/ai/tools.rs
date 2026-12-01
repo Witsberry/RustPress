@@ -88,8 +88,10 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "delete_file", ability: "code", risk: "draft", description: "Delete a file in a workspace project.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}}), &["project", "path"]) },
         Tool { name: "preview_theme", ability: "code", risk: "read", description: "Check a workspace theme renders, and get a private preview link for the owner (only administrators see the preview).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string", "description": "Page to render, e.g. / or /hello-world/"}}), &["project"]) },
         Tool { name: "screenshot_preview", ability: "code", risk: "read", description: "Render a workspace theme page in a headless browser and look at it as an image — so you can see the real layout, spacing, colours and any overflow, not just the HTML. Use it to check a design and catch visual problems before propose_install. Needs a browser on the server; if there's none it falls back to the HTML text and says so. Returns the top of the page (a tall viewport); give a width for mobile (e.g. 390) or desktop (default 1280).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string", "description": "Page to render, e.g. / or /hello-world/"}, "width": {"type": "integer", "description": "viewport width in pixels; default 1280, use ~390 for mobile"}}), &["project"]) },
-        Tool { name: "create_draft", ability: "content", risk: "draft", description: "Create a new post or page as a draft (block markup or HTML). The owner publishes it.", schema: || obj(json!({"type": {"type": "string", "enum": ["post", "page"]}, "title": {"type": "string"}, "content": {"type": "string"}, "excerpt": {"type": "string"}}), &["title", "content"]) },
-        Tool { name: "propose_content_update", ability: "content", risk: "ask", description: "Propose changes to an existing post or page. The owner reviews the diff and approves.", schema: || obj(json!({"id": {"type": "integer"}, "title": {"type": "string"}, "content": {"type": "string"}, "excerpt": {"type": "string"}, "reason": {"type": "string"}}), &["id", "reason"]) },
+        Tool { name: "create_draft", ability: "content", risk: "draft", description: "Create a new post or page as a draft (block markup or HTML). The owner publishes it. Titles are plain text: write ’ & — as characters, never HTML entities.", schema: || obj(json!({"type": {"type": "string", "enum": ["post", "page"]}, "title": {"type": "string"}, "content": {"type": "string"}, "excerpt": {"type": "string"}, "slug": {"type": "string", "description": "Address part (lowercase-with-dashes, e.g. \"men\"). Optional: made from the title when left out."}}), &["title", "content"]) },
+        Tool { name: "propose_content_update", ability: "content", risk: "ask", description: "Propose changes to an existing post or page: title, content, excerpt and/or its address (slug). The owner reviews the diff and approves. Changing a published page's slug keeps the old address working with a 301 redirect.", schema: || obj(json!({"id": {"type": "integer"}, "title": {"type": "string"}, "content": {"type": "string"}, "excerpt": {"type": "string"}, "slug": {"type": "string", "description": "New address part, lowercase-with-dashes (e.g. \"men\")"}, "reason": {"type": "string"}}), &["id", "reason"]) },
+        Tool { name: "list_redirects", ability: "site", risk: "read", description: "The site's redirects (old address → new address, type, hits). Search by part of an address.", schema: || obj(json!({"search": {"type": "string"}, "page": {"type": "integer"}}), &[]) },
+        Tool { name: "propose_redirect", ability: "content", risk: "ask", description: "Propose adding, changing or deleting a redirect (Tools › Redirects). Redirects apply only where no page answers. Use 301 for moved pages, 302/307 for temporary moves, 410 for pages removed for good. To move a page, prefer propose_content_update with slug (it adds the redirect itself).", schema: || obj(json!({"action": {"type": "string", "enum": ["save", "delete"]}, "source": {"type": "string", "description": "Old address path, e.g. /old-page"}, "target": {"type": "string", "description": "/new-page on this site, or a full https:// address (empty for 410)"}, "code": {"type": "integer", "enum": [301, 302, 307, 308, 410]}, "id": {"type": "integer", "description": "Redirect id, for delete"}, "note": {"type": "string"}, "reason": {"type": "string"}}), &["action", "reason"]) },
         Tool { name: "propose_publish", ability: "content", risk: "ask", description: "Ask the owner to publish a draft.", schema: || obj(json!({"id": {"type": "integer"}, "reason": {"type": "string"}}), &["id"]) },
         Tool { name: "propose_install", ability: "deploy", risk: "ask", description: "Ask the owner to install a workspace project as a live theme or plugin (and optionally activate it). They see the full diff first and can roll it back later.", schema: || obj(json!({"project": {"type": "string"}, "activate": {"type": "boolean"}, "reason": {"type": "string"}}), &["project", "reason"]) },
         Tool { name: "propose_activation", ability: "deploy", risk: "ask", description: "Ask the owner to activate an installed theme, or activate/deactivate an installed plugin.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "slug": {"type": "string"}, "active": {"type": "boolean"}, "reason": {"type": "string"}}), &["kind", "slug", "reason"]) },
@@ -799,6 +801,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                 title: Some(crate::util::kses_title(&a_str(args, "title"))),
                 content: Some(crate::util::kses(&a_str(args, "content"))),
                 excerpt: args.get("excerpt").and_then(|v| v.as_str()).map(crate::util::kses),
+                name: args.get("slug").and_then(|v| v.as_str()).map(crate::util::sanitize_title).filter(|s| !s.is_empty()),
                 status: Some("draft".into()),
                 author: Some(rc.user),
                 ..Default::default()
@@ -817,7 +820,58 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                     a[k] = json!(if k == "title" { crate::util::kses_title(v) } else { crate::util::kses(v) });
                 }
             }
-            let c = changes::propose(app, "update_content", a, format!("Edit “{}” (#{id})", p.title), &a_str(args, "reason"), &rc.conversation, &rc.agent, rc.user)?;
+            if let Some(slug) = args.get("slug").and_then(|v| v.as_str()) {
+                let clean = crate::util::sanitize_title(slug);
+                if clean.is_empty() {
+                    return Err("Give the new address as lowercase words with dashes, e.g. \"men\".".into());
+                }
+                if clean != p.name {
+                    // Taken by another page of the same parent: say so now, not after approval.
+                    let unique = app.unique_slug(&clean, p.id, &p.post_type, p.parent);
+                    if unique != clean {
+                        return Err(format!("The address “{clean}” is already used by another {}. Pick another, or change that one first.", p.post_type));
+                    }
+                    a["slug"] = json!(clean);
+                }
+            }
+            if a.as_object().is_some_and(|o| o.len() == 1) {
+                return Err("Nothing to change: give title, content, excerpt or slug.".into());
+            }
+            let what = if a.get("slug").is_some() && a.as_object().is_some_and(|o| o.len() == 2) { "Change the address of" } else { "Edit" };
+            let c = changes::propose(app, "update_content", a, format!("{what} “{}” (#{id})", crate::util::decode_entities(&p.title)), &a_str(args, "reason"), &rc.conversation, &rc.agent, rc.user)?;
+            Ok(pending_msg(&c))
+        }
+        "list_redirects" => {
+            let page = args.get("page").and_then(|v| v.as_i64()).unwrap_or(1).max(1);
+            let (list, total) = crate::redirects::list(app, &a_str(args, "search"), 100, (page - 1) * 100);
+            if list.is_empty() {
+                return Ok("No redirects.".into());
+            }
+            let mut out = format!("{total} redirect(s){}:\n", if total > 100 { format!(", page {page}") } else { String::new() });
+            for r in list {
+                out.push_str(&format!("#{} {} → {} ({}) hits={}{}\n", r.id, r.source, if r.code == 410 { "gone" } else { &r.target }, r.code, r.hits, if r.note.is_empty() { String::new() } else { format!(" note: {}", r.note) }));
+            }
+            Ok(out)
+        }
+        "propose_redirect" => {
+            if !app.current_user_can("manage_options") {
+                return Err("Not allowed.".into());
+            }
+            let action = if a_str(args, "action") == "delete" { "delete" } else { "save" };
+            let (a, summary) = if action == "delete" {
+                let id = args.get("id").and_then(|v| v.as_i64()).or_else(|| crate::redirects::find(app, &a_str(args, "source")).map(|r| r.id)).unwrap_or(0);
+                let r = crate::redirects::get(app, id).ok_or("No such redirect (give its id or old address).")?;
+                (json!({"action": "delete", "id": r.id}), format!("Delete redirect {}", r.source))
+            } else {
+                let code = args.get("code").and_then(|v| v.as_i64()).unwrap_or(301);
+                let source = crate::redirects::normalize(&a_str(args, "source"))?;
+                let target = a_str(args, "target");
+                if code != 410 && target.trim().is_empty() {
+                    return Err("Give target (where visitors go), or code 410 for a page removed for good.".into());
+                }
+                (json!({"action": "save", "source": source, "target": target, "code": code, "note": a_str(args, "note")}), format!("Redirect {source} → {}", if code == 410 { "gone (410)".to_string() } else { target.clone() }))
+            };
+            let c = changes::propose(app, "redirect", a, summary, &a_str(args, "reason"), &rc.conversation, &rc.agent, rc.user)?;
             Ok(pending_msg(&c))
         }
         "propose_publish" => {

@@ -212,6 +212,9 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
         if !rel.contains("node_modules/") && !rel.contains("vendor/") {
             findings.extend(leaks(rel, &ext, &text, kind));
         }
+        if kind == "theme" {
+            findings.extend(entities(rel, &ext, &text));
+        }
         // OWASP A01: every REST route needs a deliberate permission check.
         let route_calls = text.matches("register_rest_route(").count() + text.matches("registerRestRoute(").count();
         let checks = text.matches("permission_callback").count();
@@ -282,6 +285,34 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
     Report { findings, files: files.len() }
 }
 
+/// HTML entities where the template engine escapes the text again, so visitors would see
+/// "&#39;" or "&amp;amp;" instead of the character: values in JSON (theme-options.json defaults,
+/// data files) and string literals inside `{{ … }}` / `{% … %}`.
+fn entities(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
+    static ENT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,7});").unwrap());
+    static EXPR: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?s)\{\{.*?\}\}|\{%.*?%\}").unwrap());
+    let msg = "HTML entity in text the template escapes again: visitors see it literally (e.g. “&#39;” instead of '). Write the plain character (’ ' & — …); templates escape for you.";
+    let mut out = Vec::new();
+    match ext {
+        "json" => {
+            if let Some((i, _)) = text.lines().enumerate().find(|(_, l)| ENT.is_match(l)) {
+                out.push(Finding { severity: "medium", file: rel.to_string(), line: i + 1, message: msg.into() });
+            }
+        }
+        "html" => {
+            for m in EXPR.find_iter(text) {
+                if ENT.is_match(m.as_str()) {
+                    let line = text[..m.start()].lines().count().max(1);
+                    out.push(Finding { severity: "medium", file: rel.to_string(), line, message: msg.into() });
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 pub fn check_project(app: &App, project: &str) -> Result<Report, String> {
     let dir = workspace::project_dir(app, project)?;
     if !dir.is_dir() {
@@ -292,6 +323,13 @@ pub fn check_project(app: &App, project: &str) -> Result<Report, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn flags_entities() {
+        assert_eq!(super::entities("theme-options.json", "json", r#"{"default": "Men&#39;s"}"#).len(), 1);
+        assert_eq!(super::entities("t.html", "html", r#"<p>Tom &amp; Jerry</p>{{ "Men&rsquo;s" }}"#).len(), 1);
+        assert!(super::entities("t.html", "html", r#"<a href="?a=1&amp;b=2">x</a>{{ post.title|safe }}"#).is_empty());
+    }
+
     #[test]
     fn finds_problems() {
         let d = std::env::temp_dir().join(format!("rp-check-{}", std::process::id()));

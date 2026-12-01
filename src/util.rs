@@ -38,6 +38,46 @@ pub fn esc_html(s: &str) -> String {
     out
 }
 
+/// esc_html that doesn't escape an `&` already starting a valid entity (`&amp;`, `&#39;`,
+/// `&rsquo;`), so text that is partly encoded isn't encoded twice. Like WordPress's
+/// `_wp_specialchars` with double_encode off.
+pub fn esc_html_keep_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for (i, c) in s.char_indices() {
+        match c {
+            '&' if is_entity_at(&s[i..]) => out.push('&'),
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Does `s` (starting with `&`) start with a well-formed entity: `&name;`, `&#123;` or `&#x1F;`?
+fn is_entity_at(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 1;
+    let numeric = b.get(1) == Some(&b'#');
+    let hex = numeric && matches!(b.get(2), Some(b'x' | b'X'));
+    if numeric {
+        i += if hex { 2 } else { 1 };
+    }
+    let start = i;
+    while i < b.len() && i - start < 32 {
+        let ch = b[i];
+        let ok = if hex { ch.is_ascii_hexdigit() } else if numeric { ch.is_ascii_digit() } else { ch.is_ascii_alphanumeric() };
+        if !ok {
+            break;
+        }
+        i += 1;
+    }
+    i > start && b.get(i) == Some(&b';') && (numeric || b[start].is_ascii_alphabetic())
+}
+
 pub fn esc_attr(s: &str) -> String {
     esc_html(s)
 }
@@ -112,22 +152,117 @@ pub fn strip_tags(s: &str) -> String {
     RE.replace_all(s, "").to_string()
 }
 
-/// Decode the handful of entities WordPress commonly produces.
+/// Decode HTML entities: numeric (`&#39;`, `&#x27;`) and the named ones WordPress and editors
+/// commonly produce. Unknown names are left as they are. One pass, so `&amp;lt;` becomes `&lt;`.
 pub fn decode_entities(s: &str) -> String {
-    s.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#039;", "'")
-        .replace("&#8217;", "’")
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let end = rest[1..].find(|c: char| c == ';' || c == '&' || c.is_whitespace()).map(|e| e + 1).filter(|&e| e <= 33 && rest.as_bytes().get(e) == Some(&b';'));
+        let decoded = end.and_then(|e| entity_char(&rest[1..e]).map(|c| (c, e)));
+        match decoded {
+            Some((c, e)) => {
+                out.push(c);
+                rest = &rest[e + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn entity_char(name: &str) -> Option<char> {
+    if let Some(num) = name.strip_prefix('#') {
+        let n = match num.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+            None => num.parse::<u32>().ok()?,
+        };
+        return char::from_u32(n).filter(|c| *c != '\0');
+    }
+    Some(match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => '\u{a0}',
+        "ndash" => '–',
+        "mdash" => '—',
+        "lsquo" => '‘',
+        "rsquo" => '’',
+        "sbquo" => '‚',
+        "ldquo" => '“',
+        "rdquo" => '”',
+        "bdquo" => '„',
+        "hellip" => '…',
+        "bull" => '•',
+        "middot" => '·',
+        "copy" => '©',
+        "reg" => '®',
+        "trade" => '™',
+        "deg" => '°',
+        "times" => '×',
+        "divide" => '÷',
+        "euro" => '€',
+        "pound" => '£',
+        "yen" => '¥',
+        "cent" => '¢',
+        "sect" => '§',
+        "para" => '¶',
+        "laquo" => '«',
+        "raquo" => '»',
+        "lsaquo" => '‹',
+        "rsaquo" => '›',
+        "prime" => '′',
+        "Prime" => '″',
+        "larr" => '←',
+        "rarr" => '→',
+        "uarr" => '↑',
+        "darr" => '↓',
+        "plusmn" => '±',
+        "frac12" => '½',
+        "frac14" => '¼',
+        "frac34" => '¾',
+        "iexcl" => '¡',
+        "iquest" => '¿',
+        "shy" => '\u{ad}',
+        "ensp" => '\u{2002}',
+        "emsp" => '\u{2003}',
+        "thinsp" => '\u{2009}',
+        "zwj" => '\u{200d}',
+        "zwnj" => '\u{200c}',
+        "hearts" => '♥',
+        "check" => '✓',
+        "star" => '☆',
+        _ => return None,
+    })
+}
+
+/// Text that may hold entities (WordPress titles, blog names), as plain text for a template that
+/// escapes it again. Tags are removed too.
+pub fn plain_text(s: &str) -> String {
+    decode_entities(&strip_tags(s))
 }
 
 /// sanitize_title_with_dashes(): lower-case, accents removed, anything else becomes a dash.
 pub fn sanitize_title(s: &str) -> String {
-    let s = strip_tags(s);
+    // Entities are characters, not text: "Men&#39;s" is "Men's", which becomes "mens".
+    let s = decode_entities(&strip_tags(s));
     let mut out = String::new();
     for c in s.chars() {
+        // Apostrophes and quotes vanish (WordPress does the same) instead of splitting the word.
+        if matches!(c, '\'' | '’' | '‘' | '"' | '“' | '”' | '`') {
+            continue;
+        }
         let c = remove_accent(c);
         if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
@@ -300,6 +435,8 @@ pub fn kses(html: &str) -> String {
 /// where a theme prints it unescaped (`|safe`, attributes). Only `&amp;` is turned back into `&`,
 /// which can't start a tag or close an attribute.
 pub fn kses_title(text: &str) -> String {
+    // Quotes stay encoded: themes print titles into attributes, single-quoted ones too. Slugs and
+    // plain-text contexts decode them (sanitize_title, plain_text).
     ammonia::Builder::empty().clean(text).to_string().replace("&amp;", "&").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
@@ -542,6 +679,21 @@ fn php_value(b: &[u8], pos: &mut usize, depth: usize) -> Option<serde_json::Valu
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod entity_tests {
+    #[test]
+    fn entities_and_slugs() {
+        use super::*;
+        assert_eq!(decode_entities("Men&#39;s &amp; Women&#x27;s &rsquo;x&rsquo; &bogus; a&b &lt;b&gt;"), "Men's & Women's ’x’ &bogus; a&b <b>");
+        assert_eq!(decode_entities("&amp;lt;"), "&lt;");
+        assert_eq!(sanitize_title("Men&#39;s Perfume"), "mens-perfume");
+        assert_eq!(sanitize_title("Women’s Perfume"), "womens-perfume");
+        assert_eq!(sanitize_title("Salt &amp; Pepper"), "salt-pepper");
+        assert_eq!(plain_text("<b>Tom&nbsp;&amp;&nbsp;Jerry</b>"), "Tom\u{a0}&\u{a0}Jerry");
+        assert_eq!(esc_html_keep_entities("Men&#39;s & <b> &amp; &x &#x2F; \"q\" '"), "Men&#39;s &amp; &lt;b&gt; &amp; &amp;x &#x2F; &quot;q&quot; &#39;");
     }
 }
 

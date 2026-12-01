@@ -276,6 +276,7 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
     // ---- items
     let mut posts: HashMap<i64, i64> = HashMap::new(); // old ID → new
     let mut parents: Vec<(i64, i64)> = Vec::new(); // (new id, old parent)
+    let mut old_slugs: Vec<(i64, String)> = Vec::new(); // (new id, an earlier slug): becomes a redirect
     let mut thumbs: Vec<(i64, i64)> = Vec::new(); // (new post, old attachment)
     let mut urls: Vec<(String, String)> = Vec::new(); // old attachment URL → new
     let mut menu_items: Vec<(i64, Vec<(String, String)>)> = Vec::new();
@@ -389,10 +390,12 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
             sticky: if it.get("wp:is_sticky") == "1" { Some(true) } else { None },
             ..Default::default()
         };
+        let earlier: Vec<String> = it.all("wp:postmeta").filter(|m| m.get("wp:meta_key") == "_wp_old_slug").map(|m| m.get("wp:meta_value")).filter(|v| !v.is_empty()).take(20).collect();
         match app.save_post(input) {
             Ok(id) => {
                 posts.insert(old_id, id);
                 touched.push(id);
+                old_slugs.extend(earlier.into_iter().map(|s| (id, s)));
                 *r.posts.entry(format!("{ptype}s")).or_default() += 1;
                 if let Ok(par) = it.get("wp:post_parent").parse::<i64>() {
                     if par > 0 {
@@ -447,6 +450,17 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
     for (id, old_thumb) in thumbs {
         if let Some(t) = posts.get(&old_thumb) {
             app.set_post_meta(id, "_thumbnail_id", &t.to_string());
+        }
+    }
+    // WordPress kept a page's earlier addresses (_wp_old_slug): keep them working here too.
+    for (id, slug) in old_slugs {
+        if let Some(p) = app.get_post(id).filter(|p| p.status == "publish" && !p.name.is_empty()) {
+            let now = app.permalink(&p);
+            let trimmed = now.trim_end_matches('/');
+            if let Some(cut) = trimmed.strip_suffix(&p.name) {
+                let old = format!("{cut}{slug}{}", if now.ends_with('/') { "/" } else { "" });
+                crate::redirects::on_slug_change(app, &old, &now);
+            }
         }
     }
     for (cid, old_parent) in comment_parents {

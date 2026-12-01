@@ -119,6 +119,31 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
             if let Some(t) = args["excerpt"].as_str() {
                 d.push_str(&format!("--- excerpt\n- {}\n+ {}\n", p.excerpt, t));
             }
+            if let Some(slug) = args["slug"].as_str() {
+                let old_url = app.permalink(&p);
+                d.push_str(&format!("--- address\n- {old_url}  (slug {})\n+ slug {slug}\n", p.name));
+                if p.status == "publish" {
+                    d.push_str(&format!("  The old address will redirect (301) to the new one (Tools › Redirects).\n"));
+                }
+            }
+            c["diff"] = json!(d);
+        }
+        "redirect" => {
+            let mut d = String::new();
+            match args["action"].as_str().unwrap_or("save") {
+                "delete" => {
+                    if let Some(r) = crate::redirects::get(app, args["id"].as_i64().unwrap_or(0)) {
+                        d.push_str(&format!("- {} → {} ({})\n", r.source, if r.code == 410 { "gone".into() } else { r.target.clone() }, r.code));
+                    }
+                }
+                _ => {
+                    let src = args["source"].as_str().unwrap_or("");
+                    if let Some(r) = crate::redirects::find(app, src) {
+                        d.push_str(&format!("- {} → {} ({})\n", r.source, r.target, r.code));
+                    }
+                    d.push_str(&format!("+ {} → {} ({})\n", src, args["target"].as_str().unwrap_or(""), args["code"].as_i64().unwrap_or(301)));
+                }
+            }
             c["diff"] = json!(d);
         }
         _ => {}
@@ -251,7 +276,7 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
         "update_content" | "publish_content" => {
             let pid = args["id"].as_i64().unwrap_or(0);
             let p = app.get_post(pid).ok_or("The post no longer exists.")?;
-            let undo = json!({"id": pid, "title": p.title, "content": p.content, "excerpt": p.excerpt, "status": p.status});
+            let undo = json!({"id": pid, "title": p.title, "content": p.content, "excerpt": p.excerpt, "status": p.status, "slug": p.name});
             let mut input = PostInput { id: pid, ..Default::default() };
             if c["kind"] == "publish_content" {
                 input.status = Some("publish".into());
@@ -259,10 +284,25 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
                 input.title = args["title"].as_str().map(String::from);
                 input.content = args["content"].as_str().map(String::from);
                 input.excerpt = args["excerpt"].as_str().map(String::from);
+                input.name = args["slug"].as_str().map(String::from);
             }
             crate::app::set_current_user(user);
             app.save_post(input)?;
             Ok((if c["kind"] == "publish_content" { format!("Published “{}”.", p.title) } else { format!("Updated “{}”.", p.title) }, undo))
+        }
+        "redirect" => {
+            let existing = match args["action"].as_str().unwrap_or("save") {
+                "delete" => crate::redirects::get(app, args["id"].as_i64().unwrap_or(0)),
+                _ => crate::redirects::find(app, args["source"].as_str().unwrap_or("")),
+            };
+            let undo = json!({"prev": existing.as_ref().map(|r| r.json())});
+            if args["action"] == "delete" {
+                let r = existing.ok_or("That redirect no longer exists.")?;
+                crate::redirects::delete(app, r.id)?;
+                return Ok((format!("Deleted the redirect from {}.", r.source), undo));
+            }
+            let id = crate::redirects::save(app, existing.map(|r| r.id).unwrap_or(0), args["source"].as_str().unwrap_or(""), args["target"].as_str().unwrap_or(""), args["code"].as_i64().unwrap_or(301), args["note"].as_str().unwrap_or(""))?;
+            Ok((format!("Saved redirect #{id}: {} → {}.", args["source"].as_str().unwrap_or(""), args["target"].as_str().unwrap_or("")), json!({"prev": undo["prev"], "id": id})))
         }
         "plugin_tool" => {
             let (slug, tool) = (args["slug"].as_str().unwrap_or(""), args["tool"].as_str().unwrap_or(""));
@@ -467,6 +507,21 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
                 }
             }
         }
+        "redirect" => {
+            match undo["prev"].as_object() {
+                Some(prev) => {
+                    let g = |k: &str| prev.get(k).cloned().unwrap_or_default();
+                    crate::redirects::save(app, if c["args"]["action"] == "delete" { 0 } else { g("id").as_i64().unwrap_or(0) }, g("source").as_str().unwrap_or(""), g("target").as_str().unwrap_or(""), g("code").as_i64().unwrap_or(301), g("note").as_str().unwrap_or(""))?;
+                    Ok("Restored the previous redirect.".into())
+                }
+                None => {
+                    if let Some(id) = undo["id"].as_i64() {
+                        crate::redirects::delete(app, id)?;
+                    }
+                    Ok("Removed the redirect.".into())
+                }
+            }
+        }
         "activate_theme" => {
             crate::themes::switch(app, undo["prev_theme"].as_str().unwrap_or(crate::themes::DEFAULT_THEME))?;
             Ok("Switched back to the previous theme.".into())
@@ -487,6 +542,7 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
                 content: undo["content"].as_str().map(String::from),
                 excerpt: undo["excerpt"].as_str().map(String::from),
                 status: undo["status"].as_str().map(String::from),
+                name: undo["slug"].as_str().filter(|_| c["args"]["slug"].is_string()).map(String::from),
                 ..Default::default()
             })?;
             Ok("Restored the previous version.".into())
