@@ -109,6 +109,7 @@ module.exports = function createPlugin() {
       csrf_except_ajax: state.csrfExceptAjax || [],
       rewrite_rules: state.rewriteRules || [],
       link_rewrites: state.linkRewrites || [],
+      filter_batch: true,
       dashboard_widgets: Object.values(state.dashboardWidgets || {}).map(({ callback, ...w }) => w),
       query_vars: state.queryVars || [],
       meta_boxes: Object.values(state.metaBoxes).map(({ callback, ...b }) => Object.assign(b, { render: !!callback })),

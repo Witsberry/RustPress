@@ -204,6 +204,29 @@ pub fn post_fields(req: &crate::http::Req) -> Value {
     if req.method == "GET" || req.method == "HEAD" {
         return Value::Null;
     }
+    let path = req.path.to_ascii_lowercase();
+    let under = |base: &str| path == base || path.starts_with(&format!("{base}/"));
+    // Core forms and APIs are the core's business: the admin's own screens (plugin pages,
+    // admin-ajax and admin-post excepted), the core's REST routes and plugins' host calls.
+    let admin = under("/rp-admin") || under("/wp-admin");
+    let plugin_admin = ["admin.php", "admin-ajax.php", "admin-post.php"].iter().any(|f| path.ends_with(&format!("/{f}")));
+    let rest = path.strip_prefix("/rp-json/").or_else(|| path.strip_prefix("/wp-json/")).map(|r| r.trim_start_matches('/').to_string());
+    let core_rest = rest.as_deref().is_some_and(|r| r.starts_with("wp/") || r.starts_with("rp/") || r.is_empty()) || req.get.has("rest_route");
+    if (admin && !plugin_admin) || core_rest || req.body.len() > 256 << 10 {
+        return Value::Null;
+    }
+    let mut v = submitted_fields(req);
+    // The core's sign-in, registration and password forms: plugins (a captcha…) see every field
+    // but the passwords.
+    if under("/rp-login") || path.starts_with("/wp-login.php") {
+        if let Value::Object(m) = &mut v {
+            m.retain(|k, _| !matches!(k.as_str(), "pwd" | "pass1" | "pass2") && !k.contains("password") && !k.contains("user_pass"));
+        }
+    }
+    v
+}
+
+fn submitted_fields(req: &crate::http::Req) -> Value {
     if req.header("content-type").to_ascii_lowercase().contains("json") && req.body.len() <= 1 << 20 {
         if let Ok(v) = serde_json::from_slice::<Value>(&req.body) {
             return v;

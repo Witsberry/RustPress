@@ -136,7 +136,7 @@ fn clean_prefix(s: &str) -> Option<String> {
     let p = s.trim().to_ascii_lowercase();
     let ok = p.starts_with('/') && p.ends_with('/') && p.len() <= 120 && !p.contains("//") && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '/'));
     let first = p.trim_matches('/').split('/').next().unwrap_or("").to_string();
-    (ok && !RESERVED.contains(&first.as_str())).then_some(p)
+    (ok && !first.is_empty() && !RESERVED.contains(&first.as_str())).then_some(p)
 }
 
 /// A plugin's declared maps, checked: both sides `/…/` paths, not the core's own addresses, and
@@ -150,6 +150,13 @@ pub fn check(slug: &str, decls: Vec<LinkMapDecl>, taken: &[LinkMap]) -> Vec<Link
         };
         if from == to || taken.iter().chain(out.iter()).any(|m| m.source != slug && m.to == to) {
             crate::logs::warning(&format!("plugin:{slug}"), &format!("address map {from} → {to} ignored: {to} is already used by another plugin"));
+            continue;
+        }
+        // A new address under an old one (or the other way round) would redirect for ever.
+        let others = taken.iter().filter(|m| m.source != slug).chain(out.iter());
+        let overlaps = |a: &str, b: &str| a.starts_with(b) || b.starts_with(a);
+        if overlaps(&to, &from) || others.into_iter().any(|m| overlaps(&to, &m.from) || overlaps(&from, &m.to)) {
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("address map {from} → {to} ignored: it overlaps another map's address and would redirect in a loop"));
             continue;
         }
         out.push(LinkMap { from, to, source: slug.to_string() });
@@ -179,7 +186,9 @@ pub fn map_link(app: &App, url: &str) -> String {
 /// The new address of a request under a map's `from` (it redirects there).
 pub fn moved_by_map(app: &App, path: &str) -> Option<String> {
     let maps = app.registry.read().link_maps.clone();
-    maps.iter().find(|m| path.starts_with(m.from.as_str())).map(|m| format!("{}{}", m.to, &path[m.from.len()..]))
+    let to = maps.iter().find(|m| path.starts_with(m.from.as_str())).map(|m| format!("{}{}", m.to, &path[m.from.len()..]))?;
+    // Never redirect to an address that would redirect again.
+    (!maps.iter().any(|m| to.starts_with(m.from.as_str()))).then_some(to)
 }
 
 /// An address under a map's `to` as the core knows it (under `from`), to answer it when nothing
@@ -211,5 +220,9 @@ mod tests {
         assert_eq!(m.iter().map(|m| (m.from.as_str(), m.to.as_str())).collect::<Vec<_>>(), vec![("/rpshop_attribute/brand/", "/brand/"), ("/rpshop_attribute/", "/a/")]);
         let other = check("other", vec![d("/q/", "/brand/")], &m);
         assert!(other.is_empty());
+        assert!(check("x", vec![d("/", "/a/")], &[]).is_empty());
+        assert!(check("x", vec![d("/a/", "/a/b/")], &[]).is_empty());
+        assert!(check("x", vec![d("/a/", "/b/"), d("/b/", "/a/")], &[]).len() == 1);
+        assert!(check("y", vec![d("/brand/", "/zz/")], &m).is_empty());
     }
 }

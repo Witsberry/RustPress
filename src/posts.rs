@@ -170,7 +170,7 @@ impl App {
 
     pub fn get_post_by_name(&self, name: &str, post_type: &str) -> Option<Post> {
         self.db
-            .row(&format!("SELECT {COLS} FROM {{posts}} WHERE post_name=?1 AND post_type=?2 AND post_status<>'trash' ORDER BY ID LIMIT 1"), &params![name, post_type])
+            .row(&format!("SELECT {COLS} FROM {{posts}} WHERE post_name=?1 AND post_type=?2 AND post_status<>'trash' ORDER BY CASE WHEN post_status='publish' THEN 0 ELSE 1 END, ID LIMIT 1"), &params![name, post_type])
             .map(|r| row(&r))
     }
 

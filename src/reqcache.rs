@@ -13,6 +13,7 @@ use std::collections::HashMap;
 /// requests still being answered; any write anywhere empties it, as for the thread's own cache.
 struct Parked {
     gen: u64,
+    at: std::time::Instant,
     posts: HashMap<i64, Option<Post>>,
     users: HashMap<i64, Option<User>>,
     terms: HashMap<(i64, String), Vec<Term>>,
@@ -52,6 +53,7 @@ pub fn give_back() {
     if SEEN.with(|s| s.get()) == now && crate::visitor::is_live(&id) {
         let p = Parked {
             gen: now,
+            at: std::time::Instant::now(),
             posts: POSTS.with(|c| std::mem::take(&mut *c.borrow_mut())),
             users: USERS.with(|c| std::mem::take(&mut *c.borrow_mut())),
             terms: TERMS.with(|c| std::mem::take(&mut *c.borrow_mut())),
@@ -59,7 +61,10 @@ pub fn give_back() {
             term_queries: TERM_QUERIES.with(|c| std::mem::take(&mut *c.borrow_mut())),
         };
         let mut all = PARKED.lock();
-        if all.len() < 64 || all.contains_key(&id) {
+        // Checked again under the lock: a request that ended meanwhile has already dropped its
+        // entry, and one put back now would never be removed.
+        all.retain(|_, q| q.at.elapsed() < std::time::Duration::from_secs(300));
+        if crate::visitor::is_live(&id) && (all.len() < 64 || all.contains_key(&id)) {
             match all.get_mut(&id) {
                 // Another host call of the same request put its cache back meanwhile: merge.
                 Some(q) if q.gen == now => {
@@ -119,6 +124,21 @@ pub fn end() {
 pub fn invalidate() {
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     clear_local();
+}
+
+/// Held while a write runs: empties caches before it and again once it's done, so a read made
+/// by another thread while the write was running isn't kept.
+pub struct Writing;
+
+pub fn writing() -> Writing {
+    invalidate();
+    Writing
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        invalidate();
+    }
 }
 
 fn clear_local() {
@@ -225,7 +245,12 @@ pub fn meta_missing(kind: u8, ids: &[i64]) -> Vec<i64> {
 
 pub fn put_meta(kind: u8, id: i64, all: Vec<(String, String)>) {
     if active() {
-        META.with(|c| c.borrow_mut().insert((kind, id), std::sync::Arc::new(all)));
+        META.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() < 20_000 {
+                c.insert((kind, id), std::sync::Arc::new(all));
+            }
+        });
     }
 }
 

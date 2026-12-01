@@ -669,6 +669,8 @@ fn time_request(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> 
     let runs = args["runs"].as_u64().unwrap_or(3).clamp(1, 5);
     // The agent's own request and context come back afterwards.
     let saved = crate::app::ctx();
+    let saved_cookies = crate::app::REQUEST_COOKIES.with(|c| c.borrow().clone());
+    let saved_token = crate::app::SESSION_TOKEN.with(|c| c.borrow().clone());
     let _outer = crate::visitor::suspend();
     let _ = crate::db::take_stats();
     let mut lines = Vec::new();
@@ -708,6 +710,8 @@ fn time_request(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> 
         }
     }
     crate::app::set_ctx(saved);
+    crate::app::REQUEST_COOKIES.with(|c| *c.borrow_mut() = saved_cookies);
+    crate::app::SESSION_TOKEN.with(|c| *c.borrow_mut() = saved_token);
     crate::app::set_current_user(rc.user);
     times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let median = times[(times.len() - 1) / 2];

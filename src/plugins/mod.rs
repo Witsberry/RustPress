@@ -31,15 +31,17 @@ fn log_calls() -> bool {
 }
 
 /// Plugins whose SDK can't answer `filter_batch` (older ones): called per value instead.
-static NO_BATCH: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+/// Plugins whose SDK said (`"filter_batch": true` in describe) it answers `filter_batch` calls,
+/// and hasn't answered one wrongly since.
+static BATCH: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
 
 pub fn batch_supported(slug: &str) -> bool {
-    !NO_BATCH.read().contains(slug)
+    BATCH.read().contains(slug)
 }
 
 pub fn batch_unsupported(slug: &str) {
-    if !NO_BATCH.read().contains(slug) {
-        NO_BATCH.write().insert(slug.to_string());
+    if BATCH.read().contains(slug) {
+        BATCH.write().remove(slug);
     }
 }
 
@@ -244,6 +246,9 @@ pub struct Describe {
     /// Address maps: {"from": "/old-base/", "to": "/new-base/"} (links and incoming addresses).
     #[serde(default)]
     pub link_rewrites: Vec<crate::permalinks::LinkMapDecl>,
+    /// The SDK answers `filter_batch` (one call for a list of values).
+    #[serde(default)]
+    pub filter_batch: bool,
     /// Query variables (the query_vars filter, add_rewrite_tag).
     #[serde(default)]
     pub query_vars: Vec<String>,
@@ -769,6 +774,11 @@ impl PluginManager {
     /// process ends with the request.
     pub fn keep_warm(&self, slug: &str) {
         static WARMING: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+        // Plugins whose copies couldn't be loaded ahead of time: not tried again for 10 minutes.
+        static FAILED: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
+        if FAILED.lock().get(slug).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(600)) {
+            return;
+        }
         let Some(loaded) = self.active.read().get(slug).cloned() else { return };
         let Runtime::Wasm(w) = &loaded.runtime else { return };
         if w.ready_copies().is_none_or(|n| n >= wasm::WARM_READY) || crate::cgi::is_plain() {
@@ -781,9 +791,13 @@ impl PluginManager {
         let slug = slug.to_string();
         std::thread::spawn(move || {
             if let Runtime::Wasm(w) = &loaded.runtime {
-                while w.ready_copies().is_some_and(|n| n < wasm::WARM_READY) {
+                for _ in 0..wasm::WARM_READY * 2 {
+                    if w.ready_copies().is_none_or(|n| n >= wasm::WARM_READY) {
+                        break;
+                    }
                     if let Err(e) = w.prewarm(&app, &slug) {
                         app.log(&format!("plugin {slug}: could not load a copy ahead of time: {e}"));
+                        FAILED.lock().insert(slug.clone(), std::time::Instant::now());
                         break;
                     }
                 }
@@ -1051,6 +1065,11 @@ fn register(app: &App, slug: &str, d: Describe) {
         w.priority = if matches!(w.priority.as_str(), "high" | "default" | "low") { w.priority.clone() } else { "core".into() };
         reg.dashboard_widgets.retain(|x| !(x.id == w.id && x.source == slug));
         reg.dashboard_widgets.push(w);
+    }
+    if d.filter_batch {
+        BATCH.write().insert(slug.to_string());
+    } else {
+        BATCH.write().remove(slug);
     }
     let maps = crate::permalinks::check(slug, d.link_rewrites, &reg.link_maps);
     reg.link_maps.retain(|m| m.source != slug);

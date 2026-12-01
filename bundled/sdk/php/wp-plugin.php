@@ -889,7 +889,7 @@ function __wprs_host( $op ) {
 			CURLOPT_POSTFIELDS     => json_encode( $op ),
 			CURLOPT_HTTPHEADER     => array( 'Content-Type: application/json', 'Authorization: Bearer ' . $token, 'Connection: keep-alive', 'X-RP-Request: ' . preg_replace( '/[^A-Za-z0-9]/', '', (string) __wprs_ctx( 'request.id', '' ) ) ),
 			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 10,
+			CURLOPT_TIMEOUT        => 30,
 			CURLOPT_TCP_NODELAY    => true,
 		) );
 		$res = curl_exec( $ch );
@@ -899,7 +899,7 @@ function __wprs_host( $op ) {
 		'method'        => 'POST',
 		'header'        => "Content-Type: application/json\r\nAuthorization: Bearer " . $token . "\r\nX-RP-Request: " . preg_replace( '/[^A-Za-z0-9]/', '', (string) __wprs_ctx( 'request.id', '' ) ) . "\r\n",
 		'content'       => json_encode( $op ),
-		'timeout'       => 10,
+		'timeout'       => 30,
 		'ignore_errors' => true,
 	) ) );
 	$res = @file_get_contents( $url, false, $ctx );
@@ -3230,6 +3230,7 @@ function __wprs_describe() {
 		'csrf_except_ajax' => array_values( array_unique( $s['csrf_except_ajax'] ?? array() ) ),
 		'rewrite_rules'    => $s['rewrite_rules'] ?? array(),
 		'link_rewrites'    => $s['link_rewrites'] ?? array(),
+		'filter_batch'     => true,
 		'dashboard_widgets' => array_values( array_map( function ( $w ) { unset( $w['cb'], $w['args'] ); return $w; }, $s['dashboard_widgets'] ?? array() ) ),
 		// add_filter( 'query_vars', … ) adds to the list, like WordPress.
 		'query_vars'       => array_values( array_unique( array_merge( $s['query_vars'] ?? array(), (array) apply_filters( 'query_vars', array() ) ) ) ),

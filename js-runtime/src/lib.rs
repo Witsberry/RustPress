@@ -120,8 +120,8 @@ fn ready() -> Result<(Runtime, Context), String> {
 }
 
 fn run(request: &str) -> Result<String, String> {
-    let (_rt, ctx) = ready()?;
-    ctx.with(|ctx| {
+    let (rt, ctx) = ready()?;
+    let out = ctx.with(|ctx| {
         let g = ctx.globals();
         let handle: Value = g.get("__rp_handle").map_err(|e| e.to_string())?;
         let Some(handle) = handle.as_function() else {
@@ -132,5 +132,15 @@ fn run(request: &str) -> Result<String, String> {
         let value: Value = promise.finish().map_err(|e| exception(&ctx, e))?;
         let json = ctx.json_stringify(value).map_err(|e| exception(&ctx, e))?;
         Ok(json.and_then(|s| s.to_string().ok()).unwrap_or_else(|| "{}".into()))
-    })
+    });
+    // Work the plugin didn't wait for (a `.then` it never awaited) runs now, while this call's
+    // visitor is still current: left queued, it would run inside the next visitor's call. The
+    // call's time limit still applies, and a copy stopped by it is never reused.
+    for _ in 0..100_000 {
+        if !rt.is_job_pending() {
+            break;
+        }
+        let _ = rt.execute_pending_job(); // a job that throws is used up like any other
+    }
+    out
 }

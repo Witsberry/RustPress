@@ -227,7 +227,7 @@ impl WasmPlugin {
         // `wp_call` below, while `app` is borrowed by this function.
         let out = Self::invoke(&mut w, app, slug, request);
         if reuse {
-            self.give_back(w, &out);
+            let _ = self.give_back(w, &out);
         }
         out
     }
@@ -252,7 +252,7 @@ impl WasmPlugin {
         let request = if w.last_ctx == hash { format!("{base},\"context_same\":true}}") } else { format!("{base},\"context\":{ctx}}}") };
         let out = Self::invoke(&mut w, app, slug, &request);
         w.last_ctx = if out.is_ok() { hash } else { 0 };
-        self.give_back(w, &out);
+        let _ = self.give_back(w, &out);
         out
     }
 
@@ -271,7 +271,8 @@ impl WasmPlugin {
     }
 
     /// Back to the pool only after a clean call, while young and small; anything odd starts over.
-    fn give_back(&self, mut w: Warm, out: &Result<String, String>) {
+    /// Whether the copy was kept (or wasn't needed: the pool is full).
+    fn give_back(&self, mut w: Warm, out: &Result<String, String>) -> bool {
         w.calls += 1;
         let clean = out.as_ref().is_ok_and(|s| !s.trim_start().starts_with("{\"error\""));
         if clean && w.calls < WARM_CALLS && w.memory.data_size(&w.store) < WARM_MEMORY {
@@ -280,7 +281,9 @@ impl WasmPlugin {
             if pool.len() < WARM_KEPT {
                 pool.push(w);
             }
+            return true;
         }
+        false
     }
 
     /// Loaded copies waiting for calls (JavaScript plugins only).
@@ -296,7 +299,9 @@ impl WasmPlugin {
         let mut w = self.start(app, slug)?;
         let out = Self::invoke(&mut w, app, slug, r#"{"kind":"describe","hook":"","args":[],"context":{}}"#);
         out.as_ref().map_err(|e| e.clone())?;
-        self.give_back(w, &out);
+        if !self.give_back(w, &out) {
+            return Err(format!("the loaded copy can't be reused (it answered with an error, or uses {} MB or more)", WARM_MEMORY >> 20));
+        }
         Ok(())
     }
 }

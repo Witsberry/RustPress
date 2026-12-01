@@ -526,7 +526,7 @@ impl Db {
     /// Run a statement; returns the number of affected rows.
     pub fn execute(&self, q: &str, params: &[Val]) -> Result<u64, String> {
         let _t = QueryTimer::start();
-        crate::reqcache::invalidate(); // a write: cached reads may be stale
+        let _w = crate::reqcache::writing(); // a write: cached reads may be stale
         if log_queries() {
             eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect::<String>());
         }
@@ -558,7 +558,7 @@ impl Db {
     /// Run an INSERT; returns the new row's id.
     pub fn insert(&self, q: &str, params: &[Val]) -> Result<i64, String> {
         let _t = QueryTimer::start();
-        crate::reqcache::invalidate();
+        let _w = crate::reqcache::writing();
         if crate::pagecache::sql_changes_content(q) {
             crate::pagecache::content_changed_by(&change_reason(q));
         }
@@ -622,7 +622,7 @@ impl Db {
     /// run as a prepared statement or in a transaction).
     pub fn batch(&self, sql: &str) -> Result<(), String> {
         let _t = QueryTimer::start();
-        crate::reqcache::invalidate();
+        let _w = crate::reqcache::writing();
         match &self.backend {
             Backend::Sqlite { .. } => self.with_sqlite(|c| c.execute_batch(sql).map_err(|e| e.to_string())),
             Backend::Mysql(pool) => {

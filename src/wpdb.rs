@@ -417,6 +417,7 @@ fn run_dml(app: &App, slug: &str, perms: &Option<Vec<String>>, mut stmt: Stateme
     }
     let is_insert = matches!(stmt, Statement::Insert(_));
     let (affected, id) = if is_insert && dialect == Dialect::Postgres {
+        let _w = crate::reqcache::writing();
         let rows = db.try_rows(&format!("{text} RETURNING id"), &params)?;
         (rows.len() as u64, rows.last().map(|r| r.i64(0)).unwrap_or(0))
     } else if is_insert {

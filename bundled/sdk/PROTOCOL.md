@@ -10,7 +10,7 @@ talks to every plugin with the same JSON messages; only the transport differs.
 | `js`    | JavaScript run inside the core: QuickJS compiled to WebAssembly, the same sandbox as `wasm`. Nothing to install | most plugins: filters, shortcodes, blocks, REST routes, admin pages |
 | `stdio` | the core starts the program for each request, writes the request to stdin and reads one JSON reply from stdout | PHP, Python, Ruby, shell, compiled binaries; simple plugins |
 | `http`  | a long-running service; the core POSTs the request to it. Either an external `url`, or a `serve` command the core starts (with `{port}` / `$PORT`) and stops | busy plugins, any web stack (PHP with `php -S`, Node, Go, Python…) |
-| `wasm`  | a WebAssembly module run inside the core by wasmtime, sandboxed with a fuel limit | fast, safe plugins in Rust, C, Zig, AssemblyScript, TinyGo… |
+| `wasm`  | a WebAssembly module run inside the core by wasmtime, sandboxed, with a time limit per call | fast, safe plugins in Rust, C, Zig, AssemblyScript, TinyGo… |
 
 ## Manifest: `plugin.json`
 
@@ -83,11 +83,17 @@ nobody else hears).
 
 `kind` is always the first key.
 
+Filters and actions also carry `"priority"`: the core sends one call per priority a plugin
+registered on a hook, and the plugin runs only its callbacks at that priority (so each runs once,
+in order with other plugins'). A sandboxed copy that already has this request's context gets
+`"context_same": true` in place of `context`.
+
 | kind | hook | args | reply `result` / `output` |
 |------|------|------|---------------------------|
 | `describe` | – | – | `result`: what the plugin registers (below) |
 | `activate` / `deactivate` | – | – | anything |
 | `filter` | hook name | `[value, ...extra]` | `result`: the filtered value (`null` keeps it unchanged) |
+| `filter_batch` | hook name | `[[value, ...extra], [value, ...extra], …]` | `result`: one filtered value per entry, in order (`null` keeps one). Sent only to plugins whose describe says `"filter_batch": true` (the JS, PHP and Python SDKs do); others get one `filter` per value |
 | `action` | hook name | `[...args]` | `output`: HTML to print where the action fires (`wp_head`, `wp_footer`, `admin_notices`, …) |
 | `shortcode` | tag | `[attributes, content or null, tag]` | `result`: replacement HTML |
 | `block` | block name | `[attributes, inner HTML, name]` | `result`: rendered HTML |

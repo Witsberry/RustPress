@@ -197,23 +197,29 @@ def host(op):
     body = json.dumps(op).encode()
     rid = re.sub(r"[^A-Za-z0-9]", "", str((context.get("request") or {}).get("id") or ""))
     headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token, "Connection": "keep-alive", "X-RP-Request": rid}
-    # One connection per thread, kept open between core calls (reopened once if it was closed).
+    # One connection per thread, kept open between core calls. Only a kept connection the core
+    # had already closed is tried again (nothing ran): never a call that timed out or failed.
     for attempt in (0, 1):
         conn = getattr(_Context._local, "conn", None)
-        if conn is None or getattr(_Context._local, "conn_for", None) != (url.scheme, url.netloc):
+        reused = conn is not None and getattr(_Context._local, "conn_for", None) == (url.scheme, url.netloc)
+        if not reused:
             cls = _httpclient.HTTPSConnection if url.scheme == "https" else _httpclient.HTTPConnection
-            conn = cls(url.netloc, timeout=10)
+            conn = cls(url.netloc, timeout=30)
             _Context._local.conn, _Context._local.conn_for = conn, (url.scheme, url.netloc)
         try:
             conn.request("POST", url.path, body=body, headers=headers)
             r = conn.getresponse()
             data = r.read()
             return json.loads(data) if data else None
+        except (_httpclient.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
+            conn.close()
+            _Context._local.conn = None
+            if attempt or not reused:
+                raise
         except (_httpclient.HTTPException, OSError):
             conn.close()
             _Context._local.conn = None
-            if attempt:
-                raise
+            raise
     return None
 
 
@@ -689,7 +695,7 @@ def _describe():
     decl = lambda t: [{"hook": f["hook"], "priority": f["priority"], "accepted_args": f["args"]} for f in _state["filters"] if f["type"] == t]
     return {"filters": decl("filter"), "actions": decl("action"), "shortcodes": list(_state["shortcodes"]),
             "blocks": [n for n in _state["blocks"] if n not in _state["block_types"]], "block_types": list(_state["block_types"].values()),
-            "rewrite_rules": _state.get("rewrite_rules", []), "link_rewrites": _state.get("link_rewrites", []), "query_vars": _state.get("query_vars", []),
+            "rewrite_rules": _state.get("rewrite_rules", []), "link_rewrites": _state.get("link_rewrites", []), "filter_batch": True, "query_vars": _state.get("query_vars", []),
             "dashboard_widgets": [{k: v for k, v in w.items() if k != "cb"} for w in _state.get("dashboard_widgets", {}).values()],
             "admin_pages": [{k: v for k, v in p.items() if k != "cb"} for p in _state.get("admin_pages", {}).values()],
             "pages": [{"path": path, "methods": p["methods"], "csrf": p["csrf"]} for path, p in _state.get("pages", {}).items()],

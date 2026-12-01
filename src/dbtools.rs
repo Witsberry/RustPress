@@ -517,6 +517,7 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
                 .join(", ");
             let sql = format!("INSERT INTO {t} ({names}) VALUES ({ph})");
             let id = if db.dialect == Dialect::Postgres {
+                let _w = crate::reqcache::writing();
                 db.try_rows(&format!("{sql} RETURNING id"), &params)?.first().map(|r| r.i64(0)).unwrap_or(0)
             } else {
                 db.insert(&sql, &params)?

@@ -179,9 +179,13 @@ pub fn apply_filters_except(app: &App, hook: &str, value: Value, extra: &[Value]
     value
 }
 
+fn same_kind(a: &Value, b: &Value) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b) || (a.is_number() && b.is_number())
+}
+
 /// apply_filters() for many values at once (the links of a list of posts): each plugin handler is
 /// called once for all of them (`filter_batch`), core handlers per value. A plugin that can't
-/// answer a batch (an older SDK) is called per value, as before.
+/// answer a batch (an older SDK, or a Rust plugin) is called per value, as before.
 pub fn apply_filters_batch(app: &App, hook: &str, items: Vec<(Value, Vec<Value>)>) -> Vec<Value> {
     let handlers = app.hooks.handlers(hook);
     let mut values: Vec<Value> = items.iter().map(|(v, _)| v.clone()).collect();
@@ -210,8 +214,10 @@ pub fn apply_filters_batch(app: &App, hook: &str, items: Vec<(Value, Vec<Value>)
                 let batch: Vec<Value> = (0..values.len()).map(|i| Value::Array(args_for(i, &values[i]))).collect();
                 let outs = if crate::plugins::batch_supported(slug) {
                     match app.plugins.call_hook_at(app, slug, HookKind::FilterBatch, hook, h.priority, &[Value::Array(batch)]) {
-                        Ok(reply) => reply.result.and_then(|r| r.as_array().cloned()).filter(|r| r.len() == values.len()),
-                        Err(_) => None,
+                        // One value per input, each of the same kind (a link stays a string).
+                        Ok(reply) => reply.result.and_then(|r| r.as_array().cloned()).filter(|r| r.len() == values.len() && r.iter().zip(&values).all(|(o, v)| o.is_null() || same_kind(o, v))),
+                        // Failed or timed out: the values stay as they are, not one more call each.
+                        Err(_) => continue,
                     }
                 } else {
                     None
