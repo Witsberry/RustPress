@@ -1810,7 +1810,7 @@ pub fn serve_page(app: &App, req: &crate::http::Req) -> Option<crate::http::Resp
     }
     let mut params: serde_json::Map<String, Value> = req.get.0.iter().chain(req.post.0.iter()).map(|(k, v)| (k.clone(), json!(v))).collect();
     params.extend(page_params(&page.path, &req.path));
-    let args = json!({"method": req.method, "path": req.path, "params": params, "body": String::from_utf8_lossy(&req.body), "headers": headers});
+    let args = json!({"method": req.method, "path": req.path, "params": params, "post": crate::visitor::post_fields(req), "body": String::from_utf8_lossy(&req.body), "headers": headers});
     let reply = match app.plugins.call(app, &page.source, "page", &page.path, &[args]) {
         Ok(r) => r,
         Err(e) => {

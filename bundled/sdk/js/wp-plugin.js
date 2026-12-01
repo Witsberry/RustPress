@@ -348,7 +348,10 @@ module.exports = function createPlugin() {
     // plugin.json limits it). Public addresses only; 15 s, 5 MB. Body: a string, or JSON for objects.
     //   const r = await rp.http('POST', 'https://api.stripe.com/v1/payment_intents', { headers: { Authorization: 'Bearer ' + key }, body: 'amount=1000&currency=eur' });
     //   r → { status, headers, body, json }
-    // The visitor's request: { method, path, get, cookies (this plugin's own), ip, user_agent, referer, https }.
+    // The visitor's request: { id, method, path, get, post, cookies (this plugin's own), ip,
+    // user_agent, referer, https }. `post` is what a POST submitted, in any handler (a page, an
+    // AJAX action, a filter during a form post): form fields as an object (`name[]` gives a list),
+    // or a JSON body as it is; null for GET. While a post is saved in the editor it is that form.
     request: () => (ctx && ctx.request) || {},
     getCookie: (name) => (((ctx && ctx.request) || {}).cookies || {})[name],
     // A cookie for this visitor, stored as rp_<plugin>__<name> (only this plugin sees it; pages for
@@ -391,6 +394,8 @@ module.exports = function createPlugin() {
       return out;
     },
     registerAiTool: (name, o, callback) => { state.aiTools[name] = { description: o.description || '', inputSchema: o.inputSchema || { type: 'object', properties: {} }, risk: o.risk || 'ask', ability: o.ability || 'content', callback }; },
+    // The callback gets { method, path, params (query string, form fields and {name} parts),
+    // post (the submitted fields, as in request().post), body (raw text), headers }.
     // registerPage(path, cb, ['POST'], {csrf: false}) accepts posts from other sites carrying the
     // visitor's cookies (a payment page posting back); webhooks from servers need nothing.
     registerPage: (path, callback, methods = ['GET'], o = {}) => { state.pages['/' + String(path).replace(/^\//, '')] = { callback, methods: [].concat(methods).map((m) => String(m).toUpperCase()), csrf: o.csrf !== false }; },

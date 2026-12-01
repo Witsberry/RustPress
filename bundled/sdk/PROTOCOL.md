@@ -220,8 +220,11 @@ deletePostMeta`; PHP `rp_register_meta_box`, `add_meta_box`, `register_post_meta
 `context.request` during a visitor's request: `{"id", "method", "path", "get": {…}, "cookies": {…},
 "ip", "user_agent", "referer", "https", "post"}`. `cookies` holds only the plugin's own cookies,
 named `rp_<slug>__<name>` in the browser and `<name>` here; the login cookie and other plugins'
-cookies are never shown. `post` is the editor form while a post is saved (else null). In
-scheduled tasks and the command line there is no request (only `post`, null).
+cookies are never shown. `post` is what the request submitted: form fields as an object
+(`name[]` gives a list, otherwise the last value wins) or a JSON body as it is, for a plugin
+page, an AJAX action or any hook during a POST; null for GET. While a post is saved in the
+editor it is that form. In scheduled tasks and the command line there is no request (only
+`post`, null).
 
 `{"op": "set_cookie", "request": "<context.request.id>", "name", "value", "max_age": seconds (0 =
 until the browser closes, -1 = delete), "path": "/", "http_only": true, "same_site": "Lax"}` sets
@@ -297,6 +300,9 @@ path segment and a trailing `*` the rest. Plugin addresses come before the theme
 `/rp-content`, `/rp-login`, `/rp-cron`, `/rp-comments`, `/rp-log`, `/wp-*`) can't be taken, and an
 address already taken by another plugin is refused (both logged). The plugin gets the request
 without the site's login cookies or credentials; it may set its own cookies, not RustPress's.
+The callback's argument: `{"method", "path", "params": {query string, form fields and {name}
+parts}, "post": {submitted fields, as in context.request.post}, "body": "<raw text>",
+"headers": {…}}`.
 
 ## Describe
 

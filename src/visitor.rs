@@ -27,6 +27,8 @@ struct Info {
     user_agent: String,
     referer: String,
     https: bool,
+    /// The submitted fields (form or JSON body) of a POST, as plugins see them.
+    post: Value,
 }
 
 thread_local! {
@@ -162,6 +164,7 @@ pub fn begin(req: &crate::http::Req) -> RequestGuard {
         user_agent: req.header("user-agent").chars().take(300).collect(),
         referer: req.header("referer").chars().take(500).collect(),
         https: req.header("x-forwarded-proto") == "https",
+        post: post_fields(req),
     };
     CURRENT.with(|c| *c.borrow_mut() = Some(info));
     RequestGuard(id)
@@ -189,6 +192,34 @@ fn prefix(slug: &str) -> String {
 }
 
 /// The request for this plugin's context (null outside a visitor's request: scheduled tasks…).
+/// A request's submitted fields as one object: form fields (`name[]` collects a list; otherwise
+/// the last value wins, as in PHP), or a JSON body as it is. Null when nothing was posted.
+pub fn post_fields(req: &crate::http::Req) -> Value {
+    if req.method == "GET" || req.method == "HEAD" {
+        return Value::Null;
+    }
+    if req.header("content-type").to_ascii_lowercase().contains("json") && req.body.len() <= 1 << 20 {
+        if let Ok(v) = serde_json::from_slice::<Value>(&req.body) {
+            return v;
+        }
+    }
+    if req.post.0.is_empty() {
+        return Value::Null;
+    }
+    let mut m = Map::new();
+    for (k, v) in req.post.0.iter().take(1000) {
+        if let Some(name) = k.strip_suffix("[]") {
+            match m.entry(name.to_string()).or_insert_with(|| json!([])) {
+                Value::Array(a) => a.push(json!(v)),
+                other => *other = json!([v]),
+            }
+        } else {
+            m.insert(k.clone(), json!(v));
+        }
+    }
+    Value::Object(m)
+}
+
 pub fn for_plugin(slug: &str) -> Value {
     CURRENT.with(|c| {
         let Some(i) = c.borrow().clone() else { return json!({"post": crate::fields::submitted()}) };
@@ -208,7 +239,11 @@ pub fn for_plugin(slug: &str) -> Value {
             "user_agent": i.user_agent,
             "referer": i.referer,
             "https": i.https,
-            "post": crate::fields::submitted(),
+            // The editor's form while a post is saved; otherwise this request's fields.
+            "post": match crate::fields::submitted() {
+                Value::Null => i.post.clone(),
+                v => v,
+            },
         })
     })
 }
