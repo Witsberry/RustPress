@@ -1,6 +1,6 @@
 [package]
 name = "rustpress"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
 description = "RustPress: fast, AI-native publishing in Rust, with WASM and any-language (HTTP / stdio) plugins"
 license = "GPL-2.0-or-later"

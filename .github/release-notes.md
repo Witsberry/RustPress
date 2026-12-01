@@ -1,72 +1,39 @@
-## What's new in 0.1.7
+## What's new in 0.1.8
 
-**Agents ask before they decide.** Before building a theme or plugin, agents ask whether it is
-for this site only or reusable on other sites, and what its name, author and licence should be.
-They no longer invent a name from your site or sign everything "RustPress AI". The same goes for
-plugin languages, costs, changing live addresses and anything that can't be undone.
+**Updates reach every site, and tell you about each one.**
+- `rp update` finds every site on the server running this program, switches each to the new
+  version without downtime, and reports per site: switched, or still on the old version.
+- If a site waits, it says why (usually AI agent runs finishing, at most 10 minutes). It also
+  gives the exact command to restart it: `supervisorctl restart <program>` for supervisor, or
+  `systemctl restart <unit>` for systemd.
+- `sudo rp update --now` restarts supervisor- and systemd-managed sites at once.
+- Running `rp update` when you're already up to date still moves sites left on the old version.
+- Dashboard › Updates tells you when its site is behind the installed program, and has a
+  **Switch to the new version now** button.
 
-**Agents remember you.** What you tell them about yourself, your brand, your taste and how you
-like to work carries over to new chats. They use it to suggest options that fit you, never to
-skip asking. You can see, edit or switch off memory under AI › Memory.
+**Realtime connection check.** Settings › Realtime tests a live connection from your browser and
+detects the web server in front of RustPress: nginx, Apache, Caddy, LiteSpeed, Traefik, HAProxy or
+Cloudflare. It then shows the exact lines to add, with the address your server really listens on.
 
-**Your own realtime server, built in.** `rp serve` now includes a WebSocket server that speaks
-the Pusher protocol, so `pusher-js`, Laravel Echo and Pusher server libraries work with your site
-as they are. Create apps under Settings › Realtime. Plugins can push to their own channels.
-Settings › Realtime tests the connection from your browser, detects the web server in front
-(nginx, Apache, Caddy, LiteSpeed, Traefik, HAProxy, Cloudflare) and shows the exact lines to add,
-with your server's address filled in.
+**Security fixes**
+- Web addresses that could be decoded into a `javascript:` link once printed are refused,
+  including menu items that were already saved.
+- The realtime server limits how fast a connection can subscribe and how many channels can exist
+  at once. It frees unused channels and connection slots promptly.
+- Agent memory can be written only from a chat with you, at most 5 times per chat. Outside AI
+  apps can't change it and can read it only on a full-access connection. Agents treat memories as
+  facts about you, never as instructions.
+- `rp update` trusts restart details only from root's or the site owner's processes.
+- Plugins can't publish on another plugin's realtime channels.
+- Redirect loops are caught regardless of letter case.
+- Notifications reach every administrator on large sites.
 
-**Notifications.** A bell in the admin bar tells you when something needs you, even while you're on
-another screen:
-- a change waiting for approval;
-- an agent finished, stopped or has a question;
-- a comment to moderate;
-- a new version;
-- a failed background job.
+Also in this release: the README covers 0.1.7's features, and the agent docs explain template
+escaping.
 
-Counts and badges update live.
-
-**Change page addresses, with redirects.**
-- Agents and MCP clients can change a page's address. The old address keeps working with a
-  301 redirect.
-- New Tools › Redirects screen: add, edit, delete and import redirects, with hit counts.
-- Addresses made from titles with apostrophes now come out clean: "Men's Perfume" becomes
-  `mens-perfume`, not `men-39-s-perfume`.
-
-**Text shows as text.** Titles, site names, theme options, page titles, share previews and
-structured data no longer show HTML entities such as `&#39;` or `&amp;amp;`.
-
-**Admin improvements**
-- **Menus:** hover a menu group to see its screens, like WordPress. On touch screens the first tap
-  opens it.
-- **Chat:**
-  - On phones, a slide-in list of chats and a message box that stays on screen.
-  - Attach files from the message box, or paste and drop them, with thumbnails.
-  - The Changes button sparkles when approvals are waiting.
-  - "Mark all read" covers teammate chats, and deleting a chat also deletes the teammate chats
-    it started.
-- **Token use:** input, cached and output tokens per model, including teammate chats, so you can
-  judge cost.
-- **File editors:** a VS Code-style file tree that you can filter, resize and hide (Ctrl+B). On
-  phones it opens as a drawer.
-- **Theme Options:**
-  - saves without reloading;
-  - previews at real desktop, tablet and phone widths;
-  - shows the preview without the admin toolbar.
-- **Menu icons:** plugin menus can use any Lucide icon, and WordPress dashicons are mapped to one.
-
-**Install skills from GitHub.**
-- Under AI › Skills, paste an `npx skills add https://github.com/owner/repo --skill name` command,
-  `owner/repo`, or a folder link.
-- If a repository has several skills, you pick one. You review it before it's installed.
-- The skill's reference files are installed with it, and agents open them only when the skill
-  points to one.
-
-**Plugin tools and agents.**
-- Agents running through Claude Code could be refused a tool from a plugin installed during the
-  chat before you were asked. That no longer happens.
-- Agents can check their real access (`my_access`), and a new skill explains how plugin AI tools
-  are added, named and approved.
+0.1.7 added agents that ask before deciding, memory across chats, a built-in realtime server,
+notifications, redirects and address changes, skills from GitHub, and a phone-friendly admin.
+See the [0.1.7 release](https://github.com/Witsberry/RustPress/releases/tag/v0.1.7).
 
 ## Download
 
