@@ -8,6 +8,81 @@ use crate::users::User;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
+/// A request's cache between the host calls of plugin processes (PHP, Python, Node): each call
+/// takes it for its own thread and puts it back, so reads aren't repeated across calls. Only for
+/// requests still being answered; any write anywhere empties it, as for the thread's own cache.
+struct Parked {
+    gen: u64,
+    posts: HashMap<i64, Option<Post>>,
+    users: HashMap<i64, Option<User>>,
+    terms: HashMap<(i64, String), Vec<Term>>,
+    meta: HashMap<(u8, i64), std::sync::Arc<Vec<(String, String)>>>,
+    term_queries: HashMap<String, Vec<Term>>,
+}
+
+static PARKED: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, Parked>>> = std::sync::LazyLock::new(Default::default);
+
+thread_local! {
+    static BORROWED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// A plugin's host call made for request `id`: use that request's cache on this thread.
+pub fn borrow(id: &str) {
+    if id.is_empty() || !crate::visitor::is_live(id) {
+        return;
+    }
+    let parked = PARKED.lock().remove(id);
+    clear_local();
+    let now = GENERATION.load(std::sync::atomic::Ordering::Relaxed);
+    if let Some(p) = parked.filter(|p| p.gen == now) {
+        POSTS.with(|c| *c.borrow_mut() = p.posts);
+        USERS.with(|c| *c.borrow_mut() = p.users);
+        TERMS.with(|c| *c.borrow_mut() = p.terms);
+        META.with(|c| *c.borrow_mut() = p.meta);
+        TERM_QUERIES.with(|c| *c.borrow_mut() = p.term_queries);
+    }
+    ACTIVE.with(|a| a.set(true));
+    BORROWED.with(|b| *b.borrow_mut() = Some(id.to_string()));
+}
+
+/// The host call is done: put the request's cache back (unless something was written since).
+pub fn give_back() {
+    let Some(id) = BORROWED.with(|b| b.borrow_mut().take()) else { return };
+    let now = GENERATION.load(std::sync::atomic::Ordering::Relaxed);
+    if SEEN.with(|s| s.get()) == now && crate::visitor::is_live(&id) {
+        let p = Parked {
+            gen: now,
+            posts: POSTS.with(|c| std::mem::take(&mut *c.borrow_mut())),
+            users: USERS.with(|c| std::mem::take(&mut *c.borrow_mut())),
+            terms: TERMS.with(|c| std::mem::take(&mut *c.borrow_mut())),
+            meta: META.with(|c| std::mem::take(&mut *c.borrow_mut())),
+            term_queries: TERM_QUERIES.with(|c| std::mem::take(&mut *c.borrow_mut())),
+        };
+        let mut all = PARKED.lock();
+        if all.len() < 64 || all.contains_key(&id) {
+            match all.get_mut(&id) {
+                // Another host call of the same request put its cache back meanwhile: merge.
+                Some(q) if q.gen == now => {
+                    q.posts.extend(p.posts);
+                    q.users.extend(p.users);
+                    q.terms.extend(p.terms);
+                    q.meta.extend(p.meta);
+                    q.term_queries.extend(p.term_queries);
+                }
+                _ => {
+                    all.insert(id, p);
+                }
+            }
+        }
+    }
+    clear_local();
+}
+
+/// The request is over: its parked cache goes.
+pub fn drop_parked(id: &str) {
+    PARKED.lock().remove(id);
+}
+
 /// Bumped by every database write on any thread (plugins in other processes write through the
 /// core's local API on other threads): each request's cache empties when it changes.
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -20,12 +95,13 @@ thread_local! {
     static TERMS: RefCell<HashMap<(i64, String), Vec<Term>>> = RefCell::new(HashMap::new());
     static VALUES: RefCell<HashMap<&'static str, serde_json::Value>> = RefCell::new(HashMap::new());
     /// All meta of an object, by (meta type, id): one query answers every key asked for.
-    static META: RefCell<HashMap<(u8, i64), std::rc::Rc<Vec<(String, String)>>>> = RefCell::new(HashMap::new());
+    static META: RefCell<HashMap<(u8, i64), std::sync::Arc<Vec<(String, String)>>>> = RefCell::new(HashMap::new());
     /// Term lookups (by id, slug, taxonomy…), by their query and parameters.
     static TERM_QUERIES: RefCell<HashMap<String, Vec<Term>>> = RefCell::new(HashMap::new());
 }
 
 pub fn begin() {
+    BORROWED.with(|b| b.borrow_mut().take());
     clear_local();
     ACTIVE.with(|a| a.set(true));
 }
@@ -51,14 +127,14 @@ fn clear_local() {
 }
 
 /// All meta of one object, loaded once per request (None outside a request: no cache).
-pub fn meta(kind: u8, id: i64, load: impl FnOnce() -> Vec<(String, String)>) -> Option<std::rc::Rc<Vec<(String, String)>>> {
+pub fn meta(kind: u8, id: i64, load: impl FnOnce() -> Vec<(String, String)>) -> Option<std::sync::Arc<Vec<(String, String)>>> {
     if !active() {
         return None;
     }
     if let Some(hit) = META.with(|c| c.borrow().get(&(kind, id)).cloned()) {
         return Some(hit);
     }
-    let v = std::rc::Rc::new(load());
+    let v = std::sync::Arc::new(load());
     META.with(|c| {
         let mut c = c.borrow_mut();
         // A page touching thousands of objects keeps memory bounded.
@@ -83,7 +159,7 @@ pub fn meta_missing(kind: u8, ids: &[i64]) -> Vec<i64> {
 
 pub fn put_meta(kind: u8, id: i64, all: Vec<(String, String)>) {
     if active() {
-        META.with(|c| c.borrow_mut().insert((kind, id), std::rc::Rc::new(all)));
+        META.with(|c| c.borrow_mut().insert((kind, id), std::sync::Arc::new(all)));
     }
 }
 

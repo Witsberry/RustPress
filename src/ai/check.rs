@@ -279,6 +279,16 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             findings.push(f);
         }
     }
+    // A program started for every call: 10–50 ms each, on every page it hooks into.
+    if kind == "plugin" {
+        let m: serde_json::Value = std::fs::read_to_string(dir.join("plugin.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let rt = m["runtime"].as_str().unwrap_or("");
+        let entry = m["entry"].as_str().unwrap_or("");
+        let kept_running = entry.ends_with(".php") || entry.ends_with(".py");
+        if dir.join("plugin.json").is_file() && matches!(rt, "stdio" | "") && (!kept_running || m.get("command").is_some()) {
+            findings.push(Finding { severity: "medium", file: "plugin.json".into(), line: 0, message: "This plugin starts a new program for every call (10–50 ms each, on every page it hooks into). Use the sandboxed `js` or `wasm` runtime, a PHP or Python entry (kept running), or an `http` service; a per-call program only suits rare admin or scheduled work.".into() });
+        }
+    }
     // Sandboxed JavaScript plugins can only use the SDK.
     let manifest: serde_json::Value = std::fs::read_to_string(dir.join("plugin.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     if kind == "plugin" && manifest["runtime"] == "js" {

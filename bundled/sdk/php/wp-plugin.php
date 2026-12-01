@@ -887,7 +887,7 @@ function __wprs_host( $op ) {
 			CURLOPT_URL            => $url,
 			CURLOPT_POST           => true,
 			CURLOPT_POSTFIELDS     => json_encode( $op ),
-			CURLOPT_HTTPHEADER     => array( 'Content-Type: application/json', 'Authorization: Bearer ' . $token, 'Connection: keep-alive' ),
+			CURLOPT_HTTPHEADER     => array( 'Content-Type: application/json', 'Authorization: Bearer ' . $token, 'Connection: keep-alive', 'X-RP-Request: ' . preg_replace( '/[^A-Za-z0-9]/', '', (string) __wprs_ctx( 'request.id', '' ) ) ),
 			CURLOPT_RETURNTRANSFER => true,
 			CURLOPT_TIMEOUT        => 10,
 			CURLOPT_TCP_NODELAY    => true,
@@ -897,7 +897,7 @@ function __wprs_host( $op ) {
 	}
 	$ctx = stream_context_create( array( 'http' => array(
 		'method'        => 'POST',
-		'header'        => "Content-Type: application/json\r\nAuthorization: Bearer " . $token . "\r\n",
+		'header'        => "Content-Type: application/json\r\nAuthorization: Bearer " . $token . "\r\nX-RP-Request: " . preg_replace( '/[^A-Za-z0-9]/', '', (string) __wprs_ctx( 'request.id', '' ) ) . "\r\n",
 		'content'       => json_encode( $op ),
 		'timeout'       => 10,
 		'ignore_errors' => true,

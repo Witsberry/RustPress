@@ -82,7 +82,8 @@ module.exports = function createPlugin() {
     if (!base || !token) return null;
     const res = await fetch(base.replace(/\/$/, '') + '/rp/v1/host', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      // The visitor's request: the core shares that request's cache across our host calls.
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, 'X-RP-Request': String((ctx.request && ctx.request.id) || '').replace(/[^A-Za-z0-9]/g, '') },
       body: JSON.stringify(op),
     });
     return res.json();

@@ -39,6 +39,11 @@ thread_local! {
 /// ids are accepted (so nothing piles up under ids no request will collect).
 static LIVE: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
 
+/// Whether a request with this id is being answered now.
+pub fn is_live(id: &str) -> bool {
+    live(id)
+}
+
 fn live(id: &str) -> bool {
     LIVE.lock().contains(id)
 }
@@ -49,6 +54,7 @@ pub struct RequestGuard(String);
 impl Drop for RequestGuard {
     fn drop(&mut self) {
         LIVE.lock().remove(&self.0);
+        crate::reqcache::drop_parked(&self.0);
         PENDING.lock().remove(&self.0);
         REDIRECTS.lock().remove(&self.0);
         SESSIONS.lock().remove(&self.0);

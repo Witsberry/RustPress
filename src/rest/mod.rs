@@ -165,7 +165,14 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         }
         return r;
     }
+    // A host call made while a visitor's request is answered shares that request's cache.
+    if host_call {
+        crate::reqcache::borrow(req.header("x-rp-request"));
+    }
     let mut r = handle_inner(app, req);
+    if host_call {
+        crate::reqcache::give_back();
+    }
     for (k, v) in cors {
         r = r.header(&k, &v);
     }

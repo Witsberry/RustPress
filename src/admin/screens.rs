@@ -898,6 +898,9 @@ pub fn plugins(s: &Screen) -> Resp {
                 mem["limit_mb"]
             ));
         }
+        if crate::plugins::process::runs_per_call(&p) {
+            err.push_str("<div class=\"notice notice-warning\" style=\"margin:6px 0 0\"><p>Starts a new program on every call (often 10–50 ms each, on every page it hooks into). Faster: the sandboxed JavaScript or WebAssembly runtime, a PHP or Python plugin (kept running) or an HTTP service. Or limit it to the pages that need it (Where it runs).</p></div>");
+        }
         let rt = if p.manifest.runtime.is_empty() { "stdio".to_string() } else { p.manifest.runtime.clone() };
         rows.push_str(&format!(
             "<tr class=\"{}\" x-data=\"pluginRow('{slug}', {active_js}, '{tnonce}')\" :class=\"active ? 'active' : 'inactive'\" :aria-busy=\"busy\"><th class=\"check-column\"></th><td class=\"column-primary\" style=\"width:28%\"><strong>{}</strong><span class=\"plugin-runtime {rt}\">{rt}</span> <span class=\"plugin-runtime\" title=\"What this plugin may do through the site\" style=\"{perm_style}\">{perm}</span><div class=\"row-actions\" style=\"visibility:visible\">{}</div>{dep_note}<div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td><p style=\"margin:0 0 6px\">{}</p><div style=\"color:#646970\">Version {} | By {}{}</div>{err}</td></tr>",

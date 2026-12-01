@@ -195,7 +195,8 @@ def host(op):
         _Context._local.meta = {}
     url = urllib.parse.urlsplit(base.rstrip("/") + "/rp/v1/host")
     body = json.dumps(op).encode()
-    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token, "Connection": "keep-alive"}
+    rid = re.sub(r"[^A-Za-z0-9]", "", str((context.get("request") or {}).get("id") or ""))
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token, "Connection": "keep-alive", "X-RP-Request": rid}
     # One connection per thread, kept open between core calls (reopened once if it was closed).
     for attempt in (0, 1):
         conn = getattr(_Context._local, "conn", None)

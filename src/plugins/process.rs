@@ -124,6 +124,12 @@ pub fn php() -> String {
 /// so each call costs a request (a few ms) instead of starting PHP (tens to hundreds of ms).
 /// The command that keeps a Python plugin running as a small HTTP service (the SDK's run()
 /// serves when WP_RS_MODE is "http"), so a call doesn't start Python each time.
+/// A plugin that starts a new program for every call (10–50 ms each): not PHP or Python kept
+/// running, not an HTTP service, not the sandbox.
+pub fn runs_per_call(info: &PluginInfo) -> bool {
+    matches!(info.manifest.runtime.as_str(), "stdio" | "") && php_serve_command(info).is_none() && python_serve_command(info).is_none()
+}
+
 pub fn python_serve_command(info: &PluginInfo) -> Option<Vec<String>> {
     if info.manifest.command.is_some() || crate::config::env("RP_PHP_PER_CALL", "WP_RS_PHP_PER_CALL").is_some() {
         return None;
