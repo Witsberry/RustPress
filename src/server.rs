@@ -414,6 +414,7 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
     };
     let addr = listener.local_addr()?;
     crate::app::set_local_api(addr);
+    crate::app::set_served_at(addr);
     if let Some(port) = listen.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).filter(|p| *p != addr.port()) {
         // A local site moved to another port: link to where it is actually served (not saved).
         crate::app::set_port_override(port, addr.port());

@@ -496,6 +496,22 @@ impl App {
 }
 
 static LOCAL_API: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static SERVED_AT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The address `rp serve` actually listens on for the site (for proxy setup instructions).
+pub fn set_served_at(addr: std::net::SocketAddr) {
+    let ip = match addr.ip() {
+        std::net::IpAddr::V4(ip) if ip.is_unspecified() => "127.0.0.1".to_string(),
+        std::net::IpAddr::V6(ip) if ip.is_unspecified() => "[::1]".to_string(),
+        std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        std::net::IpAddr::V4(ip) => ip.to_string(),
+    };
+    let _ = SERVED_AT.set(format!("{ip}:{}", addr.port()));
+}
+
+pub fn served_at() -> Option<String> {
+    SERVED_AT.get().cloned()
+}
 
 /// Record the address this server listens on (see `plugin_api_base`).
 pub fn set_local_api(addr: std::net::SocketAddr) {
