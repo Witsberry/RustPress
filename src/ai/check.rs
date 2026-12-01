@@ -251,7 +251,17 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
     // Agents and MCP apps can only use what the plugin offers as AI tools (settings pages are
     // covered by the core). A plugin with features but no tools is invisible to them.
     if kind == "plugin" {
-        let all: String = files.iter().filter(|(rel, _)| !rel.contains("node_modules/") && !rel.contains("vendor/")).filter_map(|(rel, _)| std::fs::read_to_string(dir.join(rel)).ok()).collect();
+        // Source files only, each at most 1 MB, at most 8 MB in all.
+        let mut all = String::new();
+        for (rel, _) in files.iter().filter(|(rel, _)| !rel.contains("node_modules/") && !rel.contains("vendor/") && [".js", ".mjs", ".php", ".py", ".rs"].iter().any(|e| rel.ends_with(e))) {
+            if all.len() > 8 << 20 {
+                break;
+            }
+            if std::fs::metadata(dir.join(rel)).is_ok_and(|m| m.len() <= 1 << 20) {
+                all.push_str(&std::fs::read_to_string(dir.join(rel)).unwrap_or_default());
+                all.push('\n');
+            }
+        }
         if let Some(f) = ai_tools_missing(&all) {
             findings.push(f);
         }

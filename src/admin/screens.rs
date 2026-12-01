@@ -1161,7 +1161,18 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
             let now = util::now_local(app.gmt_offset());
             let date_radios: String = ["F j, Y", "Y-m-d", "m/d/Y", "d/m/Y"].iter().map(|f| format!("<label style=\"display:block\"><input type=\"radio\" name=\"date_format\" value=\"{f}\"{}> {} <code>{f}</code></label>", if app.opt("date_format") == *f { " checked" } else { "" }, util::php_date(f, &now))).collect();
             let time_radios: String = ["g:i a", "g:i A", "H:i"].iter().map(|f| format!("<label style=\"display:block\"><input type=\"radio\" name=\"time_format\" value=\"{f}\"{}> {} <code>{f}</code></label>", if app.opt("time_format") == *f { " checked" } else { "" }, util::php_date(f, &now))).collect();
-            let offsets: String = (-12..=14).map(|h| format!("<option value=\"{h}\"{}>UTC{}{h}</option>", if app.opt("gmt_offset") == h.to_string() { " selected" } else { "" }, if h >= 0 { "+" } else { "" })).collect();
+            // Whole and half hours, and the quarter hours in use (Nepal +5:45, Chatham +12:45…).
+            let cur_off = app.gmt_offset();
+            let offsets: String = (-48..=56)
+                .map(|q| q as f64 / 4.0)
+                .filter(|h| h.fract() == 0.0 || h.fract().abs() == 0.5 || [5.75, 8.75, 12.75].contains(h))
+                .map(|h| {
+                    let mins = (h.abs() * 60.0).round() as i64;
+                    let label = format!("UTC{}{}{}", if h < 0.0 { "-" } else { "+" }, mins / 60, if mins % 60 == 0 { String::new() } else { format!(":{:02}", mins % 60) });
+                    let value = if h.fract() == 0.0 { format!("{}", h as i64) } else { format!("{h}") };
+                    format!("<option value=\"{value}\"{}>{label}</option>", if (cur_off - h).abs() < 0.001 { " selected" } else { "" })
+                })
+                .collect();
             let days: String = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].iter().enumerate().map(|(i, d)| format!("<option value=\"{i}\"{}>{d}</option>", if app.opt("start_of_week") == i.to_string() { " selected" } else { "" })).collect();
             (
                 "General Settings",

@@ -13,6 +13,10 @@
 //! request `{"kind", "hook", "args", "context"}` → reply `{"result", "output", "error"}`.
 //! Kinds: describe, activate, deactivate, filter, action, shortcode, block, rest, admin_page.
 
+/// Turning plugins on or off, and following such changes made by other processes, one at a time
+/// (reentrant: activating a plugin may activate what it requires).
+static CHANGING: parking_lot::ReentrantMutex<()> = parking_lot::ReentrantMutex::new(());
+
 pub mod deps;
 pub mod files;
 pub mod installer;
@@ -551,6 +555,7 @@ impl PluginManager {
     /// Another process (`rp plugin activate`, an update, a second server) turned plugins on or
     /// off: load and unload them here to match `active_plugins`, without a restart.
     pub fn sync_active(&self, app: &App) {
+        let _turn = CHANGING.lock();
         app.reload_options();
         self.rediscover();
         let wanted = active_slugs(app);
@@ -601,6 +606,7 @@ impl PluginManager {
     }
 
     pub fn activate(&self, app: &App, slug: &str) -> Result<(), String> {
+        let _turn = CHANGING.lock();
         self.rediscover();
         if self.is_active(slug) {
             return Ok(());
@@ -629,6 +635,7 @@ impl PluginManager {
 
     /// deactivate_plugins()
     pub fn deactivate(&self, app: &App, slug: &str) {
+        let _turn = CHANGING.lock();
         self.rediscover();
         if self.is_active(slug) {
             let _ = self.call(app, slug, "deactivate", "", &[]);

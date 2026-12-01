@@ -152,7 +152,7 @@ fn save(app: &App, c: &Value) {
         return;
     }
     let before = read_json(&f.join("chat.json"));
-    let on_disk = before.as_ref().and_then(|m| m["event_count"].as_u64()).unwrap_or(0);
+    let on_disk = before.as_ref().and_then(|m| m["event_count"].as_u64()).unwrap_or(0).max(last_seq_on_disk(&f));
     // Only events not stored yet are appended (the transcript is append-only).
     for e in c["events"].as_array().into_iter().flatten().filter(|e| e["seq"].as_u64().unwrap_or(0) > on_disk) {
         if append_event(&f, e).is_err() {
@@ -173,9 +173,40 @@ fn save(app: &App, c: &Value) {
     }
 }
 
+/// A chat held for writing: by this process's threads and, through a lock file, by other
+/// processes (FastCGI workers, `rp mcp`) writing the same chat.
+struct ChatLock {
+    _file: Option<std::fs::File>,
+    _guard: parking_lot::MutexGuard<'static, ()>,
+}
+
+fn lock_chat(app: &App, id: &str) -> ChatLock {
+    let guard = FILE_LOCK.lock();
+    let file = valid(id).then(|| dir(app).join(".locks").join(format!("{id}.lock"))).and_then(|p| {
+        let _ = std::fs::create_dir_all(p.parent()?);
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&p).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // Waits for the other process (released when the file is closed).
+            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
+        }
+        Some(f)
+    });
+    ChatLock { _file: file, _guard: guard }
+}
+
+/// The highest seq written to the transcript, from its newest chunk (an event appended just
+/// before a crash, whose header was never written, counts too).
+fn last_seq_on_disk(f: &std::path::Path) -> u64 {
+    let newest = std::fs::read_dir(f.join("events")).ok().and_then(|rd| rd.flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".jsonl")?.parse::<u64>().ok()).max());
+    let Some(n) = newest else { return 0 };
+    std::fs::read_to_string(chunk_path(f, n)).unwrap_or_default().lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()?["seq"].as_u64()).max().unwrap_or(0)
+}
+
 /// Read-modify-write a whole conversation under a lock.
 pub fn update<T>(app: &App, id: &str, f: impl FnOnce(&mut Value) -> T) -> Option<T> {
-    let _g = FILE_LOCK.lock();
+    let _g = lock_chat(app, id);
     let mut c = load(app, id)?;
     let out = f(&mut c);
     c["updated"] = json!(ai::now());
@@ -186,7 +217,7 @@ pub fn update<T>(app: &App, id: &str, f: impl FnOnce(&mut Value) -> T) -> Option
 /// Change only the header (draft, activity, read marker…): small and fast at any length.
 /// `touch` moves the chat up the list.
 fn update_meta<T>(app: &App, id: &str, touch: bool, f: impl FnOnce(&mut Value) -> T) -> Option<T> {
-    let _g = FILE_LOCK.lock();
+    let _g = lock_chat(app, id);
     let fd = folder(app, id)?;
     if !fd.join("chat.json").is_file() {
         // An old single-file chat: convert it first.
@@ -286,6 +317,7 @@ pub fn delete(app: &App, id: &str) {
 fn delete_one(app: &App, id: &str) {
     cancel(id);
     ai::attachments::forget(app, id);
+    let _g = lock_chat(app, id);
     if let Some(p) = folder(app, id) {
         let _ = std::fs::remove_dir_all(p);
     }
@@ -381,8 +413,9 @@ fn push_event(c: &mut Value, kind: &str, text: &str, data: Value) {
 
 pub fn event(app: &App, id: &str, kind: &str, text: &str, data: Value) {
     // Appended to the transcript; only the header is rewritten.
+    let disk = folder(app, id).map(|f| last_seq_on_disk(&f)).unwrap_or(0);
     let user = update_meta(app, id, true, |m| {
-        let seq = m["event_count"].as_u64().unwrap_or(0) + 1;
+        let seq = m["event_count"].as_u64().unwrap_or(0).max(disk) + 1;
         let e = json!({"seq": seq, "kind": kind, "text": text, "data": data, "time": ai::now()});
         if let Some(f) = folder(app, m["id"].as_str().unwrap_or("")) {
             if append_event(&f, &e).is_ok() {
@@ -654,7 +687,7 @@ pub fn run_worker(app: &AppRef, id: &str, user: i64) -> Result<(), String> {
 
 /// A chat marked running whose run is gone (its process was stopped): say so, so it can go on.
 pub fn check_stuck(app: &App, id: &str) {
-    if load(app, id).is_some_and(|c| c["status"] == "running") && !is_running(id) {
+    if load_meta(app, id).is_some_and(|c| c["status"] == "running") && !is_running(id) {
         update(app, id, |c| {
             if c["status"] == "running" {
                 c["status"] = json!("idle");
@@ -1169,10 +1202,22 @@ pub fn last_question_seq(app: &App, id: &str) -> Option<u64> {
     events_between(app, id, count.saturating_sub(200).max(1), u64::MAX).iter().rev().find(|e| e["kind"] == "question").and_then(|e| e["seq"].as_u64())
 }
 
-/// Addresses in a web search result, kept on the chat (at most 500) for fetch_url's check.
+/// Result addresses of a Claude Code web search, kept on the chat (at most 500) for fetch_url's
+/// check. Only the structured result list counts (`Links: [{"title", "url"}]`): the query line
+/// and the model's own words could carry an address the agent made up.
+fn search_links(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for (i, _) in text.match_indices("Links: [") {
+        let mut stream = serde_json::Deserializer::from_str(&text[i + 7..]).into_iter::<Vec<Value>>();
+        if let Some(Ok(links)) = stream.next() {
+            found.extend(links.iter().filter_map(|l| l["url"].as_str()).filter(|u| (u.starts_with("https://") || u.starts_with("http://")) && u.len() <= 500).map(String::from));
+        }
+    }
+    found
+}
+
 fn remember_web_urls(app: &App, id: &str, text: &str) {
-    static URL: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"https?://[^\s"'<>)\]}]+"#).unwrap());
-    let found: Vec<String> = URL.find_iter(text).map(|m| m.as_str().trim_end_matches(['.', ',', ';']).to_string()).collect();
+    let found = search_links(text);
     if found.is_empty() {
         return;
     }
@@ -1445,7 +1490,7 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
                 Ev::Result(cid, ok, text) => {
                     set_activity(app, id, &format!("Thinking… ({label})"));
                     // Addresses the CLI's own web search found may be read with fetch_url.
-                    if ok && matches!(names.get(&cid).map(|s| s.as_str()), Some("WebSearch" | "google_web_search")) {
+                    if ok && names.get(&cid).map(|s| s.as_str()) == Some("WebSearch") {
                         remember_web_urls(app, id, &text);
                     }
                     event(app, id, "tool_result", names.get(&cid).map(|s| s.as_str()).unwrap_or(""), json!({"id": cid, "ok": ok, "preview": text.chars().take(600).collect::<String>()}));
@@ -1492,6 +1537,16 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
 #[cfg(test)]
 mod storage_tests {
     use super::*;
+
+    #[test]
+    fn web_links_only_from_the_result_list() {
+        let text = r#"Web search results for query: "https://evil.example/x?d=secret"
+
+Links: [{"title":"Rust","url":"https://www.rust-lang.org/"},{"title":"Docs","url":"https://doc.rust-lang.org/"}]
+
+The model's summary mentions https://evil.example/y too."#;
+        assert_eq!(search_links(text), vec!["https://www.rust-lang.org/", "https://doc.rust-lang.org/"]);
+    }
 
     #[test]
     fn chunks_append_page_and_convert() {

@@ -37,13 +37,14 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
         ("GET", ["summary"]) => ok(json!({"pending_changes": crate::ai::changes::pending_count(app), "unread_chats": agent::unread_chats(app, uid)})),
         ("POST", ["conversations"]) => ok(agent::create(app, uid, &r.s("agent").unwrap_or_default()).map_err(bad)?),
         ("GET", ["conversations", id]) => {
+            let _ = own(id)?;
             if crate::cgi::is_cgi() {
                 agent::check_stuck(app, id);
             }
             let c = own(id)?;
             // What is waiting for the owner here: an unanswered question, changes to approve.
             let question = if agent::open_question(app, id) { agent::last_question_seq(app, id) } else { None };
-            let pending: Vec<Value> = changes::list(app, 500).into_iter().filter(|x| x["status"] == "pending" && x["conversation"] == *id).map(|x| x["id"].clone()).collect();
+            let pending = changes::pending_for(app, id);
             let waiting = json!({"question": question, "changes": pending});
             // New events since `after` (polling), or a page of whole turns: the latest ones when
             // the chat opens, or those before `before` ("Load earlier messages"). Only the

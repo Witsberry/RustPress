@@ -83,6 +83,10 @@ pub fn summaries(dir: &std::path::Path, summarise: fn(&Value) -> Value) -> Vec<V
     for e in rd.flatten() {
         // A file, or a folder whose header is chat.json (chats stored in chunks).
         let p = if e.file_type().is_ok_and(|t| t.is_dir()) { e.path().join("chat.json") } else { e.path() };
+        // An old single-file copy next to its converted folder: the folder wins.
+        if p.extension().is_some_and(|x| x == "json") && e.path().with_extension("").join("chat.json").is_file() && !e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
         if p.extension().is_none_or(|x| x != "json") {
             continue;
         }

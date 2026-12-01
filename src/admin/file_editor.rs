@@ -24,7 +24,23 @@ fn validate(app: &crate::app::App, path: &Path, text: &str, kind: &str) -> Resul
     let tmp_check = |args: &[&str], bin: &str, suffix: &str| -> Result<(), String> {
         let tmp = crate::ai::ai_dir(app).join("tmp").join(format!("check-{}{suffix}", crate::util::random_token(8)));
         crate::ai::write_atomic(&tmp, text.as_bytes())?;
-        let out = std::process::Command::new(bin).args(args).arg(&tmp).output();
+        // Run in the temp folder with a time limit; a checker that hangs doesn't hold the request.
+        let out = (|| -> Option<std::process::Output> {
+            let mut child = std::process::Command::new(bin).args(args).arg(&tmp).current_dir(tmp.parent()?).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().ok()?;
+            let start = std::time::Instant::now();
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => return child.wait_with_output().ok(),
+                    Ok(None) if start.elapsed() < std::time::Duration::from_secs(10) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return None;
+                    }
+                }
+            }
+        })()
+        .ok_or(());
         let _ = std::fs::remove_file(&tmp);
         match out {
             Ok(o) if !o.status.success() => {
@@ -37,7 +53,8 @@ fn validate(app: &crate::app::App, path: &Path, text: &str, kind: &str) -> Resul
     match ext.as_str() {
         "php" => tmp_check(&["-l"], &crate::plugins::process::php(), ".php"),
         "js" | "mjs" => tmp_check(&["--check"], "node", ".js"),
-        "py" => tmp_check(&["-c", "import ast,sys\ntry:\n ast.parse(open(sys.argv[1],encoding='utf-8').read())\nexcept SyntaxError as e:\n print(f'{e.msg} on line {e.lineno}');sys.exit(1)"], "python3", ".py"),
+        // -I: isolated (no current folder or user site packages on the import path).
+        "py" => tmp_check(&["-I", "-c", "import ast,sys\ntry:\n ast.parse(open(sys.argv[1],encoding='utf-8').read())\nexcept SyntaxError as e:\n print(f'{e.msg} on line {e.lineno}');sys.exit(1)\nexcept Exception as e:\n print(f'Could not be read as Python: {type(e).__name__}');sys.exit(1)"], "python3", ".py"),
         "json" => serde_json::from_str::<serde_json::Value>(text).map(|_| ()).map_err(|e| format!("Invalid JSON: {e}")),
         "html" if kind == "theme" => {
             let mut env = minijinja::Environment::new();

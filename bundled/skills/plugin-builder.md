@@ -40,6 +40,19 @@ description: How to build RustPress plugins the right way, in any language: ask 
   handful of queries, uncached. Slower: find the cause (a query per item, a missing index, work on
   every request, outside calls without a timeout or cache), fix it, propose the update and time it
   again. Report the numbers to the owner.
+- **Few host calls per request.** Every option, query, cache or REST call from the plugin is a
+  round trip to the core. Count them for the busiest actions (add to cart, a list page) and cut:
+  - one query for a list (`queryPosts` with meta and tax queries), never one call per item; ask
+    for many media items, terms or options at once;
+  - a memo for the current request, keyed by `rp.request().id` and replaced when the id changes
+    (at most one request's data, so it never grows);
+  - things that rarely change (page links, image addresses, settings-derived values) in the
+    object cache (`wp.cache.set(key, value, {group, ttl})`, `wp_cache_set`), cached empty answers
+    too, and the group emptied when its source changes (`rp_settings_saved`, save hooks).
+- **Time POST and AJAX actions too.** `time_request` does GET only; for an add-to-cart or a form,
+  the owner's browser shows the core's `Server-Timing` header (database queries and total time) on
+  every response to an administrator (DevTools › Network › Timing). Ask the owner for those numbers
+  or log your own timings, and say plainly what you did not measure.
 - **AI tools:** agents should be able to do what the owner can do with the plugin. Settings made
   with `addSettingsPage` are covered already (`get_settings` / `propose_settings`). For the rest
   (create products, log leads, run a report, send a test email), add AI tools; load the ai-tools

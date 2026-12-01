@@ -19,7 +19,7 @@ pub fn tools() -> Vec<Tool> {
         Tool { name: "get_theme_options", ability: "site", risk: "read", description: "The active theme's options (Appearance › Theme Options): every field with its type, choices, sub-fields and current value.", schema: || obj(json!({}), &[]) },
         Tool { name: "propose_theme_options", ability: "content", risk: "ask", description: "Propose new values for the active theme's options (only the ids you give change). Value shapes: text/textarea/richtext/url/color/select as strings, number, toggle true/false, image/file/page/post as an ID, link as {text, target: \"post:12\"|\"term:5\"|\"media:7\"|\"home\"|\"custom\", url, new_tab}, repeater as a list of objects (the whole list). The owner approves; it can be rolled back.", schema: || obj(json!({"values": {"type": "object"}, "reason": {"type": "string"}}), &["values", "reason"]) },
         Tool { name: "list_menus", ability: "site", risk: "read", description: "Navigation menus: each menu's items (title, what they link to, nesting) and the theme's menu locations with the menu shown at each.", schema: || obj(json!({}), &[]) },
-        Tool { name: "propose_menu", ability: "content", risk: "ask", description: "Propose a menu: replace a menu's items, rename it, create a new one (no `menu`), and/or show it at theme locations. Items in display order: {title, type: \"page\"|\"post\"|any post type|\"category\"|any taxonomy|\"custom\", id (for content and terms), url (custom), parent (1-based position of an EARLIER item in this list, for a submenu), new_tab}. An empty title uses the linked item's own. Leaving out `items` keeps them.", schema: || obj(json!({"menu": {"type": "integer", "description": "Menu id; omit to create a menu"}, "name": {"type": "string"}, "items": {"type": "array", "items": {"type": "object", "properties": {"title": {"type": "string"}, "type": {"type": "string"}, "id": {"type": "integer"}, "url": {"type": "string"}, "parent": {"type": "integer"}, "new_tab": {"type": "boolean"}}, "required": ["type"]}}, "locations": {"type": "array", "items": {"type": "string"}, "description": "Theme locations to show this menu at (from list_menus)"}, "reason": {"type": "string"}}), &["reason"]) },
+        Tool { name: "propose_menu", ability: "content", risk: "ask", description: "Propose a menu: replace a menu's items, rename it, create a new one (no `menu`), and/or show it at theme locations. Items in display order: {title, type: \"page\"|\"post\"|any post type|\"category\"|any taxonomy|\"custom\", id (for content and terms), url (custom), parent (1-based position of an EARLIER item in this list, for a submenu), new_tab}. An empty title uses the linked item's own. Leaving out `items` keeps them.", schema: || obj(json!({"menu": {"type": "integer", "description": "Menu id; omit to create a menu"}, "name": {"type": "string"}, "items": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "integer", "description": "An existing item's id (from list_menus) to keep it and its extras"}, "title": {"type": "string"}, "type": {"type": "string"}, "id": {"type": "integer"}, "url": {"type": "string"}, "parent": {"type": "integer"}, "new_tab": {"type": "boolean"}}, "required": ["type"]}}, "locations": {"type": "array", "items": {"type": "string"}, "description": "Theme locations to show this menu at (from list_menus)"}, "reason": {"type": "string"}}), &["reason"]) },
         Tool { name: "list_terms", ability: "site", risk: "read", description: "Categories, tags or another taxonomy's terms (id, name, slug, parent, how many items use it). Without `taxonomy` it also lists the taxonomies.", schema: || obj(json!({"taxonomy": {"type": "string", "description": "default category"}, "search": {"type": "string"}}), &[]) },
         Tool { name: "propose_term", ability: "content", risk: "ask", description: "Propose creating, changing (name, slug, description, parent) or deleting a category, tag or other term. Deleting removes it from its items (rolling back restores both).", schema: || obj(json!({"action": {"type": "string", "enum": ["create", "update", "delete"]}, "taxonomy": {"type": "string", "description": "default category"}, "id": {"type": "integer", "description": "for update and delete"}, "name": {"type": "string"}, "slug": {"type": "string"}, "description": {"type": "string"}, "parent": {"type": "integer"}, "reason": {"type": "string"}}), &["action", "reason"]) },
         Tool { name: "time_request", ability: "site", risk: "read", description: "Time a page or REST route of this site as a visitor would get it (not signed in, page cache bypassed): status, size, time per run, database queries and their time. Use it on every page and route you add or change (after it is installed) and on the pages a theme renders; slow results (over 200 ms, or many queries) need fixing before you finish. GET only.", schema: || obj(json!({"path": {"type": "string", "description": "e.g. /shop/, /product/sample/, /rp-json/myplugin/v1/items?per_page=20"}, "runs": {"type": "integer", "description": "1 to 5, default 3"}}), &["path"]) },
@@ -42,6 +42,8 @@ enum K {
     Page,
     Image,
     Category,
+    /// Hours from UTC, -12 to 14, in quarter hours.
+    Offset,
 }
 
 const CORE: &[(&str, &str, &str, K)] = &[
@@ -49,7 +51,7 @@ const CORE: &[(&str, &str, &str, K)] = &[
     ("general", "blogdescription", "Tagline", K::Text(300)),
     ("general", "site_icon", "Site icon (image ID, square, 512px+; 0 for none)", K::Image),
     ("general", "site_logo", "Site logo (image ID; 0 for none)", K::Image),
-    ("general", "gmt_offset", "Timezone offset from UTC in hours", K::Int(-12, 14)),
+    ("general", "gmt_offset", "Timezone offset from UTC in hours (quarter hours allowed, e.g. 5.5)", K::Offset),
     ("general", "date_format", "Date format (PHP style, e.g. F j, Y)", K::Text(30)),
     ("general", "time_format", "Time format (e.g. g:i a, H:i)", K::Text(30)),
     ("general", "start_of_week", "Week starts on (0 Sunday … 6 Saturday)", K::Int(0, 6)),
@@ -141,6 +143,13 @@ fn clean_core(app: &App, key: &str, kind: K, v: &Value) -> Result<String, String
             }
             Ok(n.to_string())
         }
+        K::Offset => {
+            let n: f64 = s.parse().map_err(|_| format!("{key} is a number of hours, e.g. 5.5"))?;
+            if !(-12.0..=14.0).contains(&n) || (n * 4.0).fract() != 0.0 {
+                return Err(format!("{key} must be between -12 and 14, in quarter hours"));
+            }
+            Ok(if n.fract() == 0.0 { format!("{}", n as i64) } else { format!("{n}") })
+        }
         K::Category => {
             let n = int()?;
             app.get_term_in(n, "category").ok_or(format!("{key}: no category #{n}"))?;
@@ -158,14 +167,30 @@ fn kind_hint(k: K) -> String {
         K::Page => "page ID".into(),
         K::Image => "image ID".into(),
         K::Category => "category ID".into(),
+        K::Offset => "hours -12..14, quarter hours".into(),
     }
 }
 
 // ---------------------------------------------------------------- plugin settings pages
 
+/// A field that likely holds a secret, by its key and label: never shown to agents or changed by
+/// them. Generous on purpose (a few false alarms are fine; a leaked key is not).
+fn secretish(key: &str, label: &str) -> bool {
+    let l = format!("{key} {label}").to_ascii_lowercase();
+    let words: Vec<&str> = l.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let public = words.iter().any(|w| ["publishable", "public", "site", "sitekey"].contains(w));
+    ["secret", "token", "password", "passwd", "passphrase", "apikey", "private", "webhook", "credential", "dsn", "bearer", "signing", "license", "licence"].iter().any(|w| l.contains(w))
+        || words.iter().any(|w| ["pass", "pwd", "auth", "hook"].contains(w))
+        || (!public && words.iter().any(|w| *w == "key" || (w.ends_with("key") && w.len() > 3)))
+}
+
 fn secret_like(f: &crate::fields::Field) -> bool {
-    let l = format!("{} {}", f.key, f.label).to_ascii_lowercase();
-    ["secret", "token", "password", "passwd", "api_key", "apikey", "api key", "private", "webhook", "license key", "licence key"].iter().any(|w| l.contains(w))
+    secretish(&f.key, &f.label) || f.fields.iter().any(secret_like)
+}
+
+/// The same for a theme option (and its repeater sub-fields).
+fn secret_opt(f: &Value) -> bool {
+    secretish(f["id"].as_str().unwrap_or(""), f["label"].as_str().unwrap_or("")) || f["fields"].as_array().into_iter().flatten().any(secret_opt)
 }
 
 fn settings_pages(app: &App) -> Vec<crate::app::AdminPage> {
@@ -291,10 +316,12 @@ fn describe_item(it: &crate::menus::MenuItem, pos: &[(i64, usize)]) -> String {
         _ => format!("custom {}", it.url),
     };
     let parent = pos.iter().find(|(id, _)| *id == it.parent).map(|(_, p)| format!(" under item {p}")).unwrap_or_default();
-    format!("“{}” → {what}{parent}{}", it.label, if it.target == "_blank" { " (new tab)" } else { "" })
+    format!("“{}” → {what}{parent}{}{}", it.label, if it.target == "_blank" { " (new tab)" } else { "" }, if it.id > 0 { format!(" [item {}]", it.id) } else { String::new() })
 }
 
-fn items_from_args(app: &App, list: &[Value]) -> Result<Vec<crate::menus::MenuItem>, String> {
+fn items_from_args(app: &App, menu: i64, list: &[Value]) -> Result<Vec<crate::menus::MenuItem>, String> {
+    // Existing items named by `item` keep their id and extras (CSS classes, plugin data).
+    let existing = if menu > 0 { crate::menus::items(app, menu) } else { vec![] };
     if list.len() > 200 {
         return Err("At most 200 menu items.".into());
     }
@@ -305,6 +332,13 @@ fn items_from_args(app: &App, list: &[Value]) -> Result<Vec<crate::menus::MenuIt
         let id = v["id"].as_i64().unwrap_or(0);
         let title = crate::util::strip_tags(v["title"].as_str().unwrap_or("")).trim().to_string();
         let mut it = crate::menus::MenuItem { id: -(n as i64), title: title.clone(), target: if crate::util::truthy(&v["new_tab"]) { "_blank".into() } else { String::new() }, ..Default::default() };
+        if let Some(old) = v["item"].as_i64().and_then(|i| existing.iter().find(|e| e.id == i)) {
+            if out.iter().any(|o: &crate::menus::MenuItem| o.id == old.id) {
+                return Err(format!("Item {n}: item {} is listed twice.", old.id));
+            }
+            it.id = old.id;
+            it.classes = old.classes.clone();
+        }
         if ty == "custom" {
             let url = v["url"].as_str().unwrap_or("").trim();
             let clean = crate::util::esc_url_raw(url);
@@ -337,7 +371,7 @@ fn items_from_args(app: &App, list: &[Value]) -> Result<Vec<crate::menus::MenuIt
             if p as usize >= n {
                 return Err(format!("Item {n}: parent must be an earlier item's position."));
             }
-            it.parent = -p;
+            it.parent = out[(p - 1) as usize].id;
         }
         out.push(it);
     }
@@ -450,6 +484,7 @@ fn propose_settings(app: &App, rc: &RunCtx, args: &Value) -> Result<String, Stri
     if changed.is_empty() {
         return Ok("Nothing would change: those settings already have these values.".into());
     }
+    reviewable(&changed)?;
     let summary = format!("Change {title}: {}", changed.keys().cloned().collect::<Vec<_>>().join(", "));
     let c = changes::propose(app, "settings", json!({"page": page, "values": changed}), summary, &a_str(args, "reason"), &rc.conversation, &rc.agent, rc.user)?;
     Ok(pending_msg(&c))
@@ -472,6 +507,7 @@ fn get_theme_options(app: &App) -> Result<String, String> {
                 line.push_str(&format!(" rows of {{{}}}", sub.iter().map(|s| format!("{}: {}", s["id"].as_str().unwrap_or(""), s["type"].as_str().unwrap_or("text"))).collect::<Vec<_>>().join(", ")));
             }
             match stored.get(id) {
+                _ if secret_opt(f) => line.push_str(if stored.get(id).is_some_and(|v| !empty(v)) { " = (set, hidden)" } else { " = (not set)" }),
                 Some(v) => line.push_str(&format!(" = {}", clip(&v.to_string(), 400))),
                 None => line.push_str(&format!(" = (default {})", clip(&f["default"].to_string(), 200))),
             }
@@ -490,6 +526,9 @@ fn propose_theme_options(app: &App, rc: &RunCtx, args: &Value) -> Result<String,
     let mut form = Vec::new();
     for (k, v) in &values {
         let f = fields.iter().find(|f| f["id"] == k.as_str()).ok_or_else(|| format!("“{k}” isn't an option of this theme (see get_theme_options)."))?;
+        if secret_opt(f) {
+            return Err(format!("“{k}” looks like a secret: the owner enters it in Theme Options themselves."));
+        }
         flatten_opt(f, v, &format!("opt[{k}]"), &mut form);
     }
     let read = crate::theme_options::from_form(app, &schema, &crate::http::Params(form));
@@ -511,6 +550,7 @@ fn propose_theme_options(app: &App, rc: &RunCtx, args: &Value) -> Result<String,
     if changed.is_empty() {
         return Ok("Nothing would change: the options already have these values.".into());
     }
+    reviewable(&changed)?;
     let summary = format!("Theme options of {}: {}", theme.name, changed.keys().cloned().collect::<Vec<_>>().join(", "));
     let c = changes::propose(app, "theme_options", json!({"theme": theme.slug, "values": changed}), summary, &a_str(args, "reason"), &rc.conversation, &rc.agent, rc.user)?;
     Ok(pending_msg(&c))
@@ -547,7 +587,7 @@ fn propose_menu(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> 
         return Err("Give `menu` (an id) to change a menu, or `name` to create one.".into());
     }
     let items = match args["items"].as_array() {
-        Some(list) => Some(items_from_args(app, list)?),
+        Some(list) => Some(items_from_args(app, menu, list)?),
         None => None,
     };
     let locs: Vec<String> = args["locations"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
@@ -684,7 +724,10 @@ fn propose_comments(app: &App, rc: &RunCtx, args: &Value) -> Result<String, Stri
     if !["approve", "hold", "spam", "trash"].contains(&action.as_str()) {
         return Err("action is approve, hold, spam or trash.".into());
     }
-    let ids: Vec<i64> = args["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_i64()).take(100).collect();
+    let mut ids: Vec<i64> = args["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_i64()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.truncate(100);
     let found: Vec<i64> = ids.iter().copied().filter(|id| app.get_comment(*id).is_some()).collect();
     if found.is_empty() {
         return Err("None of those comments exist (see list_comments).".into());
@@ -696,19 +739,41 @@ fn propose_comments(app: &App, rc: &RunCtx, args: &Value) -> Result<String, Stri
 
 // ---------------------------------------------------------------- diff, apply, undo
 
+/// A value as diff lines, each starting with `sign` (a value can't fake other lines).
+fn marked(sign: char, text: &str) -> String {
+    if text.is_empty() {
+        return format!("{sign} (empty)\n");
+    }
+    text.lines().map(|l| format!("{sign} {l}\n")).collect()
+}
+
+/// Proposals too long for the owner to read are refused, as for tool calls.
+fn reviewable(values: &Map<String, Value>) -> Result<(), String> {
+    let size: usize = values.values().map(|v| v.as_str().map(|s| s.len()).unwrap_or_else(|| v.to_string().len())).sum();
+    if size > 100_000 {
+        return Err("Those values are too long for the owner to review (over 100,000 characters); change less at once.".into());
+    }
+    Ok(())
+}
+
 /// What the owner sees before approving.
 pub fn diff(app: &App, kind: &str, a: &Value) -> Option<String> {
     let mut d = String::new();
     match kind {
+        // Whole values, every line marked, so what is approved is exactly what is shown.
         "settings" => {
             for (k, v) in a["values"].as_object()? {
-                d.push_str(&format!("{k}:\n- {}\n+ {}\n", clip(&app.opt(k), 500), clip(v.as_str().unwrap_or(""), 500)));
+                d.push_str(&format!("{k}:\n{}{}", marked('-', &app.opt(k)), marked('+', v.as_str().unwrap_or(""))));
             }
         }
         "theme_options" => {
             let stored = crate::theme_options::stored(app, a["theme"].as_str().unwrap_or(""));
+            let show = |v: &Value| match v {
+                Value::String(s) => s.clone(),
+                other => serde_json::to_string_pretty(other).unwrap_or_default(),
+            };
             for (k, v) in a["values"].as_object()? {
-                d.push_str(&format!("{k}:\n- {}\n+ {}\n", stored.get(k).map(|x| clip(&x.to_string(), 500)).unwrap_or_else(|| "(default)".into()), clip(&v.to_string(), 500)));
+                d.push_str(&format!("{k}:\n{}{}", marked('-', &stored.get(k).map(show).unwrap_or_else(|| "(default)".into())), marked('+', &show(v))));
             }
         }
         "menu" => {
@@ -779,6 +844,9 @@ pub fn apply(app: &App, c: &Value) -> Option<Result<(String, Value), String>> {
             let action = a["action"].as_str().unwrap_or("hold");
             let mut prev = Map::new();
             for id in a["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_i64()) {
+                if prev.contains_key(&id.to_string()) {
+                    continue;
+                }
                 if let Some(cm) = app.get_comment(id) {
                     prev.insert(id.to_string(), json!(cm.approved));
                     app.set_comment_status(id, action);
@@ -864,11 +932,16 @@ fn apply_term(app: &App, a: &Value) -> Result<(String, Value), String> {
         }
         "delete" => {
             let t = app.get_term_in(id, tax).ok_or("That term no longer exists.")?;
-            // Which items had it, so a rollback can put it back on them.
-            let q = crate::posts::PostQuery { post_type: vec!["any".into()], status: vec!["any".into()], tax: vec![vec![t.term_taxonomy_id]], per_page: 5000, ..Default::default() };
-            let objects: Vec<i64> = app.query_posts(&q).0.iter().map(|p| p.id).collect();
+            // Everything deleting changes, so a rollback can put it all back: every item that had
+            // the term (menus and drafts too), the child terms moved up, its meta, and, for
+            // categories, the items that will get the default category instead.
+            use crate::db::Val;
+            let objects: Vec<i64> = app.db.col_i64("SELECT object_id FROM {term_relationships} WHERE term_taxonomy_id = ?", &[Val::Int(t.term_taxonomy_id)]);
+            let children: Vec<i64> = app.db.col_i64("SELECT term_id FROM {term_taxonomy} WHERE parent = ? AND taxonomy = ?", &[Val::Int(id), Val::Text(tax.to_string())]);
+            let meta: Vec<Value> = app.db.get_all_meta(crate::db::MetaType::Term, id).into_iter().map(|(k, v)| json!([k, v])).collect();
+            let only_this: Vec<i64> = if tax == "category" { objects.iter().copied().filter(|o| app.object_terms(*o, "category").len() == 1).collect() } else { vec![] };
             app.delete_term(id, tax)?;
-            Ok((format!("Deleted {tax} “{}”.", t.name), json!({"prev": {"name": t.name, "slug": t.slug, "description": t.description, "parent": t.parent}, "objects": objects})))
+            Ok((format!("Deleted {tax} “{}”.", t.name), json!({"prev": {"name": t.name, "slug": t.slug, "description": t.description, "parent": t.parent}, "objects": objects, "children": children, "meta": meta, "got_default": only_this})))
         }
         _ => Err("Unknown action.".into()),
     }
@@ -931,15 +1004,35 @@ pub fn undo(app: &App, c: &Value, undo: &Value) -> Option<Result<String, String>
                     Ok("Restored the term.".into())
                 }
                 _ => {
-                    let t = app.insert_term(p["name"].as_str().unwrap_or(""), tax, p["slug"].as_str().unwrap_or(""), p["description"].as_str().unwrap_or(""), p["parent"].as_i64().unwrap_or(0))?;
+                    use crate::db::Val;
+                    let old_id = a["id"].as_i64().unwrap_or(0);
+                    // The same term id when it is free, so menus and links to it work again.
+                    let slug = p["slug"].as_str().unwrap_or("").to_string();
+                    let free = old_id > 0 && !slug.is_empty() && app.db.query_i64("SELECT COUNT(*) FROM {terms} WHERE term_id = ?", &[Val::Int(old_id)]) == 0 && app.get_term_by("slug", &slug, tax).is_none();
+                    let term_id = if free {
+                        app.db.execute("INSERT INTO {terms} (term_id, name, slug, term_group) VALUES (?, ?, ?, 0)", &[Val::Int(old_id), Val::Text(p["name"].as_str().unwrap_or("").into()), Val::Text(slug.clone())])?;
+                        app.db.execute("INSERT INTO {term_taxonomy} (term_id, taxonomy, description, parent, count) VALUES (?, ?, ?, ?, 0)", &[Val::Int(old_id), Val::Text(tax.into()), Val::Text(p["description"].as_str().unwrap_or("").into()), Val::Int(p["parent"].as_i64().unwrap_or(0))])?;
+                        old_id
+                    } else {
+                        app.insert_term(p["name"].as_str().unwrap_or(""), tax, &slug, p["description"].as_str().unwrap_or(""), p["parent"].as_i64().unwrap_or(0))?.term_id
+                    };
+                    for c in undo["children"].as_array().into_iter().flatten().filter_map(|v| v.as_i64()) {
+                        let _ = app.db.execute("UPDATE {term_taxonomy} SET parent = ? WHERE term_id = ? AND taxonomy = ?", &[Val::Int(term_id), Val::Int(c), Val::Text(tax.into())]);
+                    }
+                    for m in undo["meta"].as_array().into_iter().flatten() {
+                        app.db.update_meta(crate::db::MetaType::Term, term_id, m[0].as_str().unwrap_or(""), m[1].as_str().unwrap_or(""));
+                    }
+                    let default = app.opt_i64("default_category", 1);
+                    let got_default: Vec<i64> = undo["got_default"].as_array().into_iter().flatten().filter_map(|v| v.as_i64()).collect();
                     let mut n = 0;
                     for obj in undo["objects"].as_array().into_iter().flatten().filter_map(|v| v.as_i64()) {
-                        let mut ids: Vec<i64> = app.object_terms(obj, tax).iter().map(|x| x.term_id).collect();
-                        ids.push(t.term_id);
+                        let mut ids: Vec<i64> = app.object_terms(obj, tax).iter().map(|x| x.term_id).filter(|t| !(got_default.contains(&obj) && *t == default)).collect();
+                        ids.push(term_id);
                         app.set_object_terms(obj, tax, &ids);
                         n += 1;
                     }
-                    Ok(format!("Recreated the term (#{}) on {n} item(s).", t.term_id))
+                    crate::pagecache::content_changed_by("terms");
+                    Ok(format!("Recreated the term (#{term_id}) on {n} item(s).{}", if free { "" } else { " Its old id was taken, so it has a new one." }))
                 }
             }
         })(),
@@ -953,4 +1046,24 @@ pub fn undo(app: &App, c: &Value, undo: &Value) -> Option<Result<String, String>
         _ => return None,
     };
     Some(r)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn secrets() {
+        use super::secretish;
+        for (k, l) in [("smtp_pass", "SMTP password"), ("stripe_key", "Stripe key"), ("aws_access_key", ""), ("openai_key", ""), ("client_credentials", ""), ("slack_hook", "Slack hook URL"), ("shop_api_key", ""), ("licensekey", "")] {
+            assert!(secretish(k, l), "{k}");
+        }
+        for (k, l) in [("shop_currency", "Currency"), ("hero_title", "Headline"), ("stripe_publishable_key", "Publishable key"), ("recaptcha_site_key", "Site key"), ("passage_count", ""), ("seo_keywords", "Keywords")] {
+            assert!(!secretish(k, l), "{k}");
+        }
+    }
+
+    #[test]
+    fn marked_lines() {
+        assert_eq!(super::marked('+', "a\n- b"), "+ a\n+ - b\n");
+        assert_eq!(super::marked('-', ""), "- (empty)\n");
+    }
 }

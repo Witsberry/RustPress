@@ -43,6 +43,15 @@ pub fn list(app: &App, limit: usize) -> Vec<Value> {
     v
 }
 
+/// Ids of the changes a chat proposed that still wait for approval (small cached summaries).
+pub fn pending_for(app: &App, conversation: &str) -> Vec<Value> {
+    crate::ai::summaries(&dir(app), |c| json!({"id": c["id"], "status": c["status"], "conversation": c["conversation"], "created": c["created"]}))
+        .into_iter()
+        .filter(|c| c["status"] == "pending" && c["conversation"] == conversation)
+        .map(|c| c["id"].clone())
+        .collect()
+}
+
 pub fn pending_count(app: &App) -> usize {
     crate::ai::summaries(&dir(app), |c| json!({"status": c["status"]})).iter().filter(|c| c["status"] == "pending").count()
 }

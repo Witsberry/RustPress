@@ -367,13 +367,17 @@ pub fn render_path(app: &App, path: &str) -> Result<(u16, String), String> {
     let req = Req::new("GET", &path, Default::default(), Vec::new(), "127.0.0.1");
     // Plugins see this page's path, query string and query variables, as on a real visit.
     let _visit = crate::visitor::begin_nested(&req);
-    let outer_query = current_query();
-    let outer_vars = crate::rewrite::vars();
+    // The outer page's query and variables come back afterwards, even if the render panics.
+    struct Restore(Value, Value);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_query(std::mem::take(&mut self.0));
+            crate::rewrite::restore_vars(&self.1);
+        }
+    }
+    let _restore = Restore(current_query(), crate::rewrite::vars());
     let r = resolve(app, &req);
-    let out = render(app, &req, &r);
-    set_query(outer_query);
-    crate::rewrite::restore_vars(&outer_vars);
-    out
+    render(app, &req, &r)
 }
 
 /// A bar telling administrators they are looking at an unpublished AI theme.
@@ -616,16 +620,22 @@ fn admin_bar(app: &App, edit: Option<(i64, &str)>) -> String {
 /// the top with `position: fixed` or `sticky` would sit under it: they are moved down by its
 /// height, now and whenever classes change (headers that stick on scroll). Themes can do this
 /// themselves with `top: var(--wp-admin--admin-bar--height, 0px)`; those are left alone.
-const ADMIN_BAR_JS: &str = r#"<script>(function(){var H=32,t=null;
-function scan(){t=null;var b=document.getElementById('wpadminbar');if(!b)return;var all=document.body.getElementsByTagName('*');
-for(var i=0;i<all.length;i++){var el=all[i];if(el===b||b.contains(el))continue;var cs=getComputedStyle(el);
-if(cs.position!=='fixed'&&cs.position!=='sticky')continue;if(cs.top==='auto'||cs.display==='none')continue;var top=parseFloat(cs.top);if(!(top<H))continue;
-if(cs.position==='fixed'&&el.getBoundingClientRect().top>=H)continue;
-el.style.setProperty('top',(top+H)+'px');if(parseFloat(getComputedStyle(el).top)<H)el.style.setProperty('top',(top+H)+'px','important');}}
-function later(){if(!t)t=setTimeout(scan,150);}
+const ADMIN_BAR_JS: &str = r#"<script>(function(){var H=32,t=null,seen=[];
+function scrollsInside(el){for(var p=el.parentElement;p&&p!==document.body&&p!==document.documentElement;p=p.parentElement){var o=getComputedStyle(p).overflowY;if(o==='auto'||o==='scroll'||o==='hidden'||o==='overlay')return true;}return false;}
+function scan(){t=null;var b=document.getElementById('wpadminbar');
+ // Elements moved before: back to the theme's own value first, so class changes still apply.
+ for(var k=0;k<seen.length;k++){if(seen[k].dataset.rpAbTop!==undefined){seen[k].style.removeProperty('top');delete seen[k].dataset.rpAbTop;}}seen=[];
+ if(!b||!b.offsetHeight)return;var all=document.body.getElementsByTagName('*');
+ for(var i=0;i<all.length;i++){var el=all[i];if(el===b||b.contains(el))continue;var cs=getComputedStyle(el);
+  if(cs.position!=='fixed'&&cs.position!=='sticky')continue;if(cs.top==='auto'||cs.display==='none')continue;var top=parseFloat(cs.top);
+  // Only what is pinned at the very top: not hidden-above headers (negative top) or lower bars.
+  if(!(top>=0&&top<H))continue;if(cs.position==='fixed'&&el.getBoundingClientRect().top>=H)continue;
+  if(cs.position==='sticky'&&scrollsInside(el))continue;if(el.style.top)continue;
+  el.dataset.rpAbTop='1';el.style.setProperty('top',(top+H)+'px');seen.push(el);}}
+function later(){if(!t)t=setTimeout(scan,300);}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',scan);else scan();
 addEventListener('load',later);addEventListener('resize',later);
-new MutationObserver(later).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class']});})();</script>"#;
+new MutationObserver(function(m){for(var i=0;i<m.length;i++){var n=m[i].target;if(n.dataset&&n.dataset.rpAbTop!==undefined&&m[i].attributeName==='style')continue;later();return;}}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class']});})();</script>"#;
 
 /// Run the template hierarchy and render the page.
 pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), String> {

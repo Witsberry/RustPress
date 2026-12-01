@@ -745,7 +745,8 @@ document.addEventListener('alpine:init', () => {
   var esc = function (t) { return String(t == null ? '' : t).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
   var ago = function (ts) { var s = Math.max(0, Date.now() / 1000 - ts); return s < 60 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago'; };
   var items = [];
-  function setCount(n) { count.hidden = !n; count.textContent = n > 99 ? '99+' : String(n); bell.title = n ? n + ' unread notification' + (n > 1 ? 's' : '') : 'Notifications'; }
+  var unreadN = 0;
+  function setCount(n) { unreadN = n || 0; count.hidden = !n; count.textContent = n > 99 ? '99+' : String(n); bell.title = n ? n + ' unread notification' + (n > 1 ? 's' : '') : 'Notifications'; }
   function draw() {
     list.innerHTML = items.length ? items.map(function (n) {
       return '<li class="k-' + esc(n.kind) + (n.read ? '' : ' unread') + '"><a href="' + esc(n.url || '#') + '" data-id="' + esc(n.id) + '"><span class="dot"></span><span style="margin:0;min-width:0"><b>' + esc(n.title) + '</b>' + (n.body ? '<span>' + esc(n.body) + '</span>' : '') + '<small>' + ago(n.created) + '</small></span></a></li>';
@@ -787,7 +788,7 @@ document.addEventListener('alpine:init', () => {
   // ---- WebSocket (Pusher protocol 7), with reconnect and a polling fallback.
   var ws = null, live = false, retry = 1000, pollTimer = null;
   var polled = false; // the first fetch only fills the bell; later ones toast what's new
-  function poll() { clearTimeout(pollTimer); var before = Number(count.textContent) || 0; api('rp/v1/notifications').then(function (d) { setCount(d.unread || 0); badges({ pending_changes: d.pending_changes }); if (polled && (d.unread || 0) > before && d.notifications && d.notifications[0] && !d.notifications[0].read) toast(d.notifications[0]); items = d.notifications || items; polled = true; draw(); }).catch(function () {}); pollTimer = setTimeout(poll, live ? 60000 : 20000); }
+  function poll() { clearTimeout(pollTimer); var before = unreadN; api('rp/v1/notifications').then(function (d) { setCount(d.unread || 0); badges({ pending_changes: d.pending_changes }); if (polled && (d.unread || 0) > before && d.notifications && d.notifications[0] && !d.notifications[0].read) toast(d.notifications[0]); items = d.notifications || items; polled = true; draw(); }).catch(function () {}); pollTimer = setTimeout(poll, live ? 60000 : 20000); }
   function connect() {
     if (!cfg.ws || !window.WebSocket || !cfg.uid) return;
     try { ws = new WebSocket(cfg.ws.replace(/^http/, 'ws') + '?protocol=7&client=rp-admin&version=1'); } catch (_) { return; }
