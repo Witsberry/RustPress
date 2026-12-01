@@ -549,8 +549,9 @@ expire after 10 minutes (`rp option set rp_page_cache_ttl 300` to change, `rp op
 rp_page_cache 0` to turn it off). Logged-in users, commenters and protected posts always get a
 fresh page. Responses are gzip/brotli-compressed, and HTML and theme CSS are minified safely
 (`rp option set rp_minify 0` to turn that off). Logged in as an administrator, each page carries a
-`Server-Timing` header (database queries, database time, total) that the browser shows under
-DevTools › Network › Timing; `RP_LOG_QUERIES=1` prints every query.
+`Server-Timing` header (database queries, database time, plugin calls and their time, total) that
+the browser shows under DevTools › Network › Timing; `RP_LOG_QUERIES=1` prints every query and
+`RP_LOG_PLUGIN_CALLS=1` every plugin call with its cost.
 
 **A CDN (Cloudflare).** The page cache makes the server answer in under a millisecond, but a
 visitor far from the server still waits for the trip there and back (often 100–300 ms, more

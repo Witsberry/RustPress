@@ -448,7 +448,7 @@ A plugin is a folder in `rp-content/plugins/`. Every runtime speaks the same JSO
 | runtime | how it runs | good for |
 |---------|-------------|----------|
 | `js` | JavaScript inside the core: QuickJS compiled to WebAssembly, same sandbox as `wasm`; nothing to install | most plugins: filters, shortcodes, blocks, REST routes, admin pages |
-| `wasm` | WebAssembly module inside the core (wasmtime, sandboxed, fuel-limited, fresh instance per call) | Rust, C, Zig, AssemblyScript… |
+| `wasm` | WebAssembly module inside the core (wasmtime, sandboxed, a time limit per call; loaded copies are reused for up to 100 calls) | Rust, C, Zig, AssemblyScript… |
 | `stdio` | a program started per request: JSON on stdin, JSON on stdout | PHP, Python, Node, Ruby, binaries |
 | `http` | a long-running service; an external `url`, or a `serve` command the core starts | busy plugins, any web stack |
 
@@ -577,8 +577,9 @@ programs while compiling. Without the sandbox, nothing is built.
   users or public settings change; off with option `rp_page_cache` = 0; `X-Cache` header),
   templates compiled once and reused, gzip/brotli compression, safe HTML and CSS minification
   (option `rp_minify` = 0 turns it off; JavaScript is left as it is), per-request caching of posts,
-  users and terms, and a `Server-Timing` header for administrators (queries, database time,
-  total). Plugins with per-visitor output opt a page out with the `rp_page_cacheable` filter,
+  users, terms and meta (lists load theirs together; plugin processes' calls share the page's),
+  and a `Server-Timing` header for administrators (queries, database time, plugin calls and their
+  time, total). Plugins with per-visitor output opt a page out with the `rp_page_cacheable` filter,
   vary it with `rp_page_cache_key`, and purge a CDN on the `rp_cache_purged` action.
 * **Redis, Valkey and Memcached** (`cache_url` in `rp-config.toml`): cached pages shared by every
   server behind a load balancer, invalidated on all of them at once, and a persistent object cache
