@@ -40,6 +40,15 @@ description: How to build RustPress plugins the right way, in any language: ask 
   handful of queries, uncached. Slower: find the cause (a query per item, a missing index, work on
   every request, outside calls without a timeout or cache), fix it, propose the update and time it
   again. Report the numbers to the owner.
+- **Addresses: declare them, never filter every link.** A filter on `post_type_link`, `term_link`,
+  `post_link` or `page_link` is a plugin call for every link on every page (a shop home page builds
+  100+). Instead: `rewrite: {slug: 'product'}` on the post type or taxonomy (the owner can change
+  it under Settings › Permalinks), and for anything more (`/rpshop_attribute/brand/x/` →
+  `/brand/x/`) `rp.addLinkRewrite('/rpshop_attribute/brand/', '/brand/')` (`rp_add_link_rewrite`,
+  `add_link_rewrite`, `.link_rewrite`): the core rewrites the links, answers the new addresses and
+  redirects the old ones, with no call per link and no rewrite rules.
+- **Hooks that run per item** (link filters, `the_title`, `the_content` in lists, `post_class`):
+  keep them rare and cheap, or use a declarative feature; each is a plugin call per item.
 - **Globals are shared.** A plugin's top-level variables live on between calls and visitors (in
   the sandbox and under Node): fine for caches keyed by something safe, never for one visitor's
   data. Per-request memos key by `rp.request().id`.

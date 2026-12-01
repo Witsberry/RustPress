@@ -204,6 +204,22 @@ impl App {
     }
 
     /// WP_Query: returns the page of posts and the total number found.
+    /// Load posts by id in one query (and their meta) for the rest of the request.
+    pub fn prime_posts(&self, ids: &[i64]) {
+        let mut ids: Vec<i64> = ids.iter().copied().filter(|id| crate::reqcache::post_missing(*id)).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return;
+        }
+        for chunk in ids.chunks(500) {
+            let list = chunk.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+            let posts: Vec<Post> = self.db.rows(&format!("SELECT {COLS} FROM {{posts}} WHERE ID IN ({list})"), &[]).iter().map(row).collect();
+            crate::reqcache::put_posts(&posts);
+            self.db.prime_meta(crate::db::MetaType::Post, chunk);
+        }
+    }
+
     pub fn query_posts(&self, q: &PostQuery) -> (Vec<Post>, i64) {
         let mut wh = Vec::new();
         let mut args: Vec<Val> = Vec::new();
@@ -322,6 +338,12 @@ impl App {
         // Their meta, in one query, for whatever shows them next (cards, prices, images).
         if posts.len() > 1 {
             self.db.prime_meta(crate::db::MetaType::Post, &posts.iter().map(|p| p.id).collect::<Vec<_>>());
+        }
+        crate::reqcache::put_posts(&posts);
+        // Their featured images (attachments are posts too), in one query with their meta.
+        if posts.len() > 1 && posts.iter().any(|p| p.post_type != "attachment") {
+            let thumbs: Vec<i64> = posts.iter().filter_map(|p| self.db.get_meta(crate::db::MetaType::Post, p.id, "_thumbnail_id")).filter_map(|v| v.trim().parse::<i64>().ok()).filter(|id| *id > 0).collect();
+            self.prime_posts(&thumbs);
         }
         (posts, total)
     }
@@ -660,7 +682,7 @@ impl App {
     /// get_permalink()
     /// get_permalink(), with the `post_link` / `page_link` / `post_type_link` filters.
     pub fn permalink(&self, p: &Post) -> String {
-        let link = self.permalink_raw(p);
+        let link = crate::permalinks::map_link(self, &self.permalink_raw(p));
         let hook = match p.post_type.as_str() {
             "post" => "post_link",
             "page" => "page_link",

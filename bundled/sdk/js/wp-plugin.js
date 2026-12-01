@@ -84,6 +84,7 @@ module.exports = function createPlugin() {
       pages: Object.entries(state.pages).map(([path, p]) => ({ path, methods: p.methods, csrf: p.csrf !== false })),
       csrf_except_ajax: state.csrfExceptAjax || [],
       rewrite_rules: state.rewriteRules || [],
+      link_rewrites: state.linkRewrites || [],
       dashboard_widgets: Object.values(state.dashboardWidgets || {}).map(({ callback, ...w }) => w),
       query_vars: state.queryVars || [],
       meta_boxes: Object.values(state.metaBoxes).map(({ callback, ...b }) => Object.assign(b, { render: !!callback })),
@@ -403,6 +404,10 @@ module.exports = function createPlugin() {
     // rp.addQueryVar('event_year'); in a request: rp.getQueryVar('event_year'). Pick your template with the
     // template_include filter when a rule sets only your variables.
     addRewriteRule: (regex, query, after = 'bottom') => { (state.rewriteRules = state.rewriteRules || []).push({ regex: String(regex), query: String(query), after: after === 'top' ? 'top' : 'bottom' }); },
+    // Move addresses without a filter per link: rp.addLinkRewrite('/rpshop_attribute/brand/', '/brand/').
+    // Links the core builds that start with the first path start with the second instead, the new
+    // addresses answer, and the old ones redirect there (301). Declared once; costs nothing per link.
+    addLinkRewrite: (from, to) => { (state.linkRewrites = state.linkRewrites || []).push({ from: String(from), to: String(to) }); },
     addQueryVar: (name) => { (state.queryVars = state.queryVars || []).push(String(name)); },
     getQueryVar: (name, dflt = '') => { const v = (((ctx && ctx.query) || {}).vars || {})[name]; return v === undefined || v === '' ? dflt : v; },
     csrfExceptAjax: (action) => { (state.csrfExceptAjax = state.csrfExceptAjax || []).push(String(action)); },

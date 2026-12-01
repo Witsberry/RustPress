@@ -87,6 +87,17 @@ pub fn put_meta(kind: u8, id: i64, all: Vec<(String, String)>) {
     }
 }
 
+pub fn put_term_query(key: String, terms: Vec<Term>) {
+    if active() {
+        TERM_QUERIES.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() <= 5_000 {
+                c.entry(key).or_insert(terms);
+            }
+        });
+    }
+}
+
 pub fn term_query(key: String, load: impl FnOnce() -> Vec<Term>) -> Vec<Term> {
     if !active() {
         return load();
@@ -139,6 +150,25 @@ pub fn post(id: i64, load: impl FnOnce() -> Option<Post>) -> Option<Post> {
     let v = load();
     POSTS.with(|c| c.borrow_mut().insert(id, v.clone()));
     v
+}
+
+/// Whether a post isn't cached yet (outside a request: never cached, so nothing to load ahead).
+pub fn post_missing(id: i64) -> bool {
+    active() && !POSTS.with(|c| c.borrow().contains_key(&id))
+}
+
+/// Posts just loaded as a list: later lookups by id come from them.
+pub fn put_posts(posts: &[Post]) {
+    if active() {
+        POSTS.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() < 20_000 {
+                for p in posts {
+                    c.entry(p.id).or_insert_with(|| Some(p.clone()));
+                }
+            }
+        });
+    }
 }
 
 pub fn user(id: i64, load: impl FnOnce() -> Option<User>) -> Option<User> {

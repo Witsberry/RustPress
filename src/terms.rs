@@ -51,7 +51,26 @@ pub struct TermQuery {
 
 impl App {
     fn term_query(&self, sql: &str, p: &[Val]) -> Vec<Term> {
-        crate::reqcache::term_query(format!("{sql}|{p:?}"), || self.db.rows(sql, p).iter().map(row).collect())
+        crate::reqcache::term_query(format!("{sql}|{p:?}"), || {
+            let terms: Vec<Term> = self.db.rows(sql, p).iter().map(row).collect();
+            self.remember_terms(&terms);
+            terms
+        })
+    }
+
+    /// Terms just loaded as a list: answer later lookups of each one by id from them, and load
+    /// their meta together (a list of categories with images: one query, not one per term).
+    fn remember_terms(&self, terms: &[Term]) {
+        if terms.len() < 2 {
+            return;
+        }
+        for t in terms {
+            let by_id_in = (format!("{SELECT} WHERE t.term_id=?1 AND tt.taxonomy=?2"), params![t.term_id, t.taxonomy.clone()]);
+            crate::reqcache::put_term_query(format!("{}|{:?}", by_id_in.0, by_id_in.1), vec![t.clone()]);
+            let by_id = (format!("{SELECT} WHERE t.term_id=?1 ORDER BY tt.term_taxonomy_id LIMIT 1"), params![t.term_id]);
+            crate::reqcache::put_term_query(format!("{}|{:?}", by_id.0, by_id.1), vec![t.clone()]);
+        }
+        self.db.prime_meta(MetaType::Term, &terms.iter().map(|t| t.term_id).collect::<Vec<_>>());
     }
 
     pub fn get_term(&self, term_id: i64) -> Option<Term> {
@@ -290,7 +309,7 @@ impl App {
     /// get_term_link()
     /// get_term_link(), with the `term_link` filter.
     pub fn term_link(&self, t: &Term) -> String {
-        let link = self.term_link_raw(t);
+        let link = crate::permalinks::map_link(self, &self.term_link_raw(t));
         if !self.hooks.has("term_link") {
             return link;
         }

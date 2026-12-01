@@ -300,6 +300,14 @@ path segment and a trailing `*` the rest. Plugin addresses come before the theme
 `/rp-content`, `/rp-login`, `/rp-cron`, `/rp-comments`, `/rp-log`, `/wp-*`) can't be taken, and an
 address already taken by another plugin is refused (both logged). The plugin gets the request
 without the site's login cookies or credentials; it may set its own cookies, not RustPress's.
+Addresses moved without a call per link: `"link_rewrites": [{"from": "/rpshop_attribute/brand/",
+"to": "/brand/"}]` in describe (`rp.addLinkRewrite(from, to)`, `rp_add_link_rewrite()`,
+`add_link_rewrite()`, `.link_rewrite()`). Links the core builds that start with `from` start with
+`to`; addresses under `to` that nothing else answers are served as under `from`; addresses under
+`from` redirect (301) to `to`. Both are `/…/` paths; the core's own addresses can't be mapped, and a
+`to` another plugin uses is refused (logged). A post type's or taxonomy's simple base is
+`rewrite: {slug}` (changeable under Settings › Permalinks).
+
 The callback's argument: `{"method", "path", "params": {query string, form fields and {name}
 parts}, "post": {submitted fields, as in context.request.post}, "body": "<raw text>",
 "headers": {…}}`.

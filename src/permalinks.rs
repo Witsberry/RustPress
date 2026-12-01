@@ -111,6 +111,84 @@ pub fn moved(app: &App, path: &str) -> Option<String> {
     None
 }
 
+// ---------------------------------------------------------------- address maps from plugins
+
+/// `{"from": "/rpshop_attribute/brand/", "to": "/brand/"}` in a plugin's describe
+/// (`rp.addLinkRewrite(from, to)`): links the core builds that start with `from` start with `to`
+/// instead, and addresses under `to` that nothing else answers are served as under `from`. No
+/// plugin call per link and no rewrite rules: the core does both.
+#[derive(Debug, Clone, serde::Deserialize, Default)]
+pub struct LinkMapDecl {
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LinkMap {
+    pub from: String,
+    pub to: String,
+    pub source: String,
+}
+
+fn clean_prefix(s: &str) -> Option<String> {
+    let p = s.trim().to_ascii_lowercase();
+    let ok = p.starts_with('/') && p.ends_with('/') && p.len() <= 120 && !p.contains("//") && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '/'));
+    let first = p.trim_matches('/').split('/').next().unwrap_or("").to_string();
+    (ok && !RESERVED.contains(&first.as_str())).then_some(p)
+}
+
+/// A plugin's declared maps, checked: both sides `/…/` paths, not the core's own addresses, and
+/// no `to` another plugin already uses.
+pub fn check(slug: &str, decls: Vec<LinkMapDecl>, taken: &[LinkMap]) -> Vec<LinkMap> {
+    let mut out: Vec<LinkMap> = Vec::new();
+    for d in decls.into_iter().take(50) {
+        let (Some(from), Some(to)) = (clean_prefix(&d.from), clean_prefix(&d.to)) else {
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("address map {} → {} ignored: use paths like /old-base/ and /new-base/ (lowercase letters, digits, - and _)", d.from, d.to));
+            continue;
+        };
+        if from == to || taken.iter().chain(out.iter()).any(|m| m.source != slug && m.to == to) {
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("address map {from} → {to} ignored: {to} is already used by another plugin"));
+            continue;
+        }
+        out.push(LinkMap { from, to, source: slug.to_string() });
+    }
+    // Longest prefixes first, so /a/b/ wins over /a/.
+    out.sort_by(|a, b| b.from.len().cmp(&a.from.len()));
+    out
+}
+
+/// A link the core built, with plugins' address maps applied.
+pub fn map_link(app: &App, url: &str) -> String {
+    let maps = app.registry.read().link_maps.clone();
+    if maps.is_empty() {
+        return url.to_string();
+    }
+    let home = app.home_url("/");
+    let home = home.trim_end_matches('/');
+    let Some(path) = url.strip_prefix(home) else { return url.to_string() };
+    for m in &maps {
+        if let Some(rest) = path.strip_prefix(m.from.as_str()) {
+            return format!("{home}{}{rest}", m.to);
+        }
+    }
+    url.to_string()
+}
+
+/// The new address of a request under a map's `from` (it redirects there).
+pub fn moved_by_map(app: &App, path: &str) -> Option<String> {
+    let maps = app.registry.read().link_maps.clone();
+    maps.iter().find(|m| path.starts_with(m.from.as_str())).map(|m| format!("{}{}", m.to, &path[m.from.len()..]))
+}
+
+/// An address under a map's `to` as the core knows it (under `from`), to answer it when nothing
+/// else does.
+pub fn unmap_path(app: &App, path: &str) -> Option<String> {
+    let maps = app.registry.read().link_maps.clone();
+    maps.iter().filter(|m| path.starts_with(m.to.as_str())).max_by_key(|m| m.to.len()).map(|m| format!("{}{}", m.from, &path[m.to.len()..]))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -123,5 +201,15 @@ mod tests {
         assert!(clean_base("a b").is_none());
         assert_eq!(super::requested(&serde_json::json!({"slug": "product", "with_front": false})).as_deref(), Some("product"));
         assert!(super::requested(&serde_json::json!(false)).is_none());
+    }
+
+    #[test]
+    fn link_maps() {
+        use super::{check, LinkMapDecl};
+        let d = |f: &str, t: &str| LinkMapDecl { from: f.into(), to: t.into() };
+        let m = check("shop", vec![d("/rpshop_attribute/", "/a/"), d("/rpshop_attribute/brand/", "/brand/"), d("/x/", "/rp-admin/"), d("bad", "/y/")], &[]);
+        assert_eq!(m.iter().map(|m| (m.from.as_str(), m.to.as_str())).collect::<Vec<_>>(), vec![("/rpshop_attribute/brand/", "/brand/"), ("/rpshop_attribute/", "/a/")]);
+        let other = check("other", vec![d("/q/", "/brand/")], &m);
+        assert!(other.is_empty());
     }
 }

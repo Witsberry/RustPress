@@ -171,6 +171,8 @@ pub struct Registry {
     pub blocks: HashMap<String, Callback>,
     pub block_types: Vec<crate::blocks::BlockType>,
     pub rewrite_rules: Vec<crate::rewrite::Rule>,
+    /// Plugins' address maps (rp.addLinkRewrite): applied to links and to incoming addresses.
+    pub link_maps: Vec<crate::permalinks::LinkMap>,
     pub dashboard_widgets: Vec<crate::plugins::DashboardWidgetDecl>,
     /// Query variables plugins registered: (name, plugin).
     pub query_vars: Vec<(String, String)>,
@@ -221,6 +223,7 @@ impl Registry {
         self.block_types.retain(|b| b.source != source);
         self.csrf_except_ajax.retain(|(_, s)| s != source);
         self.rewrite_rules.retain(|r| r.source != source);
+        self.link_maps.retain(|r| r.source != source);
         self.dashboard_widgets.retain(|r| r.source != source);
         self.query_vars.retain(|(_, s)| s != source);
         self.admin_pages.retain(|p| p.source != source);

@@ -2731,6 +2731,14 @@ function add_rewrite_rule( $regex, $query, $after = 'bottom' ) {
 	}
 	$GLOBALS['__wprs']['rewrite_rules'][] = array( 'regex' => (string) $regex, 'query' => (string) $query, 'after' => 'top' === $after ? 'top' : 'bottom' );
 }
+/**
+ * rp_add_link_rewrite( '/rpshop_attribute/brand/', '/brand/' ): links the core builds that start with
+ * the first path start with the second, the new addresses answer and the old ones redirect (301).
+ * Declared once; no filter call per link (use it instead of post_type_link / term_link filters).
+ */
+function rp_add_link_rewrite( $from, $to ) {
+	$GLOBALS['__wprs']['link_rewrites'][] = array( 'from' => (string) $from, 'to' => (string) $to );
+}
 /** add_rewrite_tag( '%event_year%', '([0-9]{4})' ): a query variable (and the tag for permalink structures). */
 function add_rewrite_tag( $tag, $regex, $query = '' ) {
 	$GLOBALS['__wprs']['query_vars'][] = trim( (string) $tag, '%' );
@@ -3164,6 +3172,7 @@ function __wprs_describe() {
 		'pages'       => array_map( function ( $path ) use ( $s ) { return array( 'path' => $path, 'methods' => $s['public_pages'][ $path ]['methods'], 'csrf' => $s['public_pages'][ $path ]['csrf'] ?? true ); }, array_keys( $s['public_pages'] ) ),
 		'csrf_except_ajax' => array_values( array_unique( $s['csrf_except_ajax'] ?? array() ) ),
 		'rewrite_rules'    => $s['rewrite_rules'] ?? array(),
+		'link_rewrites'    => $s['link_rewrites'] ?? array(),
 		'dashboard_widgets' => array_values( array_map( function ( $w ) { unset( $w['cb'], $w['args'] ); return $w; }, $s['dashboard_widgets'] ?? array() ) ),
 		// add_filter( 'query_vars', … ) adds to the list, like WordPress.
 		'query_vars'       => array_values( array_unique( array_merge( $s['query_vars'] ?? array(), (array) apply_filters( 'query_vars', array() ) ) ) ),

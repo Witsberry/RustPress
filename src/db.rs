@@ -511,7 +511,7 @@ impl Db {
     pub fn rows(&self, q: &str, params: &[Val]) -> Vec<Row> {
         let _t = QueryTimer::start();
         if log_queries() {
-            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>());
+            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect::<String>());
         }
         self.try_rows(q, params).unwrap_or_else(|e| {
             crate::logs::error("database", &e);
@@ -528,7 +528,7 @@ impl Db {
         let _t = QueryTimer::start();
         crate::reqcache::invalidate(); // a write: cached reads may be stale
         if log_queries() {
-            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>());
+            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect::<String>());
         }
         let (sql, params) = self.translate(q, params);
         let r = match &self.backend {
@@ -563,7 +563,7 @@ impl Db {
             crate::pagecache::content_changed_by(&change_reason(q));
         }
         if log_queries() {
-            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect::<String>());
+            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect::<String>());
         }
         match &self.backend {
             Backend::Sqlite { .. } => {

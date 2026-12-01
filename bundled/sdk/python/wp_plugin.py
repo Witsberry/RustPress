@@ -470,6 +470,11 @@ def add_dashboard_widget(widget_id, title, callback, capability="read", context=
     _state.setdefault("dashboard_widgets", {})[widget_id] = {"id": widget_id, "title": title, "capability": capability, "context": context, "priority": priority, "cb": callback}
 
 
+def add_link_rewrite(from_path, to_path):
+    """Move addresses without a filter per link: add_link_rewrite("/rpshop_attribute/brand/", "/brand/")."""
+    _state.setdefault("link_rewrites", []).append({"from": from_path, "to": to_path})
+
+
 def add_rewrite_rule(regex, query, after="bottom"):
     """A custom address: add_rewrite_rule(r"^events/([0-9]{4})/?$", "index.php?post_type=event&event_year=$matches[1]", "top")."""
     _state.setdefault("rewrite_rules", []).append({"regex": regex, "query": query, "after": "top" if after == "top" else "bottom"})
@@ -634,7 +639,7 @@ def _describe():
     decl = lambda t: [{"hook": f["hook"], "priority": f["priority"], "accepted_args": f["args"]} for f in _state["filters"] if f["type"] == t]
     return {"filters": decl("filter"), "actions": decl("action"), "shortcodes": list(_state["shortcodes"]),
             "blocks": [n for n in _state["blocks"] if n not in _state["block_types"]], "block_types": list(_state["block_types"].values()),
-            "rewrite_rules": _state.get("rewrite_rules", []), "query_vars": _state.get("query_vars", []),
+            "rewrite_rules": _state.get("rewrite_rules", []), "link_rewrites": _state.get("link_rewrites", []), "query_vars": _state.get("query_vars", []),
             "dashboard_widgets": [{k: v for k, v in w.items() if k != "cb"} for w in _state.get("dashboard_widgets", {}).values()],
             "admin_pages": [{k: v for k, v in p.items() if k != "cb"} for p in _state.get("admin_pages", {}).values()],
             "pages": [{"path": path, "methods": p["methods"], "csrf": p["csrf"]} for path, p in _state.get("pages", {}).items()],

@@ -121,6 +121,7 @@ pub struct Registration {
     assets: Vec<Value>,
     dashboard_widgets: Vec<Value>,
     rewrite_rules: Vec<Value>,
+    link_rewrites: Vec<Value>,
     query_vars: Vec<String>,
     csrf_except_ajax: Vec<String>,
 }
@@ -217,6 +218,12 @@ impl Registration {
     /// `rewrite_rule("^events/([0-9]{4})/?$", "index.php?post_type=event&event_year=$matches[1]", true)`.
     pub fn rewrite_rule(&mut self, regex: &str, query: &str, top: bool) -> &mut Self {
         self.rewrite_rules.push(json!({"regex": regex, "query": query, "after": if top { "top" } else { "bottom" }}));
+        self
+    }
+    /// `link_rewrite("/rpshop_attribute/brand/", "/brand/")`: links and addresses move without a
+    /// filter call per link (the core rewrites links, answers the new addresses, redirects the old).
+    pub fn link_rewrite(&mut self, from: &str, to: &str) -> &mut Self {
+        self.link_rewrites.push(json!({"from": from, "to": to}));
         self
     }
     pub fn query_var(&mut self, name: &str) -> &mut Self {

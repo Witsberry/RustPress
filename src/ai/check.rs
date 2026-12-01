@@ -221,6 +221,14 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
         if kind == "plugin" || kind == "theme" {
             findings.extend(query_in_loop(rel, &ext, &text));
         }
+        // A filter on every link the site builds: a plugin call per link, per page.
+        if ["js", "mjs", "php", "py"].contains(&ext.as_str()) {
+            static LINK_FILTER: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"(addFilter|add_filter)\s*\(\s*['"](post_type_link|term_link|post_link|page_link)['"]"#).unwrap());
+            if let Some(m) = LINK_FILTER.captures(&text) {
+                let line = text[..m.get(0).map(|x| x.start()).unwrap_or(0)].lines().count().max(1);
+                findings.push(Finding { severity: "medium", file: rel.clone(), line, message: format!("A `{}` filter runs for every link the site builds (100+ plugin calls on a shop page). To move addresses, use `rewrite: {{slug}}` on the type or taxonomy, or rp.addLinkRewrite(from, to): no call per link.", &m[2]) });
+            }
+        }
         // OWASP A01: every REST route needs a deliberate permission check.
         let route_calls = text.matches("register_rest_route(").count() + text.matches("registerRestRoute(").count();
         let checks = text.matches("permission_callback").count();
@@ -452,6 +460,17 @@ mod tests {
         assert_eq!(super::ui_rules("a.php", "php", "add_menu_page( 'T', 'M', 'manage_options', 'shop', 'cb', 'dashicons-admin-generic', 56 );").len(), 1);
         assert_eq!(super::ui_rules("t.html", "html", r#"<form><button type="submit">Go</button></form>"#).len(), 1);
         assert!(super::ui_rules("t.html", "html", r#"<button type="submit" class="btn btn-primary">Go</button>"#).is_empty());
+    }
+
+    #[test]
+    fn flags_link_filters() {
+        let d = std::env::temp_dir().join(format!("rp-linkf-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("plugin.json"), r#"{"name":"x","runtime":"js","entry":"plugin.js"}"#).unwrap();
+        std::fs::write(d.join("plugin.js"), "const rp = require('rustpress')();\nrp.addFilter('term_link', (u) => u);\nrp.run();\n").unwrap();
+        let r = super::check_dir(&d, "plugin");
+        assert!(r.findings.iter().any(|f| f.message.contains("term_link") && f.line == 2));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

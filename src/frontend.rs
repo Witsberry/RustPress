@@ -49,6 +49,22 @@ pub fn resolve(app: &App, req: &Req) -> Resolved {
             crate::rewrite::set_var(&p.post_type, &p.name);
         }
     }
+    // An address a plugin's map moved (/brand/x/ for /rpshop_attribute/brand/x/).
+    if matches!(res.view, View::NotFound) {
+        if let Some(inner) = crate::permalinks::unmap_path(app, &r.path) {
+            let mut r3 = r.clone();
+            r3.path = inner;
+            let again = resolve_core(app, &r3);
+            if !matches!(again.view, View::NotFound) {
+                if let View::Single(p) | View::FrontPage(p) = &again.view {
+                    if !["post", "page", "attachment"].contains(&p.post_type.as_str()) {
+                        crate::rewrite::set_var(&p.post_type, &p.name);
+                    }
+                }
+                return again;
+            }
+        }
+    }
     if matches!(res.view, View::NotFound) && rewritten.is_none() {
         if let Some(r2) = crate::rewrite::rewrite(app, req, false) {
             crate::rewrite::set_vars(app, &r2);
@@ -310,6 +326,14 @@ fn handle_page(app: &App, req: &Req) -> Resp {
         "/site.webmanifest" => return crate::siteicon::manifest(app),
         p if p.starts_with("/sitemap-") && p.ends_with(".xml") => return crate::feed::sitemap_page(app, p),
         _ => {}
+    }
+    // An address a plugin's map moved elsewhere: one address per page (301 to the new one).
+    if req.method == "GET" || req.method == "HEAD" {
+        if let Some(to) = crate::permalinks::moved_by_map(app, &req.path) {
+            let url = app.home_url(&to);
+            let url = if req.query.is_empty() { url } else { format!("{url}?{}", req.query) };
+            return Resp::redirect(&url).with_status(301);
+        }
     }
     let r = resolve(app, req);
     // Old addresses: only when nothing else answers, so a redirect never hides a real page.

@@ -19,6 +19,13 @@ thread_local! {
     static CALL_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+/// RP_LOG_PLUGIN_CALLS=1 prints every plugin call (plugin, kind, hook, time) to standard error, for
+/// finding hooks that run too often.
+fn log_calls() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("RP_LOG_PLUGIN_CALLS").is_some_and(|v| v == "1"))
+}
+
 /// Plugin calls of the current request so far, and their total time; resets the count.
 pub fn take_call_stats() -> (u32, std::time::Duration) {
     CALL_STATS.with(|s| s.replace((0, std::time::Duration::ZERO)))
@@ -211,6 +218,9 @@ pub struct Describe {
     /// add_rewrite_rule: {"regex", "query", "after": "top"|"bottom"}.
     #[serde(default)]
     pub rewrite_rules: Vec<crate::rewrite::RuleDecl>,
+    /// Address maps: {"from": "/old-base/", "to": "/new-base/"} (links and incoming addresses).
+    #[serde(default)]
+    pub link_rewrites: Vec<crate::permalinks::LinkMapDecl>,
     /// Query variables (the query_vars filter, add_rewrite_tag).
     #[serde(default)]
     pub query_vars: Vec<String>,
@@ -703,6 +713,9 @@ impl PluginManager {
         let out = self.call_inner(app, slug, kind, hook, args);
         let took = started.elapsed();
         CALL_DEPTH.with(|d| d.set(d.get() - 1));
+        if log_calls() {
+            eprintln!("[plugin] {slug} {kind} {hook} {:.1}ms{}", took.as_secs_f64() * 1000.0, if outer { "" } else { " (nested)" });
+        }
         CALL_STATS.with(|s| {
             let (n, t) = s.get();
             s.set((n + 1, if outer { t + took } else { t }));
@@ -954,6 +967,10 @@ fn register(app: &App, slug: &str, d: Describe) {
         reg.dashboard_widgets.retain(|x| !(x.id == w.id && x.source == slug));
         reg.dashboard_widgets.push(w);
     }
+    let maps = crate::permalinks::check(slug, d.link_rewrites, &reg.link_maps);
+    reg.link_maps.retain(|m| m.source != slug);
+    reg.link_maps.extend(maps);
+    reg.link_maps.sort_by(|a, b| b.from.len().cmp(&a.from.len()));
     let rules = crate::rewrite::check(slug, d.rewrite_rules);
     reg.rewrite_rules.retain(|r| r.source != slug);
     // A plugin's top rules go first in the order it gave them; another plugin's same pattern is kept too.
