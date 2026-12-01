@@ -1,76 +1,84 @@
-## What's new in 0.1.10
+## What's new in 0.1.11
 
-**Pages with plugins are much faster.** The shop we measured served its home page in 869 ms with 863
-database queries. It now takes about 33 ms with about 80 queries, and the HTML is the same. Plugins
-don't need to change.
-- **Sandboxed JavaScript plugins** keep loaded copies ready (up to 4 each, renewed after 100 calls)
-  and load them ahead of time, so a call costs about a fifth of what it did. A copy that already
-  has the request's details isn't sent them again.
-- **Each call's time limit is wall-clock time, not work done.** Heavy but honest work is no longer
-  cut short, and an endless loop still stops.
-- **Each object's meta is loaded once per request.** Post lists load their posts' meta, featured
-  images and terms together, and term lookups are remembered.
-- **Lists of links cost one plugin call, not one per link.** That covers `post_link`, `term_link`
-  and friends.
-- **PHP, Python and Node plugins call the core over one kept-open connection.** They share the
-  request's cache with the page, and the SDKs keep each object's meta for the rest of a call.
-  40 meta reads in PHP went from about 40 ms to 6 ms.
-- **The first page after a restart is about three times faster.**
+**Languages and right-to-left.**
+- Settings › General has a **Site Language**, and each user can pick their own admin language in
+  their profile.
+- **Arabic, Hebrew, Persian, Urdu** and other right-to-left languages flip the admin, sign-in and
+  site layout:
+  - the admin's own styles and plugins' and themes' stylesheets are mirrored (a plugin's own
+    `-rtl.css` is used when it has one);
+  - themes get `site.dir`, `is_rtl` and their `rtl.css`;
+  - the default theme and the Tailwind starter use direction-neutral CSS.
+- **Language packs:** any plugin or theme can ship `languages/<domain>-<locale>.json`.
+  - Domain `rustpress` translates the admin.
+  - A plugin's or theme's slug translates its own text: `__()` in templates and in the JS, PHP and
+    Python SDKs.
+  - A pack can be a plugin with no code (`"runtime": "none"`).
+- **Agents** can list languages, find the text still to translate (including admin text people saw
+  untranslated) and write packs.
 
-**Fixed: a plugin's callbacks could run more than once.** When a plugin added two callbacks to
-one hook, each ran twice. Callbacks now run once each, in priority order with other plugins'
-callbacks.
+**Database transactions for plugins.** `db.transaction([...])` runs several writes on a plugin's
+tables as one unit: all are saved or none.
+- **Guards:** each update can say how many rows it must change, which gives safe stock and booking
+  checks.
+- **Linked rows:** `"$0.id"` links rows created together, such as an order and its items.
+- **Tested on SQLite, PostgreSQL and MySQL:** eight buyers at once for the last item, and exactly
+  one gets it.
 
-**Addresses**
-- Plugin content types and taxonomies keep the address base the plugin asked for, such as
-  `/product/…` ([#5](https://github.com/Witsberry/RustPress/issues/5)). The owner can change it
-  under **Settings › Permalinks**, and old addresses redirect.
-- Plugins can move a group of addresses without a call per link, with
-  `rp.addLinkRewrite('/old/', '/new/')`. Links are rewritten, the new addresses answer, and the
-  old ones redirect.
-- `?product=slug` and other plugin query variables open the item.
-- On Settings › Permalinks, choosing a structure fills in Custom, so you can adjust it from there.
+**Plugin packages.**
+- **Install:** a `.package.zip` installs several plugins together. Each is checked first, and if
+  one step fails nothing changes. Active plugins are updated in place: their settings and data
+  stay, and they come back on in dependency order.
+- **Download:** the Plugins screen can download ticked plugins as one package.
+- **Grouping:** related plugins are listed together, add-ons under the plugin they need. A
+  `group` name in plugin.json does the same for plugins that don't require each other.
 
-**Agents and MCP apps**
-- **time_request** measures a page or route. It reports the time, the queries and the plugin
-  calls, names the busiest plugins, and warns when a page makes many of them.
-- **get_plugin_scopes and propose_plugin_scope** show and change where each plugin runs, so you
-  can ask an agent whether a plugin is needed on a page.
-- **Building plugins:**
-  - Agents pick a plugin language the server can run.
-  - When another language would be clearly better, they ask you to install it, and offer the
-    alternative if you'd rather not.
-  - They aim for the fewest plugin calls and queries, and time what they build.
-  - `check_project` flags queries in loops, a filter called per link, and plugins without AI tools.
-- `site_overview` lists the languages installed on the server.
-- The Plugins screen warns about plugins that start a program on every call.
-- Chat: one open question at a time, with a bar at the bottom for what's waiting on you. Claude
-  Code and Gemini CLI agents search the web with their own tool.
+**Agents change installed themes and plugins safely.**
+- **They start from a copy of what's installed**, made automatically. Edits you make to the
+  installed code come into their copy. Files changed on both sides are flagged until merged
+  (`compare_installed`, `take_installed_file`).
+- **Settings, credentials, data files and dependencies never reach the agent's copy**, and are
+  kept when it's installed.
+- **AI › Workspace** lists the agents' projects, with Delete, Start over from installed and Clear
+  workspace.
 
-**Plugins**
-- **`request().post`:** plugins get a submitted form's fields (or its JSON body) on their own
-  pages, routes, admin pages and AJAX calls. Sign-in passwords and the core's own forms are never
-  passed to them.
-- **Secure random numbers in the sandbox:** `crypto.getRandomValues`, `wp.randomBytes()` and
-  `wp.randomToken()` ([#3](https://github.com/Witsberry/RustPress/issues/3)).
-- **Theme previews** give plugins the previewed page's path and query variables
-  ([#4](https://github.com/Witsberry/RustPress/issues/4)).
-- **Python SDK:** calls to the core work again. The SDK's `http()` hid the module it needed.
-- **Server-Timing** shows database, plugin and app time. `RP_LOG_PLUGIN_CALLS=1` logs every plugin
-  call with its cost.
+**Plugins can be split into files.** Sandboxed JavaScript plugins can `require('./lib/orders.js')`
+and JSON files; only what the entry uses is loaded, so calls cost the same. Agents keep files
+small and mapped in `AGENTS.md`, read long files in parts, and Claude Code agents get much larger
+tool results (the old 50 KB ceiling is gone).
 
-**Security**
-A review of all the speed work found and fixed these:
-- Address maps that could send pages into an endless redirect.
-- A request's cache that could outlive the request.
-- A cached read that could miss a write made at the same moment.
-- Work a sandboxed plugin left unfinished that could run during the next visitor's call.
-- A plugin whose copies couldn't be kept was reloaded in a loop.
-- The Python SDK could repeat a call that had timed out.
+**Themes**
+- **Archive templates** get the term, taxonomy, post type or author as data
+  ([#6](https://github.com/Witsberry/RustPress/issues/6)).
+- **Plugin data in lists:** plugins add fields to listed posts (`post.data.price`) through
+  `rp_post_data`, with one call for the whole list.
+- **Templates** can use `|urlencode` and the other standard Jinja filters.
 
-0.1.9 brought agent and MCP tools for settings, menus, terms and comments, faster long chats, and
-code checks in the file editors. See the
-[0.1.9 release](https://github.com/Witsberry/RustPress/releases/tag/v0.1.9).
+**Faster pages** ([#7](https://github.com/Witsberry/RustPress/issues/7))
+- **Theme options:** the posts, pages and images they point at load in one query.
+- **Post lists:** their categories, tags and other terms load in one query.
+- **Sidebar:** the built-in sidebar is only built when the theme shows it.
+- **Result:** on a shop theme, a privacy page went from 21 to 14 queries and a brand archive from
+  48 to 33.
+
+**Agents are held to faster, safer data work:**
+- no query or plugin call per item;
+- bounded loops, and nothing quadratic over growing data;
+- transactions for writes that must agree.
+
+**Fixes**
+- Chat: a reply no longer shows twice while the chat is open.
+- A plugin's filter and action on the same hook no longer run its callbacks twice.
+
+**Security.** Independent reviews of all this work found and fixed:
+- agents could read another plugin's credential and data files through workspace copies;
+- an install could lose a plugin's settings if a step failed;
+- the admin translator could have rewritten text being edited, or fragments returned by plugin
+  AJAX calls;
+- a plugin's language pack could relabel the admin.
+
+0.1.10 made pages with plugins much faster. See the
+[0.1.10 release](https://github.com/Witsberry/RustPress/releases/tag/v0.1.10).
 
 ## Download
 
