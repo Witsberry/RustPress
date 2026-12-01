@@ -240,7 +240,10 @@ let unread=0;const baseTitle=document.title;
 function notifyOn(){{try{{return localStorage.getItem('rp-notify')==='1'&&window.Notification&&Notification.permission==='granted';}}catch(_){{return false;}}}}
 function ping(title,body){{if(!document.hidden)return;unread++;document.title='('+unread+') '+baseTitle;if(!notifyOn())return;try{{const n=new Notification(title,{{body:(body||'').slice(0,180),tag:'rp-ai-'+(cur||''),renotify:true}});n.onclick=()=>{{window.focus();n.close();}};}}catch(_){{}}}}
 document.addEventListener('visibilitychange',()=>{{if(!document.hidden){{unread=0;document.title=baseTitle;}}}});
-function notifyLabel(){{const b=$('rp-notify');if(!b)return;b.textContent=notifyOn()?'🔔 Notifications on':'🔔 Notify me';}}
+function notifyLabel(){{const b=$('rp-notify');if(!b)return;b.innerHTML='🔔<span class="lbl"> '+(notifyOn()?'Notifications on':'Notify me')+'</span>';b.setAttribute('aria-label',notifyOn()?'Notifications on':'Notify me');}}
+// Phones: the chat fills the screen below whatever is above it, so the message box is always in view.
+function fitChat(){{const el=$('rp-chat');if(!matchMedia('(max-width:782px)').matches){{el.style.height='';return;}}const top=el.getBoundingClientRect().top+window.scrollY;el.style.height=Math.max(380,window.innerHeight-top)+'px';}}
+window.addEventListener('resize',fitChat);if(window.visualViewport)visualViewport.addEventListener('resize',fitChat);setTimeout(fitChat,0);
 let live=false;
 function render(e){{const d=e.data||{{}};
  if(live){{if(e.kind==='question')ping('An agent has a question',e.text);else if(e.kind==='change')ping('Approval needed',e.text);else if(e.kind==='error')ping('Agent error',e.text);}}

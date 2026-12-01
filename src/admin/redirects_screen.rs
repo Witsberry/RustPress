@@ -81,15 +81,15 @@ pub fn screen(s: &Screen) -> Resp {
 <p class="description">Old addresses that send visitors (and search engines) to the right page. They apply only where no page answers, so a redirect never hides a real page.</p>
 <form method="post" class="postbox" style="padding:12px 16px;max-width:900px">{nonce}<input type="hidden" name="do" value="save"><input type="hidden" name="id" value="{id}">
 <h2 style="margin-top:0">{form_title}</h2>
-<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px">
 <label>Old address<br><input type="text" name="source" class="large-text code" placeholder="/old-page" value="{source}" required></label>
 <label>Send to<br><input type="text" name="target" class="large-text code" placeholder="/new-page or https://…" value="{target}"></label>
 <label>Type<br><select name="code">{code_opts}</select></label>
 <label>Note<br><input type="text" name="note" class="large-text" value="{note}" placeholder="Why (optional)"></label>
 </div>
 <p><button class="button button-primary">{save_label}</button>{cancel}</p></form>
-<form method="get" style="margin:16px 0;display:flex;gap:6px;max-width:500px"><input type="search" name="s" value="{search_v}" class="regular-text" placeholder="Search redirects"><button class="button">Search</button></form>
-<table class="wp-list-table widefat striped"><thead><tr><th>Old address</th><th>Sends to</th><th>Type</th><th>Hits</th><th>Last used</th><th></th></tr></thead><tbody>{rows}</tbody></table>
+<form method="get" style="margin:16px 0;display:flex;gap:6px;max-width:500px;flex-wrap:wrap"><input type="search" name="s" value="{search_v}" class="regular-text" placeholder="Search redirects"><button class="button">Search</button></form>
+<div style="overflow-x:auto;max-width:100%"><table class="widefat striped" style="min-width:640px;background:#fff;border-collapse:collapse"><thead><tr><th>Old address</th><th>Sends to</th><th>Type</th><th>Hits</th><th>Last used</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>
 <p>{total} redirect(s). {pager}</p>
 <details class="postbox" style="padding:10px 16px;max-width:900px"><summary><b>Import from CSV</b></summary>
 <form method="post">{nonce}<input type="hidden" name="do" value="import"><p class="description">One per line: <code>old,new</code> or <code>old,new,code</code> (301, 302, 307, 308, 410).</p><textarea name="csv" rows="6" class="large-text code" placeholder="/old-page,/new-page,301"></textarea><p><button class="button">Import</button></p></form></details>
