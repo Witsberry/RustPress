@@ -165,6 +165,11 @@ Plugins are small, focused and reusable; each does one job well and composes wit
   plugin.json, plus `Requires RustPress` / `requires_rustpress` when it uses something new. RustPress
   then refuses to activate it until they are there and refuses to turn them off under it. Never
   copy another plugin's code in to avoid the dependency.
+- **A family ships as one package.** Plugins built to work together share a `"group": "Shop"` in
+  plugin.json (or `Plugin Group: Shop` in the PHP header) so the Plugins screen lists them
+  together, add-ons under what they require. The owner can download the family as one
+  `.package.zip` and install it on another site in one go (each plugin checked, turned on in
+  dependency order).
 - **Optional integrations are checked, never assumed.** `isPluginActive('shop-core')` /
   `is_plugin_active()`, then listen to that plugin's hooks; when it isn't there, the feature quietly
   stays off. Nothing may break or warn because an optional plugin is missing or deactivated.
