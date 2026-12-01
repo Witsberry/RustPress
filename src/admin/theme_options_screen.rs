@@ -66,7 +66,7 @@ fn field(app: &crate::app::App, f: &Value, name: &str, value: &Value) -> String 
     let input = match f["type"].as_str().unwrap_or("text") {
         "textarea" | "richtext" => format!("<textarea name=\"{n}\" rows=\"4\" class=\"large-text\">{}</textarea>", esc_html(&val(&cur))),
         "number" => format!("<input type=\"number\" step=\"any\" name=\"{n}\" value=\"{}\" class=\"small-text\">", esc_attr(&val(&cur))),
-        "url" => format!("<input type=\"url\" name=\"{n}\" value=\"{}\" class=\"regular-text\">", esc_attr(&val(&cur))),
+        "url" => format!("<input type=\"text\" inputmode=\"url\" spellcheck=\"false\" name=\"{n}\" value=\"{}\" class=\"regular-text\">", esc_attr(&val(&cur))),
         "color" => format!("<input type=\"color\" name=\"{n}\" value=\"{}\"> <code>{}</code>", esc_attr(&val(&cur)), esc_html(&val(&cur))),
         "toggle" => format!("<label><input type=\"checkbox\" name=\"{n}\" value=\"1\"{}> {}</label>", if crate::util::truthy(&cur) { " checked" } else { "" }, esc_html(f["text"].as_str().unwrap_or("On"))),
         "select" => format!(
@@ -81,7 +81,7 @@ fn field(app: &crate::app::App, f: &Value, name: &str, value: &Value) -> String 
             let target = o.get("target").and_then(|t| t.as_str()).map(String::from).unwrap_or_else(|| if url.is_empty() { "post:0".into() } else { "custom".into() });
             let missing = target != "custom" && target != "post:0" && crate::theme_options::target_url(app, &target).is_none();
             format!(
-                "<div class=\"rp-link\" x-data=\"{{ t: '{t}' }}\"><input type=\"text\" name=\"{n}[text]\" value=\"{}\" placeholder=\"Text (empty: the page's title)\" class=\"regular-text\" aria-label=\"{label}: text\"> <select name=\"{n}[target]\" x-model=\"t\" aria-label=\"{label}: links to\">{}</select> <input type=\"url\" name=\"{n}[url]\" value=\"{}\" placeholder=\"https://\" class=\"regular-text\" x-show=\"t === 'custom'\" aria-label=\"{label}: address\"> <label><input type=\"checkbox\" name=\"{n}[new_tab]\" value=\"1\"{}> new tab</label>{}</div>",
+                "<div class=\"rp-link\" x-data=\"{{ t: '{t}' }}\"><input type=\"text\" name=\"{n}[text]\" value=\"{}\" placeholder=\"Text (empty: the page's title)\" class=\"regular-text\" aria-label=\"{label}: text\"> <select name=\"{n}[target]\" x-model=\"t\" aria-label=\"{label}: links to\">{}</select> <input type=\"text\" inputmode=\"url\" spellcheck=\"false\" name=\"{n}[url]\" value=\"{}\" placeholder=\"https://\" class=\"regular-text\" x-show=\"t === 'custom'\" aria-label=\"{label}: address\"> <label><input type=\"checkbox\" name=\"{n}[new_tab]\" value=\"1\"{}> new tab</label>{}</div>",
                 esc_attr(&val(o.get("text").unwrap_or(&Value::Null))),
                 link_targets(app, &target),
                 esc_attr(&url),
@@ -167,7 +167,7 @@ pub fn screen(s: &Screen) -> Resp {
 .rp-savebar{{position:sticky;bottom:0;background:#f0f0f1;padding:10px 0;display:flex;gap:10px;align-items:center}}
 @media(max-width:1100px){{.rp-cust{{grid-template-columns:1fr}}.rp-prev{{position:static;height:70vh}}}}</style>
 <div class="wrap"><h1>Theme Options <span style="font-size:14px;color:#646970">· {theme}</span></h1><hr class="wp-header-end">{msg}
-<div class="rp-cust"><form method="post" id="rp-opts" x-data="{{saving:false,note:'',bad:false}}" @rp-saved.window="saving=false;bad=!$event.detail.ok;note=$event.detail.message">{nonce}{sections}<div class="rp-savebar"><button class="button button-primary" :disabled="saving" x-text="saving?'Saving…':'Save'" @click="saving=true;note=''">Save</button><span class="description" id="rp-dirty"></span><span role="status" aria-live="polite" x-show="note" x-text="note" :style="bad?'color:#b32d2e':'color:#00632b;font-weight:600'"></span></div></form>
+<div class="rp-cust"><form method="post" id="rp-opts" novalidate x-data="{{saving:false,note:'',bad:false}}" @rp-saving.window="saving=true;note=''" @rp-saved.window="saving=false;bad=!$event.detail.ok;note=$event.detail.message">{nonce}{sections}<div class="rp-savebar"><button class="button button-primary" :disabled="saving" x-text="saving?'Saving…':'Save'">Save</button><span class="description" id="rp-dirty"></span><span role="status" aria-live="polite" x-show="note" x-text="note" :style="bad?'color:#b32d2e':'color:#00632b;font-weight:600'"></span></div></form>
 <div class="rp-prev"><header><select id="rp-prev-url" aria-label="Preview page">{pages}</select><span id="rp-prev-state">Live preview · only you see unsaved changes</span><span class="dev"><button type="button" data-w="1280" aria-pressed="true">Desktop</button> <button type="button" data-w="820" aria-pressed="false">Tablet</button> <button type="button" data-w="390" aria-pressed="false">Phone</button> <span id="rp-prev-zoom"></span></span></header><div id="rp-stage"><iframe name="rp-preview" id="rp-preview" title="Live preview" src="{home_frame}"></iframe></div></div></div></div>
 <script>(function(){{
 document.getElementById('rp-opts').addEventListener('click',e=>{{const b=e.target.closest('[data-add],[data-remove],[data-up],[data-down]');if(!b)return;
@@ -196,11 +196,19 @@ document.querySelectorAll('.rp-prev .dev button').forEach(b=>b.addEventListener(
 if(window.ResizeObserver)new ResizeObserver(fit).observe(stage);else addEventListener('resize',fit);fit();
 // Save without leaving the page: the preview reloads with the saved values.
 function framed(u){{return u+(u.indexOf('?')<0?'?':'&')+'rp_frame=1';}}
+// The browser's own checks are off (novalidate): a hidden field it can't show would cancel the
+// save silently. Visible fields are checked here; the server cleans every value anyway.
+function done(j){{window.dispatchEvent(new CustomEvent('rp-saved',{{detail:j}}));}}
 form.addEventListener('submit',e=>{{e.preventDefault();renumber();
- fetch(location.href,{{method:'POST',body:new FormData(form),credentials:'same-origin',headers:{{'X-RP-Ajax':'1'}}}})
-  .then(r=>r.json().catch(()=>({{ok:false,message:'Saving failed ('+r.status+').'}})))
+ const bad=[...form.elements].find(el=>el.willValidate&&!el.checkValidity()&&el.offsetParent!==null);
+ if(bad){{bad.reportValidity();done({{ok:false,message:'Fix the highlighted field, then save.'}});return;}}
+ window.dispatchEvent(new CustomEvent('rp-saving'));
+ const ctl=window.AbortController?new AbortController():null;const to=setTimeout(()=>ctl&&ctl.abort(),30000);
+ fetch(location.href,{{method:'POST',body:new FormData(form),credentials:'same-origin',headers:{{'X-RP-Ajax':'1'}},signal:ctl?ctl.signal:undefined}})
+  .finally(()=>clearTimeout(to))
+  .then(r=>r.json().catch(()=>({{ok:false,message:'Saving failed (HTTP '+r.status+'). Tools › Logs may say why.'}})))
   .then(j=>{{if(j.ok){{dirty=false;document.getElementById('rp-dirty').textContent='';frame.src=framed(urlSel.value);}}window.dispatchEvent(new CustomEvent('rp-saved',{{detail:j}}));if(j.ok)setTimeout(()=>window.dispatchEvent(new CustomEvent('rp-saved',{{detail:{{ok:true,message:''}}}})),2500);}})
-  .catch(()=>window.dispatchEvent(new CustomEvent('rp-saved',{{detail:{{ok:false,message:'Saving failed: check your connection and try again.'}}}})));}});
+  .catch(err=>done({{ok:false,message:err&&err.name==='AbortError'?'Saving took over 30 seconds and was stopped. Nothing may have been saved: reload and check.':'Saving failed: check your connection and try again.'}}));}});
 // Links followed inside the preview: hide the toolbar there too.
 frame.addEventListener('load',()=>{{try{{const d=frame.contentDocument;if(d&&!d.getElementById('rp-noab')){{const st=d.createElement('style');st.id='rp-noab';st.textContent='#wpadminbar{{display:none!important}}html{{margin-top:0!important}}body.admin-bar{{padding-top:0!important}}';d.head.appendChild(st);}}}}catch(_){{}}}});
 window.addEventListener('beforeunload',e=>{{if(dirty){{e.preventDefault();e.returnValue='';}}}});
