@@ -16,7 +16,8 @@ fn site() -> (AppRef, std::path::PathBuf) {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let mut cfg = crate::config::Config::load_or_create(&root).unwrap();
-    cfg.database_url = "sqlite://rp-content/database.sqlite".into();
+    // RP_TEST_DATABASE_URL runs the same contract on MySQL/MariaDB or PostgreSQL (an empty database).
+    cfg.database_url = std::env::var("RP_TEST_DATABASE_URL").unwrap_or_else(|_| "sqlite://rp-content/database.sqlite".into());
     let app = crate::app::App::new(cfg).unwrap();
     crate::install::install(
         &app,
@@ -286,6 +287,18 @@ fn transactions(app: &App) {
     let second = plugin_op(app, "zz-tx", &buy);
     assert_eq!(second["failed_op"], json!(1), "{second}");
     assert_eq!(plugin_op(app, "zz-tx", &json!({"op": "db_count", "table": "orders", "where": {}}))["value"], json!(1));
+    // Eight buyers at once for the last one: exactly one order, stock never below zero.
+    ok(plugin_op(app, "zz-tx", &json!({"op": "db_insert", "table": "stock", "row": {"sku": "last", "qty": 1}})));
+    let race = json!({"op": "db_transaction", "ops": [
+        {"op": "db_insert", "table": "orders", "row": {"sku": "last"}},
+        {"op": "db_update", "table": "stock", "set": {"qty": 0}, "where": {"sku": "last", "qty": 1}, "expect": 1},
+    ]});
+    let wins = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..8).map(|_| sc.spawn(|| plugin_op(app, "zz-tx", &race).get("error").is_none())).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).filter(|w| *w).count()
+    });
+    assert_eq!(wins, 1, "exactly one buyer gets the last item");
+    assert_eq!(plugin_op(app, "zz-tx", &json!({"op": "db_count", "table": "orders", "where": {"sku": "last"}}))["value"], json!(1));
     // A reference to an operation that inserted nothing, or a malformed expect: an error, nothing saved.
     let bad = plugin_op(app, "zz-tx", &json!({"op": "db_transaction", "ops": [
         {"op": "db_insert", "table": "orders", "row": {"sku": "b"}},
@@ -294,11 +307,11 @@ fn transactions(app: &App) {
     assert!(bad["error"].as_str().is_some_and(|e| e.contains("inserted no row")), "{bad}");
     let bad = plugin_op(app, "zz-tx", &json!({"op": "db_transaction", "ops": [{"op": "db_update", "table": "stock", "set": {"qty": 5}, "where": {"sku": "a"}, "expect": "one"}]}));
     assert!(bad.get("error").is_some(), "{bad}");
-    assert_eq!(plugin_op(app, "zz-tx", &json!({"op": "db_count", "table": "orders", "where": {}}))["value"], json!(1));
+    assert_eq!(plugin_op(app, "zz-tx", &json!({"op": "db_count", "table": "orders", "where": {}}))["value"], json!(2));
     // Another plugin's tables are out of reach inside a transaction too.
     let other = plugin_op(app, "zz-other", &json!({"op": "db_transaction", "ops": [{"op": "db_delete", "table": "orders", "where": {"id": {">": 0}}}]}));
     assert!(other.get("error").is_some(), "{other}");
-    assert_eq!(plugin_op(app, "zz-tx", &json!({"op": "db_count", "table": "orders", "where": {}}))["value"], json!(1));
+    assert_eq!(plugin_op(app, "zz-tx", &json!({"op": "db_count", "table": "orders", "where": {}}))["value"], json!(2));
 }
 
 /// Changing an installed plugin starts from a copy of it; private files never reach the copy and
