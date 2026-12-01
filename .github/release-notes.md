@@ -12,7 +12,9 @@ skip asking. You can see, edit or switch off memory under AI › Memory.
 **Your own realtime server, built in.** `rp serve` now includes a WebSocket server that speaks
 the Pusher protocol, so `pusher-js`, Laravel Echo and Pusher server libraries work with your site
 as they are. Create apps under Settings › Realtime. Plugins can push to their own channels.
-Behind nginx, add the `/rp-ws/` block from HOSTING.md.
+Settings › Realtime tests the connection from your browser, detects the web server in front
+(nginx, Apache, Caddy, LiteSpeed, Traefik, HAProxy, Cloudflare) and shows the exact lines to add,
+with your server's address filled in.
 
 **Notifications.** A bell in the admin bar tells you when something needs you, even while you're on
 another screen:
