@@ -863,8 +863,51 @@ pub fn plugins(s: &Screen) -> Resp {
     let list = app.plugins.discover(app);
     let active_n = list.iter().filter(|p| app.plugins.is_active(&p.slug)).count();
     let toggle_nonce = s.nonce("toggle-plugin");
-    let mut rows = String::new();
+    // Plugins that belong together are shown together: add-ons under the plugin they require,
+    // and plugins sharing a `group` name; each group in the order it can be turned on.
+    let by_slug: std::collections::HashMap<&str, &crate::plugins::PluginInfo> = list.iter().map(|p| (p.slug.as_str(), p)).collect();
+    let group_of = |p: &crate::plugins::PluginInfo| -> String {
+        if !p.manifest.group.trim().is_empty() {
+            return format!("g:{}", p.manifest.group.trim());
+        }
+        let mut cur = p;
+        for _ in 0..10 {
+            if !cur.manifest.group.trim().is_empty() {
+                return format!("g:{}", cur.manifest.group.trim());
+            }
+            match cur.manifest.requires.iter().map(|r| crate::plugins::deps::parse(r).0).find_map(|r| by_slug.get(r.as_str()).copied()) {
+                Some(next) if next.slug != cur.slug => cur = next,
+                _ => break,
+            }
+        }
+        format!("p:{}", cur.slug)
+    };
+    let mut groups: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
     for p in &list {
+        groups.entry(group_of(p)).or_default().push(p.slug.clone());
+    }
+    let label_of = |key: &str| -> String {
+        match key.split_once(':') {
+            Some(("g", g)) => g.to_string(),
+            Some((_, slug)) => by_slug.get(slug).map(|p| p.manifest.name.clone()).unwrap_or_else(|| slug.to_string()),
+            None => key.to_string(),
+        }
+    };
+    let mut ordered_groups: Vec<(String, Vec<String>)> = groups.into_iter().map(|(k, members)| (k, crate::plugins::installer::activation_order(app, &members))).collect();
+    ordered_groups.sort_by_key(|(k, _)| label_of(k).to_lowercase());
+    let mut rows = String::new();
+    for (key, members) in &ordered_groups {
+        let in_group = members.len() > 1;
+        if in_group {
+            rows.push_str(&format!(
+                "<tr class=\"plugin-group\"><th class=\"check-column\"><input type=\"checkbox\" class=\"rp-pick-group\" data-slugs=\"{}\" aria-label=\"Select all of {}\"></th><td colspan=\"2\"><strong>{}</strong> <span class=\"count\" style=\"color:#646970\">· {} plugins that work together</span></td></tr>",
+                esc_attr(&members.join(",")),
+                esc_attr(&label_of(key)),
+                esc_html(&label_of(key)),
+                members.len()
+            ));
+        }
+    for p in members.iter().filter_map(|m| by_slug.get(m.as_str()).copied()) {
         let active = app.plugins.is_active(&p.slug);
         let mut acts = Vec::new();
         if active {
@@ -918,7 +961,7 @@ pub fn plugins(s: &Screen) -> Resp {
         }
         let rt = if p.manifest.runtime.is_empty() { "stdio".to_string() } else { p.manifest.runtime.clone() };
         rows.push_str(&format!(
-            "<tr class=\"{}\" x-data=\"pluginRow('{slug}', {active_js}, '{tnonce}')\" :class=\"active ? 'active' : 'inactive'\" :aria-busy=\"busy\"><th class=\"check-column\"></th><td class=\"column-primary\" style=\"width:28%\"><strong>{}</strong><span class=\"plugin-runtime {rt}\">{rt}</span> <span class=\"plugin-runtime\" title=\"What this plugin may do through the site\" style=\"{perm_style}\">{perm}</span><div class=\"row-actions\" style=\"visibility:visible\">{}</div>{dep_note}<div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td><p style=\"margin:0 0 6px\">{}</p><div style=\"color:#646970\">Version {} | By {}{}</div>{err}</td></tr>",
+            "<tr class=\"{}{grouped}\" x-data=\"pluginRow('{slug}', {active_js}, '{tnonce}')\" :class=\"active ? 'active' : 'inactive'\" :aria-busy=\"busy\"><th class=\"check-column\"><input type=\"checkbox\" class=\"rp-pick\" value=\"{slug}\" aria-label=\"Select {pick_name}\"></th><td class=\"column-primary\" style=\"width:28%{indent}\"><strong>{}</strong><span class=\"plugin-runtime {rt}\">{rt}</span> <span class=\"plugin-runtime\" title=\"What this plugin may do through the site\" style=\"{perm_style}\">{perm}</span><div class=\"row-actions\" style=\"visibility:visible\">{}</div>{dep_note}<div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td><p style=\"margin:0 0 6px\">{}</p><div style=\"color:#646970\">Version {} | By {}{}</div>{err}</td></tr>",
             if active { "active" } else { "inactive" },
             esc_html(&p.manifest.name),
             acts.join(" | "),
@@ -932,14 +975,19 @@ pub fn plugins(s: &Screen) -> Resp {
             slug = esc_attr(&p.slug),
             active_js = active,
             tnonce = toggle_nonce,
+            pick_name = esc_attr(&p.manifest.name),
+            grouped = if in_group { " in-group" } else { "" },
+            // Add-ons sit under the plugin they build on.
+            indent = if in_group && members.first() != Some(&p.slug) { ";padding-inline-start:28px" } else { "" },
         ));
+    }
     }
     if rows.is_empty() {
         rows = "<tr><td colspan=\"3\">No plugins found. Add a folder to <code>rp-content/plugins/</code>.</td></tr>".into();
     }
     let body = format!(
         r#"<div class="wrap"><h1>Plugins</h1>{add_new}<hr class="wp-header-end">{msg}<ul class="subsubsub"><li>All <span class="count">({})</span></li><li> | Active <span class="count">({active_n})</span></li><li> | Inactive <span class="count">({})</span></li></ul>
-<table class="wp-list-table" style="margin-top:12px"><thead><tr><td class="check-column"></td><th class="column-primary">Plugin</th><th>Description</th></tr></thead><tbody>{rows}</tbody></table>
+{bulk}<table class="wp-list-table" style="margin-top:12px"><thead><tr><td class="check-column"><input type="checkbox" id="rp-pick-all" aria-label="Select all plugins"></td><th class="column-primary">Plugin</th><th>Description</th></tr></thead><tbody>{rows}</tbody></table>
 <div class="postbox" style="margin-top:20px"><h2 class="hndle">Write a plugin in any language</h2><div class="inside"><p>Each folder in <code>rp-content/plugins/</code> is a plugin. Three ways to run one:</p>
 <ul style="list-style:disc;padding-left:20px"><li><b>WebAssembly</b> (<code>"runtime": "wasm"</code>) — compiled from Rust, C, Zig, AssemblyScript…; runs sandboxed inside the core.</li>
 <li><b>Process</b> (<code>"runtime": "stdio"</code>) — PHP, Python, Node, Ruby or any program. Classic PHP plugins with a <code>Plugin Name:</code> header work as they are: <code>add_filter</code>, <code>add_action</code>, <code>add_shortcode</code>, <code>register_rest_route</code>, <code>register_post_type</code> and <code>add_menu_page</code> are provided.</li>
@@ -947,6 +995,19 @@ pub fn plugins(s: &Screen) -> Resp {
 <p>The protocol and SDKs for PHP, JavaScript, Python and Rust are in the <code>sdk/</code> folder next to <code>rp-config.toml</code>.</p></div></div></div>"#,
         list.len(),
         list.len() - active_n,
+        bulk = if s.can("manage_options") {
+            format!(
+                "<div class=\"tablenav top\" style=\"margin-top:10px\"><button type=\"button\" class=\"button\" id=\"rp-download-picked\" disabled>Download selected</button> <span class=\"description\" id=\"rp-picked-note\">Tick plugins to download them as one <code>.package.zip</code> that installs them together on another site.</span></div>\
+<script>(function(){{var base={base};function picked(){{return Array.prototype.slice.call(document.querySelectorAll('.rp-pick:checked')).map(function(c){{return c.value}})}}\
+function sync(){{var n=picked().length,b=document.getElementById('rp-download-picked');b.disabled=!n;b.textContent=n?'Download selected ('+n+')':'Download selected'}}\
+document.addEventListener('change',function(e){{var t=e.target;if(t.id==='rp-pick-all')document.querySelectorAll('.rp-pick,.rp-pick-group').forEach(function(c){{c.checked=t.checked}});\
+else if(t.classList.contains('rp-pick-group'))t.dataset.slugs.split(',').forEach(function(sl){{var c=document.querySelector('.rp-pick[value=\"'+CSS.escape(sl)+'\"]');if(c)c.checked=t.checked}});sync()}});\
+document.addEventListener('click',function(e){{if(e.target.id==='rp-download-picked'){{var l=picked();if(l.length)location.href=base+'&slugs='+encodeURIComponent(l.join(','))}}}});}})();</script>",
+                base = serde_json::to_string(&super::packages::export_url(s, "package", "")).unwrap_or_default().replace("</", "<\\/")
+            )
+        } else {
+            String::new()
+        },
         add_new = if s.can("install_plugins") && !app.cfg.disallow_file_mods { format!(" <a href=\"{}\" class=\"page-title-action\">Add New Plugin</a> <a href=\"{}\" class=\"page-title-action\">Export all</a>", esc_attr(&s.url("plugin-install.php")), esc_attr(&super::packages::export_url(s, "plugins", ""))) } else { String::new() },
     );
     page(s, "Plugins", "plugins.php", &body)
@@ -968,6 +1029,23 @@ pub fn plugin_install(s: &Screen) -> Resp {
         }
         match s.req.files.iter().find(|f| f.field == "pluginzip") {
             None => msg = notice("error", "Please choose a plugin file to upload."),
+            Some(f) if crate::plugins::installer::is_package(&f.filename, &f.data) => match app.plugins.install_package(app, &f.data, s.req.post.has("replace")) {
+                Err(e) => msg = notice("error", &format!("<strong>Installation failed:</strong> {}", esc_html(&e))),
+                Ok((list, was_active)) => {
+                    let names: Vec<String> = list.iter().map(|i| i.name.clone()).collect();
+                    msg.push_str(&notice("success", &format!("Package installed: {}.", esc_html(&names.join(", ")))));
+                    for w in list.iter().filter_map(|i| i.warning.as_ref()) {
+                        msg.push_str(&notice("warning", &esc_html(w)));
+                    }
+                    let (on, errors) = crate::plugins::installer::activate_package(app, &list, &was_active, s.req.post.has("activate"));
+                    if !on.is_empty() {
+                        msg.push_str(&notice("success", &format!("Active: {}.", esc_html(&on.join(", ")))));
+                    }
+                    for e in errors {
+                        msg.push_str(&notice("error", &format!("Could not be activated: {}", esc_html(&e))));
+                    }
+                }
+            },
             Some(f) => match app.plugins.install_upload(app, &f.filename, &f.data, s.req.post.has("replace")) {
                 Err(e) => msg = notice("error", &format!("<strong>Installation failed:</strong> {}", esc_html(&e))),
                 Ok(done) => {
@@ -993,11 +1071,11 @@ pub fn plugin_install(s: &Screen) -> Resp {
     }
     let body = format!(
         r#"<div class="wrap"><h1>Add Plugins</h1> <a href="{back}" class="page-title-action">Installed Plugins</a><hr class="wp-header-end">{msg}
-<div class="upload-ui"><h2 style="font-weight:400;margin-top:0">Upload Plugin</h2><p>If you have a plugin in a .zip format (or a single .php plugin file), you may install it by uploading it here.</p>
+<div class="upload-ui"><h2 style="font-weight:400;margin-top:0">Upload Plugin</h2><p>If you have a plugin in a .zip format (or a single .php plugin file), you may install it by uploading it here. A <code>.package.zip</code> (several plugins, e.g. downloaded with “Download selected” on the Plugins screen) installs them all together, each checked first.</p>
 <form method="post" enctype="multipart/form-data" style="display:inline-flex;flex-direction:column;gap:12px;align-items:center" x-data="pluginUploader('{ajax_nonce}')" @submit.prevent="send()">{nonce}
 <input type="file" name="pluginzip" accept=".zip,.php,application/zip" required aria-label="Plugin file" @change="choose($event)">
 <label><input type="checkbox" name="activate" value="1" checked x-model="activate"> Activate after installing</label>
-<label><input type="checkbox" name="replace" value="1" x-model="replace"> Replace the existing plugin with the uploaded version</label>
+<label><input type="checkbox" name="replace" value="1" x-model="replace"> Replace existing plugins with the uploaded versions</label>
 <button class="button button-primary" :disabled="state === 'uploading'"><span x-show="state !== 'uploading'">Install Now</span><span x-show="state === 'uploading'" x-cloak>Installing…</span></button>
 <div class="progress progress-wide" x-show="state === 'uploading'" x-cloak><div class="progress-bar" :style="'width:' + progress + '%'"></div></div>
 <div class="notice notice-success" x-show="state === 'done'" x-cloak style="text-align:left"><p x-text="message"></p><p><a class="button" :href="result && result.plugins_url">Go to Plugins</a></p></div>

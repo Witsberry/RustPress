@@ -45,7 +45,8 @@ pub fn pack(items: &[(String, PathBuf)]) -> Result<Vec<u8>, String> {
     for (name, dir) in items {
         if dir.is_file() {
             let fname = dir.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-            zip.start_file(format!("{name}/{fname}"), opts).map_err(|e| e.to_string())?;
+            // An empty name puts the file at the top of the archive.
+            zip.start_file(if name.is_empty() { fname } else { format!("{name}/{fname}") }, opts).map_err(|e| e.to_string())?;
             zip.write_all(&std::fs::read(dir).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             continue;
         }

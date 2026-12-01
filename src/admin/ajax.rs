@@ -68,6 +68,17 @@ pub fn handle(app: &App, req: &Req) -> Resp {
                 return failure(403, "Sorry, you are not allowed to install plugins on this site.");
             }
             let Some(f) = req.files.iter().find(|f| f.field == "pluginzip") else { return failure(400, "Please choose a plugin file to upload.") };
+            if crate::plugins::installer::is_package(&f.filename, &f.data) {
+                return match app.plugins.install_package(app, &f.data, req.post.has("replace")) {
+                    Err(e) => failure(400, &e),
+                    Ok((list, was_active)) => {
+                        let (on, errors) = crate::plugins::installer::activate_package(app, &list, &was_active, req.post.has("activate"));
+                        let names: Vec<String> = list.iter().map(|i| i.name.clone()).collect();
+                        let warnings: Vec<String> = list.iter().filter_map(|i| i.warning.clone()).collect();
+                        success(json!({"package": true, "name": names.join(", "), "count": list.len(), "replaced": list.iter().any(|i| i.replaced), "activated": !on.is_empty() && errors.is_empty(), "activation_error": if errors.is_empty() { Value::Null } else { json!(errors.join("; ")) }, "warning": if warnings.is_empty() { Value::Null } else { json!(warnings.join(" ")) }, "plugins_url": s.url("plugins.php")}))
+                    }
+                };
+            }
             match app.plugins.install_upload(app, &f.filename, &f.data, req.post.has("replace")) {
                 Err(e) => failure(400, &e),
                 Ok(done) => {

@@ -114,6 +114,10 @@ pub struct Manifest {
     /// Plugins this one needs (slugs), from a `Requires Plugins:` header or `requires_plugins`.
     #[serde(default, alias = "requires_plugins")]
     pub requires: Vec<String>,
+    /// A name shared by plugins built to work together (shown as one group on the Plugins
+    /// screen), for ones that don't require each other; add-ons are grouped with what they require.
+    #[serde(default)]
+    pub group: String,
     /// The oldest RustPress it works on (`Requires RustPress:` header).
     #[serde(default, alias = "requires_rp")]
     pub requires_rustpress: String,
@@ -1227,6 +1231,7 @@ pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
         command: None,
         url: None,
         serve: None,
+        group: field("Plugin Group"),
         requires: field("Requires Plugins").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
         requires_rustpress: field("Requires RustPress"),
         scope: scope::from_headers(&head),

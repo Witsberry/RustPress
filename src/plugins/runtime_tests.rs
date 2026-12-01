@@ -197,8 +197,44 @@ wp.run();"#),
 
     workspace_copies(&app);
     transactions(&app);
+    packages(&app);
     app.plugins.stop_all();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A package of plugins: installed together, add-ons after what they require, replaced only
+/// when asked (active ones turned on again), and nothing changed when one of them is broken.
+fn packages(app: &App) {
+    use crate::plugins::installer::{activate_package, activation_order, is_package};
+    let src = std::env::temp_dir().join(format!("rp-pkg-src-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&src);
+    write(&src.join("zz-shop"), &[("plugin.json", r#"{"name": "ZZ Shop", "runtime": "none", "version": "1.0.0"}"#)]);
+    write(&src.join("zz-shop-pay"), &[("plugin.json", r#"{"name": "ZZ Shop Pay", "runtime": "none", "requires": ["zz-shop"]}"#)]);
+    write(&src, &[("package.json", r#"{"type": "rustpress-package"}"#)]);
+    let zip = crate::archive::pack(&[(String::new(), src.join("package.json")), ("zz-shop".into(), src.join("zz-shop")), ("zz-shop-pay".into(), src.join("zz-shop-pay"))]).unwrap();
+    assert!(is_package("bundle.zip", &zip) && is_package("x.package.zip", b"not even a zip"));
+    let (list, was) = app.plugins.install_package(app, &zip, false).unwrap();
+    assert_eq!(list.len(), 2);
+    let (on, errors) = activate_package(app, &list, &was, true);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(on, vec!["zz-shop".to_string(), "zz-shop-pay".to_string()], "what's required comes first");
+    assert_eq!(activation_order(app, &["zz-shop-pay".into(), "zz-shop".into()]), vec!["zz-shop".to_string(), "zz-shop-pay".to_string()]);
+    // Again without replace: refused, nothing touched.
+    assert!(app.plugins.install_package(app, &zip, false).unwrap_err().contains("already installed"));
+    // Replace while active: both come back on.
+    let (list, was) = app.plugins.install_package(app, &zip, true).unwrap();
+    assert_eq!(was.len(), 2);
+    let (on, _) = activate_package(app, &list, &was, false);
+    assert_eq!(on.len(), 2);
+    assert!(app.plugins.is_active("zz-shop") && app.plugins.is_active("zz-shop-pay"));
+    // One folder that isn't a plugin: nothing is installed.
+    write(&src.join("not-a-plugin"), &[("readme.md", "hi")]);
+    let bad = crate::archive::pack(&[(String::new(), src.join("package.json")), ("zz-new".into(), src.join("zz-shop")), ("not-a-plugin".into(), src.join("not-a-plugin"))]).unwrap();
+    assert!(app.plugins.install_package(app, &bad, true).is_err());
+    assert!(!app.cfg.plugins_dir().join("zz-new").exists(), "nothing installed from a bad package");
+    app.plugins.deactivate(app, "zz-shop-pay");
+    app.plugins.deactivate(app, "zz-shop");
+    let _ = std::fs::remove_dir_all(&src);
 }
 
 /// db_transaction: all saved or none; `expect` guards a compare-and-set; `$0.id` links rows.

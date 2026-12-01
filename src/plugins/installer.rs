@@ -12,6 +12,7 @@ use std::path::{Component, Path, PathBuf};
 const MAX_FILES: usize = 20_000;
 const MAX_UNPACKED: u64 = 512 << 20;
 
+#[derive(Debug)]
 pub struct Installed {
     pub slug: String,
     pub name: String,
@@ -40,6 +41,112 @@ fn clean_path(p: &Path) -> Option<PathBuf> {
 }
 
 impl PluginManager {
+    /// Install a package of several plugins together: every plugin in it is checked first, then
+    /// all are put in place (an existing one only with `replace`); if one step fails, every plugin
+    /// replaced so far is put back. Plugins that were active are turned on again, in order.
+    /// Returns what was installed and which were active before.
+    pub fn install_package(&self, app: &App, data: &[u8], replace: bool) -> Result<(Vec<Installed>, Vec<String>), String> {
+        self.rediscover();
+        crate::cgi::bump_state(app);
+        if app.cfg.disallow_file_mods {
+            return Err("Installing plugins is turned off on this site (disallow_file_mods in rp-config.toml).".into());
+        }
+        let plugins_dir = self.plugins_dir.clone();
+        std::fs::create_dir_all(&plugins_dir).map_err(|e| e.to_string())?;
+        let staging = plugins_dir.join(format!(".installing-{}", crate::util::random_token(10)));
+        std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+        let result = (|| -> Result<(Vec<Installed>, Vec<String>), String> {
+            let unpacked = staging.join("unpacked");
+            let (tops, _) = unpack_zip(data, &unpacked)?;
+            // A package's plugins sit in its top-level folders (or under plugins/, as exports have them).
+            let base = if unpacked.join("plugins").is_dir() && !unpacked.join("plugins").join("plugin.json").exists() { unpacked.join("plugins") } else { unpacked.clone() };
+            let names: Vec<String> = if base == unpacked { tops.into_iter().filter(|t| unpacked.join(t).is_dir()).collect() } else { std::fs::read_dir(&base).map_err(|e| e.to_string())?.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).collect() };
+            let mut found = Vec::new();
+            for n in names {
+                let dir = base.join(&n);
+                match super::read_manifest(&dir) {
+                    Some(m) => found.push((safe_slug(&n), dir, m)),
+                    None => return Err(format!("“{n}” in the package isn't a plugin (no plugin.json, PHP plugin header or plugin.wasm). Nothing was installed.")),
+                }
+            }
+            if found.is_empty() {
+                return Err("The package has no plugins in it.".into());
+            }
+            if found.len() > 50 {
+                return Err("A package can hold at most 50 plugins.".into());
+            }
+            // Everything is checked before anything moves.
+            for (slug, _, _) in &found {
+                if slug.is_empty() {
+                    return Err("A plugin folder in the package has no usable name.".into());
+                }
+                if (plugins_dir.join(slug).exists() || plugins_dir.join(format!("{slug}.php")).exists()) && !replace {
+                    return Err(format!("A plugin named “{slug}” is already installed. Tick “Replace existing plugins” to update the package's plugins. Nothing was installed."));
+                }
+            }
+            let slugs: Vec<String> = found.iter().map(|(s, _, _)| s.clone()).collect();
+            let was_active: Vec<String> = slugs.iter().filter(|s| self.is_active(s)).cloned().collect();
+            for s in activation_order(app, &was_active).iter().rev() {
+                self.deactivate(app, s);
+            }
+            let backup = staging.join("previous");
+            std::fs::create_dir_all(&backup).map_err(|e| e.to_string())?;
+            let mut done: Vec<(String, bool)> = Vec::new();
+            let mut installed = Vec::new();
+            let mut failure = None;
+            for (slug, dir, m) in &found {
+                let target = plugins_dir.join(slug);
+                let existed = target.exists();
+                let step = (|| -> Result<(), String> {
+                    if existed {
+                        std::fs::rename(&target, backup.join(slug)).map_err(|e| format!("{slug}: {e}"))?;
+                    }
+                    std::fs::rename(dir, &target).map_err(|e| format!("{slug}: {e}"))
+                })();
+                match step {
+                    Ok(()) => {
+                        done.push((slug.clone(), existed));
+                        installed.push(Installed { slug: slug.clone(), name: m.name.clone(), replaced: existed, warning: compatibility_warning(&target, &m.runtime) });
+                    }
+                    Err(e) => {
+                        failure = Some(e);
+                        break;
+                    }
+                }
+            }
+            if let Some(e) = failure {
+                // Put every plugin back as it was.
+                for (slug, existed) in done.iter().rev() {
+                    let target = plugins_dir.join(slug);
+                    let _ = std::fs::remove_dir_all(&target);
+                    if *existed {
+                        let _ = std::fs::rename(backup.join(slug), &target);
+                    }
+                }
+                // A plugin moved aside just before its step failed goes back too.
+                for (slug, _, _) in &found {
+                    if backup.join(slug).is_dir() && !plugins_dir.join(slug).exists() {
+                        let _ = std::fs::rename(backup.join(slug), plugins_dir.join(slug));
+                    }
+                }
+                self.rediscover();
+                for s in activation_order(app, &was_active) {
+                    let _ = self.activate(app, &s);
+                }
+                return Err(format!("The package couldn't be installed ({e}); every plugin was put back as it was."));
+            }
+            self.rediscover();
+            Ok((installed, was_active))
+        })();
+        let _ = std::fs::remove_dir_all(&staging);
+        if let Ok((list, _)) = &result {
+            let slugs: Vec<&String> = list.iter().map(|i| &i.slug).collect();
+            crate::hooks::do_action(app, "upgrader_process_complete", &[serde_json::json!({"type": "plugin", "action": "install", "plugins": slugs})]);
+            app.log(&format!("plugin package installed: {}", slugs.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        result
+    }
+
     /// Install an uploaded plugin file. `replace` overwrites an existing, inactive plugin.
     pub fn install_upload(&self, app: &App, filename: &str, data: &[u8], replace: bool) -> Result<Installed, String> {
         self.rediscover();
@@ -67,45 +174,7 @@ impl PluginManager {
                 std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
                 std::fs::write(root.join(format!("{slug}.php")), data).map_err(|e| e.to_string())?;
             } else if lower.ends_with(".zip") || data.starts_with(b"PK\x03\x04") {
-                let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|e| format!("The file is not a valid zip archive: {e}"))?;
-                if zip.len() > MAX_FILES {
-                    return Err(format!("The archive has too many files ({}).", zip.len()));
-                }
-                let mut total = 0u64;
-                let mut tops = std::collections::BTreeSet::new();
-                let mut top_level_files = false;
-                for i in 0..zip.len() {
-                    let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
-                    let Some(rel) = f.enclosed_name().and_then(|p| clean_path(&p)) else {
-                        return Err(format!("The archive contains an unsafe path: {}", f.name()));
-                    };
-                    let name = rel.to_string_lossy().to_string();
-                    if name.starts_with("__MACOSX") || name.ends_with(".DS_Store") {
-                        continue;
-                    }
-                    let mut comps = rel.components();
-                    let first = comps.next().map(|c| c.as_os_str().to_string_lossy().to_string()).unwrap_or_default();
-                    if comps.next().is_none() && !f.is_dir() {
-                        top_level_files = true;
-                    }
-                    tops.insert(first);
-                    let dest = staging.join("unpacked").join(&rel);
-                    if f.is_dir() {
-                        std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-                        continue;
-                    }
-                    total += f.size();
-                    if total > MAX_UNPACKED {
-                        return Err("The archive unpacks to more than 512 MB.".into());
-                    }
-                    if let Some(d) = dest.parent() {
-                        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-                    }
-                    // Links inside archives are written as plain files, never followed.
-                    let mut buf = Vec::with_capacity(f.size().min(MAX_UNPACKED) as usize);
-                    f.by_ref().take(MAX_UNPACKED).read_to_end(&mut buf).map_err(|e| e.to_string())?;
-                    std::fs::write(&dest, &buf).map_err(|e| e.to_string())?;
-                }
+                let (tops, top_level_files) = unpack_zip(data, &staging.join("unpacked"))?;
                 let unpacked = staging.join("unpacked");
                 if tops.len() == 1 && !top_level_files {
                     let top = tops.into_iter().next().unwrap();
@@ -144,6 +213,102 @@ impl PluginManager {
         }
         result
     }
+}
+
+/// Unpack an uploaded zip into `dest` (safe paths only, size and file limits): its top-level
+/// names, and whether any file sits at the top level.
+fn unpack_zip(data: &[u8], dest: &Path) -> Result<(std::collections::BTreeSet<String>, bool), String> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|e| format!("The file is not a valid zip archive: {e}"))?;
+    if zip.len() > MAX_FILES {
+        return Err(format!("The archive has too many files ({}).", zip.len()));
+    }
+    let mut total = 0u64;
+    let mut tops = std::collections::BTreeSet::new();
+    let mut top_level_files = false;
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = f.enclosed_name().and_then(|p| clean_path(&p)) else {
+            return Err(format!("The archive contains an unsafe path: {}", f.name()));
+        };
+        let name = rel.to_string_lossy().to_string();
+        if name.starts_with("__MACOSX") || name.ends_with(".DS_Store") {
+            continue;
+        }
+        let mut comps = rel.components();
+        let first = comps.next().map(|c| c.as_os_str().to_string_lossy().to_string()).unwrap_or_default();
+        if comps.next().is_none() && !f.is_dir() {
+            top_level_files = true;
+        }
+        tops.insert(first);
+        let to = dest.join(&rel);
+        if f.is_dir() {
+            std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+            continue;
+        }
+        total += f.size();
+        if total > MAX_UNPACKED {
+            return Err("The archive unpacks to more than 512 MB.".into());
+        }
+        if let Some(d) = to.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        // Links inside archives are written as plain files, never followed.
+        let mut buf = Vec::with_capacity(f.size().min(MAX_UNPACKED) as usize);
+        f.by_ref().take(MAX_UNPACKED).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        std::fs::write(&to, &buf).map_err(|e| e.to_string())?;
+    }
+    Ok((tops, top_level_files))
+}
+
+/// A package of several plugins: a `.package.zip`, or a zip with a `package.json` of type
+/// `rustpress-package` at its root.
+pub fn is_package(filename: &str, data: &[u8]) -> bool {
+    if filename.to_ascii_lowercase().ends_with(".package.zip") {
+        return true;
+    }
+    let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(data)) else { return false };
+    let Ok(mut f) = zip.by_name("package.json") else { return false };
+    let mut text = String::new();
+    f.by_ref().take(64 << 10).read_to_string(&mut text).is_ok() && serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v["type"] == "rustpress-package")
+}
+
+/// After a package install: turn plugins on in order (all of them with `activate_all`, else
+/// those that were active before). Returns (turned on, errors).
+pub fn activate_package(app: &App, installed: &[Installed], was_active: &[String], activate_all: bool) -> (Vec<String>, Vec<String>) {
+    let want: Vec<String> = if activate_all { installed.iter().map(|i| i.slug.clone()).collect() } else { was_active.to_vec() };
+    let (mut on, mut errors) = (Vec::new(), Vec::new());
+    for s in activation_order(app, &want) {
+        match app.plugins.activate(app, &s) {
+            Ok(()) => on.push(s),
+            Err(e) => errors.push(format!("{s}: {e}")),
+        }
+    }
+    (on, errors)
+}
+
+/// Plugins in the order they can be turned on: each after the plugins it requires.
+pub fn activation_order(app: &App, slugs: &[String]) -> Vec<String> {
+    let requires: std::collections::HashMap<String, Vec<String>> = slugs.iter().map(|s| (s.clone(), app.plugins.find(app, s).map(|p| p.manifest.requires.iter().map(|r| super::deps::parse(r).0).collect()).unwrap_or_default())).collect();
+    let mut out: Vec<String> = Vec::new();
+    fn visit(s: &str, req: &std::collections::HashMap<String, Vec<String>>, out: &mut Vec<String>, depth: usize) {
+        if out.iter().any(|x| x == s) || depth > 20 {
+            return;
+        }
+        for r in req.get(s).into_iter().flatten() {
+            if req.contains_key(r) {
+                visit(r, req, out, depth + 1);
+            }
+        }
+        if !out.iter().any(|x| x == s) {
+            out.push(s.to_string());
+        }
+    }
+    let mut sorted = slugs.to_vec();
+    sorted.sort();
+    for s in &sorted {
+        visit(s, &requires, &mut out, 0);
+    }
+    out
 }
 
 /// PHP plugins that lean on WordPress internals beyond the SDK won't run; say so up front.

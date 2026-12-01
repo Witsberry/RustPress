@@ -33,6 +33,39 @@ pub fn export(s: &Screen) -> Resp {
             .and_then(|d| if d.is_dir() { Ok(d) } else { Err("No such project.".into()) })
             .and_then(|d| crate::archive::pack(&[(slug.clone(), d)]))
             .map(|d| (format!("{slug}.zip"), d)),
+        // Plugins ticked on the Plugins screen, as one package that installs them together.
+        "package" => {
+            let wanted: Vec<String> = s.req.get.str("slugs").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).take(50).collect();
+            let pdir = app.cfg.plugins_dir();
+            let all = app.plugins.discover(app);
+            let chosen: Vec<_> = all.iter().filter(|p| wanted.contains(&p.slug)).collect();
+            if chosen.is_empty() {
+                Err("Tick the plugins to download first.".to_string())
+            } else {
+                let order = crate::plugins::installer::activation_order(app, &chosen.iter().map(|p| p.slug.clone()).collect::<Vec<_>>());
+                let manifest = serde_json::json!({
+                    "type": "rustpress-package",
+                    "name": chosen.first().map(|p| p.manifest.name.clone()).unwrap_or_default(),
+                    "plugins": order.iter().filter_map(|sl| chosen.iter().find(|p| &p.slug == sl)).map(|p| serde_json::json!({"slug": p.slug, "name": p.manifest.name, "version": p.manifest.version})).collect::<Vec<_>>(),
+                    "created": chrono::Utc::now().to_rfc3339(),
+                    "from": crate::app::VERSION,
+                });
+                let tmp_dir = std::env::temp_dir().join(format!("rp-package-{}", crate::util::random_token(12)));
+                let tmp = tmp_dir.join("package.json");
+                let r = std::fs::create_dir_all(&tmp_dir).and_then(|_| std::fs::write(&tmp, serde_json::to_string_pretty(&manifest).unwrap_or_default())).map_err(|e| e.to_string()).and_then(|_| {
+                    let mut items = vec![(String::new(), tmp.clone())];
+                    for p in &chosen {
+                        // Single-file PHP plugins go in a folder of their own name.
+                        let src = if p.dir == pdir { pdir.join(format!("{}.php", p.slug)) } else { p.dir.clone() };
+                        items.push((p.slug.clone(), src));
+                    }
+                    crate::archive::pack(&items)
+                });
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                let first = chosen.first().map(|p| p.slug.clone()).unwrap_or_else(|| "plugins".into());
+                r.map(|d| (format!("{first}-{date}.package.zip"), d))
+            }
+        }
         "themes" | "plugins" | "all" => {
             let mut items = Vec::new();
             if kind != "plugins" {
