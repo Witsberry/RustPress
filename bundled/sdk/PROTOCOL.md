@@ -36,8 +36,9 @@ talks to every plugin with the same JSON messages; only the transport differs.
   Shortcodes, blocks, REST routes, admin pages and scheduled events aren't limited. The owner can
   change it under Plugins › Where it runs.
 * `js`: `"entry": "plugin.js"`, written with the JavaScript SDK exactly like a Node plugin
-  (`const wp = require('rustpress')(); … wp.run();`). In the sandbox only the SDK can be
-  required; `await wp.getOption()` and the other host calls work; there is no `fetch`, timers,
+  (`const wp = require('rustpress')(); … wp.run();`). In the sandbox the SDK and the plugin's
+  own `.js` and `.json` files can be required (`require('./lib/orders.js')`, relative to the file,
+  joined into one script when the plugin loads, so it costs nothing per call); no npm packages; `await wp.getOption()` and the other host calls work; there is no `fetch`, timers,
   files or `process`. The plugin's code runs once per loaded copy; a copy serves up to 100 calls
   (fewer after an error or when it grows past 32 MB), so top-level variables last briefly and are
   shared between visitors: caches only, never one visitor's data. Each call has a time budget,

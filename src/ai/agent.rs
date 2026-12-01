@@ -1386,6 +1386,9 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
             if web {
                 allowed.push("WebSearch".into());
             }
+            // Claude Code cuts MCP tool results at 25,000 tokens by default (about 50–100 KB of
+            // code): room for a whole file read or a long report.
+            extra_env.push(("MAX_MCP_OUTPUT_TOKENS".into(), "80000".into()));
             cmd = std::process::Command::new(&bin);
             cmd.current_dir(&ws)
                 .arg("-p")

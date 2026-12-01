@@ -162,6 +162,7 @@ impl WasmPlugin {
     /// A JavaScript plugin: its source runs inside the embedded QuickJS module.
     pub fn load_js(engine: &Engine, path: &Path) -> Result<WasmPlugin, String> {
         let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let source = bundle(path, source)?;
         let module = {
             let mut cached = JS_MODULE.lock();
             match cached.as_ref().filter(|(e, _)| Engine::same(e, engine)) {
@@ -306,6 +307,83 @@ impl WasmPlugin {
     }
 }
 
+
+/// A sandboxed plugin split into files (`require('./lib/orders.js')`): its own `.js` and `.json`
+/// files go into one script with a small CommonJS loader, so `require` of a relative path works
+/// as in Node. Done once when the plugin loads; calls cost the same. A plugin that requires
+/// nothing of its own runs exactly as written.
+pub fn bundle(entry: &Path, source: String) -> Result<String, String> {
+    static RELATIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"require\(\s*['"]\.\.?/"#).unwrap());
+    if !RELATIVE.is_match(&source) {
+        return Ok(source);
+    }
+    let root = entry.parent().ok_or("plugin entry has no folder")?;
+    fn walk(root: &Path, dir: &Path, depth: usize, files: &mut Vec<(String, String)>, total: &mut usize) -> Result<(), String> {
+        let Ok(rd) = std::fs::read_dir(dir) else { return Ok(()) };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                if depth < 6 && !name.starts_with('.') && name != "node_modules" {
+                    walk(root, &e.path(), depth + 1, files, total)?;
+                }
+            } else if ft.is_file() && (name.ends_with(".js") || name.ends_with(".json")) && !(depth == 0 && name == "plugin.json") {
+                let text = std::fs::read_to_string(e.path()).map_err(|err| format!("{name}: {err}"))?;
+                *total += text.len();
+                if files.len() >= 500 || *total > 8 << 20 {
+                    return Err("The plugin's JavaScript files are too many or too big for the sandbox (at most 500 files, 8 MB).".into());
+                }
+                let rel = e.path().strip_prefix(root).map_err(|err| err.to_string())?.to_string_lossy().replace('\\', "/");
+                files.push((rel, text));
+            }
+        }
+        Ok(())
+    }
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut total = 0usize;
+    walk(root, root, 0, &mut files, &mut total)?;
+    let main = entry.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mut out = String::from("(function () {\nconst __files = {\n");
+    for (rel, text) in &files {
+        let key = serde_json::to_string(rel).unwrap_or_default();
+        if rel.ends_with(".json") {
+            let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("{rel}: {e}"))?;
+            out.push_str(&format!("{key}: function (module) {{ module.exports = {v}; }},\n"));
+        } else {
+            out.push_str(&format!("{key}: function (module, exports, require) {{\n{text}\n}},\n"));
+        }
+    }
+    out.push_str(r#"};
+const __cache = {};
+const __sdk = globalThis.require;
+function __norm(parts) { const out = []; for (const p of parts) { if (p === '' || p === '.') continue; if (p === '..') out.pop(); else out.push(p); } return out.join('/'); }
+function __resolve(from, p) {
+  const n = __norm(from.split('/').slice(0, -1).concat(p.split('/')));
+  for (const c of [n, n + '.js', n + '.json', n + '/index.js']) if (Object.prototype.hasOwnProperty.call(__files, c)) return c;
+  return null;
+}
+function __load(name) {
+  if (__cache[name]) return __cache[name].exports;
+  const m = { exports: {} };
+  __cache[name] = m;
+  __files[name](m, m.exports, (p) => __require(name, p));
+  return m.exports;
+}
+function __require(from, p) {
+  p = String(p);
+  if (p.startsWith('./') || p.startsWith('../')) {
+    const n = __resolve(from, p);
+    if (n === null) throw new Error('require(' + JSON.stringify(p) + ') in ' + from + ': no such file in the plugin');
+    return __load(n);
+  }
+  return __sdk(p);
+}
+"#);
+    out.push_str(&format!("__load({});\n}})();\n", serde_json::to_string(&main).unwrap_or_default()));
+    Ok(out)
+}
 
 fn read_guest(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> wasmtime::Result<Vec<u8>> {
     let mem = match caller.get_export("memory") {

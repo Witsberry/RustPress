@@ -131,6 +131,24 @@ pub fn walk(dir: &Path, limit: usize) -> Vec<(String, u64)> {
     out
 }
 
+/// Lines `from` (1-based) to `from + count - 1` of a text file, numbered, for reading a long file
+/// in parts.
+pub fn read_lines(base: &Path, rel: &str, from: usize, count: usize) -> Result<String, String> {
+    let p = resolve(base, rel)?;
+    if !p.is_file() || !is_text_path(&p) {
+        return Err(format!("No such text file: {rel}"));
+    }
+    let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+    let total = text.lines().count();
+    let from = from.max(1);
+    let out: Vec<String> = text.lines().enumerate().skip(from - 1).take(count.clamp(1, 5000)).map(|(i, l)| format!("{:>5}  {l}", i + 1)).collect();
+    if out.is_empty() {
+        return Ok(format!("[{rel} has {total} lines]"));
+    }
+    let last = from + out.len() - 1;
+    Ok(format!("{}\n[lines {from}–{last} of {total}]", out.join("\n")))
+}
+
 pub fn read_text(base: &Path, rel: &str, max: usize) -> Result<String, String> {
     let p = resolve(base, rel)?;
     if !p.is_file() {
@@ -143,7 +161,7 @@ pub fn read_text(base: &Path, rel: &str, max: usize) -> Result<String, String> {
     let data = std::fs::read(&p).map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&data[..data.len().min(max)]).to_string();
     if data.len() > max {
-        Ok(format!("{text}\n…[truncated: file is {} bytes, showed the first {max}]", data.len()))
+        Ok(format!("{text}\n…[truncated: file is {} bytes, showed the first {max}; read the rest with from_line and lines, or split the file]", data.len()))
     } else {
         Ok(text)
     }

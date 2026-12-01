@@ -171,8 +171,6 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
     let have_php = which_ok(&php);
     let have_node = which_ok("node");
     let mut findings = Vec::new();
-    // A sandboxed JavaScript plugin is one file (its code can only require the SDK).
-    let sandbox_entry = std::fs::read_to_string(dir.join("plugin.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).filter(|m| kind == "plugin" && m["runtime"] == "js").map(|m| m["entry"].as_str().unwrap_or("plugin.js").to_string());
     let mut env = minijinja::Environment::new();
     env.add_filter("date", |v: String, _f: String| v);
     env.add_filter("excerpt", |v: String, _n: Option<usize>| v);
@@ -181,8 +179,8 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let lines = text.lines().count();
-        if lines > 400 && ["php", "js", "py", "html", "css", "rs"].contains(&ext.as_str()) && sandbox_entry.as_deref() != Some(rel.as_str()) {
-            findings.push(Finding { severity: "low", file: rel.clone(), line: 0, message: format!("{lines} lines: split it into smaller, focused files (modules, includes, parts).") });
+        if lines > 400 && ["php", "js", "py", "html", "css", "rs"].contains(&ext.as_str()) {
+            findings.push(Finding { severity: "low", file: rel.clone(), line: 0, message: format!("{lines} lines: split it into smaller, focused files (one concern each: `require('./lib/orders.js')`, includes, parts), and list them in AGENTS.md.") });
         }
         // Syntax.
         let syntax = match ext.as_str() {
@@ -289,29 +287,72 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             findings.push(Finding { severity: "medium", file: "plugin.json".into(), line: 0, message: "This plugin starts a new program for every call (10–50 ms each, on every page it hooks into). Use the sandboxed `js` or `wasm` runtime, a PHP or Python entry (kept running), or an `http` service; a per-call program only suits rare admin or scheduled work.".into() });
         }
     }
-    // Sandboxed JavaScript plugins can only use the SDK.
+    // Sandboxed JavaScript plugins: the SDK and the plugin's own files (relative require), nothing else.
     let manifest: serde_json::Value = std::fs::read_to_string(dir.join("plugin.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     if kind == "plugin" && manifest["runtime"] == "js" {
         let entry = manifest["entry"].as_str().unwrap_or("plugin.js").to_string();
-        let text = std::fs::read_to_string(dir.join(&entry)).unwrap_or_default();
-        if text.is_empty() {
+        let entry_text = std::fs::read_to_string(dir.join(&entry)).unwrap_or_default();
+        if entry_text.is_empty() {
             findings.push(Finding { severity: "error", file: entry.clone(), line: 0, message: "The sandboxed plugin's entry file is missing or empty.".into() });
         }
         let req = Regex::new(r#"require\(\s*['"]([^'"]+)['"]\s*\)"#).unwrap();
-        for (i, l) in text.lines().enumerate() {
-            for c in req.captures_iter(l) {
-                if !(c[1].ends_with("wp-plugin.js") || &c[1] == "rustpress") {
-                    findings.push(Finding { severity: "error", file: entry.clone(), line: i + 1, message: format!("require('{}') isn't available in the sandbox (runtime \"js\"): only the RustPress SDK. Use the SDK's host calls, or runtime \"http\" with Node for npm packages.", &c[1]) });
+        let exists = |from: &str, p: &str| -> bool {
+            let mut parts: Vec<&str> = from.split('/').collect();
+            parts.pop();
+            for seg in p.split('/') {
+                match seg {
+                    "" | "." => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    s => parts.push(s),
                 }
             }
-            for api in ["fetch(", "setTimeout(", "setInterval(", "XMLHttpRequest", "import("] {
-                if l.contains(api) && !l.trim_start().starts_with("//") {
-                    findings.push(Finding { severity: "error", file: entry.clone(), line: i + 1, message: format!("`{}` isn't available in the sandbox (runtime \"js\"). Each call runs once and ends; use the SDK, options and scheduled events.", api.trim_end_matches('(')) });
+            let n = parts.join("/");
+            [n.clone(), format!("{n}.js"), format!("{n}.json"), format!("{n}/index.js")].iter().any(|c| files.iter().any(|(f, _)| f == c))
+        };
+        let js: Vec<&String> = files.iter().map(|(f, _)| f).filter(|f| f.ends_with(".js") && !f.starts_with("node_modules/")).collect();
+        for rel in js {
+            let text = std::fs::read_to_string(dir.join(rel)).unwrap_or_default();
+            for (i, l) in text.lines().enumerate() {
+                for c in req.captures_iter(l) {
+                    let p = &c[1];
+                    if p.starts_with("./") || p.starts_with("../") {
+                        if !exists(rel, p) {
+                            findings.push(Finding { severity: "error", file: rel.clone(), line: i + 1, message: format!("require('{p}'): no such file in the plugin (paths are relative to this file; .js, .json and folder/index.js are found).") });
+                        }
+                    } else if !(p.ends_with("wp-plugin.js") || p == "rustpress") {
+                        findings.push(Finding { severity: "error", file: rel.clone(), line: i + 1, message: format!("require('{p}') isn't available in the sandbox (runtime \"js\"): only the RustPress SDK and the plugin's own files ('./lib/x.js'). Use the SDK's host calls, or runtime \"http\" with Node for npm packages.") });
+                    }
+                }
+                for api in ["fetch(", "setTimeout(", "setInterval(", "XMLHttpRequest", "import("] {
+                    if l.contains(api) && !l.trim_start().starts_with("//") {
+                        findings.push(Finding { severity: "error", file: rel.clone(), line: i + 1, message: format!("`{}` isn't available in the sandbox (runtime \"js\"). Each call runs once and ends; use the SDK, options and scheduled events.", api.trim_end_matches('(')) });
+                    }
                 }
             }
         }
-        if !text.contains(".run()") {
-            findings.push(Finding { severity: "error", file: entry, line: 0, message: "Call wp.run() at the end so the sandbox can hand requests to the plugin.".into() });
+        if !entry_text.contains(".run()") {
+            findings.push(Finding { severity: "error", file: entry.clone(), line: 0, message: "Call wp.run() at the end of the entry file so the sandbox can hand requests to the plugin.".into() });
+        }
+        // The loaded plugin, as the sandbox will see it.
+        if let Err(e) = crate::plugins::wasm::bundle(&dir.join(&entry), entry_text) {
+            findings.push(Finding { severity: "error", file: entry, line: 0, message: e });
+        }
+    }
+    // The file map agents navigate by: every code file of a split project listed in AGENTS.md.
+    {
+        let code: Vec<&String> = files.iter().map(|(f, _)| f).filter(|f| [".js", ".php", ".py", ".rs", ".ts"].iter().any(|e| f.ends_with(e)) && !["node_modules/", "vendor/", "assets/build", "target/", "dist/"].iter().any(|d| f.starts_with(d))).collect();
+        if code.len() >= 3 {
+            match std::fs::read_to_string(dir.join("AGENTS.md")) {
+                Err(_) => findings.push(Finding { severity: "low", file: "AGENTS.md".into(), line: 0, message: format!("{} code files and no AGENTS.md: add a file map (each file, what it does, what it exports) so the next agent finds things without reading everything.", code.len()) }),
+                Ok(map) => {
+                    let missing: Vec<&&String> = code.iter().filter(|f| !map.contains(f.as_str()) && !map.contains(f.rsplit('/').next().unwrap_or(f))).collect();
+                    if !missing.is_empty() {
+                        findings.push(Finding { severity: "low", file: "AGENTS.md".into(), line: 0, message: format!("The file map leaves out {}: add each with what it does.", missing.iter().take(10).map(|f| f.as_str()).collect::<Vec<_>>().join(", ")) });
+                    }
+                }
+            }
         }
     }
     if kind == "plugin" && crate::ai::wasm_build::is_rust_wasm(dir) {

@@ -2,7 +2,7 @@
 //!
 //! A plugin is a folder in `rp-content/plugins/`. It can be written in any language:
 //!
-//! * **wasm**  – a WebAssembly module run in-process by wasmtime (sandboxed, fuel-limited).
+//! * **wasm**  – a WebAssembly module run in-process by wasmtime (sandboxed, time-limited per call).
 //! * **stdio** – any program (PHP, Node, Python, a binary…) started per call; it reads one JSON
 //!   request on stdin and prints one JSON reply. PHP plugins get the bundled SDK prepended, so
 //!   classic `add_filter()` / `add_action()` / `add_shortcode()` code works unchanged.

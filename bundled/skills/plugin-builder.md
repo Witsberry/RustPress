@@ -141,7 +141,12 @@ description: How to build RustPress plugins the right way, in any language: ask 
   say in the readme what the plugin stores (the core can remove it from Tools › Database).
 - **AI:** when the plugin manages something an owner might ask an agent to do (products, bookings,
   forms), register AI tools with honest risk levels (`read`, `draft`, `ask`).
-- **Docs:** AGENTS.md lists settings, addresses, tables, hooks and AI tools.
+- **Files:** small files, one concern each (about 300 lines): `plugin.js` wires hooks, the work
+  lives in `lib/` (`require('./lib/orders.js')` works in the sandbox too; PHP `require_once
+  __DIR__ . '/inc/…'`, Python packages, Rust modules). No speed cost: files load once. Small
+  files are cheap to read and to rewrite with write_file; a 50 KB file is neither.
+- **Docs:** AGENTS.md maps every code file (role, exports, what it requires) and lists settings,
+  addresses, tables, hooks and AI tools. Update it with each change.
 
 ## A package, not a monolith
 Plugins are small, focused and reusable; each does one job well and composes with others.
