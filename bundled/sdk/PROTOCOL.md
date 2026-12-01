@@ -447,6 +447,11 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   `realtime_authorize` filter `(false, app_id, channel, user_id)` returns true. SDKs:
   `rp.realtime.publish(channel, event, data, appId)` (JavaScript), `rp_realtime_publish()` (PHP),
   `realtime_publish()` (Python and Rust).
+* Secure random bytes: `{"op": "random_bytes", "n": 32}` → 64 hex characters from the server's
+  operating system (at most 65536 bytes a call; no permission needed). Sandboxed JavaScript gets
+  `crypto.getRandomValues` and `crypto.randomUUID` built on it, and the JavaScript SDK has
+  `rp.randomBytes(n)` (hex) and `rp.randomToken(n)` (URL-safe). PHP has `random_bytes()`, Python
+  `secrets`, and Rust plugins `getrandom` (WASI `random_get`).
 * Admin notifications (the bell): `{"op": "notify", "title", "body", "url", "group"}` notifies the
   site's administrators. The same `group` replaces the earlier one. SDKs: `rp.notifyAdmins()`,
   `rp_notify_admins()`, `notify_admins()`.

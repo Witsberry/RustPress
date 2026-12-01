@@ -72,7 +72,8 @@ description: Writing and reviewing safe RustPress plugins and themes in any lang
 - **A01 Broken access control:** every admin action and REST route checks a capability (and a nonce for forms);
   check ownership too (can user A edit user B's item by changing an ID?); no open redirects (allow-list redirect
   targets); files and data of other users and plugins stay out of reach.
-- **A02 Cryptographic failures:** tokens from a secure source (`random_bytes`, `crypto.getRandomValues`,
+- **A02 Cryptographic failures:** tokens from a secure source (`random_bytes`, `crypto.getRandomValues`
+  or `rp.randomToken()` in JavaScript, including the sandbox,
   `secrets`), never `rand`/`mt_rand`/`uniqid`/`Math.random`; passwords only through the site's hashing, never md5/sha1;
   compare secrets in constant time; HTTPS for every outside call.
 - **A03 Injection:** SQL only with placeholders; HTML escaped for its context (text, attribute, URL, JS); no shell;

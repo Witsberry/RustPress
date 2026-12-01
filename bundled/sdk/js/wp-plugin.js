@@ -11,6 +11,35 @@
 // no process, no network and no files.
 'use strict';
 
+// Secure randomness. Node has Web Crypto; in the sandbox, crypto.getRandomValues and
+// crypto.randomUUID are filled from the server's operating system (never Math.random).
+if (typeof __rp_host === 'function' && !(globalThis.crypto && typeof globalThis.crypto.getRandomValues === 'function')) {
+  const bytes = (n) => {
+    const hex = JSON.parse(__rp_host(JSON.stringify({ op: 'random_bytes', n })));
+    if (typeof hex !== 'string' || hex.length !== n * 2) throw new Error('No secure random source available.');
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+    return out;
+  };
+  globalThis.crypto = {
+    getRandomValues(a) {
+      if (!ArrayBuffer.isView(a) || a instanceof Float32Array || a instanceof Float64Array || a instanceof DataView) throw new TypeError('getRandomValues needs an integer typed array.');
+      if (a.byteLength > 65536) throw new RangeError('getRandomValues: at most 65536 bytes at a time.');
+      new Uint8Array(a.buffer, a.byteOffset, a.byteLength).set(bytes(a.byteLength));
+      return a;
+    },
+    randomUUID() {
+      const b = bytes(16);
+      b[6] = (b[6] & 0x0f) | 0x40;
+      b[8] = (b[8] & 0x3f) | 0x80;
+      const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+      return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+    },
+  };
+}
+const webcrypto = () => globalThis.crypto || require('crypto').webcrypto;
+const randomU8 = (n) => webcrypto().getRandomValues(new Uint8Array(n));
+
 module.exports = function createPlugin() {
   const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, metaBoxes: {}, meta: [], assets: [], blocks: {}, blockTypes: {}, activate: [], deactivate: [] };
   let ctx = {};
@@ -343,6 +372,21 @@ module.exports = function createPlugin() {
     // Whether the current user has a capability (the core's check: roles, custom capabilities, ownership).
     currentUserCan: async (cap, objectId = 0) => { const r = await host({ op: 'user_can', user_id: ((ctx && ctx.user) || {}).id || 0, cap, object_id: objectId }); return !!(r && r.value); },
     http: async (method, url, o = {}) => host({ op: 'http', method, url, headers: o.headers || {}, body: o.body === undefined ? null : o.body, timeout: o.timeout || 15 }),
+    // Unguessable values for tokens, keys, download links and passwords (from a secure source,
+    // never Math.random): randomBytes(16) → 32 hex characters; randomToken(32) → 43 URL-safe
+    // characters (32 random bytes). crypto.getRandomValues and crypto.randomUUID work too.
+    randomBytes: (n = 16) => Array.from(randomU8(Math.max(1, Math.min(65536, n | 0))), (x) => x.toString(16).padStart(2, '0')).join(''),
+    randomToken: (n = 32) => {
+      // base64url by hand: the sandbox has neither btoa nor Buffer.
+      const b = randomU8(Math.max(1, Math.min(4096, n | 0)));
+      const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+      let out = '';
+      for (let i = 0; i < b.length; i += 3) {
+        const v = (b[i] << 16) | ((b[i + 1] || 0) << 8) | (b[i + 2] || 0);
+        out += A[(v >> 18) & 63] + A[(v >> 12) & 63] + (i + 1 < b.length ? A[(v >> 6) & 63] : '') + (i + 2 < b.length ? A[v & 63] : '');
+      }
+      return out;
+    },
     registerAiTool: (name, o, callback) => { state.aiTools[name] = { description: o.description || '', inputSchema: o.inputSchema || { type: 'object', properties: {} }, risk: o.risk || 'ask', ability: o.ability || 'content', callback }; },
     // registerPage(path, cb, ['POST'], {csrf: false}) accepts posts from other sites carrying the
     // visitor's cookies (a payment page posting back); webhooks from servers need nothing.

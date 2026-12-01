@@ -1403,6 +1403,17 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         // Nonces for the plugin's own forms and AJAX (wp_create_nonce / wp_verify_nonce), always
         // namespaced to the plugin: it can't make the core's nonces or another plugin's.
         "redirect" => crate::visitor::redirect_op(app, op),
+        // Secure random bytes (hex) from the operating system, for tokens, keys and passwords:
+        // the sandbox's crypto.getRandomValues and the SDKs' randomBytes / randomToken use it.
+        "random_bytes" => {
+            let n = op["n"].as_u64().unwrap_or(16);
+            if n > 65_536 {
+                return json!({"error": "At most 65536 random bytes per call."});
+            }
+            let mut buf = vec![0u8; n as usize];
+            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut buf);
+            json!(buf.iter().map(|b| format!("{b:02x}")).collect::<String>())
+        }
         // $wpdb for ported WordPress code: checked SQL on the plugin's tables (see wpdb.rs).
         "wpdb" => crate::wpdb::op(app, slug, &perms, op),
         // WP_Query: {"op": "query_posts", "args": {post_type, post_status, meta_query, tax_query,
