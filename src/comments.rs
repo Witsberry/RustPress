@@ -196,6 +196,10 @@ impl App {
         hooks::do_action(self, "comment_post", &[json!(id), json!(approved)]);
         hooks::do_action(self, "wp_insert_comment", &[json!(id), serde_json::to_value(self.get_comment(id)).unwrap_or(Value::Null)]);
         crate::mail::comment_notice(self, id);
+        if approved == "0" {
+            let title = self.get_post(c.post_id).map(|p| util::decode_entities(&p.title)).unwrap_or_default();
+            crate::notify::push_admins(self, "comment", "A comment is waiting for moderation", &format!("{} on “{title}”: {}", c.author.trim(), util::strip_tags(&content).chars().take(140).collect::<String>()), &self.admin_url("edit-comments.php?comment_status=moderated"), "comments-moderation");
+        }
         Ok(id)
     }
 

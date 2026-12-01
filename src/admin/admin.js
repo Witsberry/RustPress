@@ -729,3 +729,80 @@ document.addEventListener('alpine:init', () => {
     });
   });
 })();
+
+// Live admin: notifications (bell), badge counts and chat refreshes, pushed over the site's own
+// realtime WebSocket (Pusher protocol); polls instead when no socket can be held open.
+(function () {
+  var cfg = window.rpAdmin || {};
+  var bell = document.getElementById('rp-bell');
+  if (!bell || !cfg.restRoot) return;
+  var panel = document.getElementById('rp-bell-panel'), list = document.getElementById('rp-bell-list'), count = document.getElementById('rp-bell-n');
+  var api = function (path, opts) {
+    opts = opts || {};
+    return fetch(cfg.restRoot + path, { method: opts.method || 'GET', credentials: 'same-origin', headers: Object.assign({ 'X-RP-Nonce': cfg.restNonce }, opts.body ? { 'Content-Type': 'application/json' } : {}), body: opts.body ? JSON.stringify(opts.body) : undefined })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.message || r.status); return d; }); });
+  };
+  var esc = function (t) { return String(t == null ? '' : t).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var ago = function (ts) { var s = Math.max(0, Date.now() / 1000 - ts); return s < 60 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago'; };
+  var items = [];
+  function setCount(n) { count.hidden = !n; count.textContent = n > 99 ? '99+' : String(n); bell.title = n ? n + ' unread notification' + (n > 1 ? 's' : '') : 'Notifications'; }
+  function draw() {
+    list.innerHTML = items.length ? items.map(function (n) {
+      return '<li class="k-' + esc(n.kind) + (n.read ? '' : ' unread') + '"><a href="' + esc(n.url || '#') + '" data-id="' + esc(n.id) + '"><span class="dot"></span><span style="margin:0;min-width:0"><b>' + esc(n.title) + '</b>' + (n.body ? '<span>' + esc(n.body) + '</span>' : '') + '<small>' + ago(n.created) + '</small></span></a></li>';
+    }).join('') : '<li class="empty">Nothing new. Approvals, agent replies and other updates show up here.</li>';
+  }
+  function load() { return api('rp/v1/notifications').then(function (d) { items = d.notifications || []; setCount(d.unread || 0); draw(); badges({ pending_changes: d.pending_changes }); }).catch(function () {}); }
+  function openPanel(o) { panel.hidden = !o; bell.setAttribute('aria-expanded', String(o)); if (o) load(); }
+  bell.addEventListener('click', function (e) { e.stopPropagation(); openPanel(panel.hidden); });
+  document.addEventListener('click', function (e) { if (!panel.hidden && !panel.contains(e.target) && e.target !== bell) openPanel(false); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !panel.hidden) { openPanel(false); bell.focus(); } });
+  list.addEventListener('click', function (e) { var a = e.target.closest('a[data-id]'); if (a) api('rp/v1/notifications/read', { method: 'POST', body: { id: a.dataset.id } }).catch(function () {}); });
+  document.getElementById('rp-bell-readall').onclick = function () { api('rp/v1/notifications/read', { method: 'POST', body: {} }).then(load); };
+  document.getElementById('rp-bell-clear').onclick = function () { api('rp/v1/notifications', { method: 'DELETE' }).then(load); };
+  // Badges: the AI menu count and the chat's Changes button.
+  function badges(d) {
+    if (d.pending_changes == null) return;
+    if (window.rpSetPending) window.rpSetPending(d.pending_changes);
+    var ai = document.querySelector('#adminmenu>li>a[href$="/ai"]');
+    if (ai && d.unread_chats != null) {
+      var b = ai.querySelector('.awaiting'), n = d.pending_changes + d.unread_chats;
+      if (!b && n) { b = document.createElement('span'); b.className = 'awaiting'; ai.lastElementChild.appendChild(b); }
+      if (b) { b.textContent = n; b.hidden = !n; }
+    }
+  }
+  function toast(n) {
+    var box = document.getElementById('rp-toasts'); if (!box) return;
+    var t = document.createElement('div'); t.className = 'rp-toast';
+    t.innerHTML = '<b>' + esc(n.title) + '</b>' + (n.body ? esc(n.body.slice(0, 140)) : '') + (n.url ? ' <a href="' + esc(n.url) + '">Open</a>' : '');
+    box.appendChild(t); setTimeout(function () { t.remove(); }, 7000);
+    bell.classList.add('ring'); setTimeout(function () { bell.classList.remove('ring'); }, 2000);
+    try { if (document.hidden && localStorage.getItem('rp-notify') === '1' && window.Notification && Notification.permission === 'granted') { var bn = new Notification(n.title, { body: (n.body || '').slice(0, 180), tag: 'rp-' + n.id }); bn.onclick = function () { window.focus(); if (n.url) location.href = n.url; }; } } catch (_) {}
+  }
+  function onEvent(ev, data) {
+    if (ev === 'notification') { items.unshift(data.notification); items = items.slice(0, 50); setCount(data.unread || 0); if (!panel.hidden) draw(); var onChat = /[?&]chat=/.test(location.search) && data.notification.url && data.notification.url.indexOf(location.search) >= 0; if (!onChat) toast(data.notification); }
+    else if (ev === 'notifications_read') setCount(data.unread || 0);
+    else if (ev === 'badges') badges(data);
+    else if (ev === 'chat' && window.rpChatPoke) window.rpChatPoke(data.id);
+  }
+  // ---- WebSocket (Pusher protocol 7), with reconnect and a polling fallback.
+  var ws = null, live = false, retry = 1000, pollTimer = null;
+  function poll() { clearTimeout(pollTimer); var before = Number(count.textContent) || 0; api('rp/v1/notifications').then(function (d) { setCount(d.unread || 0); badges({ pending_changes: d.pending_changes }); if ((d.unread || 0) > before && d.notifications && d.notifications[0] && !d.notifications[0].read) toast(d.notifications[0]); items = d.notifications || items; }).catch(function () {}); pollTimer = setTimeout(poll, live ? 60000 : 20000); }
+  function connect() {
+    if (!cfg.ws || !window.WebSocket || !cfg.uid) return;
+    try { ws = new WebSocket(cfg.ws.replace(/^http/, 'ws') + '?protocol=7&client=rp-admin&version=1'); } catch (_) { return; }
+    var channel = 'private-rp-user-' + cfg.uid, pinger = null;
+    ws.onmessage = function (m) {
+      var f; try { f = JSON.parse(m.data); } catch (_) { return; }
+      var d = f.data; try { d = typeof d === 'string' ? JSON.parse(d) : d; } catch (_) {}
+      if (f.event === 'pusher:connection_established') {
+        retry = 1000;
+        pinger = setInterval(function () { try { ws.send(JSON.stringify({ event: 'pusher:ping', data: {} })); } catch (_) {} }, 50000);
+        fetch(cfg.restRoot + 'rp/v1/realtime/auth', { method: 'POST', credentials: 'same-origin', headers: { 'X-RP-Nonce': cfg.restNonce, 'Content-Type': 'application/json' }, body: JSON.stringify({ app: 'rp-admin', socket_id: d.socket_id, channel_name: channel }) })
+          .then(function (r) { return r.json(); }).then(function (a) { if (a.auth) ws.send(JSON.stringify({ event: 'pusher:subscribe', data: { channel: channel, auth: a.auth } })); });
+      } else if (f.event === 'pusher_internal:subscription_succeeded') { live = true; poll(); }
+      else if (f.channel === channel) onEvent(f.event, d || {});
+    };
+    ws.onclose = function () { live = false; clearInterval(pinger); poll(); setTimeout(connect, retry); retry = Math.min(retry * 2, 60000); };
+  }
+  load(); poll(); connect();
+})();

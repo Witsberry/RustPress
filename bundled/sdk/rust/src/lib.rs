@@ -353,6 +353,25 @@ pub fn file_delete(path: &str) -> bool {
     host(json!({"op": "file_delete", "path": path}))["deleted"].as_bool().unwrap_or(false)
 }
 
+/// Realtime: send an event to browsers on one of the plugin's own channels (`<slug>-…`,
+/// `private-<slug>-…`, `presence-<slug>-…`) of a realtime app (Settings › Realtime; "" = the first).
+pub fn realtime_publish(channel: &str, event: &str, data: Value, app_id: &str) -> Result<(), String> {
+    let r = host(json!({"op": "realtime_publish", "app": app_id, "channel": channel, "event": event, "data": data}));
+    match r["error"].as_str() {
+        Some(e) => Err(e.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// A notification in the admin bell for administrators; `group` replaces an earlier one.
+pub fn notify_admins(title: &str, body: &str, url: &str, group: Option<&str>) -> bool {
+    let mut op = json!({"op": "notify", "title": title, "body": body, "url": url});
+    if let Some(g) = group {
+        op["group"] = json!(g);
+    }
+    host(op)["error"].is_null()
+}
+
 pub fn file_exists(path: &str) -> bool {
     host(json!({"op": "file_exists", "path": path}))["value"].as_bool().unwrap_or(false)
 }

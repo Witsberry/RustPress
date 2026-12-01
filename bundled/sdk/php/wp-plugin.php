@@ -310,6 +310,26 @@ function rp_file_delete( $path ) {
 	return ! empty( $r['deleted'] );
 }
 
+/**
+ * Realtime: send an event to browsers on one of the plugin's own channels ('<slug>-…',
+ * 'private-<slug>-…', 'presence-<slug>-…') of a realtime app (Settings › Realtime; '' = the first).
+ * Returns true, or a WP_Error-like array with 'error'.
+ */
+function rp_realtime_publish( $channel, $event, $data = null, $app_id = '' ) {
+	$r = __wprs_host( array( 'op' => 'realtime_publish', 'app' => (string) $app_id, 'channel' => (string) $channel, 'event' => (string) $event, 'data' => $data ) );
+	return empty( $r['error'] ) ? true : $r;
+}
+
+/** A notification in the admin bell for administrators; $group replaces an earlier one with the same group. */
+function rp_notify_admins( $title, $body = '', $url = '', $group = null ) {
+	$op = array( 'op' => 'notify', 'title' => (string) $title, 'body' => (string) $body, 'url' => (string) $url );
+	if ( null !== $group ) {
+		$op['group'] = (string) $group;
+	}
+	$r = __wprs_host( $op );
+	return empty( $r['error'] );
+}
+
 function rp_file_exists( $path ) {
 	$r = __wprs_host( array( 'op' => 'file_exists', 'path' => (string) $path ) );
 	return ! empty( $r['value'] );

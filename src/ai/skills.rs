@@ -19,6 +19,7 @@ const BUILTIN: &[&str] = &[
     include_str!("../../bundled/skills/memory-safety.md"),
     include_str!("../../bundled/skills/data-access.md"),
     include_str!("../../bundled/skills/plugin-builder.md"),
+    include_str!("../../bundled/skills/ai-tools.md"),
 ];
 
 #[derive(Clone, Debug)]

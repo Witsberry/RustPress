@@ -201,6 +201,53 @@ async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<Socke
     to_axum(resp)
 }
 
+/// The visitor's address (the last X-Forwarded-For hop when the peer is a trusted proxy).
+fn client_ip(app: &AppRef, headers: &axum::http::HeaderMap, addr: SocketAddr) -> std::net::IpAddr {
+    let peer = addr.ip().to_canonical();
+    if crate::util::ip_trusted(&app.cfg.trusted_proxies, peer) {
+        if let Some(ip) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()).and_then(|v| v.trim().parse().ok()) {
+            return ip;
+        }
+    }
+    peer
+}
+
+/// `GET /rp-ws/app/<key>`: a realtime WebSocket (realtime.rs).
+async fn ws_route(State(app): State<AppRef>, axum::extract::Path(key): axum::extract::Path<String>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: axum::http::HeaderMap, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+    let origin = headers.get("origin").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let ip = client_ip(&app, &headers, addr);
+    crate::realtime::upgrade(app, key, origin, ip, ws).await
+}
+
+async fn rt_publish_root(state: State<AppRef>, path: axum::extract::Path<String>, info: ConnectInfo<SocketAddr>, request: Request) -> Response {
+    let app = state.0.clone();
+    let id = path.0.clone();
+    let known = tokio::task::spawn_blocking(move || crate::realtime::find_by_id(&app, &id).is_some()).await.unwrap_or(false);
+    if known { rt_publish_route(state, path, request).await } else { handler(state, info, request).await }
+}
+
+/// `POST /rp-ws/apps/<id>/events`: publish, signed like Pusher's HTTP API.
+async fn rt_publish_route(State(app): State<AppRef>, axum::extract::Path(id): axum::extract::Path<String>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024).await else { return to_axum(Resp::text(413, "Request too large")) };
+    let path = parts.uri.path().to_string();
+    let query = parts.uri.query().unwrap_or("").to_string();
+    let r = tokio::task::spawn_blocking(move || {
+        let Some(a) = crate::realtime::find_by_id(&app, &id) else { return Resp::json(404, &serde_json::json!({"error": "Unknown app id"})) };
+        if let Err(e) = crate::realtime::verify_http(&a, "POST", &path, &query, &bytes) {
+            return Resp::json(401, &serde_json::json!({"error": e}));
+        }
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        match crate::realtime::publish_api(&a, &body) {
+            Ok(v) => Resp::json(200, &v),
+            Err(e) => Resp::json(400, &serde_json::json!({"error": e})),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Resp::text(500, "Internal error"));
+    to_axum(r)
+}
+
 fn to_axum(r: Resp) -> Response {
     let mut b = Response::builder().status(r.status);
     for (k, v) in &r.headers {
@@ -350,7 +397,15 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
     start_local_host_api(app.clone());
     // gzip/brotli for clients that accept it (HTML, CSS, JS, JSON, SVG…; not already-compressed
     // images or archives).
-    let router = axum::Router::new().fallback(handler).with_state(app.clone()).layer(tower_http::compression::CompressionLayer::new());
+    let router = axum::Router::new()
+        .route("/rp-ws/app/{key}", axum::routing::get(ws_route))
+        .route("/rp-ws/apps/{id}/events", axum::routing::post(rt_publish_route))
+        // Pusher server libraries without a path option post here; only for a realtime app's id,
+        // anything else is the site as usual.
+        .route("/apps/{id}/events", axum::routing::post(rt_publish_root))
+        .fallback(handler)
+        .with_state(app.clone())
+        .layer(tower_http::compression::CompressionLayer::new());
     let handed_over = inherited_listener();
     let resumed = handed_over.is_some();
     let listener = match handed_over {

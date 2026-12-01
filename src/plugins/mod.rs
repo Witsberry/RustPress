@@ -1516,6 +1516,39 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         "queue_push" | "queue_cancel" => crate::queue::plugin_op(app, slug, op),
         // The plugin's private files (rp-content/plugin-files/<slug>/, never served directly).
         n if n.starts_with("file_") => files::plugin_op(app, slug, op),
+        // Realtime: {app (id), channel, event, data}. Only the plugin's own channels
+        // (`<slug>-…`, `private-<slug>-…`, `presence-<slug>-…`) on an app the owner created.
+        "realtime_publish" => {
+            let channel = op["channel"].as_str().unwrap_or("");
+            let base = channel.trim_start_matches("private-").trim_start_matches("presence-");
+            if !(base.starts_with(&format!("{slug}-")) || base == slug) || !crate::realtime::valid_channel(channel) {
+                return json!({"error": format!("Publish on the plugin's own channels: “{slug}-…”, “private-{slug}-…” or “presence-{slug}-…”.")});
+            }
+            let event = op["event"].as_str().unwrap_or("");
+            if event.is_empty() || event.len() > 200 || event.starts_with("pusher") {
+                return json!({"error": "Give an event name (not starting with pusher)."});
+            }
+            let Some(a) = crate::realtime::find_by_id(app, op["app"].as_str().unwrap_or("")).or_else(|| crate::realtime::apps(app).into_iter().next()) else {
+                return json!({"error": "No realtime app yet: the owner creates one under Settings › Realtime."});
+            };
+            match crate::realtime::publish_api(&a, &json!({"name": event, "channel": channel, "data": op["data"]})) {
+                Ok(_) => json!({"ok": true, "app": a.id, "key": a.key}),
+                Err(e) => json!({"error": e}),
+            }
+        }
+        // A notification for the site's administrators (bell in the admin bar), from this plugin.
+        "notify" => {
+            let title = op["title"].as_str().unwrap_or("").trim();
+            if title.is_empty() {
+                return json!({"error": "Give the notification a title."});
+            }
+            let url = op["url"].as_str().map(crate::util::esc_url_raw).filter(|u| u.starts_with('/') || u.starts_with(&app.home_url("/"))).unwrap_or_default();
+            let url = if url.starts_with('/') { app.home_url(&url) } else { url };
+            let name = app.plugins.find(app, slug).map(|p| p.manifest.name).unwrap_or_else(|| slug.to_string());
+            let group = format!("plugin-{slug}-{}", op["group"].as_str().unwrap_or(""));
+            crate::notify::push_admins(app, "plugin", &format!("{name}: {title}"), op["body"].as_str().unwrap_or(""), &url, if op["group"].is_string() { &group } else { "" });
+            json!({"ok": true})
+        }
         // The object cache (shared through Redis/Valkey/Memcached when configured).
         n if n.starts_with("cache_") => crate::cache::plugin_op(slug, op),
         // Hooks across packages: the caller runs its own callbacks; these run everyone else's

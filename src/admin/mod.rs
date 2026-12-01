@@ -19,6 +19,7 @@ pub mod headless_screen;
 pub mod file_editor;
 pub mod theme_options_screen;
 pub mod redirects_screen;
+pub mod realtime_screen;
 mod screens;
 
 pub use icons::svg;
@@ -148,6 +149,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "options-mail.php" => mail_screen::screen(&s),
         "options-headless.php" => headless_screen::screen(&s),
         "options-speed.php" => speed_screen::screen(&s),
+        "options-realtime.php" => realtime_screen::screen(&s),
         "clear-cache" => clear_cache(&s),
         "options-seo.php" => seo_screen::screen(&s),
         "update-core.php" => updates_screen::screen(&s),
@@ -254,7 +256,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
             "Settings",
             "options-general.php",
             "settings",
-            ["General", "Writing", "Reading", "Discussion", "Media", "Permalinks", "SEO", "Speed", "Email", "Headless"].iter().map(|n| (n.to_string(), s.url(&format!("options-{}.php", match *n { "Permalinks" => "permalink".to_string(), "Email" => "mail".to_string(), _ => n.to_lowercase() })))).collect(),
+            ["General", "Writing", "Reading", "Discussion", "Media", "Permalinks", "SEO", "Speed", "Email", "Headless", "Realtime"].iter().map(|n| (n.to_string(), s.url(&format!("options-{}.php", match *n { "Permalinks" => "permalink".to_string(), "Email" => "mail".to_string(), _ => n.to_lowercase() })))).collect(),
         ));
     }
     // WordPress's positions for the core menus; content types keep their place after Pages.
@@ -461,7 +463,7 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
     let html = format!(
         r#"<!DOCTYPE html><html lang="en-US"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} &lsaquo; {site} &#8212; {PRODUCT}</title>{fav}<style>{CSS}</style>{head}</head>
 <body class="wp-admin" x-data="{{ menu: false }}" :class="menu && 'menu-open'" @keydown.escape="menu = false">
-<div id="wpadminbar"><div class="ab-left"><button id="menu-toggle" aria-label="Menu" :aria-expanded="menu" @click="menu = !menu">{i_menu}</button><a class="ab-logo" href="{dashboard}" title="{PRODUCT}">{logo}</a><a href="{home}">{i_home}<span>{site}</span></a><a href="{new}">{i_plus}<span>New</span></a></div><div class="ab-right">{clear_cache}<a href="{profile}">{i_user}<span>Howdy, {name}</span></a><a href="{logout}">{i_logout}<span>Log Out</span></a></div></div>
+<div id="wpadminbar"><div class="ab-left"><button id="menu-toggle" aria-label="Menu" :aria-expanded="menu" @click="menu = !menu">{i_menu}</button><a class="ab-logo" href="{dashboard}" title="{PRODUCT}">{logo}</a><a href="{home}">{i_home}<span>{site}</span></a><a href="{new}">{i_plus}<span>New</span></a></div><div class="ab-right">{clear_cache}<button type="button" id="rp-bell" class="ab-bell" aria-haspopup="dialog" aria-expanded="false" aria-controls="rp-bell-panel" title="Notifications">{i_bell}<span class="ab-count" id="rp-bell-n" hidden></span><span class="screen-reader-text">Notifications</span></button><a href="{profile}">{i_user}<span>Howdy, {name}</span></a><a href="{logout}">{i_logout}<span>Log Out</span></a></div></div><div id="rp-bell-panel" class="rp-bell-panel" role="dialog" aria-label="Notifications" hidden><div class="hd"><b>Notifications</b><span><button type="button" class="button-link" id="rp-bell-readall">Mark all read</button> · <button type="button" class="button-link" id="rp-bell-clear">Clear</button></span></div><ul id="rp-bell-list"><li class="empty">Loading…</li></ul></div><div id="rp-toasts" class="rp-toasts" aria-live="polite"></div>
 <div id="adminmenuwrap"><ul id="adminmenu">{menu_html}</ul></div>
 <div id="wpcontent"><div class="wrap-notices">{notices}</div>{body}
 <p style="color:#646970;margin:40px 2px 0;font-size:12px">Thank you for creating with {PRODUCT} {VERSION} · {db}</p></div>
@@ -479,6 +481,7 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         i_plus = svg("plus", 16),
         i_user = svg("user", 16),
         i_logout = svg("logout", 16),
+        i_bell = crate::graphics::icon_svg("bell", 16, 1.8, "").unwrap_or_default(),
         head = format!(
             "{}<script>var wpApiSettings={};var rpAdmin={};var ajaxurl={};</script><script defer src=\"{}\"></script><script defer src=\"{}\"></script>{}{}",
             if app.opt_json("rp_browser_logs").as_bool().unwrap_or(true) { crate::logs::browser_script(true) } else { String::new() },
@@ -673,7 +676,11 @@ fn clear_cache(s: &Screen) -> Resp {
 /// `rpAdmin` for the admin's scripts (and plugins' admin scripts).
 fn admin_config(s: &Screen, fullscreen: bool) -> String {
     let app = s.app;
-    let mut c = json!({"ajaxUrl": s.url("admin-ajax.php"), "restRoot": app.rest_url("/"), "restNonce": s.nonce("wp_rest"), "editBase": s.url("post.php?post=")});
+    let mut c = json!({"ajaxUrl": s.url("admin-ajax.php"), "restRoot": app.rest_url("/"), "restNonce": s.nonce("wp_rest"), "editBase": s.url("post.php?post="), "uid": s.uid, "ws": app.home_url("/rp-ws/app/rp-admin"), "notificationsUrl": s.url("ai")});
+    // Live updates (notifications, badges) only where a WebSocket can be held open.
+    if crate::cgi::is_cgi() {
+        c["ws"] = json!("");
+    }
     if fullscreen {
         c["dashboard"] = json!(s.url(""));
     }

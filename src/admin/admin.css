@@ -400,3 +400,27 @@ body.rp-mm-lock{overflow:hidden}
 #wpadminbar .ab-clear-cache button:hover,#wpadminbar .ab-clear-cache button:focus-visible{color:#72aee6}
 @media (max-width:600px){#wpadminbar .ab-clear-cache span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(1px,1px,1px,1px)}}
 form button.button svg{vertical-align:-3px;margin-right:6px}
+/* Notification bell, panel and toasts */
+#wpadminbar .ab-bell{position:relative;display:inline-flex;align-items:center;justify-content:center;background:none;border:0;color:#f0f0f1;cursor:pointer;padding:0 10px;height:100%}
+#wpadminbar .ab-bell:hover,#wpadminbar .ab-bell[aria-expanded=true]{color:#72aee6;background:#2c3338}
+#wpadminbar .ab-count{position:absolute;top:3px;right:2px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:#d63638;color:#fff;font-size:10px;line-height:16px;font-weight:600;text-align:center}
+#wpadminbar .ab-bell.ring .icon{animation:rpring .9s ease-in-out 2}
+@keyframes rpring{20%{transform:rotate(14deg)}40%{transform:rotate(-12deg)}60%{transform:rotate(8deg)}80%{transform:rotate(-4deg)}}
+.rp-bell-panel{position:fixed;top:36px;right:8px;width:min(380px,calc(100vw - 16px));max-height:min(70vh,560px);display:flex;flex-direction:column;background:#fff;border:1px solid #dcdcde;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.2);z-index:100001;overflow:hidden}
+.rp-bell-panel[hidden]{display:none}
+.rp-bell-panel .hd{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid #f0f0f1;gap:8px;font-size:13px}
+.rp-bell-panel .button-link{background:none;border:0;color:#2271b1;cursor:pointer;padding:0;font:inherit}
+.rp-bell-panel ul{list-style:none;margin:0;padding:0;overflow:auto}
+.rp-bell-panel li a{display:flex;gap:10px;padding:10px 12px;text-decoration:none;color:#1d2327;border-bottom:1px solid #f6f7f7}
+.rp-bell-panel li a:hover{background:#f6f7f7}
+.rp-bell-panel li.unread a{background:#f0f6fc}
+.rp-bell-panel li .dot{flex:none;width:8px;height:8px;border-radius:50%;margin-top:6px;background:#c3c4c7}.rp-bell-panel li.unread .dot{background:#2271b1}
+.rp-bell-panel li .k-change .dot,.rp-bell-panel li.k-question .dot{background:#dba617}.rp-bell-panel li.k-error .dot{background:#d63638}
+.rp-bell-panel li b{display:block;font-size:13px}.rp-bell-panel li span{display:block;color:#646970;font-size:12px;margin-top:2px;overflow-wrap:anywhere}.rp-bell-panel li small{color:#8c8f94;font-size:11px}
+.rp-bell-panel li.empty{padding:24px;text-align:center;color:#646970}
+.rp-toasts{position:fixed;right:12px;bottom:12px;z-index:100002;display:grid;gap:8px;width:min(360px,calc(100vw - 24px))}
+.rp-toast{background:#1d2327;color:#f0f0f1;border-radius:10px;padding:10px 14px;box-shadow:0 8px 24px rgba(0,0,0,.3);font-size:13px;animation:rptoast .2s ease-out}
+.rp-toast a{color:#72aee6;font-weight:600}.rp-toast b{display:block;margin-bottom:2px}
+@keyframes rptoast{from{transform:translateY(8px);opacity:0}}
+@media (max-width:782px){.rp-bell-panel{top:50px}#wpadminbar .ab-bell{padding:0 12px}}
+@media (prefers-reduced-motion:reduce){#wpadminbar .ab-bell.ring .icon,.rp-toast{animation:none}}

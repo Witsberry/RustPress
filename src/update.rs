@@ -77,7 +77,12 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 pub fn check(app: &App) -> Result<Release, String> {
     let r = latest()?;
     if app.is_installed() {
+        let known = app.opt_json(OPTION)["version"].as_str().map(String::from);
         app.update_option_json(OPTION, &json!({"checked": chrono::Utc::now().timestamp(), "version": r.version, "url": r.url}));
+        // Tell administrators once per new version.
+        if is_newer(&r.version, VERSION) && known.as_deref() != Some(r.version.as_str()) {
+            crate::notify::push_admins(app, "update", &format!("RustPress {} is available", r.version), &format!("You have {VERSION}. Update from Dashboard › Updates; running sites switch over without downtime."), &app.admin_url("update-core.php"), "core-update");
+        }
     }
     Ok(r)
 }

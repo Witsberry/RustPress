@@ -437,6 +437,20 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   `{"body_base64": "…", "headers": {"Content-Type": "image/png"}}`. REST routes send files up to
   50 MB; pages up to 512 MB.
 
+* Realtime (the site's WebSocket server, Pusher protocol, Settings › Realtime):
+  `{"op": "realtime_publish", "app": "<app id or empty for the first>", "channel": "<slug>-orders",
+  "event": "created", "data": {…}}` → `{"ok": true, "app", "key"}`. Only the plugin's own channels:
+  `<slug>-…`, `private-<slug>-…`, `presence-<slug>-…`. 10 KB a message. Browsers subscribe with
+  `pusher-js` (`wsPath: '/rp-ws'`, the app's key). Private and presence channels need a signature
+  from the app secret; signed-in users can get one from
+  `POST /rp-json/rp/v1/realtime/auth?app=<key>` (`socket_id`, `channel_name`) when the
+  `realtime_authorize` filter `(false, app_id, channel, user_id)` returns true. SDKs:
+  `rp.realtime.publish(channel, event, data, appId)` (JavaScript), `rp_realtime_publish()` (PHP),
+  `realtime_publish()` (Python and Rust).
+* Admin notifications (the bell): `{"op": "notify", "title", "body", "url", "group"}` notifies the
+  site's administrators. The same `group` replaces the earlier one. SDKs: `rp.notifyAdmins()`,
+  `rp_notify_admins()`, `notify_admins()`.
+
   When the plugin is removed, the owner can delete its data with it: its tables, options and
   metadata named after it (`<slug>_…`, `_<slug>_…`), its scheduled tasks and its private files. Name your options,
   meta keys and cron hooks with the slug so they're found.

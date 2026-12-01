@@ -211,14 +211,40 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 300s;             # AI agents and big imports can take a while
     }
+
+    # Realtime (live admin notifications, and your own apps under Settings › Realtime)
+    location /rp-ws/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 3600s;
+    }
 }
 ```
+
+Caddy passes WebSockets through without extra settings.
 
 Then add a certificate with `sudo certbot --nginx -d example.com`.
 
 Run the setup wizard at `https://example.com/rp-admin/install`. RustPress takes visitors'
 real addresses from the proxy's `X-Forwarded-For` header, but only when the proxy runs on the same
 machine.
+
+### Realtime (WebSockets)
+
+`rp serve` includes a WebSocket server at `/rp-ws` that speaks the Pusher Channels protocol. The
+admin uses it for live notifications, badges and chat updates. You can use it for your own apps
+too: create one under **Settings › Realtime** and connect with `pusher-js` (`wsPath: '/rp-ws'`)
+or Laravel Echo; publish from your server with any Pusher library (host, port and `path: '/rp-ws'`),
+from plugins with `realtime_publish`, or over HTTP at `POST /rp-ws/apps/<id>/events`, signed the
+Pusher way.
+- Behind nginx, add the `location /rp-ws/` block above. Caddy needs nothing extra.
+- Connections live in the `rp serve` process. After an update or restart, clients reconnect by
+  themselves.
+- Under CGI or FastCGI (shared hosting) there is no WebSocket. The admin polls instead.
 
 ### Firewall
 

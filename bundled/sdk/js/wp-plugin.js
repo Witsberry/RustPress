@@ -221,6 +221,16 @@ module.exports = function createPlugin() {
       exists: async (path) => { const r = await host({ op: 'file_exists', path }); return !!(r && r.value); },
       list: async (prefix = '') => { const r = await host({ op: 'file_list', prefix }); if (r && r.error) throw new Error(r.error); return r.files || []; },
     },
+    // Realtime (the site's built-in WebSocket server, Pusher protocol): send an event to browsers
+    // subscribed to one of the plugin's own channels ('<slug>-…', 'private-<slug>-…',
+    // 'presence-<slug>-…') on a realtime app the owner created (Settings › Realtime; its id, or the
+    // first app). Who may join private channels: addFilter('realtime_authorize', (ok, appId, channel, userId) => …).
+    realtime: {
+      publish: async (channel, event, data, appId = '') => { const r = await host({ op: 'realtime_publish', app: appId, channel, event, data }); if (r && r.error) throw new Error(r.error); return r; },
+    },
+    // A notification in the admin's bell for the site's administrators. `group` replaces an
+    // earlier notification with the same group (one "5 new orders" line, not five).
+    notifyAdmins: async (title, body = '', url = '', group) => { const r = await host(Object.assign({ op: 'notify', title, body, url }, group ? { group } : {})); if (r && r.error) throw new Error(r.error); return true; },
     // Optional integrations: check, never assume (`Requires Plugins` is for hard needs).
     isPluginActive: (slug) => ((ctx && ctx.active_plugins) || []).includes(String(slug).toLowerCase()),
     pluginVersion: async (slug) => { const r = await host({ op: 'plugin_active', slug: String(slug) }); return r && r.installed ? r.version : null; },

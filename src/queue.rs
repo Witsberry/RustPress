@@ -344,6 +344,7 @@ fn run_one(app: &App, job: &Job, me: &str) {
                 }
                 crate::logs::error(&format!("plugin:{}", job.source), &format!("job {} (#{}) failed after {} attempts: {e}", job.hook, job.id, job.attempts));
                 crate::hooks::do_action(app, "rp_job_failed", &[json!({"id": job.id, "plugin": job.source, "hook": job.hook, "args": job.args, "attempts": job.attempts, "error": e})]);
+                crate::notify::push_admins(app, "error", &format!("A background job of {} failed", job.source), &format!("{} failed after {} attempts: {}", job.hook, job.attempts, e.chars().take(200).collect::<String>()), &app.admin_url("cron.php"), &format!("job-failed-{}", job.source));
             }
         }
     }

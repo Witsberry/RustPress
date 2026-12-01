@@ -65,6 +65,7 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "read_logs", ability: "site", risk: "read", description: "Read the site log (errors from plugins, PHP, themes, the database, email, scheduled events, crashes; secrets are masked). Without a day it lists the days with error counts; with a day it returns the entries, newest first. Use it when something is broken, and after previews or installs to make sure nothing new fails.", schema: || obj(json!({"day": {"type": "string", "description": "YYYY-MM-DD; omit to list the days"}, "level": {"type": "string", "enum": ["problems", "error", "warning", "all"], "description": "default problems (errors and warnings)"}, "source": {"type": "string", "description": "e.g. plugin:my-plugin, theme, database, email, cron"}, "search": {"type": "string"}, "limit": {"type": "integer", "description": "at most 200, default 50"}}), &[]) },
         Tool { name: "site_overview", ability: "site", risk: "read", description: "Overview of the site: name, URL, active theme and plugins, content counts, and where things live. Call this first.", schema: || obj(json!({}), &[]) },
         Tool { name: "ask_owner", ability: "*", risk: "read", description: "Ask the owner before you continue: a choice (options, the one you recommend marked, and why), information you need (no options: they type it), or permission (Yes / No). For a requirements brief, send several at once in `questions` (up to 10, each with its own options or none); the owner answers them in one form. After calling this, stop and wait: the answers arrive as the owner's next message.", schema: || obj(json!({"question": {"type": "string", "description": "The question, or the heading of a brief"}, "options": {"type": "array", "items": {"type": "object", "properties": {"label": {"type": "string"}, "description": {"type": "string"}, "recommended": {"type": "boolean"}}, "required": ["label"]}}, "questions": {"type": "array", "description": "Several questions answered in one form", "items": {"type": "object", "properties": {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "object", "properties": {"label": {"type": "string"}, "description": {"type": "string"}, "recommended": {"type": "boolean"}}, "required": ["label"]}}}, "required": ["question"]}}}), &["question"]) },
+        Tool { name: "my_access", ability: "*", risk: "read", description: "Your actual access right now: your agent and abilities, every tool you can call (core, plugin, external) with its risk (read and draft run at once; ask waits for the owner's approval), plugin tools the owner turned off, and where the owner changes each. Check this before saying what you can or can't do, or when a tool is missing or refused; never guess settings.", schema: || obj(json!({}), &[]) },
         Tool { name: "recall", ability: "*", risk: "read", description: "What you remember about the person you work with from earlier chats (profile, brand, preferences, style, decisions), with ids. It is already in your instructions; call this to see ids before updating or forgetting one.", schema: || obj(json!({}), &[]) },
         Tool { name: "remember", ability: "*", risk: "draft", description: "Remember a lasting fact the person stated or confirmed, for future chats: who they are, their brand, design taste, preferred tools, how they like to work, things they rejected. One short sentence. Give id to replace an outdated memory. Never secrets or one-off task details. They can see and edit everything at AI › Memory.", schema: || obj(json!({"kind": {"type": "string", "enum": ["profile", "brand", "preference", "style", "decision"]}, "text": {"type": "string"}, "id": {"type": "string", "description": "Replace this memory instead of adding one"}}), &["kind", "text"]) },
         Tool { name: "forget", ability: "*", risk: "draft", description: "Forget a memory that is wrong or no longer true (its id from recall).", schema: || obj(json!({"id": {"type": "string"}}), &["id"]) },
@@ -617,6 +618,45 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             let c = changes::propose(app, "skill", json!({"name": name, "description": a_str(args, "description"), "body": body}), format!("{} skill “{name}”", if exists { "Update" } else { "Add" }), &a_str(args, "reason"), &rc.conversation, &rc.agent, rc.user)?;
             Ok(pending_msg(&c))
         }
+        "my_access" => {
+            let agent = crate::ai::agent(app, &rc.agent);
+            let mut out = format!(
+                "Agent: {} ({})\nAbilities: {}\nWorking for user #{}{}\n\n",
+                agent.as_ref().map(|a| a.name.as_str()).unwrap_or(&rc.agent),
+                if rc.conversation.is_empty() { "MCP connection" } else { "chat" },
+                rc.abilities.join(", "),
+                rc.user,
+                if web_enabled(app) { "; web access on" } else { "; web access off (AI › Agents › Web access)" }
+            );
+            out.push_str("Core tools:\n");
+            for t in for_abilities(&rc.abilities) {
+                out.push_str(&format!("- {} [{}]\n", t.name, t.risk));
+            }
+            let pt = plugin_tools(app, &rc.abilities);
+            out.push_str(&format!("\nPlugin tools ({}):\n", pt.len()));
+            for t in &pt {
+                out.push_str(&format!("- {} [{}] from plugin {} (ability {})\n", t.name, t.risk, t.source, t.ability));
+            }
+            let off = app.opt_json(PLUGIN_TOOLS_OFF);
+            let all_pt: Vec<crate::app::PluginAiTool> = app.registry.read().ai_tools.clone();
+            let hidden: Vec<String> = all_pt
+                .iter()
+                .filter(|t| !pt.iter().any(|x| x.name == t.name))
+                .map(|t| {
+                    let why = if off.as_array().is_some_and(|a| a.iter().any(|v| v == t.name.as_str())) { "turned off by the owner (AI › Agents › Tools from plugins)".to_string() } else { format!("needs ability “{}” (AI › Agents › this agent)", t.ability) };
+                    format!("- {}: {why}", t.name)
+                })
+                .collect();
+            if !hidden.is_empty() {
+                out.push_str(&format!("\nPlugin tools you can't use:\n{}\n", hidden.join("\n")));
+            }
+            let ext = crate::ai::mcp_client::definitions(app, &rc.abilities);
+            if !ext.is_empty() {
+                out.push_str(&format!("\nExternal tools ({}): {}\n", ext.len(), ext.iter().filter_map(|d| d["name"].as_str()).collect::<Vec<_>>().join(", ")));
+            }
+            out.push_str("\nRisk: read and draft run at once; ask becomes a proposal the owner approves in the chat or AI › Changes, then it runs. A plugin's tools appear when the plugin is active. Plugins installed during this chat: their tools are callable now; if your runtime refuses one, quote its exact error.");
+            Ok(out)
+        }
         "recall" => {
             let t = crate::ai::memory::text(app, rc.user, 20_000);
             Ok(if t.is_empty() { "Nothing remembered yet.".into() } else { t })
@@ -636,6 +676,8 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             let questions: Vec<Value> = args["questions"].as_array().cloned().unwrap_or_default().into_iter().filter(|q| q["question"].as_str().is_some_and(|t| !t.trim().is_empty())).take(10).map(|q| json!({"question": q["question"], "options": clean_opts(&q["options"])})).collect();
             if !rc.conversation.is_empty() {
                 crate::ai::agent::event(app, &rc.conversation, "question", &question, json!({"options": options, "questions": questions}));
+                let who = crate::ai::agent(app, &rc.agent).map(|a| a.name).unwrap_or_else(|| "An agent".into());
+                crate::notify::push(app, rc.user, "question", &format!("{who} has a question"), &question, &app.admin_url(&format!("ai?chat={}", rc.conversation)), &format!("chat-{}", rc.conversation));
             }
             Ok(format!("{} The question is shown to the owner. Stop now and wait; their choice arrives as the next message.", crate::ai::agent::QUESTION_MARK))
         }
@@ -1089,6 +1131,8 @@ Python (`import wp_plugin as wp`) has the same functions in snake_case (`wp.add_
 | background job (slow or failure-prone work: API calls, bulk sends, rebuilds) | `await rp.queue.push('myslug_sync', [id], {attempts: 5, backoff: [30, 120, 600], unique: 'sync-' + id})` runs `addAction('myslug_sync', …)` in a worker; throw to fail and it is retried with backoff, then listed as failed (Tools › Scheduled tasks) | `wp_rs_queue_push( 'myslug_sync', array( $id ), array( 'attempts' => 5 ) )`, or Action Scheduler's `as_enqueue_async_action()` / `as_schedule_single_action()` |
 | private files (invoices, paid downloads, exports) and file or image responses | `await rp.files.put('invoices/42.pdf', b64, {base64: true})`, `rp.files.get/delete/exists/list`; from a page or route after your checks: `return {file: 'invoices/42.pdf', download_name: 'Invoice 42.pdf'}` (`inline: true` to show it); bytes you made: `{body_base64, headers: {'Content-Type': 'image/png'}}` | `rp_file_put( 'invoices/42.pdf', $pdf )`, `rp_file_get/delete/exists/list`; return `array( 'file' => …, 'download_name' => … )` or `array( 'body_base64' => base64_encode( $png ), 'headers' => … )` |
 | AI tool | `registerAiTool(name, {description, inputSchema, risk}, cb)` | `rp_register_ai_tool` |
+| live updates in browsers (new order, chat message, progress) | `rp.realtime.publish('<slug>-orders', 'created', data)` + pusher-js on the page (`wsPath: '/rp-ws'`); private channels: `realtime_authorize` filter | `rp_realtime_publish()` |
+| tell the administrators (bell in the admin bar) | `rp.notifyAdmins(title, body, url, group)` | `rp_notify_admins()` |
 | SEO and structured data (Product, Event, Recipe, FAQ…) | The core already prints the description, robots, Open Graph, Twitter cards and a JSON-LD `@graph` (WebSite, Organization/Person/LocalBusiness, WebPage, BlogPosting, BreadcrumbList) from Settings › SEO and each page's "Search & sharing" box. Add your nodes: `addFilter('rp_schema_graph', (graph, query) => query.post && query.post.type === 'product' ? [...graph, {'@type': 'Product', '@id': query.post.url + '#product', name, offers: {...}}] : graph, 10, 2)`; never print your own meta description, OG tags or a second JSON-LD block. An SEO plugin that replaces it all: `addFilter('rp_seo_output', () => false)`. `rp_llms_txt` filters /llms.txt; members-only or paid content stays out of the AI-readable versions with `rp_ai_readable` (bool, post id, post type: may /slug.md be served) and `rp_llms_posts` (ids, post type: which pages llms.txt lists) | `add_filter( 'rp_schema_graph', $cb, 10, 2 )`, `add_filter( 'rp_seo_output', '__return_false' )` |
 | Build on another plugin; let others build on yours | Hard need: `"requires": ["shop-core (>=1.2)"]` (+ `"requires_rustpress"`) in plugin.json; RustPress won't activate yours without it or turn it off under yours. Optional: `if (rp.isPluginActive('shop-core'))` then use its hooks. Your API: `await rp.doAction('myslug_order_paid', id)`, `await rp.applyFilters('myslug_cart_total', total, cart)` reach every other package (listeners run as the visitor and see `context.fired_by`); you may fire only your own hooks, those of plugins you require, and shared ones like `the_content`, never `init`, `save_post`, `rp_…` or another plugin's; never read another plugin's tables, options or files | `Requires Plugins: shop-core (>=1.2)` header; `is_plugin_active( 'shop-core' )`; `do_action( 'myslug_order_paid', $id )` and `apply_filters()` reach other plugins as in WordPress |
 

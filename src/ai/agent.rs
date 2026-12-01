@@ -216,18 +216,33 @@ fn push_event(c: &mut Value, kind: &str, text: &str, data: Value) {
 }
 
 pub fn event(app: &App, id: &str, kind: &str, text: &str, data: Value) {
-    update(app, id, |c| push_event(c, kind, text, data));
+    let mut user = 0;
+    update(app, id, |c| {
+        user = c["user"].as_i64().unwrap_or(0);
+        push_event(c, kind, text, data)
+    });
+    poke(user, id);
+}
+
+/// Open tabs showing this chat fetch it now instead of at their next poll.
+fn poke(user: i64, id: &str) {
+    if user > 0 {
+        crate::realtime::to_user(user, "chat", &json!({"id": id}));
+    }
 }
 
 /// A note from outside the run (a change was approved…). Shown now, and told to the agent
 /// with the next message.
 pub fn note(app: &App, id: &str, kind: &str, text: &str, data: Value) {
+    let mut user = 0;
     update(app, id, |c| {
+        user = c["user"].as_i64().unwrap_or(0);
         push_event(c, kind, text, data);
         if let Some(n) = c["notes"].as_array_mut() {
             n.push(json!(text));
         }
     });
+    poke(user, id);
 }
 
 /// Agent runs in progress (an update waits for them before switching over).
@@ -365,8 +380,30 @@ pub fn send_with(app: &AppRef, id: &str, user: i64, text: &str, attachments: &Va
             c["draft"] = json!("");
         });
         RUNNING.lock().remove(&id);
+        finished(&app, &id, user, err.as_deref());
     });
     Ok(())
+}
+
+/// Tell the owner a run ended (they may be on another screen): a notification, and the chat's
+/// open tabs refresh at once.
+fn finished(app: &App, id: &str, user: i64, err: Option<&str>) {
+    let Some(c) = load(app, id) else { return };
+    let title = c["title"].as_str().unwrap_or("Chat").trim_start_matches("↳ ").to_string();
+    let agent_name = c["agent_name"].as_str().unwrap_or("Agent");
+    let asked = c["events"].as_array().and_then(|e| e.iter().rev().take(5).find(|e| e["kind"] == "question")).is_some();
+    let last = c["events"].as_array().and_then(|e| e.iter().rev().find(|e| e["kind"] == "assistant")).and_then(|e| e["text"].as_str()).unwrap_or("").chars().take(200).collect::<String>();
+    let url = app.admin_url(&format!("ai?chat={id}"));
+    // Teammate chats report to the chat that asked; only top-level chats notify.
+    if c["parent"].as_str().is_none_or(|p| p.is_empty()) {
+        match (err, asked) {
+            (Some(e), _) => crate::notify::push(app, user, "error", &format!("{agent_name} stopped: {title}"), e, &url, &format!("chat-{id}")),
+            (None, true) => {}
+            (None, false) => crate::notify::push(app, user, "done", &format!("{agent_name} finished: {title}"), &last, &url, &format!("chat-{id}")),
+        }
+    }
+    crate::realtime::to_user(user, "chat", &json!({"id": id, "running": false}));
+    crate::notify::badges(app, user);
 }
 
 /// Start `rp ai-run` for this chat, detached from the request (its own session, no inherited
@@ -434,6 +471,7 @@ pub fn run_worker(app: &AppRef, id: &str, user: i64) -> Result<(), String> {
     });
     RUNNING.lock().remove(id);
     let _ = std::fs::remove_file(&stop);
+    finished(app, id, user, err.as_deref());
     Ok(())
 }
 
@@ -461,7 +499,7 @@ pub fn system_prompt(app: &App, agent: &Agent, user: i64) -> String {
 4. Never get around a check: don't hide, obfuscate or split code to avoid check_project findings, and don't disable a safeguard to make something pass. Fix the cause.\n\
 5. Build for speed: the fastest query that does the job (indexed columns, one page with a limit, no query per item, only the fields needed), heavy work in scheduled tasks, bounded caches. Load the data-access skill for anything that stores or reads data.\n\
 6. RustPress names: everything you create (options, tables, functions, classes, CSS classes, routes, tools) uses the project's own slug or rp, never wp or WordPress; use rp_head, rp_footer and the other rp_ hook names (see rustpress_docs plugins). Code ported from WordPress may keep its WordPress calls.\n\
-7. Be truthful: only say something works, was tested or is live if a tool result shows it. Report failures and open findings plainly. Don't invent RustPress APIs; look them up with rustpress_docs or ask.\n\
+7. Be truthful: only say something works, was tested or is live if a tool result shows it. Report failures and open findings plainly, quoting the exact error. Don't invent RustPress APIs, settings or screens; look them up with rustpress_docs or my_access, or ask. A tool that is refused or waits: load the ai-tools skill.\n\
 8. Plain characters, never HTML entities, in titles, text, option values and template strings (’ ' & — …, not &#39; &amp; &rsquo;): templates escape for you, and an entity shows up literally or breaks the page address.\n\n\
 ## 2. Decision gates: ask, don't decide\n\
 These are the owner's decisions. Before you act on one, call ask_owner once with a short brief: the options, your recommendation marked (tailored with what you know about them, section 3), and why. Then wait. Skip a gate only when the owner already answered it in this chat or explicitly told you to decide; then state the assumption.\n\

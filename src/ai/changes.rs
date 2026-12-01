@@ -150,6 +150,13 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
     }
     save(app, &c)?;
     audit(app, json!({"event": "change_proposed", "change": c["id"], "kind": kind, "agent": agent, "user": user, "summary": c["summary"]}));
+    {
+        let n = pending_count(app);
+        let who = crate::ai::agent(app, agent).map(|a| a.name).unwrap_or_else(|| if agent.starts_with("mcp") { "An MCP client".into() } else { agent.to_string() });
+        crate::notify::push_admins(app, "change", &format!("{who} needs your approval"), c["summary"].as_str().unwrap_or(""), &app.admin_url("ai/changes"), &format!("change-{}", c["id"].as_str().unwrap_or("")));
+        let _ = n;
+        crate::notify::badges_admins(app);
+    }
     Ok(c)
 }
 
@@ -561,6 +568,18 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
 }
 
 fn notify(app: &App, c: &Value) {
+    // Decided: its "needs approval" notification is done, and every admin's badge changes.
+    for uid in crate::notify::admins(app) {
+        let mut items = crate::notify::list(app, uid);
+        let g = format!("change-{}", c["id"].as_str().unwrap_or(""));
+        if items.iter().any(|n| n["group"] == g.as_str() && n["read"] != true) {
+            for n in items.iter_mut().filter(|n| n["group"] == g.as_str()) {
+                n["read"] = json!(true);
+            }
+            app.set_user_meta(uid, "rp_notifications", &Value::Array(items).to_string());
+        }
+    }
+    crate::notify::badges_admins(app);
     let conv = c["conversation"].as_str().unwrap_or("");
     if conv.is_empty() {
         return;

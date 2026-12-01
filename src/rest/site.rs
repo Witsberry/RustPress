@@ -66,6 +66,9 @@ fn core_routes(app: &App) -> Vec<(String, Vec<&'static str>)> {
         ("/rp/v1/options/(?P<name>[^/]+)", vec!["GET", "POST"]),
         ("/rp/v1/themes/(?P<theme>[^/]+)/activate", vec!["POST"]),
         ("/rp/v1/redirects", vec!["GET", "POST"]),
+        ("/rp/v1/notifications", vec!["GET", "DELETE"]),
+        ("/rp/v1/notifications/read", vec!["POST"]),
+        ("/rp/v1/realtime/auth", vec!["POST"]),
         ("/rp/v1/redirects/(?P<id>[\\d]+)", vec!["GET", "POST", "PUT", "PATCH", "DELETE"]),
     ] {
         v.push((r.to_string(), m));
@@ -321,6 +324,41 @@ pub fn rustpress_routes(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             }
             crate::themes::switch(app, slug).map_err(|e| err(400, "rest_theme_invalid", &e))?;
             ok(json!({"active": slug}))
+        }
+        ("GET", ["notifications"]) => {
+            let uid = crate::app::current_user_id();
+            if uid <= 0 || crate::app::ctx().plugin.is_some() {
+                return Err(forbidden("Sign in first."));
+            }
+            let items = crate::notify::list(app, uid);
+            let unread = items.iter().filter(|n| n["read"] != true).count();
+            ok(json!({"unread": unread, "notifications": items.into_iter().take(50).collect::<Vec<_>>(), "pending_changes": if app.current_user_can("manage_options") { crate::ai::changes::pending_count(app) } else { 0 }}))
+        }
+        ("POST", ["notifications", "read"]) => {
+            let uid = crate::app::current_user_id();
+            if uid <= 0 || crate::app::ctx().plugin.is_some() {
+                return Err(forbidden("Sign in first."));
+            }
+            let id = r.s("id").filter(|i| !i.is_empty());
+            ok(json!({"unread": crate::notify::mark_read(app, uid, id.as_deref())}))
+        }
+        ("DELETE", ["notifications"]) => {
+            let uid = crate::app::current_user_id();
+            if uid <= 0 || crate::app::ctx().plugin.is_some() {
+                return Err(forbidden("Sign in first."));
+            }
+            crate::notify::clear(app, uid);
+            ok(json!({"unread": 0}))
+        }
+        ("POST", ["realtime", "auth"]) => {
+            if crate::app::ctx().plugin.is_some() {
+                return Err(forbidden("Plugins sign channels with their app secret."));
+            }
+            let res = crate::realtime::authorize(app, &r.s("app").unwrap_or_else(|| crate::realtime::ADMIN_KEY.into()), &r.s("socket_id").unwrap_or_default(), &r.s("channel_name").unwrap_or_default());
+            match res {
+                Ok(v) => ok(v),
+                Err(e) => Err(err(403, "rest_forbidden", &e)),
+            }
         }
         (m, ["redirects", rest @ ..]) if rest.len() <= 1 => {
             if !app.current_user_can("manage_options") || crate::app::ctx().plugin.is_some() && !app.plugins.find(app, &crate::app::ctx().plugin.unwrap_or_default()).is_some_and(|p| p.manifest.permissions.as_ref().is_none_or(|v| v.iter().any(|x| x == "redirects"))) {

@@ -276,6 +276,23 @@ def file_delete(path):
     return bool((host({"op": "file_delete", "path": path}) or {}).get("deleted"))
 
 
+def realtime_publish(channel, event, data=None, app_id=""):
+    """Send an event to browsers on one of the plugin's own channels ("<slug>-...",
+    "private-<slug>-...", "presence-<slug>-...") of a realtime app (Settings > Realtime)."""
+    r = host({"op": "realtime_publish", "app": app_id, "channel": channel, "event": event, "data": data}) or {}
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return r
+
+
+def notify_admins(title, body="", url="", group=None):
+    """A notification in the admin bell for administrators; group replaces an earlier one."""
+    op = {"op": "notify", "title": title, "body": body, "url": url}
+    if group is not None:
+        op["group"] = group
+    return not (host(op) or {}).get("error")
+
+
 def file_exists(path):
     return bool((host({"op": "file_exists", "path": path}) or {}).get("value"))
 
