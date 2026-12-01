@@ -371,7 +371,7 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Outpu
     // An installed theme or plugin the workspace doesn't have is copied in first, and a copy older
     // than the installed version is flagged, so changes start from what's live.
     let note = if ["list_files", "read_file", "write_file", "delete_file", "check_project", "preview_theme", "propose_install"].contains(&name) && !a_str(args, "project").is_empty() {
-        workspace::ensure_project(app, &a_str(args, "project")).filter(|n| name != "write_file" || n.starts_with("Note:"))
+        workspace::ensure_project(app, &a_str(args, "project"))
     } else {
         None
     };
@@ -870,6 +870,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             let content = a_str(args, "content");
             let old = workspace::project_dir(app, &a_str(args, "project")).ok().and_then(|d| workspace::resolve(&d, &a_str(args, "path")).ok()).and_then(|p| std::fs::read_to_string(p).ok());
             let r = workspace::write_file(app, &a_str(args, "project"), &a_str(args, "path"), &content)?;
+            workspace::resolved(app, &a_str(args, "project"), &a_str(args, "path"));
             let lines = content.lines().count();
             file_event(app, rc, &format!("{}/{}", a_str(args, "project"), a_str(args, "path")), old.as_deref(), Some(&content));
             Ok(if lines > 400 { format!("{r}\nNote: {lines} lines is long. Split it into smaller focused files (one concern each) and keep AGENTS.md up to date.") } else { r })

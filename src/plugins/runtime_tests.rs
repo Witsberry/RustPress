@@ -213,9 +213,27 @@ fn workspace_copies(app: &App) {
     for private in ["config.php", ".env", "node_modules/dep/index.js"] {
         assert!(live.join(private).is_file(), "{private} kept on install");
     }
-    // Someone changes the installed plugin: the copy is flagged.
-    std::fs::write(live.join("plugin.js"), "const wp = require('rustpress')(); /* edited live */ wp.run();").unwrap();
-    assert!(ws::stale(app, "zz-ws").is_some_and(|w| w.contains("changed")));
+    // The install recorded what went live; the owner then edits the installed code by hand and
+    // the agent's copy (untouched since) picks it up.
+    let installed = ws::file_hashes(&live);
+    ws::write_origin(&copy, "plugin", "1.2.0", &installed, &[]).unwrap();
+    std::fs::write(live.join("plugin.js"), "const wp = require('rustpress')(); /* owner edit */ wp.run();").unwrap();
+    std::fs::write(live.join("extra.js"), "exports.x = 1;").unwrap();
+    let note = ws::ensure_project(app, "zz-ws").expect("pulled");
+    assert!(note.contains("plugin.js") && note.contains("extra.js"), "{note}");
+    assert!(std::fs::read_to_string(copy.join("plugin.js")).unwrap().contains("owner edit"));
+    assert!(copy.join("extra.js").is_file());
+    assert!(ws::stale(app, "zz-ws").is_none());
+    assert!(ws::ensure_project(app, "zz-ws").is_none(), "nothing new");
+    // Both sides change the same file: a conflict until the agent writes its merge.
+    std::fs::write(copy.join("plugin.js"), "const wp = require('rustpress')(); /* agent */ wp.run();").unwrap();
+    std::fs::write(live.join("plugin.js"), "const wp = require('rustpress')(); /* owner again */ wp.run();").unwrap();
+    let note = ws::ensure_project(app, "zz-ws").expect("conflict");
+    assert!(note.contains("changed both") && note.contains("plugin.js"), "{note}");
+    assert!(std::fs::read_to_string(copy.join("plugin.js")).unwrap().contains("agent"), "the agent's work is never overwritten");
+    assert!(ws::stale(app, "zz-ws").is_some());
+    ws::resolved(app, "zz-ws", "plugin.js");
+    assert!(ws::stale(app, "zz-ws").is_none());
     ws::delete_project(app, "zz-ws").unwrap();
     assert!(!copy.exists());
 }

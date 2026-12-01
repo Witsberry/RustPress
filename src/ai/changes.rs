@@ -121,9 +121,10 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
             if c["replaces_non_ai"] == json!(true) {
                 c["warning"] = json!(format!("This REPLACES the existing {pkind} “{project}”, which was not made by an agent. A snapshot is kept for rollback."));
             }
-            if workspace::stale(app, project).is_some() {
+            let _ = workspace::sync(app, project);
+            if let Some(w) = workspace::stale(app, project) {
                 let prev = c["warning"].as_str().map(|w| format!("{w} ")).unwrap_or_default();
-                c["warning"] = json!(format!("{prev}The installed “{project}” changed after the agent copied it: installing this copy undoes those later changes. Ask the agent to start from the installed version unless that's what you want."));
+                c["warning"] = json!(format!("{prev}{w} Installing this copy undoes those installed changes; ask the agent to merge them first unless that's what you want."));
             }
         }
         "skill" => {
@@ -274,6 +275,12 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
             }
             copy_tree(&src, &target)?;
             workspace::restore_private(&target, &aside);
+            // The workspace copy now matches what's installed: later edits to either are told apart.
+            if let Ok(ws) = workspace::project_dir(app, project) {
+                if ws.is_dir() {
+                    let _ = workspace::write_origin(&ws, kind, &workspace::installed_version(kind, &target), &workspace::file_hashes(&target), &[]);
+                }
+            }
             crate::themes::flush_templates();
             let _ = std::fs::write(target.join(".rp-ai"), format!("installed by change {id}\n"));
             if kind == "theme" && crate::tailwind::input(&target).is_some() {

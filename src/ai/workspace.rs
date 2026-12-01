@@ -557,9 +557,8 @@ pub fn copy_installed(app: &App, project: &str, replace: bool) -> Result<String,
         std::fs::copy(src.join(rel), &to).map_err(|e| format!("{rel}: {e}"))?;
     }
     let version = installed_version(kind, &src);
-    let origin = json!({"kind": kind, "version": version, "hash": crate::ai::changes::tree_hash(&src), "copied": chrono::Utc::now().to_rfc3339(), "kept_back": kept});
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-    std::fs::write(dest.join(ORIGIN), serde_json::to_string_pretty(&origin).unwrap_or_default()).map_err(|e| e.to_string())?;
+    write_origin(&dest, kind, &version, &file_hashes(&src), &[])?;
     let mut msg = format!("Copied the installed {kind} “{project}”{} into the workspace ({} files).", if version.is_empty() { String::new() } else { format!(" {version}") }, files.len() - kept.len());
     if !kept.is_empty() {
         msg.push_str(&format!(" {} settings or private files stay with the installed copy and are kept when you install: {}.", kept.len(), kept.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
@@ -567,8 +566,26 @@ pub fn copy_installed(app: &App, project: &str, replace: bool) -> Result<String,
     Ok(msg)
 }
 
+/// Fingerprints of a folder's files the agent works on (private files left out).
+pub fn file_hashes(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    walk_all(dir, 20_000).into_iter().filter(|rel| !is_private_file(rel)).filter_map(|rel| std::fs::read(dir.join(&rel)).ok().map(|d| (rel, crate::util::sha256_hex(&d)))).collect()
+}
+
+/// What a workspace project was copied from (or last installed as): the installed version and
+/// each file's fingerprint then, and files changed both live and in the copy that the agent
+/// still has to merge.
+pub fn write_origin(project_dir: &Path, kind: &str, version: &str, files: &std::collections::BTreeMap<String, String>, conflicts: &[String]) -> Result<(), String> {
+    let origin = json!({"kind": kind, "version": version, "files": files, "conflicts": conflicts, "at": chrono::Utc::now().to_rfc3339()});
+    std::fs::write(project_dir.join(ORIGIN), serde_json::to_string_pretty(&origin).unwrap_or_default()).map_err(|e| e.to_string())
+}
+
+fn read_origin(project_dir: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(project_dir.join(ORIGIN)).ok()?).ok()
+}
+
 /// Before an agent works on `project`: copy it from the installed version when the workspace
-/// doesn't have it, and say so; or warn when the installed version changed since it was copied.
+/// doesn't have it, or bring in what changed on the installed one since (the owner editing the
+/// code, an update), and say so.
 pub fn ensure_project(app: &App, project: &str) -> Option<String> {
     let dest = project_dir(app, project).ok()?;
     if !dest.exists() {
@@ -578,23 +595,99 @@ pub fn ensure_project(app: &App, project: &str) -> Option<String> {
             Err(e) => format!("Note: couldn't copy the installed “{project}”: {e}"),
         });
     }
-    stale(app, project)
+    sync(app, project)
 }
 
-/// A warning when the installed theme or plugin changed after the workspace copy was made.
+/// Bring changes made to the installed copy into the workspace copy: a file the agent hasn't
+/// changed since is updated (or added, or removed); a file changed on both sides is a conflict
+/// the agent merges by hand (it stays listed until the agent writes that file).
+pub fn sync(app: &App, project: &str) -> Option<String> {
+    let dest = project_dir(app, project).ok()?;
+    let (kind, src) = installed(app, project)?;
+    let Some(origin) = read_origin(&dest) else {
+        // Made before copies were recorded: say where it differs, without guessing who changed what.
+        let (live, ws) = (file_hashes(&src), file_hashes(&dest));
+        let differ: Vec<&String> = live.keys().chain(ws.keys()).collect::<std::collections::BTreeSet<_>>().into_iter().filter(|f| live.get(*f) != ws.get(*f)).collect();
+        return (!differ.is_empty()).then(|| format!("Note: the workspace copy of “{project}” differs from the installed one in {} (no record of which side changed). If the owner edited the installed version, start over with create_project from_installed and replace: true.", differ.iter().take(10).map(|f| f.as_str()).collect::<Vec<_>>().join(", ")));
+    };
+    let mut base: std::collections::BTreeMap<String, String> = serde_json::from_value(origin["files"].clone()).unwrap_or_default();
+    let mut conflicts: Vec<String> = serde_json::from_value(origin["conflicts"].clone()).unwrap_or_default();
+    let live = file_hashes(&src);
+    let ws = file_hashes(&dest);
+    let (mut pulled, mut new_conflicts) = (Vec::new(), Vec::new());
+    let names: std::collections::BTreeSet<String> = base.keys().chain(live.keys()).cloned().collect();
+    for rel in names {
+        let (b, l, w) = (base.get(&rel).cloned(), live.get(&rel).cloned(), ws.get(&rel).cloned());
+        if l == b {
+            continue; // not changed on the installed copy
+        }
+        if w == l {
+            // Both sides made the same change.
+        } else if w == b {
+            let to = dest.join(&rel);
+            let ok = match &l {
+                Some(_) => to.parent().map(std::fs::create_dir_all).transpose().is_ok() && std::fs::copy(src.join(&rel), &to).is_ok(),
+                None => std::fs::remove_file(&to).is_ok(),
+            };
+            if !ok {
+                continue;
+            }
+            pulled.push(rel.clone());
+        } else {
+            new_conflicts.push(rel.clone());
+        }
+        // Told once: from now on the installed version is the base for this file.
+        match l {
+            Some(h) => base.insert(rel, h),
+            None => base.remove(&rel),
+        };
+    }
+    for c in &new_conflicts {
+        if !conflicts.contains(c) {
+            conflicts.push(c.clone());
+        }
+    }
+    let changed = !pulled.is_empty() || !new_conflicts.is_empty();
+    if changed {
+        let _ = write_origin(&dest, kind, &installed_version(kind, &src), &base, &conflicts);
+    }
+    let mut out = Vec::new();
+    if !pulled.is_empty() {
+        let was = origin["version"].as_str().unwrap_or("");
+        let now = installed_version(kind, &src);
+        let versions = if !was.is_empty() && !now.is_empty() && was != now { format!(" ({was} → {now})") } else { String::new() };
+        out.push(format!("Note: the installed “{project}” was changed outside the workspace{versions}; brought those changes into your copy: {}.", pulled.iter().take(15).cloned().collect::<Vec<_>>().join(", ")));
+    }
+    if !conflicts.is_empty() {
+        out.push(format!("Warning: changed both on the installed “{project}” and in your copy: {}. Read the installed version (read_installed_file) and merge your changes into it with write_file before proposing an install; installing as it is would undo the installed changes.", conflicts.join(", ")));
+    }
+    (!out.is_empty()).then(|| out.join("\n"))
+}
+
+/// The agent wrote a file it had to merge: no longer a conflict.
+pub fn resolved(app: &App, project: &str, rel: &str) {
+    let Ok(dest) = project_dir(app, project) else { return };
+    let Some(mut origin) = read_origin(&dest) else { return };
+    let Some(list) = origin["conflicts"].as_array_mut() else { return };
+    let before = list.len();
+    list.retain(|c| c.as_str() != Some(rel));
+    if list.len() != before {
+        let _ = std::fs::write(dest.join(ORIGIN), serde_json::to_string_pretty(&origin).unwrap_or_default());
+    }
+}
+
+/// Files changed on both sides that the agent hasn't merged yet, or that the installed copy
+/// changed since the last look: a warning, or None.
 pub fn stale(app: &App, project: &str) -> Option<String> {
     let dest = project_dir(app, project).ok()?;
-    let origin: Value = serde_json::from_str(&std::fs::read_to_string(dest.join(ORIGIN)).ok()?).ok()?;
-    let (kind, src) = installed(app, project)?;
-    if origin["hash"].as_str() == Some(crate::ai::changes::tree_hash(&src).as_str()) {
-        return None;
+    let origin = read_origin(&dest)?;
+    let (_, src) = installed(app, project)?;
+    let conflicts: Vec<String> = serde_json::from_value(origin["conflicts"].clone()).unwrap_or_default();
+    if !conflicts.is_empty() {
+        return Some(format!("Not merged yet: {} changed both on the installed “{project}” and in the workspace copy.", conflicts.join(", ")));
     }
-    let now = installed_version(kind, &src);
-    Some(format!(
-        "Warning: the installed “{project}” changed since this workspace copy was made (copied from {}, installed now {}). Installing this copy would undo those changes: start over with create_project from_installed and replace: true, then redo your edits, unless the owner says otherwise.",
-        origin["version"].as_str().filter(|v| !v.is_empty()).unwrap_or("an earlier version"),
-        if now.is_empty() { "a newer copy".to_string() } else { now }
-    ))
+    let base: std::collections::BTreeMap<String, String> = serde_json::from_value(origin["files"].clone()).unwrap_or_default();
+    (file_hashes(&src) != base).then(|| format!("The installed “{project}” changed since the workspace copy was last brought up to date."))
 }
 
 /// Move an installed folder's private files aside (into `aside`) before it is replaced.
