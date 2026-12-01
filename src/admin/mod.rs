@@ -103,6 +103,12 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
     match req.path.as_str() {
         "/rp-admin/js/alpine.min.js" => return Resp::new(200, "application/javascript; charset=UTF-8", ALPINE_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
         "/rp-admin/js/admin.js" => return Resp::new(200, "application/javascript; charset=UTF-8", ADMIN_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
+        // The admin's translations for text scripts add (its address carries their fingerprint).
+        "/rp-admin/js/i18n.js" => {
+            let locale = crate::i18n::clean(&req.get.str("l")).unwrap_or_default();
+            let (_, body) = crate::i18n::admin_script_body(app, &locale);
+            return Resp::new(200, "application/javascript; charset=UTF-8", body.as_bytes().to_vec()).header("Cache-Control", "public, max-age=31536000, immutable");
+        }
         "/rp-admin/js/highlight.js" => return Resp::new(200, "application/javascript; charset=UTF-8", HLJS_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
         "/rp-admin/ajax" | "/rp-admin/admin-ajax.php" => return ajax::handle(app, req),
         _ => {}

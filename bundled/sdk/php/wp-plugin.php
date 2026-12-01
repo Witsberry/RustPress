@@ -2108,10 +2108,16 @@ function __wprs_translate( $text, $domain = 'default' ) {
 		return $text;
 	}
 	$domain = ( 'default' === $domain || '' === $domain ) ? (string) __wprs_ctx( 'plugin', '' ) : $domain;
-	$key    = $locale . '|' . $domain . '|' . __wprs_ctx( 'request.id', '' );
+	// Kept per request (a pack updated on disk is read again by the next request), for every
+	// domain the request uses.
+	$req = (string) __wprs_ctx( 'request.id', '' );
+	if ( ( $GLOBALS['__wprs']['i18n_req'] ?? null ) !== $req ) {
+		$GLOBALS['__wprs']['i18n']     = array();
+		$GLOBALS['__wprs']['i18n_req'] = $req;
+	}
+	$key = $locale . '|' . $domain;
 	if ( ! isset( $GLOBALS['__wprs']['i18n'][ $key ] ) ) {
 		$r = __wprs_host( array( 'op' => 'translations', 'domain' => $domain ) );
-		$GLOBALS['__wprs']['i18n']   = array(); // one request's at a time
 		$GLOBALS['__wprs']['i18n'][ $key ] = is_array( $r['messages'] ?? null ) ? $r['messages'] : array();
 	}
 	$m = $GLOBALS['__wprs']['i18n'][ $key ];
@@ -2129,13 +2135,13 @@ function _e( $text, $domain = 'default' ) {
 	echo __( $text, $domain );
 }
 function esc_html__( $text, $domain = 'default' ) {
-	return esc_html( $text );
+	return esc_html( __( $text, $domain ) );
 }
 function esc_html_e( $text, $domain = 'default' ) {
-	echo esc_html( $text );
+	echo esc_html( __( $text, $domain ) );
 }
 function esc_attr__( $text, $domain = 'default' ) {
-	return esc_attr( $text );
+	return esc_attr( __( $text, $domain ) );
 }
 function _n( $single, $plural, $number, $domain = 'default' ) {
 	$t = __wprs_translate( 1 === (int) $number ? $single : $plural, $domain );

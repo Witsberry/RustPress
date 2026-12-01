@@ -468,14 +468,17 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
         }
         Ok(None)
     });
-    // Translations: `{{ __("Read more") }}` (the theme's own text domain, then the core's), or
-    // `{{ __("Add to cart", "my-shop") }}` for another domain. `%s` fills from the arguments after.
-    env.add_function("__", |text: String, domain: Option<String>| -> String {
-        let Some(app) = crate::ai::app_ref() else { return text };
-        let theme = app.opt("stylesheet");
-        let domains = match &domain { Some(d) => vec![d.clone()], None => vec![theme, app.opt("template"), crate::i18n::CORE.to_string()] };
+    // Translations: `{{ __("Read more") }}` (the theme's own text domain, then the core's),
+    // `{{ __("%s items", count) }}` (placeholders filled from the arguments after), and
+    // `{{ __("Add to cart", domain="my-shop") }}` for another domain.
+    env.add_function("__", |text: String, args: minijinja::value::Rest<minijinja::Value>, kwargs: minijinja::value::Kwargs| -> Result<String, minijinja::Error> {
+        let domain: Option<String> = kwargs.get("domain")?;
+        kwargs.assert_all_used()?;
+        let Some(app) = crate::ai::app_ref() else { return Ok(crate::i18n::fill_args(&text, &args.iter().map(|v| v.to_string()).collect::<Vec<_>>())) };
+        let domains = match &domain { Some(d) => vec![d.clone()], None => vec![app.opt("stylesheet"), app.opt("template"), crate::i18n::CORE.to_string()] };
         let locale = crate::i18n::current(&app);
-        domains.iter().filter(|d| !d.is_empty()).find_map(|d| crate::i18n::dict(&app, d, &locale).get(&text)).unwrap_or(text)
+        let t = domains.iter().filter(|d| !d.is_empty()).find_map(|d| crate::i18n::dict(&app, d, &locale).get(&text)).unwrap_or(text);
+        Ok(crate::i18n::fill_args(&t, &args.iter().map(|v| v.to_string()).collect::<Vec<_>>()))
     });
     env.add_function("is_rtl", || crate::ai::app_ref().is_some_and(|app| crate::i18n::is_rtl(&crate::i18n::current(&app))));
     env.add_filter("date", |v: String, fmt: String| crate::util::parse_mysql(&v).map(|d| crate::util::php_date(&fmt, &d)).unwrap_or(v));

@@ -498,14 +498,19 @@ fn transaction(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
             if !matches!(name, "db_insert" | "db_update" | "db_delete" | "db_select" | "db_count") {
                 return Err(format!("operation {i}: {name:?} can't run in a transaction (db_insert, db_update, db_delete, db_select, db_count)"));
             }
-            let o = fill_ids(o, &results);
+            let o = fill_ids(o, &results).map_err(|e| format!("operation {i} ({name}): {e}"))?;
             let out = plugin_op_inner(app, slug, &o).map_err(|e| format!("operation {i} ({name}): {e}"))?;
             let changed = out["updated"].as_u64().or(out["deleted"].as_u64());
-            if let (Some(n), Some(want)) = (changed, o.get("expect")) {
+            if let Some(want) = o.get("expect").filter(|w| !w.is_null()) {
+                let Some(n) = changed else {
+                    return Err(format!("operation {i} ({name}): `expect` is for db_update and db_delete"));
+                };
                 let ok = match want {
-                    Value::Number(x) => x.as_u64() == Some(n),
-                    Value::Object(m) => m.get("min").and_then(|v| v.as_u64()).is_none_or(|min| n >= min) && m.get("max").and_then(|v| v.as_u64()).is_none_or(|max| n <= max),
-                    _ => true,
+                    Value::Number(x) if x.as_u64().is_some() => x.as_u64() == Some(n),
+                    Value::Object(m) if m.keys().all(|k| k == "min" || k == "max") && m.values().all(|v| v.as_u64().is_some()) => {
+                        m.get("min").and_then(|v| v.as_u64()).is_none_or(|min| n >= min) && m.get("max").and_then(|v| v.as_u64()).is_none_or(|max| n <= max)
+                    }
+                    _ => return Err(format!("operation {i} ({name}): `expect` is a number of rows or {{\"min\": n, \"max\": n}}")),
                 };
                 if !ok {
                     return Err(format!("operation {i} ({name}) changed {n} rows, expected {want}; nothing was saved"));
@@ -521,14 +526,21 @@ fn transaction(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
     }
 }
 
-/// `"$N.id"` values replaced by the id operation N inserted.
-fn fill_ids(v: &Value, results: &[Value]) -> Value {
-    match v {
-        Value::String(s) if s.starts_with('$') && s.ends_with(".id") => s[1..s.len() - 3].parse::<usize>().ok().and_then(|n| results.get(n)).and_then(|r| r.get("id").cloned()).unwrap_or_else(|| v.clone()),
-        Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), fill_ids(x, results))).collect()),
-        Value::Array(a) => Value::Array(a.iter().map(|x| fill_ids(x, results)).collect()),
+/// `"$N.id"` values replaced by the id operation N inserted (an error if N inserted nothing).
+fn fill_ids(v: &Value, results: &[Value]) -> Result<Value, String> {
+    static REF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\$(\d{1,3})\.id$").unwrap());
+    Ok(match v {
+        Value::String(s) => match REF.captures(s) {
+            Some(c) => {
+                let n: usize = c[1].parse().unwrap_or(usize::MAX);
+                results.get(n).and_then(|r| r.get("id").cloned()).ok_or_else(|| format!("\"{s}\" refers to operation {n}, which inserted no row before this one"))?
+            }
+            None => v.clone(),
+        },
+        Value::Object(m) => Value::Object(m.iter().map(|(k, x)| Ok((k.clone(), fill_ids(x, results)?))).collect::<Result<_, String>>()?),
+        Value::Array(a) => Value::Array(a.iter().map(|x| fill_ids(x, results)).collect::<Result<_, String>>()?),
         _ => v.clone(),
-    }
+    })
 }
 
 fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {

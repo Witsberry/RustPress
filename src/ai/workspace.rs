@@ -881,8 +881,9 @@ pub fn compare_installed(app: &App, project: &str, path: &str) -> Result<String,
         if !agent_visible(&rel) {
             return Err(format!("“{rel}” is a settings, credentials or data file: it stays with the installed copy."));
         }
-        let live = std::fs::read_to_string(src.join(&rel)).ok();
-        let mine = std::fs::read_to_string(dest.join(&rel)).ok();
+        // Through resolve(): no links anywhere along either path.
+        let live = resolve(&src, &rel).ok().and_then(|p| std::fs::read_to_string(p).ok());
+        let mine = resolve(&dest, &rel).ok().and_then(|p| std::fs::read_to_string(p).ok());
         out.push_str(&match (live, mine) {
             (None, None) => format!("Neither copy has {rel}."),
             (Some(_), None) => format!("{rel} is only in the installed {kind}; take it with take_installed_file or read it with read_installed_file."),
@@ -920,11 +921,11 @@ pub fn take_installed_file(app: &App, project: &str, path: &str) -> Result<Strin
     if !agent_visible(&rel) {
         return Err(format!("“{rel}” is a settings, credentials or data file: it stays with the installed copy."));
     }
-    let from = src.join(&rel);
-    if !from.is_file() || std::fs::symlink_metadata(&from).is_ok_and(|m| m.file_type().is_symlink()) {
+    let from = resolve(&src, &rel)?;
+    if !from.is_file() {
         return Err(format!("The installed copy has no file {rel}."));
     }
-    let to = dest.join(&rel);
+    let to = resolve(&dest, &rel)?;
     if let Some(p) = to.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }

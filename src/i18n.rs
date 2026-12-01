@@ -144,6 +144,14 @@ impl Dict {
     }
 }
 
+/// `%s`/`%d` (or `%1$s`) filled from `args`; text without arguments is left as it is.
+pub fn fill_args(template: &str, args: &[String]) -> String {
+    if args.is_empty() {
+        return template.to_string();
+    }
+    fill(template, &args.iter().map(|a| a.as_str()).collect::<Vec<_>>())
+}
+
 /// `%s`, `%d` in order, or `%1$s` by position.
 fn fill(template: &str, args: &[&str]) -> String {
     static POS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"%(?:(\d)\$)?[sd]").unwrap());
@@ -178,38 +186,47 @@ fn pattern_of(source: &str) -> Option<regex::Regex> {
     regex::Regex::new(&re).ok()
 }
 
-/// Folders language packs live in: active plugins', the active theme's (and its parent's), and
-/// `rp-content/languages`.
-fn pack_dirs(app: &App) -> Vec<PathBuf> {
-    let mut dirs = vec![app.cfg.content_path().join("languages")];
+/// Folders language packs live in, with the text domains each may supply:
+/// `rp-content/languages` (the owner's) and language-pack plugins (`"runtime": "none"`) any domain;
+/// another plugin or the active theme only its own slug's, so one plugin can't relabel the
+/// admin or put markup into another plugin's text.
+fn pack_dirs(app: &App) -> Vec<(PathBuf, Option<String>)> {
+    let mut dirs: Vec<(PathBuf, Option<String>)> = vec![(app.cfg.content_path().join("languages"), None)];
     for slug in app.plugins.active_list_slugs() {
-        dirs.push(app.cfg.plugins_dir().join(&slug).join("languages"));
+        let dir = app.cfg.plugins_dir().join(&slug);
+        let pack = crate::plugins::read_manifest(&dir).is_some_and(|m| m.runtime == "none");
+        dirs.push((dir.join("languages"), if pack { None } else { Some(slug) }));
     }
     for t in [app.opt("stylesheet"), app.opt("template")] {
         if !t.is_empty() {
-            dirs.push(app.cfg.themes_dir().join(&t).join("languages"));
+            dirs.push((app.cfg.themes_dir().join(&t).join("languages"), Some(t)));
         }
     }
-    dirs.retain(|d| d.is_dir());
+    dirs.retain(|(d, _)| d.is_dir());
     dirs.dedup();
     dirs
+}
+
+/// A locale as language packs name them: `ar`, `fr_FR`, `pt_BR`, `zh_Hant_TW`.
+fn valid_locale(l: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^[a-z]{2,3}(_[A-Za-z0-9]{2,8}){0,2}$").unwrap());
+    RE.is_match(l)
 }
 
 /// Every pack file: (domain, locale, path).
 fn pack_files(app: &App) -> Vec<(String, String, PathBuf)> {
     let mut out = Vec::new();
-    for d in pack_dirs(app) {
+    for (d, only) in pack_dirs(app) {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let Some(stem) = name.strip_suffix(".json") else { continue };
             // <domain>-<locale>: the locale is the part after the last dash.
             let Some((domain, locale)) = stem.rsplit_once('-') else { continue };
-            if let Some(locale) = clean(locale) {
-                if !domain.is_empty() {
-                    out.push((domain.to_string(), locale, e.path()));
-                }
+            if domain.is_empty() || !valid_locale(locale) || only.as_deref().is_some_and(|o| o != domain) {
+                continue;
             }
+            out.push((domain.to_string(), locale.to_string(), e.path()));
         }
     }
     out
@@ -240,34 +257,48 @@ fn load(path: &Path, into: &mut Dict) {
     };
     for (k, v) in m.into_iter().take(50_000) {
         let Some(v) = v.as_str().filter(|v| !v.is_empty()) else { continue };
-        match pattern_of(&k) {
+        // A pattern needs words around its placeholders: "%s" alone would match everything.
+        match pattern_of(&k).filter(|_| k.chars().filter(|c| c.is_alphabetic()).count() >= 2) {
             Some(re) => into.patterns.push((re, v.to_string())),
-            None => {
+            None if !k.contains('%') => {
                 into.exact.insert(k, v.to_string());
             }
+            None => {}
         }
     }
 }
 
 /// The translations of `domain` into `locale` (`ar_SA` falls back to `ar` files). Empty for
-/// English or without a pack. Files are looked at again every few seconds.
+/// English or without a pack. Files are looked at again every few seconds; reading them happens
+/// outside the lock, so other requests keep going meanwhile.
 pub fn dict(app: &App, domain: &str, locale: &str) -> Arc<Dict> {
-    if locale.starts_with("en_US") || locale == "en" {
-        return Arc::new(Dict::default());
+    static EMPTY: std::sync::LazyLock<Arc<Dict>> = std::sync::LazyLock::new(|| Arc::new(Dict::default()));
+    if locale.starts_with("en_US") || locale == "en" || !valid_locale(locale) {
+        return EMPTY.clone();
     }
-    let mut cache = CACHE.lock();
-    let fresh = cache.as_ref().is_some_and(|c| c.checked.elapsed() < std::time::Duration::from_secs(5));
-    if !fresh {
+    let key = (domain.to_string(), locale.to_string());
+    let stale = {
+        let cache = CACHE.lock();
+        match cache.as_ref() {
+            Some(c) if c.checked.elapsed() < std::time::Duration::from_secs(5) => {
+                if let Some(d) = c.dicts.get(&key) {
+                    return d.clone();
+                }
+                false
+            }
+            _ => true,
+        }
+    };
+    if stale {
         let s = stamp(app);
+        let mut cache = CACHE.lock();
         match cache.as_mut() {
             Some(c) if c.stamp == s => c.checked = std::time::Instant::now(),
             _ => *cache = Some(Cache { stamp: s, checked: std::time::Instant::now(), dicts: HashMap::new() }),
         }
-    }
-    let c = cache.as_mut().expect("cache");
-    let key = (domain.to_string(), locale.to_string());
-    if let Some(d) = c.dicts.get(&key) {
-        return d.clone();
+        if let Some(d) = cache.as_ref().and_then(|c| c.dicts.get(&key)) {
+            return d.clone();
+        }
     }
     let mut d = Dict::default();
     let lang = locale.split('_').next().unwrap_or(locale);
@@ -284,10 +315,13 @@ pub fn dict(app: &App, domain: &str, locale: &str) -> Arc<Dict> {
         }
     }
     let d = Arc::new(d);
-    if c.dicts.len() > 200 {
-        c.dicts.clear();
+    let mut cache = CACHE.lock();
+    if let Some(c) = cache.as_mut() {
+        if c.dicts.len() > 200 {
+            c.dicts.clear();
+        }
+        c.dicts.insert(key, d.clone());
     }
-    c.dicts.insert(key, d.clone());
     d
 }
 
@@ -317,9 +351,67 @@ pub fn packs(app: &App) -> Vec<Value> {
 
 // ------------------------------------------------------------------ admin pages
 
+/// The first bytes of a tag, lowercased (enough to know which tag it is).
+fn tag_head(tag: &str) -> String {
+    tag.bytes().take(12).map(|b| b.to_ascii_lowercase() as char).collect()
+}
+
+/// Where `</name` next appears (any case) from `from`, or the end.
+fn find_close(html: &str, from: usize, name: &str) -> usize {
+    let bytes = html.as_bytes();
+    let pat = format!("</{name}");
+    let pat = pat.as_bytes();
+    let mut i = from;
+    while i + pat.len() <= bytes.len() {
+        match memchr_lt(&bytes[i..]) {
+            Some(off) => {
+                i += off;
+                if i + pat.len() <= bytes.len() && bytes[i..i + pat.len()].eq_ignore_ascii_case(pat) {
+                    return i;
+                }
+                i += 1;
+            }
+            None => break,
+        }
+    }
+    html.len()
+}
+
+/// The `</name` that closes an element opened just before `from`, counting nested `<name`.
+fn matching_close(html: &str, from: usize, name: &str) -> usize {
+    let bytes = html.as_bytes();
+    let (open, close) = (format!("<{name}"), format!("</{name}"));
+    let (open, close) = (open.as_bytes(), close.as_bytes());
+    let mut depth = 1usize;
+    let mut i = from;
+    while let Some(off) = memchr_lt(&bytes[i..]) {
+        i += off;
+        let rest = &bytes[i..];
+        let boundary = |n: usize| rest.get(n).is_none_or(|c| !c.is_ascii_alphanumeric());
+        if rest.len() >= close.len() && rest[..close.len()].eq_ignore_ascii_case(close) && boundary(close.len()) {
+            depth -= 1;
+            if depth == 0 {
+                return i;
+            }
+        } else if rest.len() >= open.len() && rest[..open.len()].eq_ignore_ascii_case(open) && boundary(open.len()) {
+            depth += 1;
+        }
+        i += 1;
+        if i >= bytes.len() {
+            break;
+        }
+    }
+    html.len()
+}
+
+fn memchr_lt(b: &[u8]) -> Option<usize> {
+    b.iter().position(|&c| c == b'<')
+}
+
 /// An admin page in the user's language: `<html lang dir>`, the text between tags and the
 /// placeholder, title, aria-label, alt and button labels translated, and for right-to-left
-/// languages every inline style mirrored. Scripts, styles, code and text areas are left alone.
+/// languages every inline style mirrored. Scripts, styles, code, text areas and editable areas
+/// are left alone, and the scan is linear in the page's size.
 pub fn localize_admin_html(app: &App, html: &str, locale: &str) -> String {
     let rtl = is_rtl(locale);
     let d = dict(app, CORE, locale);
@@ -327,62 +419,98 @@ pub fn localize_admin_html(app: &App, html: &str, locale: &str) -> String {
         return html.to_string();
     }
     static ATTR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\s(placeholder|title|aria-label|alt|value|style)="([^"]*)""#).unwrap());
+    static LANG_DIR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"(?i)\s(lang|dir)="[^"]*""#).unwrap());
+    let english = locale.starts_with("en");
     let mut out = String::with_capacity(html.len() + 64);
     let mut i = 0;
-    let bytes = html.as_bytes();
-    let mut skip_until: Option<&str> = None;
+    // Inside list tables and other places showing people's content (names, comments, titles):
+    // translated when a translation exists, but never collected as "untranslated".
+    let mut content_depth = 0usize;
     while i < html.len() {
-        if bytes[i] == b'<' {
-            let end = html[i..].find('>').map(|e| i + e + 1).unwrap_or(html.len());
-            let tag = &html[i..end];
-            let lower = tag.to_ascii_lowercase();
-            if let Some(close) = skip_until {
-                if lower.starts_with(close) {
-                    skip_until = None;
-                }
-                out.push_str(tag);
-                i = end;
-                continue;
-            }
-            for (open, close) in [("<script", "</script"), ("<style", "</style"), ("<textarea", "</textarea"), ("<pre", "</pre"), ("<code", "</code")] {
-                if lower.starts_with(open) && !lower.ends_with("/>") {
-                    skip_until = Some(close);
-                }
-            }
-            let tag = if lower.starts_with("<html") {
-                let rest = tag.trim_start_matches("<html").trim_start_matches("<HTML");
-                let rest = regex::Regex::new(r#"\s(lang|dir)="[^"]*""#).unwrap().replace_all(rest, "").into_owned();
-                format!("<html lang=\"{}\" dir=\"{}\"{rest}", lang_attr(locale), dir(locale))
-            } else if lower.starts_with("</") || lower.starts_with("<!") {
-                tag.to_string()
-            } else {
-                let is_button = lower.starts_with("<input") && (lower.contains("type=\"submit\"") || lower.contains("type=\"button\""));
-                ATTR.replace_all(tag, |c: &regex::Captures| {
-                    let (name, val) = (&c[1], &c[2]);
-                    let new = match name {
-                        "style" if rtl => mirror_declarations(val),
-                        "style" => val.to_string(),
-                        "value" if !is_button => val.to_string(),
-                        _ => translate_text_in(&d, val, Some(locale)),
-                    };
-                    format!(" {name}=\"{new}\"")
-                })
-                .into_owned()
-            };
-            out.push_str(&tag);
-            i = end;
-        } else {
+        if html.as_bytes()[i] != b'<' {
             let end = html[i..].find('<').map(|e| i + e).unwrap_or(html.len());
             let text = &html[i..end];
-            if skip_until.is_some() || locale.starts_with("en") {
+            if english {
                 out.push_str(text);
             } else {
-                out.push_str(&translate_text_in(&d, text, Some(locale)));
+                out.push_str(&translate_text_in(&d, text, (content_depth == 0).then_some(locale)));
             }
             i = end;
+            continue;
         }
+        // A comment runs to its own end.
+        if html[i..].starts_with("<!--") {
+            let end = html[i..].find("-->").map(|e| i + e + 3).unwrap_or(html.len());
+            out.push_str(&html[i..end]);
+            i = end;
+            continue;
+        }
+        let end = html[i..].find('>').map(|e| i + e + 1).unwrap_or(html.len());
+        let tag = &html[i..end];
+        let head = tag_head(tag);
+        // Raw-text elements: copied as they are up to their closing tag.
+        if let Some(name) = ["script", "style", "textarea", "pre", "code"].into_iter().find(|n| head.starts_with(&format!("<{n}")) && head.as_bytes().get(n.len() + 1).is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'-')) {
+            let close = find_close(html, end, name);
+            let close_end = html[close..].find('>').map(|e| close + e + 1).unwrap_or(html.len());
+            let open = if rtl && name != "script" { mirror_style_attr(tag) } else { tag.to_string() };
+            out.push_str(&open);
+            out.push_str(&html[end..close]);
+            out.push_str(&html[close..close_end]);
+            i = close_end;
+            continue;
+        }
+        // An editable area (the editor's content): copied as it is, to its matching end, so
+        // nothing a person wrote is translated and saved that way.
+        if tag.contains("contenteditable") && !tag.contains("contenteditable=\"false\"") && !head.starts_with("</") {
+            let name: String = head.trim_start_matches('<').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            if !name.is_empty() && !tag.ends_with("/>") {
+                let close = matching_close(html, end, &name);
+                let close_end = html[close..].find('>').map(|e| close + e + 1).unwrap_or(html.len());
+                out.push_str(&if rtl { mirror_style_attr(tag) } else { tag.to_string() });
+                out.push_str(&html[end..close]);
+                out.push_str(&html[close..close_end]);
+                i = close_end;
+                continue;
+            }
+        }
+        if head.starts_with("<td") || head.starts_with("<th ") || head.starts_with("<th>") {
+            content_depth += 1;
+        } else if (head.starts_with("</td") || head.starts_with("</th")) && content_depth > 0 {
+            content_depth -= 1;
+        }
+        let tag = if head.starts_with("<html") {
+            let rest = &tag[5..];
+            let rest = LANG_DIR.replace_all(rest, "").into_owned();
+            format!("<html lang=\"{}\" dir=\"{}\"{rest}", lang_attr(locale), dir(locale))
+        } else if head.starts_with("</") || head.starts_with("<!") {
+            tag.to_string()
+        } else {
+            let is_button = head.starts_with("<input") && (tag.contains("type=\"submit\"") || tag.contains("type=\"button\""));
+            ATTR.replace_all(tag, |c: &regex::Captures| {
+                let (name, val) = (&c[1], &c[2]);
+                let new = match name {
+                    "style" if rtl => mirror_declarations(val),
+                    "style" => val.to_string(),
+                    // A button's value is what the form sends: shown, so translated, only when
+                    // nothing on the server reads it (no name).
+                    "value" if !is_button || tag.contains(" name=") => val.to_string(),
+                    _ if english => val.to_string(),
+                    _ => translate_text_in(&d, val, None),
+                };
+                format!(" {name}=\"{new}\"")
+            })
+            .into_owned()
+        };
+        out.push_str(&tag);
+        i = end;
     }
     out
+}
+
+/// The opening tag of a raw-text element with its style attribute mirrored.
+fn mirror_style_attr(tag: &str) -> String {
+    static STYLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\sstyle="([^"]*)""#).unwrap());
+    STYLE.replace_all(tag, |c: &regex::Captures| format!(" style=\"{}\"", mirror_declarations(&c[1]))).into_owned()
 }
 
 /// A text node or attribute in translation, keeping the whitespace around it. Entities in the
@@ -413,17 +541,21 @@ fn translate_text_in(d: &Dict, text: &str, locale: Option<&str>) -> String {
     }
 }
 
-/// Admin text shown in a language without a translation for it yet (from pages people viewed),
-/// for agents filling in a language pack. Words only, not numbers, dates or symbols alone.
+/// Admin interface text shown in a language without a translation for it yet (headings, labels,
+/// buttons of pages people viewed), for agents filling in a language pack. Never table contents
+/// or editable areas (people's content), and nothing with digits, @ or addresses.
 static MISSING: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, std::collections::BTreeSet<String>>>> = std::sync::LazyLock::new(Default::default);
 
 fn note_missing(locale: &str, text: &str) {
-    if text.len() > 300 || text.chars().filter(|c| c.is_alphabetic()).count() < 2 || !text.is_ascii() {
+    if text.len() > 200 || text.chars().filter(|c| c.is_alphabetic()).count() < 2 || !text.is_ascii() || text.chars().any(|c| c.is_ascii_digit() || c == '@') || text.contains("://") || text.contains("www.") {
         return;
     }
     let mut m = MISSING.lock();
+    if !m.contains_key(locale) && m.len() >= 20 {
+        return;
+    }
     let set = m.entry(locale.to_string()).or_default();
-    if set.len() < 5000 {
+    if set.len() < 3000 {
         set.insert(text.to_string());
     }
 }
@@ -433,47 +565,53 @@ pub fn missing(locale: &str) -> Vec<String> {
     MISSING.lock().get(locale).map(|s| s.iter().cloned().collect()).unwrap_or_default()
 }
 
-/// An admin or sign-in response in `locale`: HTML pages are translated, mirrored for right-to-left
-/// languages (every `<style>` block and inline style), and get the script that translates text
-/// added later. Other responses pass through.
+/// An admin or sign-in page in `locale`: whole HTML documents only (never AJAX answers or
+/// fragments) are translated, mirrored for right-to-left languages (every `<style>` block and
+/// inline style), and get the script that translates text added later.
 pub fn localize_resp(app: &App, mut r: crate::http::Resp, locale: &str) -> crate::http::Resp {
     let html = r.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/html"));
     if !html || (locale == "en_US" && !is_rtl(locale)) {
         return r;
     }
-    let Ok(body) = String::from_utf8(std::mem::take(&mut r.body)) else { return r };
+    let head: String = r.body.iter().copied().skip_while(|b| b.is_ascii_whitespace()).take(15).map(|b| b.to_ascii_lowercase() as char).collect();
+    if !(head.starts_with("<!doctype html") || head.starts_with("<html")) {
+        return r;
+    }
+    let body = match String::from_utf8(std::mem::take(&mut r.body)) {
+        Ok(b) => b,
+        Err(e) => {
+            r.body = e.into_bytes();
+            return r;
+        }
+    };
     let body = if is_rtl(locale) { mirror_style_blocks(&body) } else { body };
     let mut body = localize_admin_html(app, &body, locale);
     let script = admin_script(app, locale);
     if !script.is_empty() {
-        match body.rfind("</body>") {
-            Some(i) => body.insert_str(i, &script),
-            None => body.push_str(&script),
+        if let Some(i) = body.rfind("</body>") {
+            body.insert_str(i, &script);
         }
     }
     r.body = body.into_bytes();
     r
 }
 
-/// Every `<style>` block of a page mirrored (the admin's stylesheet is cached once mirrored).
+/// Every `<style>` block of a page mirrored (blocks seen before are kept mirrored).
 fn mirror_style_blocks(html: &str) -> String {
     static BLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?s)(<style[^>]*>)(.*?)(</style>)").unwrap());
-    static CACHE: std::sync::LazyLock<parking_lot::Mutex<HashMap<u64, Arc<String>>>> = std::sync::LazyLock::new(Default::default);
+    static CACHE: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, Arc<String>>>> = std::sync::LazyLock::new(Default::default);
     BLOCK.replace_all(html, |c: &regex::Captures| {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        c[2].hash(&mut h);
-        let key = h.finish();
-        let cached = CACHE.lock().get(&key).cloned();
+        let src = &c[2];
+        let cached = CACHE.lock().get(src).cloned();
         let m = match cached {
             Some(m) => m,
             None => {
-                let m = Arc::new(mirror_css(&c[2]));
+                let m = Arc::new(mirror_css(src));
                 let mut cache = CACHE.lock();
                 if cache.len() > 64 {
                     cache.clear();
                 }
-                cache.insert(key, m.clone());
+                cache.insert(src.to_string(), m.clone());
                 m
             }
         };
@@ -482,22 +620,42 @@ fn mirror_style_blocks(html: &str) -> String {
     .into_owned()
 }
 
-/// The admin's script for text added after the page loaded (chat, AJAX screens): the same
-/// translations, applied to new text as it appears.
+/// The admin's translations for text added after the page loaded (chat, AJAX screens), as a
+/// script the browser caches: its address carries the dictionary's fingerprint.
 pub fn admin_script(app: &App, locale: &str) -> String {
     let d = dict(app, CORE, locale);
     if d.is_empty() {
         return String::new();
     }
+    let (hash, _) = admin_script_body(app, locale);
+    format!("<script src=\"{}?l={}&amp;v={hash}\" defer></script>", crate::util::esc_attr(&app.admin_url("js/i18n.js")), lang_attr(locale))
+}
+
+/// The script's text and its fingerprint (for `/rp-admin/js/i18n.js`).
+pub fn admin_script_body(app: &App, locale: &str) -> (String, Arc<String>) {
+    static BUILT: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, (usize, String, Arc<String>)>>> = std::sync::LazyLock::new(Default::default);
+    let d = dict(app, CORE, locale);
+    let id = Arc::as_ptr(&d) as usize;
+    if let Some((i, h, b)) = BUILT.lock().get(locale) {
+        if *i == id {
+            return (h.clone(), b.clone());
+        }
+    }
     let pats: Vec<Value> = d.patterns.iter().map(|(re, t)| json!([re.as_str(), t])).collect();
-    let data = json!({"exact": d.to_json(), "patterns": pats}).to_string().replace("</", "<\\/");
-    format!(
-        r#"<script>(function(){{var D={data},P=D.patterns.map(function(p){{return [new RegExp(p[0]),p[1]]}});
-function tr(s){{var k=s.trim();if(!k)return null;if(Object.prototype.hasOwnProperty.call(D.exact,k))return s.replace(k,D.exact[k]);for(var i=0;i<P.length;i++){{var m=k.match(P[i][0]);if(m){{var n=0,out=P[i][1].replace(/%(?:(\d)\$)?[sd]/g,function(_,p){{return m[p?+p:++n]||''}});return s.replace(k,out)}}}}return null}}
-function walk(root){{if(!root)return;if(root.nodeType===3){{var t=tr(root.nodeValue);if(t!==null&&t!==root.nodeValue)root.nodeValue=t;return}}if(root.nodeType!==1||/^(SCRIPT|STYLE|TEXTAREA|PRE|CODE)$/.test(root.nodeName)||root.isContentEditable)return;['placeholder','title','aria-label','alt'].forEach(function(a){{var v=root.getAttribute&&root.getAttribute(a);if(v){{var t=tr(v);if(t!==null&&t!==v)root.setAttribute(a,t)}}}});for(var c=root.firstChild;c;c=c.nextSibling)walk(c)}}
+    // `<` written as \u003c, so nothing in a translation can end or confuse the script.
+    let data = json!({"exact": d.to_json(), "patterns": pats}).to_string().replace('<', "\\u003c").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
+    let body = format!(
+        r#"(function(){{var D={data},P=D.patterns.map(function(p){{return [new RegExp(p[0]),p[1]]}});
+function tr(s){{var k=s.trim();if(!k)return null;if(Object.prototype.hasOwnProperty.call(D.exact,k)){{var v=D.exact[k];return s.replace(k,function(){{return v}})}}for(var i=0;i<P.length;i++){{var m=k.match(P[i][0]);if(m){{var n=0,out=P[i][1].replace(/%(?:(\d)\$)?[sd]/g,function(_,p){{return m[p?+p:++n]||''}});return s.replace(k,function(){{return out}})}}}}return null}}
+var SKIP='[contenteditable],script,style,textarea,pre,code,[data-no-i18n],input,select';
+function walk(root){{if(!root)return;if(root.nodeType===3){{var p=root.parentElement;if(!p||p.closest(SKIP))return;var t=tr(root.nodeValue);if(t!==null&&t!==root.nodeValue)root.nodeValue=t;return}}if(root.nodeType!==1||root.closest(SKIP))return;['placeholder','title','aria-label','alt'].forEach(function(a){{var v=root.getAttribute&&root.getAttribute(a);if(v){{var t=tr(v);if(t!==null&&t!==v)root.setAttribute(a,t)}}}});for(var c=root.firstChild;c;c=c.nextSibling)walk(c)}}
 new MutationObserver(function(ms){{ms.forEach(function(m){{if(m.type==='characterData')walk(m.target);else m.addedNodes.forEach(walk)}})}}).observe(document.documentElement,{{childList:true,subtree:true,characterData:true}});
-}})();</script>"#
-    )
+}})();"#
+    );
+    let hash = crate::util::sha256_hex(body.as_bytes())[..10].to_string();
+    let body = Arc::new(body);
+    BUILT.lock().insert(locale.to_string(), (id, hash.clone(), body.clone()));
+    (hash, body)
 }
 
 // ------------------------------------------------------------------ mirroring CSS

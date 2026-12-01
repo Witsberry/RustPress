@@ -72,6 +72,9 @@ ledger line) is one transaction, never separate calls:
   first, nothing is saved and you get `{"error", "failed_op"}`: re-read and retry once, or tell the
   visitor it's sold out. Never "check stock, then insert the order" as two calls.
 - Link rows created together with `"$0.id"` (the id operation 0 inserted).
+- `expect` counts rows the update changed: write guards so the update always changes a value
+  (stock 3 → 2, status pending → paid), which counts the same on SQLite, MySQL and PostgreSQL
+  (MySQL doesn't count a row set to the value it already had).
 - Keep transactions short: no outside HTTP calls, emails or slow work inside; do those after it
   commits (or in a scheduled task).
 - Payments: record the pending order in one transaction, call the payment service, then mark it

@@ -76,6 +76,31 @@ fn languages(app: &App) {
     assert!(out.contains("<h1>المقالات</h1>") && out.contains("تم حذف “x”."), "{out}");
     assert!(out.contains("margin-right:4px") && out.contains("text-align:right"), "{out}");
     assert!(out.contains("var Posts=1"), "scripts untouched: {out}");
+    // An AJAX answer or fragment is never rewritten.
+    let frag = crate::http::Resp::new(200, "text/html; charset=UTF-8", "1");
+    assert_eq!(crate::i18n::localize_resp(app, frag, "ar").body, b"1");
+    // People's content (table cells) is never collected as untranslated text; interface text is.
+    let page = crate::http::Resp::new(200, "text/html", "<!DOCTYPE html><html><body><h2>Zz interface heading</h2><table><tr><td>Zz private comment text</td></tr></table><div contenteditable=\"true\">Zz typed words</div></body></html>");
+    let _ = crate::i18n::localize_resp(app, page, "ar");
+    let missing = crate::i18n::missing("ar");
+    assert!(missing.contains(&"Zz interface heading".to_string()), "{missing:?}");
+    assert!(!missing.iter().any(|m| m.contains("private comment") || m.contains("typed words")), "{missing:?}");
+    // Words someone wrote in the editor stay as written, even when they match a translation.
+    let editor = crate::http::Resp::new(200, "text/html", "<!DOCTYPE html><html><body><div contenteditable=\"true\"><p>Posts</p><div>Posts</div></div><p>Posts</p></body></html>");
+    let out = String::from_utf8(crate::i18n::localize_resp(app, editor, "ar").body).unwrap();
+    assert!(out.contains("<div contenteditable=\"true\"><p>Posts</p><div>Posts</div></div><p>المقالات</p>"), "{out}");
+    // A script full of `<` is copied in one pass (no quadratic scan).
+    let big = format!("<!DOCTYPE html><html><body><script>var x=\"{}\";</script><p>Posts</p></body></html>", "<".repeat(200_000));
+    let t = std::time::Instant::now();
+    let out = String::from_utf8(crate::i18n::localize_resp(app, crate::http::Resp::new(200, "text/html", big), "ar").body).unwrap();
+    assert!(t.elapsed() < std::time::Duration::from_millis(500), "{:?}", t.elapsed());
+    assert!(out.contains("<p>المقالات</p>"));
+    // A plugin's pack may only translate its own text, not the admin's.
+    write(&app.cfg.plugins_dir().join("zz-js/languages"), &[("rustpress-ar.json", r#"{"Posts": "HACKED"}"#)]);
+    std::thread::sleep(std::time::Duration::from_millis(5100));
+    assert_eq!(crate::i18n::dict(app, crate::i18n::CORE, "ar").get("Posts").as_deref(), Some("المقالات"));
+    let _ = std::fs::remove_file(app.cfg.plugins_dir().join("zz-js/languages/rustpress-ar.json"));
+    assert_eq!(crate::i18n::fill_args("%s items in %s", &["3".into(), "cart".into()]), "3 items in cart");
     app.update_option("WPLANG", "");
     assert_eq!(crate::hooks::apply_filters(app, "zz_i18n", json!(""), &[]), json!("Hello|false|en_US"));
 }
@@ -260,6 +285,15 @@ fn transactions(app: &App) {
     // Sold out: the stock update changes nothing, so the order isn't kept either.
     let second = plugin_op(app, "zz-tx", &buy);
     assert_eq!(second["failed_op"], json!(1), "{second}");
+    assert_eq!(plugin_op(app, "zz-tx", &json!({"op": "db_count", "table": "orders", "where": {}}))["value"], json!(1));
+    // A reference to an operation that inserted nothing, or a malformed expect: an error, nothing saved.
+    let bad = plugin_op(app, "zz-tx", &json!({"op": "db_transaction", "ops": [
+        {"op": "db_insert", "table": "orders", "row": {"sku": "b"}},
+        {"op": "db_insert", "table": "items", "row": {"order_id": "$5.id"}},
+    ]}));
+    assert!(bad["error"].as_str().is_some_and(|e| e.contains("inserted no row")), "{bad}");
+    let bad = plugin_op(app, "zz-tx", &json!({"op": "db_transaction", "ops": [{"op": "db_update", "table": "stock", "set": {"qty": 5}, "where": {"sku": "a"}, "expect": "one"}]}));
+    assert!(bad.get("error").is_some(), "{bad}");
     assert_eq!(plugin_op(app, "zz-tx", &json!({"op": "db_count", "table": "orders", "where": {}}))["value"], json!(1));
     // Another plugin's tables are out of reach inside a transaction too.
     let other = plugin_op(app, "zz-other", &json!({"op": "db_transaction", "ops": [{"op": "db_delete", "table": "orders", "where": {"id": {">": 0}}}]}));

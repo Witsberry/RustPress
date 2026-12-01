@@ -841,11 +841,14 @@ def __(text, domain=""):
     if loc == "en_US":
         return text
     domain = domain or context.get("plugin") or ""
-    key = (loc, domain, (context.get("request") or {}).get("id") or "")
+    req = (context.get("request") or {}).get("id") or ""
     cache = getattr(_Context._local, "i18n", None)
-    if cache is None or key not in cache:
+    if cache is None or cache.get("_req") != req:
+        cache = _Context._local.i18n = {"_req": req}
+    key = (loc, domain)
+    if key not in cache:
         r = host({"op": "translations", "domain": domain}) or {}
-        cache = _Context._local.i18n = {key: r.get("messages") or {}}
+        cache[key] = r.get("messages") or {}
     return cache[key].get(text, text)
 
 

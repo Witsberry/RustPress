@@ -59,7 +59,7 @@ impl PluginManager {
             let unpacked = staging.join("unpacked");
             let (tops, _) = unpack_zip(data, &unpacked)?;
             // A package's plugins sit in its top-level folders (or under plugins/, as exports have them).
-            let base = if unpacked.join("plugins").is_dir() && !unpacked.join("plugins").join("plugin.json").exists() { unpacked.join("plugins") } else { unpacked.clone() };
+            let base = if unpacked.join("plugins").is_dir() && super::read_manifest(&unpacked.join("plugins")).is_none() { unpacked.join("plugins") } else { unpacked.clone() };
             let names: Vec<String> = if base == unpacked { tops.into_iter().filter(|t| unpacked.join(t).is_dir()).collect() } else { std::fs::read_dir(&base).map_err(|e| e.to_string())?.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).collect() };
             let mut found = Vec::new();
             for n in names {
@@ -85,9 +85,18 @@ impl PluginManager {
                 }
             }
             let slugs: Vec<String> = found.iter().map(|(s, _, _)| s.clone()).collect();
+            let mut seen = std::collections::HashSet::new();
+            if let Some(dup) = slugs.iter().find(|s| !seen.insert(s.as_str())) {
+                return Err(format!("Two folders in the package would both install as “{dup}”. Nothing was installed."));
+            }
+            if let Some(s) = slugs.iter().find(|s| plugins_dir.join(format!("{s}.php")).is_file()) {
+                return Err(format!("“{s}” is installed as a single PHP file; remove it before installing the package's “{s}” folder. Nothing was installed."));
+            }
+            // Active plugins are updated in place: their code stops for the swap and loads again
+            // after, without their deactivation or activation routines (their data stays).
             let was_active: Vec<String> = slugs.iter().filter(|s| self.is_active(s)).cloned().collect();
             for s in activation_order(app, &was_active).iter().rev() {
-                self.deactivate(app, s);
+                self.suspend(app, s);
             }
             let backup = staging.join("previous");
             std::fs::create_dir_all(&backup).map_err(|e| e.to_string())?;
@@ -131,7 +140,7 @@ impl PluginManager {
                 }
                 self.rediscover();
                 for s in activation_order(app, &was_active) {
-                    let _ = self.activate(app, &s);
+                    let _ = self.reload(app, &s);
                 }
                 return Err(format!("The package couldn't be installed ({e}); every plugin was put back as it was."));
             }
@@ -245,16 +254,20 @@ fn unpack_zip(data: &[u8], dest: &Path) -> Result<(std::collections::BTreeSet<St
             std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
             continue;
         }
-        total += f.size();
-        if total > MAX_UNPACKED {
+        if total + f.size() > MAX_UNPACKED {
             return Err("The archive unpacks to more than 512 MB.".into());
         }
         if let Some(d) = to.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        // Links inside archives are written as plain files, never followed.
-        let mut buf = Vec::with_capacity(f.size().min(MAX_UNPACKED) as usize);
-        f.by_ref().take(MAX_UNPACKED).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        // Links inside archives are written as plain files, never followed. What is actually
+        // read counts, not what the archive claims.
+        let mut buf = Vec::with_capacity(f.size().min(16 << 20) as usize);
+        f.by_ref().take(MAX_UNPACKED - total + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        total += buf.len() as u64;
+        if total > MAX_UNPACKED {
+            return Err("The archive unpacks to more than 512 MB.".into());
+        }
         std::fs::write(&to, &buf).map_err(|e| e.to_string())?;
     }
     Ok((tops, top_level_files))
@@ -278,7 +291,9 @@ pub fn activate_package(app: &App, installed: &[Installed], was_active: &[String
     let want: Vec<String> = if activate_all { installed.iter().map(|i| i.slug.clone()).collect() } else { was_active.to_vec() };
     let (mut on, mut errors) = (Vec::new(), Vec::new());
     for s in activation_order(app, &want) {
-        match app.plugins.activate(app, &s) {
+        // An update of an active plugin reloads it; a new one is activated (its routine runs).
+        let r = if was_active.contains(&s) { app.plugins.reload(app, &s) } else { app.plugins.activate(app, &s) };
+        match r {
             Ok(()) => on.push(s),
             Err(e) => errors.push(format!("{s}: {e}")),
         }

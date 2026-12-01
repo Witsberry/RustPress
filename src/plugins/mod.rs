@@ -692,6 +692,29 @@ impl PluginManager {
         Ok(())
     }
 
+    /// Stop a plugin's code without its deactivation routine (its files are about to be replaced
+    /// by an update); it stays listed as active.
+    pub fn suspend(&self, app: &App, slug: &str) {
+        let _turn = CHANGING.lock();
+        self.unload(app, slug);
+        crate::cgi::bump_state(app);
+    }
+
+    /// Load an active plugin's (updated) files again, without its activation routine: an update
+    /// keeps its data, scheduled tasks and settings, as in WordPress.
+    pub fn reload(&self, app: &App, slug: &str) -> Result<(), String> {
+        let _turn = CHANGING.lock();
+        self.rediscover();
+        self.unload(app, slug);
+        let info = self.find(app, slug).ok_or("Plugin file does not exist.")?;
+        let r = self.load(app, info);
+        if let Err(e) = &r {
+            self.errors.write().insert(slug.to_string(), e.clone());
+        }
+        crate::cgi::bump_state(app);
+        r
+    }
+
     /// deactivate_plugins()
     pub fn deactivate(&self, app: &App, slug: &str) {
         let _turn = CHANGING.lock();
