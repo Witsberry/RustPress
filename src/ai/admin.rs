@@ -292,7 +292,7 @@ function waitTarget(){{if(!wait)return null;if(wait.question)return document.que
 function inView(el){{const l=$('rp-log').getBoundingClientRect(),r=el.getBoundingClientRect();return r.bottom>l.top+20&&r.top<l.bottom-20;}}
 function waitBar(){{const b=$('rp-waiting');if(!wait||(!wait.question&&!(wait.changes||[]).length)){{b.hidden=true;return;}}const el=waitTarget();b.hidden=!!(el&&inView(el));}}
 function waiting(w){{wait=w||null;if(wait){{const n=(wait.changes||[]).length;$('rp-waiting-t').textContent=wait.question?'The agent asked you a question':(n===1?'A change needs your approval':n+' changes need your approval');$('rp-waiting-go').textContent=wait.question?'Answer':'Review';}}waitBar();}}
-$('rp-waiting-go').onclick=async()=>{{let el=waitTarget();for(let i=0;!el&&i<30&&$('rp-log').querySelector('.rp-more button');i++){{await loadOlder();el=waitTarget();}}
+$('rp-waiting-go').onclick=async()=>{{let el=waitTarget();for(let i=0;!el&&i<(wait&&wait.question?30:3)&&$('rp-log').querySelector('.rp-more button');i++){{await loadOlder();el=waitTarget();}}
  if(!el){{if(wait&&!wait.question&&(wait.changes||[]).length)location.href={changes_view}+encodeURIComponent(wait.changes[0]);return;}}
  el.scrollIntoView({{behavior:'smooth',block:'center'}});el.classList.remove('rp-flash');void el.offsetWidth;el.classList.add('rp-flash');const f=el.querySelector('input,button,textarea');if(f)setTimeout(()=>f.focus({{preventScroll:true}}),400);}};
 function toBottom(){{pinned=true;const l=$('rp-log');const go=()=>{{l.scrollTop=l.scrollHeight;}};go();requestAnimationFrame(go);setTimeout(go,250);setTimeout(go,800);}}
