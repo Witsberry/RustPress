@@ -171,6 +171,8 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
     let have_php = which_ok(&php);
     let have_node = which_ok("node");
     let mut findings = Vec::new();
+    // A sandboxed JavaScript plugin is one file (its code can only require the SDK).
+    let sandbox_entry = std::fs::read_to_string(dir.join("plugin.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).filter(|m| kind == "plugin" && m["runtime"] == "js").map(|m| m["entry"].as_str().unwrap_or("plugin.js").to_string());
     let mut env = minijinja::Environment::new();
     env.add_filter("date", |v: String, _f: String| v);
     env.add_filter("excerpt", |v: String, _n: Option<usize>| v);
@@ -179,7 +181,7 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let lines = text.lines().count();
-        if lines > 400 && ["php", "js", "py", "html", "css", "rs"].contains(&ext.as_str()) {
+        if lines > 400 && ["php", "js", "py", "html", "css", "rs"].contains(&ext.as_str()) && sandbox_entry.as_deref() != Some(rel.as_str()) {
             findings.push(Finding { severity: "low", file: rel.clone(), line: 0, message: format!("{lines} lines: split it into smaller, focused files (modules, includes, parts).") });
         }
         // Syntax.
