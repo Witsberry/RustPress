@@ -1521,7 +1521,9 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         "realtime_publish" => {
             let channel = op["channel"].as_str().unwrap_or("");
             let base = channel.trim_start_matches("private-").trim_start_matches("presence-");
-            if !(base.starts_with(&format!("{slug}-")) || base == slug) || !crate::realtime::valid_channel(channel) {
+            // A plugin whose slug extends this one's ("shop-orders" vs "shop") owns those names.
+            let longer_owner = app.plugins.discover(app).iter().any(|p| p.slug != slug && p.slug.starts_with(&format!("{slug}-")) && (base == p.slug || base.starts_with(&format!("{}-", p.slug))));
+            if !(base.starts_with(&format!("{slug}-")) || base == slug) || longer_owner || !crate::realtime::valid_channel(channel) {
                 return json!({"error": format!("Publish on the plugin's own channels: “{slug}-…”, “private-{slug}-…” or “presence-{slug}-…”.")});
             }
             let event = op["event"].as_str().unwrap_or("");

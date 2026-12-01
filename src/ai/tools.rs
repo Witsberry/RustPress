@@ -669,9 +669,20 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             Ok(if t.is_empty() { "Nothing remembered yet.".into() } else { t })
         }
         "remember" => {
+            // Only inside a chat with the owner (not the stdio MCP server or outside apps), and a
+            // few per chat: memory steers every future chat, so it mustn't fill up from content
+            // an agent read.
+            if rc.conversation.is_empty() {
+                return Err("Memory can only be written from a chat with the owner.".into());
+            }
+            let written = crate::ai::memory::list(app, rc.user).iter().filter(|m| m["source"] == rc.conversation.as_str()).count();
+            if written >= 5 {
+                return Err("You've saved 5 memories in this chat already; ask the owner which matter most instead.".into());
+            }
             let id = crate::ai::memory::remember(app, rc.user, &a_str(args, "kind"), &a_str(args, "text"), args.get("id").and_then(|v| v.as_str()), &rc.conversation)?;
             Ok(format!("Remembered ({id})."))
         }
+        "forget" if rc.conversation.is_empty() => Err("Memory can only be changed from a chat with the owner.".into()),
         "forget" => Ok(if crate::ai::memory::forget(app, rc.user, &a_str(args, "id"))? { "Forgotten.".into() } else { "No memory with that id.".into() }),
         "ask_owner" => {
             let question = a_str(args, "question");

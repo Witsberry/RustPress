@@ -283,7 +283,8 @@ impl ServerProc {
 
     /// Why a switch hasn't happened yet, as the server wrote it (`rp.switch` in its folder).
     pub fn waiting_for(&self) -> Option<String> {
-        self.root.as_ref().and_then(|r| std::fs::read_to_string(switch_file(r)).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+        // "switching now" is the last 30 seconds of a switch, not something to wait on.
+        self.root.as_ref().and_then(|r| std::fs::read_to_string(switch_file(r)).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty() && t != "switching now")
     }
 }
 
@@ -351,13 +352,20 @@ fn proc_info(_pid: i32) -> (Option<PathBuf>, String) {
 #[cfg(unix)]
 pub fn find_servers(root: &Path, exe: &Path) -> Vec<ServerProc> {
     let mut pids: Vec<i32> = Vec::new();
-    if let Some(pid) = std::fs::read_to_string(pid_file(root)).ok().and_then(|s| s.trim().parse().ok()) {
-        if std::path::Path::new(&format!("/proc/{pid}")).exists() || !cfg!(target_os = "linux") {
-            pids.push(pid);
+    let exe = exe.to_string_lossy().to_string();
+    let runs_exe = |pid: i32| std::fs::read_link(format!("/proc/{pid}/exe")).map(|l| {
+        let l = l.to_string_lossy().to_string();
+        l == exe || l == format!("{exe} (deleted)")
+    });
+    if let Some(pid) = std::fs::read_to_string(pid_file(root)).ok().and_then(|s| s.trim().parse::<i32>().ok()) {
+        // A pid file can outlive its server and the number be reused: only if it is still us.
+        match runs_exe(pid) {
+            Ok(true) => pids.push(pid),
+            Err(_) if !cfg!(target_os = "linux") => pids.push(pid),
+            _ => {}
         }
     }
     if let Ok(rd) = std::fs::read_dir("/proc") {
-        let exe = exe.to_string_lossy().to_string();
         for e in rd.flatten() {
             let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
             let Ok(link) = std::fs::read_link(e.path().join("exe")) else { continue };
@@ -375,9 +383,25 @@ pub fn find_servers(root: &Path, exe: &Path) -> Vec<ServerProc> {
     pids.sort();
     pids.dedup();
     pids.into_iter().filter(|p| *p != me).map(|pid| {
-        let (root, manager) = proc_info(pid);
+        let (root, mut manager) = proc_info(pid);
+        // Restart names come from the process's own environment: trust them only from root or
+        // the owner of the site folder, never from another local user's process.
+        if !manager.is_empty() && !trusted_owner(pid, root.as_deref()) {
+            manager.clear();
+        }
         ServerProc { pid, root, manager }
     }).collect()
+}
+
+#[cfg(unix)]
+fn trusted_owner(pid: i32, root: Option<&Path>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let uid = std::fs::read_to_string(format!("/proc/{pid}/status")).ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("Uid:").and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<u32>().ok())));
+    match uid {
+        Some(0) => true,
+        Some(u) => root.and_then(|r| std::fs::metadata(r).ok()).is_some_and(|m| m.uid() == u),
+        None => false,
+    }
 }
 
 /// Ask the running servers of this program (the site's pid file, and on Linux every `rp serve`
@@ -416,8 +440,8 @@ fn switch_and_report(root: &Path, exe: &Path, now: bool) {
         }
     }
     println!("Switching {} server{} over…", servers.len(), if servers.len() == 1 { "" } else { "s" });
-    // Each hands over within ~30 s once its requests finish (sooner when idle).
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    // Each hands over about 30 s after it's told, once its open requests have had time to finish.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(50);
     while std::time::Instant::now() < deadline && servers.iter().any(|p| p.stale() && p.waiting_for().is_none()) {
         std::thread::sleep(std::time::Duration::from_secs(1));
     }

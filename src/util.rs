@@ -87,6 +87,9 @@ pub fn esc_url(s: &str) -> String {
     // Browsers ignore tabs, newlines and control characters inside URLs (java\tscript: runs), so
     // they are removed first; then only known-safe schemes, or no scheme at all, are allowed.
     let t: String = s.chars().filter(|c| !c.is_control() && !c.is_ascii_whitespace()).collect();
+    if hidden_scheme(&t) {
+        return String::new();
+    }
     let end = t.find(['/', '?', '#']).unwrap_or(t.len());
     if let Some(colon) = t[..end].find(':') {
         let scheme = t[..colon].to_ascii_lowercase();
@@ -97,9 +100,20 @@ pub fn esc_url(s: &str) -> String {
     esc_attr(&t)
 }
 
+/// An `&` before the path could be an entity a browser decodes into the scheme's colon
+/// (`javascript&colon;…`, `javascript&#58;…`) once the URL is printed into an attribute: such
+/// addresses are refused outright.
+fn hidden_scheme(t: &str) -> bool {
+    let end = t.find(['/', '?', '#']).unwrap_or(t.len());
+    t[..end].contains('&')
+}
+
 /// A URL to store (not escaped for HTML): only http(s), mailto, tel or a relative address; else "".
 pub fn esc_url_raw(s: &str) -> String {
     let t: String = s.chars().filter(|c| !c.is_control() && !c.is_ascii_whitespace()).collect();
+    if hidden_scheme(&t) {
+        return String::new();
+    }
     let end = t.find(['/', '?', '#']).unwrap_or(t.len());
     if let Some(colon) = t[..end].find(':') {
         if !["http", "https", "mailto", "tel"].contains(&t[..colon].to_ascii_lowercase().as_str()) {
@@ -683,6 +697,9 @@ mod entity_tests {
         use super::*;
         assert_eq!(decode_entities("Men&#39;s &amp; Women&#x27;s &rsquo;x&rsquo; &bogus; a&b &lt;b&gt;"), "Men's & Women's ’x’ &bogus; a&b <b>");
         assert_eq!(decode_entities("&amp;lt;"), "&lt;");
+        assert_eq!(esc_url("javascript&colon;alert(1)"), "");
+        assert_eq!(esc_url_raw("javascript&#58;alert(1)"), "");
+        assert_eq!(esc_url_raw("https://x.test/?a=1&b=2"), "https://x.test/?a=1&b=2");
         assert_eq!(sanitize_title("Men&#39;s Perfume"), "mens-perfume");
         assert_eq!(sanitize_title("Women’s Perfume"), "womens-perfume");
         assert_eq!(sanitize_title("Salt &amp; Pepper"), "salt-pepper");

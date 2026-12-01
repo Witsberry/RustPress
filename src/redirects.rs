@@ -149,7 +149,7 @@ pub fn save(app: &App, id: i64, source: &str, target: &str, code: i64, note: &st
     let source = normalize(source)?;
     let code = if [301, 302, 307, 308, 410].contains(&code) { code } else { 301 };
     let target = clean_target(app, target, code)?;
-    if code != 410 && target.trim_end_matches('/') == source.trim_end_matches('/') {
+    if code != 410 && target.trim_end_matches('/').eq_ignore_ascii_case(source.trim_end_matches('/')) {
         return Err("A redirect can't point at its own address.".into());
     }
     let note: String = note.chars().take(250).collect();
@@ -159,12 +159,15 @@ pub fn save(app: &App, id: i64, source: &str, target: &str, code: i64, note: &st
     if existing.is_some_and(|e| e != id) {
         return Err(format!("{source} already redirects (#{}). Edit that one instead.", existing.unwrap_or(0)));
     }
-    // Loops: A → B while B → A.
+    // Loops: follow the chain from the target (lookups ignore case, so this does too).
     if code != 410 && target.starts_with('/') {
-        if let Some(back) = find(app, &target) {
-            if back.target.trim_end_matches('/') == source && back.id != id {
-                return Err(format!("{target} already redirects back to {source}: that would loop."));
+        let mut hop = target.clone();
+        for _ in 0..10 {
+            let Some(next) = find(app, &hop).filter(|r| r.id != id && r.code != 410 && r.target.starts_with('/')) else { break };
+            if next.target.trim_end_matches('/').eq_ignore_ascii_case(source.trim_end_matches('/')) {
+                return Err(format!("{target} already leads back to {source}: that would loop."));
             }
+            hop = next.target.clone();
         }
     }
     let id = if id > 0 {

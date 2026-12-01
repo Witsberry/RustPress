@@ -153,6 +153,9 @@ fn note_use(app: &App, id: &str, ip: &str) {
 /// is offered over MCP too (and the other way round): one registry, tools::all().
 pub const CHAT_ONLY: &[&str] = &["ask_owner", "ask_agent"];
 
+/// Tools that change what agents remember about the owner: only the site's own agents in chat.
+pub const MEMORY_WRITE: &[&str] = &["remember", "forget"];
+
 /// Is this tool allowed for the connection (mode and allow-list)?
 fn tool_allowed(app: &App, c: &Value, name: &str) -> bool {
     let allow: Vec<&str> = c["tools"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).collect();
@@ -161,6 +164,11 @@ fn tool_allowed(app: &App, c: &Value, name: &str) -> bool {
     }
     if CHAT_ONLY.contains(&name) {
         return false; // there is no chat to ask in
+    }
+    // Memory shapes every future chat of the owner: an outside AI app may read it only on a
+    // full-access connection, and never write it.
+    if MEMORY_WRITE.contains(&name) || (name == "recall" && c["mode"].as_str().unwrap_or("full") != "full") {
+        return false;
     }
     let risk = tools::risk_of(app, name).unwrap_or_else(|| "ask".into());
     match c["mode"].as_str().unwrap_or("full") {

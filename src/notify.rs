@@ -51,8 +51,11 @@ pub fn push_admins(app: &App, kind: &str, title: &str, body: &str, url: &str, gr
 }
 
 pub fn admins(app: &App) -> Vec<i64> {
-    let ids: Vec<i64> = app.db.rows("SELECT ID FROM {users} ORDER BY ID LIMIT 200", &[]).iter().map(|r| r.i64(0)).collect();
-    ids.into_iter().filter(|id| app.user_can(*id, "manage_options", None)).take(20).collect()
+    // Users whose role list names administrator (any table prefix), confirmed by capability.
+    let ids: Vec<i64> = app.db.rows("SELECT user_id FROM {usermeta} WHERE meta_key LIKE '%capabilities' AND meta_value LIKE '%administrator%' ORDER BY user_id LIMIT 200", &[]).iter().map(|r| r.i64(0)).collect();
+    let mut out: Vec<i64> = ids.into_iter().filter(|id| app.user_can(*id, "manage_options", None)).take(20).collect();
+    out.dedup();
+    out
 }
 
 pub fn mark_read(app: &App, user: i64, id: Option<&str>) -> usize {

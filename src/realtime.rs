@@ -33,6 +33,9 @@ const MAX_MESSAGE: usize = 10 * 1024;
 const MAX_CHANNELS: usize = 100;
 const MAX_PER_IP: usize = 200;
 const ACTIVITY_TIMEOUT: u64 = 120;
+/// Channels across the whole server, and subscribe requests a connection may make per minute.
+const MAX_CHANNELS_TOTAL: usize = 50_000;
+const MAX_SUBSCRIBES_PER_MIN: u32 = 120;
 
 /// A message on a channel, already encoded as the Pusher JSON frame. `except` is a socket that
 /// sent it (client events don't echo back).
@@ -57,9 +60,23 @@ fn key_of(app_key: &str, channel: &str) -> String {
     format!("{app_key}\u{0}{channel}")
 }
 
-fn sender(k: &str) -> broadcast::Sender<Frame> {
+fn sender(k: &str) -> Option<broadcast::Sender<Frame>> {
     let mut h = HUB.lock().unwrap();
-    h.channels.entry(k.to_string()).or_insert_with(|| broadcast::channel(256).0).clone()
+    if !h.channels.contains_key(k) && h.channels.len() >= MAX_CHANNELS_TOTAL {
+        h.channels.retain(|_, tx| tx.receiver_count() > 0);
+        if h.channels.len() >= MAX_CHANNELS_TOTAL {
+            return None;
+        }
+    }
+    Some(h.channels.entry(k.to_string()).or_insert_with(|| broadcast::channel(64).0).clone())
+}
+
+/// Drop one channel if nobody listens to it any more.
+fn prune_one(k: &str) {
+    let mut h = HUB.lock().unwrap();
+    if h.channels.get(k).is_some_and(|tx| tx.receiver_count() == 0) {
+        h.channels.remove(k);
+    }
 }
 
 fn frame(event: &str, channel: Option<&str>, data: &Value) -> String {
@@ -153,7 +170,12 @@ pub fn create_app(app: &App, name: &str, origins: &[String], client_events: bool
     }
     let name: String = name.trim().chars().take(80).collect();
     let a = RtApp {
-        id: format!("{}", 100_000 + crate::util::random_token(6).bytes().map(|b| b as u64).sum::<u64>() * 37 % 900_000),
+        id: loop {
+            let id: String = crate::util::random_token(24).bytes().filter(|b| b.is_ascii_digit()).take(9).map(|b| b as char).collect();
+            if id.len() >= 6 && !id.starts_with('0') && !list.iter().any(|x| x.id == id) {
+                break id;
+            }
+        },
         name: if name.is_empty() { "App".into() } else { name },
         key: crate::util::random_token(20).to_ascii_lowercase(),
         secret: crate::util::random_token(32),
@@ -166,7 +188,7 @@ pub fn create_app(app: &App, name: &str, origins: &[String], client_events: bool
 }
 
 pub fn clean_origins(o: &[String]) -> Vec<String> {
-    o.iter().map(|x| x.trim().trim_end_matches('/').to_string()).filter(|x| (x.starts_with("https://") || x.starts_with("http://")) && !x[8..].contains('/')).take(20).collect()
+    o.iter().map(|x| x.trim().trim_end_matches('/').to_string()).filter(|x| x.split_once("://").is_some_and(|(scheme, host)| (scheme == "https" || scheme == "http") && !host.is_empty() && !host.contains('/'))).take(20).collect()
 }
 
 pub fn update_app(app: &App, id: &str, name: &str, origins: &[String], client_events: bool, new_secret: bool) -> Result<RtApp, String> {
@@ -295,7 +317,11 @@ pub async fn upgrade(app: AppRef, key: String, origin: String, ip: IpAddr, ws: W
         }
         *n += 1;
     }
+    // Freed when the connection ends, and also when the upgrade never happens (the client went
+    // away first): the closure holding it is then simply dropped.
+    let slot = IpSlot(ip);
     ws.max_message_size(MAX_MESSAGE * 2).on_upgrade(move |socket| async move {
+        let _slot = slot;
         match check {
             Ok(a) => run(app, a, socket).await,
             Err(code) => {
@@ -305,14 +331,21 @@ pub async fn upgrade(app: AppRef, key: String, origin: String, ip: IpAddr, ws: W
                 let _ = socket.send(Message::Close(None)).await;
             }
         }
+    })
+}
+
+struct IpSlot(IpAddr);
+
+impl Drop for IpSlot {
+    fn drop(&mut self) {
         let mut h = HUB.lock().unwrap();
-        if let Some(n) = h.per_ip.get_mut(&ip) {
+        if let Some(n) = h.per_ip.get_mut(&self.0) {
             *n = n.saturating_sub(1);
             if *n == 0 {
-                h.per_ip.remove(&ip);
+                h.per_ip.remove(&self.0);
             }
         }
-    })
+    }
 }
 
 fn origin_of(url: &str) -> String {
@@ -329,6 +362,8 @@ async fn run(app: AppRef, a: RtApp, mut socket: WebSocket) {
     let mut subs: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
     let mut presence_in: Vec<String> = Vec::new();
     let idle = std::time::Duration::from_secs(ACTIVITY_TIMEOUT + 30);
+    let mut window = std::time::Instant::now();
+    let mut subscribes: u32 = 0;
     loop {
         tokio::select! {
             m = tokio::time::timeout(idle, socket.recv()) => {
@@ -347,13 +382,23 @@ async fn run(app: AppRef, a: RtApp, mut socket: WebSocket) {
                             "pusher:ping" => { let _ = socket.send(Message::Text(frame("pusher:pong", None, &json!({})).into())).await; }
                             "pusher:subscribe" => {
                                 let channel = data["channel"].as_str().unwrap_or("").to_string();
+                                if window.elapsed() > std::time::Duration::from_secs(60) {
+                                    window = std::time::Instant::now();
+                                    subscribes = 0;
+                                }
+                                subscribes += 1;
+                                if subscribes > MAX_SUBSCRIBES_PER_MIN {
+                                    let _ = socket.send(Message::Text(frame("pusher:error", None, &json!({"code": 4301, "message": "Too many subscriptions; slow down"})).into())).await;
+                                    break;
+                                }
                                 let reply = subscribe(&app, &a, &socket_id, &channel, &data, &mut subs, &mut presence_in, &out_tx).await;
                                 let _ = socket.send(Message::Text(reply.into())).await;
                             }
                             "pusher:unsubscribe" => {
                                 let channel = data["channel"].as_str().unwrap_or("").to_string();
-                                if let Some(h) = subs.remove(&channel) { h.abort(); }
+                                if let Some(h) = subs.remove(&channel) { h.abort(); let _ = h.await; }
                                 leave_presence(&a, &channel, &socket_id, &mut presence_in);
+                                prune_one(&key_of(&a.key, &channel));
                             }
                             e if e.starts_with("client-") => {
                                 let channel = v["channel"].as_str().unwrap_or("").to_string();
@@ -362,8 +407,9 @@ async fn run(app: AppRef, a: RtApp, mut socket: WebSocket) {
                                     let _ = socket.send(Message::Text(frame("pusher:error", None, &json!({"code": 4301, "message": "Client events are not enabled for this app or channel"})).into())).await;
                                     continue;
                                 }
-                                let tx = sender(&key_of(&a.key, &channel));
-                                let _ = tx.send(Frame { text: frame(e, Some(&channel), &v["data"]).into(), except: Some(socket_id.clone()) });
+                                if let Some(tx) = HUB.lock().unwrap().channels.get(&key_of(&a.key, &channel)).cloned() {
+                                    let _ = tx.send(Frame { text: frame(e, Some(&channel), &v["data"]).into(), except: Some(socket_id.clone()) });
+                                }
                             }
                             _ => {}
                         }
@@ -380,6 +426,7 @@ async fn run(app: AppRef, a: RtApp, mut socket: WebSocket) {
     }
     for (_, h) in subs {
         h.abort();
+        let _ = h.await;
     }
     for c in presence_in.clone() {
         leave_presence(&a, &c, &socket_id, &mut presence_in);
@@ -412,7 +459,7 @@ async fn subscribe(app: &AppRef, a: &RtApp, socket_id: &Arc<str>, channel: &str,
     // The admin's own channels: only the signed-in user's (the signature above came from the
     // admin auth endpoint, which checks that).
     let _ = app;
-    let tx = sender(&key_of(&a.key, channel));
+    let Some(tx) = sender(&key_of(&a.key, channel)) else { return err(503, "The realtime server is at its channel limit") };
     let mut rx = tx.subscribe();
     let out = out.clone();
     let me = socket_id.clone();

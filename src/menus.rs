@@ -224,7 +224,7 @@ pub fn tree_for_location(app: &App, location: &str, current_url: &str) -> Option
             .map(|i| {
                 let children = if depth < 5 { build(list, i.id, current, depth + 1) } else { vec![] };
                 let child_current = children.iter().any(|c| c["current"] == json!(true) || c["current_ancestor"] == json!(true));
-                json!({"id": i.id, "title": i.label, "url": i.resolved_url, "target": i.target, "classes": i.classes, "current": i.resolved_url == current, "current_ancestor": child_current, "children": children})
+                json!({"id": i.id, "title": i.label, "url": crate::util::esc_url_raw(&i.resolved_url), "target": i.target, "classes": i.classes, "current": i.resolved_url == current, "current_ancestor": child_current, "children": children})
             })
             .collect()
     }
