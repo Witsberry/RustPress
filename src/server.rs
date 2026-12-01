@@ -111,7 +111,9 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     }
     // How long the page took and how much of it was the database, for administrators (or with
     // debug on): browsers show it under DevTools › Network › Timing.
-    let resp = if app.cfg.debug || (current_user_id_now() > 0 && app.current_user_can("manage_options")) {
+    // Not for a plugin's host call: nobody reads it there, and the check costs a query per call.
+    let host_call = crate::app::ctx().plugin.is_some();
+    let resp = if !host_call && (app.cfg.debug || (current_user_id_now() > 0 && app.current_user_can("manage_options"))) {
         let (n, db) = crate::db::take_stats();
         let (pn, pt) = crate::plugins::take_call_stats();
         resp.header("Server-Timing", &format!("db;desc=\"{n} queries\";dur={:.1}, plugins;desc=\"{pn} plugin calls\";dur={:.1}, app;dur={:.1}", db.as_secs_f64() * 1000.0, pt.as_secs_f64() * 1000.0, started.elapsed().as_secs_f64() * 1000.0))

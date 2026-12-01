@@ -117,7 +117,29 @@ pub fn paged(data: Value, total: i64, per: i64) -> Result {
 
 /// The administrator that plugin tokens act as.
 pub fn plugin_acting_user(app: &App) -> i64 {
-    app.db.col_i64("SELECT ID FROM {users} ORDER BY ID", &[]).into_iter().find(|id| app.user_roles(*id).iter().any(|r| r == "administrator")).unwrap_or(1)
+    // Asked on every host call from a plugin process: worked out at most once a minute (it used
+    // to read every user's roles, which grows with the number of customers).
+    static CACHE: std::sync::LazyLock<parking_lot::Mutex<Option<(std::time::Instant, String, i64)>>> = std::sync::LazyLock::new(Default::default);
+    let site = app.cfg.root.display().to_string();
+    if let Some((at, s, id)) = CACHE.lock().as_ref() {
+        if *s == site && at.elapsed() < std::time::Duration::from_secs(60) {
+            return *id;
+        }
+    }
+    let id = first_administrator(app);
+    *CACHE.lock() = Some((std::time::Instant::now(), site, id));
+    id
+}
+
+/// The administrator with the lowest id: one query through the capabilities meta.
+fn first_administrator(app: &App) -> i64 {
+    let key = format!("{}capabilities", app.db.prefix);
+    app.db
+        .col_i64("SELECT u.ID FROM {users} u JOIN {usermeta} m ON m.user_id = u.ID WHERE m.meta_key = ? AND m.meta_value LIKE ? ORDER BY u.ID LIMIT 5", &[crate::db::Val::Text(key), crate::db::Val::Text("%administrator%".into())])
+        .into_iter()
+        .find(|id| app.user_roles(*id).iter().any(|r| r == "administrator"))
+        .or_else(|| app.db.col_i64("SELECT ID FROM {users} ORDER BY ID", &[]).into_iter().find(|id| app.user_roles(*id).iter().any(|r| r == "administrator")))
+        .unwrap_or(1)
 }
 
 /// Serve /rp-json/… (also /wp-json/ for WordPress API clients, or ?rest_route=…).
