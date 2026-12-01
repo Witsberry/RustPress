@@ -700,3 +700,32 @@ document.addEventListener('alpine:init', () => {
     payload() { return JSON.stringify(this.widgets.map((w) => this.serialize(w))); },
   }));
 });
+
+// Admin menu: flyouts sit next to the hovered group (fixed, so the scrolling menu can't clip them),
+// kept inside the window; on touch screens the first tap on a group opens it, the second follows.
+(function () {
+  var menu = document.getElementById('adminmenu');
+  if (!menu) return;
+  function place(li) {
+    var sub = li.querySelector(':scope>.sub');
+    if (!sub) return;
+    var top = li.getBoundingClientRect().top;
+    li.style.setProperty('--fly-top', top + 'px');
+    requestAnimationFrame(function () {
+      var h = sub.offsetHeight, max = window.innerHeight - 8;
+      if (h && top + h > max) li.style.setProperty('--fly-top', Math.max(40, max - h) + 'px');
+    });
+  }
+  menu.querySelectorAll(':scope>li.has-sub').forEach(function (li) {
+    li.addEventListener('mouseenter', function () { place(li); });
+    li.addEventListener('focusin', function () { place(li); });
+    var a = li.querySelector(':scope>a');
+    a.addEventListener('click', function (e) {
+      var touch = window.matchMedia('(hover: none), (max-width: 782px)').matches;
+      if (!touch || li.classList.contains('current') || li.classList.contains('open')) return;
+      e.preventDefault();
+      menu.querySelectorAll(':scope>li.open').forEach(function (o) { o.classList.remove('open'); });
+      li.classList.add('open');
+    });
+  });
+})();

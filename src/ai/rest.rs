@@ -33,6 +33,8 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
         }
         ("GET", ["agents"]) => ok(json!(crate::ai::agents(app).iter().map(|a| json!({"id": a.id, "name": a.name, "description": a.description, "model": a.model})).collect::<Vec<_>>())),
         ("GET", ["conversations"]) => ok(json!(agent::list(app, uid))),
+        // Counts for badges (Changes button, AI menu): cheap, polled.
+        ("GET", ["summary"]) => ok(json!({"pending_changes": crate::ai::changes::pending_count(app), "unread_chats": agent::unread_chats(app, uid)})),
         ("POST", ["conversations"]) => ok(agent::create(app, uid, &r.s("agent").unwrap_or_default()).map_err(bad)?),
         ("GET", ["conversations", id]) => {
             if crate::cgi::is_cgi() {
@@ -47,6 +49,14 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             own(id)?;
             agent::delete(app, id);
             ok(json!({"deleted": true}))
+        }
+        ("POST", ["conversations", id, "read_all"]) => {
+            own(id)?;
+            ok(json!({"read": agent::mark_read_all(app, uid, id)}))
+        }
+        ("GET", ["conversations", id, "usage"]) => {
+            own(id)?;
+            ok(agent::usage_tree(app, uid, id))
         }
         ("POST", ["conversations", id, "read"]) => {
             own(id)?;

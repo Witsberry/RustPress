@@ -749,9 +749,13 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
         title_parts.push(format!("Page {}", r.paged));
         body_class.push("paged".into());
     }
+    // Inside the Theme Options preview the page is shown as visitors see it: no toolbar.
+    let framed = (req.method == "POST" && req.post.str("rp_customize") == "1") || req.param("rp_frame") == "1";
     if current_user_id() > 0 && !ctx().export {
         body_class.push("logged-in".into());
-        body_class.push("admin-bar".into());
+        if !framed {
+            body_class.push("admin-bar".into());
+        }
     }
     title_parts.push(app.blogname());
     if is["front_page"] == json!(true) && !app.opt("blogdescription").is_empty() {
@@ -839,7 +843,7 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     }
     c.entry("search_query").or_insert(json!(""));
     c.insert("body_class".into(), json!(hooks::filter_str(app, "body_class", &body_class.join(" "), &[])));
-    c.insert("admin_bar".into(), json!(admin_bar(app, edit.as_ref().map(|(i, l)| (*i, l.as_str())))));
+    c.insert("admin_bar".into(), json!(if framed { String::new() } else { admin_bar(app, edit.as_ref().map(|(i, l)| (*i, l.as_str()))) }));
     c.insert("year".into(), json!(chrono::Utc::now().format("%Y").to_string()));
     c.insert("generator".into(), json!(format!("{PRODUCT} {VERSION}")));
     // Actions that print markup run last, so plugins see the finished query.

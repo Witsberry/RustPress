@@ -113,11 +113,99 @@ pub fn unread_chats(app: &App, user: i64) -> usize {
 }
 
 pub fn delete(app: &App, id: &str) {
+    // Teammate chats it started go with it (any depth).
+    let user = load(app, id).and_then(|c| c["user"].as_i64()).unwrap_or(0);
+    let all = list(app, user);
+    for d in descendants(&all, id) {
+        delete_one(app, &d);
+    }
+    delete_one(app, id);
+}
+
+fn delete_one(app: &App, id: &str) {
     cancel(id);
     ai::attachments::forget(app, id);
     if let Some(p) = path(app, id) {
         let _ = std::fs::remove_file(p);
     }
+}
+
+/// Ids of every teammate chat under `id` (children, their children…), from a `list()`.
+pub fn descendants(all: &[Value], id: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![id.to_string()];
+    while let Some(p) = stack.pop() {
+        for c in all.iter().filter(|c| c["parent"].as_str() == Some(p.as_str())) {
+            let cid = c["id"].as_str().unwrap_or("").to_string();
+            if !cid.is_empty() && cid != id && !out.contains(&cid) && out.len() < 500 {
+                out.push(cid.clone());
+                stack.push(cid);
+            }
+        }
+    }
+    out
+}
+
+/// Mark a chat and all its teammate chats as read.
+pub fn mark_read_all(app: &App, user: i64, id: &str) -> usize {
+    let all = list(app, user);
+    let ids: Vec<String> = std::iter::once(id.to_string()).chain(descendants(&all, id)).collect();
+    for i in &ids {
+        mark_read(app, i, u64::MAX);
+    }
+    ids.len()
+}
+
+/// Token use per model on one chat: input (uncached), cached input, output; `total` for
+/// providers (CLI apps) that report only a sum.
+fn add_model_usage(c: &mut Value, model: &str, input: u64, output: u64, cached: u64, total: u64) {
+    let model = if model.trim().is_empty() { "unknown" } else { model };
+    if !c["usage"].is_object() {
+        c["usage"] = json!({});
+    }
+    let e = &mut c["usage"][model];
+    if !e.is_object() {
+        *e = json!({"input": 0, "cached": 0, "output": 0, "total": 0, "calls": 0});
+    }
+    let add = |e: &mut Value, k: &str, n: u64| e[k] = json!(e[k].as_u64().unwrap_or(0) + n);
+    // Providers count cached tokens inside the input; keep them apart so cost can be judged.
+    add(e, "input", input.saturating_sub(cached.min(input)));
+    add(e, "cached", cached);
+    add(e, "output", output);
+    add(e, "total", if total > 0 { total } else { input + output });
+    add(e, "calls", 1);
+}
+
+/// Token use of a chat and, rolled up, of the teammate chats under it: per model and in total.
+pub fn usage_tree(app: &App, user: i64, id: &str) -> Value {
+    let all = list(app, user);
+    let ids: Vec<String> = std::iter::once(id.to_string()).chain(descendants(&all, id)).collect();
+    let mut models: serde_json::Map<String, Value> = serde_json::Map::new();
+    let mut by_chat = Vec::new();
+    let (mut ti, mut tc, mut to, mut tt) = (0u64, 0u64, 0u64, 0u64);
+    for cid in &ids {
+        let Some(c) = load(app, cid) else { continue };
+        let own_total = c["tokens"].as_u64().unwrap_or(0);
+        by_chat.push(json!({"id": cid, "title": c["title"], "agent_name": c["agent_name"], "tokens": own_total}));
+        let usage = c["usage"].as_object().cloned().unwrap_or_default();
+        if usage.is_empty() && own_total > 0 {
+            // Chats from before per-model tracking: only the total is known.
+            let e = models.entry("earlier (not broken down)".to_string()).or_insert_with(|| json!({"input": 0, "cached": 0, "output": 0, "total": 0, "calls": 0}));
+            e["total"] = json!(e["total"].as_u64().unwrap_or(0) + own_total);
+            tt += own_total;
+        }
+        for (m, u) in usage {
+            let e = models.entry(m).or_insert_with(|| json!({"input": 0, "cached": 0, "output": 0, "total": 0, "calls": 0}));
+            for k in ["input", "cached", "output", "total", "calls"] {
+                e[k] = json!(e[k].as_u64().unwrap_or(0) + u[k].as_u64().unwrap_or(0));
+            }
+            ti += u["input"].as_u64().unwrap_or(0);
+            tc += u["cached"].as_u64().unwrap_or(0);
+            to += u["output"].as_u64().unwrap_or(0);
+            tt += u["total"].as_u64().unwrap_or(0);
+        }
+    }
+    json!({"input": ti, "cached": tc, "output": to, "total": tt, "chats": ids.len(), "models": models, "by_chat": by_chat})
 }
 
 fn push_event(c: &mut Value, kind: &str, text: &str, data: Value) {
@@ -711,12 +799,14 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
         let msgs = ai::attachments::prune_screenshots(msgs);
         set_activity(app, id, &format!("Thinking… ({})", if agent.model.is_empty() { p.name.as_str() } else { agent.model.as_str() }));
         let mut draft = Draft::new(app, id);
+        let mut model_used = if agent.model.is_empty() { p.name.clone() } else { agent.model.clone() };
         let reply = match providers::chat(&p, &agent.model, &agent.effort, &system, &msgs, &defs, &mut |t, thinking| if thinking { draft.think(t) } else { draft.push(t) }) {
             Ok(r) => r,
             Err(e) => match ai::provider(app, &agent.fallback_provider).filter(|_| !agent.fallback_model.is_empty()) {
                 Some(fp) if !ai::is_cli(&fp.kind) => {
                     event(app, id, "status", &format!("{e} — trying the fallback model {}.", agent.fallback_model), json!({}));
                     draft.clear();
+                    model_used = agent.fallback_model.clone();
                     providers::chat(&fp, &agent.fallback_model, "", &system, &msgs, &defs, &mut |t, thinking| if thinking { draft.think(t) } else { draft.push(t) })?
                 }
                 _ => return Err(e),
@@ -732,6 +822,7 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
                 m.push(json!({"role": "assistant", "text": reply.text, "calls": calls, "raw": reply.raw}));
             }
             c["tokens"] = json!(c["tokens"].as_u64().unwrap_or(0) + reply.tokens_in + reply.tokens_out);
+            add_model_usage(c, &model_used, reply.tokens_in, reply.tokens_out, reply.tokens_cached, 0);
             if !reply.text.trim().is_empty() {
                 push_event(c, "assistant", &reply.text, json!({}));
             }
@@ -1097,7 +1188,10 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
                 }
                 Ev::Usage(tokens) => {
                     ai::add_usage(app, tokens);
-                    update(app, id, |c| c["tokens"] = json!(c["tokens"].as_u64().unwrap_or(0) + tokens));
+                    update(app, id, |c| {
+                        c["tokens"] = json!(c["tokens"].as_u64().unwrap_or(0) + tokens);
+                        add_model_usage(c, label, 0, 0, 0, tokens);
+                    });
                 }
                 Ev::Error(e) => event(app, id, "error", &e, json!({})),
             }

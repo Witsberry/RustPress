@@ -132,11 +132,15 @@ pub fn screen(s: &Screen) -> Resp {
     };
     let mut msg = String::new();
     if s.req.is_post() {
+        let ajax = s.req.header("x-rp-ajax") == "1";
         if !s.check("theme-options") {
-            return expired(app);
+            return if ajax { Resp::json(403, &serde_json::json!({"ok": false, "message": "Your session expired. Reload the page and save again."})) } else { expired(app) };
         }
         crate::theme_options::save(app, &theme.slug, crate::theme_options::from_form(app, &schema, &s.req.post));
         crate::ai::audit(app, serde_json::json!({"event": "theme_options_saved", "theme": theme.slug, "user": s.uid}));
+        if ajax {
+            return Resp::json(200, &serde_json::json!({"ok": true, "message": "Saved", "view": app.home_url("/")}));
+        }
         msg = notice("success", &format!("Saved. <a href=\"{}\" target=\"_blank\">View site</a>", esc_attr(&app.home_url("/"))));
     }
     let stored = crate::theme_options::stored(app, &theme.slug);
@@ -163,8 +167,8 @@ pub fn screen(s: &Screen) -> Resp {
 .rp-savebar{{position:sticky;bottom:0;background:#f0f0f1;padding:10px 0;display:flex;gap:10px;align-items:center}}
 @media(max-width:1100px){{.rp-cust{{grid-template-columns:1fr}}.rp-prev{{position:static;height:70vh}}}}</style>
 <div class="wrap"><h1>Theme Options <span style="font-size:14px;color:#646970">· {theme}</span></h1><hr class="wp-header-end">{msg}
-<div class="rp-cust"><form method="post" id="rp-opts">{nonce}{sections}<div class="rp-savebar"><button class="button button-primary">Save</button><span class="description" id="rp-dirty"></span></div></form>
-<div class="rp-prev"><header><select id="rp-prev-url" aria-label="Preview page">{pages}</select><span id="rp-prev-state">Live preview · only you see unsaved changes</span><span class="dev"><button type="button" data-w="1280" aria-pressed="true">Desktop</button> <button type="button" data-w="820" aria-pressed="false">Tablet</button> <button type="button" data-w="390" aria-pressed="false">Phone</button> <span id="rp-prev-zoom"></span></span></header><div id="rp-stage"><iframe name="rp-preview" id="rp-preview" title="Live preview" src="{home}"></iframe></div></div></div></div>
+<div class="rp-cust"><form method="post" id="rp-opts" x-data="{{saving:false,note:'',bad:false}}" @rp-saved.window="saving=false;bad=!$event.detail.ok;note=$event.detail.message">{nonce}{sections}<div class="rp-savebar"><button class="button button-primary" :disabled="saving" x-text="saving?'Saving…':'Save'" @click="saving=true;note=''">Save</button><span class="description" id="rp-dirty"></span><span role="status" aria-live="polite" x-show="note" x-text="note" :style="bad?'color:#b32d2e':'color:#00632b;font-weight:600'"></span></div></form>
+<div class="rp-prev"><header><select id="rp-prev-url" aria-label="Preview page">{pages}</select><span id="rp-prev-state">Live preview · only you see unsaved changes</span><span class="dev"><button type="button" data-w="1280" aria-pressed="true">Desktop</button> <button type="button" data-w="820" aria-pressed="false">Tablet</button> <button type="button" data-w="390" aria-pressed="false">Phone</button> <span id="rp-prev-zoom"></span></span></header><div id="rp-stage"><iframe name="rp-preview" id="rp-preview" title="Live preview" src="{home_frame}"></iframe></div></div></div></div>
 <script>(function(){{
 document.getElementById('rp-opts').addEventListener('click',e=>{{const b=e.target.closest('[data-add],[data-remove],[data-up],[data-down]');if(!b)return;
  if(b.hasAttribute('data-add')){{const rep=b.closest('[data-rep]');const cnt=rep.querySelector('[data-count]');const i=+cnt.value;cnt.value=i+1;b.insertAdjacentHTML('beforebegin',rep.querySelector('template').innerHTML.replace(/__i__/g,i));}}
@@ -185,17 +189,25 @@ function changed(e){{dirty=true;document.getElementById('rp-dirty').textContent=
  clearTimeout(timer);timer=setTimeout(refresh,el&&el.type==='color'?900:400);}}
 form.addEventListener('input',changed);form.addEventListener('change',changed);
 frame.addEventListener('load',()=>{{state.textContent=dirty?'Preview with unsaved changes · only you see them':'Live preview';try{{frame.contentWindow.scrollTo(0,scrollY);}}catch(_){{}}}});
-urlSel.addEventListener('change',()=>{{scrollY=0;dirty?refresh():(frame.src=urlSel.value);}});
+urlSel.addEventListener('change',()=>{{scrollY=0;dirty?refresh():(frame.src=framed(urlSel.value));}});
 const stage=document.getElementById('rp-stage'),zoom=document.getElementById('rp-prev-zoom');let devW=1280;
 function fit(){{const sw=stage.clientWidth,sh=stage.clientHeight;if(!sw)return;const sc=Math.min(1,sw/devW);frame.style.width=devW+'px';frame.style.height=Math.round(sh/sc)+'px';frame.style.transform='translateX(-50%) scale('+sc+')';frame.style.transformOrigin='top center';zoom.textContent=sc<1?Math.round(sc*100)+'%':'';}}
 document.querySelectorAll('.rp-prev .dev button').forEach(b=>b.addEventListener('click',()=>{{document.querySelectorAll('.rp-prev .dev button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));devW=+b.dataset.w;fit();}}));
 if(window.ResizeObserver)new ResizeObserver(fit).observe(stage);else addEventListener('resize',fit);fit();
-form.addEventListener('submit',()=>{{dirty=false;}});
+// Save without leaving the page: the preview reloads with the saved values.
+function framed(u){{return u+(u.indexOf('?')<0?'?':'&')+'rp_frame=1';}}
+form.addEventListener('submit',e=>{{e.preventDefault();renumber();
+ fetch(location.href,{{method:'POST',body:new FormData(form),credentials:'same-origin',headers:{{'X-RP-Ajax':'1'}}}})
+  .then(r=>r.json().catch(()=>({{ok:false,message:'Saving failed ('+r.status+').'}})))
+  .then(j=>{{if(j.ok){{dirty=false;document.getElementById('rp-dirty').textContent='';frame.src=framed(urlSel.value);}}window.dispatchEvent(new CustomEvent('rp-saved',{{detail:j}}));if(j.ok)setTimeout(()=>window.dispatchEvent(new CustomEvent('rp-saved',{{detail:{{ok:true,message:''}}}})),2500);}})
+  .catch(()=>window.dispatchEvent(new CustomEvent('rp-saved',{{detail:{{ok:false,message:'Saving failed: check your connection and try again.'}}}})));}});
+// Links followed inside the preview: hide the toolbar there too.
+frame.addEventListener('load',()=>{{try{{const d=frame.contentDocument;if(d&&!d.getElementById('rp-noab')){{const st=d.createElement('style');st.id='rp-noab';st.textContent='#wpadminbar{{display:none!important}}html{{margin-top:0!important}}body.admin-bar{{padding-top:0!important}}';d.head.appendChild(st);}}}}catch(_){{}}}});
 window.addEventListener('beforeunload',e=>{{if(dirty){{e.preventDefault();e.returnValue='';}}}});
 }})();</script>"#,
         theme = esc_html(&theme.name),
         nonce = s.nonce_field("theme-options"),
-        home = esc_attr(&app.home_url("/")),
+        home_frame = esc_attr(&format!("{}?rp_frame=1", app.home_url("/"))),
         pages = {
             let mut o = format!("<option value=\"{}\">Home</option>", esc_attr(&app.home_url("/")));
             let (posts, _) = app.query_posts(&crate::posts::PostQuery { per_page: 1, ..Default::default() });

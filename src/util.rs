@@ -247,12 +247,6 @@ fn entity_char(name: &str) -> Option<char> {
     })
 }
 
-/// Text that may hold entities (WordPress titles, blog names), as plain text for a template that
-/// escapes it again. Tags are removed too.
-pub fn plain_text(s: &str) -> String {
-    decode_entities(&strip_tags(s))
-}
-
 /// sanitize_title_with_dashes(): lower-case, accents removed, anything else becomes a dash.
 pub fn sanitize_title(s: &str) -> String {
     // Entities are characters, not text: "Men&#39;s" is "Men's", which becomes "mens".
@@ -692,7 +686,6 @@ mod entity_tests {
         assert_eq!(sanitize_title("Men&#39;s Perfume"), "mens-perfume");
         assert_eq!(sanitize_title("Women’s Perfume"), "womens-perfume");
         assert_eq!(sanitize_title("Salt &amp; Pepper"), "salt-pepper");
-        assert_eq!(plain_text("<b>Tom&nbsp;&amp;&nbsp;Jerry</b>"), "Tom\u{a0}&\u{a0}Jerry");
         assert_eq!(esc_html_keep_entities("Men&#39;s & <b> &amp; &x &#x2F; \"q\" '"), "Men&#39;s &amp; &lt;b&gt; &amp; &amp;x &#x2F; &quot;q&quot; &#39;");
     }
 }

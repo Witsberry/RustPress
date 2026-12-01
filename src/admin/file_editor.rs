@@ -101,6 +101,56 @@ fn safety_check(app: &crate::app::App, kind: &str, slug: &str) -> Result<(), Str
     crate::ai::changes::health_check(app).map_err(|e| format!("the site stopped working ({e})"))
 }
 
+/// The file list as nested folders (`<details>`), the current file's folders open.
+fn tree_html(files: &[String], current: &str, url: &dyn Fn(&str) -> String) -> String {
+    #[derive(Default)]
+    struct Dir {
+        dirs: std::collections::BTreeMap<String, Dir>,
+        files: Vec<String>,
+    }
+    let mut root = Dir::default();
+    for f in files {
+        let mut d = &mut root;
+        let parts: Vec<&str> = f.split('/').collect();
+        for p in &parts[..parts.len() - 1] {
+            d = d.dirs.entry(p.to_string()).or_default();
+        }
+        d.files.push(f.clone());
+    }
+    fn badge(f: &str) -> (&'static str, &'static str) {
+        match f.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+            "php" => ("php", "PHP"), "js" | "mjs" => ("js", "JS"), "css" | "scss" => ("css", "CSS"), "html" | "htm" => ("html", "<>"), "json" => ("json", "{}"),
+            "md" => ("md", "MD"), "py" => ("py", "PY"), "rs" => ("rs", "RS"), "svg" => ("svg", "SVG"), "toml" => ("json", "TML"), "txt" => ("md", "TXT"), _ => ("", "·"),
+        }
+    }
+    fn walk(d: &Dir, prefix: &str, current: &str, url: &dyn Fn(&str) -> String, out: &mut String) {
+        out.push_str("<ul>");
+        for (name, sub) in &d.dirs {
+            let path = format!("{prefix}{name}/");
+            let open = if current.starts_with(&path) { " open" } else { "" };
+            out.push_str(&format!("<li class=\"d\"><details{open}><summary>{}</summary>", esc_html(name)));
+            walk(sub, &path, current, url, out);
+            out.push_str("</details></li>");
+        }
+        for f in &d.files {
+            let (cls, label) = badge(f);
+            let name = f.rsplit('/').next().unwrap_or(f);
+            out.push_str(&format!(
+                "<li class=\"f\" data-path=\"{}\"><a href=\"{}\"{}><span class=\"ft {cls}\" aria-hidden=\"true\">{}</span>{}</a></li>",
+                esc_attr(f),
+                esc_attr(&url(f)),
+                if f == current { " class=\"cur\" aria-current=\"page\"" } else { "" },
+                esc_html(label),
+                esc_html(name)
+            ));
+        }
+        out.push_str("</ul>");
+    }
+    let mut out = String::new();
+    walk(&root, "", current, url, &mut out);
+    out
+}
+
 pub fn screen(s: &Screen, kind: &str) -> Resp {
     let app = s.app;
     let cap = if kind == "theme" { "edit_themes" } else { "edit_plugins" };
@@ -217,56 +267,119 @@ pub fn screen(s: &Screen, kind: &str) -> Resp {
     };
     let screen_url = |slug: &str, f: &str| s.url(&format!("{screen_file}?slug={}&file={}", crate::util::url_encode(slug), crate::util::url_encode(f)));
     let picker: String = all.iter().map(|x| format!("<option value=\"{}\"{}>{}</option>", esc_attr(&x.slug), if x.slug == t.slug { " selected" } else { "" }, esc_html(&x.name))).collect();
-    // Files grouped by folder.
-    let mut tree = String::new();
-    let mut last_dir = String::new();
-    for f in &files {
-        let dir = f.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
-        if dir != last_dir {
-            if !dir.is_empty() {
-                tree.push_str(&format!("<li class=\"dir\">{}/</li>", esc_html(&dir)));
-            }
-            last_dir = dir.clone();
-        }
-        let name = f.rsplit('/').next().unwrap_or(f);
-        tree.push_str(&format!("<li class=\"{}{}\"><a href=\"{}\">{}</a></li>", if dir.is_empty() { "" } else { "in " }, if *f == file { "cur" } else { "" }, esc_attr(&screen_url(&t.slug, f)), esc_html(name)));
-    }
+    // A nested, collapsible file tree (folders are <details>, open along the current file's path).
+    let tree = tree_html(&files, &file, &|f: &str| screen_url(&t.slug, f));
     let active_note = if kind == "plugin" && app.plugins.is_active(&t.slug) || kind == "theme" && crate::themes::active(app).is_some_and(|a| a.slug == t.slug || a.template == t.slug) {
-        "<p class=\"description\">This is live on your site. After saving, it is checked; if it breaks the site, your change is undone automatically.</p>"
+        "<span class=\"rp-vs-live\" title=\"After saving, the site is checked; if it breaks, your change is undone automatically.\">Live</span>"
     } else {
         ""
     };
+    let lang = match ext.as_str() {
+        "php" => "PHP", "html" | "htm" => if kind == "theme" { "Jinja HTML" } else { "HTML" }, "css" => "CSS", "scss" => "SCSS", "js" | "mjs" => "JavaScript",
+        "json" => "JSON", "py" => "Python", "md" => "Markdown", "xml" => "XML", "svg" => "SVG", "rs" => "Rust", "toml" => "TOML", _ => "Plain text",
+    };
     let body = format!(
         r#"<style>{cm_css}
-.rp-ed{{display:grid;grid-template-columns:1fr 240px;gap:16px;align-items:start}}@media(max-width:900px){{.rp-ed{{grid-template-columns:1fr}}}}
-.rp-ed .CodeMirror{{height:calc(100vh - 290px);min-height:380px;border-radius:6px;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}}
-.rp-ed textarea{{width:100%;min-height:420px;font:13px/1.5 ui-monospace,monospace}}
-.rp-files{{background:#fff;border:1px solid #dcdcde;border-radius:6px;list-style:none;margin:0;padding:6px;max-height:calc(100vh - 290px);overflow:auto}}
-.rp-files li a{{display:block;padding:4px 8px;border-radius:4px;text-decoration:none;color:#1d2327;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
-.rp-files li.in a{{padding-left:20px}}.rp-files li.cur a{{background:#2271b1;color:#fff}}.rp-files li a:hover{{background:#f0f0f1}}.rp-files li.cur a:hover{{background:#135e96}}
-.rp-files li.dir{{padding:8px 8px 2px;color:#646970;font-size:12px}}</style>
+.rp-vs{{--tree-w:260px;display:flex;flex-direction:column;height:calc(100vh - 150px);min-height:440px;border:1px solid #2b2f36;border-radius:8px;overflow:hidden;background:#1e1f24;color:#c9ccd3;position:relative}}
+.rp-vs-bar{{display:flex;align-items:center;gap:6px;padding:6px 8px;background:#25272d;border-bottom:1px solid #2b2f36;flex-wrap:wrap}}
+.rp-vs-bar .button{{min-height:28px;line-height:26px}}
+.rp-vs-ib{{display:inline-flex;align-items:center;justify-content:center;width:32px;height:30px;border:0;border-radius:6px;background:transparent;color:#c9ccd3;cursor:pointer}}.rp-vs-ib:hover,.rp-vs-ib[aria-pressed=true]{{background:#33363e;color:#fff}}.rp-vs-ib:focus-visible{{outline:2px solid #4f9cf0}}
+.rp-vs-bar select{{background:#1e1f24;color:#e6e8ec;border:1px solid #3a3e47;border-radius:6px;min-height:30px;max-width:220px}}
+.rp-vs-tab{{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px 6px 0 0;background:#1e1f24;color:#fff;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.rp-vs-dot{{width:8px;height:8px;border-radius:50%;background:#e2b340;display:none}}.rp-vs.dirty .rp-vs-dot{{display:inline-block}}
+.rp-vs-live{{font-size:11px;padding:1px 7px;border-radius:999px;background:#12391f;color:#7ee2a0;border:1px solid #1f6b3a}}
+.rp-vs-sp{{flex:1}}
+.rp-vs-main{{flex:1;display:grid;grid-template-columns:var(--tree-w) 4px minmax(0,1fr);min-height:0}}
+.rp-vs.notree .rp-vs-main{{grid-template-columns:0 0 minmax(0,1fr)}}.rp-vs.notree .rp-vs-tree,.rp-vs.notree .rp-vs-resize{{display:none}}
+.rp-vs-tree{{background:#202227;border-right:1px solid #2b2f36;display:flex;flex-direction:column;min-width:0}}
+.rp-vs-tree input{{margin:8px;background:#16171b;color:#e6e8ec;border:1px solid #3a3e47;border-radius:6px;padding:5px 8px;font-size:12px}}
+.rp-vs-tree nav{{overflow:auto;padding:0 4px 12px;flex:1}}
+.rp-vs-tree ul{{list-style:none;margin:0;padding:0 0 0 10px}}.rp-vs-tree nav>ul{{padding-left:0}}
+.rp-vs-tree summary{{cursor:pointer;padding:3px 6px;border-radius:4px;font-size:12px;color:#9aa0ab;list-style:none;display:flex;gap:6px;align-items:center;white-space:nowrap}}
+.rp-vs-tree summary::-webkit-details-marker{{display:none}}.rp-vs-tree summary::before{{content:'›';display:inline-block;width:10px;transition:transform .12s}}.rp-vs-tree details[open]>summary::before{{transform:rotate(90deg)}}
+.rp-vs-tree summary:hover,.rp-vs-tree a:hover{{background:#2a2d34;color:#fff}}
+.rp-vs-tree a{{display:flex;gap:6px;align-items:center;padding:3px 6px;border-radius:4px;color:#c9ccd3;text-decoration:none;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.rp-vs-tree a.cur{{background:#2f4a6d;color:#fff}}
+.rp-vs-tree .ft{{flex:none;font:600 9px/14px ui-monospace,monospace;width:26px;text-align:center;border-radius:3px;background:#30333a;color:#aab}}
+.ft.php{{color:#a5b4fc}}.ft.js{{color:#fde047}}.ft.css{{color:#7dd3fc}}.ft.html{{color:#fb923c}}.ft.json{{color:#fbbf24}}.ft.md{{color:#93c5fd}}.ft.py{{color:#86efac}}.ft.rs{{color:#fca5a5}}.ft.svg{{color:#f0abfc}}
+.rp-vs-resize{{cursor:col-resize;background:transparent}}.rp-vs-resize:hover,.rp-vs-resize.drag{{background:#4f9cf0}}
+.rp-vs-ed{{min-width:0;display:flex;flex-direction:column}}
+.rp-vs-ed .CodeMirror{{flex:1;height:auto;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}}
+.rp-vs-ed textarea{{flex:1;width:100%;border:0;background:#1e1f24;color:#e6e8ec;font:13px/1.5 ui-monospace,monospace;padding:10px}}
+.rp-vs-status{{display:flex;gap:14px;align-items:center;padding:3px 10px;background:#2f4a6d;color:#e8eefb;font-size:11.5px;flex-wrap:wrap}}.rp-vs-status .sp{{flex:1}}
+@media(max-width:900px){{
+ .rp-vs{{height:calc(100dvh - 120px)}}
+ .rp-vs-main,.rp-vs.notree .rp-vs-main{{grid-template-columns:minmax(0,1fr)}}.rp-vs-resize{{display:none!important}}
+ .rp-vs-tree{{position:absolute;z-index:5;top:44px;bottom:24px;left:0;width:min(82vw,320px);box-shadow:6px 0 24px rgba(0,0,0,.5);transform:translateX(-105%);transition:transform .18s}}
+ .rp-vs.drawer .rp-vs-tree{{transform:none;display:flex}}.rp-vs.notree .rp-vs-tree{{display:flex}}
+ .rp-vs-tree a,.rp-vs-tree summary{{padding:8px 8px;font-size:14px}}
+ .rp-vs-bar select{{max-width:46vw}}.rp-vs-hint{{display:none}}
+}}
+@media (prefers-reduced-motion:reduce){{.rp-vs-tree{{transition:none}}}}</style>
 <div class="wrap"><h1>{title}</h1><hr class="wp-header-end">{msg}
-<form method="get" action="{action}" style="margin:8px 0 14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label for="rp-ed-slug"><b>Select {kind} to edit:</b></label> <select name="slug" id="rp-ed-slug" onchange="this.form.submit()">{picker}</select></form>
-<div class="rp-ed"><form method="post" id="rp-ed-form">{nonce}<input type="hidden" name="slug" value="{slug}"><input type="hidden" name="file" value="{file_attr}"><input type="hidden" name="do" value="save" id="rp-ed-do">
-<p style="margin:0 0 8px"><b>{file_html}</b></p>
-<textarea name="content" id="rp-ed-content" spellcheck="false">{content}</textarea>
-{active_note}
-<p style="display:flex;gap:8px;align-items:center;margin-top:10px"><button class="button button-primary">Save file</button>{undo}<span class="description">Ctrl/Cmd+S saves. Syntax is checked before anything is written.</span></p></form>
-<ul class="rp-files" aria-label="Files">{tree}</ul></div></div>
+<form method="post" id="rp-ed-form">{nonce}<input type="hidden" name="slug" value="{slug}"><input type="hidden" name="file" value="{file_attr}"><input type="hidden" name="do" value="save" id="rp-ed-do">
+<div class="rp-vs" id="rp-vs">
+ <div class="rp-vs-bar">
+  <button type="button" class="rp-vs-ib" id="rp-vs-toggle" aria-pressed="true" aria-controls="rp-vs-tree" title="Show or hide files (Ctrl+B)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg><span class="screen-reader-text">Files</span></button>
+  <select aria-label="Select {kind} to edit" id="rp-ed-slug">{picker}</select>
+  <span class="rp-vs-tab" title="{file_html}"><span class="rp-vs-dot" aria-hidden="true"></span>{file_name}</span>{active_note}
+  <span class="rp-vs-sp"></span>
+  {undo}<button class="button button-primary" id="rp-vs-save">Save</button>
+ </div>
+ <div class="rp-vs-main">
+  <aside class="rp-vs-tree" id="rp-vs-tree" aria-label="Files"><input type="search" id="rp-vs-filter" placeholder="Filter files" aria-label="Filter files"><nav>{tree}</nav></aside>
+  <div class="rp-vs-resize" id="rp-vs-resize" role="separator" aria-orientation="vertical" aria-label="Resize file list" tabindex="0"></div>
+  <div class="rp-vs-ed"><textarea name="content" id="rp-ed-content" spellcheck="false">{content}</textarea></div>
+ </div>
+ <div class="rp-vs-status"><span>{lang}</span><span id="rp-vs-pos">Ln 1, Col 1</span><span>{indent_label}</span><span class="sp"></span><span id="rp-vs-state">Saved</span><span class="rp-vs-hint">Ctrl+S save · Ctrl+B files</span></div>
+</div></form></div>
 <script>{cm_js}</script>
-<script>(function(){{var ta=document.getElementById('rp-ed-content');if(!window.CodeMirror)return;var cm=CodeMirror.fromTextArea(ta,{{mode:{mode},theme:'material-darker',lineNumbers:true,indentUnit:{indent},indentWithTabs:{tabs},lineWrapping:false,matchBrackets:true,extraKeys:{{'Ctrl-S':function(){{cm.save();document.getElementById('rp-ed-form').submit();}},'Cmd-S':function(){{cm.save();document.getElementById('rp-ed-form').submit();}}}}}});
-var dirty=false;cm.on('change',function(){{dirty=true;}});document.getElementById('rp-ed-form').addEventListener('submit',function(){{dirty=false;cm.save();}});window.addEventListener('beforeunload',function(e){{if(dirty){{e.preventDefault();e.returnValue='';}}}});}})();</script>"#,
+<script>(function(){{
+var vs=document.getElementById('rp-vs'),form=document.getElementById('rp-ed-form'),ta=document.getElementById('rp-ed-content'),tog=document.getElementById('rp-vs-toggle'),state=document.getElementById('rp-vs-state');
+var mobile=function(){{return window.matchMedia('(max-width:900px)').matches;}};
+var store={{get:function(k){{try{{return localStorage.getItem(k);}}catch(_){{return null;}}}},set:function(k,v){{try{{localStorage.setItem(k,v);}}catch(_){{}}}}}};
+var w=parseInt(store.get('rp-vs-tree-w')||'',10);if(w>=160&&w<=600)vs.style.setProperty('--tree-w',w+'px');
+function setTree(open){{if(mobile()){{vs.classList.toggle('drawer',open);}}else{{vs.classList.toggle('notree',!open);store.set('rp-vs-tree',open?'1':'0');}}tog.setAttribute('aria-pressed',String(open));if(cm)setTimeout(function(){{cm.refresh();}},200);}}
+function treeOpen(){{return mobile()?vs.classList.contains('drawer'):!vs.classList.contains('notree');}}
+if(!mobile()&&store.get('rp-vs-tree')==='0')setTree(false);if(mobile())tog.setAttribute('aria-pressed','false');
+tog.addEventListener('click',function(){{setTree(!treeOpen());}});
+// Resize the file list by dragging (or arrow keys on the handle).
+var rz=document.getElementById('rp-vs-resize');
+rz.addEventListener('pointerdown',function(e){{e.preventDefault();rz.classList.add('drag');var x0=e.clientX,w0=document.getElementById('rp-vs-tree').offsetWidth;
+ function mv(ev){{var nw=Math.max(160,Math.min(600,w0+ev.clientX-x0));vs.style.setProperty('--tree-w',nw+'px');}}
+ function up(){{rz.classList.remove('drag');document.removeEventListener('pointermove',mv);document.removeEventListener('pointerup',up);store.set('rp-vs-tree-w',String(document.getElementById('rp-vs-tree').offsetWidth));if(cm)cm.refresh();}}
+ document.addEventListener('pointermove',mv);document.addEventListener('pointerup',up);}});
+rz.addEventListener('keydown',function(e){{if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return;var cur=document.getElementById('rp-vs-tree').offsetWidth+(e.key==='ArrowRight'?20:-20);cur=Math.max(160,Math.min(600,cur));vs.style.setProperty('--tree-w',cur+'px');store.set('rp-vs-tree-w',String(cur));}});
+// Filter: show matching files and open their folders.
+document.getElementById('rp-vs-filter').addEventListener('input',function(){{var q=this.value.trim().toLowerCase();
+ vs.querySelectorAll('.rp-vs-tree li.f').forEach(function(li){{li.hidden=q&&li.dataset.path.toLowerCase().indexOf(q)<0;}});
+ vs.querySelectorAll('.rp-vs-tree details').forEach(function(d){{var any=d.querySelector('li.f:not([hidden])');d.parentElement.hidden=q&&!any;if(q&&any)d.open=true;}});}});
+document.getElementById('rp-ed-slug').addEventListener('change',function(){{location.href={picker_url}+encodeURIComponent(this.value);}});
+var dirty=false;function mark(d){{dirty=d;vs.classList.toggle('dirty',d);state.textContent=d?'Unsaved changes':'Saved';}}
+function save(){{if(cm)cm.save();dirty=false;form.submit();}}
+var cm=null;
+if(window.CodeMirror){{cm=CodeMirror.fromTextArea(ta,{{mode:{mode},theme:'material-darker',lineNumbers:true,indentUnit:{indent},indentWithTabs:{tabs},lineWrapping:false,matchBrackets:true,extraKeys:{{'Ctrl-S':save,'Cmd-S':save,'Ctrl-B':function(){{setTree(!treeOpen());}},'Cmd-B':function(){{setTree(!treeOpen());}}}}}});
+ cm.on('change',function(){{mark(true);}});cm.on('cursorActivity',function(){{var c=cm.getCursor();document.getElementById('rp-vs-pos').textContent='Ln '+(c.line+1)+', Col '+(c.ch+1);}});}}
+else ta.addEventListener('input',function(){{mark(true);}});
+document.addEventListener('keydown',function(e){{var k=e.key&&e.key.toLowerCase();if((e.ctrlKey||e.metaKey)&&k==='s'){{e.preventDefault();save();}}else if((e.ctrlKey||e.metaKey)&&k==='b'){{e.preventDefault();setTree(!treeOpen());}}else if(e.key==='Escape'&&mobile()&&treeOpen())setTree(false);}});
+form.addEventListener('submit',function(){{if(cm)cm.save();dirty=false;}});
+vs.querySelectorAll('.rp-vs-tree a').forEach(function(a){{a.addEventListener('click',function(e){{if(dirty&&!confirm('You have unsaved changes. Leave this file?'))e.preventDefault();else dirty=false;}});}});
+window.addEventListener('beforeunload',function(e){{if(dirty){{e.preventDefault();e.returnValue='';}}}});
+var cur=vs.querySelector('.rp-vs-tree a.cur');if(cur)cur.scrollIntoView({{block:'center'}});
+}})();</script>"#,
         cm_css = CM_CSS,
         cm_js = CM_JS.replace("</script", "<\\/script"),
-        action = esc_attr(&s.url(screen_file)),
         nonce = s.nonce_field(&format!("edit-{kind}_{}_{file}", t.slug)),
         slug = esc_attr(&t.slug),
         file_attr = esc_attr(&file),
-        file_html = esc_html(&format!("{}/{}", t.slug, file)),
+        file_html = esc_attr(&format!("{}/{}", t.slug, file)),
+        file_name = esc_html(file.rsplit('/').next().unwrap_or(&file)),
         content = esc_html(&content),
         undo = if backups > 0 { format!("<button class=\"button\" type=\"submit\" onclick=\"document.getElementById('rp-ed-do').value='undo';return confirm('Restore the version before your last save?')\">Undo last save</button>") } else { String::new() },
+        picker_url = serde_json::to_string(&format!("{}?slug=", s.url(screen_file))).unwrap_or_default().replace("</", "<\\/"),
         mode = serde_json::to_string(mode).unwrap_or_default(),
         indent = if ext == "php" { 4 } else { 2 },
+        indent_label = if content.contains("\n\t") { "Tabs".to_string() } else { format!("Spaces: {}", if ext == "php" { 4 } else { 2 }) },
         tabs = if content.contains("\n\t") { "true" } else { "false" },
     );
     page(s, title, screen_file, &body)

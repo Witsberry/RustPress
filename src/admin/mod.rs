@@ -430,7 +430,7 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         let is_current = cur_group == Some(gi);
         menu_html.push_str(&format!(
             "<li class=\"{}\"><a href=\"{}\"{}><span class=\"icon\" aria-hidden=\"true\">{}</span><span>{}{}</span></a>",
-            if is_current { "current" } else { "" },
+            match (is_current, item.subs.is_empty()) { (true, true) => "current", (true, false) => "current has-sub", (false, false) => "has-sub", _ => "" },
             esc_attr(&item.url),
             if is_current && (item.subs.is_empty() || cur_sub == Some((gi, 0))) { " aria-current=\"page\"" } else { "" },
             icons::menu_svg(&item.icon, 20, "plugins"),

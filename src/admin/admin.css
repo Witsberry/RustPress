@@ -25,6 +25,14 @@ code{background:rgba(0,0,0,.07);padding:3px 5px 2px;font-size:13px;font-family:C
 .media-item .file .icon-svg{color:#8c8f94;margin-bottom:6px}
 #adminmenu .sub{list-style:none;margin:0;padding:7px 0 8px;background:#2c3338;display:none}
 #adminmenu li.current .sub,#adminmenu li.open .sub{display:block}
+/* WordPress-style flyouts: hover (or keyboard focus) a group to see its screens, one click away.
+   Fixed position so the scrolling menu doesn't clip them; admin.js sets --fly-top. */
+@media (min-width:783px) and (hover:hover){
+  #adminmenu>li.has-sub:not(.current):hover>.sub,#adminmenu>li.has-sub:not(.current):focus-within>.sub{display:block;position:fixed;left:160px;top:var(--fly-top,auto);min-width:180px;max-height:calc(100vh - 40px);overflow-y:auto;z-index:99999;padding:6px 0;border-radius:0 6px 6px 0;box-shadow:4px 4px 16px rgba(0,0,0,.35)}
+  #adminmenu>li.has-sub:not(.current):hover>a{background:#2c3338;color:#72aee6}
+  #adminmenu>li.has-sub:not(.current)>.sub a{padding:6px 16px}
+  #adminmenu>li.has-sub:not(.current)>.sub li:first-child a{font-weight:600;color:#fff}
+}
 #adminmenu .sub a{display:block;color:rgba(240,246,252,.7);text-decoration:none;padding:5px 12px 5px 38px;font-size:13px}
 #adminmenu .sub a:hover{color:#72aee6}
 #adminmenu .sub a.current{color:#fff;font-weight:600}
@@ -38,6 +46,11 @@ hr.wp-header-end{border:0;margin:0 0 8px}
 .notice{background:#fff;border:1px solid #c3c4c7;border-left-width:4px;box-shadow:0 1px 1px rgba(0,0,0,.04);margin:5px 0 15px;padding:1px 12px}
 .notice p{margin:.5em 0;padding:2px}
 .notice-success{border-left-color:#00a32a}.notice-error{border-left-color:#d63638}.notice-warning{border-left-color:#dba617}.notice-info{border-left-color:#72aee6}
+/* Controls a screen left unstyled still look like admin buttons (never the browser default). */
+#wpcontent :where(button:not([class]),input[type=submit]:not([class]),input[type=button]:not([class]),input[type=reset]:not([class])){display:inline-block;font:inherit;font-size:13px;line-height:2.15384615;min-height:30px;padding:0 10px;cursor:pointer;border:1px solid #2271b1;border-radius:3px;color:#2271b1;background:#f6f7f7;white-space:nowrap}
+#wpcontent :where(button:not([class]),input[type=submit]:not([class]),input[type=button]:not([class])):hover{background:#f0f0f1;border-color:#0a4b78;color:#0a4b78}
+#wpcontent :where(button:not([class]),input[type=submit]:not([class]),input[type=button]:not([class])):focus-visible{outline:2px solid #2271b1;outline-offset:1px}
+#wpcontent :where(button:not([class]),input:not([class])):disabled{opacity:.6;cursor:default}
 .button,.button-primary,.button-secondary{display:inline-block;text-decoration:none;font-size:13px;line-height:2.15384615;min-height:30px;margin:0;padding:0 10px;cursor:pointer;border-width:1px;border-style:solid;border-radius:3px;white-space:nowrap;box-sizing:border-box;font-family:inherit}
 .button,.button-secondary{color:#2271b1;border-color:#2271b1;background:#f6f7f7;vertical-align:top}
 .button:hover{background:#f0f0f1;border-color:#0a4b78;color:#0a4b78}
