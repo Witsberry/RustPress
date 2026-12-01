@@ -28,16 +28,23 @@ pub fn save(app: &App, c: &Value) -> Result<(), String> {
 }
 
 pub fn list(app: &App, limit: usize) -> Vec<Value> {
-    let mut v: Vec<Value> = std::fs::read_dir(dir(app))
-        .map(|rd| rd.flatten().filter_map(|e| serde_json::from_str::<Value>(&std::fs::read_to_string(e.path()).ok()?).ok()).collect())
-        .unwrap_or_default();
+    // Lists and counts don't need the diff or undo data (get() reads a change in full).
+    fn summary(c: &Value) -> Value {
+        let mut s = c.clone();
+        if let Some(o) = s.as_object_mut() {
+            o.remove("diff");
+            o.remove("undo");
+        }
+        s
+    }
+    let mut v: Vec<Value> = crate::ai::summaries(&dir(app), summary);
     v.sort_by(|a, b| b["created"].as_str().cmp(&a["created"].as_str()));
     v.truncate(limit);
     v
 }
 
 pub fn pending_count(app: &App) -> usize {
-    list(app, 500).iter().filter(|c| c["status"] == "pending").count()
+    crate::ai::summaries(&dir(app), |c| json!({"status": c["status"]})).iter().filter(|c| c["status"] == "pending").count()
 }
 
 /// Record a request for approval. Returns the change.

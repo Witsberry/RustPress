@@ -13,7 +13,7 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
     let uid = current_user_id();
     let bad = |e: String| err(400, "rp_ai_error", &e);
     let own = |id: &str| -> std::result::Result<serde_json::Value, crate::rest::Out> {
-        let c = agent::load(app, id).ok_or_else(|| err(404, "rp_ai_not_found", "No such conversation."))?;
+        let c = agent::load_meta(app, id).ok_or_else(|| err(404, "rp_ai_not_found", "No such conversation."))?;
         if c["user"].as_i64() != Some(uid) {
             return Err(forbidden("This conversation belongs to someone else."));
         }
@@ -41,9 +41,23 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
                 agent::check_stuck(app, id);
             }
             let c = own(id)?;
-            let after = r.i("after").unwrap_or(0);
-            let events: Vec<_> = c["events"].as_array().into_iter().flatten().filter(|e| e["seq"].as_i64().unwrap_or(0) > after).cloned().collect();
-            ok(json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "tokens_cached": c["tokens_cached"], "parent": c["parent"], "parent_title": c["parent"].as_str().filter(|p| !p.is_empty()).and_then(|p| agent::load(app, p)).map(|p| p["title"].clone()).unwrap_or(Value::Null), "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events}))
+            // New events since `after` (polling), or a page of whole turns: the latest ones when
+            // the chat opens, or those before `before` ("Load earlier messages"). Only the
+            // transcript chunks needed are read.
+            let count = c["event_count"].as_u64().unwrap_or(0);
+            let (events, more) = match (r.i("after"), r.i("before")) {
+                (Some(after), _) if after > 0 => (agent::events_between(app, id, after as u64 + 1, u64::MAX), false),
+                (_, before) => {
+                    let limit = r.i("limit").unwrap_or(60).clamp(10, 500) as u64;
+                    let end = before.map(|b| b.max(1) as u64).unwrap_or(count + 1).min(count + 1);
+                    let lo = end.saturating_sub(limit + 400).max(1);
+                    let window = agent::events_between(app, id, lo, end);
+                    let start = agent::page_start(&window, limit as usize);
+                    let more = start > 0 || lo > 1;
+                    (window[start..].to_vec(), more)
+                }
+            };
+            ok(json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "tokens_cached": c["tokens_cached"], "parent": c["parent"], "parent_title": c["parent"].as_str().filter(|p| !p.is_empty()).and_then(|p| agent::load_meta(app, p)).map(|p| p["title"].clone()).unwrap_or(Value::Null), "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events, "more": more}))
         }
         ("DELETE", ["conversations", id]) => {
             own(id)?;

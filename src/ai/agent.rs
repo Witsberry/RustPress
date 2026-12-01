@@ -30,30 +30,175 @@ fn dir(app: &App) -> PathBuf {
     ai::ai_dir(app).join("conversations")
 }
 
-fn path(app: &App, id: &str) -> Option<PathBuf> {
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return None;
-    }
-    Some(dir(app).join(format!("{id}.json")))
+// ---- storage
+//
+// A chat is a folder: `chat.json` (title, status, draft, counters: small, rewritten often),
+// `messages.json` (what the model is sent; rewritten when it changes) and `events/NNNNN.jsonl`,
+// the transcript in append-only chunks of CHUNK events. Writing a reply's draft or one event
+// touches only the small files, and a page of the transcript reads only its chunks, however long
+// the chat. Chats from before (one `<id>.json`) are read as they are and converted when changed.
+
+const CHUNK: u64 = 200;
+/// Notable events (for unread counts) kept in chat.json.
+const NOTABLE_KEPT: usize = 300;
+
+fn valid(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
+fn folder(app: &App, id: &str) -> Option<PathBuf> {
+    valid(id).then(|| dir(app).join(id))
+}
+
+fn legacy(app: &App, id: &str) -> Option<PathBuf> {
+    valid(id).then(|| dir(app).join(format!("{id}.json")))
+}
+
+fn chunk_path(f: &std::path::Path, n: u64) -> PathBuf {
+    f.join("events").join(format!("{n:05}.jsonl"))
+}
+
+fn read_json(p: &std::path::Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+}
+
+/// [seq, kind] of the last notable events, for unread counts without the transcript.
+fn notable_of(events: &[Value]) -> Vec<Value> {
+    let v: Vec<Value> = events.iter().filter(|e| NOTABLE.contains(&e["kind"].as_str().unwrap_or(""))).map(|e| json!([e["seq"], e["kind"]])).collect();
+    v[v.len().saturating_sub(NOTABLE_KEPT)..].to_vec()
+}
+
+/// A chat without its transcript and messages (the header).
+fn header_of(c: &Value) -> Value {
+    let mut m = c.clone();
+    if let Some(o) = m.as_object_mut() {
+        o.remove("events");
+        o.remove("messages");
+    }
+    let events = c["events"].as_array().cloned().unwrap_or_default();
+    m["event_count"] = json!(events.iter().filter_map(|e| e["seq"].as_u64()).max().unwrap_or(0));
+    m["notable"] = json!(notable_of(&events));
+    m
+}
+
+/// The chat's header: cheap, for lists, badges, status and polling.
+pub fn load_meta(app: &App, id: &str) -> Option<Value> {
+    read_json(&folder(app, id)?.join("chat.json")).or_else(|| read_json(&legacy(app, id)?).map(|c| header_of(&c)))
+}
+
+/// Transcript events with `from <= seq < to`.
+fn read_events(f: &std::path::Path, from: u64, to: u64) -> Vec<Value> {
+    let from = from.max(1);
+    if to <= from {
+        return Vec::new();
+    }
+    // Only chunks that exist: `to` may be "the end" (u64::MAX).
+    let last = std::fs::read_dir(f.join("events")).map(|rd| rd.flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".jsonl")?.parse::<u64>().ok()).max()).ok().flatten();
+    let Some(last) = last else { return Vec::new() };
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for n in (from - 1) / CHUNK..=((to - 2) / CHUNK).min(last) {
+        let Ok(file) = std::fs::File::open(chunk_path(f, n)) else { continue };
+        for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+            // A line cut short by a crash is skipped; a repeated seq keeps its first copy.
+            let Ok(e) = serde_json::from_str::<Value>(&line) else { continue };
+            let s = e["seq"].as_u64().unwrap_or(0);
+            if s >= from && s < to && seen.insert(s) {
+                out.push(e);
+            }
+        }
+    }
+    out.sort_by_key(|e| e["seq"].as_u64().unwrap_or(0));
+    out
+}
+
+fn append_event(f: &std::path::Path, e: &Value) -> Result<(), String> {
+    use std::io::Write;
+    let seq = e["seq"].as_u64().unwrap_or(1).max(1);
+    let p = chunk_path(f, (seq - 1) / CHUNK);
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let mut line = serde_json::to_string(e).unwrap_or_default();
+    line.push('\n');
+    std::fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut fh| fh.write_all(line.as_bytes())).map_err(|e| e.to_string())
+}
+
+/// Transcript events with `from <= seq < to`, for either storage.
+pub fn events_between(app: &App, id: &str, from: u64, to: u64) -> Vec<Value> {
+    match folder(app, id) {
+        Some(f) if f.join("chat.json").is_file() => read_events(&f, from, to),
+        _ => load(app, id).and_then(|c| c["events"].as_array().cloned()).unwrap_or_default().into_iter().filter(|e| e["seq"].as_u64().is_some_and(|s| s >= from && s < to)).collect(),
+    }
+}
+
+/// The whole chat: header, messages and transcript.
 pub fn load(app: &App, id: &str) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(path(app, id)?).ok()?).ok()
+    let f = folder(app, id)?;
+    match read_json(&f.join("chat.json")) {
+        Some(mut c) => {
+            c["messages"] = read_json(&f.join("messages.json")).unwrap_or_else(|| json!([]));
+            c["events"] = json!(read_events(&f, 1, u64::MAX));
+            Some(c)
+        }
+        None => read_json(&legacy(app, id)?),
+    }
 }
 
 fn save(app: &App, c: &Value) {
-    if let Some(p) = path(app, c["id"].as_str().unwrap_or("")) {
-        let _ = ai::write_atomic(&p, serde_json::to_string(c).unwrap_or_default().as_bytes());
+    let id = c["id"].as_str().unwrap_or("");
+    let Some(f) = folder(app, id) else { return };
+    if std::fs::create_dir_all(&f).is_err() {
+        return;
+    }
+    let before = read_json(&f.join("chat.json"));
+    let on_disk = before.as_ref().and_then(|m| m["event_count"].as_u64()).unwrap_or(0);
+    // Only events not stored yet are appended (the transcript is append-only).
+    for e in c["events"].as_array().into_iter().flatten().filter(|e| e["seq"].as_u64().unwrap_or(0) > on_disk) {
+        if append_event(&f, e).is_err() {
+            return;
+        }
+    }
+    let mut head = header_of(c);
+    head["event_count"] = json!(head["event_count"].as_u64().unwrap_or(0).max(on_disk));
+    let msgs = serde_json::to_string(&c["messages"]).unwrap_or_else(|_| "[]".into());
+    let hash = crate::util::sha256_hex(msgs.as_bytes());
+    if before.as_ref().map(|m| m["messages_hash"] != hash.as_str()).unwrap_or(true) || !f.join("messages.json").is_file() {
+        let _ = ai::write_atomic(&f.join("messages.json"), msgs.as_bytes());
+    }
+    head["messages_hash"] = json!(hash);
+    let _ = ai::write_atomic(&f.join("chat.json"), serde_json::to_string(&head).unwrap_or_default().as_bytes());
+    if let Some(old) = legacy(app, id).filter(|p| p.is_file()) {
+        let _ = std::fs::remove_file(old);
     }
 }
 
-/// Read-modify-write a conversation under a lock.
+/// Read-modify-write a whole conversation under a lock.
 pub fn update<T>(app: &App, id: &str, f: impl FnOnce(&mut Value) -> T) -> Option<T> {
     let _g = FILE_LOCK.lock();
     let mut c = load(app, id)?;
     let out = f(&mut c);
     c["updated"] = json!(ai::now());
     save(app, &c);
+    Some(out)
+}
+
+/// Change only the header (draft, activity, read marker…): small and fast at any length.
+/// `touch` moves the chat up the list.
+fn update_meta<T>(app: &App, id: &str, touch: bool, f: impl FnOnce(&mut Value) -> T) -> Option<T> {
+    let _g = FILE_LOCK.lock();
+    let fd = folder(app, id)?;
+    if !fd.join("chat.json").is_file() {
+        // An old single-file chat: convert it first.
+        let c = read_json(&legacy(app, id)?)?;
+        save(app, &c);
+    }
+    let mut m = read_json(&fd.join("chat.json"))?;
+    let out = f(&mut m);
+    if touch {
+        m["updated"] = json!(ai::now());
+    }
+    let _ = ai::write_atomic(&fd.join("chat.json"), serde_json::to_string(&m).unwrap_or_default().as_bytes());
     Some(out)
 }
 
@@ -67,20 +212,32 @@ pub fn create(app: &App, user: i64, agent_id: &str) -> Result<Value, String> {
 }
 
 pub fn list(app: &App, user: i64) -> Vec<Value> {
-    let mut v: Vec<Value> = std::fs::read_dir(dir(app))
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| serde_json::from_str::<Value>(&std::fs::read_to_string(e.path()).ok()?).ok())
-                .filter(|c| c["user"].as_i64() == Some(user))
-                .map(|c| {
-                    let (unread, needs_you) = unread(&c);
-                    json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "updated": c["updated"], "created": c["created"], "status": c["status"], "parent": c["parent"], "running": is_running(c["id"].as_str().unwrap_or("")), "unread": unread, "needs_you": needs_you})
-                })
-                .collect()
+    fn summary(c: &Value) -> Value {
+        let (unread, needs_you) = unread(c);
+        json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "updated": c["updated"], "created": c["created"], "status": c["status"], "parent": c["parent"], "user": c["user"], "unread": unread, "needs_you": needs_you})
+    }
+    let mut v: Vec<Value> = ai::summaries(&dir(app), summary)
+        .into_iter()
+        .filter(|c| c["user"].as_i64() == Some(user))
+        .map(|mut c| {
+            c["running"] = json!(is_running(c["id"].as_str().unwrap_or("")));
+            c.as_object_mut().map(|o| o.remove("user"));
+            c
         })
-        .unwrap_or_default();
+        .collect();
     v.sort_by(|a, b| b["updated"].as_str().cmp(&a["updated"].as_str()));
     v
+}
+
+/// Where a page of about `limit` events ending at the end of `events` starts: moved back to the
+/// owner's message that began that turn, so a turn is never cut in half (at most 400 more).
+pub fn page_start(events: &[Value], limit: usize) -> usize {
+    let mut start = events.len().saturating_sub(limit);
+    let floor = start.saturating_sub(400);
+    while start > floor && events[start]["kind"] != "user" {
+        start -= 1;
+    }
+    start
 }
 
 /// Events worth the owner's attention: replies, questions, proposed changes, errors.
@@ -90,20 +247,24 @@ const NOTABLE: &[&str] = &["assistant", "question", "change", "error"];
 /// Chats from before read tracking (no `read_seq`) count as read.
 pub fn unread(c: &Value) -> (usize, bool) {
     let Some(read) = c["read_seq"].as_u64() else { return (0, false) };
-    let new: Vec<&Value> = c["events"].as_array().into_iter().flatten().filter(|e| e["seq"].as_u64().unwrap_or(0) > read && NOTABLE.contains(&e["kind"].as_str().unwrap_or(""))).collect();
-    (new.len(), new.iter().any(|e| e["kind"] == "question"))
+    let marks: Vec<(u64, String)> = match c["notable"].as_array() {
+        Some(n) => n.iter().map(|x| (x[0].as_u64().unwrap_or(0), x[1].as_str().unwrap_or("").to_string())).collect(),
+        None => c["events"].as_array().into_iter().flatten().filter(|e| NOTABLE.contains(&e["kind"].as_str().unwrap_or(""))).map(|e| (e["seq"].as_u64().unwrap_or(0), e["kind"].as_str().unwrap_or("").to_string())).collect(),
+    };
+    let new: Vec<&(u64, String)> = marks.iter().filter(|(s, _)| *s > read).collect();
+    (new.len(), new.iter().any(|(_, k)| k == "question"))
 }
 
 /// The owner has seen events up to `seq` (capped at the last event). Doesn't touch `updated`,
 /// so reading a chat doesn't reorder the list.
 pub fn mark_read(app: &App, id: &str, seq: u64) {
-    let _g = FILE_LOCK.lock();
-    let Some(mut c) = load(app, id) else { return };
-    let last = c["events"].as_array().and_then(|a| a.last()).and_then(|e| e["seq"].as_u64()).unwrap_or(0);
-    let read = seq.min(last).max(c["read_seq"].as_u64().unwrap_or(0));
-    if c["read_seq"].as_u64() != Some(read) {
-        c["read_seq"] = json!(read);
-        save(app, &c);
+    let Some(m) = load_meta(app, id) else { return };
+    let read = seq.min(m["event_count"].as_u64().unwrap_or(0)).max(m["read_seq"].as_u64().unwrap_or(0));
+    if m["read_seq"].as_u64() != Some(read) {
+        update_meta(app, id, false, |m| {
+            let r = read.max(m["read_seq"].as_u64().unwrap_or(0));
+            m["read_seq"] = json!(r);
+        });
     }
 }
 
@@ -125,7 +286,10 @@ pub fn delete(app: &App, id: &str) {
 fn delete_one(app: &App, id: &str) {
     cancel(id);
     ai::attachments::forget(app, id);
-    if let Some(p) = path(app, id) {
+    if let Some(p) = folder(app, id) {
+        let _ = std::fs::remove_dir_all(p);
+    }
+    if let Some(p) = legacy(app, id) {
         let _ = std::fs::remove_file(p);
     }
 }
@@ -209,18 +373,31 @@ pub fn usage_tree(app: &App, user: i64, id: &str) -> Value {
 }
 
 fn push_event(c: &mut Value, kind: &str, text: &str, data: Value) {
-    let seq = c["events"].as_array().map(|a| a.len()).unwrap_or(0) as u64 + 1;
+    let seq = c["events"].as_array().and_then(|a| a.iter().filter_map(|e| e["seq"].as_u64()).max()).unwrap_or(0) + 1;
     if let Some(a) = c["events"].as_array_mut() {
         a.push(json!({"seq": seq, "kind": kind, "text": text, "data": data, "time": ai::now()}));
     }
 }
 
 pub fn event(app: &App, id: &str, kind: &str, text: &str, data: Value) {
-    let mut user = 0;
-    update(app, id, |c| {
-        user = c["user"].as_i64().unwrap_or(0);
-        push_event(c, kind, text, data)
-    });
+    // Appended to the transcript; only the header is rewritten.
+    let user = update_meta(app, id, true, |m| {
+        let seq = m["event_count"].as_u64().unwrap_or(0) + 1;
+        let e = json!({"seq": seq, "kind": kind, "text": text, "data": data, "time": ai::now()});
+        if let Some(f) = folder(app, m["id"].as_str().unwrap_or("")) {
+            if append_event(&f, &e).is_ok() {
+                m["event_count"] = json!(seq);
+                if NOTABLE.contains(&kind) {
+                    let mut n = m["notable"].as_array().cloned().unwrap_or_default();
+                    n.push(json!([seq, kind]));
+                    let skip = n.len().saturating_sub(NOTABLE_KEPT);
+                    m["notable"] = json!(n[skip..].to_vec());
+                }
+            }
+        }
+        m["user"].as_i64().unwrap_or(0)
+    })
+    .unwrap_or(0);
     poke(user, id);
 }
 
@@ -255,7 +432,7 @@ pub fn recover_interrupted(app: &App) {
     let Ok(rd) = std::fs::read_dir(dir(app)) else { return };
     for e in rd.flatten() {
         let id = e.path().file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let stuck = load(app, &id).is_some_and(|c| c["status"] == "running") && !is_running(&id);
+        let stuck = load_meta(app, &id).is_some_and(|c| c["status"] == "running") && !is_running(&id);
         if stuck {
             update(app, &id, |c| {
                 c["status"] = json!("idle");
@@ -731,7 +908,7 @@ fn compact_if_needed(app: &App, id: &str, p: &ai::Provider, model: &str) -> Resu
 /// What the agent is doing right now (“Thinking…”, “Running write_file…”), shown live in the
 /// chat. A teammate's activity also shows in the chat that asked it.
 pub fn set_activity(app: &App, id: &str, text: &str) {
-    let parent = update(app, id, |c| {
+    let parent = update_meta(app, id, true, |c| {
         c["activity"] = json!(text);
         c["activity_at"] = json!(ai::now());
         (c["parent"].as_str().unwrap_or("").to_string(), c["agent_name"].as_str().unwrap_or("").to_string())
@@ -776,14 +953,14 @@ impl<'a> Draft<'a> {
                 let tail: String = t.chars().rev().take(160).collect::<Vec<_>>().into_iter().rev().collect();
                 format!("Thinking: {}{tail}", if t.chars().count() > 160 { "…" } else { "" })
             };
-            update(self.app, self.id, |c| c["draft"] = json!(text));
+            update_meta(self.app, self.id, true, |c| c["draft"] = json!(text));
             set_activity(self.app, self.id, &activity);
         }
     }
     fn clear(&mut self) {
         self.text.clear();
         self.thinking.clear();
-        update(self.app, self.id, |c| c["draft"] = json!(""));
+        update_meta(self.app, self.id, true, |c| c["draft"] = json!(""));
     }
 }
 
@@ -834,7 +1011,7 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
         }
         let msgs = load(app, id).and_then(|c| c["messages"].as_array().cloned()).unwrap_or_default();
         let msgs = ai::attachments::expand(app, id, msgs, false);
-        let msgs = ai::attachments::prune_screenshots(msgs);
+        let msgs = ai::attachments::prune_old_results(ai::attachments::prune_screenshots(msgs));
         set_activity(app, id, &format!("Thinking… ({})", if agent.model.is_empty() { p.name.as_str() } else { agent.model.as_str() }));
         let mut draft = Draft::new(app, id);
         let mut model_used = if agent.model.is_empty() { p.name.clone() } else { agent.model.clone() };
@@ -1261,4 +1438,53 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
         return Err(format!("{label} exited with {status}. {}", stderr.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" ")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    #[test]
+    fn chunks_append_page_and_convert() {
+        let root = std::env::temp_dir().join(format!("rp-chat-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut cfg = crate::config::Config::load_or_create(&root).unwrap();
+        cfg.database_url = "sqlite://rp-content/database.sqlite".into();
+        let app = crate::app::App::new(cfg).unwrap();
+        let app: &App = &app;
+        // A new chat, then events appended one by one (the header is all that is rewritten).
+        save(app, &json!({"id": "tstore1", "user": 1, "title": "T", "status": "idle", "messages": [], "events": [], "notes": [], "read_seq": 0}));
+        for i in 0..450 {
+            event(app, "tstore1", if i % 3 == 0 { "assistant" } else { "status" }, &format!("e{i}"), json!({}));
+        }
+        // A whole-chat update in between (as the agent loop does) keeps seqs going.
+        note(app, "tstore1", "status", "approved", json!({}));
+        event(app, "tstore1", "question", "q?", json!({}));
+        let m = load_meta(app, "tstore1").unwrap();
+        assert_eq!(m["event_count"], 452);
+        assert!(m.get("events").is_none());
+        let c = load(app, "tstore1").unwrap();
+        let seqs: Vec<u64> = c["events"].as_array().unwrap().iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+        assert_eq!(seqs, (1..=452).collect::<Vec<_>>());
+        assert_eq!(c["notes"][0], "approved");
+        assert_eq!(events_between(app, "tstore1", 199, 202).len(), 3);
+        assert_eq!(events_between(app, "tstore1", 451, u64::MAX).len(), 2);
+        let (n, q) = unread(&m);
+        assert!(n > 0 && q);
+        mark_read(app, "tstore1", u64::MAX);
+        assert_eq!(unread(&load_meta(app, "tstore1").unwrap()), (0, false));
+        // An old single-file chat is read as is and converted when it changes.
+        let old = json!({"id": "tstore2", "user": 1, "title": "Old", "status": "idle", "messages": [{"role": "user", "text": "hi"}], "events": [{"seq": 1, "kind": "user", "text": "hi"}, {"seq": 2, "kind": "assistant", "text": "yo"}], "read_seq": 1});
+        std::fs::write(dir(app).join("tstore2.json"), old.to_string()).unwrap();
+        assert_eq!(unread(&load_meta(app, "tstore2").unwrap()), (1, false));
+        event(app, "tstore2", "user", "again", json!({}));
+        assert!(!dir(app).join("tstore2.json").exists());
+        let c2 = load(app, "tstore2").unwrap();
+        assert_eq!(c2["events"].as_array().unwrap().len(), 3);
+        assert_eq!(c2["messages"][0]["text"], "hi");
+        delete_one(app, "tstore2");
+        assert!(load_meta(app, "tstore2").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

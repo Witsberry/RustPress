@@ -975,7 +975,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             if !reviewers.is_empty() && !rc.conversation.is_empty() {
                 // A review counts only if it happened after the project's last edit.
                 let edited = crate::housekeeping::newest(&d).duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs() as i64).unwrap_or(0);
-                let reviews = crate::ai::agent::load(app, &rc.conversation).and_then(|c| c["reviews"].as_object().cloned()).unwrap_or_default();
+                let reviews = crate::ai::agent::load_meta(app, &rc.conversation).and_then(|c| c["reviews"].as_object().cloned()).unwrap_or_default();
                 let missing: Vec<String> = reviewers.iter().filter(|r| reviews.get(&r.id).and_then(|t| t.as_i64()).is_none_or(|at| at < edited)).map(|r| r.name.clone()).collect();
                 if !missing.is_empty() {
                     return Err(format!("Before proposing, ask_agent {} to review project “{project}” as it is now (files changed since any earlier review), fix what they report, then propose again.", missing.join(" and ")));
@@ -1086,7 +1086,7 @@ SEO is built in: `{{ wp_head }}` prints the description, robots, canonical, Open
   reply_to, reply_to_id, must_log_in, login_url, logout_url, user_name, require_name_email, action}
 - show_sidebar; sidebar {recent_posts, recent_comments, archives, categories, extra}
 - Escaping: {{ x }} escapes once and leaves existing entities (&amp; &#39;) as they are, so titles and names never show entity text; never add |e or escape again yourself. Write plain characters (’ ' & —) in templates and theme-options.json, never entities.
-- Required hooks output (print with |safe): wp_head in <head>; admin_bar and wp_body_open right after <body>; wp_footer before </body>.
+- Required hooks output (print with |safe): wp_head in <head>; admin_bar and wp_body_open right after <body> (the toolbar is fixed at the top and the page starts below it; a sticky or fixed header uses top: var(--wp-admin--admin-bar--height, 0px) so it sits below the toolbar for signed-in users); wp_footer before </body>.
 Filters: |date("F j, Y") on MySQL dates, |excerpt(30).
 
 Start from the Tailwind starter (create_project kind=theme): tailwind.css (tokens in @theme, compiled to assets/build.css,

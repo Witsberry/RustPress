@@ -70,6 +70,8 @@ Links to the site's own pages, posts, categories or media are never typed addres
 - One compiled stylesheet; keep it small (no unused component libraries).
 
 ## Accessible on every device (WCAG 2.2 AA, load the accessibility skill)
+- Sticky or fixed headers and bars pinned to the top use
+  `top: var(--wp-admin--admin-bar--height, 0px)`, so signed-in users' toolbar never covers them.
 - Mobile first; check 360, 768, 1024, 1440 wide and at 200% zoom: no horizontal scroll, nothing cut off.
   Look at each with screenshot_preview, not only the HTML.
 - When one layout can't serve every size without compromise (wide tables, mega menus, filters,

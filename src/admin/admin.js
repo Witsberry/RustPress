@@ -786,7 +786,8 @@ document.addEventListener('alpine:init', () => {
   }
   // ---- WebSocket (Pusher protocol 7), with reconnect and a polling fallback.
   var ws = null, live = false, retry = 1000, pollTimer = null;
-  function poll() { clearTimeout(pollTimer); var before = Number(count.textContent) || 0; api('rp/v1/notifications').then(function (d) { setCount(d.unread || 0); badges({ pending_changes: d.pending_changes }); if ((d.unread || 0) > before && d.notifications && d.notifications[0] && !d.notifications[0].read) toast(d.notifications[0]); items = d.notifications || items; }).catch(function () {}); pollTimer = setTimeout(poll, live ? 60000 : 20000); }
+  var polled = false; // the first fetch only fills the bell; later ones toast what's new
+  function poll() { clearTimeout(pollTimer); var before = Number(count.textContent) || 0; api('rp/v1/notifications').then(function (d) { setCount(d.unread || 0); badges({ pending_changes: d.pending_changes }); if (polled && (d.unread || 0) > before && d.notifications && d.notifications[0] && !d.notifications[0].read) toast(d.notifications[0]); items = d.notifications || items; polled = true; draw(); }).catch(function () {}); pollTimer = setTimeout(poll, live ? 60000 : 20000); }
   function connect() {
     if (!cfg.ws || !window.WebSocket || !cfg.uid) return;
     try { ws = new WebSocket(cfg.ws.replace(/^http/, 'ws') + '?protocol=7&client=rp-admin&version=1'); } catch (_) { return; }
@@ -799,10 +800,10 @@ document.addEventListener('alpine:init', () => {
         pinger = setInterval(function () { try { ws.send(JSON.stringify({ event: 'pusher:ping', data: {} })); } catch (_) {} }, 50000);
         fetch(cfg.restRoot + 'rp/v1/realtime/auth', { method: 'POST', credentials: 'same-origin', headers: { 'X-RP-Nonce': cfg.restNonce, 'Content-Type': 'application/json' }, body: JSON.stringify({ app: 'rp-admin', socket_id: d.socket_id, channel_name: channel }) })
           .then(function (r) { return r.json(); }).then(function (a) { if (a.auth) ws.send(JSON.stringify({ event: 'pusher:subscribe', data: { channel: channel, auth: a.auth } })); });
-      } else if (f.event === 'pusher_internal:subscription_succeeded') { live = true; poll(); }
+      } else if (f.event === 'pusher_internal:subscription_succeeded') { live = true; clearTimeout(pollTimer); pollTimer = setTimeout(poll, 60000); }
       else if (f.channel === channel) onEvent(f.event, d || {});
     };
     ws.onclose = function () { live = false; clearInterval(pinger); poll(); setTimeout(connect, retry); retry = Math.min(retry * 2, 60000); };
   }
-  load(); poll(); connect();
+  poll(); connect();
 })();

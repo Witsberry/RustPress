@@ -580,7 +580,7 @@ fn admin_bar(app: &App, edit: Option<(i64, &str)>) -> String {
     };
     let edit_link = format!("{edit_link}{extra_links}");
     format!(
-        r#"<style>#wpadminbar{{position:sticky;top:0;z-index:99999;display:flex;align-items:center;justify-content:space-between;gap:12px;height:32px;padding:0 12px;background:#1d2327;color:#f0f0f1;font:13px/32px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow-x:auto;white-space:nowrap}}#wpadminbar a{{color:#f0f0f1;text-decoration:none;margin-right:16px;display:inline-flex;align-items:center;gap:5px}}#wpadminbar a:hover{{color:#72aee6}}</style><div id="wpadminbar" role="navigation" aria-label="Toolbar"><div><a href="{dash}" title="RustPress" style="margin-right:10px">{logo}</a><a href="{dash}">{i_home}{site}</a><a href="{new}">{i_plus}New</a>{edit_link}</div><div><a href="{profile}">Howdy, {name}</a><a href="{logout}">Log Out</a></div></div>"#,
+        r#"<style>:root{{--wp-admin--admin-bar--height:32px}}html{{margin-top:32px!important;scroll-padding-top:32px}}#wpadminbar{{position:fixed;top:0;left:0;right:0;z-index:99999;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:12px;height:32px;padding:0 12px;background:#1d2327;color:#f0f0f1;font:13px/32px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow-x:auto;white-space:nowrap}}#wpadminbar a{{color:#f0f0f1;text-decoration:none;margin-right:16px;display:inline-flex;align-items:center;gap:5px}}#wpadminbar a:hover{{color:#72aee6}}</style>{script}<div id="wpadminbar" role="navigation" aria-label="Toolbar"><div><a href="{dash}" title="RustPress" style="margin-right:10px">{logo}</a><a href="{dash}">{i_home}{site}</a><a href="{new}">{i_plus}New</a>{edit_link}</div><div><a href="{profile}">Howdy, {name}</a><a href="{logout}">Log Out</a></div></div>"#,
         dash = esc_attr(&app.admin_url("")),
         i_home = crate::admin::svg("home", 14),
         logo = crate::brand::logo_img(18),
@@ -590,8 +590,24 @@ fn admin_bar(app: &App, edit: Option<(i64, &str)>) -> String {
         profile = esc_attr(&app.admin_url("profile.php")),
         name = esc_html(&u.display_name),
         logout = esc_attr(&logout),
+        script = ADMIN_BAR_JS,
     )
 }
+
+/// The toolbar sits above the page (the page starts below it). Headers and bars a theme pins to
+/// the top with `position: fixed` or `sticky` would sit under it: they are moved down by its
+/// height, now and whenever classes change (headers that stick on scroll). Themes can do this
+/// themselves with `top: var(--wp-admin--admin-bar--height, 0px)`; those are left alone.
+const ADMIN_BAR_JS: &str = r#"<script>(function(){var H=32,t=null;
+function scan(){t=null;var b=document.getElementById('wpadminbar');if(!b)return;var all=document.body.getElementsByTagName('*');
+for(var i=0;i<all.length;i++){var el=all[i];if(el===b||b.contains(el))continue;var cs=getComputedStyle(el);
+if(cs.position!=='fixed'&&cs.position!=='sticky')continue;if(cs.top==='auto'||cs.display==='none')continue;var top=parseFloat(cs.top);if(!(top<H))continue;
+if(cs.position==='fixed'&&el.getBoundingClientRect().top>=H)continue;
+el.style.setProperty('top',(top+H)+'px');if(parseFloat(getComputedStyle(el).top)<H)el.style.setProperty('top',(top+H)+'px','important');}}
+function later(){if(!t)t=setTimeout(scan,150);}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',scan);else scan();
+addEventListener('load',later);addEventListener('resize',later);
+new MutationObserver(later).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class']});})();</script>"#;
 
 /// Run the template hierarchy and render the page.
 pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), String> {

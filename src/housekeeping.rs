@@ -137,7 +137,7 @@ pub fn run(app: &App, dry: bool) -> Report {
             if crate::ai::agent::is_running(&id) {
                 continue;
             }
-            if crate::ai::agent::load(app, &id).is_none() || older_than(&p, 7) {
+            if crate::ai::agent::load_meta(app, &id).is_none() || older_than(&p, 7) {
                 n.0 += 1;
                 n.1 += remove(&p, dry);
             }

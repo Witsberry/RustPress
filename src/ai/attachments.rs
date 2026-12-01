@@ -104,6 +104,27 @@ const SCREENSHOTS_KEPT: usize = 2;
 /// page, so only the most recent few are worth their tokens. In the messages we send the model,
 /// strip the image from older screenshot results and leave a line of text in its place — the agent
 /// can always shoot again. The stored conversation keeps every image; this only shapes one request.
+/// Large tool results from before the last two owner messages are cut to their start when sent
+/// to the model (the stored history keeps them). The agent has used them already; re-reading a
+/// file costs less than carrying it on every later step. The cut moves only when the owner
+/// writes, so prompt caches keep hitting within a turn.
+pub fn prune_old_results(mut msgs: Vec<Value>) -> Vec<Value> {
+    const KEEP: usize = 800;
+    const OVER: usize = 2000;
+    let owner: Vec<usize> = msgs.iter().enumerate().filter(|(_, m)| m["role"] == "user").map(|(i, _)| i).collect();
+    let Some(&boundary) = owner.len().checked_sub(2).and_then(|i| owner.get(i)) else { return msgs };
+    for m in msgs[..boundary].iter_mut().filter(|m| m["role"] == "tool") {
+        for r in m["results"].as_array_mut().into_iter().flatten() {
+            let text = r["content"].as_str().unwrap_or("");
+            if text.chars().count() > OVER {
+                let head: String = text.chars().take(KEEP).collect();
+                r["content"] = json!(format!("{head}\n…[Older result shortened to save tokens ({} characters). Call the tool again if you need it in full.]", text.chars().count()));
+            }
+        }
+    }
+    msgs
+}
+
 pub fn prune_screenshots(mut msgs: Vec<Value>) -> Vec<Value> {
     // Where every screenshot image sits (message index, result index), oldest first.
     let mut spots = Vec::new();
@@ -210,6 +231,17 @@ mod prune_tests {
 
     fn shot(n: &str) -> serde_json::Value {
         json!({"role": "tool", "results": [{"id": n, "name": "screenshot_preview", "content": format!("Screenshot {n}"), "is_error": false, "image": {"mime": "image/jpeg", "data": "AAAA"}}]})
+    }
+
+    #[test]
+    fn old_results_shortened() {
+        let big = "x".repeat(5000);
+        let tool = |t: &str| json!({"role": "tool", "results": [{"id": "1", "name": "read_file", "content": t, "is_error": false}]});
+        let msgs = vec![json!({"role": "user", "text": "a"}), tool(&big), json!({"role": "user", "text": "b"}), tool(&big), json!({"role": "user", "text": "c"}), tool(&big)];
+        let out = super::prune_old_results(msgs);
+        assert!(out[1]["results"][0]["content"].as_str().unwrap().len() < 1000);
+        assert_eq!(out[3]["results"][0]["content"].as_str().unwrap().len(), 5000);
+        assert_eq!(out[5]["results"][0]["content"].as_str().unwrap().len(), 5000);
     }
 
     #[test]

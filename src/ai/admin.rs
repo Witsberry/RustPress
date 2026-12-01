@@ -107,6 +107,7 @@ const CSS: &str = r#"
 .rp-chat main{position:relative}
 .rp-drop{position:absolute;inset:0;background:rgba(34,113,177,.08);border:2px dashed #2271b1;border-radius:10px;display:none;align-items:center;justify-content:center;font-size:16px;color:#2271b1;font-weight:600;z-index:4;pointer-events:none}
 .rp-chat.dragging .rp-drop{display:flex}
+.rp-more{text-align:center;margin:4px 0 14px}
 .rp-jump{position:absolute;right:18px;bottom:96px;z-index:3;border:1px solid var(--ai-line);background:#fff;border-radius:999px;width:38px;height:38px;box-shadow:0 2px 8px rgba(0,0,0,.15);cursor:pointer;color:#1d2327}
 /* header */
 .rp-chat header .acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
@@ -233,7 +234,8 @@ function markRead(){{if(!cur||document.hidden||seq<=readSent)return;readSent=seq
 document.addEventListener('visibilitychange',()=>{{if(!document.hidden){{markRead();loadList();}}}});
 window.addEventListener('focus',markRead);
 (function refresh(){{setTimeout(()=>{{loadList().then(refresh);}},document.hidden?30000:5000);}})();
-function add(html){{const log=$('rp-log');const w=log.querySelector('.welcome');if(w)w.remove();const t=log.querySelector('.typing');log.insertAdjacentHTML('beforeend',html);if(t)log.appendChild(t);log.scrollTop=log.scrollHeight;}}
+let sink=null,older=false,first=0,pinned=true;
+function add(html){{if(sink){{sink.insertAdjacentHTML('beforeend',html);return;}}const log=$('rp-log');const w=log.querySelector('.welcome');if(w)w.remove();const t=log.querySelector('.typing');log.insertAdjacentHTML('beforeend',html);if(t)log.appendChild(t);log.scrollTop=log.scrollHeight;}}
 function summarize(name,a){{a=a||{{}};const k=a.path?(a.project?a.project+' ':'')+a.path:(a.project||a.slug||a.title||a.id||a.topic||a.import||'');return esc(name)+(k?' <span>'+esc(k)+'</span>':'');}}
 // Browser notifications when this tab is in the background.
 let unread=0;const baseTitle=document.title;
@@ -246,12 +248,12 @@ function fitChat(){{const el=$('rp-chat');if(!matchMedia('(max-width:782px)').ma
 window.addEventListener('resize',fitChat);if(window.visualViewport)visualViewport.addEventListener('resize',fitChat);setTimeout(fitChat,0);
 let live=false;
 function render(e){{const d=e.data||{{}};
- if(live){{if(e.kind==='question')ping('An agent has a question',e.text);else if(e.kind==='change')ping('Approval needed',e.text);else if(e.kind==='error')ping('Agent error',e.text);}}
+ if(live&&!older){{if(e.kind==='question')ping('An agent has a question',e.text);else if(e.kind==='change')ping('Approval needed',e.text);else if(e.kind==='error')ping('Agent error',e.text);}}
  if(e.kind==='user')add('<div class="msg user">'+esc(e.text)+((d.attachments||[]).length?'<div style="font-size:12px;opacity:.85;margin-top:4px">📎 '+d.attachments.map(esc).join(', ')+'</div>':'')+'</div>');
  else if(e.kind==='assistant')add('<div class="msg assistant">'+md(e.text)+'</div>');
  else if(e.kind==='tool_call'){{calls[d.id]=e.text;add('<div class="step" id="call-'+esc(d.id)+'"><span class="st"></span><code>'+summarize(e.text,d.args)+'</code></div>');}}
  else if(e.kind==='tool_result'){{const el=document.getElementById('call-'+d.id);if(el){{el.querySelector('.st').className='st '+(d.ok?'ok':'err');if(d.preview)el.insertAdjacentHTML('beforeend','<details><summary>'+(d.ok?'result':'error')+'</summary><pre>'+esc(d.preview)+'</pre></details>');}}}}
- else if(e.kind==='change'){{const id=d.change;const ex=document.getElementById('chg-'+id);if(ex){{ex.querySelector('.state').innerHTML=badge(d.status);if(d.status!=='pending')ex.querySelectorAll('[data-act]').forEach(b=>b.remove());if(d.status==='applied'&&d.rollback!==false&&!ex.querySelector('[data-rb]'))ex.querySelector('.row').insertAdjacentHTML('beforeend','<button class="button" type="button" data-rb="'+esc(id)+'">Roll back</button>');}}
+ else if(e.kind==='change'){{const id=d.change;const ex=document.getElementById('chg-'+id);if(ex&&older)return;if(ex){{ex.querySelector('.state').innerHTML=badge(d.status);if(d.status!=='pending')ex.querySelectorAll('[data-act]').forEach(b=>b.remove());if(d.status==='applied'&&d.rollback!==false&&!ex.querySelector('[data-rb]'))ex.querySelector('.row').insertAdjacentHTML('beforeend','<button class="button" type="button" data-rb="'+esc(id)+'">Roll back</button>');}}
   else add('<div class="change" id="chg-'+esc(id)+'"><div class="t">Needs your approval: '+esc(e.text)+'</div><div class="row"><span class="state">'+badge(d.status||'pending')+'</span>'+(d.status==='pending'||!d.status?'<button class="button button-primary" type="button" data-act="review" data-id="'+esc(id)+'">Review &amp; approve</button><button class="button" type="button" data-act="reject" data-id="'+esc(id)+'">Reject</button>':'')+'</div></div>');}}
  else if(e.kind==='question'&&(d.questions||[]).length){{const qs=d.questions.map((q,i)=>'<fieldset class="rp-q" data-q="'+esc(q.question)+'" style="border:0;padding:0;margin:0 0 10px"><legend style="font-weight:600;margin-bottom:4px">'+(i+1)+'. '+esc(q.question)+'</legend>'+((q.options||[]).length?(q.options||[]).map(o=>'<label style="display:block;margin:2px 0"><input type="radio" name="q'+e.seq+'_'+i+'" value="'+esc(o.label)+'"'+(o.recommended?' checked':'')+'> '+esc(o.label)+(o.recommended?' <span class="chip ok">recommended</span>':'')+(o.description?'<div style="color:#646970;font-size:12px;margin-left:22px">'+esc(o.description)+'</div>':'')+'</label>').join('')+'<input type="text" class="rp-other" placeholder="Or your own answer" style="width:100%;margin-top:4px">':'<textarea class="rp-other" rows="2" style="width:100%"></textarea>')+'</fieldset>').join('');add('<form class="change rp-brief" onsubmit="return false"><div class="t">'+esc(e.text)+'</div>'+qs+'<button type="button" class="button button-primary rp-brief-send">Send answers</button></form>');}}
  else if(e.kind==='question'){{const opts=(d.options||[]).length===0?'<div style="color:#646970">Type your answer below.</div>':(d.options||[]).map(o=>'<button type="button" class="button'+(o.recommended?' button-primary':'')+'" data-answer="'+esc(o.label)+'">'+esc(o.label)+(o.recommended?' · Recommended':'')+'</button>'+(o.description?'<div style="color:#646970;font-size:12px;margin:2px 0 6px">'+esc(o.description)+'</div>':'')).join('');add('<div class="change"><div class="t">'+esc(e.text)+'</div><div style="display:grid;gap:4px;justify-items:start">'+opts+'</div><div style="color:#646970;font-size:12px">Or type your own answer below.</div></div>');}}
@@ -275,7 +277,17 @@ function usageView(u){{const tot=Math.max(1,u.input+u.cached+u.output);const pct
  +(u.chats>1?'<h3>By chat ('+u.chats+', this one and its teammate chats)</h3><div style="overflow-x:auto"><table><tbody>'+chats+'</tbody></table></div>':'')
  +'<p style="color:#646970">Check your provider\'s price per million tokens for each model: output usually costs several times input, cached input much less. Daily limits are under AI › Agents › Settings.</p></div>';}}
 async function poll(){{if(!cur)return;clearTimeout(timer);try{{const c=await api('conversations/'+cur+'?after='+seq);live=true;if(running&&!c.running)ping('Agent finished',(c.title||'')+' — '+((c.events||[]).filter(e=>e.kind==='assistant').map(e=>e.text).pop()||'Done.'));(c.events||[]).forEach(e=>{{if(e.kind==='assistant'){{const dr=$('rp-log').querySelector('.draft');if(dr)dr.remove();}}render(e);seq=Math.max(seq,e.seq);}});showDraft(c.running?c.draft:'');setRunning(c.running,c.activity);markRead();if(wasRunning&&!c.running)usage();wasRunning=c.running;if(!c.running&&c.status!=='running')loadList();}}catch(err){{}}timer=setTimeout(poll,running?500:6000);}}
-async function open(id){{cur=id;seq=0;readSent=0;live=false;$('rp-log').innerHTML='';const c=await api('conversations/'+id);$('rp-title').innerHTML=(c.parent&&c.parent_title?'<a href="#" data-open="'+esc(c.parent)+'" style="font-weight:400;color:#646970;text-decoration:none">'+esc(c.parent_title)+'</a> <span style="color:#a7aaad">›</span> ':'')+esc(String(c.title||'').replace(/^↳\s*/,''));$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;$('rp-tokens').hidden=true;usage();history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{render(e);seq=Math.max(seq,e.seq);}});setRunning(c.running);markRead();loadList();poll();}}
+async function open(id){{cur=id;seq=0;readSent=0;live=false;$('rp-log').innerHTML='';const c=await api('conversations/'+id);$('rp-title').innerHTML=(c.parent&&c.parent_title?'<a href="#" data-open="'+esc(c.parent)+'" style="font-weight:400;color:#646970;text-decoration:none">'+esc(c.parent_title)+'</a> <span style="color:#a7aaad">›</span> ':'')+esc(String(c.title||'').replace(/^↳\s*/,''));$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;$('rp-tokens').hidden=true;usage();history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{render(e);seq=Math.max(seq,e.seq);}});first=(c.events&&c.events[0])?c.events[0].seq:0;moreBtn(c.more);toBottom();setRunning(c.running);markRead();loadList();poll();}}
+// Long chats open at their latest turns, scrolled to the bottom; earlier ones load on request
+// above what's on screen, without moving it.
+function toBottom(){{pinned=true;const l=$('rp-log');const go=()=>{{l.scrollTop=l.scrollHeight;}};go();requestAnimationFrame(go);setTimeout(go,250);setTimeout(go,800);}}
+function moreBtn(on){{const log=$('rp-log');let b=log.querySelector('.rp-more');if(!on){{if(b)b.remove();return;}}if(!b){{log.insertAdjacentHTML('afterbegin','<div class="rp-more"><button type="button" class="button">Load earlier messages</button></div>');b=log.querySelector('.rp-more');b.querySelector('button').onclick=loadOlder;}}}}
+async function loadOlder(){{if(!cur||!first)return;const id=cur,log=$('rp-log'),wrap=log.querySelector('.rp-more'),btn=wrap&&wrap.querySelector('button');if(btn){{btn.disabled=true;btn.textContent='Loading…';}}
+ let c;try{{c=await api('conversations/'+id+'?before='+first);}}catch(err){{if(btn){{btn.disabled=false;btn.textContent='Load earlier messages';}}return;}}if(id!==cur)return;
+ const fromBottom=log.scrollHeight-log.scrollTop;const holder=document.createElement('div');wrap.after(holder);sink=holder;older=true;
+ try{{(c.events||[]).forEach(render);}}finally{{sink=null;older=false;}}
+ holder.replaceWith(...holder.childNodes);log.scrollTop=log.scrollHeight-fromBottom;
+ if(c.events&&c.events[0])first=c.events[0].seq;if(btn){{btn.disabled=false;btn.textContent='Load earlier messages';}}moreBtn(c.more);}}
 // Pushed by the live admin connection when a chat changes.
 window.rpChatPoke=id=>{{if(id===cur)poll();loadList();}};
 async function newChat(){{const c=await api('conversations',{{method:'POST',json:{{agent:$('rp-agent').value}}}});await open(c.id);$('rp-text').focus();}}
@@ -329,7 +341,10 @@ chatEl.addEventListener('drop',e=>{{dragN=0;chatEl.classList.remove('dragging');
 // The message box grows with its text.
 const grow=()=>{{const t=$('rp-text');t.style.height='auto';t.style.height=Math.min(t.scrollHeight,window.innerHeight*0.4)+'px';}};$('rp-text').addEventListener('input',grow);
 // Jump to the latest message when scrolled up.
-$('rp-log').addEventListener('scroll',()=>{{const l=$('rp-log');$('rp-jump').hidden=l.scrollHeight-l.scrollTop-l.clientHeight<160;}});
+// Pinned to the latest message until the owner scrolls up; a resize (window, phone keyboard,
+// the panel appearing) keeps it pinned.
+$('rp-log').addEventListener('scroll',()=>{{const l=$('rp-log');const gap=l.scrollHeight-l.scrollTop-l.clientHeight;$('rp-jump').hidden=gap<160;pinned=gap<40;}});
+if(window.ResizeObserver)new ResizeObserver(()=>{{if(pinned){{const l=$('rp-log');l.scrollTop=l.scrollHeight;}}}}).observe($('rp-log'));
 $('rp-jump').onclick=()=>{{const l=$('rp-log');l.scrollTo({{top:l.scrollHeight,behavior:'smooth'}});}};
 $('rp-tokens').onclick=async()=>{{await usage();if(!usageData)return;$('rp-m-title').textContent='Token use';$('rp-m-body').innerHTML=usageView(usageData);$('rp-modal').hidden=false;}};
 $('rp-readall').onclick=async()=>{{if(!cur)return;try{{await api('conversations/'+cur+'/read_all',{{method:'POST'}});}}catch(_){{}}loadList();}};

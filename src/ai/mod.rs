@@ -68,6 +68,41 @@ pub fn new_id(prefix: &str) -> String {
 }
 
 /// Write a file atomically (temp file + rename), creating folders as needed.
+type SummaryCache = std::collections::HashMap<std::path::PathBuf, (std::time::SystemTime, u64, Value)>;
+static SUMMARIES: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<(std::path::PathBuf, usize), SummaryCache>>> = std::sync::LazyLock::new(Default::default);
+
+/// Every JSON file in `dir`, reduced by `summarise`, parsed again only when the file changed
+/// (modified time or size). Chats and changes can grow to megabytes of tool output; the lists,
+/// badges and counts read on every admin page only need a few fields of each.
+pub fn summaries(dir: &std::path::Path, summarise: fn(&Value) -> Value) -> Vec<Value> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut all = SUMMARIES.lock();
+    let cache = all.entry((dir.to_path_buf(), summarise as usize)).or_default();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        // A file, or a folder whose header is chat.json (chats stored in chunks).
+        let p = if e.file_type().is_ok_and(|t| t.is_dir()) { e.path().join("chat.json") } else { e.path() };
+        if p.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&p) else { continue };
+        let stamp = (meta.modified().unwrap_or(std::time::UNIX_EPOCH), meta.len());
+        seen.insert(p.clone());
+        match cache.get(&p) {
+            Some((t, len, v)) if (*t, *len) == stamp => out.push(v.clone()),
+            _ => {
+                let Some(v) = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { continue };
+                let s = summarise(&v);
+                cache.insert(p, (stamp.0, stamp.1, s.clone()));
+                out.push(s);
+            }
+        }
+    }
+    cache.retain(|p, _| seen.contains(p));
+    out
+}
+
 pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
     // Any file written through here may be a template (editors, installs): recompile them.
     if path.extension().is_some_and(|e| e == "html") {

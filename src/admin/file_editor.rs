@@ -37,6 +37,7 @@ fn validate(app: &crate::app::App, path: &Path, text: &str, kind: &str) -> Resul
     match ext.as_str() {
         "php" => tmp_check(&["-l"], &crate::plugins::process::php(), ".php"),
         "js" | "mjs" => tmp_check(&["--check"], "node", ".js"),
+        "py" => tmp_check(&["-c", "import ast,sys\ntry:\n ast.parse(open(sys.argv[1],encoding='utf-8').read())\nexcept SyntaxError as e:\n print(f'{e.msg} on line {e.lineno}');sys.exit(1)"], "python3", ".py"),
         "json" => serde_json::from_str::<serde_json::Value>(text).map(|_| ()).map_err(|e| format!("Invalid JSON: {e}")),
         "html" if kind == "theme" => {
             let mut env = minijinja::Environment::new();
@@ -48,6 +49,13 @@ fn validate(app: &crate::app::App, path: &Path, text: &str, kind: &str) -> Resul
         }
         _ => Ok(()),
     }
+}
+
+/// The line an error message points at (PHP, Node, JSON, templates, Python).
+fn error_line(msg: &str) -> Option<usize> {
+    static LINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\bline (\d+)|\.(?:js|mjs):(\d+)|<string>:(\d+)").unwrap());
+    let c = LINE.captures(msg)?;
+    (1..=3).find_map(|i| c.get(i)).and_then(|m| m.as_str().parse().ok())
 }
 
 struct Target {
@@ -185,6 +193,15 @@ pub fn screen(s: &Screen, kind: &str) -> Resp {
             Ok(p) if p.is_file() && workspace::is_text_path(&p) => p,
             _ => return page(s, title, screen_file, &notice("error", "That file can't be edited.")),
         };
+        // Checked as the owner types: the error and its line, so it can be fixed before saving.
+        if s.req.post.str("do") == "check" {
+            let text = s.req.post.str("content").replace("\r\n", "\n");
+            let r = if text.len() > 2_000_000 { Ok(()) } else { validate(app, &path, &text, kind) };
+            return Resp::json(200, &match r {
+                Ok(()) => serde_json::json!({"ok": true}),
+                Err(e) => serde_json::json!({"ok": false, "error": e, "line": error_line(&e)}),
+            });
+        }
         let bdir = backups_dir(app, kind, &t.slug, &file);
         match s.req.post.str("do").as_str() {
             "save" => {
@@ -289,9 +306,9 @@ pub fn screen(s: &Screen, kind: &str) -> Resp {
 .rp-vs-dot{{width:8px;height:8px;border-radius:50%;background:#e2b340;display:none}}.rp-vs.dirty .rp-vs-dot{{display:inline-block}}
 .rp-vs-live{{font-size:11px;padding:1px 7px;border-radius:999px;background:#12391f;color:#7ee2a0;border:1px solid #1f6b3a}}
 .rp-vs-sp{{flex:1}}
-.rp-vs-main{{flex:1;display:grid;grid-template-columns:var(--tree-w) 4px minmax(0,1fr);min-height:0}}
+.rp-vs-main{{flex:1;display:grid;grid-template-columns:var(--tree-w) 4px minmax(0,1fr);grid-template-rows:minmax(0,1fr);min-height:0}}
 .rp-vs.notree .rp-vs-main{{grid-template-columns:0 0 minmax(0,1fr)}}.rp-vs.notree .rp-vs-tree,.rp-vs.notree .rp-vs-resize{{display:none}}
-.rp-vs-tree{{background:#202227;border-right:1px solid #2b2f36;display:flex;flex-direction:column;min-width:0}}
+.rp-vs-tree{{background:#202227;border-right:1px solid #2b2f36;display:flex;flex-direction:column;min-width:0;min-height:0}}
 .rp-vs-tree input{{margin:8px;background:#16171b;color:#e6e8ec;border:1px solid #3a3e47;border-radius:6px;padding:5px 8px;font-size:12px}}
 .rp-vs-tree nav{{overflow:auto;padding:0 4px 12px;flex:1}}
 .rp-vs-tree ul{{list-style:none;margin:0;padding:0 0 0 10px}}.rp-vs-tree nav>ul{{padding-left:0}}
@@ -303,12 +320,22 @@ pub fn screen(s: &Screen, kind: &str) -> Resp {
 .rp-vs-tree .ft{{flex:none;font:600 9px/14px ui-monospace,monospace;width:26px;text-align:center;border-radius:3px;background:#30333a;color:#aab}}
 .ft.php{{color:#a5b4fc}}.ft.js{{color:#fde047}}.ft.css{{color:#7dd3fc}}.ft.html{{color:#fb923c}}.ft.json{{color:#fbbf24}}.ft.md{{color:#93c5fd}}.ft.py{{color:#86efac}}.ft.rs{{color:#fca5a5}}.ft.svg{{color:#f0abfc}}
 .rp-vs-resize{{cursor:col-resize;background:transparent}}.rp-vs-resize:hover,.rp-vs-resize.drag{{background:#4f9cf0}}
-.rp-vs-ed{{min-width:0;display:flex;flex-direction:column}}
-.rp-vs-ed .CodeMirror{{flex:1;height:auto;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}}
-.rp-vs-ed textarea{{flex:1;width:100%;border:0;background:#1e1f24;color:#e6e8ec;font:13px/1.5 ui-monospace,monospace;padding:10px}}
+/* The editor fills its pane and scrolls inside it (it must not grow with the file). */
+/* Scrollbars blend into the dark panes; the thumb stays clearly visible. */
+.rp-vs .CodeMirror-vscrollbar,.rp-vs .CodeMirror-hscrollbar,.rp-vs-tree nav,.rp-vs-ed textarea{{scrollbar-color:#5c6370 transparent;scrollbar-width:thin}}
+.rp-vs ::-webkit-scrollbar{{width:12px;height:12px;background:transparent}}
+.rp-vs ::-webkit-scrollbar-track{{background:transparent}}
+.rp-vs ::-webkit-scrollbar-thumb{{background:#5c6370;border-radius:8px;border:3px solid transparent;background-clip:padding-box}}
+.rp-vs ::-webkit-scrollbar-thumb:hover{{background-color:#8b93a1}}
+.rp-vs ::-webkit-scrollbar-corner,.rp-vs .CodeMirror-scrollbar-filler,.rp-vs .CodeMirror-gutter-filler{{background:#1e1f24}}
+.rp-vs-ed{{min-width:0;min-height:0;position:relative}}
+.rp-vs-ed .CodeMirror{{position:absolute;inset:0;height:auto;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}}
+.rp-vs-ed textarea{{position:absolute;inset:0;box-sizing:border-box;width:100%;height:100%;resize:none;border:0;background:#1e1f24;color:#e6e8ec;font:13px/1.5 ui-monospace,monospace;padding:10px}}
+.rp-err-line{{background:rgba(239,68,68,.22)!important}}
+.rp-vs.haserr .rp-vs-status{{background:#8b1d1d}}#rp-vs-state{{max-width:60vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 .rp-vs-status{{display:flex;gap:14px;align-items:center;padding:3px 10px;background:#2f4a6d;color:#e8eefb;font-size:11.5px;flex-wrap:wrap}}.rp-vs-status .sp{{flex:1}}
 @media(max-width:900px){{
- .rp-vs{{height:calc(100dvh - 120px)}}
+ .rp-vs{{height:calc(100dvh - 160px)}}
  .rp-vs-main,.rp-vs.notree .rp-vs-main{{grid-template-columns:minmax(0,1fr)}}.rp-vs-resize{{display:none!important}}
  .rp-vs-tree{{position:absolute;z-index:5;top:44px;bottom:24px;left:0;width:min(82vw,320px);box-shadow:6px 0 24px rgba(0,0,0,.5);transform:translateX(-105%);transition:transform .18s}}
  .rp-vs.drawer .rp-vs-tree{{transform:none;display:flex}}.rp-vs.notree .rp-vs-tree{{display:flex}}
@@ -355,8 +382,16 @@ document.getElementById('rp-vs-filter').addEventListener('input',function(){{var
  vs.querySelectorAll('.rp-vs-tree li.f').forEach(function(li){{li.hidden=q&&li.dataset.path.toLowerCase().indexOf(q)<0;}});
  vs.querySelectorAll('.rp-vs-tree details').forEach(function(d){{var any=d.querySelector('li.f:not([hidden])');d.parentElement.hidden=q&&!any;if(q&&any)d.open=true;}});}});
 document.getElementById('rp-ed-slug').addEventListener('change',function(){{location.href={picker_url}+encodeURIComponent(this.value);}});
-var dirty=false;function mark(d){{dirty=d;vs.classList.toggle('dirty',d);state.textContent=d?'Unsaved changes':'Saved';}}
-function save(){{if(cm)cm.save();dirty=false;form.submit();}}
+var dirty=false,bad=null,errLine=null,checkT=null,checkN=0,saveBtn=document.getElementById('rp-vs-save');
+function mark(d){{dirty=d;vs.classList.toggle('dirty',d);if(!bad)state.textContent=d?'Unsaved changes':'Saved';if(d)queueCheck();}}
+// Syntax is checked shortly after each change (the same check the save runs): the error shows in
+// the status bar with its line marked, and Save waits until it's fixed.
+function showError(e,line){{bad=e;state.textContent=e?('Error'+(line?' on line '+line:'')+': '+e):(dirty?'Unsaved changes':'Saved');state.title=e||'';vs.classList.toggle('haserr',!!e);saveBtn.disabled=!!e;
+ if(cm){{if(errLine!==null)cm.removeLineClass(errLine,'background','rp-err-line');errLine=null;if(e&&line&&line<=cm.lineCount()){{errLine=line-1;cm.addLineClass(errLine,'background','rp-err-line');}}}}}}
+function queueCheck(){{clearTimeout(checkT);checkT=setTimeout(runCheck,700);}}
+function runCheck(){{var n=++checkN;var fd=new FormData(form);fd.set('do','check');fd.set('content',cm?cm.getValue():ta.value);
+ fetch(location.href,{{method:'POST',body:fd,credentials:'same-origin',headers:{{'X-RP-Ajax':'1'}}}}).then(function(r){{return r.json();}}).then(function(j){{if(n!==checkN)return;showError(j.ok?null:j.error,j.line);}}).catch(function(){{}});}}
+function save(){{if(bad){{state.textContent='Fix the error first: '+bad;if(cm&&errLine!==null){{cm.setCursor(errLine,0);cm.focus();}}return;}}if(cm)cm.save();dirty=false;form.submit();}}
 var cm=null;
 if(window.CodeMirror){{cm=CodeMirror.fromTextArea(ta,{{mode:{mode},theme:'material-darker',lineNumbers:true,indentUnit:{indent},indentWithTabs:{tabs},lineWrapping:false,matchBrackets:true,extraKeys:{{'Ctrl-S':save,'Cmd-S':save,'Ctrl-B':function(){{setTree(!treeOpen());}},'Cmd-B':function(){{setTree(!treeOpen());}}}}}});
  cm.on('change',function(){{mark(true);}});cm.on('cursorActivity',function(){{var c=cm.getCursor();document.getElementById('rp-vs-pos').textContent='Ln '+(c.line+1)+', Col '+(c.ch+1);}});}}
