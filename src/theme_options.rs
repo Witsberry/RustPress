@@ -163,6 +163,31 @@ fn resolve(app: &App, f: &Value, raw: Option<&Value>) -> Value {
     }
 }
 
+/// Ids of the posts, pages and media a field's value points at.
+fn referenced(f: &Value, raw: &Value, ids: &mut Vec<i64>) {
+    let num = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).filter(|n| *n > 0);
+    match f["type"].as_str().unwrap_or("text") {
+        "image" | "file" | "page" | "post" => ids.extend(num(raw)),
+        "link" => {
+            if let Some((kind, id)) = raw["target"].as_str().and_then(|t| t.split_once(':')) {
+                if kind == "post" || kind == "media" {
+                    ids.extend(id.parse::<i64>().ok().filter(|n| *n > 0));
+                }
+            }
+        }
+        "repeater" => {
+            for row in raw.as_array().into_iter().flatten() {
+                for sf in f["fields"].as_array().into_iter().flatten() {
+                    let id = sf["id"].as_str().unwrap_or("");
+                    let v = row.get(id).filter(|v| !v.is_null() && v.as_str() != Some("")).cloned().unwrap_or_else(|| sf["default"].clone());
+                    referenced(sf, &v, ids);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A stored address as plain text for a template (which escapes it). Older versions stored it
 /// HTML-escaped (`&amp;`).
 fn stored_url(u: &str) -> String {
@@ -180,6 +205,17 @@ pub fn context_with(app: &App, dir: &Path, slug: &str, overrides: Option<Map<Str
     let mut mods = stored(app, slug);
     if let Some(o) = overrides {
         mods.extend(o);
+    }
+    // Every post, page and image the options point at, loaded together (with their meta) rather
+    // than one query each.
+    let mut ids = Vec::new();
+    for f in fields(&schema) {
+        let id = f["id"].as_str().unwrap_or("");
+        let raw = mods.get(id).filter(|v| !v.is_null() && v.as_str() != Some("")).cloned().unwrap_or_else(|| f["default"].clone());
+        referenced(&f, &raw, &mut ids);
+    }
+    if !ids.is_empty() {
+        app.prime_posts(&ids);
     }
     let mut out = Map::new();
     let mut css = Vec::new();

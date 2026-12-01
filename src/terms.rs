@@ -255,6 +255,39 @@ impl App {
         })
     }
 
+    /// The terms of many objects in these taxonomies, in one query, for object_terms() to answer
+    /// from (a list's categories, tags and plugin taxonomies).
+    pub fn prime_object_terms(&self, ids: &[i64], taxonomies: &[String]) {
+        if !crate::reqcache::active() || ids.is_empty() || taxonomies.is_empty() {
+            return;
+        }
+        let wanted: Vec<(i64, &String)> = ids.iter().flat_map(|id| taxonomies.iter().map(move |t| (*id, t))).filter(|(id, t)| crate::reqcache::terms_missing(*id, t)).collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let mut ids: Vec<i64> = wanted.iter().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let list = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        let ph = (0..taxonomies.len()).map(|i| format!("?{}", i + 1)).collect::<Vec<_>>().join(",");
+        let args: Vec<crate::db::Val> = taxonomies.iter().map(|t| crate::db::Val::from(t.as_str())).collect();
+        let select = SELECT.replacen("tt.count FROM", "tt.count, tr.object_id FROM", 1);
+        let rows = self.db.rows(&format!("{select} JOIN {{term_relationships}} tr ON tr.term_taxonomy_id=tt.term_taxonomy_id WHERE tr.object_id IN ({list}) AND tt.taxonomy IN ({ph}) ORDER BY t.name"), &args);
+        let mut by: std::collections::HashMap<(i64, String), Vec<Term>> = wanted.iter().map(|(id, t)| ((*id, (*t).clone()), Vec::new())).collect();
+        let mut all = Vec::new();
+        for r in &rows {
+            let t = row(r);
+            if let Some(v) = by.get_mut(&(r.i64(9), t.taxonomy.clone())) {
+                v.push(t.clone());
+            }
+            all.push(t);
+        }
+        self.remember_terms(&all);
+        for ((id, tax), terms) in by {
+            crate::reqcache::put_terms(id, &tax, terms);
+        }
+    }
+
     pub fn object_tt_ids(&self, object_id: i64) -> Vec<i64> {
         self.db.col_i64("SELECT term_taxonomy_id FROM {term_relationships} WHERE object_id=?1", &params![object_id])
     }

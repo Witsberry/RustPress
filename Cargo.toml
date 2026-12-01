@@ -18,7 +18,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 mysql = { version = "28", default-features = false, features = ["minimal-rust", "buffer-pool", "rustls"] }
 tokio-postgres-rustls = "0.13"
 postgres = "0.19"
-minijinja = { version = "2", features = ["loader", "json"] }
+minijinja = { version = "2", features = ["loader", "json", "urlencode"] }
 bcrypt = "0.17"
 sha2 = "0.10"
 hmac = "0.12"

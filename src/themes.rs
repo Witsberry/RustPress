@@ -353,7 +353,7 @@ fn cached_env(dirs: Vec<PathBuf>) -> std::sync::Arc<minijinja::Environment<'stat
     env
 }
 
-pub fn render(app: &App, template: &str, ctx: &Value) -> Result<String, String> {
+fn env_key(app: &App) -> Vec<PathBuf> {
     let mut key = dirs(app);
     let plugins = plugin_template_dirs(app);
     // The theme folders, then a marker, then the plugins' template folders (one cache entry per set).
@@ -361,7 +361,54 @@ pub fn render(app: &App, template: &str, ctx: &Value) -> Result<String, String> 
         key.push(PathBuf::from("\0plugins"));
         key.extend(plugins.iter().map(|(_, d)| d.clone()));
     }
-    let env = cached_env(key);
+    key
+}
+
+/// Whether any template the site renders with mentions `word` (a context variable): data no
+/// template reads isn't worth building. Checked again when the templates change.
+pub fn templates_mention(app: &App, word: &str) -> bool {
+    static SEEN: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<(Vec<PathBuf>, String), (std::time::SystemTime, bool)>>> = std::sync::LazyLock::new(Default::default);
+    let key = env_key(app);
+    let _ = cached_env(key.clone());
+    let Some(stamp) = ENVS.lock().get(&key).map(|c| c.stamp) else { return true };
+    let k = (key, word.to_string());
+    if let Some((s, found)) = SEEN.lock().get(&k) {
+        if *s == stamp {
+            return *found;
+        }
+    }
+    fn walk(dir: &std::path::Path, depth: usize, word: &str, budget: &mut usize) -> bool {
+        let Ok(rd) = std::fs::read_dir(dir) else { return false };
+        for e in rd.flatten() {
+            if *budget == 0 {
+                return true; // too many files to look through: assume it's used
+            }
+            *budget -= 1;
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                if depth < 6 && !name.starts_with('.') && !matches!(name.as_ref(), "node_modules" | "vendor" | "dist" | "build" | "fonts" | "images" | "img" | "media") && walk(&e.path(), depth + 1, word, budget) {
+                    return true;
+                }
+            } else if ft.is_file() && name.ends_with(".html") && std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains(word)) {
+                return true;
+            }
+        }
+        false
+    }
+    let mut budget = 5000;
+    let found = k.0.iter().any(|d| walk(d, 0, word, &mut budget));
+    let mut seen = SEEN.lock();
+    if seen.len() > 256 {
+        seen.clear();
+    }
+    seen.insert(k, (stamp, found));
+    found
+}
+
+pub fn render(app: &App, template: &str, ctx: &Value) -> Result<String, String> {
+    let env = cached_env(env_key(app));
     let tmpl = env.get_template(template).map_err(|e| format!("{e:#}"))?;
     tmpl.render(minijinja::Value::from_serialize(ctx)).map_err(|e| format!("Template error in {template}: {e:#}"))
 }

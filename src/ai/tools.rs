@@ -1097,7 +1097,7 @@ SEO is built in: `{{ wp_head }}` prints the description, robots, canonical, Open
 - show_sidebar; sidebar {recent_posts, recent_comments, archives, categories, extra}
 - Escaping: {{ x }} escapes once and leaves existing entities (&amp; &#39;) as they are, so titles and names never show entity text; never add |e or escape again yourself. Write plain characters (’ ' & —) in templates and theme-options.json, never entities.
 - Required hooks output (print with |safe): wp_head in <head>; admin_bar and wp_body_open right after <body> (the toolbar is fixed at the top and the page starts below it; a sticky or fixed header uses top: var(--wp-admin--admin-bar--height, 0px) so it sits below the toolbar for signed-in users); wp_footer before </body>.
-Filters: |date("F j, Y") on MySQL dates, |excerpt(30).
+Filters: |date("F j, Y") on MySQL dates, |excerpt(30), |urlencode, |tojson and the other standard Jinja filters.
 
 Start from the Tailwind starter (create_project kind=theme): tailwind.css (tokens in @theme, compiled to assets/build.css,
 linked as {{ theme_css }}), theme-options.json (owner settings: Appearance › Theme Options) and templates using options.*.

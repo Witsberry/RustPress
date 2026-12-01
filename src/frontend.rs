@@ -989,7 +989,8 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     c.insert("footer_nav".into(), crate::menus::tree_for_location(app, "footer", &current_url).unwrap_or(Value::Null));
     c.insert("is".into(), is);
     c.insert("show_sidebar".into(), json!(hooks::filter_bool(app, "show_sidebar", show_sidebar, &[])));
-    if show_sidebar {
+    // The built-in sidebar costs several queries: only for themes whose templates use it.
+    if show_sidebar && crate::themes::templates_mention(app, "sidebar") {
         c.insert("sidebar".into(), sidebar(app));
         // Widgets chosen in Appearance › Widgets replace the built-in sidebar.
         if crate::widgets::is_configured(app, "sidebar-1") {

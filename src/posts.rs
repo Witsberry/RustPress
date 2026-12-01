@@ -350,6 +350,21 @@ impl App {
         }
         crate::reqcache::put_posts(&posts);
         crate::reqcache::remember_post_list(posts.iter().map(|p| p.id).collect());
+        // Their terms (categories, tags, the types' own taxonomies), in one query.
+        if posts.len() > 1 {
+            let mut taxes: Vec<String> = vec!["category".into(), "post_tag".into()];
+            {
+                let reg = self.registry.read();
+                for p in &posts {
+                    for t in reg.taxonomies.iter().filter(|t| t.object_types.contains(&p.post_type)).map(|t| &t.name).chain(reg.post_types.iter().filter(|x| x.name == p.post_type).flat_map(|x| x.taxonomies.iter())) {
+                        if !taxes.contains(t) && taxes.len() < 20 {
+                            taxes.push(t.clone());
+                        }
+                    }
+                }
+            }
+            self.prime_object_terms(&posts.iter().map(|p| p.id).collect::<Vec<_>>(), &taxes);
+        }
         // Their featured images (attachments are posts too), in one query with their meta.
         if posts.len() > 1 && posts.iter().any(|p| p.post_type != "attachment") {
             let thumbs: Vec<i64> = posts.iter().filter_map(|p| self.db.get_meta(crate::db::MetaType::Post, p.id, "_thumbnail_id")).filter_map(|v| v.trim().parse::<i64>().ok()).filter(|id| *id > 0).collect();

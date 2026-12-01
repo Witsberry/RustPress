@@ -298,7 +298,7 @@ pub fn value(key: &'static str, load: impl FnOnce() -> serde_json::Value) -> ser
     v
 }
 
-fn active() -> bool {
+pub fn active() -> bool {
     if !ACTIVE.with(|a| a.get()) {
         return false;
     }
@@ -350,6 +350,21 @@ pub fn user(id: i64, load: impl FnOnce() -> Option<User>) -> Option<User> {
     let v = load();
     USERS.with(|c| c.borrow_mut().insert(id, v.clone()));
     v
+}
+
+pub fn terms_missing(object_id: i64, taxonomy: &str) -> bool {
+    active() && !TERMS.with(|c| c.borrow().contains_key(&(object_id, taxonomy.to_string())))
+}
+
+pub fn put_terms(object_id: i64, taxonomy: &str, terms: Vec<Term>) {
+    if active() {
+        TERMS.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() < 20_000 {
+                c.insert((object_id, taxonomy.to_string()), terms);
+            }
+        });
+    }
 }
 
 pub fn terms(object_id: i64, taxonomy: &str, load: impl FnOnce() -> Vec<Term>) -> Vec<Term> {
