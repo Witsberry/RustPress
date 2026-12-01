@@ -124,7 +124,10 @@ impl Hooks {
         let t = self.table.read();
         let mut out = t.get(hook).cloned().unwrap_or_default();
         if let Some(all) = t.get("all") {
-            out.extend(all.iter().cloned());
+            // A plugin already called at this priority for the hook itself isn't called again
+            // for `all` (it would run its callbacks there twice).
+            let called: std::collections::HashSet<(String, i32)> = out.iter().filter_map(|h| matches!(&h.callback, Callback::Plugin(_)).then(|| (h.source.clone(), h.priority))).collect();
+            out.extend(all.iter().filter(|h| !(matches!(&h.callback, Callback::Plugin(_)) && called.contains(&(h.source.clone(), h.priority)))).cloned());
             out.sort_by_key(|h| h.priority);
         }
         out

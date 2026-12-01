@@ -107,7 +107,7 @@ thread_local! {
     /// can run once for the whole list; and the filtered links.
     static POST_LISTS: RefCell<Vec<Vec<i64>>> = const { RefCell::new(Vec::new()) };
     static TERM_LISTS: RefCell<Vec<Vec<(i64, String)>>> = const { RefCell::new(Vec::new()) };
-    static LINKS: RefCell<HashMap<(char, i64), String>> = RefCell::new(HashMap::new());
+    static LINKS: RefCell<HashMap<(char, i64), (String, String)>> = RefCell::new(HashMap::new());
 }
 
 pub fn begin() {
@@ -194,19 +194,21 @@ pub fn term_list_of(id: i64) -> Option<Vec<(i64, String)>> {
 }
 
 /// A filtered link ('p' post, 't' term) worked out earlier this request.
-pub fn link(kind: char, id: i64) -> Option<String> {
+/// A filtered link kept for the request, if it was made from the same unfiltered link (`from`:
+/// the object's address and status), so an edited copy of a post isn't given the stored one.
+pub fn link(kind: char, id: i64, from: &str) -> Option<String> {
     if !active() {
         return None;
     }
-    LINKS.with(|c| c.borrow().get(&(kind, id)).cloned())
+    LINKS.with(|c| c.borrow().get(&(kind, id)).filter(|(f, _)| f == from).map(|(_, u)| u.clone()))
 }
 
-pub fn put_link(kind: char, id: i64, url: String) {
+pub fn put_link(kind: char, id: i64, from: String, url: String) {
     if active() {
         LINKS.with(|c| {
             let mut c = c.borrow_mut();
             if c.len() < 50_000 {
-                c.insert((kind, id), url);
+                c.insert((kind, id), (from, url));
             }
         });
     }

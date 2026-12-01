@@ -74,6 +74,7 @@ fn every_runtime_answers_the_contract() {
         ("plugin.js", r#"const wp = require('rustpress')();
 wp.addFilter('zz_title', (v) => v + '+a', 10);
 wp.addFilter('zz_title', (v) => v + '+b', 10);
+wp.addAction('zz_title', () => {}, 10); // an action on the same hook and priority: still one call
 wp.addFilter('zz_title', async (v) => v + '+c:' + (await wp.getOption('blogname')), 20);
 wp.addFilter('zz_batch', (v) => v + '!');
 wp.addFilter('zz_meta', async () => [await wp.getPostMeta(1, 'zz_a'), await wp.getPostMeta(1, 'zz_b')].join(','));

@@ -314,7 +314,8 @@ impl App {
         if !self.hooks.has("term_link") {
             return link;
         }
-        if let Some(done) = crate::reqcache::link('t', t.term_id) {
+        // Kept links are reused only for the same unfiltered link.
+        if let Some(done) = crate::reqcache::link('t', t.term_id, &link) {
             return done;
         }
         // A plugin filters term links: for a term from a list, the whole list in one call.
@@ -322,23 +323,24 @@ impl App {
         if plugin_filters {
             if let Some(list) = crate::reqcache::term_list_of(t.term_id) {
                 let terms: Vec<Term> = list.iter().filter_map(|(id, tax)| if *id == t.term_id { Some(t.clone()) } else { self.get_term_in(*id, tax) }).collect();
-                let items: Vec<(serde_json::Value, Vec<serde_json::Value>)> = terms.iter().map(|x| (json!(crate::permalinks::map_link(self, &self.term_link_raw(x))), vec![json!({"id": x.term_id, "taxonomy": x.taxonomy, "slug": x.slug})])).collect();
+                let raws: Vec<String> = terms.iter().map(|x| crate::permalinks::map_link(self, &self.term_link_raw(x))).collect();
+                let items: Vec<(serde_json::Value, Vec<serde_json::Value>)> = terms.iter().zip(&raws).map(|(x, l)| (json!(l), vec![json!({"id": x.term_id, "taxonomy": x.taxonomy, "slug": x.slug})])).collect();
                 let outs = hooks::apply_filters_batch(self, "term_link", items);
-                for (x, v) in terms.iter().zip(outs) {
+                for ((x, l), v) in terms.iter().zip(&raws).zip(outs) {
                     let s = match v {
                         serde_json::Value::String(s) => s,
                         serde_json::Value::Null => String::new(),
                         other => other.to_string(),
                     };
-                    crate::reqcache::put_link('t', x.term_id, s);
+                    crate::reqcache::put_link('t', x.term_id, l.clone(), s);
                 }
-                if let Some(done) = crate::reqcache::link('t', t.term_id) {
+                if let Some(done) = crate::reqcache::link('t', t.term_id, &link) {
                     return done;
                 }
             }
         }
         let out = hooks::filter_str(self, "term_link", &link, &[json!({"id": t.term_id, "taxonomy": t.taxonomy, "slug": t.slug})]);
-        crate::reqcache::put_link('t', t.term_id, out.clone());
+        crate::reqcache::put_link('t', t.term_id, link, out.clone());
         out
     }
 

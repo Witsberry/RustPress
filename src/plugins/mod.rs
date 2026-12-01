@@ -967,12 +967,17 @@ fn context(app: &App, l: &Loaded) -> Value {
 fn register(app: &App, slug: &str, d: Describe) {
     // One handler per hook and priority: a call into the plugin runs all its callbacks registered
     // there at that priority (the call says which), so two filters on one hook run once each.
-    let mut seen = std::collections::HashMap::new();
+    // Filters and actions share hooks (as in WordPress): a filter and an action on one hook and
+    // priority are still one handler, called with the kind of whatever fires the hook.
+    let mut seen: std::collections::HashMap<(String, i32), (usize, &str)> = std::collections::HashMap::new();
     for (f, kind) in d.filters.iter().map(|f| (f, "filter")).chain(d.actions.iter().map(|a| (a, "action"))) {
-        let args = seen.entry((f.hook.clone(), f.priority, kind)).or_insert(0usize);
-        *args = (*args).max(f.accepted_args.max(1));
+        let e = seen.entry((f.hook.clone(), f.priority)).or_insert((0, kind));
+        e.0 = e.0.max(f.accepted_args.max(1));
+        if e.1 != kind {
+            e.1 = "filter and action";
+        }
     }
-    for ((hook, priority, kind), args) in seen {
+    for ((hook, priority), (args, kind)) in seen {
         app.hooks.add(&hook, priority, args, Callback::Plugin(slug.into()), slug, &format!("{slug}: {kind}"));
     }
     // Before the registry lock: finding the plugin may read the registry.

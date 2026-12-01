@@ -697,7 +697,9 @@ impl App {
         if !self.hooks.has(hook) {
             return link;
         }
-        if let Some(done) = crate::reqcache::link('p', p.id) {
+        // What the filters are given: kept links are reused only for the same.
+        let from = |x: &Post, l: &str| format!("{l}\n{}", x.status);
+        if let Some(done) = crate::reqcache::link('p', p.id, &from(p, &link)) {
             return done;
         }
         // A plugin filters links: for a post from a list, filter the whole list's links in one
@@ -706,23 +708,24 @@ impl App {
         if plugin_filters {
             if let Some(ids) = crate::reqcache::post_list_of(p.id) {
                 let posts: Vec<Post> = ids.iter().filter_map(|id| if *id == p.id { Some(p.clone()) } else { self.get_post(*id) }).filter(|x| link_hook(&x.post_type) == hook).collect();
-                let items: Vec<(Value, Vec<Value>)> = posts.iter().map(|x| (json!(crate::permalinks::map_link(self, &self.permalink_raw(x))), vec![json!({"id": x.id, "type": x.post_type, "slug": x.name, "status": x.status, "parent": x.parent})])).collect();
+                let raws: Vec<String> = posts.iter().map(|x| crate::permalinks::map_link(self, &self.permalink_raw(x))).collect();
+                let items: Vec<(Value, Vec<Value>)> = posts.iter().zip(&raws).map(|(x, l)| (json!(l), vec![json!({"id": x.id, "type": x.post_type, "slug": x.name, "status": x.status, "parent": x.parent})])).collect();
                 let outs = hooks::apply_filters_batch(self, hook, items);
-                for (x, v) in posts.iter().zip(outs) {
+                for ((x, l), v) in posts.iter().zip(&raws).zip(outs) {
                     let s = match v {
                         Value::String(s) => s,
                         Value::Null => String::new(),
                         other => other.to_string(),
                     };
-                    crate::reqcache::put_link('p', x.id, s);
+                    crate::reqcache::put_link('p', x.id, from(x, l), s);
                 }
-                if let Some(done) = crate::reqcache::link('p', p.id) {
+                if let Some(done) = crate::reqcache::link('p', p.id, &from(p, &link)) {
                     return done;
                 }
             }
         }
         let out = hooks::filter_str(self, hook, &link, &[json!({"id": p.id, "type": p.post_type, "slug": p.name, "status": p.status, "parent": p.parent})]);
-        crate::reqcache::put_link('p', p.id, out.clone());
+        crate::reqcache::put_link('p', p.id, from(p, &link), out.clone());
         out
     }
 
