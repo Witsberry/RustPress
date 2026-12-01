@@ -675,6 +675,7 @@ fn time_request(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> 
     let mut times = Vec::new();
     let mut most_queries = 0u32;
     let mut most_calls = 0u32;
+    let mut busy: Vec<(String, u32)> = Vec::new();
     let (mut status, mut size, mut ctype, mut location) = (0u16, 0usize, String::new(), String::new());
     for i in 0..runs {
         let mut h = std::collections::HashMap::new();
@@ -697,6 +698,9 @@ fn time_request(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> 
         ctype = resp.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.clone()).unwrap_or_default();
         location = resp.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.clone()).unwrap_or_default();
         lines.push(format!("run {}: {ms:.0} ms, {queries} database queries ({:.0} ms), {pcalls} plugin calls ({:.0} ms)", i + 1, db.as_secs_f64() * 1000.0, ptime.as_secs_f64() * 1000.0));
+        if i + 1 == runs {
+            busy = by_plugin.iter().filter(|(_, n, _)| *n > 10).map(|(s, n, _)| (s.clone(), *n)).collect();
+        }
         if i + 1 == runs && !by_plugin.is_empty() {
             let mut b = by_plugin;
             b.sort_by(|x, y| y.2.cmp(&x.2));
@@ -713,6 +717,9 @@ fn time_request(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> 
     }
     if most_calls > 50 {
         out.push_str(&format!("\nMany plugin calls ({most_calls}): plugins hooked into every page or once per item. Give each plugin a scope (plugin.json) for the pages it serves, and hook lists once, not per item."));
+    }
+    if !busy.is_empty() {
+        out.push_str(&format!("\nCalled often: {}. Aim for a handful of calls per plugin per page: render whole sections in one block or shortcode call, declare instead of hooking (addLinkRewrite, settings pages, assets, scope), avoid per-item hooks, and memo values other plugins ask for repeatedly.", busy.iter().map(|(s, n)| format!("{s} ({n}×)")).collect::<Vec<_>>().join(", ")));
     }
     if median > 200.0 {
         out.push_str("\nSlow: find the cause (a query per item instead of one query, a missing index, work done on every request, an outside call without a timeout or cache, plugins hooked into every page when they only need some: declare a scope) and fix it, then time it again.");

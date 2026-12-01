@@ -40,6 +40,20 @@ description: How to build RustPress plugins the right way, in any language: ask 
   handful of queries, uncached. Slower: find the cause (a query per item, a missing index, work on
   every request, outside calls without a timeout or cache), fix it, propose the update and time it
   again. Report the numbers to the owner.
+- **Fewest plugin calls for the same result.** Every hook the core calls into the plugin is a
+  round trip; aim for a handful per page per plugin (`time_request` shows calls per plugin), and
+  design for it from the start:
+  - one call renders a whole section: a block or shortcode that outputs the product grid, not a
+    filter per card or per title;
+  - declare instead of hooking: settings pages, meta boxes, block attributes, assets, address
+    maps (`addLinkRewrite`), scope; the core does these without calling the plugin;
+  - no hooks that fire per item (`the_title`, `post_class`, link filters, `get_post_metadata`)
+    unless the feature truly needs every item changed;
+  - one hook per page for page-wide work (`wp_footer` once, not several actions for one feature);
+  - don't make other plugins call you per item: a value they ask for repeatedly (currency, prices,
+    settings) goes in one filter call per request (memo by `rp.request().id`) or in an option they
+    read once.
+  If a plugin needs more than ~10 calls on a page, say why in AGENTS.md.
 - **Declare where it runs.** A plugin's filters and actions run on every request unless it says
   otherwise: set `"scope"` in plugin.json (`areas`: front/admin/rest, `paths` like `/shop/*`,
   `exclude_paths`, `post_types`, `pages`: home, single, archive…; PHP: `Load On:` / `Load On Paths:`
