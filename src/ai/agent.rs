@@ -1155,6 +1155,25 @@ fn parse_claude(v: &Value) -> Vec<Ev> {
     out
 }
 
+/// Addresses in a web search result, kept on the chat (at most 500) for fetch_url's check.
+fn remember_web_urls(app: &App, id: &str, text: &str) {
+    static URL: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"https?://[^\s"'<>)\]}]+"#).unwrap());
+    let found: Vec<String> = URL.find_iter(text).map(|m| m.as_str().trim_end_matches(['.', ',', ';']).to_string()).collect();
+    if found.is_empty() {
+        return;
+    }
+    update_meta(app, id, false, |m| {
+        let mut list: Vec<String> = m["web_seen"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+        for u in found {
+            if !list.contains(&u) {
+                list.push(u);
+            }
+        }
+        let skip = list.len().saturating_sub(500);
+        m["web_seen"] = json!(list[skip..].to_vec());
+    });
+}
+
 /// Gemini CLI `--output-format stream-json`.
 fn parse_gemini(v: &Value, pending: &mut String) -> Vec<Ev> {
     let mut out = Vec::new();
@@ -1249,7 +1268,14 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
     let mcp_args: Vec<String> = vec!["mcp".into(), "--root".into(), app.cfg.root.to_string_lossy().to_string(), "--conversation".into(), id.to_string()];
     let ws = ai::workspace::root(app);
     std::fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
-    let system = format!("{}\n\nUse only the rustpress tools; you have no shell or file tools here.", system_prompt(app, agent, user));
+    // Web access on: the CLI's own web search (it runs at the model provider). Pages are read with
+    // the rustpress fetch_url tool, which refuses private and internal addresses.
+    let web = tools::web_enabled(app);
+    let system = format!(
+        "{}\n\nUse only the rustpress tools; you have no shell or file tools here.{}",
+        system_prompt(app, agent, user),
+        if web { " To search the web use your own web search tool; to read a page use the rustpress fetch_url tool." } else { "" }
+    );
     // Our MCP server needs the database address when it comes from the environment; it goes to
     // that server only, not to the CLI (whose environment is cleared below).
     let mcp_env: serde_json::Map<String, Value> = ["RP_DATABASE_URL", "WP_RS_DATABASE_URL"].iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), json!(v)))).collect();
@@ -1264,10 +1290,12 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
             // No built-in tools at all (tools.core is an allow-list; empty means none), the deny
             // list in both the current and the older setting name for good measure, and the file
             // passed as the system settings so it wins over any user or folder settings.
-            let builtin = ["run_shell_command", "write_file", "replace", "web_fetch", "google_web_search", "save_memory", "read_file", "read_many_files", "glob", "search_file_content", "list_directory", "write_todos", "codebase_investigator"];
+            let builtin_all = ["run_shell_command", "write_file", "replace", "web_fetch", "google_web_search", "save_memory", "read_file", "read_many_files", "glob", "search_file_content", "list_directory", "write_todos", "codebase_investigator"];
+            let builtin: Vec<&str> = builtin_all.iter().copied().filter(|t| !(web && *t == "google_web_search")).collect();
+            let core: Vec<&str> = if web { vec!["google_web_search"] } else { vec![] };
             let settings = json!({
                 "mcpServers": {"rustpress": {"command": exe, "args": mcp_args, "env": mcp_env, "trust": true}},
-                "tools": {"core": [], "exclude": builtin},
+                "tools": {"core": core, "exclude": builtin},
                 "excludeTools": builtin,
                 "security": {"folderTrust": {"enabled": false}},
             });
@@ -1295,12 +1323,15 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
             // server already limits them to the agent's abilities, and live changes still wait
             // for the owner's approval there. A fixed list would make Claude Code refuse a new
             // plugin tool with "you haven't granted it" before the owner is ever asked.
-            let allowed: Vec<String> = vec!["mcp__rustpress".to_string()];
+            let mut allowed: Vec<String> = vec!["mcp__rustpress".to_string()];
+            if web {
+                allowed.push("WebSearch".into());
+            }
             cmd = std::process::Command::new(&bin);
             cmd.current_dir(&ws)
                 .arg("-p")
                 .arg(&prompt)
-                .args(["--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--tools", ""])
+                .args(["--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--tools", if web { "WebSearch" } else { "" }])
                 // The server owner's personal Claude Code setup (CLAUDE.md, hooks, plugins, skills) stays out.
                 .args(["--setting-sources", "project", "--disable-slash-commands"])
                 .arg("--mcp-config")
@@ -1399,6 +1430,10 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
                 }
                 Ev::Result(cid, ok, text) => {
                     set_activity(app, id, &format!("Thinking… ({label})"));
+                    // Addresses the CLI's own web search found may be read with fetch_url.
+                    if ok && matches!(names.get(&cid).map(|s| s.as_str()), Some("WebSearch" | "google_web_search")) {
+                        remember_web_urls(app, id, &text);
+                    }
                     event(app, id, "tool_result", names.get(&cid).map(|s| s.as_str()).unwrap_or(""), json!({"id": cid, "ok": ok, "preview": text.chars().take(600).collect::<String>()}));
                     if ok {
                         change_event(app, id, &text);
