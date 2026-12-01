@@ -1035,7 +1035,6 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
     let ws = ai::workspace::root(app);
     std::fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
     let system = format!("{}\n\nUse only the rustpress tools; you have no shell or file tools here.", system_prompt(app, agent, user));
-    let tool_names: Vec<&str> = tools::for_abilities(&effective_abilities(agent, &conv)).iter().map(|t| t.name).collect();
     // Our MCP server needs the database address when it comes from the environment; it goes to
     // that server only, not to the CLI (whose environment is cleared below).
     let mcp_env: serde_json::Map<String, Value> = ["RP_DATABASE_URL", "WP_RS_DATABASE_URL"].iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), json!(v)))).collect();
@@ -1052,7 +1051,7 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
             // passed as the system settings so it wins over any user or folder settings.
             let builtin = ["run_shell_command", "write_file", "replace", "web_fetch", "google_web_search", "save_memory", "read_file", "read_many_files", "glob", "search_file_content", "list_directory", "write_todos", "codebase_investigator"];
             let settings = json!({
-                "mcpServers": {"rustpress": {"command": exe, "args": mcp_args, "env": mcp_env, "trust": true, "includeTools": tool_names}},
+                "mcpServers": {"rustpress": {"command": exe, "args": mcp_args, "env": mcp_env, "trust": true}},
                 "tools": {"core": [], "exclude": builtin},
                 "excludeTools": builtin,
                 "security": {"folderTrust": {"enabled": false}},
@@ -1077,7 +1076,11 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, s
             let mcp = json!({"mcpServers": {"rustpress": {"type": "stdio", "command": exe, "args": mcp_args, "env": mcp_env}}});
             let mcp_path = ai::ai_dir(app).join("mcp").join(format!("{id}.json"));
             ai::write_atomic(&mcp_path, mcp.to_string().as_bytes())?;
-            let allowed: Vec<String> = tool_names.iter().map(|t| format!("mcp__rustpress__{t}")).collect();
+            // Every tool of our own server, including plugin tools added while the chat runs: the
+            // server already limits them to the agent's abilities, and live changes still wait
+            // for the owner's approval there. A fixed list would make Claude Code refuse a new
+            // plugin tool with "you haven't granted it" before the owner is ever asked.
+            let allowed: Vec<String> = vec!["mcp__rustpress".to_string()];
             cmd = std::process::Command::new(&bin);
             cmd.current_dir(&ws)
                 .arg("-p")
