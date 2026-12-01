@@ -523,6 +523,9 @@ impl PluginManager {
             visit(slug, &found, &active, &mut seen, &mut wanted);
         }
         for slug in wanted {
+            if self.is_active(&slug) {
+                continue;
+            }
             match found.iter().find(|p| p.slug == slug) {
                 Some(info) => {
                     // A requirement that is gone or failed: this one waits (it would break without it).
@@ -543,6 +546,24 @@ impl PluginManager {
                 None => app.log(&format!("active plugin {slug} is missing from rp-content/plugins")),
             }
         }
+    }
+
+    /// Another process (`rp plugin activate`, an update, a second server) turned plugins on or
+    /// off: load and unload them here to match `active_plugins`, without a restart.
+    pub fn sync_active(&self, app: &App) {
+        app.reload_options();
+        self.rediscover();
+        let wanted = active_slugs(app);
+        for slug in self.active_list_slugs().into_iter().filter(|s| !wanted.contains(s)) {
+            self.unload(app, &slug);
+            app.log(&format!("plugin {slug}: turned off by another process, unloaded"));
+        }
+        let before = self.active_list_slugs();
+        self.load_active(app);
+        for slug in self.active_list_slugs().into_iter().filter(|s| !before.contains(s)) {
+            app.log(&format!("plugin {slug}: turned on by another process, loaded"));
+        }
+        crate::pagecache::content_changed_by("plugins");
     }
 
     /// activate_plugin()

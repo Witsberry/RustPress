@@ -300,7 +300,7 @@ pub fn bump_state(app: &App) {
     touch(&stamp(app, "state"));
 }
 
-fn state_time(app: &App) -> Option<SystemTime> {
+pub fn state_time(app: &App) -> Option<SystemTime> {
     std::fs::metadata(stamp(app, "state")).and_then(|m| m.modified()).ok()
 }
 

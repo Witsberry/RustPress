@@ -46,12 +46,12 @@ impl Output {
     }
 }
 
-fn obj(props: Value, required: &[&str]) -> Value {
+pub(crate) fn obj(props: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": props, "required": required})
 }
 
 pub fn all() -> Vec<Tool> {
-    vec![
+    let mut v = vec![
         Tool { name: "use_attachment", ability: "content", risk: "draft", description: "Put an image or PDF the owner attached to this chat into the media library (to use on a page, as a logo or site icon, as a download). Only when the owner's words ask for the file itself on the site; a screenshot or mock-up to recreate is a reference, not media.", schema: || obj(json!({"attachment": {"type": "string", "description": "the attachment id from the message"}, "title": {"type": "string"}, "alt": {"type": "string"}}), &["attachment"]) },
         Tool { name: "find_icons", ability: "*", risk: "read", description: "Search the bundled Lucide icon set (1,500+ icons, ISC licence) by words: returns names and tags. Use one icon set for a whole theme: these.", schema: || obj(json!({"query": {"type": "string", "description": "e.g. \"shopping cart\", \"phone call\", \"arrow right\""}}), &["query"]) },
         Tool { name: "get_icon", ability: "*", risk: "read", description: "An icon from the bundled set as inline SVG (24 grid, currentColor, aria-hidden unless you give a label for a standalone icon). Put it in the theme's icons partial. For an icon the set lacks, draw one on the same 24 grid with the same stroke width, caps and joins.", schema: || obj(json!({"name": {"type": "string"}, "size": {"type": "integer", "description": "pixels, default 24"}, "stroke_width": {"type": "number", "description": "default 2; keep one value for the whole theme"}, "label": {"type": "string", "description": "only for icons that stand alone without text"}}), &["name"]) },
@@ -99,7 +99,9 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "propose_publish", ability: "content", risk: "ask", description: "Ask the owner to publish a draft.", schema: || obj(json!({"id": {"type": "integer"}, "reason": {"type": "string"}}), &["id"]) },
         Tool { name: "propose_install", ability: "deploy", risk: "ask", description: "Ask the owner to install a workspace project as a live theme or plugin (and optionally activate it). They see the full diff first and can roll it back later.", schema: || obj(json!({"project": {"type": "string"}, "activate": {"type": "boolean"}, "reason": {"type": "string"}}), &["project", "reason"]) },
         Tool { name: "propose_activation", ability: "deploy", risk: "ask", description: "Ask the owner to activate an installed theme, or activate/deactivate an installed plugin.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "slug": {"type": "string"}, "active": {"type": "boolean"}, "reason": {"type": "string"}}), &["kind", "slug", "reason"]) },
-    ]
+    ];
+    v.extend(crate::ai::site_tools::tools());
+    v
 }
 
 /// Read-only tools the “review” ability (Security Reviewer, QA Tester) gets.
@@ -326,7 +328,7 @@ fn screenshot_preview(app: &App, _rc: &RunCtx, args: &Value) -> Result<Output, S
     }
 }
 
-fn a_str(args: &Value, k: &str) -> String {
+pub(crate) fn a_str(args: &Value, k: &str) -> String {
     args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string()
 }
 
@@ -414,6 +416,9 @@ fn url_known(app: &App, conversation: &str, url: &str) -> bool {
 }
 
 fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, String> {
+    if let Some(r) = crate::ai::site_tools::run(app, rc, name, args) {
+        return r;
+    }
     match name {
         "use_attachment" => {
             if rc.conversation.is_empty() {
@@ -1034,7 +1039,7 @@ fn file_event(app: &App, rc: &RunCtx, path: &str, old: Option<&str>, new: Option
     crate::ai::agent::event(app, &rc.conversation, "file", &format!("{verb} {path}"), json!({"path": path, "diff": d, "added": added, "removed": removed}));
 }
 
-fn pending_msg(c: &Value) -> String {
+pub(crate) fn pending_msg(c: &Value) -> String {
     format!(
         "Proposed change {} “{}”. It is waiting for the owner's approval in the chat (or under AI › Changes). Do not assume it is applied; tell the owner what you proposed and why, then continue with other work or stop.",
         c["id"].as_str().unwrap_or(""),
@@ -1109,7 +1114,7 @@ Python (`import wp_plugin as wp`) has the same functions in snake_case (`wp.add_
 | print in head / footer | `addAction('rp_head' / 'rp_footer', () => html)`: return the HTML (async allowed) | `add_action( 'rp_footer', function () { echo …; } )` |
 | settings / admin page | `addMenuPage(slug, title, async (req) => html, 'manage_options')`; req = {method, get, post}; save on POST with `updateOption`. The core checks the capability and adds and checks a nonce for your `<form method="post">`. | `add_options_page( $title, $menu, 'manage_options', $slug, $cb )` / `add_menu_page(…)`; read `$_POST`, `update_option` |
 | dashboard boxes, sidebar widgets | `addDashboardWidget('sales', 'Sales today', async () => html, {capability: 'manage_options', context: 'side', priority: 'high'})` (users can hide or move it); a sidebar widget is a block: `registerBlockType('shop/mini-cart', {title, attributes, render})` (the widget screen offers plugin blocks) | `wp_add_dashboard_widget( $id, $title, $cb, null, null, 'side', 'high' )` in `wp_dashboard_setup`; `class My_Widget extends WP_Widget { … widget( $args, $instance ) … }` + `register_widget( 'My_Widget' )` in `widgets_init` (becomes block `widget/<id_base>`; RustPress extension: `public $fields = array( 'title' => array( 'type' => 'string' ) )` gives it a settings form) |
-| settings screen (most plugins need one) | `addSettingsPage('shop-settings', {title: 'Shop', parent: 'options-general.php', description, sections: [{id: 'general', title: 'General', fields: [{key: 'shop_currency', label: 'Currency', type: 'select', options: ['USD', 'EUR'], default: 'USD'}, {key: 'shop_tax', label: 'Tax %', type: 'number', min: 0, max: 50}]}]})`: the core draws, validates and saves the options (field types as in addMetaBox; keys `<plugin>_…`); read with `getOption`; `rp_settings_saved` fires after a save. Prefer this to a hand-written form | `rp_add_settings_page( $slug, array( 'title', 'parent', 'sections' ) )`, or WordPress's Settings API as usual: `register_setting( $group, $option, array( 'sanitize_callback', 'default' ) )`, `add_settings_section`, `add_settings_field` in `admin_init`; the page prints `<form action="options.php">` + `settings_fields( $group )` + `do_settings_sections( $page )` + `submit_button()` |
+| settings screen (most plugins need one) | `addSettingsPage('shop-settings', {title: 'Shop', parent: 'options-general.php', description, sections: [{id: 'general', title: 'General', fields: [{key: 'shop_currency', label: 'Currency', type: 'select', options: ['USD', 'EUR'], default: 'USD'}, {key: 'shop_tax', label: 'Tax %', type: 'number', min: 0, max: 50}]}]})`: the core draws, validates and saves the options (field types as in addMetaBox; keys `<plugin>_…`); read with `getOption`; `rp_settings_saved` fires after a save (also when an agent's approved `propose_settings` saves it: agents read and change these pages with get_settings / propose_settings, so no extra AI tool is needed for settings). Prefer this to a hand-written form | `rp_add_settings_page( $slug, array( 'title', 'parent', 'sections' ) )`, or WordPress's Settings API as usual: `register_setting( $group, $option, array( 'sanitize_callback', 'default' ) )`, `add_settings_section`, `add_settings_field` in `admin_init`; the page prints `<form action="options.php">` + `settings_fields( $group )` + `do_settings_sections( $page )` + `submit_button()` |
 | admin menus (a shop's own menu, items under Settings or a content type) | `addMenuPage('shop', 'Shop', cb, {topLevel: true, icon: 'shopping-cart', position: 56})` (icon: any Lucide name from find_icons that says what the menu is; never generic or one another menu uses), `addSubmenuPage('shop', 'shop-orders', 'Orders', cb)`, `addSubmenuPage('options-general.php' / 'edit.php?post_type=product' / 'tools.php', slug, title, cb, {capability})`. Never link to an admin screen that has no menu entry unless it's a hidden page (`parent: 'none'`) | `add_menu_page( $t, $m, $cap, 'shop', $cb, 'shopping-cart', 56 )` (a Lucide name; dashicons-* names are mapped), `add_submenu_page( 'shop', … )`, `add_options_page`, `add_management_page`, `add_theme_page`, `add_users_page`, `add_submenu_page( 'edit.php?post_type=product', … )` |
 | page builder / full-screen app | `addMenuPage('builder', 'Builder', cb, {parent: 'none', fullscreen: true, capability: 'edit_posts'})` (no menu or toolbar; `rpAdmin` {ajaxUrl, restRoot, restNonce, dashboard} for your script) + a row link: `addFilter('post_row_actions', (actions, post) => ({...actions, builder: '<a href="admin.php?page=builder&post=' + post.ID + '">Edit with Builder</a>'}), 10, 2)` (`page_row_actions` for pages); store the layout in post meta and print it with a `the_content` filter | `rp_add_fullscreen_page( $title, 'edit_posts', 'builder', $cb )`, `add_filter( 'post_row_actions', $cb, 10, 2 )` |
 | choose or upload media in your admin UI | `const m = await rpMedia.open({type: 'image', title: 'Choose a logo', button: 'Use it'})` → `{id, url, alt, …}` or null (the WordPress-style media library dialog: upload with progress, search, alt text); fields of type `image` / `file` in meta boxes and settings pages use it by themselves; in a block editor UI `ctx.chooseMedia()` | `wp.media({ title, button: { text }, library: { type: 'image' } }).on( 'select', … ).open()` works as in WordPress |

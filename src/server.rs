@@ -426,6 +426,22 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
     }
     eprintln!("{} {} {} http://{addr}", crate::app::PRODUCT, crate::app::VERSION, if resumed { "took over" } else { "listening on" });
     eprintln!("Database: {}", app.db.description);
+    // Plugins turned on or off by another process (`rp plugin activate` on the server): follow.
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let mut seen = crate::cgi::state_time(&app);
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let now = crate::cgi::state_time(&app);
+                if now != seen {
+                    seen = now;
+                    let a = app.clone();
+                    let _ = tokio::task::spawn_blocking(move || a.plugins.sync_active(&a)).await;
+                }
+            }
+        });
+    }
     let pid_file = crate::update::pid_file(&app.cfg.root);
     let _ = std::fs::write(&pid_file, std::process::id().to_string());
     #[cfg(unix)]

@@ -146,6 +146,11 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
             }
             c["diff"] = json!(d);
         }
+        k if crate::ai::site_tools::KINDS.contains(&k) => {
+            if let Some(d) = crate::ai::site_tools::diff(app, k, &c["args"]) {
+                c["diff"] = json!(d);
+            }
+        }
         _ => {}
     }
     save(app, &c)?;
@@ -328,6 +333,10 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
             let out = crate::ai::mcp_client::call(app, args["key"].as_str().unwrap_or(""), &args["args"], c["conversation"].as_str().unwrap_or(""))?;
             Ok((out.chars().take(4000).collect(), json!({})))
         }
+        k if crate::ai::site_tools::KINDS.contains(&k) => {
+            crate::app::set_current_user(user);
+            crate::ai::site_tools::apply(app, &c).unwrap_or_else(|| Err("Unknown change.".into()))
+        }
         other => Err(format!("Unknown change kind “{other}”.")),
     })();
     c["decided_by"] = json!(user);
@@ -461,6 +470,12 @@ pub fn reject(app: &App, id: &str, user: i64, note: &str) -> Result<Value, Strin
 }
 
 /// Undo an applied change from its snapshot.
+/// Whether an applied change of this kind can be undone (running a plugin's or an external
+/// service's tool can't: what it did happened outside RustPress's records).
+pub fn can_roll_back(c: &Value) -> bool {
+    !matches!(c["kind"].as_str().unwrap_or(""), "plugin_tool" | "mcp_tool")
+}
+
 pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
     let mut c = get(app, id).ok_or("No such change.")?;
     if c["status"] != "applied" {
@@ -554,6 +569,10 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
             })?;
             Ok("Restored the previous version.".into())
         }
+        k if crate::ai::site_tools::KINDS.contains(&k) => {
+            crate::app::set_current_user(user);
+            crate::ai::site_tools::undo(app, &c, &undo).unwrap_or_else(|| Err("This change can't be rolled back.".into()))
+        }
         _ => Err("This change can't be rolled back.".into()),
     })();
     let msg = res?;
@@ -585,7 +604,7 @@ fn notify(app: &App, c: &Value) {
         return;
     }
     let text = format!("Change {} ({}) was {}: {}", c["id"].as_str().unwrap_or(""), c["summary"].as_str().unwrap_or(""), c["status"].as_str().unwrap_or("").replace('_', " "), c["result"].as_str().unwrap_or(""));
-    crate::ai::agent::note(app, conv, "change", &text, json!({"change": c["id"], "status": c["status"]}));
+    crate::ai::agent::note(app, conv, "change", &text, json!({"change": c["id"], "status": c["status"], "rollback": can_roll_back(c)}));
 }
 
 // ------------------------------------------------------------------ diffs

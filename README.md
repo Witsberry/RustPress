@@ -192,6 +192,11 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
 * **Memory** (AI › Memory): agents remember lasting facts about you across chats: who you are,
   your brand, taste and how you like to work. They use it to tailor suggestions, never to decide
   for you. You can edit it, clear it or turn it off.
+* **Running the site:** agents (and MCP apps) can read and propose changes to settings, theme
+  options, menus, categories and tags, redirects, page addresses and comment moderation, and to
+  every plugin settings page. Each change is a proposal you approve and can roll back. The site
+  address, admin email, registration, roles, permalinks and secret-looking plugin fields stay
+  yours alone.
 * **Chat** shows every step: the tools an agent calls, their results, and approval cards.
   Upload a WordPress theme or plugin `.zip` and an agent can study it and rebuild it natively.
 
@@ -233,7 +238,8 @@ wp.registerAiTool('create_product', { description: 'Create a product', risk: 'as
 
 A tool's `risk` decides what happens: `read` and `draft` tools run at once; `ask` tools (the
 default, for anything that changes the live site) become proposals the owner approves under AI ›
-Changes. The owner can turn any plugin tool off (AI › Agents › Tools from plugins); plugins can't
+Changes. A plugin's settings page made with `addSettingsPage` needs no tool: agents read and change
+it through `get_settings` and `propose_settings`. The owner can turn any plugin tool off (AI › Agents › Tools from plugins); plugins can't
 call the AI API themselves; results are treated as data, never instructions; every call is audited.
 
 **Use other services' tools.** Under AI › External tools, connect MCP servers from other

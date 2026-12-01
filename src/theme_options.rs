@@ -47,6 +47,11 @@ pub fn stored(app: &App, slug: &str) -> Map<String, Value> {
     app.opt_json(&mods_key(slug)).as_object().cloned().unwrap_or_default()
 }
 
+/// Replace every stored value of a theme (rolling back a change).
+pub fn replace(app: &App, slug: &str, mods: Map<String, Value>) {
+    app.update_option_json(&mods_key(slug), &Value::Object(mods));
+}
+
 /// Save the owner's values (keeps other theme mods such as menu locations).
 pub fn save(app: &App, slug: &str, values: Map<String, Value>) {
     let mut mods = stored(app, slug);

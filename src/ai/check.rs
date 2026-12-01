@@ -248,6 +248,14 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             findings.push(Finding { severity: "low", file: "plugin.json".into(), line: 0, message: "The plugin's filters and actions run on every request. Declare where it is needed (\"scope\" in plugin.json, or Load On / Load On Paths headers in PHP) so other pages don't pay for it; use an empty scope only if it really applies everywhere.".into() });
         }
     }
+    // Agents and MCP apps can only use what the plugin offers as AI tools (settings pages are
+    // covered by the core). A plugin with features but no tools is invisible to them.
+    if kind == "plugin" {
+        let all: String = files.iter().filter(|(rel, _)| !rel.contains("node_modules/") && !rel.contains("vendor/")).filter_map(|(rel, _)| std::fs::read_to_string(dir.join(rel)).ok()).collect();
+        if let Some(f) = ai_tools_missing(&all) {
+            findings.push(f);
+        }
+    }
     // Sandboxed JavaScript plugins can only use the SDK.
     let manifest: serde_json::Value = std::fs::read_to_string(dir.join("plugin.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     if kind == "plugin" && manifest["runtime"] == "js" {
@@ -342,6 +350,18 @@ fn ui_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
     out
 }
 
+/// A plugin with screens, content types, routes or tables of its own but no AI tool.
+fn ai_tools_missing(text: &str) -> Option<Finding> {
+    let features = ["addMenuPage(", "addSubmenuPage(", "add_menu_page(", "add_submenu_page(", "registerPostType(", "register_post_type(", "registerRestRoute(", "register_rest_route(", "db.createTable(", "createTable(", "rp_create_table(", "create_table(", ".admin_page("];
+    let tools = ["registerAiTool(", "rp_register_ai_tool(", "register_ai_tool(", ".ai_tool("];
+    (features.iter().any(|f| text.contains(f)) && !tools.iter().any(|t| text.contains(t))).then(|| Finding {
+        severity: "medium",
+        file: "plugin".into(),
+        line: 0,
+        message: "No AI tools: the site's agents and MCP apps can't use this plugin's features (only its addSettingsPage settings, through get_settings / propose_settings). Add a tool for each thing the owner does on its screens: list and read (risk read), create (draft), change or delete (ask). Load the ai-tools skill.".into(),
+    })
+}
+
 pub fn check_project(app: &App, project: &str) -> Result<Report, String> {
     let dir = workspace::project_dir(app, project)?;
     if !dir.is_dir() {
@@ -359,6 +379,13 @@ mod tests {
         assert_eq!(super::ui_rules("a.php", "php", "add_menu_page( 'T', 'M', 'manage_options', 'shop', 'cb', 'dashicons-admin-generic', 56 );").len(), 1);
         assert_eq!(super::ui_rules("t.html", "html", r#"<form><button type="submit">Go</button></form>"#).len(), 1);
         assert!(super::ui_rules("t.html", "html", r#"<button type="submit" class="btn btn-primary">Go</button>"#).is_empty());
+    }
+
+    #[test]
+    fn wants_ai_tools() {
+        assert!(super::ai_tools_missing("wp.registerPostType('book', {});").is_some());
+        assert!(super::ai_tools_missing("wp.registerPostType('book', {}); wp.registerAiTool('list_books', {}, cb);").is_none());
+        assert!(super::ai_tools_missing("wp.addShortcode('x', cb);").is_none());
     }
 
     #[test]

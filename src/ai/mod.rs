@@ -23,6 +23,7 @@ pub mod providers;
 pub mod rest;
 pub mod schedule;
 pub mod shots;
+pub mod site_tools;
 pub mod skills;
 pub mod tools;
 pub mod wasm_build;

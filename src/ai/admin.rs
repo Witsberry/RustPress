@@ -251,7 +251,7 @@ function render(e){{const d=e.data||{{}};
  else if(e.kind==='assistant')add('<div class="msg assistant">'+md(e.text)+'</div>');
  else if(e.kind==='tool_call'){{calls[d.id]=e.text;add('<div class="step" id="call-'+esc(d.id)+'"><span class="st"></span><code>'+summarize(e.text,d.args)+'</code></div>');}}
  else if(e.kind==='tool_result'){{const el=document.getElementById('call-'+d.id);if(el){{el.querySelector('.st').className='st '+(d.ok?'ok':'err');if(d.preview)el.insertAdjacentHTML('beforeend','<details><summary>'+(d.ok?'result':'error')+'</summary><pre>'+esc(d.preview)+'</pre></details>');}}}}
- else if(e.kind==='change'){{const id=d.change;const ex=document.getElementById('chg-'+id);if(ex){{ex.querySelector('.state').innerHTML=badge(d.status);if(d.status!=='pending')ex.querySelectorAll('[data-act]').forEach(b=>b.remove());if(d.status==='applied'&&!ex.querySelector('[data-rb]'))ex.querySelector('.row').insertAdjacentHTML('beforeend','<button class="button" type="button" data-rb="'+esc(id)+'">Roll back</button>');}}
+ else if(e.kind==='change'){{const id=d.change;const ex=document.getElementById('chg-'+id);if(ex){{ex.querySelector('.state').innerHTML=badge(d.status);if(d.status!=='pending')ex.querySelectorAll('[data-act]').forEach(b=>b.remove());if(d.status==='applied'&&d.rollback!==false&&!ex.querySelector('[data-rb]'))ex.querySelector('.row').insertAdjacentHTML('beforeend','<button class="button" type="button" data-rb="'+esc(id)+'">Roll back</button>');}}
   else add('<div class="change" id="chg-'+esc(id)+'"><div class="t">Needs your approval: '+esc(e.text)+'</div><div class="row"><span class="state">'+badge(d.status||'pending')+'</span>'+(d.status==='pending'||!d.status?'<button class="button button-primary" type="button" data-act="review" data-id="'+esc(id)+'">Review &amp; approve</button><button class="button" type="button" data-act="reject" data-id="'+esc(id)+'">Reject</button>':'')+'</div></div>');}}
  else if(e.kind==='question'&&(d.questions||[]).length){{const qs=d.questions.map((q,i)=>'<fieldset class="rp-q" data-q="'+esc(q.question)+'" style="border:0;padding:0;margin:0 0 10px"><legend style="font-weight:600;margin-bottom:4px">'+(i+1)+'. '+esc(q.question)+'</legend>'+((q.options||[]).length?(q.options||[]).map(o=>'<label style="display:block;margin:2px 0"><input type="radio" name="q'+e.seq+'_'+i+'" value="'+esc(o.label)+'"'+(o.recommended?' checked':'')+'> '+esc(o.label)+(o.recommended?' <span class="chip ok">recommended</span>':'')+(o.description?'<div style="color:#646970;font-size:12px;margin-left:22px">'+esc(o.description)+'</div>':'')+'</label>').join('')+'<input type="text" class="rp-other" placeholder="Or your own answer" style="width:100%;margin-top:4px">':'<textarea class="rp-other" rows="2" style="width:100%"></textarea>')+'</fieldset>').join('');add('<form class="change rp-brief" onsubmit="return false"><div class="t">'+esc(e.text)+'</div>'+qs+'<button type="button" class="button button-primary rp-brief-send">Send answers</button></form>');}}
  else if(e.kind==='question'){{const opts=(d.options||[]).length===0?'<div style="color:#646970">Type your answer below.</div>':(d.options||[]).map(o=>'<button type="button" class="button'+(o.recommended?' button-primary':'')+'" data-answer="'+esc(o.label)+'">'+esc(o.label)+(o.recommended?' · Recommended':'')+'</button>'+(o.description?'<div style="color:#646970;font-size:12px;margin:2px 0 6px">'+esc(o.description)+'</div>':'')).join('');add('<div class="change"><div class="t">'+esc(e.text)+'</div><div style="display:grid;gap:4px;justify-items:start">'+opts+'</div><div style="color:#646970;font-size:12px">Or type your own answer below.</div></div>');}}
@@ -691,12 +691,21 @@ pub fn changes_screen(s: &Screen) -> Resp {
             return expired(app);
         }
         let id = s.req.post.str("id");
+        let ajax = s.req.header("x-rp-ajax") == "1";
         let r = match s.req.post.str("do").as_str() {
             "approve" => changes::approve(app, &id, s.uid),
             "reject" => changes::reject(app, &id, s.uid, ""),
             "rollback" => changes::rollback(app, &id, s.uid),
             _ => Err("Unknown action.".into()),
         };
+        // Answered in place by the page's script: the row's new status, result and buttons.
+        if ajax {
+            let nonce = s.nonce_field("rp-ai-changes");
+            return Resp::json(200, &match &r {
+                Ok(c) => json!({"ok": c["status"] != "failed", "id": id, "message": format!("{} — {}", c["summary"].as_str().unwrap_or(""), c["result"].as_str().unwrap_or(c["status"].as_str().unwrap_or(""))), "chip": status_chip(c["status"].as_str().unwrap_or("")), "result": c["result"].as_str().unwrap_or(""), "actions": actions(&nonce, c), "pending": changes::pending_count(app)}),
+                Err(e) => json!({"ok": false, "id": id, "message": e}),
+            });
+        }
         msg = match r {
             Ok(c) => notice(if c["status"] == "failed" { "error" } else { "success" }, &format!("{} — {}", esc_html(c["summary"].as_str().unwrap_or("")), esc_html(c["result"].as_str().unwrap_or(c["status"].as_str().unwrap_or(""))))),
             Err(e) => notice("error", &esc_html(&e)),
@@ -704,7 +713,7 @@ pub fn changes_screen(s: &Screen) -> Resp {
     }
     let nonce = s.nonce_field("rp-ai-changes");
     let view = s.req.get.str("view");
-    let mut body = format!("<h1>AI changes</h1><p>Everything agents asked to change on the live site. Approving keeps a snapshot; roll back any time. <a href=\"{}\">Back to chat</a></p>{msg}", esc_attr(&s.url("ai")));
+    let mut body = format!("<h1>AI changes</h1><p>Everything agents asked to change on the live site. Approving keeps a snapshot; roll back any time. <a href=\"{}\">Back to chat</a></p><div id=\"rp-chg-msg\" role=\"status\" aria-live=\"polite\">{msg}</div>", esc_attr(&s.url("ai")));
     if let Some(c) = changes::get(app, &view) {
         let preview = if c["kind"] == "install" && c["project_kind"] == "theme" {
             format!(" <a class=\"button\" target=\"_blank\" href=\"{}\">Preview theme</a>", esc_attr(&s.url(&format!("ai/preview?project={}&_wpnonce={}", c["args"]["project"].as_str().unwrap_or(""), s.nonce("rp-ai-preview")))))
@@ -712,11 +721,12 @@ pub fn changes_screen(s: &Screen) -> Resp {
             String::new()
         };
         body.push_str(&format!(
-            "<div class=\"panel\" style=\"max-width:1100px\"><h2>{}</h2>{}{}<pre class=\"diff\">{}</pre>{}</div>",
+            "<div class=\"panel\" style=\"max-width:1100px\"><h2>{}</h2>{}{}<pre class=\"diff\">{}</pre><div data-chg-actions=\"{}\">{}</div></div>",
             esc_html(c["summary"].as_str().unwrap_or("")),
             c["reason"].as_str().filter(|r| !r.is_empty()).map(|r| format!("<p><b>Why:</b> {}</p>", esc_html(r))).unwrap_or_default(),
             c["warning"].as_str().map(|w| notice("warning", &esc_html(w))).unwrap_or_default(),
             diff_html(c["diff"].as_str().unwrap_or("(no diff)")),
+            esc_attr(c["id"].as_str().unwrap_or("")),
             actions(&nonce, &c) + &preview,
         ));
     }
@@ -727,12 +737,14 @@ pub fn changes_screen(s: &Screen) -> Resp {
         body.push_str("<table class=\"list\"><thead><tr><th>Change</th><th>Status</th><th>When</th><th></th></tr></thead><tbody>");
         for c in &list {
             body.push_str(&format!(
-                "<tr><td><a href=\"{}\"><b>{}</b></a>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr data-chg=\"{}\"><td><a href=\"{}\"><b>{}</b></a><br><small data-result style=\"color:#646970\">{}</small></td><td data-chip>{}</td><td>{}</td><td data-chg-actions=\"{}\">{}</td></tr>",
+                esc_attr(c["id"].as_str().unwrap_or("")),
                 esc_attr(&s.url(&format!("ai/changes?view={}", c["id"].as_str().unwrap_or("")))),
                 esc_html(c["summary"].as_str().unwrap_or("")),
-                c["result"].as_str().map(|r| format!("<br><small style=\"color:#646970\">{}</small>", esc_html(r))).unwrap_or_default(),
+                esc_html(c["result"].as_str().unwrap_or("")),
                 status_chip(c["status"].as_str().unwrap_or("")),
                 esc_html(&c["created"].as_str().unwrap_or("").replace('T', " ").replace('Z', "")),
+                esc_attr(c["id"].as_str().unwrap_or("")),
                 actions(&nonce, c),
             ));
         }
@@ -763,8 +775,27 @@ pub fn changes_screen(s: &Screen) -> Resp {
         }
         body.push_str("</tbody></table>");
     }
+    body.push_str(CHANGES_JS);
     wrap(s, "AI changes", "ai/changes", &body)
 }
+
+/// Approve, reject and roll back without reloading: the row (and the open change) take the
+/// new status, result and buttons; the sidebar count follows. Without JavaScript the forms
+/// still post normally. The sidebar badge follows through the live connection.
+const CHANGES_JS: &str = r#"<script>(function(){
+const msg=document.getElementById('rp-chg-msg');
+function say(ok,text){const d=document.createElement('div');d.className='notice notice-'+(ok?'success':'error');const p=document.createElement('p');p.textContent=text;d.appendChild(p);msg.replaceChildren(d);}
+document.addEventListener('submit',async e=>{const f=e.target.closest('form[data-chg-form]');if(!f)return;e.preventDefault();
+ const btn=f.querySelector('button');const act=f.querySelector('[name=do]').value;
+ document.querySelectorAll('form[data-chg-form] button').forEach(b=>{if(b.closest('[data-chg-actions]')===f.closest('[data-chg-actions]'))b.disabled=true;});
+ const label=btn.textContent;btn.textContent={approve:'Approving…',reject:'Rejecting…',rollback:'Rolling back…'}[act]||'Working…';
+ let j;try{const r=await fetch(location.href,{method:'POST',body:new FormData(f),credentials:'same-origin',headers:{'X-RP-Ajax':'1'}});j=await r.json().catch(()=>({ok:false,message:'Failed (HTTP '+r.status+'). Reload and try again.'}));}catch(_){j={ok:false,message:'Failed: check your connection and try again.'};}
+ say(j.ok,j.message||'');
+ if(j.actions===undefined){btn.textContent=label;f.closest('[data-chg-actions]').querySelectorAll('button').forEach(b=>b.disabled=false);return;}
+ document.querySelectorAll('[data-chg-actions="'+CSS.escape(j.id)+'"]').forEach(el=>{const extra=[...el.querySelectorAll('a.button')].map(a=>a.outerHTML).join('');el.innerHTML=j.actions+extra;});
+ const row=document.querySelector('tr[data-chg="'+CSS.escape(j.id)+'"]');if(row){row.querySelector('[data-chip]').innerHTML=j.chip;row.querySelector('[data-result]').textContent=j.result;}
+ if(window.rpSetPending)window.rpSetPending(j.pending);
+});})();</script>"#;
 
 fn status_chip(st: &str) -> String {
     let cls = match st {
@@ -777,10 +808,10 @@ fn status_chip(st: &str) -> String {
 
 fn actions(nonce: &str, c: &Value) -> String {
     let id = esc_attr(c["id"].as_str().unwrap_or(""));
-    let form = |act: &str, label: &str, primary: bool| format!("<form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"{act}\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button{}\">{label}</button></form> ", if primary { " button-primary" } else { "" });
+    let form = |act: &str, label: &str, primary: bool| format!("<form method=\"post\" data-chg-form style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"{act}\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button{}\">{label}</button></form> ", if primary { " button-primary" } else { "" });
     match c["status"].as_str() {
         Some("pending") => form("approve", "Approve", true) + &form("reject", "Reject", false),
-        Some("applied") => form("rollback", "Roll back", false),
+        Some("applied") if crate::ai::changes::can_roll_back(c) => form("rollback", "Roll back", false),
         _ => String::new(),
     }
 }

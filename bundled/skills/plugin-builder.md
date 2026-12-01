@@ -35,8 +35,10 @@ description: How to build RustPress plugins the right way, in any language: ask 
   theme's styles or the plugin's own small stylesheet. Never a bare browser-default button or input.
 - **Menu icon:** a specific Lucide icon that says what the screen is (find_icons; `shopping-cart`,
   `calendar-days`, `mail`, `ticket`), not `plugins`, `folder` or `file`, and not one another menu uses.
-- **AI tools:** when the owner wants agents to work with the plugin's data (create products, log
-  leads), add AI tools; load the ai-tools skill first (naming, risk, approval, testing them).
+- **AI tools:** agents should be able to do what the owner can do with the plugin. Settings made
+  with `addSettingsPage` are covered already (`get_settings` / `propose_settings`). For the rest
+  (create products, log leads, run a report, send a test email), add AI tools; load the ai-tools
+  skill first (naming, risk, approval, testing them).
 - **Plain text, no entities** in titles, labels and stored values (’ ' &, not &#39; &amp;).
 - **Names:** everything is the plugin's own: `<slug>_` options and meta keys, `<slug>/` block and
   route namespaces, CSS classes, tables. RustPress naming (`rp`), never `wp`/`wordpress`.

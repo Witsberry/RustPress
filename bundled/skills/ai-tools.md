@@ -16,10 +16,20 @@ description: Giving a plugin AI tools and using them: how a plugin registers a t
 - There is no per-tool "grant" for an agent beyond those. A plugin tool is available when its
   plugin is **active**, the owner hasn't unticked it, and its `ability` is one of yours.
 
+## What the core already covers (don't duplicate it)
+- Settings: `get_settings` / `propose_settings`, core settings and every plugin settings page drawn
+  with `addSettingsPage`. A plugin with its settings there needs no settings tool.
+- Theme options: `get_theme_options` / `propose_theme_options`.
+- Menus `list_menus` / `propose_menu`; categories and tags `list_terms` / `propose_term`; comments
+  `list_comments` / `propose_comment_moderation`; redirects; content and page addresses.
+- A plugin tool is for the plugin's own features and data beyond those: every action the owner
+  could take on the plugin's screens should have a tool, so agents can help with it too.
+
 ## Adding a tool to a plugin
 - JS: `wp.registerAiTool('save_products', {description, inputSchema, risk: 'ask', ability: 'content'}, cb)`.
   PHP: `rp_register_ai_tool('save_products', [...], $cb)`. Read the SDK (rustpress_docs sdk-*).
-- **Name** as the agent sees it: `<plugin-slug>__<tool>`, e.g. `rpshop__save_products`. Don't repeat
+- **Name** as the agent sees it: `<plugin_slug>__<tool>` with dashes turned into underscores, e.g.
+  `rp_shop__save_products` for the plugin `rp-shop`. my_access shows the exact names. Don't repeat
   the slug inside the tool name (`rpshop__rpshop_save_products` is clumsy).
 - **risk**:
   - `read`: looks only, runs at once.
