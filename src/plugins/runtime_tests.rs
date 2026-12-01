@@ -1,0 +1,149 @@
+//! Plugins in every runtime, through the real hook path, on a temporary site: sandboxed
+//! JavaScript always; PHP, Python and Node when they are installed (skipped otherwise).
+//!
+//! Each plugin answers the same contract:
+//! * `zz_title` filter registered three times (two at priority 10, one at 20) appending
+//!   `+a`, `+b` and `+c:<blogname>` (a call back into the core): each must run exactly once;
+//! * `zz_batch` filter appending `!`, answered for many values in one `filter_batch` call;
+//! * `zz_meta` filter reading two meta fields of post 1 (the SDK's per-call meta cache).
+
+use crate::app::{App, AppRef};
+use serde_json::{json, Value};
+use std::path::Path;
+
+fn site() -> (AppRef, std::path::PathBuf) {
+    let root = std::env::temp_dir().join(format!("rp-runtimes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut cfg = crate::config::Config::load_or_create(&root).unwrap();
+    cfg.database_url = "sqlite://rp-content/database.sqlite".into();
+    let app = crate::app::App::new(cfg).unwrap();
+    crate::install::install(
+        &app,
+        &crate::install::InstallInput {
+            url: "http://localhost".into(),
+            title: "Runtime Test".into(),
+            admin_user: "admin".into(),
+            admin_password: crate::util::random_token(16),
+            admin_email: "admin@example.com".into(),
+            public: true,
+            sample_content: true,
+        },
+    )
+    .unwrap();
+    crate::plugins::ensure_bundled(&app);
+    crate::server::start_local_host_api(app.clone());
+    app.set_post_meta(1, "zz_a", "1");
+    app.set_post_meta(1, "zz_b", "2");
+    (app, root)
+}
+
+fn have(bin: &str) -> bool {
+    std::process::Command::new(bin).arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
+fn write(dir: &Path, files: &[(&str, &str)]) {
+    std::fs::create_dir_all(dir).unwrap();
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+}
+
+/// The contract, checked for one active plugin.
+fn check(app: &App, slug: &str) {
+    let title = crate::hooks::apply_filters(app, "zz_title", json!("T"), &[]);
+    assert_eq!(title, json!("T+a+b+c:Runtime Test"), "{slug}: every callback once, in priority order");
+    let _ = crate::plugins::take_call_stats();
+    let items: Vec<(Value, Vec<Value>)> = (0..5).map(|i| (json!(format!("v{i}")), vec![])).collect();
+    let out = crate::hooks::apply_filters_batch(app, "zz_batch", items);
+    assert_eq!(out, (0..5).map(|i| json!(format!("v{i}!"))).collect::<Vec<_>>(), "{slug}: batch results");
+    let (calls, _) = crate::plugins::take_call_stats();
+    assert_eq!(calls, 1, "{slug}: five values in one call");
+    let meta = crate::hooks::apply_filters(app, "zz_meta", json!(""), &[]);
+    assert_eq!(meta, json!("1,2"), "{slug}: meta read through the SDK");
+}
+
+#[test]
+fn every_runtime_answers_the_contract() {
+    let (app, root) = site();
+    let plugins = app.cfg.plugins_dir();
+
+    // Sandboxed JavaScript: always.
+    write(&plugins.join("zz-js"), &[
+        ("plugin.json", r#"{"name": "ZZ JS", "runtime": "js", "entry": "plugin.js", "permissions": ["content:read"]}"#),
+        ("plugin.js", r#"const wp = require('rustpress')();
+wp.addFilter('zz_title', (v) => v + '+a', 10);
+wp.addFilter('zz_title', (v) => v + '+b', 10);
+wp.addFilter('zz_title', async (v) => v + '+c:' + (await wp.getOption('blogname')), 20);
+wp.addFilter('zz_batch', (v) => v + '!');
+wp.addFilter('zz_meta', async () => [await wp.getPostMeta(1, 'zz_a'), await wp.getPostMeta(1, 'zz_b')].join(','));
+wp.run();"#),
+    ]);
+    app.plugins.activate(&app, "zz-js").unwrap();
+    check(&app, "zz-js");
+    app.plugins.deactivate(&app, "zz-js");
+
+    if have(&crate::plugins::process::php()) {
+        write(&plugins.join("zz-php"), &[(
+            "zz-php.php",
+            r#"<?php
+/**
+ * Plugin Name: ZZ PHP
+ * Permissions: content:read
+ */
+add_filter( 'zz_title', function ( $v ) { return $v . '+a'; }, 10 );
+add_filter( 'zz_title', function ( $v ) { return $v . '+b'; }, 10 );
+add_filter( 'zz_title', function ( $v ) { return $v . '+c:' . get_option( 'blogname' ); }, 20 );
+add_filter( 'zz_batch', function ( $v ) { return $v . '!'; } );
+add_filter( 'zz_meta', function () { return get_post_meta( 1, 'zz_a', true ) . ',' . get_post_meta( 1, 'zz_b', true ); } );
+"#,
+        )]);
+        app.plugins.activate(&app, "zz-php").unwrap();
+        check(&app, "zz-php");
+        app.plugins.deactivate(&app, "zz-php");
+    } else {
+        eprintln!("PHP not installed: skipped");
+    }
+
+    if have("python3") {
+        write(&plugins.join("zz-py"), &[
+            ("plugin.json", r#"{"name": "ZZ Python", "runtime": "stdio", "entry": "main.py", "permissions": ["content:read"]}"#),
+            ("main.py", r#"import os, sys
+sys.path.insert(0, os.path.join(os.environ["WP_RS_SDK"], "python"))
+import wp_plugin as wp
+wp.add_filter("zz_title", lambda v: v + "+a", 10)
+wp.add_filter("zz_title", lambda v: v + "+b", 10)
+wp.add_filter("zz_title", lambda v: v + "+c:" + str(wp.get_option("blogname")), 20)
+wp.add_filter("zz_batch", lambda v: v + "!")
+wp.add_filter("zz_meta", lambda v: "%s,%s" % (wp.get_post_meta(1, "zz_a"), wp.get_post_meta(1, "zz_b")))
+wp.run()
+"#),
+        ]);
+        app.plugins.activate(&app, "zz-py").unwrap();
+        check(&app, "zz-py");
+        app.plugins.deactivate(&app, "zz-py");
+    } else {
+        eprintln!("Python not installed: skipped");
+    }
+
+    if have("node") {
+        write(&plugins.join("zz-node"), &[
+            ("plugin.json", r#"{"name": "ZZ Node", "runtime": "http", "serve": ["node", "server.js"], "permissions": ["content:read"]}"#),
+            ("server.js", r#"const wp = require(process.env.WP_RS_SDK + '/js/wp-plugin.js')();
+wp.addFilter('zz_title', (v) => v + '+a', 10);
+wp.addFilter('zz_title', (v) => v + '+b', 10);
+wp.addFilter('zz_title', async (v) => v + '+c:' + (await wp.getOption('blogname')), 20);
+wp.addFilter('zz_batch', (v) => v + '!');
+wp.addFilter('zz_meta', async () => [await wp.getPostMeta(1, 'zz_a'), await wp.getPostMeta(1, 'zz_b')].join(','));
+wp.run();"#),
+        ]);
+        app.plugins.activate(&app, "zz-node").unwrap();
+        check(&app, "zz-node");
+        app.plugins.deactivate(&app, "zz-node");
+    } else {
+        eprintln!("Node not installed: skipped");
+    }
+
+    app.plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&root);
+}

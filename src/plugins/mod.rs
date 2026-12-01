@@ -61,6 +61,8 @@ pub mod files;
 pub mod installer;
 pub mod permissions;
 pub mod scope;
+#[cfg(test)]
+mod runtime_tests;
 pub mod process;
 pub mod wasm;
 
