@@ -51,7 +51,7 @@ pub struct TermQuery {
 
 impl App {
     fn term_query(&self, sql: &str, p: &[Val]) -> Vec<Term> {
-        self.db.rows(sql, p).iter().map(row).collect()
+        crate::reqcache::term_query(format!("{sql}|{p:?}"), || self.db.rows(sql, p).iter().map(row).collect())
     }
 
     pub fn get_term(&self, term_id: i64) -> Option<Term> {

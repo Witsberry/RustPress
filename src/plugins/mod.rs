@@ -16,6 +16,7 @@
 thread_local! {
     /// Plugin calls made for the current request and the time they took (Server-Timing).
     static CALL_STATS: std::cell::Cell<(u32, std::time::Duration)> = const { std::cell::Cell::new((0, std::time::Duration::ZERO)) };
+    static CALL_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Plugin calls of the current request so far, and their total time; resets the count.
@@ -692,12 +693,19 @@ impl PluginManager {
 
     /// Send one request to a plugin and wait for its reply.
     pub fn call(&self, app: &App, slug: &str, kind: &str, hook: &str, args: &[Value]) -> Result<Reply, String> {
+        // A plugin's hook can call other plugins (through host calls): only the outermost call's
+        // time counts, so the total is real time spent in plugins.
+        let outer = CALL_DEPTH.with(|d| {
+            d.set(d.get() + 1);
+            d.get() == 1
+        });
         let started = std::time::Instant::now();
         let out = self.call_inner(app, slug, kind, hook, args);
         let took = started.elapsed();
+        CALL_DEPTH.with(|d| d.set(d.get() - 1));
         CALL_STATS.with(|s| {
             let (n, t) = s.get();
-            s.set((n + 1, t + took));
+            s.set((n + 1, if outer { t + took } else { t }));
         });
         out
     }

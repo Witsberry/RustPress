@@ -877,13 +877,47 @@ impl MetaType {
 
 impl Db {
     pub fn get_meta(&self, mt: MetaType, id: i64, key: &str) -> Option<String> {
+        // During a request: every meta of the object in one query, then from memory.
+        if let Some(all) = crate::reqcache::meta(mt as u8, id, || self.load_all_meta(mt, id)) {
+            return all.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+        }
         let (t, col, idc) = mt.table();
         self.query_string(&format!("SELECT meta_value FROM {{{t}}} WHERE {col}=?1 AND meta_key=?2 ORDER BY {idc} LIMIT 1"), &params![id, key])
     }
 
     pub fn get_all_meta(&self, mt: MetaType, id: i64) -> Vec<(String, String)> {
+        match crate::reqcache::meta(mt as u8, id, || self.load_all_meta(mt, id)) {
+            Some(all) => (*all).clone(),
+            None => self.load_all_meta(mt, id),
+        }
+    }
+
+    fn load_all_meta(&self, mt: MetaType, id: i64) -> Vec<(String, String)> {
         let (t, col, idc) = mt.table();
         self.rows(&format!("SELECT meta_key, meta_value FROM {{{t}}} WHERE {col}=?1 ORDER BY {idc}"), &params![id]).iter().map(|r| (r.str(0), r.str(1))).collect()
+    }
+
+    /// Load the meta of many objects in one query for the rest of the request (a list of posts
+    /// is about to be shown: update_meta_cache in WordPress).
+    pub fn prime_meta(&self, mt: MetaType, ids: &[i64]) {
+        let missing = crate::reqcache::meta_missing(mt as u8, ids);
+        if missing.is_empty() {
+            return;
+        }
+        let (t, col, idc) = mt.table();
+        for chunk in missing.chunks(500) {
+            let list = chunk.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+            let rows = self.rows(&format!("SELECT {col}, meta_key, meta_value FROM {{{t}}} WHERE {col} IN ({list}) ORDER BY {idc}"), &[]);
+            let mut by: std::collections::HashMap<i64, Vec<(String, String)>> = chunk.iter().map(|i| (*i, Vec::new())).collect();
+            for r in &rows {
+                if let Some(v) = by.get_mut(&r.i64(0)) {
+                    v.push((r.str(1), r.str(2)));
+                }
+            }
+            for (id, all) in by {
+                crate::reqcache::put_meta(mt as u8, id, all);
+            }
+        }
     }
 
     pub fn update_meta(&self, mt: MetaType, id: i64, key: &str, value: &str) {

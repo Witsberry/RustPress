@@ -318,7 +318,11 @@ impl App {
         let sql = format!("SELECT {} FROM {} p WHERE {where_sql} ORDER BY {order_sql}{limit}", COLS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>().join(", "), self.db.t("posts"));
         let mut all_args = args.clone();
         all_args.extend(order_args);
-        let posts = self.db.rows(&sql, &all_args).iter().map(row).collect();
+        let posts: Vec<Post> = self.db.rows(&sql, &all_args).iter().map(row).collect();
+        // Their meta, in one query, for whatever shows them next (cards, prices, images).
+        if posts.len() > 1 {
+            self.db.prime_meta(crate::db::MetaType::Post, &posts.iter().map(|p| p.id).collect::<Vec<_>>());
+        }
         (posts, total)
     }
 
