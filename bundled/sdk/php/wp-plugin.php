@@ -3305,7 +3305,8 @@ function __wprs_handle( $req ) {
 		case 'filter':
 			$value = $args[0] ?? null;
 			foreach ( __wprs_sorted( $hook ) as $h ) {
-				if ( 'filter' !== $h['type'] ) {
+				// The core calls once per priority and names it; without it, every priority.
+				if ( 'filter' !== $h['type'] || ( isset( $req['priority'] ) && (int) $h['priority'] !== (int) $req['priority'] ) ) {
 					continue;
 				}
 				$call  = array_slice( array_merge( array( $value ), array_slice( $args, 1 ) ), 0, max( 1, $h['args'] ) );
@@ -3322,7 +3323,7 @@ function __wprs_handle( $req ) {
 			ob_start();
 			try {
 				foreach ( __wprs_sorted( $hook ) as $h ) {
-					if ( 'action' === $h['type'] ) {
+					if ( 'action' === $h['type'] && ( ! isset( $req['priority'] ) || (int) $h['priority'] === (int) $req['priority'] ) ) {
 						call_user_func_array( $h['cb'], array_slice( $args, 0, max( 0, $h['args'] ) ) );
 					}
 				}

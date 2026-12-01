@@ -135,7 +135,8 @@ module.exports = function createPlugin() {
     ctx = req.context || {};
     metaCache = new Map();
     const args = req.args || [];
-    const sorted = (type) => state.filters.filter((f) => f.type === type && f.hook === req.hook).sort((a, b) => a.priority - b.priority);
+    // The core names the priority it is calling (one call per priority); without it, all of them.
+    const sorted = (type) => state.filters.filter((f) => f.type === type && f.hook === req.hook && (req.priority === undefined || f.priority === req.priority)).sort((a, b) => a.priority - b.priority);
     switch (req.kind) {
       case 'describe':
         return { result: describe() };

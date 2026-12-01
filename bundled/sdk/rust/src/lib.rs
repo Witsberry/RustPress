@@ -41,6 +41,10 @@ pub struct Request {
     pub args: Vec<Value>,
     #[serde(default)]
     pub context: Value,
+    /// The priority of the handler being called, when the plugin registered the hook at several
+    /// priorities (the core calls once per priority); None for other calls.
+    #[serde(default)]
+    pub priority: Option<i32>,
 }
 
 impl Request {

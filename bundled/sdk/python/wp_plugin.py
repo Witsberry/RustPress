@@ -715,7 +715,9 @@ def _handle(req):
     _Context._local.ctx = req.get("context") or {}
     _Context._local.meta = {}
     kind, hook, args = req.get("kind"), req.get("hook"), req.get("args") or []
-    hs = sorted([f for f in _state["filters"] if f["hook"] == hook], key=lambda f: f["priority"])
+    prio = req.get("priority")
+    # The core calls once per priority and names it; without it, every priority.
+    hs = sorted([f for f in _state["filters"] if f["hook"] == hook and (prio is None or f["priority"] == prio)], key=lambda f: f["priority"])
     if kind == "describe":
         return {"result": _describe()}
     if kind == "filter":

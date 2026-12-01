@@ -160,7 +160,7 @@ pub fn apply_filters_except(app: &App, hook: &str, value: Value, extra: &[Value]
         args.extend(extra.iter().take(h.accepted_args.saturating_sub(1)).cloned());
         let out = match &h.callback {
             Callback::Native(f) => f(app, &args),
-            Callback::Plugin(slug) => match app.plugins.call_hook(app, slug, HookKind::Filter, hook, &args) {
+            Callback::Plugin(slug) => match app.plugins.call_hook_at(app, slug, HookKind::Filter, hook, h.priority, &args) {
                 Ok(reply) => reply.result.unwrap_or(Value::Null),
                 Err(e) => {
                     app.log(&format!("plugin {slug} failed on filter {hook}: {e}"));
@@ -236,7 +236,7 @@ fn do_action_inner(app: &App, hook: &str, args: &[Value], skip: Option<&str>, fa
                     output.push_str(&s);
                 }
             }
-            Callback::Plugin(slug) => match app.plugins.call_hook(app, slug, HookKind::Action, hook, &args) {
+            Callback::Plugin(slug) => match app.plugins.call_hook_at(app, slug, HookKind::Action, hook, h.priority, &args) {
                 Ok(reply) => {
                     if let Some(o) = reply.output {
                         output.push_str(&o);
@@ -269,7 +269,7 @@ pub fn do_action_plugins(app: &App, hook: &str, args: &[Value]) {
     for h in app.hooks.handlers(hook) {
         if let Callback::Plugin(slug) = &h.callback {
             let args: Vec<Value> = args.iter().take(h.accepted_args).cloned().collect();
-            if let Err(e) = app.plugins.call_hook(app, slug, HookKind::Action, hook, &args) {
+            if let Err(e) = app.plugins.call_hook_at(app, slug, HookKind::Action, hook, h.priority, &args) {
                 app.log(&format!("plugin {slug} failed on {hook}: {e}"));
             }
         }

@@ -17,6 +17,8 @@ thread_local! {
     /// Plugin calls made for the current request and the time they took (Server-Timing).
     static CALL_STATS: std::cell::Cell<(u32, std::time::Duration)> = const { std::cell::Cell::new((0, std::time::Duration::ZERO)) };
     static CALL_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The priority of the hook handler being called (see call_hook_at).
+    static CALL_PRIORITY: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// The same per plugin: calls and time (a plugin's time includes what it called).
     static CALL_BY_PLUGIN: std::cell::RefCell<std::collections::BTreeMap<String, (u32, std::time::Duration)>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
@@ -707,6 +709,14 @@ impl PluginManager {
         self.call(app, slug, kind.as_str(), hook, args)
     }
 
+    /// A hook at one priority: the plugin runs only its callbacks registered at that priority.
+    pub fn call_hook_at(&self, app: &App, slug: &str, kind: HookKind, hook: &str, priority: i32, args: &[Value]) -> Result<Reply, String> {
+        CALL_PRIORITY.with(|p| p.set(Some(priority)));
+        let out = self.call(app, slug, kind.as_str(), hook, args);
+        CALL_PRIORITY.with(|p| p.set(None));
+        out
+    }
+
     /// Send one request to a plugin and wait for its reply.
     pub fn call(&self, app: &App, slug: &str, kind: &str, hook: &str, args: &[Value]) -> Result<Reply, String> {
         // A plugin's hook can call other plugins (through host calls): only the outermost call's
@@ -770,12 +780,16 @@ impl PluginManager {
         }
         let loaded = self.active.read().get(slug).cloned().ok_or_else(|| format!("plugin {slug} is not active"))?;
         let t0 = std::time::Instant::now();
-        let rest = json!({
+        let priority = CALL_PRIORITY.with(|p| p.take());
+        let mut rest = json!({
             "hook": hook,
             "args": args,
             "context": context(app, &loaded),
-        })
-        .to_string();
+        });
+        if let Some(p) = priority {
+            rest["priority"] = json!(p);
+        }
+        let rest = rest.to_string();
         // `kind` must come first: tiny WASM plugins peek at it without a JSON parser.
         let body = format!("{{\"kind\":{},{}", json!(kind), &rest[1..]);
         let t1 = std::time::Instant::now();
@@ -917,11 +931,15 @@ fn context(app: &App, l: &Loaded) -> Value {
 }
 
 fn register(app: &App, slug: &str, d: Describe) {
-    for f in &d.filters {
-        app.hooks.add(&f.hook, f.priority, f.accepted_args, Callback::Plugin(slug.into()), slug, &format!("{slug}: filter"));
+    // One handler per hook and priority: a call into the plugin runs all its callbacks registered
+    // there at that priority (the call says which), so two filters on one hook run once each.
+    let mut seen = std::collections::HashMap::new();
+    for (f, kind) in d.filters.iter().map(|f| (f, "filter")).chain(d.actions.iter().map(|a| (a, "action"))) {
+        let args = seen.entry((f.hook.clone(), f.priority, kind)).or_insert(0usize);
+        *args = (*args).max(f.accepted_args.max(1));
     }
-    for a in &d.actions {
-        app.hooks.add(&a.hook, a.priority, a.accepted_args.max(1), Callback::Plugin(slug.into()), slug, &format!("{slug}: action"));
+    for ((hook, priority, kind), args) in seen {
+        app.hooks.add(&hook, priority, args, Callback::Plugin(slug.into()), slug, &format!("{slug}: {kind}"));
     }
     // Before the registry lock: finding the plugin may read the registry.
     let perms = app.plugins.find(app, slug).map(|p| p.manifest.permissions).unwrap_or(Some(vec![]));
