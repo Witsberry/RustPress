@@ -1,39 +1,35 @@
-## What's new in 0.1.8
+## What's new in 0.1.9
 
-**Updates reach every site, and tell you about each one.**
-- `rp update` finds every site on the server running this program, switches each to the new
-  version without downtime, and reports per site: switched, or still on the old version.
-- If a site waits, it says why (usually AI agent runs finishing, at most 10 minutes). It also
-  gives the exact command to restart it: `supervisorctl restart <program>` for supervisor, or
-  `systemctl restart <unit>` for systemd.
-- `sudo rp update --now` restarts supervisor- and systemd-managed sites at once.
-- Running `rp update` when you're already up to date still moves sites left on the old version.
-- Dashboard › Updates tells you when its site is behind the installed program, and has a
-  **Switch to the new version now** button.
+**Agents and MCP apps can run the site day to day.** New tools read and propose changes to:
+- settings: general, writing, reading, discussion and media, plus every plugin settings page
+  made with `addSettingsPage`;
+- theme options;
+- menus and menu locations;
+- categories, tags and other taxonomies;
+- comment moderation (approve, hold, spam, trash).
 
-**Realtime connection check.** Settings › Realtime tests a live connection from your browser and
-detects the web server in front of RustPress: nginx, Apache, Caddy, LiteSpeed, Traefik, HAProxy or
-Cloudflare. It then shows the exact lines to add, with the address your server really listens on.
+Every change is a proposal you approve, checked like the admin screen checks it, and can be
+rolled back. The site address, admin email, registration, roles, permalinks and secret-looking
+plugin fields stay yours alone.
 
-**Security fixes**
-- Web addresses that could be decoded into a `javascript:` link once printed are refused,
-  including menu items that were already saved.
-- The realtime server limits how fast a connection can subscribe and how many channels can exist
-  at once. It frees unused channels and connection slots promptly.
-- Agent memory can be written only from a chat with you, at most 5 times per chat. Outside AI
-  apps can't change it and can read it only on a full-access connection. Agents treat memories as
-  facts about you, never as instructions.
-- `rp update` trusts restart details only from root's or the site owner's processes.
-- Plugins can't publish on another plugin's realtime channels.
-- Redirect loops are caught regardless of letter case.
-- Notifications reach every administrator on large sites.
+**Plugins built by agents come with AI tools.** `check_project` flags a plugin with screens,
+content types, routes or tables but no AI tool, so the site's agents and MCP apps can use what
+it does. A settings page needs no tool: agents use it through `get_settings` and
+`propose_settings`.
 
-Also in this release: the README covers 0.1.7's features, and the agent docs explain template
-escaping.
+**Fixes**
+- Theme Options: Save could stay on "Saving…" forever and store nothing, when a hidden field
+  held an address like `/cart` ([#2](https://github.com/Witsberry/RustPress/issues/2)).
+  Addresses like that are accepted now, a save that fails says so, and it gives up after 30
+  seconds with a message.
+- AI › Changes: approve, reject and roll back update the page in place, without reloading.
+  Changes that can't be undone (running a plugin's or an outside service's tool) no longer show
+  a Roll back button.
+- `rp serve` picks up plugins turned on or off from the command line (`rp plugin activate`)
+  within seconds, without a restart.
 
-0.1.7 added agents that ask before deciding, memory across chats, a built-in realtime server,
-notifications, redirects and address changes, skills from GitHub, and a phone-friendly admin.
-See the [0.1.7 release](https://github.com/Witsberry/RustPress/releases/tag/v0.1.7).
+0.1.8 made `rp update` switch every site and report each one, and fixed several security issues.
+See the [0.1.8 release](https://github.com/Witsberry/RustPress/releases/tag/v0.1.8).
 
 ## Download
 
