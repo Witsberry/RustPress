@@ -16,14 +16,34 @@ description: How to build RustPress plugins the right way, in any language: ask 
    your assumptions. **Identity (before create_project):** only for this site, or reusable on other
    sites? Then name, slug, author, author URL, description, licence. A reusable plugin never carries
    this site's name; offer to brainstorm 3–5 names. Suggest defaults from memory, let them choose.
-2. **Read the SDK** for the language (rustpress_docs sdk-js / sdk-php / sdk-python / sdk-rust) and
+2. **Pick the runtime: best for the job, among what this server has.** `site_overview` lists the
+   plugin runtimes installed here (versions, what's missing, how to install it). Choose the best fit
+   for the job; if that one isn't installed, don't build for it and don't silently switch: tell the
+   owner (ask_owner) why it's the best fit, what installing takes (the command, who runs it), and
+   the best installed alternative with its trade-offs, recommending one. Install it: wait until
+   `site_overview` shows it. Refused: build with the alternative. The same for every runtime and
+   language (PHP, Python, Node, Rust's build tools).
+   Speed, measured on a release build: Each call into the plugin and each call it
+   makes back into the core cost, measured on a release build:
+   - `"runtime": "js"` (sandboxed JavaScript) or `wasm` (Rust and others): ~0.15–0.3 ms per call
+     into the plugin, core calls in-process (a few hundredths of a ms). The default for anything
+     on the page path.
+   - PHP and Python services (`stdio`, kept running), Node services (`http`): ~1 ms per call into
+     the plugin and ~1–1.5 ms per core call (HTTP to the core). Use them only for what the sandbox
+     can't do (a Composer or pip package, native libraries, long-running connections), and keep
+     their hooks off busy pages (scope).
+   - A program started per call (`stdio` without a server mode): 10–50 ms per call. Never on the
+     page path; only for rare admin or scheduled work.
+   The SDKs keep an object's meta for the rest of a call and reuse their connection to the core,
+   but the fewer calls the better in every runtime.
+3. **Read the SDK** for the language (rustpress_docs sdk-js / sdk-php / sdk-python / sdk-rust) and
    the plugins cheat sheet. If something isn't there, it doesn't exist: say so and use
    report_core_issue rather than working around the core.
-3. **Declare before you write code.** Use what the core draws and checks: settings pages
+4. **Declare before you write code.** Use what the core draws and checks: settings pages
    (`addSettingsPage`), meta boxes and registered meta for fields, block types with attributes for
    anything placed in content, plugin templates for your content types, dashboard widgets, AI tools.
    Hand-written screens only when nothing declarative fits.
-4. **Build, then check:** check_project, test every address and screen as an administrator, an
+5. **Build, then check:** check_project, test every address and screen as an administrator, an
    editor and a visitor, then propose_install.
 
 ## Rules

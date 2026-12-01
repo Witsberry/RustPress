@@ -607,7 +607,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                 if app.opt("permalink_structure").is_empty() { "plain".into() } else { app.opt("permalink_structure") },
                 serde_json::to_string(&workspace::list_projects(app)).unwrap_or_default(),
                 serde_json::to_string(&workspace::list_imports(app)).unwrap_or_default(),
-            ))
+            ) + "\n\n" + &crate::plugins::process::runtimes_report())
         }
         "rustpress_docs" => Ok(docs(&a_str(args, "topic"))),
         "list_agents" => Ok(crate::ai::agent::roster(app, &rc.agent)),

@@ -458,3 +458,47 @@ fn group_rss_mb(pgid: u32) -> Option<u64> {
 fn group_rss_mb(_pgid: u32) -> Option<u64> {
     None
 }
+
+/// What plugin runtimes this server has, for agents choosing a plugin's language: each one's
+/// version, or how to install it. Checked at most every 10 minutes.
+pub fn runtimes_report() -> String {
+    static CACHE: std::sync::LazyLock<parking_lot::Mutex<Option<(std::time::Instant, String)>>> = std::sync::LazyLock::new(Default::default);
+    if let Some((at, r)) = CACHE.lock().as_ref() {
+        if at.elapsed() < std::time::Duration::from_secs(600) {
+            return r.clone();
+        }
+    }
+    let first_line = |cmd: &str, args: &[&str]| -> Option<String> {
+        let o = std::process::Command::new(cmd).args(args).stdin(std::process::Stdio::null()).output().ok().filter(|o| o.status.success())?;
+        let t = if o.stdout.is_empty() { o.stderr } else { o.stdout };
+        String::from_utf8_lossy(&t).lines().next().map(|l| l.trim().to_string()).filter(|l| !l.is_empty())
+    };
+    let php = php();
+    let php_v = first_line(&php, &["-v"]);
+    let php_curl = php_v.is_some() && first_line(&php, &["-r", "echo function_exists('curl_init') ? 'yes' : 'no';"]).as_deref() == Some("yes");
+    let py = crate::ai::which("python3").and_then(|p| first_line(&p, &["--version"]));
+    let node = crate::ai::which("node").and_then(|p| first_line(&p, &["--version"]));
+    let node_ok = node.as_deref().and_then(|v| v.trim_start_matches('v').split('.').next()?.parse::<u32>().ok()).is_some_and(|m| m >= 18);
+    let (cargo, target, bwrap) = crate::ai::wasm_build::toolchain();
+    let mut out = String::from("Plugin runtimes on this server (choose among these; fastest first):\n");
+    out.push_str("- js (sandboxed JavaScript): built in, always available. Fastest for page work, fully isolated.\n");
+    out.push_str(&format!(
+        "- wasm (Rust): runs built in; building here {}\n",
+        if cargo && target && bwrap { "works (cargo, the WebAssembly target and the build sandbox are installed).".to_string() } else { format!("needs {}. {}", [(!cargo).then_some("Rust (cargo)"), (cargo && !target).then_some("the wasm32-unknown-unknown target"), (!bwrap).then_some("bubblewrap (apt install bubblewrap)")].into_iter().flatten().collect::<Vec<_>>().join(", "), crate::ai::wasm_build::INSTALL_HELP) }
+    ));
+    out.push_str(&match &php_v {
+        Some(v) => format!("- php: {v}{}\n", if php_curl { " (with curl: core calls reuse one connection)" } else { " (no curl extension: each core call opens a connection; install php-curl for speed)" }),
+        None => "- php: not installed. On Debian/Ubuntu the server admin runs `sudo apt install php-cli php-curl`.\n".into(),
+    });
+    out.push_str(&match &py {
+        Some(v) => format!("- python: {v}\n"),
+        None => "- python: not installed. On Debian/Ubuntu: `sudo apt install python3`.\n".into(),
+    });
+    out.push_str(&match (&node, node_ok) {
+        (Some(v), true) => format!("- node (http services): {v}\n"),
+        (Some(v), false) => format!("- node (http services): {v} is too old; Node 18 or later is needed (https://nodejs.org or the distribution's nodejs 18+).\n"),
+        _ => "- node (http services): not installed. Node 18+ from https://nodejs.org or the distribution's packages.\n".into(),
+    });
+    *CACHE.lock() = Some((std::time::Instant::now(), out.clone()));
+    out
+}

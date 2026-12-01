@@ -52,7 +52,30 @@ module.exports = function createPlugin() {
   const hookName = (h) => (typeof h === 'string' && h.startsWith('rp_') && WP_HOOKS.has(h.slice(3)) ? 'wp_' + h.slice(3) : h);
   const add = (type) => (hook, cb, priority = 10, acceptedArgs = 1) => state.filters.push({ type, hook: hookName(hook), cb, priority, acceptedArgs });
 
+  // Meta read during this call: an object's fields in one core call, kept until the call ends (as
+  // WordPress's meta cache); a key the bulk read leaves out is read on its own. Any core call that
+  // isn't a plain read forgets it all (saving a post or another plugin may change meta).
+  let metaCache = new Map();
+  const READS = /^(get_|query|count|cache_get|nonce_|can_|current_user|list_)/;
+  async function metaCached(kind, id, key) {
+    const slot = kind + ':' + id;
+    let c = metaCache.get(slot);
+    if (!c) {
+      if (metaCache.size > 2000) metaCache = new Map();
+      const r = await host({ op: 'get_' + kind + '_meta', [kind + '_id']: id, key: '' });
+      c = { all: r && r.value && typeof r.value === 'object' && !Array.isArray(r.value) ? r.value : null, one: new Map() };
+      metaCache.set(slot, c);
+    }
+    if (c.all && Object.prototype.hasOwnProperty.call(c.all, key)) return c.all[key];
+    if (!c.one.has(key)) {
+      const r = await host({ op: 'get_' + kind + '_meta', [kind + '_id']: id, key });
+      c.one.set(key, r ? r.value : null);
+    }
+    return c.one.get(key);
+  }
+
   async function host(op) {
+    if (!READS.test(String((op && op.op) || ''))) metaCache = new Map();
     if (typeof __rp_host === 'function') return JSON.parse(__rp_host(JSON.stringify(op)));
     const base = (ctx.api && ctx.api.base) || process.env.WP_RS_API;
     const token = (ctx.api && ctx.api.token) || process.env.WP_RS_TOKEN;
@@ -109,6 +132,7 @@ module.exports = function createPlugin() {
 
   async function handleInner(req) {
     ctx = req.context || {};
+    metaCache = new Map();
     const args = req.args || [];
     const sorted = (type) => state.filters.filter((f) => f.type === type && f.hook === req.hook).sort((a, b) => a.priority - b.priority);
     switch (req.kind) {
@@ -321,18 +345,18 @@ module.exports = function createPlugin() {
     // Post meta with a type (string, integer, number, boolean, array, object); showInRest puts it
     // in the REST API's `meta` (also for keys starting with _).
     registerMeta: (postType, key, o = {}) => { state.meta.push({ post_type: postType || '*', key, type: o.type || 'string', default: o.default === undefined ? null : o.default, show_in_rest: !!o.showInRest, description: o.description || '' }); },
-    getPostMeta: async (postId, key = '') => { const r = await host({ op: 'get_post_meta', post_id: postId, key }); return r ? r.value : null; },
+    getPostMeta: async (postId, key = '') => { if (key) return metaCached('post', postId, key); const r = await host({ op: 'get_post_meta', post_id: postId, key }); return r ? r.value : null; },
     updatePostMeta: (postId, key, value) => host({ op: 'update_post_meta', post_id: postId, key, value }),
     deletePostMeta: (postId, key) => host({ op: 'delete_post_meta', post_id: postId, key }),
     // User, term and comment meta: keys named after the plugin need no permission (a user's own
     // when they're signed in); others need users / content:read / content:write.
-    getUserMeta: async (userId, key = '') => { const r = await host({ op: 'get_user_meta', user_id: userId, key }); return r ? r.value : null; },
+    getUserMeta: async (userId, key = '') => { if (key) return metaCached('user', userId, key); const r = await host({ op: 'get_user_meta', user_id: userId, key }); return r ? r.value : null; },
     updateUserMeta: (userId, key, value) => host({ op: 'update_user_meta', user_id: userId, key, value }),
     deleteUserMeta: (userId, key) => host({ op: 'delete_user_meta', user_id: userId, key }),
-    getTermMeta: async (termId, key = '') => { const r = await host({ op: 'get_term_meta', term_id: termId, key }); return r ? r.value : null; },
+    getTermMeta: async (termId, key = '') => { if (key) return metaCached('term', termId, key); const r = await host({ op: 'get_term_meta', term_id: termId, key }); return r ? r.value : null; },
     updateTermMeta: (termId, key, value) => host({ op: 'update_term_meta', term_id: termId, key, value }),
     deleteTermMeta: (termId, key) => host({ op: 'delete_term_meta', term_id: termId, key }),
-    getCommentMeta: async (commentId, key = '') => { const r = await host({ op: 'get_comment_meta', comment_id: commentId, key }); return r ? r.value : null; },
+    getCommentMeta: async (commentId, key = '') => { if (key) return metaCached('comment', commentId, key); const r = await host({ op: 'get_comment_meta', comment_id: commentId, key }); return r ? r.value : null; },
     updateCommentMeta: (commentId, key, value) => host({ op: 'update_comment_meta', comment_id: commentId, key, value }),
     deleteCommentMeta: (commentId, key) => host({ op: 'delete_comment_meta', comment_id: commentId, key }),
     // Scripts and styles. Called while the plugin loads: added on every page of `where` ('front',

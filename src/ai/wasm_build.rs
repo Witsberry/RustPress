@@ -37,7 +37,14 @@ fn cargo() -> Option<PathBuf> {
     crate::ai::which("cargo").map(PathBuf::from).or_else(|| home().map(|h| h.join(".cargo/bin").join(if cfg!(windows) { "cargo.exe" } else { "cargo" })).filter(|p| p.is_file()))
 }
 
-const INSTALL_HELP: &str = "To build WebAssembly plugins on this server, install Rust for the user RustPress runs as (https://rustup.rs: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`) and the WebAssembly target (`rustup target add wasm32-unknown-unknown`). Or build the plugin elsewhere and upload plugin.wasm.";
+/// Whether Rust plugins can be built here: cargo, the WebAssembly target and the build sandbox.
+pub fn toolchain() -> (bool, bool, bool) {
+    let cargo = cargo();
+    let target = cargo.as_ref().and_then(|c| std::process::Command::new(c.with_file_name(if cfg!(windows) { "rustc.exe" } else { "rustc" })).args(["--print", "sysroot"]).output().ok()).map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()).join("lib/rustlib").join(TARGET).is_dir()).unwrap_or(false);
+    (cargo.is_some(), target, crate::ai::which("bwrap").is_some())
+}
+
+pub const INSTALL_HELP: &str = "To build WebAssembly plugins on this server, install Rust for the user RustPress runs as (https://rustup.rs: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`) and the WebAssembly target (`rustup target add wasm32-unknown-unknown`). Or build the plugin elsewhere and upload plugin.wasm.";
 
 /// The dependencies RustPress allows, taken from the project's Cargo.toml.
 fn dependencies(manifest: &toml::Table) -> Result<toml::Table, String> {

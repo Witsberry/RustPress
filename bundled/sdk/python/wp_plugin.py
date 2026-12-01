@@ -18,6 +18,8 @@ import json
 import os
 import re
 import sys
+import http.client as _httpclient  # private name: the SDK has its own http() function
+import urllib.parse
 import urllib.request
 
 _state = {"filters": [], "shortcodes": {}, "routes": [], "post_types": [], "taxonomies": [], "blocks": {}, "block_types": {}}
@@ -180,15 +182,58 @@ def esc_html(s):
     return html.escape(str(s), quote=True)
 
 
+_READS = re.compile(r"^(get_|query|count|cache_get|nonce_|can_|current_user|list_)")
+
+
 def host(op):
     base = context.get("api", {}).get("base") or os.environ.get("WP_RS_API")
     token = context.get("api", {}).get("token") or os.environ.get("WP_RS_TOKEN")
     if not base or not token:
         return None
-    req = urllib.request.Request(base.rstrip("/") + "/rp/v1/host", data=json.dumps(op).encode(),
-                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
-    with urllib.request.urlopen(req, timeout=10) as r:
-        return json.loads(r.read())
+    # Anything but a plain read may change meta (saving a post, a query, another plugin): forget it.
+    if not _READS.match(str(op.get("op", ""))):
+        _Context._local.meta = {}
+    url = urllib.parse.urlsplit(base.rstrip("/") + "/rp/v1/host")
+    body = json.dumps(op).encode()
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token, "Connection": "keep-alive"}
+    # One connection per thread, kept open between core calls (reopened once if it was closed).
+    for attempt in (0, 1):
+        conn = getattr(_Context._local, "conn", None)
+        if conn is None or getattr(_Context._local, "conn_for", None) != (url.scheme, url.netloc):
+            cls = _httpclient.HTTPSConnection if url.scheme == "https" else _httpclient.HTTPConnection
+            conn = cls(url.netloc, timeout=10)
+            _Context._local.conn, _Context._local.conn_for = conn, (url.scheme, url.netloc)
+        try:
+            conn.request("POST", url.path, body=body, headers=headers)
+            r = conn.getresponse()
+            data = r.read()
+            return json.loads(data) if data else None
+        except (_httpclient.HTTPException, OSError):
+            conn.close()
+            _Context._local.conn = None
+            if attempt:
+                raise
+    return None
+
+
+def _meta_cached(kind, obj_id, key):
+    """An object's meta in one core call, kept until this call ends (as WordPress's meta cache); a
+    key the bulk read leaves out (core-private, or not allowed in bulk) is read on its own."""
+    cache = getattr(_Context._local, "meta", None)
+    if cache is None:
+        cache = _Context._local.meta = {}
+    slot = cache.get((kind, obj_id))
+    if slot is None:
+        if len(cache) > 2000:
+            cache.clear()
+        r = host({"op": "get_%s_meta" % kind, "%s_id" % kind: obj_id, "key": ""})
+        slot = cache[(kind, obj_id)] = {"all": r.get("value") if isinstance(r, dict) and isinstance(r.get("value"), dict) else None, "one": {}}
+    if isinstance(slot["all"], dict) and key in slot["all"]:
+        return slot["all"][key]
+    if key not in slot["one"]:
+        r = host({"op": "get_%s_meta" % kind, "%s_id" % kind: obj_id, "key": key})
+        slot["one"][key] = (r or {}).get("value")
+    return slot["one"][key]
 
 
 def _own(kind, hook):
@@ -360,6 +405,8 @@ def add_meta_box(box_id, title, post_types=("post",), fields=(), context="normal
 
 
 def _meta(op, id_field, obj_id, key, value=None):
+    if op.startswith("get_") and key:
+        return _meta_cached(id_field[:-3], obj_id, key)
     a = {"op": op, id_field: obj_id, "key": key}
     if value is not None:
         a["value"] = value
@@ -396,6 +443,8 @@ def register_meta(post_type, key, type="string", default=None, show_in_rest=Fals
 
 
 def get_post_meta(post_id, key=""):
+    if key:
+        return _meta_cached("post", post_id, key)
     r = host({"op": "get_post_meta", "post_id": post_id, "key": key})
     return r and r.get("value")
 
@@ -663,6 +712,7 @@ def handle(req):
 
 def _handle(req):
     _Context._local.ctx = req.get("context") or {}
+    _Context._local.meta = {}
     kind, hook, args = req.get("kind"), req.get("hook"), req.get("args") or []
     hs = sorted([f for f in _state["filters"] if f["hook"] == hook], key=lambda f: f["priority"])
     if kind == "describe":

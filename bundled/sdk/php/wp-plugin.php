@@ -590,8 +590,36 @@ function register_post_meta( $post_type, $meta_key, $args = array() ) {
 function register_meta( $object_type, $meta_key, $args = array() ) {
 	return 'post' === $object_type ? register_post_meta( $args['object_subtype'] ?? '', $meta_key, $args ) : false;
 }
+/*
+ * Meta read during this call: an object's fields come in one core call and are kept until it ends
+ * (as WordPress's meta cache). A key the bulk read doesn't include (core-private, or not allowed in
+ * bulk) is read on its own, as before. Writes forget the object.
+ */
+function __wprs_meta_cache( $kind, $id, $key ) {
+	$c   =& $GLOBALS['__wprs']['meta_cache'];
+	$c   = is_array( $c ) ? $c : array();
+	$obj = $kind . ':' . (int) $id;
+	if ( ! array_key_exists( $obj, $c ) ) {
+		if ( count( $c ) > 2000 ) {
+			$c = array();
+		}
+		$op      = array( 'op' => "get_{$kind}_meta", "{$kind}_id" => (int) $id, 'key' => '' );
+		$r       = __wprs_host( $op );
+		$c[ $obj ] = ( is_array( $r ) && isset( $r['value'] ) && is_array( $r['value'] ) ) ? array( 'all' => $r['value'], 'one' => array() ) : array( 'all' => null, 'one' => array() );
+	}
+	if ( is_array( $c[ $obj ]['all'] ) && array_key_exists( $key, $c[ $obj ]['all'] ) ) {
+		return array( 'value' => $c[ $obj ]['all'][ $key ] );
+	}
+	if ( ! array_key_exists( $key, $c[ $obj ]['one'] ) ) {
+		$c[ $obj ]['one'][ $key ] = __wprs_host( array( 'op' => "get_{$kind}_meta", "{$kind}_id" => (int) $id, 'key' => (string) $key ) );
+	}
+	return $c[ $obj ]['one'][ $key ];
+}
+function __wprs_meta_forget( $kind, $id ) {
+	unset( $GLOBALS['__wprs']['meta_cache'][ $kind . ':' . (int) $id ] );
+}
 function get_post_meta( $post_id, $key = '', $single = false ) {
-	$r = __wprs_host( array( 'op' => 'get_post_meta', 'post_id' => (int) $post_id, 'key' => (string) $key ) );
+	$r = '' === (string) $key ? __wprs_host( array( 'op' => 'get_post_meta', 'post_id' => (int) $post_id, 'key' => '' ) ) : __wprs_meta_cache( 'post', $post_id, (string) $key );
 	$v = $r['value'] ?? null;
 	if ( '' === $key ) {
 		return array_map( function ( $x ) { return array( maybe_unserialize( $x ) ); }, (array) $v );
@@ -603,10 +631,14 @@ function get_post_meta( $post_id, $key = '', $single = false ) {
 	return $single ? $v : array( $v );
 }
 function update_post_meta( $post_id, $key, $value, $prev_value = '' ) {
+	__wprs_meta_forget( 'post', $post_id );
 	$r = __wprs_host( array( 'op' => 'update_post_meta', 'post_id' => (int) $post_id, 'key' => (string) $key, 'value' => is_scalar( $value ) ? (string) $value : serialize( $value ) ) );
 	return ! empty( $r['ok'] );
 }
 function __wprs_meta( $op, $id_field, $id, $key, $value = null ) {
+	if ( 0 !== strpos( $op, 'get_' ) ) {
+		__wprs_meta_forget( substr( $id_field, 0, -3 ), $id );
+	}
 	$a = array( 'op' => $op, $id_field => (int) $id, 'key' => (string) $key );
 	if ( null !== $value ) {
 		$a['value'] = is_scalar( $value ) ? (string) $value : serialize( $value );
@@ -614,7 +646,7 @@ function __wprs_meta( $op, $id_field, $id, $key, $value = null ) {
 	return __wprs_host( $a );
 }
 function __wprs_meta_get( $kind, $id, $key, $single ) {
-	$r = __wprs_meta( "get_{$kind}_meta", "{$kind}_id", $id, $key );
+	$r = '' === (string) $key ? __wprs_meta( "get_{$kind}_meta", "{$kind}_id", $id, $key ) : __wprs_meta_cache( $kind, $id, (string) $key );
 	$v = $r['value'] ?? null;
 	if ( '' === $key ) {
 		return array_map( function ( $x ) { return array( maybe_unserialize( $x ) ); }, (array) $v );
@@ -642,6 +674,7 @@ function add_post_meta( $post_id, $key, $value, $unique = false ) {
 	return update_post_meta( $post_id, $key, $value );
 }
 function delete_post_meta( $post_id, $key, $value = '' ) {
+	__wprs_meta_forget( 'post', $post_id );
 	$r = __wprs_host( array( 'op' => 'delete_post_meta', 'post_id' => (int) $post_id, 'key' => (string) $key ) );
 	return ! empty( $r['ok'] );
 }
@@ -838,6 +871,30 @@ function __wprs_host( $op ) {
 	if ( ! $base || ! $token ) {
 		return null;
 	}
+	$url = rtrim( $base, '/' ) . '/rp/v1/host';
+	// Anything but a plain read may change meta (saving a post, a query, another plugin): forget it.
+	$name = (string) ( $op['op'] ?? '' );
+	if ( ! preg_match( '/^(get_|query|count|cache_get|nonce_|can_|current_user|list_)/', $name ) ) {
+		$GLOBALS['__wprs']['meta_cache'] = array();
+	}
+	// One connection kept open for all the core calls of this request (curl when available).
+	if ( function_exists( 'curl_init' ) ) {
+		static $ch = null;
+		if ( null === $ch ) {
+			$ch = curl_init();
+		}
+		curl_setopt_array( $ch, array(
+			CURLOPT_URL            => $url,
+			CURLOPT_POST           => true,
+			CURLOPT_POSTFIELDS     => json_encode( $op ),
+			CURLOPT_HTTPHEADER     => array( 'Content-Type: application/json', 'Authorization: Bearer ' . $token, 'Connection: keep-alive' ),
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT        => 10,
+			CURLOPT_TCP_NODELAY    => true,
+		) );
+		$res = curl_exec( $ch );
+		return false === $res ? null : json_decode( $res, true );
+	}
 	$ctx = stream_context_create( array( 'http' => array(
 		'method'        => 'POST',
 		'header'        => "Content-Type: application/json\r\nAuthorization: Bearer " . $token . "\r\n",
@@ -845,7 +902,7 @@ function __wprs_host( $op ) {
 		'timeout'       => 10,
 		'ignore_errors' => true,
 	) ) );
-	$res = @file_get_contents( rtrim( $base, '/' ) . '/rp/v1/host', false, $ctx );
+	$res = @file_get_contents( $url, false, $ctx );
 	return false === $res ? null : json_decode( $res, true );
 }
 
