@@ -40,6 +40,12 @@ description: How to build RustPress plugins the right way, in any language: ask 
   handful of queries, uncached. Slower: find the cause (a query per item, a missing index, work on
   every request, outside calls without a timeout or cache), fix it, propose the update and time it
   again. Report the numbers to the owner.
+- **Declare where it runs.** A plugin's filters and actions run on every request unless it says
+  otherwise: set `"scope"` in plugin.json (`areas`: front/admin/rest, `paths` like `/shop/*`,
+  `exclude_paths`, `post_types`, `pages`: home, single, archive…; PHP: `Load On:` / `Load On Paths:`
+  headers). A shop's checkout logic doesn't belong on blog posts; an importer only in the admin.
+  Shortcodes, blocks, REST routes and admin pages work wherever they're used regardless. The owner
+  can change it (Plugins › Where it runs, or ask an agent: `propose_plugin_scope`).
 - **Addresses: declare them, never filter every link.** A filter on `post_type_link`, `term_link`,
   `post_link` or `page_link` is a plugin call for every link on every page (a shop home page builds
   100+). Instead: `rewrite: {slug: 'product'}` on the post type or taxonomy (the owner can change
