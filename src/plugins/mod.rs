@@ -380,7 +380,10 @@ impl PluginManager {
             plugins_dir: cfg.plugins_dir(),
             sdk_dir: cfg.root.join("sdk"),
             timeout: cfg.plugin_timeout_secs,
-            engine: wasm::engine(),
+            engine: {
+                wasm::set_time_limit(cfg.plugin_timeout_secs);
+                wasm::engine()
+            },
             active: RwLock::new(HashMap::new()),
             errors: RwLock::new(HashMap::new()),
             discovered: parking_lot::Mutex::new(None),
@@ -797,17 +800,19 @@ impl PluginManager {
         let mut rest = json!({
             "hook": hook,
             "args": args,
-            "context": context(app, &loaded),
         });
         if let Some(p) = priority {
             rest["priority"] = json!(p);
         }
         let rest = rest.to_string();
+        let ctx_json = context(app, &loaded).to_string();
         // `kind` must come first: tiny WASM plugins peek at it without a JSON parser.
-        let body = format!("{{\"kind\":{},{}", json!(kind), &rest[1..]);
+        let base = format!("{{\"kind\":{},{}", json!(kind), &rest[1..rest.len() - 1]);
+        let body = format!("{base},\"context\":{ctx_json}}}");
         let t1 = std::time::Instant::now();
         let text = match &loaded.runtime {
-            Runtime::Wasm(w) => w.call(app, slug, &body)?,
+            // A warm JavaScript copy that already has this exact context gets only a marker.
+            Runtime::Wasm(w) => w.call_with_context(app, slug, &base, &ctx_json)?,
             Runtime::Stdio(p) => p.call(&body, &loaded.token, &app.plugin_api_base())?,
             Runtime::Http(h) => h.call(&body, &loaded.token)?,
         };

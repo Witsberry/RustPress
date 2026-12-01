@@ -27,7 +27,21 @@ use crate::app::App;
 use std::path::Path;
 use wasmtime::{Caller, Config, Engine, Extern, Linker, Module, Store};
 
-const FUEL_PER_CALL: u64 = 2_000_000_000;
+/// A call's time budget, in ticks of the engine's clock (TICK). Wall-clock time, not counted
+/// instructions: counting every instruction (fuel) slowed all plugin code, and cut off heavy but
+/// legitimate work long before the configured plugin time limit.
+const TICK: std::time::Duration = std::time::Duration::from_millis(10);
+static BUDGET_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1000);
+
+/// The plugin time limit (`plugin_timeout_secs`) applied to sandboxed calls.
+pub fn set_time_limit(secs: u64) {
+    let ticks = (secs.max(1) * 1000 / TICK.as_millis() as u64).max(10);
+    BUDGET_TICKS.store(ticks, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn budget() -> u64 {
+    BUDGET_TICKS.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Where compiled modules are kept between starts (`rp-content/cache/wasm`).
 static CACHE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -72,8 +86,21 @@ fn compile_cached(engine: &Engine, bytes: &[u8]) -> Result<Module, String> {
 
 pub fn engine() -> Engine {
     let mut c = Config::new();
-    c.consume_fuel(true);
-    Engine::new(&c).expect("wasmtime engine")
+    c.epoch_interruption(true);
+    let engine = Engine::new(&c).expect("wasmtime engine");
+    // The clock every call's deadline is measured in.
+    let ticker = engine.weak();
+    std::thread::Builder::new()
+        .name("rp-wasm-clock".into())
+        .spawn(move || loop {
+            std::thread::sleep(TICK);
+            match ticker.upgrade() {
+                Some(e) => e.increment_epoch(),
+                None => break,
+            }
+        })
+        .ok();
+    engine
 }
 
 pub struct WasmPlugin {
@@ -87,6 +114,8 @@ pub struct WasmPlugin {
 
 /// A started instance: its store, entry points and how often it has been used.
 struct Warm {
+    /// A hash of the context this copy received last (sent again only when it changes).
+    last_ctx: u64,
     store: Store<HostState>,
     alloc: wasmtime::TypedFunc<i32, i32>,
     call: wasmtime::TypedFunc<(i32, i32), i64>,
@@ -152,7 +181,7 @@ impl WasmPlugin {
         let limits = wasmtime::StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT).instances(4).tables(16).build();
         let mut store = Store::new(&self.engine, HostState { limits, app: app as *const App as usize, slug: slug.to_string() });
         store.limiter(|s| &mut s.limits);
-        store.set_fuel(FUEL_PER_CALL).map_err(|e| e.to_string())?;
+        store.set_epoch_deadline(budget());
         let mut linker: Linker<HostState> = Linker::new(&self.engine);
         linker
             .func_wrap("wp", "host_call", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> wasmtime::Result<i64> {
@@ -183,7 +212,7 @@ impl WasmPlugin {
             memory.write(&mut store, p as usize, src.as_bytes()).map_err(|e| e.to_string())?;
             init.call(&mut store, (p, src.len() as i32)).map_err(|e| trap_message(&e))?;
         }
-        Ok(Warm { store, alloc, call, memory, calls: 0 })
+        Ok(Warm { last_ctx: 0, store, alloc, call, memory, calls: 0 })
     }
 
     pub fn call(&self, app: &App, slug: &str, request: &str) -> Result<String, String> {
@@ -203,10 +232,34 @@ impl WasmPlugin {
         out
     }
 
+    /// A call whose request is `base` (a JSON object without its closing brace) plus the context:
+    /// a JavaScript copy that received this exact context last time gets `"context_same": true`
+    /// instead of it (the SDK keeps the one it has). Other modules always get it.
+    pub fn call_with_context(&self, app: &App, slug: &str, base: &str, ctx: &str) -> Result<String, String> {
+        if self.js_source.is_none() {
+            return self.call(app, slug, &format!("{base},\"context\":{ctx}}}"));
+        }
+        let hash = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ctx.hash(&mut h);
+            h.finish() | 1
+        };
+        let mut w = match self.warm.lock().pop() {
+            Some(w) => w,
+            None => self.start(app, slug)?,
+        };
+        let request = if w.last_ctx == hash { format!("{base},\"context_same\":true}}") } else { format!("{base},\"context\":{ctx}}}") };
+        let out = Self::invoke(&mut w, app, slug, &request);
+        w.last_ctx = if out.is_ok() { hash } else { 0 };
+        self.give_back(w, &out);
+        out
+    }
+
     fn invoke(w: &mut Warm, app: &App, slug: &str, request: &str) -> Result<String, String> {
         w.store.data_mut().app = app as *const App as usize;
         w.store.data_mut().slug = slug.to_string();
-        w.store.set_fuel(FUEL_PER_CALL).map_err(|e| e.to_string())?;
+        w.store.set_epoch_deadline(budget());
         let bytes = request.as_bytes();
         let ptr = w.alloc.call(&mut w.store, bytes.len() as i32).map_err(|e| format!("wp_alloc: {e}"))?;
         w.memory.write(&mut w.store, ptr as usize, bytes).map_err(|e| e.to_string())?;
@@ -343,7 +396,7 @@ fn add_wasi_stubs(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
 /// One readable line for a stopped call (instead of a wasm backtrace).
 fn trap_message(e: &wasmtime::Error) -> String {
     match e.downcast_ref::<wasmtime::Trap>() {
-        Some(wasmtime::Trap::OutOfFuel) => "stopped: the call took too long (it used up its time budget; look for an endless loop)".into(),
+        Some(wasmtime::Trap::OutOfFuel | wasmtime::Trap::Interrupt) => "stopped: the call took too long (it used up its time budget; look for an endless loop)".into(),
         Some(wasmtime::Trap::UnreachableCodeReached) => "stopped: the plugin crashed or ran out of memory (64 MB per call)".into(),
         Some(t) => format!("stopped: {t}"),
         None => format!("stopped: {}", e.root_cause().to_string().lines().next().unwrap_or("error")),

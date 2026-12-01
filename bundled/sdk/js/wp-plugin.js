@@ -132,7 +132,8 @@ module.exports = function createPlugin() {
   }
 
   async function handleInner(req) {
-    ctx = req.context || {};
+    // The sandbox leaves the context out when it is the one this copy received last.
+    ctx = req.context_same ? ctx : req.context || {};
     metaCache = new Map();
     const args = req.args || [];
     // The core names the priority it is calling (one call per priority); without it, all of them.
