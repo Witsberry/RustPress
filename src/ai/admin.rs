@@ -826,6 +826,8 @@ pub fn skills_screen(s: &Screen) -> Resp {
     let mut msg = String::new();
     // A skill being reviewed before it is saved (installed from a URL or file).
     let mut review: Option<(String, String, String, String)> = None;
+    let mut pending = String::new();
+    let mut pending_files: Vec<String> = Vec::new();
     if s.req.is_post() {
         if !s.check("rp-ai-skills") {
             return expired(app);
@@ -834,8 +836,9 @@ pub fn skills_screen(s: &Screen) -> Resp {
         match p.str("do").as_str() {
             "save" => match skills::save(app, &p.str("name"), &p.str("description"), &p.str("body")) {
                 Ok(_) => {
-                    ai::audit(app, json!({"event": "skill_saved", "skill": skills::slug(&p.str("name")), "user": s.uid, "source": p.str("source")}));
-                    msg = notice("success", &format!("Saved skill “{}”.", esc_html(&skills::slug(&p.str("name")))));
+                    let refs = skills::install_refs(app, &p.str("name"), &p.str("pending"));
+                    ai::audit(app, json!({"event": "skill_saved", "skill": skills::slug(&p.str("name")), "user": s.uid, "source": p.str("source"), "files": refs}));
+                    msg = notice("success", &format!("Saved skill “{}”{}.", esc_html(&skills::slug(&p.str("name"))), if refs > 0 { format!(" with {refs} reference files agents open when they need them") } else { String::new() }));
                 }
                 Err(e) => msg = notice("error", &esc_html(&e)),
             },
@@ -844,9 +847,27 @@ pub fn skills_screen(s: &Screen) -> Resp {
                     msg = notice("success", "Skill deleted.");
                 }
             }
-            "fetch" => match skills::fetch(&p.str("url")) {
-                Ok((n, d, b)) => review = Some((n, d, b, p.str("url"))),
-                Err(e) => msg = notice("error", &esc_html(&e)),
+            "fetch" => match skills::parse_source(&p.str("url"), &p.str("skill")) {
+                // A GitHub repository (or `npx skills add … --skill …`): find its SKILL.md files.
+                Some((repo, branch, folder, skill)) => match skills::fetch_github(&repo, &branch, &folder, &skill) {
+                    Ok(skills::Found::One { name, description, body, source, files }) => {
+                        pending = skills::stash(app, &files);
+                        pending_files = files.iter().map(|(f, _)| f.clone()).collect();
+                        review = Some((name, description, body, source));
+                    }
+                    Ok(skills::Found::Many { repo, skills: list }) => {
+                        let picks: String = list
+                            .iter()
+                            .map(|(n, d, path)| format!("<form method=\"post\" class=\"card\">{}<input type=\"hidden\" name=\"do\" value=\"fetch\"><input type=\"hidden\" name=\"url\" value=\"{}\"><input type=\"hidden\" name=\"skill\" value=\"{}\"><h3>{}</h3><p>{}</p><p><code style=\"font-size:11px\">{}</code></p><div class=\"row\"><button class=\"button button-primary\">Review</button></div></form>", s.nonce_field("rp-ai-skills"), esc_attr(&format!("https://github.com/{repo}")), esc_attr(n), esc_html(n), esc_html(d), esc_html(path)))
+                            .collect();
+                        msg = format!("<div class=\"panel\" style=\"max-width:1100px\"><h2>{} has {} skills: pick one</h2><div class=\"cards\">{picks}</div></div>", esc_html(&repo), list.len());
+                    }
+                    Err(e) => msg = notice("error", &esc_html(&e)),
+                },
+                None => match skills::fetch(&p.str("url")) {
+                    Ok((n, d, b)) => review = Some((n, d, b, p.str("url"))),
+                    Err(e) => msg = notice("error", &esc_html(&e)),
+                },
             },
             "upload" => match s.req.files.iter().find(|f| f.field == "skillfile") {
                 Some(f) => match skills::from_bytes(&f.filename, &f.data) {
@@ -865,10 +886,12 @@ pub fn skills_screen(s: &Screen) -> Resp {
     if let Some((n, d, b, src)) = &review {
         body.push_str(&format!(
             r#"<div class="panel" style="max-width:1000px;border-color:#dba617"><h2>Review before installing: {}</h2><p>From <code>{}</code>. A skill becomes part of your agents' instructions — read it and make sure it only asks for what you want.</p>
-<form method="post">{nonce}<input type="hidden" name="do" value="save"><input type="hidden" name="source" value="{}">
+<form method="post">{nonce}<input type="hidden" name="do" value="save"><input type="hidden" name="source" value="{}"><input type="hidden" name="pending" value="{pending_attr}">{files_note}
 <label class="f"><span>Name</span><input type="text" name="name" value="{}"></label><label class="f"><span>Description</span><input type="text" name="description" value="{}"></label>
 <label class="f"><span>Instructions</span><textarea name="body" rows="16" style="font-family:monospace;font-size:12px">{}</textarea></label><button class="button button-primary">Install skill</button></form></div>"#,
-            esc_html(n), esc_html(src), esc_attr(src), esc_attr(n), esc_attr(d), esc_html(b)
+            esc_html(n), esc_html(src), esc_attr(src), esc_attr(n), esc_attr(d), esc_html(b),
+            pending_attr = esc_attr(&pending),
+            files_note = if pending_files.is_empty() { String::new() } else { format!("<details style=\"margin:0 0 10px\"><summary>{} reference files come with it (agents open them only when needed)</summary><p><code style=\"font-size:11px\">{}</code></p></details>", pending_files.len(), pending_files.iter().map(|f| esc_html(f)).collect::<Vec<_>>().join("</code> <code style=\"font-size:11px\">")) },
         ));
     }
     body.push_str("<div class=\"cards\">");
@@ -893,9 +916,9 @@ pub fn skills_screen(s: &Screen) -> Resp {
 <label class="f"><span>When should agents use it?</span><input type="text" name="description" value="{d}" placeholder="Writing anything visitors read on this site."></label>
 <label class="f"><span>Instructions (Markdown — compact but complete)</span><textarea name="body" rows="14" style="font-family:monospace;font-size:12px">{b}</textarea></label>
 <button class="button button-primary">Save skill</button>{note}</form></details>
-<div class="panel"><h2>Install a skill</h2><form method="post" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">{nonce}<input type="hidden" name="do" value="fetch"><input type="text" name="url" placeholder="https://github.com/…/SKILL.md or a .zip" style="flex:1;min-width:260px"><button class="button">Fetch and review</button></form>
+<div class="panel"><h2>Install a skill</h2><form method="post" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">{nonce}<input type="hidden" name="do" value="fetch"><input type="text" name="url" placeholder="npx skills add https://github.com/owner/repo --skill name · owner/repo · a SKILL.md or .zip address" style="flex:1;min-width:260px" aria-label="Skill address or install command"><input type="text" name="skill" placeholder="skill (optional)" style="width:180px" aria-label="Skill name in the repository"><button class="button">Fetch and review</button></form>
 <form method="post" enctype="multipart/form-data" style="margin-top:10px">{nonce}<input type="hidden" name="do" value="upload"><input type="file" name="skillfile" accept=".md,.zip"> <button class="button">Upload and review</button></form>
-<p style="color:#646970">Works with the common SKILL.md format (a <code>name</code> and <code>description</code> header, then instructions). Only text is used; nothing in a skill runs as code.</p></div>"#,
+<p style="color:#646970">Paste an <code>npx skills add …</code> command, a GitHub repository (<code>owner/repo</code>, a <code>…/tree/main/skills/x</code> link) or a SKILL.md or .zip address. A repository with several skills lets you pick one. Works with the common SKILL.md format (a <code>name</code> and <code>description</code> header, then instructions); the skill's other Markdown files come along as references. Only text is used; nothing in a skill runs as code, and you review it before it's installed.</p></div>"#,
         open = if ed.is_some() || all.iter().all(|k| !k.source.starts_with("custom")) && editing.is_empty() && review.is_none() { if ed.is_some() { " open" } else { "" } } else { "" },
         title = match &ed { Some(k) if !k.source.starts_with("custom") => "Customise this built-in skill (saved as your own copy)".to_string(), Some(_) => "Edit skill".into(), None => "Create a skill".into() },
         n = esc_attr(ed.as_ref().map(|k| k.name.as_str()).unwrap_or("")),

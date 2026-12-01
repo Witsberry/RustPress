@@ -69,7 +69,7 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "recall", ability: "*", risk: "read", description: "What you remember about the person you work with from earlier chats (profile, brand, preferences, style, decisions), with ids. It is already in your instructions; call this to see ids before updating or forgetting one.", schema: || obj(json!({}), &[]) },
         Tool { name: "remember", ability: "*", risk: "draft", description: "Remember a lasting fact the person stated or confirmed, for future chats: who they are, their brand, design taste, preferred tools, how they like to work, things they rejected. One short sentence. Give id to replace an outdated memory. Never secrets or one-off task details. They can see and edit everything at AI › Memory.", schema: || obj(json!({"kind": {"type": "string", "enum": ["profile", "brand", "preference", "style", "decision"]}, "text": {"type": "string"}, "id": {"type": "string", "description": "Replace this memory instead of adding one"}}), &["kind", "text"]) },
         Tool { name: "forget", ability: "*", risk: "draft", description: "Forget a memory that is wrong or no longer true (its id from recall).", schema: || obj(json!({"id": {"type": "string"}}), &["id"]) },
-        Tool { name: "load_skill", ability: "*", risk: "read", description: "Load a skill (instructions for a kind of work, e.g. design-taste, accessibility, seo) before doing that work. The available skills are listed in your instructions.", schema: || obj(json!({"name": {"type": "string"}}), &["name"]) },
+        Tool { name: "load_skill", ability: "*", risk: "read", description: "Load a skill (instructions for a kind of work, e.g. design-taste, accessibility, seo) before doing that work. The available skills are listed in your instructions. Some skills list reference files: load one with `file` when the skill tells you to.", schema: || obj(json!({"name": {"type": "string"}, "file": {"type": "string", "description": "A reference file the skill lists, e.g. references/cards.md"}}), &["name"]) },
         Tool { name: "propose_skill", ability: "*", risk: "ask", description: "Propose a new or improved skill (reusable instructions for agents) when you learned something worth keeping: conventions of this site, a checklist, a workflow. The owner approves it. Keep it compact and complete.", schema: || obj(json!({"name": {"type": "string", "description": "lowercase-with-dashes"}, "description": {"type": "string", "description": "when to use it, one sentence"}, "body": {"type": "string", "description": "Markdown instructions"}, "reason": {"type": "string"}}), &["name", "description", "body", "reason"]) },
         Tool { name: "list_agents", ability: "*", risk: "read", description: "The other agents on this site (your teammates): what each is for and what it may do.", schema: || obj(json!({}), &[]) },
         Tool { name: "ask_agent", ability: "*", risk: "draft", description: "Hand a sub-task to the teammate best suited for it (e.g. design work to the theme agent, writing to the content agent) and get its report back. Give a complete, self-contained task. It works with its own tools; live changes it proposes still need the owner's approval.", schema: || obj(json!({"agent": {"type": "string", "description": "Teammate name or id"}, "task": {"type": "string"}}), &["agent", "task"]) },
@@ -606,7 +606,14 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
         "list_agents" => Ok(crate::ai::agent::roster(app, &rc.agent)),
         "load_skill" => {
             let s = crate::ai::skills::get(app, &a_str(args, "name")).ok_or_else(|| format!("No skill “{}”. Available: {}", a_str(args, "name"), crate::ai::skills::list(app).iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", ")))?;
-            Ok(format!("<skill name=\"{}\">\n{}\n</skill>", s.name, s.body))
+            let file = a_str(args, "file");
+            if !file.is_empty() {
+                let t = crate::ai::skills::read_ref(app, &s.name, &file)?;
+                return Ok(format!("<skill-file skill=\"{}\" path=\"{}\">\n{}\n</skill-file>", s.name, file, t.chars().take(200_000).collect::<String>()));
+            }
+            let refs = crate::ai::skills::ref_files(app, &s.name);
+            let list = if refs.is_empty() { String::new() } else { format!("\n\nReference files of this skill (load_skill with name \"{}\" and file, when the instructions point to one): {}", s.name, refs.join(", ")) };
+            Ok(format!("<skill name=\"{}\">\n{}{list}\n</skill>", s.name, s.body))
         }
         "propose_skill" => {
             let name = crate::ai::skills::slug(&a_str(args, "name"));

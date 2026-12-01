@@ -121,6 +121,198 @@ pub fn fetch(url: &str) -> Result<(String, String, String), String> {
     from_bytes(&url, &data)
 }
 
+const MAX_REFS: usize = 150;
+
+/// Reference files a skill may carry: text only, never scripts that could be mistaken for code
+/// to run.
+fn is_ref(p: &str) -> bool {
+    let ext = p.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    ["md", "txt", "json", "csv", "yaml", "yml", "css", "html"].contains(&ext.as_str()) && !p.ends_with("README.md") && crate::ai::workspace::clean_rel(p).is_ok()
+}
+
+/// A skill's reference files (relative paths), for listing and load_skill.
+pub fn ref_files(app: &App, name: &str) -> Vec<String> {
+    let base = dir(app).join(slug(name));
+    crate::ai::workspace::walk(&base, 500).into_iter().map(|(f, _)| f).filter(|f| f != "SKILL.md" && is_ref(f)).collect()
+}
+
+pub fn read_ref(app: &App, name: &str, file: &str) -> Result<String, String> {
+    let base = dir(app).join(slug(name));
+    let rel = crate::ai::workspace::clean_rel(file).map_err(|_| "Give a file path from the skill's list.".to_string())?;
+    if !is_ref(&rel.to_string_lossy()) {
+        return Err("That isn't one of the skill's reference files.".into());
+    }
+    std::fs::read_to_string(base.join(rel)).map_err(|_| format!("The skill has no file “{file}”. Its files: {}", ref_files(app, name).join(", ")))
+}
+
+/// Fetched reference files wait here between "review" and "install" (the form carries a token).
+pub fn stash(app: &App, files: &[(String, String)]) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let token = crate::util::random_token(16).to_ascii_lowercase();
+    let pd = crate::ai::ai_dir(app).join("skills-pending");
+    // Reviews never finished: gone after a day.
+    for e in std::fs::read_dir(&pd).into_iter().flatten().flatten() {
+        if e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 86_400) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let p = pd.join(format!("{token}.json"));
+    let _ = crate::ai::write_atomic(&p, serde_json::to_vec(&files).unwrap_or_default().as_slice());
+    token
+}
+
+/// Install stashed reference files into a saved skill's folder (replacing earlier ones).
+pub fn install_refs(app: &App, name: &str, token: &str) -> usize {
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return 0;
+    }
+    let p = crate::ai::ai_dir(app).join("skills-pending").join(format!("{token}.json"));
+    let files: Vec<(String, String)> = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let _ = std::fs::remove_file(&p);
+    let base = dir(app).join(slug(name));
+    for f in ref_files(app, name) {
+        let _ = std::fs::remove_file(base.join(f));
+    }
+    let mut n = 0;
+    for (rel, text) in files.iter().take(MAX_REFS) {
+        if !is_ref(rel) {
+            continue;
+        }
+        if crate::ai::write_atomic(&base.join(rel), text.as_bytes()).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// What the installer found at an address.
+pub enum Found {
+    One { name: String, description: String, body: String, source: String, files: Vec<(String, String)> },
+    /// A repository with several skills: (name, description, path), to pick from.
+    Many { repo: String, skills: Vec<(String, String, String)> },
+}
+
+/// Read what people paste: `npx skills add <repo> --skill <name>`, `https://github.com/o/r`,
+/// `o/r`, `o/r@skill`, a `…/tree/<branch>/<folder>` link, or any SKILL.md/.zip address.
+/// Returns (repo "o/r", branch or "", folder or "", skill or "") for GitHub repositories.
+pub fn parse_source(input: &str, skill: &str) -> Option<(String, String, String, String)> {
+    let mut words: Vec<&str> = input.split_whitespace().collect();
+    let mut skill = skill.trim().to_string();
+    if let Some(i) = words.iter().position(|w| *w == "--skill" || *w == "-s") {
+        if let Some(v) = words.get(i + 1) {
+            if skill.is_empty() {
+                skill = v.to_string();
+            }
+        }
+        words.truncate(i);
+    }
+    // Drop the command: npx / pnpm dlx / bunx … skills add
+    let target = words.iter().rev().find(|w| !w.starts_with('-') && !["npx", "skills", "add", "install", "pnpm", "dlx", "bunx", "-y"].contains(w))?.to_string();
+    let t = target.trim_end_matches('/').trim_end_matches(".git");
+    let path = if let Some(rest) = t.strip_prefix("https://github.com/").or_else(|| t.strip_prefix("http://github.com/")).or_else(|| t.strip_prefix("github.com/")) {
+        rest.to_string()
+    } else if !t.contains("://") && t.matches('/').count() >= 1 && !t.ends_with(".md") && !t.ends_with(".zip") {
+        t.to_string()
+    } else {
+        return None;
+    };
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 2 || parts[1].contains('.') && parts.len() == 2 && parts[1].ends_with(".md") {
+        return None;
+    }
+    let ok = |x: &str| !x.is_empty() && x.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    let (owner, mut repo) = (parts[0], parts[1].to_string());
+    if let Some((r, sk)) = repo.clone().split_once('@') {
+        repo = r.to_string();
+        if skill.is_empty() {
+            skill = sk.to_string();
+        }
+    }
+    if !ok(owner) || !ok(&repo) {
+        return None;
+    }
+    // …/tree/<branch>/<folder> or …/blob/… (a single file is handled by fetch()).
+    if parts.get(2) == Some(&"blob") {
+        return None;
+    }
+    let (branch, folder) = if parts.get(2) == Some(&"tree") { (parts.get(3).copied().unwrap_or("").to_string(), parts.get(4..).map(|p| p.join("/")).unwrap_or_default()) } else { (String::new(), String::new()) };
+    Some((format!("{owner}/{repo}"), branch, folder, skill))
+}
+
+fn get_text(url: &str, limit: u64) -> Result<String, String> {
+    let resp = crate::util::public_http(30).get(url).set("Accept", "application/vnd.github+json").set("User-Agent", "RustPress-skills").call().map_err(|e| match e {
+        ureq::Error::Status(404, _) => "Not found on GitHub (a private repository, or a typo?).".to_string(),
+        ureq::Error::Status(403, _) => "GitHub refused the request (its rate limit for anonymous requests is 60 an hour). Try again later.".to_string(),
+        e => format!("Could not download it: {e}"),
+    })?;
+    let mut s = String::new();
+    use std::io::Read;
+    resp.into_reader().take(limit).read_to_string(&mut s).map_err(|e| e.to_string())?;
+    Ok(s)
+}
+
+/// Install from a GitHub repository: find its SKILL.md files, pick the one asked for (by folder
+/// or by its `name`), and add the other Markdown files of that skill's folder as references.
+pub fn fetch_github(repo: &str, branch: &str, folder: &str, skill: &str) -> Result<Found, String> {
+    let r = if branch.is_empty() { "HEAD".to_string() } else { branch.to_string() };
+    let tree: serde_json::Value = serde_json::from_str(&get_text(&format!("https://api.github.com/repos/{repo}/git/trees/{}?recursive=1", crate::util::url_encode(&r)), 8 << 20)?).map_err(|_| "GitHub sent something unexpected.".to_string())?;
+    let paths: Vec<String> = tree["tree"].as_array().into_iter().flatten().filter(|e| e["type"] == "blob").filter_map(|e| e["path"].as_str().map(String::from)).collect();
+    let folder = folder.trim_matches('/');
+    let skill_files: Vec<&String> = paths.iter().filter(|p| (p.ends_with("/SKILL.md") || p.as_str() == "SKILL.md") && (folder.is_empty() || p.starts_with(&format!("{folder}/")) || p.as_str() == format!("{folder}/SKILL.md"))).take(200).collect();
+    if skill_files.is_empty() {
+        return Err(format!("No SKILL.md found in {repo}{}.", if folder.is_empty() { String::new() } else { format!("/{folder}") }));
+    }
+    let raw = |p: &str| format!("https://raw.githubusercontent.com/{repo}/{r}/{}", p.split('/').map(crate::util::url_encode).collect::<Vec<_>>().join("/"));
+    let dir_of = |p: &str| p.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+    let want = slug(skill);
+    // By folder name first (cheap), then by reading each header.
+    let mut chosen = skill_files.iter().find(|p| !want.is_empty() && slug(dir_of(p).rsplit('/').next().unwrap_or("")) == want).map(|p| p.to_string());
+    let mut listed = Vec::new();
+    if chosen.is_none() {
+        if skill_files.len() == 1 && want.is_empty() {
+            chosen = Some(skill_files[0].clone());
+        } else {
+            for p in skill_files.iter().take(40) {
+                let Ok(t) = get_text(&raw(p), 1 << 20) else { continue };
+                let (n, d, _) = parse(&t).unwrap_or_else(|| (slug(dir_of(p).rsplit('/').next().unwrap_or("skill")), String::new(), String::new()));
+                if !want.is_empty() && slug(&n) == want {
+                    chosen = Some(p.to_string());
+                    break;
+                }
+                listed.push((n, d, p.to_string()));
+            }
+        }
+    }
+    let Some(path) = chosen else {
+        if !want.is_empty() {
+            return Err(format!("{repo} has no skill named “{skill}”. It has: {}.", listed.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        return Ok(Found::Many { repo: repo.to_string(), skills: listed });
+    };
+    let text = get_text(&raw(&path), 1 << 20)?;
+    let (name, description, mut body) = from_bytes(&path, text.as_bytes())?;
+    // The skill's other text files (references it loads when needed): kept as separate files
+    // agents open with load_skill(name, file), not pasted into the skill.
+    let dir = dir_of(&path);
+    let mut files = Vec::new();
+    let mut budget: usize = 2 << 20;
+    // Markdown first (the references skills point to), then other text files.
+    let mut cands: Vec<&String> = paths.iter().filter(|p| **p != path && !dir.is_empty() && p.starts_with(&format!("{dir}/")) && is_ref(p)).collect();
+    cands.sort_by_key(|p| (!p.ends_with(".md"), p.matches('/').count(), p.to_string()));
+    for p in cands.into_iter().take(MAX_REFS) {
+        let Ok(t) = get_text(&raw(p), 256 * 1024) else { continue };
+        if t.len() > budget {
+            break;
+        }
+        budget -= t.len();
+        files.push((p[dir.len() + 1..].to_string(), t));
+    }
+    let _ = &mut body;
+    Ok(Found::One { name, description, body, source: format!("github.com/{repo}/{path}"), files })
+}
+
 /// A SKILL.md, a .md file, or a .zip with a SKILL.md inside.
 pub fn from_bytes(name_hint: &str, data: &[u8]) -> Result<(String, String, String), String> {
     let text = if data.starts_with(b"PK\x03\x04") {
@@ -175,5 +367,20 @@ mod tests {
             let (n, d, b) = super::parse(t).expect("frontmatter");
             assert!(!n.is_empty() && !d.is_empty() && b.len() > 100, "{n}");
         }
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::parse_source;
+    #[test]
+    fn sources() {
+        assert_eq!(parse_source("npx skills add https://github.com/leonxlnx/taste-skill --skill design-taste-frontend", ""), Some(("leonxlnx/taste-skill".into(), String::new(), String::new(), "design-taste-frontend".into())));
+        assert_eq!(parse_source("vercel-labs/agent-skills", "").unwrap().0, "vercel-labs/agent-skills");
+        assert_eq!(parse_source("owner/repo@x", "").unwrap().3, "x");
+        let t = parse_source("https://github.com/o/r/tree/main/skills/web", "").unwrap();
+        assert_eq!((t.1.as_str(), t.2.as_str()), ("main", "skills/web"));
+        assert!(parse_source("https://github.com/o/r/blob/main/SKILL.md", "").is_none());
+        assert!(parse_source("https://example.com/skill.zip", "").is_none());
     }
 }
