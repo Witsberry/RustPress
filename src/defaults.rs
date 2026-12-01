@@ -33,6 +33,7 @@ pub fn register_core(app: &App) {
             taxonomies: vec!["category".into(), "post_tag".into()],
             has_archive: false,
             rewrite_slug: String::new(),
+            rewrite: serde_json::Value::Null,
             menu_icon: "post".into(),
             source: "core".into(),
         });
@@ -49,6 +50,7 @@ pub fn register_core(app: &App) {
             taxonomies: vec![],
             has_archive: false,
             rewrite_slug: String::new(),
+            rewrite: serde_json::Value::Null,
             menu_icon: "page".into(),
             source: "core".into(),
         });
@@ -65,6 +67,7 @@ pub fn register_core(app: &App) {
             taxonomies: vec![],
             has_archive: false,
             rewrite_slug: "attachment".into(),
+            rewrite: serde_json::Value::Null,
             menu_icon: "media".into(),
             source: "core".into(),
         });
@@ -77,6 +80,7 @@ pub fn register_core(app: &App) {
             public: true,
             rest_base: "categories".into(),
             rewrite_slug: "category".into(),
+            rewrite: serde_json::Value::Null,
             source: "core".into(),
         });
         r.register_taxonomy(Taxonomy {
@@ -88,6 +92,7 @@ pub fn register_core(app: &App) {
             public: true,
             rest_base: "tags".into(),
             rewrite_slug: "tag".into(),
+            rewrite: serde_json::Value::Null,
             source: "core".into(),
         });
         // Navigation menus: items are posts, menus are terms (as in WordPress).
@@ -104,6 +109,7 @@ pub fn register_core(app: &App) {
             taxonomies: vec!["nav_menu".into()],
             has_archive: false,
             rewrite_slug: String::new(),
+            rewrite: serde_json::Value::Null,
             menu_icon: String::new(),
             source: "core".into(),
         });
@@ -116,6 +122,7 @@ pub fn register_core(app: &App) {
             public: false,
             rest_base: "menus".into(),
             rewrite_slug: String::new(),
+            rewrite: serde_json::Value::Null,
             source: "core".into(),
         });
     }

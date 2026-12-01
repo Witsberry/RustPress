@@ -316,7 +316,7 @@ impl App {
                 let b = self.opt("tag_base");
                 if b.is_empty() { "tag".to_string() } else { b.trim_matches('/').to_string() }
             }
-            _ => tax.map(|x| x.rewrite_slug).unwrap_or_else(|| t.taxonomy.clone()),
+            _ => tax.map(|x| crate::permalinks::tax_base(self, &x)).unwrap_or_else(|| t.taxonomy.clone()),
         };
         // Hierarchical terms include their ancestors' slugs.
         let mut slugs = vec![t.slug.clone()];

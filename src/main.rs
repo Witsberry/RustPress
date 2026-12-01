@@ -94,6 +94,7 @@ mod graphics;
 mod cdn;
 mod fields;
 mod redirects;
+mod permalinks;
 mod realtime;
 mod notify;
 mod assets;

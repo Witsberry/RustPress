@@ -1134,6 +1134,14 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
                 app.update_option(f, v.trim());
             }
         }
+        if section == "permalink" {
+            // Bases of the content types and taxonomies plugins add.
+            let wanted: Vec<(String, String)> = s.req.post.0.iter().filter_map(|(k, v)| Some((k.strip_prefix("rp_base[")?.strip_suffix(']')?.to_string(), v.clone()))).collect();
+            let errors = crate::permalinks::save(app, &wanted);
+            if !errors.is_empty() {
+                msg = notice("error", &errors.iter().map(|e| esc_html(e)).collect::<Vec<_>>().join("<br>"));
+            }
+        }
         if msg.is_empty() {
             msg = notice("success", if section == "permalink" { "Permalink structure updated." } else { "Settings saved." });
         }
@@ -1252,6 +1260,28 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
                     ),
                     text("category_base", "Category base", "Defaults to <code>category</code>."),
                     text("tag_base", "Tag base", "Defaults to <code>tag</code>."),
+                    {
+                        // Content types and taxonomies from plugins (Product base, Product category base…).
+                        let list = crate::permalinks::editable(app);
+                        if list.is_empty() {
+                            String::new()
+                        } else {
+                            let rows: String = list
+                                .iter()
+                                .map(|(name, label, base, default)| {
+                                    format!(
+                                        "<tr><th><label for=\"rp_base_{n}\">{l} base</label></th><td><input name=\"rp_base[{n}]\" id=\"rp_base_{n}\" type=\"text\" class=\"regular-text code\" value=\"{b}\" placeholder=\"{d}\"><p class=\"description\">{example} Empty: <code>{d}</code>, the plugin's default.</p></td></tr>",
+                                        n = esc_attr(name),
+                                        l = esc_html(label),
+                                        b = esc_attr(base),
+                                        d = esc_attr(default),
+                                        example = esc_html(&app.home_url(&format!("/{base}/…/"))),
+                                    )
+                                })
+                                .collect();
+                            format!("<tr><th colspan=\"2\"><h2 style=\"margin:16px 0 0\">Content from plugins</h2><p class=\"description\" style=\"font-weight:400\">The first part of the address of each type and taxonomy. Changing one moves its pages; the old addresses redirect to the new ones.</p></th></tr>{rows}")
+                        }
+                    },
                 ]
                 .concat(),
             )

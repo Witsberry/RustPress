@@ -60,6 +60,9 @@ pub struct PostType {
     pub has_archive: bool,
     #[serde(default)]
     pub rewrite_slug: String,
+    /// What a plugin passed as `rewrite` ({slug: "product"}); read into `rewrite_slug`.
+    #[serde(default, skip_serializing)]
+    pub rewrite: serde_json::Value,
     #[serde(default)]
     pub menu_icon: String,
     /// Capabilities like a WordPress custom type: "product" → edit_products, edit_others_products,
@@ -93,6 +96,9 @@ pub struct Taxonomy {
     pub rest_base: String,
     #[serde(default)]
     pub rewrite_slug: String,
+    /// What a plugin passed as `rewrite` ({slug: "product"}); read into `rewrite_slug`.
+    #[serde(default, skip_serializing)]
+    pub rewrite: serde_json::Value,
     #[serde(default)]
     pub source: String,
 }
@@ -189,7 +195,7 @@ impl Registry {
             pt.rest_base = pt.name.clone();
         }
         if pt.rewrite_slug.is_empty() {
-            pt.rewrite_slug = pt.name.clone();
+            pt.rewrite_slug = crate::permalinks::requested(&pt.rewrite).unwrap_or_else(|| pt.name.clone());
         }
         self.post_types.retain(|p| p.name != pt.name);
         self.post_types.push(pt);
@@ -202,7 +208,7 @@ impl Registry {
             tx.rest_base = tx.name.clone();
         }
         if tx.rewrite_slug.is_empty() {
-            tx.rewrite_slug = tx.name.clone();
+            tx.rewrite_slug = crate::permalinks::requested(&tx.rewrite).unwrap_or_else(|| tx.name.clone());
         }
         self.taxonomies.retain(|t| t.name != tx.name);
         self.taxonomies.push(tx);

@@ -156,13 +156,13 @@ fn resolve_core(app: &App, req: &Req) -> Resolved {
     }
     let reg_tax = app.registry.read().taxonomies.clone();
     for tx in reg_tax.iter().filter(|t| t.source != "core") {
-        if segs[0] == tx.rewrite_slug && segs.len() > 1 {
+        if segs[0] == crate::permalinks::tax_base(app, tx) && segs.len() > 1 {
             return Resolved { view: app.get_term_by("slug", segs.last().unwrap(), &tx.name).map(View::Term).unwrap_or(View::NotFound), paged, feed };
         }
     }
     let reg_pt = app.registry.read().post_types.clone();
     for pt in reg_pt.iter().filter(|p| p.source != "core" && p.public) {
-        if segs[0] == pt.rewrite_slug {
+        if segs[0] == crate::permalinks::type_base(app, pt) {
             if segs.len() == 1 {
                 return Resolved { view: View::TypeArchive(pt.name.clone()), paged, feed };
             }
@@ -317,6 +317,12 @@ fn handle_page(app: &App, req: &Req) -> Resp {
         if let Some(resp) = crate::redirects::lookup(app, &req.path) {
             return resp;
         }
+        // A plugin type's or taxonomy's address under an earlier base (or its plain name).
+        if let Some(to) = crate::permalinks::moved(app, &req.path) {
+            let url = app.home_url(&to);
+            let url = if req.query.is_empty() { url } else { format!("{url}?{}", req.query) };
+            return Resp::redirect(&url).with_status(301);
+        }
     }
     hooks::do_action(app, "parse_request", &[json!(req.path)]);
     // wp: the request is understood (which page, which kind).
@@ -442,7 +448,7 @@ fn listing_query(app: &App, req: &Req, r: &Resolved) -> (PostQuery, String, Stri
         ),
         View::TypeArchive(pt) => {
             let label = app.post_type(pt).map(|p| p.label).unwrap_or_default();
-            let link = app.post_type(pt).map(|p| if app.opt("permalink_structure").is_empty() { app.home_url(&format!("/?post_type={}", p.name)) } else { app.home_url(&format!("/{}/", p.rewrite_slug)) }).unwrap_or_default();
+            let link = app.post_type(pt).map(|p| if app.opt("permalink_structure").is_empty() { app.home_url(&format!("/?post_type={}", p.name)) } else { app.home_url(&format!("/{}/", crate::permalinks::type_base(app, &p))) }).unwrap_or_default();
             (PostQuery { post_type: vec![pt.clone()], ..base }, format!("Archives: <span>{}</span>", esc_html(&label)), link)
         }
         View::PostsPage(p) => (PostQuery { sticky_first: r.paged == 1, ..base }, app.the_title(p), app.permalink(p)),
