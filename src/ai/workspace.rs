@@ -461,3 +461,184 @@ mod tests {
         assert_eq!(slug("My Theme!"), "my-theme");
     }
 }
+
+// ------------------------------------------------------------ copies of installed themes and plugins
+
+/// Files the core keeps out of an agent's copy of an installed theme or plugin and carries over
+/// when the copy is installed back: settings, credentials, databases, logs, keys, hidden files and
+/// installed dependencies (node_modules, vendor).
+pub fn is_private_file(rel: &str) -> bool {
+    static SECRETISH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(^|[-_.])(keys?|api[-_]?keys?|secrets?|credentials?|passwords?|passwd|tokens?|private|env)([-_.]|$)").unwrap());
+    let file = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
+    let ext = file.rsplit('.').next().unwrap_or("");
+    static SETTINGS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(^|[-_.])(config|settings|auth)([-_.]|$)").unwrap());
+    rel.split('/').any(|seg| seg.starts_with('.') || seg == "node_modules" || seg == "vendor")
+        || SECRETISH.is_match(&file)
+        || ["sqlite", "sqlite3", "db", "log", "pem", "key", "p12", "pfx", "env"].contains(&ext)
+        // config.php, settings.json, auth.ini: not tailwind.config.js or a theme's settings.css.
+        || (SETTINGS.is_match(&file) && ["php", "json", "ini", "yml", "yaml", "toml", "txt", "conf"].contains(&ext) && file != "theme-options.json" && file != "package.json" && file != "composer.json")
+}
+
+/// Every file under `dir`, hidden ones included (not `.git`), no symlinks.
+pub fn walk_all(dir: &Path, limit: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() || e.file_name() == ".git" {
+                continue;
+            }
+            let p = e.path();
+            if ft.is_dir() {
+                stack.push(p);
+            } else if let Ok(rel) = p.strip_prefix(dir) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The installed folder of a theme or plugin with this slug, if any: (kind, folder).
+pub fn installed(app: &App, project: &str) -> Option<(&'static str, PathBuf)> {
+    let t = app.cfg.themes_dir().join(project);
+    let p = app.cfg.plugins_dir().join(project);
+    if p.join("plugin.json").is_file() || (p.is_dir() && crate::plugins::read_manifest(&p).is_some()) {
+        Some(("plugin", p))
+    } else if t.join("style.css").is_file() {
+        Some(("theme", t))
+    } else {
+        None
+    }
+}
+
+pub fn installed_version(kind: &str, dir: &Path) -> String {
+    if kind == "plugin" {
+        crate::plugins::read_manifest(dir).map(|m| m.version).unwrap_or_default()
+    } else {
+        std::fs::read_to_string(dir.join("style.css")).ok().and_then(|css| css.lines().find_map(|l| l.trim().strip_prefix("Version:").map(|v| v.trim().to_string()))).unwrap_or_default()
+    }
+}
+
+const ORIGIN: &str = ".rp-origin.json";
+
+/// Copy an installed theme or plugin into the workspace as a project of the same name (all its
+/// files except private ones, which stay where they are and are kept on install). `replace`
+/// starts the project over from the installed version.
+pub fn copy_installed(app: &App, project: &str, replace: bool) -> Result<String, String> {
+    let dest = project_dir(app, project)?;
+    let (kind, src) = installed(app, project).ok_or_else(|| format!("No installed theme or plugin “{project}”."))?;
+    if dest.exists() {
+        if !replace {
+            return Err(format!("The workspace already has “{project}”. Pass replace: true to start it over from the installed version (its workspace changes are lost)."));
+        }
+        std::fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
+    }
+    let files = walk_all(&src, MAX_PROJECT_FILES + 1);
+    if files.len() > MAX_PROJECT_FILES {
+        return Err(format!("“{project}” has more than {MAX_PROJECT_FILES} files, too many for the workspace."));
+    }
+    let mut kept = Vec::new();
+    for rel in &files {
+        if is_private_file(rel) {
+            kept.push(rel.clone());
+            continue;
+        }
+        let to = dest.join(rel);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(src.join(rel), &to).map_err(|e| format!("{rel}: {e}"))?;
+    }
+    let version = installed_version(kind, &src);
+    let origin = json!({"kind": kind, "version": version, "hash": crate::ai::changes::tree_hash(&src), "copied": chrono::Utc::now().to_rfc3339(), "kept_back": kept});
+    std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    std::fs::write(dest.join(ORIGIN), serde_json::to_string_pretty(&origin).unwrap_or_default()).map_err(|e| e.to_string())?;
+    let mut msg = format!("Copied the installed {kind} “{project}”{} into the workspace ({} files).", if version.is_empty() { String::new() } else { format!(" {version}") }, files.len() - kept.len());
+    if !kept.is_empty() {
+        msg.push_str(&format!(" {} settings or private files stay with the installed copy and are kept when you install: {}.", kept.len(), kept.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
+    }
+    Ok(msg)
+}
+
+/// Before an agent works on `project`: copy it from the installed version when the workspace
+/// doesn't have it, and say so; or warn when the installed version changed since it was copied.
+pub fn ensure_project(app: &App, project: &str) -> Option<String> {
+    let dest = project_dir(app, project).ok()?;
+    if !dest.exists() {
+        installed(app, project)?;
+        return Some(match copy_installed(app, project, false) {
+            Ok(m) => format!("Note: “{project}” wasn't in the workspace. {m} Work on this copy."),
+            Err(e) => format!("Note: couldn't copy the installed “{project}”: {e}"),
+        });
+    }
+    stale(app, project)
+}
+
+/// A warning when the installed theme or plugin changed after the workspace copy was made.
+pub fn stale(app: &App, project: &str) -> Option<String> {
+    let dest = project_dir(app, project).ok()?;
+    let origin: Value = serde_json::from_str(&std::fs::read_to_string(dest.join(ORIGIN)).ok()?).ok()?;
+    let (kind, src) = installed(app, project)?;
+    if origin["hash"].as_str() == Some(crate::ai::changes::tree_hash(&src).as_str()) {
+        return None;
+    }
+    let now = installed_version(kind, &src);
+    Some(format!(
+        "Warning: the installed “{project}” changed since this workspace copy was made (copied from {}, installed now {}). Installing this copy would undo those changes: start over with create_project from_installed and replace: true, then redo your edits, unless the owner says otherwise.",
+        origin["version"].as_str().filter(|v| !v.is_empty()).unwrap_or("an earlier version"),
+        if now.is_empty() { "a newer copy".to_string() } else { now }
+    ))
+}
+
+/// Move an installed folder's private files aside (into `aside`) before it is replaced.
+pub fn keep_private(installed_dir: &Path, aside: &Path) -> usize {
+    let mut n = 0;
+    for rel in walk_all(installed_dir, 200_000) {
+        if !is_private_file(&rel) || rel == ".rp-ai" {
+            continue;
+        }
+        let to = aside.join(&rel);
+        if let Some(parent) = to.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::rename(installed_dir.join(&rel), &to).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Put private files moved aside back into the new folder (only ones the new copy doesn't have),
+/// then remove the folder they waited in.
+pub fn restore_private(dir: &Path, aside: &Path) {
+    for rel in walk_all(aside, 200_000) {
+        let to = dir.join(&rel);
+        if to.exists() {
+            continue;
+        }
+        if let Some(parent) = to.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::rename(aside.join(&rel), &to);
+    }
+    let _ = std::fs::remove_dir_all(aside);
+}
+
+/// Remove a workspace project (the owner's choice; never while a change for it waits).
+pub fn delete_project(app: &App, project: &str) -> Result<(), String> {
+    let d = project_dir(app, project)?;
+    if !d.is_dir() {
+        return Err("No such project.".into());
+    }
+    if crate::ai::changes::pending_for_project(app, project) {
+        return Err(format!("“{project}” has a change waiting for approval; approve or reject it first."));
+    }
+    std::fs::remove_dir_all(&d).map_err(|e| e.to_string())
+}

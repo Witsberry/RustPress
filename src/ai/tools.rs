@@ -85,7 +85,7 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "convert_import", ability: "code", risk: "draft", description: "Convert an uploaded WordPress theme into a RustPress theme project in your workspace (block themes convert fully; classic PHP themes keep their CSS and assets on starter templates). Then read CONVERSION.md, preview, refine and propose_install.", schema: || obj(json!({"import": {"type": "string"}, "project": {"type": "string", "description": "new project name, lowercase-with-dashes"}}), &["import", "project"]) },
         Tool { name: "check_project", ability: "code", risk: "read", description: "Check a workspace project: syntax (PHP, JS, JSON, templates), a security scan (XSS, injection, shell, secrets, unsafe data), memory-leak patterns, sandbox rules for JavaScript plugins, missing permissions/docs and oversized files. It also builds what the project needs: Tailwind CSS for themes, plugin.wasm for Rust plugins (compiler errors are reported). Run it before propose_install; fix every error and high finding and run it again until clean.", schema: || obj(json!({"project": {"type": "string"}}), &["project"]) },
         Tool { name: "list_projects", ability: "code", risk: "read", description: "List your workspace projects (themes and plugins being built).", schema: || obj(json!({}), &[]) },
-        Tool { name: "create_project", ability: "code", risk: "draft", description: "Start a workspace project. A theme starts from the Tailwind starter (default: design tokens, responsive layout, compiled CSS) or, with `from_theme`, as a copy of an installed theme; a plugin starts as a PHP plugin skeleton. The project slug becomes the installed folder name. Ask the owner first (decision gate): only for this site or reusable, and the name and author they want; never invent them.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "project": {"type": "string", "description": "Slug, lowercase-with-dashes"}, "scope": {"type": "string", "enum": ["site", "reusable"], "description": "The owner's answer: only for this site, or reusable on other sites"}, "name": {"type": "string", "description": "Display name the owner chose"}, "author": {"type": "string", "description": "Author (person or company) the owner chose"}, "author_uri": {"type": "string"}, "description": {"type": "string", "description": "One sentence"}, "license": {"type": "string", "description": "e.g. GPL-2.0-or-later, MIT, Proprietary"}, "from_theme": {"type": "string"}}), &["kind", "project", "scope", "name", "author"]) },
+        Tool { name: "create_project", ability: "code", risk: "draft", description: "Start a workspace project, or (from_installed) a copy of an installed theme or plugin to change. A theme starts from the Tailwind starter (default: design tokens, responsive layout, compiled CSS) or, with `from_theme`, as a copy of an installed theme; a plugin starts as a PHP plugin skeleton. The project slug becomes the installed folder name. Ask the owner first (decision gate): only for this site or reusable, and the name and author they want; never invent them.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "project": {"type": "string", "description": "Slug, lowercase-with-dashes"}, "scope": {"type": "string", "enum": ["site", "reusable"], "description": "The owner's answer: only for this site, or reusable on other sites"}, "name": {"type": "string", "description": "Display name the owner chose"}, "author": {"type": "string", "description": "Author (person or company) the owner chose"}, "author_uri": {"type": "string"}, "description": {"type": "string", "description": "One sentence"}, "license": {"type": "string", "description": "e.g. GPL-2.0-or-later, MIT, Proprietary"}, "from_theme": {"type": "string"}, "from_installed": {"type": "boolean", "description": "Copy the installed theme or plugin named `project` into the workspace to change it (the only way to change an installed one; scope, name and author aren't needed). Settings and private files stay with the installed copy and are kept on install."}, "replace": {"type": "boolean", "description": "With from_installed: start an existing workspace project over from the installed version"}}), &["project"]) },
         Tool { name: "list_files", ability: "code", risk: "read", description: "List the files of a workspace project.", schema: || obj(json!({"project": {"type": "string"}}), &["project"]) },
         Tool { name: "read_file", ability: "code", risk: "read", description: "Read a file in a workspace project.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "from_line": {"type": "integer", "description": "Optional: read from this line (1-based), numbered, for a long file"}, "lines": {"type": "integer", "description": "With from_line: how many lines (default 400)"}}), &["project", "path"]) },
         Tool { name: "write_file", ability: "code", risk: "draft", description: "Create or replace a text file in a workspace project (whole content).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "string"}}), &["project", "path", "content"]) },
@@ -368,7 +368,21 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Outpu
         return Err("Only administrators can run agents.".into());
     }
     // The screenshot tool is the one that can hand back an image; the rest return text.
+    // An installed theme or plugin the workspace doesn't have is copied in first, and a copy older
+    // than the installed version is flagged, so changes start from what's live.
+    let note = if ["list_files", "read_file", "write_file", "delete_file", "check_project", "preview_theme", "propose_install"].contains(&name) && !a_str(args, "project").is_empty() {
+        workspace::ensure_project(app, &a_str(args, "project")).filter(|n| name != "write_file" || n.starts_with("Note:"))
+    } else {
+        None
+    };
     let res = if name == "screenshot_preview" { screenshot_preview(app, rc, args) } else { run(app, rc, name, args).map(Output::text) };
+    let res = match note {
+        Some(n) => res.map(|mut o| {
+            o.text = format!("{n}\n\n{}", o.text);
+            o
+        }),
+        None => res,
+    };
     let shown_args = {
         let mut a = args.clone();
         if let Some(c) = a.get_mut("content") {
@@ -833,6 +847,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                 }
             }
         }
+        "create_project" if args["from_installed"].as_bool() == Some(true) => workspace::copy_installed(app, &a_str(args, "project"), args["replace"].as_bool() == Some(true)),
         "create_project" => workspace::create_project(
             app,
             &a_str(args, "kind"),

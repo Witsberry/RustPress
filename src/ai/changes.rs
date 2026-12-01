@@ -52,6 +52,11 @@ pub fn pending_for(app: &App, conversation: &str) -> Vec<Value> {
         .collect()
 }
 
+/// Whether a change for this workspace project waits for approval.
+pub fn pending_for_project(app: &App, project: &str) -> bool {
+    crate::ai::summaries(&dir(app), |c| json!({"status": c["status"], "project": c["args"]["project"]})).iter().any(|c| c["status"] == "pending" && c["project"] == project)
+}
+
 pub fn pending_count(app: &App) -> usize {
     crate::ai::summaries(&dir(app), |c| json!({"status": c["status"]})).iter().filter(|c| c["status"] == "pending").count()
 }
@@ -115,6 +120,10 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
             }
             if c["replaces_non_ai"] == json!(true) {
                 c["warning"] = json!(format!("This REPLACES the existing {pkind} “{project}”, which was not made by an agent. A snapshot is kept for rollback."));
+            }
+            if workspace::stale(app, project).is_some() {
+                let prev = c["warning"].as_str().map(|w| format!("{w} ")).unwrap_or_default();
+                c["warning"] = json!(format!("{prev}The installed “{project}” changed after the agent copied it: installing this copy undoes those later changes. Ask the agent to start from the installed version unless that's what you want."));
             }
         }
         "skill" => {
@@ -254,9 +263,17 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
                     app.plugins.deactivate(app, project);
                 }
                 copy_tree(&target, &snapshot_dir(app, id))?;
+            }
+            // Settings, credentials, data and installed dependencies the agent's copy never had
+            // stay: moved aside, then back into the new folder.
+            let aside = payload_dir(app, &format!("{id}-kept"));
+            let _ = std::fs::remove_dir_all(&aside);
+            if target.exists() {
+                workspace::keep_private(&target, &aside);
                 std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
             }
             copy_tree(&src, &target)?;
+            workspace::restore_private(&target, &aside);
             crate::themes::flush_templates();
             let _ = std::fs::write(target.join(".rp-ai"), format!("installed by change {id}\n"));
             if kind == "theme" && crate::tailwind::input(&target).is_some() {
@@ -515,11 +532,17 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
                 let prev = if prev == project && undo["existed"] != json!(true) { crate::themes::DEFAULT_THEME } else { prev };
                 let _ = crate::themes::switch(app, prev);
             }
+            let aside = payload_dir(app, &format!("{id}-kept"));
+            let _ = std::fs::remove_dir_all(&aside);
             if target.exists() {
+                if undo["existed"] == json!(true) {
+                    workspace::keep_private(&target, &aside);
+                }
                 std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
             }
             if undo["existed"] == json!(true) {
                 copy_tree(&snapshot_dir(app, id), &target)?;
+                workspace::restore_private(&target, &aside);
                 if kind == "plugin" && undo["plugin_was_active"] == json!(true) {
                     let _ = app.plugins.activate(app, project);
                 }

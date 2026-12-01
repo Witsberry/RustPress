@@ -1234,3 +1234,91 @@ pub fn memory_screen(s: &Screen) -> Resp {
     );
     wrap(s, "Memory", "ai/memory", &body)
 }
+
+/// AI › Workspace: the agents' working copies, to delete, start over from what's installed, or
+/// clear. The owner's screen; agents have no tool for it.
+pub fn workspace_screen(s: &Screen) -> Resp {
+    let app = s.app;
+    if !s.can("manage_options") {
+        return die_forbidden(app);
+    }
+    let mut msg = String::new();
+    if s.req.is_post() {
+        if !s.check("rp-ai-workspace") {
+            return expired(app);
+        }
+        let project = s.req.post.str("project");
+        msg = match s.req.post.str("do").as_str() {
+            "delete" => match workspace::delete_project(app, &project) {
+                Ok(()) => notice("success", &format!("Deleted “{}” from the workspace.", esc_html(&project))),
+                Err(e) => notice("error", &esc_html(&e)),
+            },
+            "refresh" => match workspace::project_dir(app, &project).and_then(|_| if changes::pending_for_project(app, &project) { Err(format!("“{project}” has a change waiting for approval; approve or reject it first.")) } else { Ok(()) }).and_then(|_| workspace::copy_installed(app, &project, true)) {
+                Ok(m) => notice("success", &esc_html(&m)),
+                Err(e) => notice("error", &esc_html(&e)),
+            },
+            "clear" => {
+                let (mut done, mut kept) = (0, Vec::new());
+                for p in workspace::list_projects(app) {
+                    let name = p["project"].as_str().unwrap_or("").to_string();
+                    match workspace::delete_project(app, &name) {
+                        Ok(()) => done += 1,
+                        Err(_) => kept.push(name),
+                    }
+                }
+                let kept_note = if kept.is_empty() { String::new() } else { format!(" Kept {} with a change waiting for approval: {}.", kept.len(), esc_html(&kept.join(", "))) };
+                notice("success", &format!("Cleared {done} project{} from the workspace.{kept_note}", if done == 1 { "" } else { "s" }))
+            }
+            _ => notice("error", "Unknown action."),
+        };
+    }
+    let nonce = s.nonce_field("rp-ai-workspace");
+    let projects = workspace::list_projects(app);
+    let mut rows = String::new();
+    for p in &projects {
+        let name = p["project"].as_str().unwrap_or("");
+        let dir = workspace::project_dir(app, name).ok();
+        let modified = dir.as_ref().and_then(|d| workspace::walk(d, 400).iter().filter_map(|(f, _)| std::fs::metadata(d.join(f)).and_then(|m| m.modified()).ok()).max()).map(|t| chrono::DateTime::<chrono::Utc>::from(t).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
+        let live = workspace::installed(app, name);
+        let live_txt = match &live {
+            Some((kind, d)) => {
+                let v = workspace::installed_version(kind, d);
+                let stale = workspace::stale(app, name).map(|_| " <span style=\"color:#b32d2e\">· changed since copied</span>").unwrap_or("");
+                format!("Installed {}{stale}", esc_html(&if v.is_empty() { String::new() } else { v }))
+            }
+            None => "Not installed".into(),
+        };
+        let pending = changes::pending_for_project(app, name);
+        let refresh = if live.is_some() && !pending {
+            format!("<form method=\"post\" style=\"display:inline\" onsubmit=\"return confirm('Start “{n}” over from the installed version? Its workspace changes are lost.')\">{nonce}<input type=\"hidden\" name=\"do\" value=\"refresh\"><input type=\"hidden\" name=\"project\" value=\"{n}\"><button class=\"button\">Start over from installed</button></form> ", n = esc_attr(name))
+        } else {
+            String::new()
+        };
+        let delete = if pending {
+            "<span class=\"description\">Change waiting for approval</span>".to_string()
+        } else {
+            format!("<form method=\"post\" style=\"display:inline\" onsubmit=\"return confirm('Delete “{n}” from the workspace? This can\\'t be undone. The installed copy isn\\'t touched.')\">{nonce}<input type=\"hidden\" name=\"do\" value=\"delete\"><input type=\"hidden\" name=\"project\" value=\"{n}\"><button class=\"button button-link-delete\">Delete</button></form>", n = esc_attr(name))
+        };
+        rows.push_str(&format!(
+            "<tr><td><b>{}</b><br><small>{}</small></td><td>{}</td><td>{} files, {}</td><td>{}</td><td>{refresh}{delete}</td></tr>",
+            esc_html(name),
+            esc_html(p["kind"].as_str().unwrap_or("")),
+            live_txt,
+            p["files"],
+            crate::housekeeping::human(p["bytes"].as_u64().unwrap_or(0)),
+            esc_html(&modified)
+        ));
+    }
+    let table = if projects.is_empty() {
+        "<p>The workspace is empty. When you ask an agent to change an installed theme or plugin, it starts from a copy of the installed version.</p>".to_string()
+    } else {
+        format!(
+            "<table class=\"widefat striped\" style=\"max-width:1100px\"><thead><tr><th>Project</th><th>Live site</th><th>Size</th><th>Last change (UTC)</th><th></th></tr></thead><tbody>{rows}</tbody></table>\
+             <form method=\"post\" style=\"margin-top:16px\" onsubmit=\"return confirm('Delete every project from the AI workspace? This can\\'t be undone. Installed themes and plugins, their rollback copies, and projects with a change waiting for approval are kept.')\">{nonce}<input type=\"hidden\" name=\"do\" value=\"clear\"><button class=\"button button-link-delete\">Clear workspace</button></form>"
+        )
+    };
+    let body = format!(
+        "<h1>AI workspace</h1><p style=\"max-width:760px\">Agents build and change themes and plugins here, in working copies, and install them only with your approval. Deleting a project never touches the live site; an agent asked to change an installed theme or plugin copies the installed version again.</p>{msg}{table}"
+    );
+    wrap(s, "AI workspace", "ai/workspace", &body)
+}

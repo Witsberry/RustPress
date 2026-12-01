@@ -163,6 +163,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "ai" => crate::ai::admin::chat(&s),
         "ai/agents" => crate::ai::admin::agents_screen(&s),
         "ai/changes" => crate::ai::admin::changes_screen(&s),
+        "ai/workspace" => crate::ai::admin::workspace_screen(&s),
         "ai/skills" => crate::ai::admin::skills_screen(&s),
         "ai/connections" => crate::ai::connections::screen(&s),
         "ai/tools" => crate::ai::admin::external_tools_screen(&s),
@@ -230,7 +231,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         m.push(item("Appearance", "themes.php", "appearance", vec![("Themes".into(), s.url("themes.php")), ("Theme Options".into(), s.url("theme-options.php")), ("Add New Theme".into(), s.url("theme-install.php")), ("Theme File Editor".into(), s.url("theme-editor.php")), ("Menus".into(), s.url("nav-menus.php")), ("Widgets".into(), s.url("widgets.php"))]));
     }
     if s.can("manage_options") {
-        let mut ai_item = item("AI", "ai", "ai", vec![("Chat".into(), s.url("ai")), ("Agents".into(), s.url("ai/agents")), ("Skills".into(), s.url("ai/skills")), ("Memory".into(), s.url("ai/memory")), ("Changes".into(), s.url("ai/changes")), ("External tools".into(), s.url("ai/tools")), ("Connections".into(), s.url("ai/connections"))]);
+        let mut ai_item = item("AI", "ai", "ai", vec![("Chat".into(), s.url("ai")), ("Agents".into(), s.url("ai/agents")), ("Skills".into(), s.url("ai/skills")), ("Memory".into(), s.url("ai/memory")), ("Changes".into(), s.url("ai/changes")), ("Workspace".into(), s.url("ai/workspace")), ("External tools".into(), s.url("ai/tools")), ("Connections".into(), s.url("ai/connections"))]);
         // Changes waiting for approval plus chats with replies the owner hasn't read.
         ai_item.badge = (crate::ai::changes::pending_count(app) + crate::ai::agent::unread_chats(app, crate::app::current_user_id())) as i64;
         m.push(ai_item);

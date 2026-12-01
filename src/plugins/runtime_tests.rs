@@ -173,6 +173,49 @@ wp.run();"#),
         eprintln!("Node not installed: skipped");
     }
 
+    workspace_copies(&app);
     app.plugins.stop_all();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Changing an installed plugin starts from a copy of it; private files never reach the copy and
+/// survive the install; a copy older than the installed version is flagged.
+fn workspace_copies(app: &App) {
+    use crate::ai::workspace as ws;
+    let live = app.cfg.plugins_dir().join("zz-ws");
+    write(&live, &[
+        ("plugin.json", r#"{"name": "ZZ WS", "runtime": "js", "entry": "plugin.js", "version": "1.2.0"}"#),
+        ("plugin.js", "const wp = require('rustpress')(); wp.run();"),
+        ("config.php", "<?php $key = 'secret';"),
+        (".env", "TOKEN=x"),
+    ]);
+    write(&live.join("node_modules/dep"), &[("index.js", "module.exports = 1;")]);
+    let note = ws::ensure_project(app, "zz-ws").expect("copied");
+    assert!(note.contains("1.2.0") && note.contains("config.php"), "{note}");
+    let copy = ws::project_dir(app, "zz-ws").unwrap();
+    assert!(copy.join("plugin.js").is_file());
+    for private in ["config.php", ".env", "node_modules/dep/index.js"] {
+        assert!(!copy.join(private).exists(), "{private} must stay with the installed copy");
+    }
+    assert!(ws::stale(app, "zz-ws").is_none());
+    // An install of the copy keeps the private files.
+    std::fs::write(copy.join("plugin.js"), "const wp = require('rustpress')(); /* new */ wp.run();").unwrap();
+    let aside = std::env::temp_dir().join(format!("rp-ws-aside-{}", std::process::id()));
+    ws::keep_private(&live, &aside);
+    std::fs::remove_dir_all(&live).unwrap();
+    for (rel, _) in ws::walk(&copy, 100) {
+        let to = live.join(&rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(copy.join(&rel), to).unwrap();
+    }
+    ws::restore_private(&live, &aside);
+    assert!(std::fs::read_to_string(live.join("plugin.js")).unwrap().contains("new"));
+    for private in ["config.php", ".env", "node_modules/dep/index.js"] {
+        assert!(live.join(private).is_file(), "{private} kept on install");
+    }
+    // Someone changes the installed plugin: the copy is flagged.
+    std::fs::write(live.join("plugin.js"), "const wp = require('rustpress')(); /* edited live */ wp.run();").unwrap();
+    assert!(ws::stale(app, "zz-ws").is_some_and(|w| w.contains("changed")));
+    ws::delete_project(app, "zz-ws").unwrap();
+    assert!(!copy.exists());
 }
