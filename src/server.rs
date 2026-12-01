@@ -23,6 +23,7 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     let started = std::time::Instant::now();
     let _ = crate::db::take_stats();
     let _ = crate::plugins::take_call_stats();
+    let _ = crate::plugins::take_call_breakdown();
     let (uid, token) = if app.is_installed() { app.validate_cookie(&req).unwrap_or((0, String::new())) } else { (0, String::new()) };
     set_ctx(RequestCtx { user_id: uid, is_admin: req.path.starts_with(crate::routes::ADMIN), export: false, plugin: None, safe: false });
     if uid > 0 && req.cookie(crate::safe_mode::COOKIE).is_some_and(|v| v == "1") && app.current_user_can("manage_options") {
@@ -428,6 +429,10 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
     }
     eprintln!("{} {} {} http://{addr}", crate::app::PRODUCT, crate::app::VERSION, if resumed { "took over" } else { "listening on" });
     eprintln!("Database: {}", app.db.description);
+    // Every JavaScript plugin's copies loaded now, not by the first visitor.
+    for slug in app.plugins.active_list_slugs() {
+        app.plugins.keep_warm(&slug);
+    }
     // Plugins turned on or off by another process (`rp plugin activate` on the server): follow.
     {
         let app = app.clone();

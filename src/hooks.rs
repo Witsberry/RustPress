@@ -102,6 +102,14 @@ impl Hooks {
 
     /// Hooks someone besides `slug` listens to (lifecycle hooks only the core fires left out) (other plugins, the core's own callbacks): where a
     /// plugin's own do_action / apply_filters must also reach the rest of the site.
+    /// The hooks a plugin listens to (filters and actions), sorted.
+    pub fn hooks_of(&self, slug: &str) -> Vec<String> {
+        let t = self.table.read();
+        let mut out: Vec<String> = t.iter().filter(|(_, hs)| hs.iter().any(|h| h.source == slug)).map(|(k, _)| k.clone()).collect();
+        out.sort();
+        out
+    }
+
     pub fn listened_by_others(&self, slug: &str) -> Vec<String> {
         let t = self.table.read();
         let mut out: Vec<String> = t.iter().filter(|(k, hs)| k.as_str() != "all" && !core_fired(k) && hs.iter().any(|h| !matches!(&h.callback, Callback::Plugin(s) if s == slug))).map(|(k, _)| k.clone()).collect();

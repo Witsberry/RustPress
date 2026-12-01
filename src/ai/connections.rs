@@ -611,7 +611,7 @@ mod parity_tests {
         for c in super::CHAT_ONLY {
             assert!(names.contains(c), "{c} is listed as chat-only but isn't a tool");
         }
-        for must in ["propose_content_update", "list_redirects", "propose_redirect", "list_media", "screenshot_preview", "get_settings", "propose_settings", "get_theme_options", "propose_theme_options", "list_menus", "propose_menu", "list_terms", "propose_term", "list_comments", "propose_comment_moderation", "time_request"] {
+        for must in ["propose_content_update", "list_redirects", "propose_redirect", "list_media", "screenshot_preview", "get_settings", "propose_settings", "get_theme_options", "propose_theme_options", "list_menus", "propose_menu", "list_terms", "propose_term", "list_comments", "propose_comment_moderation", "time_request", "get_plugin_scopes", "propose_plugin_scope"] {
             assert!(names.contains(&must), "{must} missing");
         }
     }

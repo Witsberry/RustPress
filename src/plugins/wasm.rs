@@ -99,6 +99,8 @@ struct Warm {
 const WARM_KEPT: usize = 4;
 const WARM_CALLS: u32 = 100;
 const WARM_MEMORY: usize = 32 << 20;
+/// Copies kept loaded ahead of calls (started in the background), so no visitor waits for one.
+pub const WARM_READY: usize = 2;
 
 /// QuickJS compiled to WebAssembly, for `"runtime": "js"` plugins.
 const JS_RUNTIME: &[u8] = include_bytes!("../../bundled/js-runtime.wasm");
@@ -194,30 +196,55 @@ impl WasmPlugin {
         };
         // SAFETY: the pointer is only dereferenced inside host functions, which run during
         // `wp_call` below, while `app` is borrowed by this function.
+        let out = Self::invoke(&mut w, app, slug, request);
+        if reuse {
+            self.give_back(w, &out);
+        }
+        out
+    }
+
+    fn invoke(w: &mut Warm, app: &App, slug: &str, request: &str) -> Result<String, String> {
         w.store.data_mut().app = app as *const App as usize;
         w.store.data_mut().slug = slug.to_string();
         w.store.set_fuel(FUEL_PER_CALL).map_err(|e| e.to_string())?;
-        let out = (|| -> Result<String, String> {
-            let bytes = request.as_bytes();
-            let ptr = w.alloc.call(&mut w.store, bytes.len() as i32).map_err(|e| format!("wp_alloc: {e}"))?;
-            w.memory.write(&mut w.store, ptr as usize, bytes).map_err(|e| e.to_string())?;
-            let packed = w.call.call(&mut w.store, (ptr, bytes.len() as i32)).map_err(|e| trap_message(&e))?;
-            let (rptr, rlen) = ((packed >> 32) as u32 as usize, (packed & 0xffff_ffff) as u32 as usize);
-            let mut out = vec![0u8; rlen];
-            w.memory.read(&w.store, rptr, &mut out).map_err(|e| format!("reply out of bounds: {e}"))?;
-            String::from_utf8(out).map_err(|e| e.to_string())
-        })();
-        // Back to the pool only after a clean call, while young and small; anything odd starts over.
+        let bytes = request.as_bytes();
+        let ptr = w.alloc.call(&mut w.store, bytes.len() as i32).map_err(|e| format!("wp_alloc: {e}"))?;
+        w.memory.write(&mut w.store, ptr as usize, bytes).map_err(|e| e.to_string())?;
+        let packed = w.call.call(&mut w.store, (ptr, bytes.len() as i32)).map_err(|e| trap_message(&e))?;
+        let (rptr, rlen) = ((packed >> 32) as u32 as usize, (packed & 0xffff_ffff) as u32 as usize);
+        let mut out = vec![0u8; rlen];
+        w.memory.read(&w.store, rptr, &mut out).map_err(|e| format!("reply out of bounds: {e}"))?;
+        String::from_utf8(out).map_err(|e| e.to_string())
+    }
+
+    /// Back to the pool only after a clean call, while young and small; anything odd starts over.
+    fn give_back(&self, mut w: Warm, out: &Result<String, String>) {
         w.calls += 1;
         let clean = out.as_ref().is_ok_and(|s| !s.trim_start().starts_with("{\"error\""));
-        if reuse && clean && w.calls < WARM_CALLS && w.memory.data_size(&w.store) < WARM_MEMORY {
+        if clean && w.calls < WARM_CALLS && w.memory.data_size(&w.store) < WARM_MEMORY {
             w.store.data_mut().app = 0;
             let mut pool = self.warm.lock();
             if pool.len() < WARM_KEPT {
                 pool.push(w);
             }
         }
-        out
+    }
+
+    /// Loaded copies waiting for calls (JavaScript plugins only).
+    pub fn ready_copies(&self) -> Option<usize> {
+        self.js_source.is_some().then(|| self.warm.lock().len())
+    }
+
+    /// Start one copy and run the plugin's code (a `describe` call) so it is ready for a visitor.
+    pub fn prewarm(&self, app: &App, slug: &str) -> Result<(), String> {
+        if self.js_source.is_none() {
+            return Ok(());
+        }
+        let mut w = self.start(app, slug)?;
+        let out = Self::invoke(&mut w, app, slug, r#"{"kind":"describe","hook":"","args":[],"context":{}}"#);
+        out.as_ref().map_err(|e| e.clone())?;
+        self.give_back(w, &out);
+        Ok(())
     }
 }
 

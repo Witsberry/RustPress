@@ -17,6 +17,8 @@ thread_local! {
     /// Plugin calls made for the current request and the time they took (Server-Timing).
     static CALL_STATS: std::cell::Cell<(u32, std::time::Duration)> = const { std::cell::Cell::new((0, std::time::Duration::ZERO)) };
     static CALL_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The same per plugin: calls and time (a plugin's time includes what it called).
+    static CALL_BY_PLUGIN: std::cell::RefCell<std::collections::BTreeMap<String, (u32, std::time::Duration)>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
 /// RP_LOG_PLUGIN_CALLS=1 prints every plugin call (plugin, kind, hook, time) to standard error, for
@@ -27,6 +29,10 @@ fn log_calls() -> bool {
 }
 
 /// Plugin calls of the current request so far, and their total time; resets the count.
+pub fn take_call_breakdown() -> Vec<(String, u32, std::time::Duration)> {
+    CALL_BY_PLUGIN.with(|m| std::mem::take(&mut *m.borrow_mut())).into_iter().map(|(k, (n, t))| (k, n, t)).collect()
+}
+
 pub fn take_call_stats() -> (u32, std::time::Duration) {
     CALL_STATS.with(|s| s.replace((0, std::time::Duration::ZERO)))
 }
@@ -712,6 +718,7 @@ impl PluginManager {
         let started = std::time::Instant::now();
         let out = self.call_inner(app, slug, kind, hook, args);
         let took = started.elapsed();
+        self.keep_warm(slug);
         CALL_DEPTH.with(|d| d.set(d.get() - 1));
         if log_calls() {
             eprintln!("[plugin] {slug} {kind} {hook} {:.1}ms{}", took.as_secs_f64() * 1000.0, if outer { "" } else { " (nested)" });
@@ -720,7 +727,41 @@ impl PluginManager {
             let (n, t) = s.get();
             s.set((n + 1, if outer { t + took } else { t }));
         });
+        CALL_BY_PLUGIN.with(|m| {
+            let mut m = m.borrow_mut();
+            let e = m.entry(slug.to_string()).or_insert((0, std::time::Duration::ZERO));
+            e.0 += 1;
+            e.1 += took;
+        });
         out
+    }
+
+    /// Top up a JavaScript plugin's loaded copies in the background (after a copy was retired, or
+    /// at start), so the next visitor never waits for one to load. Not under plain CGI, where the
+    /// process ends with the request.
+    pub fn keep_warm(&self, slug: &str) {
+        static WARMING: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+        let Some(loaded) = self.active.read().get(slug).cloned() else { return };
+        let Runtime::Wasm(w) = &loaded.runtime else { return };
+        if w.ready_copies().is_none_or(|n| n >= wasm::WARM_READY) || crate::cgi::is_plain() {
+            return;
+        }
+        let Some(app) = crate::ai::app_ref() else { return };
+        if !WARMING.lock().insert(slug.to_string()) {
+            return;
+        }
+        let slug = slug.to_string();
+        std::thread::spawn(move || {
+            if let Runtime::Wasm(w) = &loaded.runtime {
+                while w.ready_copies().is_some_and(|n| n < wasm::WARM_READY) {
+                    if let Err(e) = w.prewarm(&app, &slug) {
+                        app.log(&format!("plugin {slug}: could not load a copy ahead of time: {e}"));
+                        break;
+                    }
+                }
+            }
+            WARMING.lock().remove(&slug);
+        });
     }
 
     fn call_inner(&self, app: &App, slug: &str, kind: &str, hook: &str, args: &[Value]) -> Result<Reply, String> {
