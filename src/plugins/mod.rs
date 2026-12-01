@@ -13,6 +13,16 @@
 //! request `{"kind", "hook", "args", "context"}` → reply `{"result", "output", "error"}`.
 //! Kinds: describe, activate, deactivate, filter, action, shortcode, block, rest, admin_page.
 
+thread_local! {
+    /// Plugin calls made for the current request and the time they took (Server-Timing).
+    static CALL_STATS: std::cell::Cell<(u32, std::time::Duration)> = const { std::cell::Cell::new((0, std::time::Duration::ZERO)) };
+}
+
+/// Plugin calls of the current request so far, and their total time; resets the count.
+pub fn take_call_stats() -> (u32, std::time::Duration) {
+    CALL_STATS.with(|s| s.replace((0, std::time::Duration::ZERO)))
+}
+
 /// Turning plugins on or off, and following such changes made by other processes, one at a time
 /// (reentrant: activating a plugin may activate what it requires).
 static CHANGING: parking_lot::ReentrantMutex<()> = parking_lot::ReentrantMutex::new(());
@@ -682,6 +692,17 @@ impl PluginManager {
 
     /// Send one request to a plugin and wait for its reply.
     pub fn call(&self, app: &App, slug: &str, kind: &str, hook: &str, args: &[Value]) -> Result<Reply, String> {
+        let started = std::time::Instant::now();
+        let out = self.call_inner(app, slug, kind, hook, args);
+        let took = started.elapsed();
+        CALL_STATS.with(|s| {
+            let (n, t) = s.get();
+            s.set((n + 1, t + took));
+        });
+        out
+    }
+
+    fn call_inner(&self, app: &App, slug: &str, kind: &str, hook: &str, args: &[Value]) -> Result<Reply, String> {
         if crate::safe_mode::active() {
             return Err("safe mode: plugins are off".into());
         }

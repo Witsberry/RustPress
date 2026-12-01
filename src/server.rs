@@ -22,6 +22,7 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     crate::plugins::scope::begin_request(&req.path);
     let started = std::time::Instant::now();
     let _ = crate::db::take_stats();
+    let _ = crate::plugins::take_call_stats();
     let (uid, token) = if app.is_installed() { app.validate_cookie(&req).unwrap_or((0, String::new())) } else { (0, String::new()) };
     set_ctx(RequestCtx { user_id: uid, is_admin: req.path.starts_with(crate::routes::ADMIN), export: false, plugin: None, safe: false });
     if uid > 0 && req.cookie(crate::safe_mode::COOKIE).is_some_and(|v| v == "1") && app.current_user_can("manage_options") {
@@ -111,7 +112,8 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     // debug on): browsers show it under DevTools › Network › Timing.
     let resp = if app.cfg.debug || (current_user_id_now() > 0 && app.current_user_can("manage_options")) {
         let (n, db) = crate::db::take_stats();
-        resp.header("Server-Timing", &format!("db;desc=\"{n} queries\";dur={:.1}, app;dur={:.1}", db.as_secs_f64() * 1000.0, started.elapsed().as_secs_f64() * 1000.0))
+        let (pn, pt) = crate::plugins::take_call_stats();
+        resp.header("Server-Timing", &format!("db;desc=\"{n} queries\";dur={:.1}, plugins;desc=\"{pn} plugin calls\";dur={:.1}, app;dur={:.1}", db.as_secs_f64() * 1000.0, pt.as_secs_f64() * 1000.0, started.elapsed().as_secs_f64() * 1000.0))
     } else {
         resp
     };

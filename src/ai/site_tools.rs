@@ -681,13 +681,14 @@ fn time_request(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> 
         let resp = crate::server::dispatch(app, req);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         let (queries, db) = crate::db::take_stats();
+        let (pcalls, ptime) = crate::plugins::take_call_stats();
         times.push(ms);
         most_queries = most_queries.max(queries);
         status = resp.status;
         size = resp.body.len();
         ctype = resp.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.clone()).unwrap_or_default();
         location = resp.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.clone()).unwrap_or_default();
-        lines.push(format!("run {}: {ms:.0} ms, {queries} database queries ({:.0} ms)", i + 1, db.as_secs_f64() * 1000.0));
+        lines.push(format!("run {}: {ms:.0} ms, {queries} database queries ({:.0} ms), {pcalls} plugin calls ({:.0} ms)", i + 1, db.as_secs_f64() * 1000.0, ptime.as_secs_f64() * 1000.0));
     }
     crate::app::set_ctx(saved);
     crate::app::set_current_user(rc.user);
@@ -698,7 +699,7 @@ fn time_request(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> 
         out.push_str(&format!("\nMany queries ({most_queries}): usually one query per item in a list; load them in one query (or prime the cache) instead."));
     }
     if median > 200.0 {
-        out.push_str("\nSlow: find the cause (a query per item instead of one query, a missing index, work done on every request, an outside call without a timeout or cache) and fix it, then time it again.");
+        out.push_str("\nSlow: find the cause (a query per item instead of one query, a missing index, work done on every request, an outside call without a timeout or cache, plugins hooked into every page when they only need some: declare a scope) and fix it, then time it again.");
     }
     Ok(out)
 }
