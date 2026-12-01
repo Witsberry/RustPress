@@ -20,7 +20,8 @@
 //!   rp cgi-setup --public DIR                  write .htaccess and the start script for shared hosting
 //!   rp cleanup  [--dry-run]                  clear stale AI workspace files, old backups, trash (runs daily by itself)
 //!   rp version                               print the version
-//!   rp update   [--check]                    install the latest release; running servers switch over without downtime
+//!   rp update   [--check] [--now]            install the latest release; running servers switch over without downtime
+//!                                            (--now: restart supervisor/systemd-managed sites at once, even mid agent run)
 //!   rp mcp      --user ID [--abilities site,content,code,deploy]   the site's AI tools as an MCP server (stdio)
 //!
 //! The site folder (rp-config.toml, rp-content/) is --root, $RP_ROOT or the current folder.
@@ -144,7 +145,7 @@ fn main() {
         return;
     }
     if cmd == "update" {
-        update::cli(&root, has(&args, "--check"));
+        update::cli(&root, has(&args, "--check"), has(&args, "--now"));
         return;
     }
     let cfg = match config::Config::load_or_create(&root) {

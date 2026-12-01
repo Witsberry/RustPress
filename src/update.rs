@@ -248,13 +248,113 @@ pub fn pid_file(root: &Path) -> PathBuf {
     root.join("rp.pid")
 }
 
-/// Ask the running servers of this program (the site's pid file, and on Linux every `rp serve`
-/// started from the same file) to hand over to the new version. Returns how many were told.
+/// A running `rp serve` of this program, and what keeps it running.
+#[derive(Debug, Clone)]
+pub struct ServerProc {
+    pub pid: i32,
+    pub root: Option<PathBuf>,
+    /// "supervisor:<program>", "systemd:<unit>" or "".
+    pub manager: String,
+}
+
+impl ServerProc {
+    /// Still running a program file that has since been replaced (an older version).
+    pub fn stale(&self) -> bool {
+        std::fs::read_link(format!("/proc/{}/exe", self.pid)).map(|l| l.to_string_lossy().ends_with(" (deleted)")).unwrap_or(false)
+    }
+
+    pub fn label(&self) -> String {
+        let site = self.root.as_ref().map(|r| r.display().to_string()).unwrap_or_else(|| "unknown folder".into());
+        match self.manager.split_once(':') {
+            Some(("supervisor", n)) => format!("{site} (supervisor program {n}, pid {})", self.pid),
+            Some(("systemd", u)) => format!("{site} (systemd {u}, pid {})", self.pid),
+            _ => format!("{site} (pid {})", self.pid),
+        }
+    }
+
+    /// The command that restarts it through whatever keeps it running.
+    pub fn restart_command(&self) -> String {
+        match self.manager.split_once(':') {
+            Some(("supervisor", n)) => format!("sudo supervisorctl restart {n}"),
+            Some(("systemd", u)) => format!("sudo systemctl restart {u}"),
+            _ => format!("sudo kill -USR2 {}   (or stop it and start rp serve again)", self.pid),
+        }
+    }
+
+    /// Why a switch hasn't happened yet, as the server wrote it (`rp.switch` in its folder).
+    pub fn waiting_for(&self) -> Option<String> {
+        self.root.as_ref().and_then(|r| std::fs::read_to_string(switch_file(r)).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    }
+}
+
+static SWITCH_WAIT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Record (or clear, with "") why this server hasn't switched to the new version yet.
+pub fn set_switch_wait(root: &Path, why: &str) {
+    let mut w = SWITCH_WAIT.lock().unwrap();
+    if *w == why {
+        return;
+    }
+    *w = why.to_string();
+    if why.is_empty() {
+        let _ = std::fs::remove_file(switch_file(root));
+    } else {
+        let _ = std::fs::write(switch_file(root), why);
+    }
+}
+
+/// Why this server is still on the old version, if it is waiting to switch.
+pub fn switch_wait() -> Option<String> {
+    let w = SWITCH_WAIT.lock().unwrap().clone();
+    (!w.is_empty()).then_some(w)
+}
+
+/// While a server waits to switch to a new version (agent runs, an import), it says why here.
+pub fn switch_file(root: &Path) -> PathBuf {
+    root.join("rp.switch")
+}
+
+#[cfg(target_os = "linux")]
+fn proc_info(pid: i32) -> (Option<PathBuf>, String) {
+    let cmd: Vec<String> = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default().split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).to_string()).collect();
+    let env: Vec<String> = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default().split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).to_string()).collect();
+    let envv = |k: &str| env.iter().find_map(|e| e.strip_prefix(&format!("{k}=")).map(String::from)).filter(|v| !v.is_empty());
+    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok();
+    let root = cmd.iter().position(|a| a == "--root").and_then(|i| cmd.get(i + 1)).map(PathBuf::from).or_else(|| cmd.iter().find_map(|a| a.strip_prefix("--root=").map(PathBuf::from))).or_else(|| envv("RP_ROOT").map(PathBuf::from)).map(|r| if r.is_relative() { cwd.clone().map(|c| c.join(&r)).unwrap_or(r) } else { r }).or(cwd);
+    // supervisord puts the program's name in its children's environment.
+    let manager = if let Some(n) = envv("SUPERVISOR_PROCESS_NAME") {
+        match envv("SUPERVISOR_GROUP_NAME").filter(|g| *g != n) {
+            Some(g) => format!("supervisor:{g}:{n}"),
+            None => format!("supervisor:{n}"),
+        }
+    } else {
+        // systemd: the service's cgroup (…/system.slice/name.service).
+        // Only system services: a login session (user@1000.service) doesn't restart anything.
+        std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok().and_then(|c| c.lines().find_map(|l| l.split_once("/system.slice/").and_then(|(_, rest)| rest.split('/').next()).filter(|u| u.ends_with(".service")).map(|u| format!("systemd:{u}")))).unwrap_or_default()
+    };
+    // Names come from another process's environment: only plain unit/program names, never
+    // anything that could become an extra argument or an option.
+    let ok = |n: &str| !n.is_empty() && n.len() <= 120 && !n.starts_with('-') && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:@-".contains(&b));
+    let manager = match manager.split_once(':') {
+        Some((kind, name)) if ok(name) => format!("{kind}:{name}"),
+        _ => String::new(),
+    };
+    (root, manager)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn proc_info(_pid: i32) -> (Option<PathBuf>, String) {
+    (None, String::new())
+}
+
+/// Every running `rp serve` of this program file (on Linux), plus the site's own pid file.
 #[cfg(unix)]
-pub fn signal_servers(root: &Path, exe: &Path) -> usize {
+pub fn find_servers(root: &Path, exe: &Path) -> Vec<ServerProc> {
     let mut pids: Vec<i32> = Vec::new();
     if let Some(pid) = std::fs::read_to_string(pid_file(root)).ok().and_then(|s| s.trim().parse().ok()) {
-        pids.push(pid);
+        if std::path::Path::new(&format!("/proc/{pid}")).exists() || !cfg!(target_os = "linux") {
+            pids.push(pid);
+        }
     }
     if let Ok(rd) = std::fs::read_dir("/proc") {
         let exe = exe.to_string_lossy().to_string();
@@ -274,7 +374,17 @@ pub fn signal_servers(root: &Path, exe: &Path) -> usize {
     let me = std::process::id() as i32;
     pids.sort();
     pids.dedup();
-    pids.into_iter().filter(|p| *p != me && unsafe { libc::kill(*p, libc::SIGUSR2) } == 0).count()
+    pids.into_iter().filter(|p| *p != me).map(|pid| {
+        let (root, manager) = proc_info(pid);
+        ServerProc { pid, root, manager }
+    }).collect()
+}
+
+/// Ask the running servers of this program (the site's pid file, and on Linux every `rp serve`
+/// started from the same file) to hand over to the new version. Returns how many were told.
+#[cfg(unix)]
+pub fn signal_servers(root: &Path, exe: &Path) -> usize {
+    find_servers(root, exe).into_iter().filter(|p| unsafe { libc::kill(p.pid, libc::SIGUSR2) } == 0).count()
 }
 
 #[cfg(not(unix))]
@@ -282,14 +392,62 @@ pub fn signal_servers(_root: &Path, _exe: &Path) -> usize {
     0
 }
 
+/// After an update: switch every server still on the old program, wait briefly, and say for
+/// each one whether it switched, and if not, why and the exact command that restarts it.
+/// `now`: restart through its supervisor/systemd at once instead of waiting for agent runs.
+#[cfg(unix)]
+fn switch_and_report(root: &Path, exe: &Path, now: bool) {
+    let servers: Vec<ServerProc> = find_servers(root, exe).into_iter().filter(|p| p.stale()).collect();
+    if servers.is_empty() {
+        println!("Every running server is on this version.");
+        return;
+    }
+    for p in &servers {
+        let managed = !p.manager.is_empty();
+        if now && managed {
+            let cmd = p.restart_command();
+            let args: Vec<&str> = cmd.trim_start_matches("sudo ").split_whitespace().collect();
+            match std::process::Command::new(args[0]).args(&args[1..]).status() {
+                Ok(s) if s.success() => println!("Restarted {}.", p.label()),
+                _ => println!("Could not restart {}. Run: {cmd}", p.label()),
+            }
+        } else {
+            unsafe { libc::kill(p.pid, libc::SIGUSR2) };
+        }
+    }
+    println!("Switching {} server{} over…", servers.len(), if servers.len() == 1 { "" } else { "s" });
+    // Each hands over within ~30 s once its requests finish (sooner when idle).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    while std::time::Instant::now() < deadline && servers.iter().any(|p| p.stale() && p.waiting_for().is_none()) {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    for p in &servers {
+        if !p.stale() || !std::path::Path::new(&format!("/proc/{}", p.pid)).exists() {
+            println!("  ✓ {} is on the new version.", p.label());
+        } else if let Some(why) = p.waiting_for() {
+            println!("  … {}: {why}. It switches by itself when that's done, or restart it now (interrupts the runs): {}", p.label(), p.restart_command());
+        } else {
+            println!("  ✗ {} is still on the old version. Restart it: {}", p.label(), p.restart_command());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn switch_and_report(_root: &Path, _exe: &Path, _now: bool) {}
+
 /// `rp update [--check]`.
-pub fn cli(root: &Path, check_only: bool) {
+pub fn cli(root: &Path, check_only: bool, now: bool) {
     let r = match latest() {
         Ok(r) => r,
         Err(e) => crate::fail(&e),
     };
     if !is_newer(&r.version, VERSION) {
         println!("RustPress {VERSION} is up to date.");
+        // The file is new, but a site may still run the old program (it waited, or missed the
+        // switch): bring those over too.
+        if !check_only && !cfg!(windows) {
+            switch_and_report(root, &current_exe(), now);
+        }
         return;
     }
     println!("RustPress {} is available (you have {VERSION}). {}", r.version, r.url);
@@ -312,10 +470,7 @@ pub fn cli(root: &Path, check_only: bool) {
         println!("Restart the RustPress service to start using it.");
         return;
     }
-    match signal_servers(root, &exe) {
-        0 => println!("No running server found; the next `rp serve` uses the new version."),
-        n => println!("Told {n} running server{} to switch over. Requests keep being answered during the switch.", if n == 1 { "" } else { "s" }),
-    }
+    switch_and_report(root, &exe, now);
 }
 
 #[cfg(test)]

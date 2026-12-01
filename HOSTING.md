@@ -623,7 +623,17 @@ What an update does:
    finish their current run, stops taking new connections, finishes the requests in progress (up
    to 30 seconds), and starts the new version **on the same socket and process ID**. While it
    starts, new visitors wait a moment instead of getting an error: no request is refused or
-   dropped. systemd and launchd see the same process and don't notice.
+   dropped. systemd, launchd and supervisor see the same process and don't notice.
+5. Waits up to 45 seconds and reports each site: switched, or still on the old version.
+   - A site still on the old version is usually waiting for AI agent runs to finish (at most 10
+     minutes). It switches by itself once they're done.
+   - Otherwise the report gives the exact command to restart it: `sudo supervisorctl restart
+     <program>` for supervisor, `sudo systemctl restart <unit>` for systemd.
+
+   `sudo rp update --now` restarts supervisor- and systemd-managed sites at once, even in the
+   middle of an agent run. Running `rp update` when you're already up to date still switches any
+   site left on the old program. Dashboard › Updates says when its site is behind and has a
+   **Switch to the new version now** button.
 
 Database changes a release needs are applied when it starts. Back up first for big updates
 (see [Backups](#10-backups)).
@@ -777,7 +787,7 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 | `rp serve [--listen ADDR] [--safe-mode]` | run the site |
 | `rp install --url … --title … --user … --password … --email …` | install without the browser |
 | `rp version` | print the version |
-| `rp update [--check]` | check for, or install, the latest release |
+| `rp update [--check] [--now]` | check for, or install, the latest release, and switch every site to it (`--now`: restart supervisor/systemd sites at once) |
 | `rp option get NAME` / `rp option set NAME VALUE` | read or change a setting |
 | `rp user create LOGIN EMAIL PASSWORD [ROLE]` | add a user |
 | `rp plugin list \| activate \| deactivate \| export \| install FILE.zip` | plugins |

@@ -415,6 +415,7 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
     let addr = listener.local_addr()?;
     crate::app::set_local_api(addr);
     crate::app::set_served_at(addr);
+    crate::update::set_switch_wait(&app.cfg.root, "");
     if let Some(port) = listen.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).filter(|p| *p != addr.port()) {
         // A local site moved to another port: link to where it is actually served (not saved).
         crate::app::set_port_override(port, addr.port());
@@ -444,10 +445,13 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
                 let mut told = false;
                 while (crate::ai::agent::running_count() > 0 || crate::importer::running()) && std::time::Instant::now() < deadline {
+                    let why = format!("waiting for {} AI agent run(s){} to finish (at most 10 minutes)", crate::ai::agent::running_count(), if crate::importer::running() { " and an import" } else { "" });
                     if !told {
                         eprintln!("Switching over once {} agent run(s){} finish…", crate::ai::agent::running_count(), if crate::importer::running() { " and the running import" } else { "" });
                         told = true;
                     }
+                    // `rp update` and the Updates screen show why the switch hasn't happened yet.
+                    crate::update::set_switch_wait(&shutdown_app.cfg.root, &why);
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 }
                 // A copy of the socket outlives the server: while the next version starts, new
@@ -455,6 +459,7 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
                 let fd = unsafe { libc::dup(raw_fd) };
                 if fd >= 0 {
                     keep.store(fd, std::sync::atomic::Ordering::SeqCst);
+                    crate::update::set_switch_wait(&shutdown_app.cfg.root, "switching now");
                     eprintln!("Handing over to the new version…");
                     // In-flight requests get 30 seconds to finish, then the switch happens anyway.
                     let app = shutdown_app.clone();

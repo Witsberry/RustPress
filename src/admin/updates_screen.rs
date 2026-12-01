@@ -63,9 +63,30 @@ pub fn screen(s: &Screen) -> Resp {
                     Err(e) => msg = notice("error", &e),
                 }
             }
+            // The new program is already on disk (updated from the command line or by another
+            // site): switch this site over now.
+            "switch" if !cfg!(windows) => {
+                crate::server::restart_soon();
+                return page(s, "Updates", "update-core.php", "<div class=\"wrap\"><h1>Switching to the new version</h1><p>Visitors keep being served. Running AI agents finish first (at most 10 minutes).</p><p><a class=\"button\" href=\"\">Reload</a></p></div>");
+            }
             _ => {}
         }
     }
+    // Running an older program than the one now installed (/proc/self/exe was replaced).
+    let behind = std::fs::read_link("/proc/self/exe").map(|l| l.to_string_lossy().ends_with(" (deleted)")).unwrap_or(false);
+    let switch_note = if behind {
+        let why = crate::update::switch_wait();
+        format!(
+            "<div class=\"notice notice-warning\"><p><b>A newer RustPress is installed on this server, but this site is still running {VERSION}.</b> {}</p>{}</div>",
+            match &why {
+                Some(w) => format!("It is {}; it switches by itself after that.", esc_html(w)),
+                None => "It wasn't told to switch (it may be run by supervisor or another service).".to_string(),
+            },
+            if why.as_deref() == Some("switching now") { String::new() } else { format!("<form method=\"post\">{}<input type=\"hidden\" name=\"do\" value=\"switch\"><p><button class=\"button button-primary\">Switch to the new version now</button> <span class=\"description\">No downtime. On the server, <code>sudo rp update</code> does the same for every site and tells you about each one.</span></p></form>", s.nonce_field("rp-update")) }
+        )
+    } else {
+        String::new()
+    };
     let cached = app.opt_json("rp_update");
     let checked = cached["checked"].as_i64().map(|t| chrono::DateTime::from_timestamp(t, 0).map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_default());
     let nonce = s.nonce_field("rp-update");
@@ -90,7 +111,7 @@ pub fn screen(s: &Screen) -> Resp {
         None => "<h2>You have the latest version of RustPress</h2>".to_string(),
     };
     let body = format!(
-        "<div class=\"wrap\" data-version=\"{ver}\"><h1>RustPress Updates</h1>{msg}<p>Installed version: <b>{ver}</b> ({os}-{arch}). Last checked: {checked}. {check_form}</p>{status}\
+        "<div class=\"wrap\" data-version=\"{ver}\"><h1>RustPress Updates</h1>{msg}{switch_note}<p>Installed version: <b>{ver}</b> ({os}-{arch}). Last checked: {checked}. {check_form}</p>{status}\
          <h2>From the command line</h2><p><code>rp update --check</code> shows whether an update is available; <code>rp update</code> installs it, and every running server switches over without downtime.</p></div>",
         ver = esc_html(VERSION),
         os = std::env::consts::OS,
