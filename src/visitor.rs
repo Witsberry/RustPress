@@ -74,6 +74,22 @@ impl Drop for NestedGuard {
     }
 }
 
+/// Set the current request aside while another one is answered inside it (timing a page for
+/// an agent); it comes back when the guard is dropped.
+pub struct Suspended(Option<Info>);
+
+impl Drop for Suspended {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        CURRENT.with(|c| *c.borrow_mut() = prev);
+    }
+}
+
+#[must_use]
+pub fn suspend() -> Suspended {
+    Suspended(CURRENT.with(|c| c.borrow_mut().take()))
+}
+
 #[must_use]
 pub fn begin_nested(req: &crate::http::Req) -> NestedGuard {
     let prev = CURRENT.with(|c| c.borrow_mut().take());

@@ -64,6 +64,9 @@ Check values before using: `{% if options.hero_image %}`, `{% if options.cta.url
 Links to the site's own pages, posts, categories or media are never typed addresses. Use a `link` option (the owner picks a page, post, category, media file, the home page, or "Custom address" for other sites), a `page`/`post` option, or the menus (`nav`). They store what they point at, so the address follows when a slug, the permalink structure or the media location changes. Templates get `options.cta` → `{text, url, new_tab, target, title, broken}` (`text` falls back to the page's title; `broken` when what it pointed at was deleted or unpublished: hide the link then). Never hard-code `/about/`, `/shop/` or `/rp-content/uploads/…` in templates or option defaults; for a link default leave the target empty so the owner chooses.
 
 ## Performance first
+- Once installed, `time_request` the home page, a post, an archive and any page with heavy
+  sections: under 200 ms uncached. Slower: find what costs it (a loop running a query per item,
+  huge menus or option lookups in a loop) and fix it.
 - No JS unless a feature needs it; when needed, small, `defer`, progressive enhancement.
 - Responsive images: `srcset`/`sizes` from the context, width/height always, `loading="lazy"` except the first large image (`fetchpriority="high"`).
 - System font stack or at most 2 self-hosted WOFF2 files. No icon fonts; inline SVG for the few icons needed.

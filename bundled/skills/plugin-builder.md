@@ -35,6 +35,11 @@ description: How to build RustPress plugins the right way, in any language: ask 
   theme's styles or the plugin's own small stylesheet. Never a bare browser-default button or input.
 - **Menu icon:** a specific Lucide icon that says what the screen is (find_icons; `shopping-cart`,
   `calendar-days`, `mail`, `ticket`), not `plugins`, `folder` or `file`, and not one another menu uses.
+- **Fast, and measured:** after the plugin is installed, call `time_request` on every page and
+  REST route it adds (and on a normal page, to see its cost there). Aim for under 200 ms and a
+  handful of queries, uncached. Slower: find the cause (a query per item, a missing index, work on
+  every request, outside calls without a timeout or cache), fix it, propose the update and time it
+  again. Report the numbers to the owner.
 - **AI tools:** agents should be able to do what the owner can do with the plugin. Settings made
   with `addSettingsPage` are covered already (`get_settings` / `propose_settings`). For the rest
   (create products, log leads, run a report, send a test email), add AI tools; load the ai-tools
