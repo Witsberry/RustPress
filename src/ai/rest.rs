@@ -41,6 +41,10 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
                 agent::check_stuck(app, id);
             }
             let c = own(id)?;
+            // What is waiting for the owner here: an unanswered question, changes to approve.
+            let question = if agent::open_question(app, id) { agent::last_question_seq(app, id) } else { None };
+            let pending: Vec<Value> = changes::list(app, 500).into_iter().filter(|x| x["status"] == "pending" && x["conversation"] == *id).map(|x| x["id"].clone()).collect();
+            let waiting = json!({"question": question, "changes": pending});
             // New events since `after` (polling), or a page of whole turns: the latest ones when
             // the chat opens, or those before `before` ("Load earlier messages"). Only the
             // transcript chunks needed are read.
@@ -57,7 +61,7 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
                     (window[start..].to_vec(), more)
                 }
             };
-            ok(json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "tokens_cached": c["tokens_cached"], "parent": c["parent"], "parent_title": c["parent"].as_str().filter(|p| !p.is_empty()).and_then(|p| agent::load_meta(app, p)).map(|p| p["title"].clone()).unwrap_or(Value::Null), "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events, "more": more}))
+            ok(json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "tokens_cached": c["tokens_cached"], "parent": c["parent"], "parent_title": c["parent"].as_str().filter(|p| !p.is_empty()).and_then(|p| agent::load_meta(app, p)).map(|p| p["title"].clone()).unwrap_or(Value::Null), "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events, "more": more, "waiting": waiting}))
         }
         ("DELETE", ["conversations", id]) => {
             own(id)?;

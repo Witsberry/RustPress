@@ -699,6 +699,11 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             }
             let clean_opts = |v: &Value| -> Vec<Value> { v.as_array().cloned().unwrap_or_default().into_iter().filter(|o| o["label"].as_str().is_some_and(|l| !l.trim().is_empty())).take(8).collect() };
             let questions: Vec<Value> = args["questions"].as_array().cloned().unwrap_or_default().into_iter().filter(|q| q["question"].as_str().is_some_and(|t| !t.trim().is_empty())).take(10).map(|q| json!({"question": q["question"], "options": clean_opts(&q["options"])})).collect();
+            // One open question at a time: a question already waiting for the owner isn't shown
+            // again (CLI agents keep running after asking and may repeat the call).
+            if !rc.conversation.is_empty() && crate::ai::agent::open_question(app, &rc.conversation) {
+                return Ok(format!("{} You already asked; that question is waiting for the owner. Don't ask again: stop now and wait for their answer.", crate::ai::agent::QUESTION_MARK));
+            }
             if !rc.conversation.is_empty() {
                 crate::ai::agent::event(app, &rc.conversation, "question", &question, json!({"options": options, "questions": questions}));
                 let who = crate::ai::agent(app, &rc.agent).map(|a| a.name).unwrap_or_else(|| "An agent".into());

@@ -1155,6 +1155,20 @@ fn parse_claude(v: &Value) -> Vec<Ev> {
     out
 }
 
+/// Whether the chat's latest question is still unanswered (no owner message since).
+pub fn open_question(app: &App, id: &str) -> bool {
+    let Some(m) = load_meta(app, id) else { return false };
+    let count = m["event_count"].as_u64().unwrap_or(0);
+    let recent = events_between(app, id, count.saturating_sub(200).max(1), u64::MAX);
+    recent.iter().rev().find(|e| e["kind"] == "question" || e["kind"] == "user").is_some_and(|e| e["kind"] == "question")
+}
+
+/// The seq of the chat's latest question.
+pub fn last_question_seq(app: &App, id: &str) -> Option<u64> {
+    let count = load_meta(app, id)?["event_count"].as_u64().unwrap_or(0);
+    events_between(app, id, count.saturating_sub(200).max(1), u64::MAX).iter().rev().find(|e| e["kind"] == "question").and_then(|e| e["seq"].as_u64())
+}
+
 /// Addresses in a web search result, kept on the chat (at most 500) for fetch_url's check.
 fn remember_web_urls(app: &App, id: &str, text: &str) {
     static URL: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r#"https?://[^\s"'<>)\]}]+"#).unwrap());
@@ -1518,6 +1532,12 @@ mod storage_tests {
         let c2 = load(app, "tstore2").unwrap();
         assert_eq!(c2["events"].as_array().unwrap().len(), 3);
         assert_eq!(c2["messages"][0]["text"], "hi");
+        // One open question at a time.
+        assert!(!open_question(app, "tstore2"));
+        event(app, "tstore2", "question", "Build it?", json!({}));
+        assert!(open_question(app, "tstore2"));
+        event(app, "tstore2", "user", "Yes", json!({}));
+        assert!(!open_question(app, "tstore2"));
         delete_one(app, "tstore2");
         assert!(load_meta(app, "tstore2").is_none());
         let _ = std::fs::remove_dir_all(&root);
