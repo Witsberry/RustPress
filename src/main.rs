@@ -83,6 +83,7 @@ mod headless;
 mod dbtools;
 mod cache;
 mod brand;
+mod i18n;
 mod siteicon;
 mod fingerprint;
 mod seo;

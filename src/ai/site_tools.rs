@@ -46,6 +46,8 @@ enum K {
     Category,
     /// Hours from UTC, -12 to 14, in quarter hours.
     Offset,
+    /// A locale from list_languages (empty or en_US: English).
+    Locale,
 }
 
 const CORE: &[(&str, &str, &str, K)] = &[
@@ -53,6 +55,7 @@ const CORE: &[(&str, &str, &str, K)] = &[
     ("general", "blogdescription", "Tagline", K::Text(300)),
     ("general", "site_icon", "Site icon (image ID, square, 512px+; 0 for none)", K::Image),
     ("general", "site_logo", "Site logo (image ID; 0 for none)", K::Image),
+    ("general", "WPLANG", "Site language: a locale from list_languages (ar, en_US, fr_FR…); right-to-left languages flip the layout", K::Locale),
     ("general", "gmt_offset", "Timezone offset from UTC in hours (quarter hours allowed, e.g. 5.5)", K::Offset),
     ("general", "date_format", "Date format (PHP style, e.g. F j, Y)", K::Text(30)),
     ("general", "time_format", "Time format (e.g. g:i a, H:i)", K::Text(30)),
@@ -157,6 +160,13 @@ fn clean_core(app: &App, key: &str, kind: K, v: &Value) -> Result<String, String
             app.get_term_in(n, "category").ok_or(format!("{key}: no category #{n}"))?;
             Ok(n.to_string())
         }
+        K::Locale => {
+            let l = crate::i18n::clean(&s).unwrap_or_else(|| "en_US".into());
+            if !crate::i18n::available(app).iter().any(|(x, _)| *x == l) {
+                return Err(format!("{key}: “{s}” isn't one of the languages list_languages shows"));
+            }
+            Ok(if l == "en_US" { String::new() } else { l })
+        }
     }
 }
 
@@ -170,6 +180,7 @@ fn kind_hint(k: K) -> String {
         K::Image => "image ID".into(),
         K::Category => "category ID".into(),
         K::Offset => "hours -12..14, quarter hours".into(),
+        K::Locale => "locale, e.g. ar or en_US".into(),
     }
 }
 

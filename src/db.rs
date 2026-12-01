@@ -145,6 +145,43 @@ enum Backend {
     Postgres { url: String, tls: tokio_postgres_rustls::MakeRustlsConnect, pool: Mutex<Vec<postgres::Client>> },
 }
 
+/// The connection a transaction runs on: every statement on this thread uses it until commit.
+enum Pin {
+    Sqlite(rusqlite::Connection),
+    Mysql(mysql::PooledConn),
+    Pg(postgres::Client),
+}
+
+thread_local! {
+    static PIN: std::cell::RefCell<Option<Pin>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A MySQL connection: this thread's transaction's, or one from the pool.
+struct MyConn(Option<mysql::PooledConn>, bool);
+
+impl std::ops::Deref for MyConn {
+    type Target = mysql::PooledConn;
+    fn deref(&self) -> &mysql::PooledConn {
+        self.0.as_ref().expect("connection")
+    }
+}
+
+impl std::ops::DerefMut for MyConn {
+    fn deref_mut(&mut self) -> &mut mysql::PooledConn {
+        self.0.as_mut().expect("connection")
+    }
+}
+
+impl Drop for MyConn {
+    fn drop(&mut self) {
+        if self.1 {
+            if let Some(c) = self.0.take() {
+                PIN.with(|p| *p.borrow_mut() = Some(Pin::Mysql(c)));
+            }
+        }
+    }
+}
+
 thread_local! {
     /// Queries and time spent in the database during the current request (for Server-Timing).
     static STATS: std::cell::Cell<(u32, std::time::Duration)> = const { std::cell::Cell::new((0, std::time::Duration::ZERO)) };
@@ -370,8 +407,105 @@ impl Db {
         }
     }
 
+    fn my_conn(pool: &mysql::Pool) -> Result<MyConn, String> {
+        if let Some(Pin::Mysql(c)) = PIN.with(|p| p.borrow_mut().take_if(|x| matches!(x, Pin::Mysql(_)))) {
+            return Ok(MyConn(Some(c), true));
+        }
+        pool.get_conn().map(|c| MyConn(Some(c), false)).map_err(|e| e.to_string())
+    }
+
+    /// Run `f` in one database transaction: every statement on this thread inside it uses the
+    /// same connection; commit if it returns Ok, roll back on Err. Nested calls join the outer one.
+    pub fn transaction<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        if PIN.with(|p| p.borrow().is_some()) {
+            return f();
+        }
+        let pin = match &self.backend {
+            Backend::Sqlite { path, pool } => {
+                let c = match pool.lock().pop() {
+                    Some(c) => c,
+                    None => {
+                        let c = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+                        c.busy_timeout(std::time::Duration::from_secs(10)).ok();
+                        c
+                    }
+                };
+                // IMMEDIATE: take the write lock now, so two transactions can't both read then write.
+                c.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
+                Pin::Sqlite(c)
+            }
+            Backend::Mysql(pool) => {
+                use mysql::prelude::Queryable;
+                let mut c = pool.get_conn().map_err(|e| e.to_string())?;
+                c.query_drop("START TRANSACTION").map_err(|e| e.to_string())?;
+                Pin::Mysql(c)
+            }
+            Backend::Postgres { url, tls, pool } => {
+                let mut c = match pool.lock().pop().filter(|c| !c.is_closed()) {
+                    Some(c) => c,
+                    None => postgres::Client::connect(url, tls.clone()).map_err(|e| e.to_string())?,
+                };
+                c.batch_execute("BEGIN").map_err(|e| e.to_string())?;
+                Pin::Pg(c)
+            }
+        };
+        PIN.with(|p| *p.borrow_mut() = Some(pin));
+        // A panic inside still ends the transaction (rolled back) and frees the connection.
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err("the transaction's work failed unexpectedly".into()));
+        let pin = PIN.with(|p| p.borrow_mut().take());
+        let end = if r.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        let done: Result<(), String> = match pin {
+            Some(Pin::Sqlite(c)) => {
+                let res = c.execute_batch(end).map_err(|e| e.to_string());
+                if res.is_err() {
+                    let _ = c.execute_batch("ROLLBACK");
+                }
+                if let Backend::Sqlite { pool, .. } = &self.backend {
+                    let mut p = pool.lock();
+                    if p.len() < 16 {
+                        p.push(c);
+                    }
+                }
+                res
+            }
+            Some(Pin::Mysql(mut c)) => {
+                use mysql::prelude::Queryable;
+                let res = c.query_drop(end).map_err(|e| e.to_string());
+                if res.is_err() {
+                    let _ = c.query_drop("ROLLBACK");
+                }
+                res
+            }
+            Some(Pin::Pg(mut c)) => {
+                let res = c.batch_execute(end).map_err(|e| e.to_string());
+                if res.is_err() {
+                    let _ = c.batch_execute("ROLLBACK");
+                }
+                if let Backend::Postgres { pool, .. } = &self.backend {
+                    let mut p = pool.lock();
+                    if p.len() < 16 && !c.is_closed() {
+                        p.push(c);
+                    }
+                }
+                res
+            }
+            None => Err("the transaction's connection was lost".into()),
+        };
+        crate::reqcache::invalidate();
+        match (r, done) {
+            (Ok(v), Ok(())) => Ok(v),
+            (Ok(_), Err(e)) => Err(format!("The transaction couldn't be committed (nothing was saved): {e}")),
+            (Err(e), _) => Err(e),
+        }
+    }
+
     fn with_sqlite<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> Result<T, String>) -> Result<T, String> {
         let Backend::Sqlite { path, pool } = &self.backend else { return Err("not sqlite".into()) };
+        if let Some(Pin::Sqlite(c)) = PIN.with(|p| p.borrow_mut().take_if(|x| matches!(x, Pin::Sqlite(_)))) {
+            let r = f(&c);
+            PIN.with(|p| *p.borrow_mut() = Some(Pin::Sqlite(c)));
+            return r;
+        }
         let existing = pool.lock().pop();
         let conn = match existing {
             Some(c) => c,
@@ -391,6 +525,11 @@ impl Db {
 
     fn with_pg<T>(&self, f: impl FnOnce(&mut postgres::Client) -> Result<T, String>) -> Result<T, String> {
         let Backend::Postgres { url, tls, pool } = &self.backend else { return Err("not postgres".into()) };
+        if let Some(Pin::Pg(mut c)) = PIN.with(|p| p.borrow_mut().take_if(|x| matches!(x, Pin::Pg(_)))) {
+            let r = f(&mut c);
+            PIN.with(|p| *p.borrow_mut() = Some(Pin::Pg(c)));
+            return r;
+        }
         let existing = pool.lock().pop();
         let mut client = match existing.filter(|c| !c.is_closed()) {
             Some(c) => c,
@@ -494,7 +633,7 @@ impl Db {
             }),
             Backend::Mysql(pool) => {
                 use mysql::prelude::Queryable;
-                let mut c = pool.get_conn().map_err(|e| e.to_string())?;
+                let mut c = Self::my_conn(pool)?;
                 let rows: Vec<mysql::Row> = c.exec(&sql, mysql_params(&params)).map_err(|e| format!("{e} in {sql}"))?;
                 Ok(rows.into_iter().map(|r| Row(r.unwrap().into_iter().map(from_mysql).collect())).collect())
             }
@@ -535,7 +674,7 @@ impl Db {
             Backend::Sqlite { .. } => self.with_sqlite(|c| c.execute(&sql, rusqlite::params_from_iter(params.iter())).map(|n| n as u64).map_err(|e| format!("{e} in {sql}"))),
             Backend::Mysql(pool) => {
                 use mysql::prelude::Queryable;
-                let mut c = pool.get_conn().map_err(|e| e.to_string())?;
+                let mut c = Self::my_conn(pool)?;
                 c.exec_drop(&sql, mysql_params(&params)).map_err(|e| format!("{e} in {sql}"))?;
                 Ok(c.affected_rows())
             }
@@ -576,7 +715,7 @@ impl Db {
             Backend::Mysql(pool) => {
                 use mysql::prelude::Queryable;
                 let (sql, params) = self.translate(q, params);
-                let mut c = pool.get_conn().map_err(|e| e.to_string())?;
+                let mut c = Self::my_conn(pool)?;
                 c.exec_drop(&sql, mysql_params(&params)).map_err(|e| format!("{e} in {sql}"))?;
                 Ok(c.last_insert_id() as i64)
             }
@@ -627,7 +766,7 @@ impl Db {
             Backend::Sqlite { .. } => self.with_sqlite(|c| c.execute_batch(sql).map_err(|e| e.to_string())),
             Backend::Mysql(pool) => {
                 use mysql::prelude::Queryable;
-                pool.get_conn().and_then(|mut c| c.query_drop(sql)).map_err(|e| e.to_string())
+                Self::my_conn(pool)?.query_drop(sql).map_err(|e| e.to_string())
             }
             Backend::Postgres { .. } => self.with_pg(|c| c.batch_execute(sql).map_err(|e| e.to_string())),
         }
@@ -655,7 +794,7 @@ impl Db {
                 Backend::Sqlite { .. } => self.with_sqlite(|c| c.execute_batch(stmt).map_err(|e| e.to_string())),
                 Backend::Mysql(pool) => {
                     use mysql::prelude::Queryable;
-                    pool.get_conn().and_then(|mut c| c.query_drop(stmt)).map_err(|e| e.to_string())
+                    Self::my_conn(pool)?.query_drop(stmt).map_err(|e| e.to_string())
                 }
                 Backend::Postgres { .. } => self.with_pg(|c| c.batch_execute(stmt).map_err(|e| e.to_string())),
             };

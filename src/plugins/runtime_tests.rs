@@ -63,6 +63,23 @@ fn check(app: &App, slug: &str) {
     assert_eq!(meta, json!("1,2"), "{slug}: meta read through the SDK");
 }
 
+/// Arabic: plugins get their translations and the direction; admin pages are translated and
+/// mirrored; English stays untouched.
+fn languages(app: &App) {
+    write(&app.cfg.content_path().join("languages"), &[("rustpress-ar.json", r#"{"Posts": "المقالات", "Deleted “%s”.": "تم حذف “%s”."}"#)]);
+    write(&app.cfg.plugins_dir().join("zz-js/languages"), &[("zz-js-ar.json", r#"{"Hello": "مرحبا"}"#)]);
+    app.update_option("WPLANG", "ar");
+    assert_eq!(crate::hooks::apply_filters(app, "zz_i18n", json!(""), &[]), json!("مرحبا|true|ar"));
+    let page = crate::http::Resp::new(200, "text/html; charset=UTF-8", r#"<!DOCTYPE html><html lang="en-US"><head><style>.a{margin-left:4px}</style></head><body><h1>Posts</h1><p style="text-align:left">Deleted “x”.</p><script>var Posts=1</script></body></html>"#);
+    let out = String::from_utf8(crate::i18n::localize_resp(app, page, "ar").body).unwrap();
+    assert!(out.contains(r#"<html lang="ar" dir="rtl">"#), "{out}");
+    assert!(out.contains("<h1>المقالات</h1>") && out.contains("تم حذف “x”."), "{out}");
+    assert!(out.contains("margin-right:4px") && out.contains("text-align:right"), "{out}");
+    assert!(out.contains("var Posts=1"), "scripts untouched: {out}");
+    app.update_option("WPLANG", "");
+    assert_eq!(crate::hooks::apply_filters(app, "zz_i18n", json!(""), &[]), json!("Hello|false|en_US"));
+}
+
 /// Archive templates get the term as data, and posts get what plugins add in one call (#6).
 fn archive_data(app: &App) {
     write(&app.cfg.themes_dir().join("zz-theme"), &[("style.css", "/*\nTheme Name: ZZ\n*/")]);
@@ -100,6 +117,7 @@ wp.addFilter('zz_title', async (v) => v + '+c:' + (await wp.getOption('blogname'
 const { bang } = require('./lib/bang'); // the plugin's own files, as in Node
 wp.addFilter('zz_batch', bang);
 wp.addFilter('zz_meta', async () => [await wp.getPostMeta(1, 'zz_a'), await wp.getPostMeta(1, 'zz_b')].join(','));
+wp.addFilter('zz_i18n', () => wp.__('Hello') + '|' + wp.isRtl() + '|' + wp.locale());
 wp.addFilter('rp_post_data', (data, posts, where) => data.map((d, i) => ({ ...d, n: posts[i].id, where })), 10, 3);
 wp.run();"#),
     ]);
@@ -113,6 +131,7 @@ wp.run();"#),
     app.plugins.activate(&app, "zz-js").unwrap();
     check(&app, "zz-js");
     archive_data(&app);
+    languages(&app);
     app.plugins.deactivate(&app, "zz-js");
 
     if have(&crate::plugins::process::php()) {
@@ -177,8 +196,39 @@ wp.run();"#),
     }
 
     workspace_copies(&app);
+    transactions(&app);
     app.plugins.stop_all();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// db_transaction: all saved or none; `expect` guards a compare-and-set; `$0.id` links rows.
+fn transactions(app: &App) {
+    use crate::dbtools::plugin_op;
+    let ok = |v: Value| {
+        assert!(v.get("error").is_none(), "{v}");
+        v
+    };
+    ok(plugin_op(app, "zz-tx", &json!({"op": "db_create_table", "table": "stock", "columns": {"sku": "string", "qty": "int"}})));
+    ok(plugin_op(app, "zz-tx", &json!({"op": "db_create_table", "table": "orders", "columns": {"sku": "string"}})));
+    ok(plugin_op(app, "zz-tx", &json!({"op": "db_create_table", "table": "items", "columns": {"order_id": "int"}})));
+    ok(plugin_op(app, "zz-tx", &json!({"op": "db_insert", "table": "stock", "row": {"sku": "a", "qty": 1}})));
+    let buy = json!({"op": "db_transaction", "ops": [
+        {"op": "db_insert", "table": "orders", "row": {"sku": "a"}},
+        {"op": "db_update", "table": "stock", "set": {"qty": 0}, "where": {"sku": "a", "qty": 1}, "expect": 1},
+        {"op": "db_insert", "table": "items", "row": {"order_id": "$0.id"}},
+    ]});
+    let first = ok(plugin_op(app, "zz-tx", &buy));
+    let order_id = first["results"][0]["id"].as_i64().unwrap();
+    let items = ok(plugin_op(app, "zz-tx", &json!({"op": "db_select", "table": "items", "where": {}})));
+    assert_eq!(items["rows"][0]["order_id"], json!(order_id), "{items}");
+    // Sold out: the stock update changes nothing, so the order isn't kept either.
+    let second = plugin_op(app, "zz-tx", &buy);
+    assert_eq!(second["failed_op"], json!(1), "{second}");
+    assert_eq!(plugin_op(app, "zz-tx", &json!({"op": "db_count", "table": "orders", "where": {}}))["value"], json!(1));
+    // Another plugin's tables are out of reach inside a transaction too.
+    let other = plugin_op(app, "zz-other", &json!({"op": "db_transaction", "ops": [{"op": "db_delete", "table": "orders", "where": {"id": {">": 0}}}]}));
+    assert!(other.get("error").is_some(), "{other}");
+    assert_eq!(plugin_op(app, "zz-tx", &json!({"op": "db_count", "table": "orders", "where": {}}))["value"], json!(1));
 }
 
 /// Changing an installed plugin starts from a copy of it; private files never reach the copy and
@@ -241,8 +291,26 @@ fn workspace_copies(app: &App) {
     assert!(note.contains("changed both") && note.contains("plugin.js"), "{note}");
     assert!(std::fs::read_to_string(copy.join("plugin.js")).unwrap().contains("agent"), "the agent's work is never overwritten");
     assert!(ws::stale(app, "zz-ws").is_some());
-    ws::resolved(app, "zz-ws", "plugin.js");
+    let diff = ws::compare_installed(app, "zz-ws", "plugin.js").unwrap();
+    assert!(diff.contains("--- installed") && diff.contains("owner again") && diff.contains("agent"), "{diff}");
+    assert!(ws::compare_installed(app, "zz-ws", "config.php").is_err(), "private files aren't compared");
+    ws::take_installed_file(app, "zz-ws", "plugin.js").unwrap();
+    assert!(std::fs::read_to_string(copy.join("plugin.js")).unwrap().contains("owner again"));
     assert!(ws::stale(app, "zz-ws").is_none());
+    // Strings to translate.
+    write(&copy, &[("strings.php", "<?php echo __( 'Add to cart', 'zz-ws' ); _e(\"It's here\");"), ("t.html", "{{ __(\"Read more\") }}")]);
+    std::fs::write(copy.join("plugin.js"), "const wp = require('rustpress')(); wp.__('Hello'); wp.run();").unwrap();
+    let strings = ws::translatable_strings(&copy);
+    for want in ["Add to cart", "It's here", "Read more", "Hello"] {
+        assert!(strings.contains(want), "{want} in {strings:?}");
+    }
+    // A language pack is a plugin with no code.
+    let pack = app.cfg.plugins_dir().join("zz-pack");
+    write(&pack, &[("plugin.json", r#"{"name": "ZZ Pack", "runtime": "none"}"#)]);
+    write(&pack.join("languages"), &[("zz-ws-fr_FR.json", r#"{"Add to cart": "Ajouter au panier"}"#)]);
+    app.plugins.activate(app, "zz-pack").unwrap();
+    assert_eq!(crate::i18n::dict(app, "zz-ws", "fr_FR").get("Add to cart").as_deref(), Some("Ajouter au panier"));
+    app.plugins.deactivate(app, "zz-pack");
     ws::delete_project(app, "zz-ws").unwrap();
     assert!(!copy.exists());
 }

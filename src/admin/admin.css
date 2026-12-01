@@ -424,3 +424,6 @@ form button.button svg{vertical-align:-3px;margin-right:6px}
 @keyframes rptoast{from{transform:translateY(8px);opacity:0}}
 @media (max-width:782px){.rp-bell-panel{top:50px}#wpadminbar .ab-bell{padding:0 12px}}
 @media (prefers-reduced-motion:reduce){#wpadminbar .ab-bell.ring .icon,.rp-toast{animation:none}}
+
+/* Addresses, emails and code read left to right in a right-to-left admin. */
+[dir=rtl] input[type=url],[dir=rtl] input[type=email],[dir=rtl] input[type=password],[dir=rtl] code,[dir=rtl] pre{direction:ltr;text-align:start}

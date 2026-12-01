@@ -476,7 +476,65 @@ pub fn plugin_op(app: &App, slug: &str, op: &Value) -> Value {
     }
 }
 
+/// `db_transaction`: several table operations as one unit; all are saved or none.
+/// `{"op": "db_transaction", "ops": [{"op": "db_insert", "table": "orders", "row": {...}},
+///  {"op": "db_update", "table": "stock", "set": {...}, "where": {...}, "expect": 1},
+///  {"op": "db_insert", "table": "order_items", "row": {"order_id": "$0.id", ...}}]}`
+/// * `expect`: the rows an update or delete must change (a number, or `{"min": n}`); otherwise
+///   everything is rolled back (e.g. stock only taken while enough is left).
+/// * `"$N.id"` as a value: the id the N-th operation inserted.
+/// Answers `{"results": [...]}`, or `{"error", "failed_op"}` with nothing saved.
+fn transaction(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
+    let ops = op["ops"].as_array().ok_or("db_transaction needs `ops`: a list of db_insert, db_update, db_delete, db_select or db_count operations.")?;
+    if ops.is_empty() || ops.len() > 100 {
+        return Err("db_transaction takes 1 to 100 operations.".into());
+    }
+    let mut failed = 0usize;
+    let r = app.db.transaction(|| {
+        let mut results: Vec<Value> = Vec::new();
+        for (i, o) in ops.iter().enumerate() {
+            failed = i;
+            let name = o["op"].as_str().unwrap_or("");
+            if !matches!(name, "db_insert" | "db_update" | "db_delete" | "db_select" | "db_count") {
+                return Err(format!("operation {i}: {name:?} can't run in a transaction (db_insert, db_update, db_delete, db_select, db_count)"));
+            }
+            let o = fill_ids(o, &results);
+            let out = plugin_op_inner(app, slug, &o).map_err(|e| format!("operation {i} ({name}): {e}"))?;
+            let changed = out["updated"].as_u64().or(out["deleted"].as_u64());
+            if let (Some(n), Some(want)) = (changed, o.get("expect")) {
+                let ok = match want {
+                    Value::Number(x) => x.as_u64() == Some(n),
+                    Value::Object(m) => m.get("min").and_then(|v| v.as_u64()).is_none_or(|min| n >= min) && m.get("max").and_then(|v| v.as_u64()).is_none_or(|max| n <= max),
+                    _ => true,
+                };
+                if !ok {
+                    return Err(format!("operation {i} ({name}) changed {n} rows, expected {want}; nothing was saved"));
+                }
+            }
+            results.push(out);
+        }
+        Ok(results)
+    });
+    match r {
+        Ok(results) => Ok(json!({"results": results})),
+        Err(e) => Ok(json!({"error": e, "failed_op": failed})),
+    }
+}
+
+/// `"$N.id"` values replaced by the id operation N inserted.
+fn fill_ids(v: &Value, results: &[Value]) -> Value {
+    match v {
+        Value::String(s) if s.starts_with('$') && s.ends_with(".id") => s[1..s.len() - 3].parse::<usize>().ok().and_then(|n| results.get(n)).and_then(|r| r.get("id").cloned()).unwrap_or_else(|| v.clone()),
+        Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), fill_ids(x, results))).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(|x| fill_ids(x, results)).collect()),
+        _ => v.clone(),
+    }
+}
+
 fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
+    if op["op"] == "db_transaction" {
+        return transaction(app, slug, op);
+    }
     let table = op["table"].as_str().unwrap_or("");
     let db = &app.db;
     let name = op["op"].as_str().unwrap_or("");

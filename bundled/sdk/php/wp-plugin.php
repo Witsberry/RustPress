@@ -1060,6 +1060,15 @@ function rp_db_count( $table, $where = array() ) {
 	$r = __wprs_host( array( 'op' => 'db_count', 'table' => $table, 'where' => (object) $where ) );
 	return isset( $r['value'] ) ? (int) $r['value'] : 0;
 }
+/**
+ * Several table operations as one unit (all saved or none): ops like
+ * array( 'op' => 'db_update', 'table' => 'stock', 'set' => …, 'where' => …, 'expect' => 1 );
+ * '$0.id' in a value is the id operation 0 inserted. Returns the results, or a WP_Error-style
+ * array( 'error' => …, 'failed_op' => n ) when it was rolled back.
+ */
+function rp_db_transaction( $ops ) {
+	return __wprs_host( array( 'op' => 'db_transaction', 'ops' => array_values( $ops ) ) );
+}
 /* $args: order_by, order ('asc'|'desc'), limit (<= 1000, default 100), offset. */
 function rp_db_select( $table, $where = array(), $args = array() ) {
 	$r = __wprs_host( array_merge( array( 'op' => 'db_select', 'table' => $table, 'where' => (object) $where ), array_intersect_key( $args, array_flip( array( 'order_by', 'order', 'limit', 'offset' ) ) ) ) );
@@ -2089,11 +2098,32 @@ function esc_url_raw( $url ) {
 function esc_js( $text ) {
 	return addslashes( (string) $text );
 }
+/**
+ * Translations from language packs (languages/<domain>-<locale>.json; the plugin's slug is its
+ * domain, 'default' means it too), loaded once per request and language.
+ */
+function __wprs_translate( $text, $domain = 'default' ) {
+	$locale = get_locale();
+	if ( 'en_US' === $locale ) {
+		return $text;
+	}
+	$domain = ( 'default' === $domain || '' === $domain ) ? (string) __wprs_ctx( 'plugin', '' ) : $domain;
+	$key    = $locale . '|' . $domain . '|' . __wprs_ctx( 'request.id', '' );
+	if ( ! isset( $GLOBALS['__wprs']['i18n'][ $key ] ) ) {
+		$r = __wprs_host( array( 'op' => 'translations', 'domain' => $domain ) );
+		$GLOBALS['__wprs']['i18n']   = array(); // one request's at a time
+		$GLOBALS['__wprs']['i18n'][ $key ] = is_array( $r['messages'] ?? null ) ? $r['messages'] : array();
+	}
+	$m = $GLOBALS['__wprs']['i18n'][ $key ];
+	return isset( $m[ $text ] ) ? $m[ $text ] : $text;
+}
 function __( $text, $domain = 'default' ) {
-	return has_filter( 'gettext' ) ? apply_filters( 'gettext', $text, $text, $domain ) : $text;
+	$t = __wprs_translate( $text, $domain );
+	return has_filter( 'gettext' ) ? apply_filters( 'gettext', $t, $text, $domain ) : $t;
 }
 function _x( $text, $context, $domain = 'default' ) {
-	return has_filter( 'gettext_with_context' ) ? apply_filters( 'gettext_with_context', $text, $text, $context, $domain ) : $text;
+	$t = __wprs_translate( $text, $domain );
+	return has_filter( 'gettext_with_context' ) ? apply_filters( 'gettext_with_context', $t, $text, $context, $domain ) : $t;
 }
 function _e( $text, $domain = 'default' ) {
 	echo __( $text, $domain );
@@ -2108,7 +2138,7 @@ function esc_attr__( $text, $domain = 'default' ) {
 	return esc_attr( $text );
 }
 function _n( $single, $plural, $number, $domain = 'default' ) {
-	$t = 1 === (int) $number ? $single : $plural;
+	$t = __wprs_translate( 1 === (int) $number ? $single : $plural, $domain );
 	return has_filter( 'ngettext' ) ? apply_filters( 'ngettext', $t, $single, $plural, $number, $domain ) : $t;
 }
 function number_format_i18n( $number, $decimals = 0 ) {
@@ -3039,16 +3069,17 @@ function load_theme_textdomain( $domain, $path = false ) {
 	return true;
 }
 function get_locale() {
-	return 'en_US';
+	$l = (string) __wprs_ctx( 'site.locale', '' );
+	return '' === $l ? 'en_US' : $l;
 }
 function determine_locale() {
-	return 'en_US';
+	return get_locale();
 }
 function get_user_locale( $user = 0 ) {
-	return 'en_US';
+	return get_locale();
 }
 function is_rtl() {
-	return false;
+	return (bool) __wprs_ctx( 'site.rtl', false );
 }
 function translate( $text, $domain = 'default' ) {
 	return __( $text, $domain );

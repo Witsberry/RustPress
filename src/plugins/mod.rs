@@ -360,6 +360,8 @@ pub enum Runtime {
     Wasm(wasm::WasmPlugin),
     Stdio(process::StdioPlugin),
     Http(process::HttpPlugin),
+    /// No code (`"runtime": "none"`): a language pack, or a package of templates and assets.
+    None,
 }
 
 pub struct Loaded {
@@ -488,6 +490,7 @@ impl PluginManager {
                 let entry = m.entry.clone().unwrap_or_else(|| "plugin.js".into());
                 Ok(Runtime::Wasm(wasm::WasmPlugin::load_js(&self.engine, &info.dir.join(entry))?))
             }
+            "none" => Ok(Runtime::None),
             "http" if crate::cgi::is_plain() => Err("This plugin is a service that has to keep running (runtime \"http\"); under plain CGI nothing keeps running between requests. Use FastCGI or `rp serve`, or a JavaScript (\"js\") version of the plugin.".into()),
             "http" => Ok(Runtime::Http(process::HttpPlugin::start(info, &self.sdk_dir, self.timeout)?)),
             "stdio" | "" => {
@@ -831,6 +834,7 @@ impl PluginManager {
             Runtime::Wasm(w) => w.call_with_context(app, slug, &base, &ctx_json)?,
             Runtime::Stdio(p) => p.call(&body, &loaded.token, &app.plugin_api_base())?,
             Runtime::Http(h) => h.call(&body, &loaded.token)?,
+            Runtime::None => if kind == "describe" { "{\"result\":{}}".to_string() } else { "{\"result\":null}".to_string() },
         };
         let t2 = std::time::Instant::now();
         let reply: Reply = serde_json::from_str(text.trim()).map_err(|e| format!("invalid JSON reply ({e}): {}", text.chars().take(300).collect::<String>()))?;
@@ -855,6 +859,7 @@ impl PluginManager {
             Runtime::Wasm(_) => "wasm",
             Runtime::Stdio(_) => "stdio",
             Runtime::Http(_) => "http",
+            Runtime::None => "none",
         })
     }
 
@@ -943,10 +948,11 @@ fn may_fire(app: &App, slug: &str, hook: &str, action: bool) -> Result<(), Strin
 
 fn context(app: &App, l: &Loaded) -> Value {
     let uid = current_user_id();
+    let locale = crate::i18n::current(app);
     crate::visitor::remember_session(uid, &crate::app::session_token());
     json!({
         "plugin": l.info.slug,
-        "site": {"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "url": app.site_url("/"), "language": "en-US", "db_prefix": app.db.prefix},
+        "site": {"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "url": app.site_url("/"), "language": crate::i18n::lang_attr(&locale), "rtl": crate::i18n::is_rtl(&locale), "locale": locale, "db_prefix": app.db.prefix},
         "user": {"id": uid, "roles": if uid > 0 { json!(app.user_roles(uid)) } else { json!([]) }},
         "is_admin": ctx().is_admin,
         "api": {"base": app.plugin_api_base(), "token": l.token},
@@ -1567,6 +1573,13 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         "redirect" => crate::visitor::redirect_op(app, op),
         // Secure random bytes (hex) from the operating system, for tokens, keys and passwords:
         // the sandbox's crypto.getRandomValues and the SDKs' randomBytes / randomToken use it.
+        // The plugin's translations into this request's language (its own text domain unless
+        // another is named): {"locale", "rtl", "messages": {English: translation}}.
+        "translations" => {
+            let domain = op["domain"].as_str().filter(|d| !d.is_empty() && d.len() <= 100).unwrap_or(slug);
+            let locale = crate::i18n::current(app);
+            json!({"locale": locale, "rtl": crate::i18n::is_rtl(&locale), "messages": crate::i18n::dict(app, domain, &locale).to_json()})
+        }
         "random_bytes" => {
             let n = op["n"].as_u64().unwrap_or(16);
             if n > 65_536 {

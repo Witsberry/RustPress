@@ -574,6 +574,18 @@ pub fn user_new(s: &Screen) -> Resp {
     page(s, "Add New User", "user-new.php", &body)
 }
 
+/// A language menu row: `site_default` adds a "Site default" choice (the profile).
+fn language_row(name: &str, label: &str, current: &str, site_default: Option<&str>, langs: &[(String, String)], help: &str) -> String {
+    let mut opts = String::new();
+    if let Some(d) = site_default {
+        opts.push_str(&format!("<option value=\"\"{}>Site default ({})</option>", if current.is_empty() { " selected" } else { "" }, esc_html(d)));
+    }
+    for (l, n) in langs {
+        opts.push_str(&format!("<option value=\"{}\"{} lang=\"{}\">{}</option>", esc_attr(l), if l == current { " selected" } else { "" }, esc_attr(&crate::i18n::lang_attr(l)), esc_html(n)));
+    }
+    format!("<tr><th><label for=\"{name}\">{label}</label></th><td><select name=\"{name}\" id=\"{name}\">{opts}</select><p class=\"description\">{help}</p></td></tr>")
+}
+
 pub fn profile(s: &Screen, user_id: i64) -> Resp {
     let app = s.app;
     let own = user_id == s.uid;
@@ -611,6 +623,8 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
                     app.set_user_meta(user_id, k, &f.str(k));
                 }
                 app.set_user_meta(user_id, "show_admin_bar_front", if f.has("admin_bar_front") { "true" } else { "false" });
+                let locale = crate::i18n::clean(&f.str("locale")).filter(|l| crate::i18n::available(app).iter().any(|(x, _)| x == l)).unwrap_or_default();
+                app.set_user_meta(user_id, "locale", &locale);
                 match app.update_user_fields(user_id, Some(&f.str("email")), Some(&f.str("url")), Some(&f.str("display_name")), if p1.is_empty() { None } else { Some(&p1) }) {
                     Ok(()) => msg = notice("success", if own { "Profile updated." } else { "User updated." }),
                     Err(e) => msg = notice("error", &esc_html(&e)),
@@ -667,7 +681,7 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
     let sessions = app.session_count(u.id);
     let body = format!(
         r#"<div class="wrap"><h1>{title}</h1><hr class="wp-header-end">{msg}<form method="post">{nonce}
-<h2>Personal Options</h2><table class="form-table"><tr><th>Toolbar</th><td><label><input type="checkbox" name="admin_bar_front" value="1"{bar}> Show Toolbar when viewing site</label></td></tr></table>
+<h2>Personal Options</h2><table class="form-table"><tr><th>Toolbar</th><td><label><input type="checkbox" name="admin_bar_front" value="1"{bar}> Show Toolbar when viewing site</label></td></tr>{lang_row}</table>
 <h2>Name</h2><table class="form-table">
 <tr><th><label for="user_login">Username</label></th><td><input type="text" id="user_login" value="{login}" disabled class="regular-text"><p class="description">Usernames cannot be changed.</p></td></tr>{role_row}
 <tr><th><label for="first_name">First Name</label></th><td><input type="text" name="first_name" id="first_name" value="{first}" class="regular-text"></td></tr>
@@ -689,6 +703,7 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
 {app_table}</div>"#,
         nonce = s.nonce_field(&format!("update-user_{}", u.id)),
         bar = if app.user_meta(u.id, "show_admin_bar_front") != "false" { " checked" } else { "" },
+        lang_row = language_row("locale", "Language", &app.user_meta(u.id, "locale"), Some(&crate::i18n::site_locale(app)), &crate::i18n::available(app), "The admin's language for this user."),
         login = esc_attr(&u.login),
         first = esc_attr(&first),
         last = esc_attr(&last),
@@ -1083,7 +1098,7 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
     }
     let section = if file == "options.php" { s.req.param("option_page") } else { file.trim_start_matches("options-").trim_end_matches(".php").to_string() };
     let fields: &[&str] = match section.as_str() {
-        "general" => &["blogname", "blogdescription", "site_icon", "site_logo", "siteurl", "home", "admin_email", "users_can_register", "default_role", "gmt_offset", "date_format", "time_format", "start_of_week", "rp_csrf_except"],
+        "general" => &["blogname", "blogdescription", "site_icon", "site_logo", "siteurl", "home", "admin_email", "users_can_register", "default_role", "WPLANG", "gmt_offset", "date_format", "time_format", "start_of_week", "rp_csrf_except"],
         "writing" => &["default_category", "default_post_format"],
         "reading" => &["show_on_front", "page_on_front", "page_for_posts", "posts_per_page", "posts_per_rss", "rss_use_excerpt", "blog_public"],
         "discussion" => &["default_comment_status", "default_ping_status", "require_name_email", "comment_registration", "close_comments_for_old_posts", "close_comments_days_old", "thread_comments", "thread_comments_depth", "comment_moderation", "comment_previously_approved", "show_avatars"],
@@ -1109,6 +1124,9 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
                 let v = if choice == "custom" { s.req.post.str("permalink_structure") } else { choice };
                 let v = if v.is_empty() || v.starts_with('/') { v } else { format!("/{v}") };
                 app.update_option(f, &v);
+            } else if *f == "WPLANG" {
+                let v = crate::i18n::clean(&s.req.post.str(f)).filter(|l| crate::i18n::available(app).iter().any(|(x, _)| x == l)).unwrap_or_else(|| "en_US".into());
+                app.update_option(f, if v == "en_US" { "" } else { &v });
             } else if *f == "rp_csrf_except" {
                 // Paths only, one per line (a trailing * matches the rest).
                 let v: Vec<String> = s.req.post.str(f).lines().map(|l| l.trim().to_string()).filter(|l| l.starts_with('/') && l.len() <= 200 && !l.contains(char::is_whitespace)).take(50).collect();
@@ -1189,6 +1207,7 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
                     text("admin_email", "Administration Email Address", "This address is used for admin purposes."),
                     check("users_can_register", "Membership", "Anyone can register"),
                     format!("<tr><th><label for=\"default_role\">New User Default Role</label></th><td><select name=\"default_role\" id=\"default_role\">{}</select></td></tr>", role_select(s, &app.opt("default_role"))),
+                    language_row("WPLANG", "Site Language", &crate::i18n::site_locale(app), None, &crate::i18n::available(app), "The language of the site and, unless a user picks their own, the admin. Arabic, Hebrew, Persian, Urdu and other right-to-left languages turn the layout right to left. Translations come from language packs (any plugin or theme with a <code>languages/</code> folder, or <code>rp-content/languages/</code>)."),
                     format!("<tr><th><label for=\"gmt_offset\">Timezone</label></th><td><select name=\"gmt_offset\" id=\"gmt_offset\">{offsets}</select><p class=\"description\">Universal time is <code>{}</code>. Local time is <code>{}</code>.</p></td></tr>", util::mysql(&util::now_gmt()), util::mysql(&now)),
                     format!("<tr><th>Date Format</th><td>{date_radios}</td></tr>"),
                     format!("<tr><th>Time Format</th><td>{time_radios}</td></tr>"),

@@ -723,6 +723,7 @@ new MutationObserver(function(m){for(var i=0;i<m.length;i++){var n=m[i].target;i
 
 /// Run the template hierarchy and render the page.
 pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), String> {
+    let _lang = crate::i18n::scope(crate::i18n::site_locale(app));
     // What plugins see while the page's content is prepared (filled in fully before the template).
     set_query(json!({"url": app.home_url(&req.path), "paged": r.paged, "vars": crate::rewrite::vars()}));
     let mut status = 200;
@@ -917,7 +918,9 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
         title_parts.push(app.opt("blogdescription"));
     }
 
-    c.insert("site".into(), json!({"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "lang": "en-US", "logo": crate::siteicon::logo(app), "icon": crate::siteicon::url(app, 512)}));
+    let locale = crate::i18n::site_locale(app);
+    c.insert("is_rtl".into(), json!(crate::i18n::is_rtl(&locale)));
+    c.insert("site".into(), json!({"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "lang": crate::i18n::lang_attr(&locale), "dir": crate::i18n::dir(&locale), "locale": locale, "rtl": crate::i18n::is_rtl(&locale), "logo": crate::siteicon::logo(app), "icon": crate::siteicon::url(app, 512)}));
     // What plugins see as `context.query` while this page renders (SEO, analytics…).
     let post = c.get("post").cloned().unwrap_or(Value::Null);
     let template = crate::themes::locate(app, &candidates).ok_or("The active theme has no index template.")?;
@@ -1012,6 +1015,11 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
         }
     });
     let head = hooks::do_action(app, "wp_head", &[]);
+    // A theme's rtl.css (as in WordPress) follows its styles on right-to-left sites.
+    let head = match crate::themes::active(app).filter(|t| crate::i18n::is_rtl(&crate::i18n::site_locale(app)) && (t.dir.join("rtl.css").is_file() || (!t.template.is_empty() && app.cfg.themes_dir().join(&t.template).join("rtl.css").is_file()))) {
+        Some(_) => format!("{head}<link rel=\"stylesheet\" id=\"theme-rtl\" href=\"{}\">\n", util::esc_attr(&crate::themes::asset_url(app, "rtl.css"))),
+        None => head,
+    };
     let head = if options_css.is_empty() { head } else { format!("<style id=\"rp-theme-options\">{options_css}</style>\n{head}") };
     // JavaScript errors on the site's pages go to Tools › Logs (Settings › General can turn this off).
     let head = if app.opt_json("rp_browser_logs").as_bool().unwrap_or(true) && !crate::app::ctx().export { format!("{}{head}", crate::logs::browser_script(false)) } else { head };

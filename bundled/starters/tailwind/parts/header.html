@@ -3,7 +3,7 @@
     <a href="{{ site.home }}" class="font-display text-xl tracking-tight shrink-0" rel="home">{% if options.logo %}<img src="{{ options.logo.url }}" alt="{{ site.name }}" width="{{ options.logo.width }}" height="{{ options.logo.height }}" class="h-9 w-auto">{% else %}{{ site.name }}{% endif %}</a>
     <nav aria-label="Primary">
       <input type="checkbox" id="nav-toggle" class="peer sr-only">
-      <label for="nav-toggle" class="{% if nav|length > 5 %}lg:hidden{% else %}sm:hidden{% endif %} cursor-pointer p-2 -mr-2 text-muted" aria-label="Menu">
+      <label for="nav-toggle" class="{% if nav|length > 5 %}lg:hidden{% else %}sm:hidden{% endif %} cursor-pointer p-2 -me-2 text-muted" aria-label="Menu">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </label>
       {% set bp = "lg" if nav|length > 5 else "sm" %}<ul class="hidden peer-checked:flex {% if bp == "lg" %}lg:flex lg:static lg:flex-row lg:flex-wrap lg:justify-end lg:gap-x-6 lg:gap-y-1 lg:border-0 lg:p-0{% else %}sm:flex sm:static sm:flex-row sm:gap-6 sm:border-0 sm:p-0{% endif %} absolute inset-x-0 top-full flex-col gap-1 bg-surface border-b border-line px-5 py-3 text-[15px] z-40">

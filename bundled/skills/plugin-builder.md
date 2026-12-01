@@ -145,6 +145,13 @@ description: How to build RustPress plugins the right way, in any language: ask 
   lives in `lib/` (`require('./lib/orders.js')` works in the sandbox too; PHP `require_once
   __DIR__ . '/inc/…'`, Python packages, Rust modules). No speed cost: files load once. Small
   files are cheap to read and to rewrite with write_file; a 50 KB file is neither.
+- **Languages:** every text the plugin shows goes through `__()` (PHP, Python), `wp.__()` (JS; under
+  Node `await wp.loadTextdomain()` first) or `{{ __("…") }}` in its templates; the plugin's slug is
+  its text domain, `%s`/`%d` mark the changing parts (`wp.sprintf`). Its admin screens and front
+  end work right to left (`is_rtl()`, `wp.isRtl()`, logical CSS like `margin-inline-start`).
+  Translations: `languages/<slug>-<locale>.json` in the plugin, or a separate language pack
+  plugin (`"runtime": "none"`, only `languages/` files: `rustpress-ar.json` translates the admin).
+  `translation_strings` lists what to translate; `list_languages` shows what's installed.
 - **Docs:** AGENTS.md maps every code file (role, exports, what it requires) and lists settings,
   addresses, tables, hooks and AI tools. Update it with each change.
 

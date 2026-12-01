@@ -97,7 +97,17 @@ fn safe_redirect(app: &App, to: &str) -> String {
     }
 }
 
+/// Sign-in pages in the site's language.
 pub fn handle(app: &App, req: &Req) -> Resp {
+    let locale = crate::i18n::site_locale(app);
+    let r = {
+        let _lang = crate::i18n::scope(locale.clone());
+        handle_inner(app, req)
+    };
+    crate::i18n::localize_resp(app, r, &locale)
+}
+
+fn handle_inner(app: &App, req: &Req) -> Resp {
     crate::hooks::request_init(app, false);
     let action = req.param("action");
     match action.as_str() {

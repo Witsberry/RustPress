@@ -88,7 +88,17 @@ pub fn expired(app: &App) -> Resp {
 }
 
 /// Route a /rp-admin/ request.
+/// Admin requests in the user's language (and direction).
 pub fn handle(app: &App, req: &Req) -> Resp {
+    let locale = crate::i18n::user_locale(app, current_user_id());
+    let r = {
+        let _lang = crate::i18n::scope(locale.clone());
+        handle_inner(app, req)
+    };
+    crate::i18n::localize_resp(app, r, &locale)
+}
+
+fn handle_inner(app: &App, req: &Req) -> Resp {
     // Scripts and admin-ajax.php answer before the login check (admin-ajax has its own rules).
     match req.path.as_str() {
         "/rp-admin/js/alpine.min.js" => return Resp::new(200, "application/javascript; charset=UTF-8", ALPINE_JS).header("Cache-Control", "public, max-age=31536000, immutable"),

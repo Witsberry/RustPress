@@ -834,3 +834,101 @@ pub fn delete_project(app: &App, project: &str) -> Result<(), String> {
     }
     std::fs::remove_dir_all(&d).map_err(|e| e.to_string())
 }
+
+// ------------------------------------------------------------ translations and merging for agents
+
+/// Text a theme or plugin marks for translation: `__('…')`, `_e`, `_x`, `_n`, `esc_html__` and
+/// friends in PHP, `wp.__('…')` in JavaScript, `{{ __("…") }}` in templates, `__("…")` in Python.
+pub fn translatable_strings(dir: &Path) -> std::collections::BTreeSet<String> {
+    static SQ: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\b(?:__|_e|_x|_n|esc_html__|esc_html_e|esc_attr__|esc_attr_e|esc_html_x|esc_attr_x)\(\s*'((?:\\.|[^'\\])*)'"#).unwrap());
+    static DQ: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\b(?:__|_e|_x|_n|esc_html__|esc_html_e|esc_attr__|esc_attr_e|esc_html_x|esc_attr_x)\(\s*"((?:\\.|[^"\\])*)""#).unwrap());
+    let mut out = std::collections::BTreeSet::new();
+    for rel in walk_visible(dir, 5000).unwrap_or_default() {
+        if !["php", "js", "mjs", "cjs", "ts", "html", "htm", "twig", "py"].iter().any(|e| rel.ends_with(&format!(".{e}"))) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(dir.join(&rel)) else { continue };
+        for re in [&*SQ, &*DQ] {
+            for c in re.captures_iter(&text) {
+                let s = c[1].replace("\\'", "'").replace("\\\"", "\"");
+                if !s.is_empty() && s.len() <= 500 {
+                    out.insert(s);
+                }
+                if out.len() >= 5000 {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// How a workspace copy differs from the installed theme or plugin: the files that differ, or
+/// one file's line diff (installed → workspace), plus the conflicts still to merge.
+pub fn compare_installed(app: &App, project: &str, path: &str) -> Result<String, String> {
+    let dest = project_dir(app, project)?;
+    if !dest.is_dir() {
+        return Err(format!("No project “{project}” in the workspace."));
+    }
+    let (kind, src) = installed(app, project).ok_or_else(|| format!("“{project}” isn't installed, so there's nothing to compare with."))?;
+    let conflicts: Vec<String> = read_origin(&dest).and_then(|o| serde_json::from_value(o["conflicts"].clone()).ok()).unwrap_or_default();
+    let mut out = String::new();
+    if !conflicts.is_empty() {
+        out.push_str(&format!("Changed on both sides, to merge: {}\n\n", conflicts.join(", ")));
+    }
+    if !path.trim().is_empty() {
+        let rel = clean_rel(path)?.to_string_lossy().replace('\\', "/");
+        if !agent_visible(&rel) {
+            return Err(format!("“{rel}” is a settings, credentials or data file: it stays with the installed copy."));
+        }
+        let live = std::fs::read_to_string(src.join(&rel)).ok();
+        let mine = std::fs::read_to_string(dest.join(&rel)).ok();
+        out.push_str(&match (live, mine) {
+            (None, None) => format!("Neither copy has {rel}."),
+            (Some(_), None) => format!("{rel} is only in the installed {kind}; take it with take_installed_file or read it with read_installed_file."),
+            (None, Some(_)) => format!("{rel} is only in the workspace copy (new)."),
+            (Some(a), Some(b)) if a == b => format!("{rel} is the same in both."),
+            (Some(a), Some(b)) => format!("--- installed {rel}\n+++ workspace {rel}\n{}", crate::ai::changes::line_diff(&a, &b)),
+        });
+        return Ok(out);
+    }
+    let (live, mine) = (file_hashes(&src).ok_or("too many files to compare")?, file_hashes(&dest).ok_or("too many files to compare")?);
+    let names: std::collections::BTreeSet<&String> = live.keys().chain(mine.keys()).collect();
+    let mut rows = Vec::new();
+    for n in names {
+        match (live.get(n), mine.get(n)) {
+            (Some(a), Some(b)) if a != b => rows.push(format!("changed  {n}")),
+            (Some(_), None) => rows.push(format!("only installed  {n}")),
+            (None, Some(_)) => rows.push(format!("only workspace  {n}")),
+            _ => {}
+        }
+    }
+    if rows.is_empty() {
+        out.push_str(&format!("The workspace copy matches the installed {kind}."));
+    } else {
+        out.push_str(&format!("{} files differ (pass path for a line diff):\n{}", rows.len(), rows.join("\n")));
+    }
+    Ok(out)
+}
+
+/// Replace a workspace file with the installed one (resolving a conflict in favour of the
+/// installed version, or bringing a file back).
+pub fn take_installed_file(app: &App, project: &str, path: &str) -> Result<String, String> {
+    let dest = project_dir(app, project)?;
+    let (_, src) = installed(app, project).ok_or_else(|| format!("“{project}” isn't installed."))?;
+    let rel = clean_rel(path)?.to_string_lossy().replace('\\', "/");
+    if !agent_visible(&rel) {
+        return Err(format!("“{rel}” is a settings, credentials or data file: it stays with the installed copy."));
+    }
+    let from = src.join(&rel);
+    if !from.is_file() || std::fs::symlink_metadata(&from).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("The installed copy has no file {rel}."));
+    }
+    let to = dest.join(&rel);
+    if let Some(p) = to.parent() {
+        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    }
+    std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
+    resolved(app, project, &rel);
+    Ok(format!("{rel} in the workspace now matches the installed version."))
+}

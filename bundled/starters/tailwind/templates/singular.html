@@ -24,7 +24,7 @@
   {% if post_nav %}
   <nav class="mt-16 grid sm:grid-cols-2 gap-6 border-t border-line pt-8 text-sm" aria-label="More posts">
     <div>{% if post_nav.prev %}<p class="text-muted">Previous</p><a href="{{ post_nav.prev.url }}" class="font-display text-lg hover:text-accent">{{ post_nav.prev.title|safe }}</a>{% endif %}</div>
-    <div class="sm:text-right">{% if post_nav.next %}<p class="text-muted">Next</p><a href="{{ post_nav.next.url }}" class="font-display text-lg hover:text-accent">{{ post_nav.next.title|safe }}</a>{% endif %}</div>
+    <div class="sm:text-end">{% if post_nav.next %}<p class="text-muted">Next</p><a href="{{ post_nav.next.url }}" class="font-display text-lg hover:text-accent">{{ post_nav.next.title|safe }}</a>{% endif %}</div>
   </nav>
   {% endif %}
   {% if comments %}<div class="mt-16">{% include "parts/comments.html" %}</div>{% endif %}

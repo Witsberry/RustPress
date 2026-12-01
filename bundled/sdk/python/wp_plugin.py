@@ -668,6 +668,11 @@ class _Db:
     def count(self, table, where=None):
         return host({"op": "db_count", "table": table, "where": where or {}})
 
+    def transaction(self, ops):
+        """All or nothing: ops as dicts ({"op": "db_update", ..., "expect": 1}); "$0.id" is the id
+        operation 0 inserted. Returns {"results": [...]} or {"error", "failed_op"}."""
+        return host({"op": "db_transaction", "ops": ops})
+
     def select(self, table, where=None, order_by=None, order=None, limit=None, offset=None):
         return host({"op": "db_select", "table": table, "where": where or {}, "order_by": order_by, "order": order, "limit": limit, "offset": offset})
 
@@ -818,3 +823,31 @@ def _serve(port):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
     server.serve_forever()
+
+
+# ------------------------------------------------------------------ translations
+# Language packs: languages/<domain>-<locale>.json (the plugin's slug is its domain).
+
+def get_locale():
+    return (context.get("site") or {}).get("locale") or "en_US"
+
+
+def is_rtl():
+    return bool((context.get("site") or {}).get("rtl"))
+
+
+def __(text, domain=""):
+    loc = get_locale()
+    if loc == "en_US":
+        return text
+    domain = domain or context.get("plugin") or ""
+    key = (loc, domain, (context.get("request") or {}).get("id") or "")
+    cache = getattr(_Context._local, "i18n", None)
+    if cache is None or key not in cache:
+        r = host({"op": "translations", "domain": domain}) or {}
+        cache = _Context._local.i18n = {key: r.get("messages") or {}}
+    return cache[key].get(text, text)
+
+
+def _n(single, plural, n, domain=""):
+    return __(single if n == 1 else plural, domain)

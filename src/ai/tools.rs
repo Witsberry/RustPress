@@ -62,6 +62,10 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "list_endpoints", ability: "site", risk: "read", description: "Every address the site answers: the core's public pages and feeds, the REST API (core and plugin routes) and public addresses plugins registered, with who owns each. Check it before building anything that answers at an address; never take one that's in use; if the owner wants something that needs a taken or missing address, say so and ask_owner with a recommendation.", schema: || obj(json!({}), &[]) },
         Tool { name: "db_schema", ability: "site", risk: "read", description: "The database structure: every table with its columns, types, row count and owner (core, a plugin, or unknown). Never row contents. Optional `table` narrows it to one table. Read it before designing storage or queries.", schema: || obj(json!({"table": {"type": "string", "description": "One table (with or without the prefix), or empty for all"}}), &[]) },
         Tool { name: "report_core_issue", ability: "*", risk: "read", description: "When the cause of a problem is in RustPress itself (the core, which you can't change), not in a theme or plugin: build a link that opens a pre-filled bug report on RustPress's GitHub for the owner to review and submit. Nothing is sent by this tool. Secrets, emails, the site's address and server paths are masked. Give the owner the link with a one-line summary.", schema: || obj(json!({"title": {"type": "string", "description": "Short and specific, e.g. \"Transient cleanup query fails on MySQL (ESCAPE '\\\\')\""}, "problem": {"type": "string", "description": "What goes wrong and what it affects"}, "cause": {"type": "string", "description": "Where in the core and why (file or function if known)"}, "fix": {"type": "string", "description": "The change you'd make, with code if useful"}, "evidence": {"type": "string", "description": "A few relevant log lines or steps to reproduce (short)"}}), &["title", "problem"]) },
+        Tool { name: "list_languages", ability: "site", risk: "read", description: "The site's language and direction, the languages offered, and the installed language packs (domain, locale, entries, where). A pack is languages/<domain>-<locale>.json in any plugin or theme: domain `rustpress` translates the admin and sign-in, a theme's or plugin's slug its own text.", schema: || obj(json!({}), &[]) },
+        Tool { name: "translation_strings", ability: "code", risk: "read", description: "What to translate for a language pack: the current translations of `domain` into `locale`, and the text still untranslated. For a theme or plugin (domain = its slug; workspace project or installed), its __()/_e()/wp.__()/{{ __() }} strings. For domain `rustpress` (the admin), admin text people saw untranslated in that language since the server started (ask the owner to open the admin pages they care about in that language first). Then write languages/<domain>-<locale>.json (one JSON object, English → translation; keep %s/%d placeholders, or reorder with %1$s) in a plugin project with \"runtime\": \"none\" (a language pack) or in the theme or plugin itself, check_project, and propose_install.", schema: || obj(json!({"domain": {"type": "string", "description": "rustpress, or a theme's or plugin's slug"}, "locale": {"type": "string", "description": "e.g. ar, fr_FR"}, "project": {"type": "string", "description": "Optional: the workspace project to scan for strings (default: the installed theme or plugin named by domain)"}}), &["domain", "locale"]) },
+        Tool { name: "compare_installed", ability: "code", risk: "read", description: "How your workspace copy of an installed theme or plugin differs from the installed one (changed outside the workspace, or by you), and the conflicts to merge. With path: that file's line diff, installed → workspace.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}}), &["project"]) },
+        Tool { name: "take_installed_file", ability: "code", risk: "draft", description: "Replace one file of your workspace copy with the installed version (resolve a conflict in favour of the installed file, or bring back a file). To keep both sides' changes, merge by hand with read_installed_file and write_file instead.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}}), &["project", "path"]) },
         Tool { name: "read_logs", ability: "site", risk: "read", description: "Read the site log (errors from plugins, PHP, themes, the database, email, scheduled events, crashes; secrets are masked). Without a day it lists the days with error counts; with a day it returns the entries, newest first. Use it when something is broken, and after previews or installs to make sure nothing new fails.", schema: || obj(json!({"day": {"type": "string", "description": "YYYY-MM-DD; omit to list the days"}, "level": {"type": "string", "enum": ["problems", "error", "warning", "all"], "description": "default problems (errors and warnings)"}, "source": {"type": "string", "description": "e.g. plugin:my-plugin, theme, database, email, cron"}, "search": {"type": "string"}, "limit": {"type": "integer", "description": "at most 200, default 50"}}), &[]) },
         Tool { name: "site_overview", ability: "site", risk: "read", description: "Overview of the site: name, URL, active theme and plugins, content counts, and where things live. Call this first.", schema: || obj(json!({}), &[]) },
         Tool { name: "ask_owner", ability: "*", risk: "read", description: "Ask the owner before you continue: a choice (options, the one you recommend marked, and why), information you need (no options: they type it), or permission (Yes / No). For a requirements brief, send several at once in `questions` (up to 10, each with its own options or none); the owner answers them in one form. After calling this, stop and wait: the answers arrive as the owner's next message.", schema: || obj(json!({"question": {"type": "string", "description": "The question, or the heading of a brief"}, "options": {"type": "array", "items": {"type": "object", "properties": {"label": {"type": "string"}, "description": {"type": "string"}, "recommended": {"type": "boolean"}}, "required": ["label"]}}, "questions": {"type": "array", "description": "Several questions answered in one form", "items": {"type": "object", "properties": {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "object", "properties": {"label": {"type": "string"}, "description": {"type": "string"}, "recommended": {"type": "boolean"}}, "required": ["label"]}}}, "required": ["question"]}}}), &["question"]) },
@@ -370,7 +374,7 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Outpu
     // The screenshot tool is the one that can hand back an image; the rest return text.
     // An installed theme or plugin the workspace doesn't have is copied in first, and a copy older
     // than the installed version is flagged, so changes start from what's live.
-    let note = if ["list_files", "read_file", "write_file", "delete_file", "check_project", "preview_theme", "propose_install"].contains(&name) && !a_str(args, "project").is_empty() {
+    let note = if ["list_files", "read_file", "write_file", "delete_file", "check_project", "preview_theme", "propose_install", "compare_installed"].contains(&name) && !a_str(args, "project").is_empty() {
         workspace::ensure_project(app, &a_str(args, "project"))
     } else {
         None
@@ -596,6 +600,40 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             audit(app, json!({"event": "core_issue_link", "agent": rc.agent, "user": rc.user, "title": title}));
             Ok(format!("Link for the owner (opens a pre-filled issue on GitHub; they review it and press Submit, nothing was sent):\n{link}\n\nShow it as a link, e.g. [Report this to RustPress]({link}), with a one-line summary of the problem."))
         }
+        "list_languages" => {
+            let locale = crate::i18n::site_locale(app);
+            Ok(serde_json::to_string_pretty(&json!({
+                "site_language": locale, "direction": crate::i18n::dir(&locale),
+                "languages": crate::i18n::available(app).iter().map(|(l, n)| json!({"locale": l, "name": n, "rtl": crate::i18n::is_rtl(l)})).collect::<Vec<_>>(),
+                "packs": crate::i18n::packs(app),
+                "set_with": "propose_settings section general, WPLANG",
+            })).unwrap_or_default())
+        }
+        "translation_strings" => {
+            let domain = a_str(args, "domain");
+            let locale = crate::i18n::clean(&a_str(args, "locale")).ok_or("Give a locale, e.g. ar or fr_FR.")?;
+            let current = crate::i18n::dict(app, &domain, &locale).to_json();
+            let have = |s: &String| current.get(s).is_some();
+            let sources: Vec<String> = if domain == crate::i18n::CORE {
+                crate::i18n::missing(&locale)
+            } else {
+                let project = a_str(args, "project");
+                let dir = if !project.is_empty() {
+                    workspace::project_dir(app, &project)?
+                } else {
+                    workspace::installed(app, &workspace::slug(&domain)).map(|(_, d)| d).ok_or_else(|| format!("No installed theme or plugin “{domain}”; pass project to scan a workspace project."))?
+                };
+                workspace::translatable_strings(&dir).into_iter().collect()
+            };
+            let todo: Vec<&String> = sources.iter().filter(|s| !have(s)).take(2000).collect();
+            Ok(serde_json::to_string_pretty(&json!({
+                "domain": domain, "locale": locale, "file": format!("languages/{domain}-{locale}.json"),
+                "translated": current, "untranslated": todo,
+                "note": if domain == crate::i18n::CORE && todo.is_empty() { "No untranslated admin text recorded yet for this language: ask the owner to set their profile language to it and open the admin pages to translate." } else { "" },
+            })).unwrap_or_default())
+        }
+        "compare_installed" => workspace::compare_installed(app, &a_str(args, "project"), &a_str(args, "path")),
+        "take_installed_file" => workspace::take_installed_file(app, &a_str(args, "project"), &a_str(args, "path")),
         "read_logs" => {
             let day = a_str(args, "day");
             if day.is_empty() {

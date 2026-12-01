@@ -46,6 +46,20 @@ const randomU8 = (n) => webcrypto().getRandomValues(new Uint8Array(n));
 module.exports = function createPlugin() {
   const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, metaBoxes: {}, meta: [], assets: [], blocks: {}, blockTypes: {}, activate: [], deactivate: [] };
   let ctx = {};
+  // Translations by "locale|domain", loaded once per copy.
+  const i18n = {};
+  const locale = () => (ctx && ctx.site && ctx.site.locale) || 'en_US';
+  function translate(text, domain) {
+    const d = domain || (ctx && ctx.plugin) || '';
+    const loc = locale();
+    if (loc === 'en_US') return text;
+    const k = loc + '|' + d;
+    if (!i18n[k] && typeof __rp_host === 'function') {
+      try { const r = JSON.parse(__rp_host(JSON.stringify({ op: 'translations', domain: d }))); i18n[k] = (r && r.messages) || {}; } catch (e) { i18n[k] = {}; }
+    }
+    const m = i18n[k];
+    return m && Object.prototype.hasOwnProperty.call(m, text) ? m[text] : text;
+  }
 
   // RustPress names for the core hooks that carry WordPress's wp_ prefix: rp_head is wp_head.
   const WP_HOOKS = new Set(['enqueue_scripts','body_open','cron','dashboard_setup','footer','generate_attachment_metadata','get_attachment_url','handle_upload_prefilter','head','headers','insert_comment','insert_post','insert_post_data','loaded','login','login_failed','logout','mail','mail_failed','mail_from','mail_from_name','nav_menu_objects','set_comment_status','sitemaps_enabled','sitemaps_urls','update_nav_menu']);
@@ -421,6 +435,16 @@ module.exports = function createPlugin() {
     // Unguessable values for tokens, keys, download links and passwords (from a secure source,
     // never Math.random): randomBytes(16) → 32 hex characters; randomToken(32) → 43 URL-safe
     // characters (32 random bytes). crypto.getRandomValues and crypto.randomUUID work too.
+    // Translations (language packs: languages/<domain>-<locale>.json, domain = the plugin's slug
+    // unless given). In the sandbox __() loads them itself; under Node, await
+    // loadTextdomain() once (e.g. at the start of a callback) and __() is synchronous after.
+    __: (text, domain) => translate(String(text), domain),
+    _x: (text, context, domain) => translate(String(text), domain),
+    _n: (single, plural, n, domain) => translate(String(n == 1 ? single : plural), domain),
+    loadTextdomain: async (domain) => { const d = domain || (ctx && ctx.plugin) || ''; const k = locale() + '|' + d; if (!i18n[k]) { const r = await host({ op: 'translations', domain: d }); i18n[k] = (r && r.messages) || {}; } return i18n[k]; },
+    locale: () => locale(),
+    isRtl: () => !!(ctx && ctx.site && ctx.site.rtl),
+    sprintf: (fmt, ...args) => { let i = 0; return String(fmt).replace(/%(?:(\d)\$)?[sd]/g, (_, p) => String(args[p ? +p - 1 : i++] ?? '')); },
     randomBytes: (n = 16) => Array.from(randomU8(Math.max(1, Math.min(65536, n | 0))), (x) => x.toString(16).padStart(2, '0')).join(''),
     randomToken: (n = 32) => {
       // base64url by hand: the sandbox has neither btoa nor Buffer.
@@ -485,6 +509,9 @@ module.exports = function createPlugin() {
       update: (table, where, set, o = {}) => host({ op: 'db_update', table, where, set, affects_pages: o.affectsPages !== false }),
       delete: (table, where, o = {}) => host({ op: 'db_delete', table, where, affects_pages: o.affectsPages !== false }),
       count: (table, where = {}) => host({ op: 'db_count', table, where }),
+      // All or nothing: [{op: 'db_insert', table, row}, {op: 'db_update', table, set, where, expect: 1},
+      // {op: 'db_insert', table, row: {order_id: '$0.id'}}] → {results} or {error, failed_op}.
+      transaction: (ops) => host({ op: 'db_transaction', ops }),
       select: (table, where = {}, o = {}) => host({ op: 'db_select', table, where, order_by: o.orderBy, order: o.order, limit: o.limit, offset: o.offset }),
     },
     // Write to the site log (Tools › Logs) under this plugin's name: level 'error', 'warning' or 'info'.

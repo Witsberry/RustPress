@@ -32,14 +32,14 @@
   .prose-rp h2 { @apply font-display text-3xl leading-tight mt-12; }
   .prose-rp h3 { @apply font-display text-2xl leading-snug mt-10; }
   .prose-rp a { @apply text-accent underline underline-offset-2 decoration-1 hover:decoration-2; }
-  .prose-rp ul { @apply list-disc pl-6; }
-  .prose-rp ol { @apply list-decimal pl-6; }
-  .prose-rp blockquote { @apply border-l-2 border-accent pl-5 italic text-muted; }
+  .prose-rp ul { @apply list-disc ps-6; }
+  .prose-rp ol { @apply list-decimal ps-6; }
+  .prose-rp blockquote { @apply border-s-2 border-accent ps-5 italic text-muted; }
   .prose-rp img, .prose-rp figure { @apply rounded-[--radius-card]; }
   .prose-rp figcaption { @apply text-sm text-muted mt-2; }
   .prose-rp pre { @apply bg-ink text-canvas rounded-[--radius-card] p-4 overflow-x-auto text-sm; }
   .prose-rp code { @apply text-[0.9em]; }
   .prose-rp hr { @apply border-line my-10; }
-  .prose-rp table { @apply w-full text-left border-collapse; }
-  .prose-rp td, .prose-rp th { @apply border-b border-line py-2 pr-4; }
+  .prose-rp table { @apply w-full text-start border-collapse; }
+  .prose-rp td, .prose-rp th { @apply border-b border-line py-2 pe-4; }
 }

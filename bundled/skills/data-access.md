@@ -61,6 +61,33 @@ Every database or host call costs a round trip; in a loop it costs one per item,
 - `check_project` flags calls inside loops; fix each one or explain in AGENTS.md why it's bounded
   (a loop over at most 3 fixed items).
 
+## Transactions: all saved or none
+Any change made of several writes that must agree (an order with its items and the stock it
+takes, a transfer between two balances, a booking and the slot it fills, a refund and its
+ledger line) is one transaction, never separate calls:
+- `db.transaction([...])` / `rp_db_transaction()` / `wp.db.transaction()`: a list of `db_insert`,
+  `db_update`, `db_delete`, `db_select`, `db_count` on the plugin's own tables, run as one unit.
+- Guard shared counters with a compare-and-set, not read-then-write: update `where` the value is
+  still what you read (`{"sku": "a", "qty": 3}`) and `"expect": 1`; if another visitor got there
+  first, nothing is saved and you get `{"error", "failed_op"}`: re-read and retry once, or tell the
+  visitor it's sold out. Never "check stock, then insert the order" as two calls.
+- Link rows created together with `"$0.id"` (the id operation 0 inserted).
+- Keep transactions short: no outside HTTP calls, emails or slow work inside; do those after it
+  commits (or in a scheduled task).
+- Payments: record the pending order in one transaction, call the payment service, then mark it
+  paid in another, idempotently (the webhook may arrive twice: update `where` status is still
+  `pending`, `expect` at most 1).
+
+## Loops and work per request
+- Every loop has a known bound: paging loops stop at a maximum page count, retries at a maximum
+  number of tries, recursion at a maximum depth. No `while (true)` waiting for something.
+- Nothing quadratic over data that grows: no nested loops over two lists of rows (index one into
+  a map by id first), no `array_search`/`indexOf` inside a loop over thousands of items.
+- Never sleep or poll inside a request; use scheduled tasks or the queue.
+- Work on many rows (imports, re-pricing, emails to all customers) runs in scheduled batches of
+  a few hundred, each its own request, with progress stored so it can resume.
+- The sandbox stops a call that runs past its time limit; that's a safety net, not a plan.
+
 ## Definition of done: measured, not assumed
 After the project is installed, `time_request` every page and REST route it adds or changes, and
 one normal page (a plugin hooked into every page costs there too). Uncached, as a visitor:

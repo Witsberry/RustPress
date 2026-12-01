@@ -95,6 +95,20 @@ Links to the site's own pages, posts, categories or media are never typed addres
 - Forms: visible `<label>`s, `autocomplete`, errors in text next to the field and announced.
 - Motion: respects `prefers-reduced-motion`; nothing flashes; no autoplaying sound.
 
+## Every language and direction
+- `<html lang="{{ site.lang }}" dir="{{ site.dir }}">` in the base layout. `is_rtl` (and
+  `site.rtl`) is true for Arabic, Hebrew, Persian, Urdu and other right-to-left languages.
+- Write direction-neutral CSS so the theme flips by itself: logical properties
+  (`margin-inline-start`, `padding-inline-end`, `inset-inline-start`, `border-inline-start`,
+  `text-align: start`) and in Tailwind `ms-`/`me-`/`ps-`/`pe-`/`start-`/`end-`/`text-start`,
+  never `ml-`/`left-`/`text-left`. Icons that point (arrows, chevrons) flip with `rtl:-scale-x-100`
+  or `[dir=rtl] .icon { transform: scaleX(-1) }`. Anything that can't be logical goes in `rtl.css`,
+  which loads after the theme's styles on right-to-left sites.
+- Every piece of text the theme writes (buttons, labels, "Read more", headings it adds) through
+  `{{ __("Read more") }}`; the theme's slug is its text domain. Translations live in
+  `languages/<theme-slug>-<locale>.json`. Test a page with `propose_settings` WPLANG `ar` only when
+  the owner asks; otherwise check the CSS uses logical properties.
+
 ## Read well by search engines and AI agents
 - The core prints descriptions, link previews, JSON-LD, robots and llms.txt; never add your own.
 - Text is plain characters, never HTML entities (’ ' & —, not &#39; &amp; &rsquo;), in templates'

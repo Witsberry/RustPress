@@ -468,6 +468,16 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
         }
         Ok(None)
     });
+    // Translations: `{{ __("Read more") }}` (the theme's own text domain, then the core's), or
+    // `{{ __("Add to cart", "my-shop") }}` for another domain. `%s` fills from the arguments after.
+    env.add_function("__", |text: String, domain: Option<String>| -> String {
+        let Some(app) = crate::ai::app_ref() else { return text };
+        let theme = app.opt("stylesheet");
+        let domains = match &domain { Some(d) => vec![d.clone()], None => vec![theme, app.opt("template"), crate::i18n::CORE.to_string()] };
+        let locale = crate::i18n::current(&app);
+        domains.iter().filter(|d| !d.is_empty()).find_map(|d| crate::i18n::dict(&app, d, &locale).get(&text)).unwrap_or(text)
+    });
+    env.add_function("is_rtl", || crate::ai::app_ref().is_some_and(|app| crate::i18n::is_rtl(&crate::i18n::current(&app))));
     env.add_filter("date", |v: String, fmt: String| crate::util::parse_mysql(&v).map(|d| crate::util::php_date(&fmt, &d)).unwrap_or(v));
     env.add_filter("excerpt", |v: String, n: Option<usize>| crate::util::trim_words(&v, n.unwrap_or(55), "…"));
     env.add_filter("striptags", |v: String| crate::util::strip_tags(&v).split_whitespace().collect::<Vec<_>>().join(" "));
