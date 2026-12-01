@@ -59,6 +59,27 @@ impl Drop for RequestGuard {
     }
 }
 
+/// A request rendered inside another one (a theme preview for an agent or the admin): plugins see
+/// the rendered page's path and query string; the outer request comes back afterwards.
+pub struct NestedGuard {
+    prev: Option<Info>,
+    inner: Option<RequestGuard>,
+}
+
+impl Drop for NestedGuard {
+    fn drop(&mut self) {
+        self.inner.take();
+        let prev = self.prev.take();
+        CURRENT.with(|c| *c.borrow_mut() = prev);
+    }
+}
+
+#[must_use]
+pub fn begin_nested(req: &crate::http::Req) -> NestedGuard {
+    let prev = CURRENT.with(|c| c.borrow_mut().take());
+    NestedGuard { prev, inner: Some(begin(req)) }
+}
+
 /// Cookies to send, by request id.
 static PENDING: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Default::default);
 

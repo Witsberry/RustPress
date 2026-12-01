@@ -120,6 +120,19 @@ pub fn set_vars(app: &App, req: &crate::http::Req) {
     VARS.with(|x| *x.borrow_mut() = m);
 }
 
+/// Set one query variable of this request (a custom post type's single page: its slug).
+pub fn set_var(name: &str, value: &str) {
+    VARS.with(|x| {
+        x.borrow_mut().insert(name.to_string(), value.chars().take(500).collect());
+    });
+}
+
+/// Put back the variables of an outer request (after rendering a page inside it).
+pub fn restore_vars(v: &serde_json::Value) {
+    let m: BTreeMap<String, String> = v.as_object().map(|o| o.iter().filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_string()))).collect()).unwrap_or_default();
+    VARS.with(|x| *x.borrow_mut() = m);
+}
+
 pub fn vars() -> serde_json::Value {
     VARS.with(|x| serde_json::to_value(&*x.borrow()).unwrap_or_default())
 }

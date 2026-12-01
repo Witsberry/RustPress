@@ -44,6 +44,11 @@ pub fn resolve(app: &App, req: &Req) -> Resolved {
         return Resolved { view: View::Home, paged: r.get.i64("paged").max(1), feed: false };
     }
     let res = resolve_core(app, r);
+    if let View::Single(p) | View::FrontPage(p) = &res.view {
+        if !["post", "page", "attachment"].contains(&p.post_type.as_str()) {
+            crate::rewrite::set_var(&p.post_type, &p.name);
+        }
+    }
     if matches!(res.view, View::NotFound) && rewritten.is_none() {
         if let Some(r2) = crate::rewrite::rewrite(app, req, false) {
             crate::rewrite::set_vars(app, &r2);
@@ -354,8 +359,15 @@ pub fn set_query(v: Value) {
 pub fn render_path(app: &App, path: &str) -> Result<(u16, String), String> {
     let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
     let req = Req::new("GET", &path, Default::default(), Vec::new(), "127.0.0.1");
+    // Plugins see this page's path, query string and query variables, as on a real visit.
+    let _visit = crate::visitor::begin_nested(&req);
+    let outer_query = current_query();
+    let outer_vars = crate::rewrite::vars();
     let r = resolve(app, &req);
-    render(app, &req, &r)
+    let out = render(app, &req, &r);
+    set_query(outer_query);
+    crate::rewrite::restore_vars(&outer_vars);
+    out
 }
 
 /// A bar telling administrators they are looking at an unpublished AI theme.
@@ -611,6 +623,8 @@ new MutationObserver(later).observe(document.documentElement,{subtree:true,child
 
 /// Run the template hierarchy and render the page.
 pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), String> {
+    // What plugins see while the page's content is prepared (filled in fully before the template).
+    set_query(json!({"url": app.home_url(&req.path), "paged": r.paged, "vars": crate::rewrite::vars()}));
     let mut status = 200;
     let mut c = serde_json::Map::new();
     let mut candidates: Vec<String> = Vec::new();
