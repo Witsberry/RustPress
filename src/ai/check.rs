@@ -215,6 +215,7 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
         if kind == "theme" {
             findings.extend(entities(rel, &ext, &text));
         }
+        findings.extend(ui_rules(rel, &ext, &text));
         // OWASP A01: every REST route needs a deliberate permission check.
         let route_calls = text.matches("register_rest_route(").count() + text.matches("registerRestRoute(").count();
         let checks = text.matches("permission_callback").count();
@@ -313,6 +314,34 @@ fn entities(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
     out
 }
 
+/// Menu icons that say nothing, and controls left to the browser's default look.
+fn ui_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
+    static ICON_JS: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"addMenuPage\([^)]*?icon\s*:\s*['"]([^'"]*)['"]"#).unwrap());
+    static ICON_PHP: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"add_menu_page\s*\((?:[^,]*,){5}\s*['"]([^'"]*)['"]"#).unwrap());
+    static BARE_BUTTON: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"<button(\s+(type|name|value|id|onclick|disabled|form|aria-[a-z]+|data-[a-z-]+|x-[a-z:.-]+|@[a-z.]+|:[a-z-]+)(=("[^"]*"|'[^']*'|[^\s>]+))?)*\s*>"#).unwrap());
+    let mut out = Vec::new();
+    if ["js", "mjs", "php", "py", "rs"].contains(&ext) {
+        for re in [&*ICON_JS, &*ICON_PHP] {
+            for c in re.captures_iter(text) {
+                let icon = c[1].to_string();
+                let line = text[..c.get(0).map(|m| m.start()).unwrap_or(0)].lines().count().max(1);
+                if crate::admin::icons::resolve(&icon).is_none() {
+                    out.push(Finding { severity: "medium", file: rel.to_string(), line, message: format!("Menu icon “{icon}” doesn't exist, so the menu shows a generic icon. Pick a Lucide icon that says what the screen is (find_icons).") });
+                } else if ["plugins", "folder", "file", "page", "post", "settings", "tools", "dashicons-admin-generic", "admin-generic", "dashicons-admin-plugins"].contains(&icon.as_str()) {
+                    out.push(Finding { severity: "low", file: rel.to_string(), line, message: format!("Menu icon “{icon}” is generic or already used by a core menu. Pick a specific one (find_icons): e.g. shopping-cart, calendar-days, ticket, mail.") });
+                }
+            }
+        }
+    }
+    if ["html", "php", "js", "mjs", "py", "rs"].contains(&ext) {
+        if let Some(m) = BARE_BUTTON.find(text) {
+            let line = text[..m.start()].lines().count().max(1);
+            out.push(Finding { severity: "medium", file: rel.to_string(), line, message: "A <button> without a class shows the browser's unstyled default. Give it the admin classes (button, button-primary) or the theme's button styles, with hover, focus-visible and disabled states.".into() });
+        }
+    }
+    out
+}
+
 pub fn check_project(app: &App, project: &str) -> Result<Report, String> {
     let dir = workspace::project_dir(app, project)?;
     if !dir.is_dir() {
@@ -323,6 +352,15 @@ pub fn check_project(app: &App, project: &str) -> Result<Report, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ui_rules() {
+        assert_eq!(super::ui_rules("a.js", "js", "wp.addMenuPage('s','S',cb,{topLevel:true, icon:'nope-nope'})").len(), 1);
+        assert!(super::ui_rules("a.js", "js", "wp.addMenuPage('s','S',cb,{topLevel:true, icon:'shopping-cart'})").is_empty());
+        assert_eq!(super::ui_rules("a.php", "php", "add_menu_page( 'T', 'M', 'manage_options', 'shop', 'cb', 'dashicons-admin-generic', 56 );").len(), 1);
+        assert_eq!(super::ui_rules("t.html", "html", r#"<form><button type="submit">Go</button></form>"#).len(), 1);
+        assert!(super::ui_rules("t.html", "html", r#"<button type="submit" class="btn btn-primary">Go</button>"#).is_empty());
+    }
+
     #[test]
     fn flags_entities() {
         assert_eq!(super::entities("theme-options.json", "json", r#"{"default": "Men&#39;s"}"#).len(), 1);

@@ -46,6 +46,54 @@ pub fn known(name: &str) -> Option<&'static str> {
     NAMES.iter().find(|n| **n == name).copied()
 }
 
+/// WordPress dashicons names (without `dashicons-`) and their closest Lucide icon, so plugins
+/// ported from WordPress keep a meaningful menu icon.
+const DASHICONS: &[(&str, &str)] = &[
+    ("cart", "shopping-cart"), ("products", "package"), ("store", "store"), ("money", "banknote"), ("money-alt", "banknote"),
+    ("calendar", "calendar"), ("calendar-alt", "calendar-days"), ("email", "mail"), ("email-alt", "mail"), ("email-alt2", "mail"),
+    ("admin-users", "users"), ("groups", "users"), ("businessman", "user"), ("businessperson", "user"), ("id", "id-card"),
+    ("admin-settings", "settings"), ("admin-generic", "settings"), ("admin-tools", "wrench"), ("admin-network", "network"),
+    ("chart-bar", "chart-bar"), ("chart-line", "chart-line"), ("chart-pie", "chart-pie"), ("chart-area", "chart-area"), ("analytics", "chart-line"),
+    ("format-gallery", "images"), ("format-image", "image"), ("format-video", "video"), ("format-audio", "music"), ("format-chat", "messages-square"),
+    ("video-alt3", "video"), ("playlist-audio", "list-music"), ("microphone", "mic"), ("camera", "camera"), ("images-alt2", "images"),
+    ("location", "map-pin"), ("location-alt", "map"), ("admin-site", "globe"), ("admin-site-alt3", "globe"), ("translation", "languages"),
+    ("lock", "lock"), ("shield", "shield"), ("shield-alt", "shield-check"), ("superhero", "shield"), ("privacy", "shield"),
+    ("book", "book"), ("book-alt", "book-open"), ("welcome-learn-more", "graduation-cap"), ("awards", "award"), ("star-filled", "star"),
+    ("heart", "heart"), ("tickets", "ticket"), ("tickets-alt", "ticket"), ("tag", "tag"), ("category", "folder-tree"),
+    ("feedback", "message-square"), ("testimonial", "quote"), ("megaphone", "megaphone"), ("bell", "bell"), ("share", "share-2"),
+    ("download", "download"), ("upload", "upload"), ("database", "database"), ("cloud", "cloud"), ("backup", "archive-restore"),
+    ("portfolio", "briefcase"), ("building", "building-2"), ("clipboard", "clipboard"), ("forms", "clipboard-list"), ("list-view", "list"),
+    ("food", "utensils"), ("car", "car"), ("airplane", "plane"), ("palmtree", "tree-palm"), ("pets", "paw-print"), ("games", "gamepad-2"),
+    ("screenoptions", "layout-grid"), ("layout", "layout-dashboard"), ("art", "palette"), ("admin-customizer", "paintbrush"),
+    ("search", "search"), ("rss", "rss"), ("twitter", "twitter"), ("facebook", "facebook"), ("instagram", "instagram"), ("youtube", "youtube"),
+];
+
+/// A menu icon name as given by a plugin (`dashicons-cart`, `cart`, `lucide:shopping-cart`,
+/// `shopping-cart`) as the admin or Lucide icon to draw; None when neither has it.
+pub fn resolve(name: &str) -> Option<String> {
+    let n = name.trim().to_ascii_lowercase();
+    let n = n.strip_prefix("lucide:").or_else(|| n.strip_prefix("dashicons-")).unwrap_or(&n).to_string();
+    if n.is_empty() {
+        return None;
+    }
+    if let Some(k) = known(&n) {
+        return Some(k.to_string());
+    }
+    let lucide = DASHICONS.iter().find(|(d, _)| *d == n).map(|(_, l)| l.to_string()).unwrap_or(n);
+    crate::graphics::icon_svg(&lucide, 20, 1.8, "").map(|_| format!("lucide:{lucide}"))
+}
+
+/// A menu icon by name (admin set first, then Lucide), falling back to `fallback`.
+pub fn menu_svg(name: &str, size: u32, fallback: &str) -> String {
+    match resolve(name) {
+        Some(r) => match r.strip_prefix("lucide:") {
+            Some(l) => crate::graphics::icon_svg(l, size, 1.8, "").map(|s| s.replacen("class=\"icon ", "class=\"icon-svg icon ", 1)).unwrap_or_else(|| svg(fallback, size)),
+            None => svg(&r, size),
+        },
+        None => svg(fallback, size),
+    }
+}
+
 /// An inline SVG icon of `size` pixels.
 pub fn svg(name: &str, size: u32) -> String {
     format!(
@@ -58,4 +106,17 @@ pub fn svg(name: &str, size: u32) -> String {
 pub fn editor_json() -> String {
     let m: serde_json::Map<String, serde_json::Value> = ["up", "down", "close", "left", "right"].iter().map(|n| (n.to_string(), serde_json::Value::String(svg(n, 16)))).collect();
     serde_json::Value::Object(m).to_string().replace("</", "<\\/")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dashicons_map_to_real_icons() {
+        let missing: Vec<&str> = super::DASHICONS.iter().filter(|(_, l)| crate::graphics::icon_svg(l, 20, 1.8, "").is_none()).map(|(_, l)| *l).collect();
+        assert!(missing.is_empty(), "not in the Lucide set: {missing:?}");
+        assert_eq!(super::resolve("dashicons-cart").as_deref(), Some("lucide:shopping-cart"));
+        assert_eq!(super::resolve("settings").as_deref(), Some("settings"));
+        assert_eq!(super::resolve("calendar-days").as_deref(), Some("lucide:calendar-days"));
+        assert!(super::resolve("no-such-icon-xyz").is_none());
+    }
 }

@@ -861,7 +861,7 @@ fn register(app: &App, slug: &str, d: Describe) {
             capability: if p.capability.is_empty() { "manage_options".into() } else { p.capability },
             parent: p.parent.chars().filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '"' | '\'' | ' ')).take(120).collect(),
             top_level: p.top_level,
-            icon: p.icon.chars().filter(|c| c.is_ascii_lowercase() || *c == '-').take(30).collect(),
+            icon: p.icon.to_ascii_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | ':')).take(48).collect(),
             position: p.position.filter(|x| x.is_finite()),
             fullscreen: p.fullscreen,
             slug: p.slug,

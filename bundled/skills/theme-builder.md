@@ -14,6 +14,9 @@ description: How to build RustPress themes the right way: brief first, design to
    used for JSON-LD and llms.txt). Then write a one-screen spec (goal, audience, pages, sections,
    options, acceptance criteria) and ask the owner to confirm it. Fill Settings › SEO with the
    answers. Only when the owner says to decide yourself: choose, and list your assumptions.
+   **Identity too (before create_project):** only for this site, or reusable on other sites? Then
+   name, slug, author, author URL, description, licence. A reusable theme never carries this site's
+   name; offer to brainstorm 3–5 names. Suggest defaults from what you remember about the owner.
 2. **Design tokens before any template.** In `tailwind.css` `@theme` (or `:root` custom properties):
    colour roles (bg, surface, text, muted, border, accent, accent-contrast, focus, success, warning,
    danger) for light and dark, a type scale (modular, 1.2–1.333, fluid with clamp() for display
@@ -68,6 +71,13 @@ Links to the site's own pages, posts, categories or media are never typed addres
 
 ## Accessible on every device (WCAG 2.2 AA, load the accessibility skill)
 - Mobile first; check 360, 768, 1024, 1440 wide and at 200% zoom: no horizontal scroll, nothing cut off.
+  Look at each with screenshot_preview, not only the HTML.
+- When one layout can't serve every size without compromise (wide tables, mega menus, filters,
+  comparison grids), build a variant per size: cards or an accordion on phones, the full layout on
+  desktop, switched by breakpoint. Never squeeze a desktop component onto a phone.
+- Every control is styled from the tokens: buttons (primary, secondary, ghost; hover, focus-visible,
+  active, disabled), inputs, selects, checkboxes. A bare browser-default `<button>` or `<input>`
+  anywhere, including plugin output the theme wraps, is a bug.
 - `<html lang>`, a skip link to `<main id="main">`, landmarks (`header`, `nav aria-label`, `main`,
   `footer`), one h1, headings in order, lists for lists.
 - Keyboard: everything reachable and usable with Tab/Enter/Escape in a sensible order; menus and
@@ -82,6 +92,9 @@ Links to the site's own pages, posts, categories or media are never typed addres
 
 ## Read well by search engines and AI agents
 - The core prints descriptions, link previews, JSON-LD, robots and llms.txt; never add your own.
+- Text is plain characters, never HTML entities (’ ' & —, not &#39; &amp; &rsquo;), in templates'
+  `{{ }}` strings, theme-options.json defaults and content: templates escape once for you, and an
+  entity shows up literally in pages, titles, share previews and addresses.
 - Meaningful, stable HTML: real `<a href>` links and `<button>`s with visible text, `<time
   datetime>`, `<article>`, `<nav aria-label>`, `<figure>`/`<figcaption>`, tables with headers.
 - Everything important is in the HTML, not only drawn by scripts; buttons and links say what they

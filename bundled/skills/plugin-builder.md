@@ -13,7 +13,9 @@ description: How to build RustPress plugins the right way, in any language: ask 
    other providers, volumes to expect, and what "done" looks like. Write a short spec (scope and
    out of scope, features, data, roles, integrations, acceptance criteria) and ask the owner to
    confirm it before writing code. Only when the owner says to decide yourself: choose, and list
-   your assumptions.
+   your assumptions. **Identity (before create_project):** only for this site, or reusable on other
+   sites? Then name, slug, author, author URL, description, licence. A reusable plugin never carries
+   this site's name; offer to brainstorm 3–5 names. Suggest defaults from memory, let them choose.
 2. **Read the SDK** for the language (rustpress_docs sdk-js / sdk-php / sdk-python / sdk-rust) and
    the plugins cheat sheet. If something isn't there, it doesn't exist: say so and use
    report_core_issue rather than working around the core.
@@ -25,6 +27,15 @@ description: How to build RustPress plugins the right way, in any language: ask 
    editor and a visitor, then propose_install.
 
 ## Rules
+- **Screens on every device:** admin pages and front-end output work at 360 px and up: no
+  horizontal scroll, 44 px touch targets, tables that become cards or scroll inside their box. When
+  one layout can't do it without compromise, render a variant per size.
+- **Styled controls only:** admin screens use the admin classes (`button`, `button-primary`,
+  `button-link-delete`, `regular-text`, `large-text`, `widefat`); front-end output uses the active
+  theme's styles or the plugin's own small stylesheet. Never a bare browser-default button or input.
+- **Menu icon:** a specific Lucide icon that says what the screen is (find_icons; `shopping-cart`,
+  `calendar-days`, `mail`, `ticket`), not `plugins`, `folder` or `file`, and not one another menu uses.
+- **Plain text, no entities** in titles, labels and stored values (’ ' &, not &#39; &amp;).
 - **Names:** everything is the plugin's own: `<slug>_` options and meta keys, `<slug>/` block and
   route namespaces, CSS classes, tables. RustPress naming (`rp`), never `wp`/`wordpress`.
 - **Permissions:** declare only what the plugin needs in plugin.json (`content:read`,

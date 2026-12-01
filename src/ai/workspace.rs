@@ -229,12 +229,74 @@ const TAILWIND_STARTER: &[(&str, &str)] = &[
     ("templates/404.html", include_str!("../../bundled/starters/tailwind/templates/404.html")),
 ];
 
-pub fn create_project(app: &App, kind: &str, project: &str, name: &str, from_theme: &str) -> Result<String, String> {
+/// Who a new project is for and who made it: the owner's answers to the identity gate.
+#[derive(Default)]
+pub struct Identity {
+    /// "site" (made for this site only) or "reusable" (a product for any site).
+    pub scope: String,
+    pub name: String,
+    pub author: String,
+    pub author_uri: String,
+    pub description: String,
+    pub license: String,
+}
+
+fn header_value(s: &str, max: usize) -> String {
+    // One line, no comment terminators: these go into a CSS or PHP comment header.
+    s.replace(['\n', '\r'], " ").replace("*/", "").replace('*', "").trim().chars().take(max).collect()
+}
+
+impl Identity {
+    /// The identity, checked: the owner decided scope and author; reusable projects don't carry
+    /// this site's name.
+    pub fn checked(mut self, app: &App, project: &str) -> Result<Identity, String> {
+        self.scope = self.scope.trim().to_ascii_lowercase();
+        if self.scope != "site" && self.scope != "reusable" {
+            return Err("Ask the owner first (ask_owner): is this only for this site (scope \"site\") or reusable on other sites (scope \"reusable\")? Then pass scope, name and author.".into());
+        }
+        self.author = header_value(&self.author, 100);
+        if self.author.is_empty() || self.author.eq_ignore_ascii_case("RustPress AI") {
+            return Err("Ask the owner who the author is (a person or company; suggest one from what you remember) and pass author. Don't invent one.".into());
+        }
+        self.name = header_value(&self.name, 80);
+        self.author_uri = crate::util::esc_url_raw(self.author_uri.trim());
+        self.description = header_value(&self.description, 300);
+        self.license = header_value(&self.license, 60);
+        if self.scope == "reusable" {
+            let site: Vec<String> = [app.blogname(), app.home_url("/")]
+                .iter()
+                .flat_map(|t| {
+                    let host = t.split("://").nth(1).unwrap_or(t).split(['/', ':']).next().unwrap_or("").split('.').next().unwrap_or("").to_string();
+                    [crate::util::sanitize_title(t), host]
+                })
+                .filter(|w| w.len() >= 4 && !["localhost", "127-0-0-1", "my-wordpress-blog", "rustpress"].contains(&w.as_str()))
+                .collect();
+            let hay = format!("{} {}", project, crate::util::sanitize_title(&self.name));
+            if let Some(w) = site.iter().find(|w| hay.contains(w.as_str())) {
+                return Err(format!("A reusable project shouldn't carry this site's name (“{w}”). Agree a neutral name with the owner (offer 3 to 5 ideas) and use that."));
+            }
+        }
+        Ok(self)
+    }
+}
+
+pub fn create_project(app: &App, kind: &str, project: &str, id: Identity, from_theme: &str) -> Result<String, String> {
     let dir = project_dir(app, project)?;
     if dir.exists() {
         return Err(format!("Project “{project}” already exists."));
     }
-    let name = if name.trim().is_empty() { project.to_string() } else { name.trim().replace(['\n', '\r', '*'], " ") };
+    let id = id.checked(app, project)?;
+    let name = if id.name.is_empty() { project.to_string() } else { id.name.clone() };
+    let desc = if id.description.is_empty() { format!("{name}.") } else { id.description.clone() };
+    let author = id.author.clone();
+    let mut extra = String::new();
+    if !id.author_uri.is_empty() {
+        extra.push_str(&format!("Author URI: {}\n", id.author_uri));
+    }
+    if !id.license.is_empty() {
+        extra.push_str(&format!("License: {}\n", id.license));
+    }
+    let scope_note = if id.scope == "reusable" { "Reusable on any site: no site-specific names, copy or IDs; everything site-specific is an option." } else { "Made for this site only." };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     match kind {
         "theme" if from_theme.is_empty() || from_theme == "tailwind" => {
@@ -245,8 +307,8 @@ pub fn create_project(app: &App, kind: &str, project: &str, name: &str, from_the
                 }
                 std::fs::write(p, text).map_err(|e| e.to_string())?;
             }
-            std::fs::write(dir.join("style.css"), format!("/*\nTheme Name: {name}\nDescription: Built with RustPress AI.\nVersion: 1.0.0\nAuthor: RustPress AI\nTailwind: tailwind.css\n*/\n/* Styles live in tailwind.css (design tokens in @theme) and in the templates' Tailwind classes; assets/build.css is compiled from them. */\n")).map_err(|e| e.to_string())?;
-            std::fs::write(dir.join("AGENTS.md"), format!("# {name}: <purpose>\n\n## Files\n- `style.css`: header (`Tailwind: tailwind.css`)\n- `tailwind.css`: Tailwind input: design tokens (@theme), base, `.prose-rp` for post content\n- `theme-options.json`: owner-editable settings (Appearance › Theme Options): logo, accent, home hero, footer\n- `assets/build.css`: compiled output (generated, don't edit)\n- `parts/`: base layout, header, footer, card, pagination, comments\n- `templates/`: index (lists, archives, search), singular, 404\n\n## Decisions\nTailwind v4, compiled ahead of time. Started from the RustPress Tailwind starter.\n\n## Changelog\n- 1.0.0: created\n")).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("style.css"), format!("/*\nTheme Name: {name}\nDescription: {desc}\nVersion: 1.0.0\nAuthor: {author}\n{extra}Tailwind: tailwind.css\n*/\n/* Styles live in tailwind.css (design tokens in @theme) and in the templates' Tailwind classes; assets/build.css is compiled from them. */\n")).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("AGENTS.md"), format!("# {name}: <purpose>\n\n## Files\n- `style.css`: header (`Tailwind: tailwind.css`)\n- `tailwind.css`: Tailwind input: design tokens (@theme), base, `.prose-rp` for post content\n- `theme-options.json`: owner-editable settings (Appearance › Theme Options): logo, accent, home hero, footer\n- `assets/build.css`: compiled output (generated, don't edit)\n- `parts/`: base layout, header, footer, card, pagination, comments\n- `templates/`: index (lists, archives, search), singular, 404\n\n## Decisions\n{scope_note}\nTailwind v4, compiled ahead of time. Started from the RustPress Tailwind starter.\n\n## Changelog\n- 1.0.0: created\n")).map_err(|e| e.to_string())?;
             let built = crate::tailwind::build(app, &dir).unwrap_or_else(|e| format!("CSS not built yet: {e}"));
             Ok(format!("Created Tailwind theme project “{project}”. {built} Files: {}", walk(&dir, 200).iter().map(|f| f.0.clone()).collect::<Vec<_>>().join(", ")))
         }
@@ -273,17 +335,18 @@ pub fn create_project(app: &App, kind: &str, project: &str, name: &str, from_the
                 (Some(0), Some(end)) => css[end + 2..].to_string(),
                 _ => css,
             };
-            let header = format!("/*\nTheme Name: {name}\nDescription: Built with RustPress AI (started from {base}).\nVersion: 1.0.0\nAuthor: RustPress AI\n*/");
+            let header = format!("/*\nTheme Name: {name}\nDescription: {desc}\nVersion: 1.0.0\nAuthor: {author}\n{extra}*/");
             std::fs::write(dir.join("style.css"), format!("{header}{body}")).map_err(|e| e.to_string())?;
-            std::fs::write(dir.join("AGENTS.md"), format!("# {name}: <purpose>\n\n## Files\n- `style.css`: header + styles\n- `templates/`: page templates (hierarchy)\n- `parts/`: shared pieces (base layout, cards, comments)\n\n## Templates\n<which exist, context vars used>\n\n## Decisions\nStarted from {base}.\n\n## Changelog\n- 1.0.0: created\n")).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("AGENTS.md"), format!("# {name}: <purpose>\n\n## Files\n- `style.css`: header + styles\n- `templates/`: page templates (hierarchy)\n- `parts/`: shared pieces (base layout, cards, comments)\n\n## Templates\n<which exist, context vars used>\n\n## Decisions\n{scope_note}\nStarted from {base}.\n\n## Changelog\n- 1.0.0: created\n")).map_err(|e| e.to_string())?;
             Ok(format!("Created theme project “{project}” from {base}. Files: {}", walk(&dir, 200).iter().map(|f| f.0.clone()).collect::<Vec<_>>().join(", ")))
         }
         "plugin" => {
+            let php_extra: String = extra.lines().map(|l| format!(" * {l}\n")).collect();
             let php = format!(
-                "<?php\n/**\n * Plugin Name: {name}\n * Description: Built with RustPress AI.\n * Version: 1.0.0\n * Author: RustPress AI\n * Permissions:\n */\n\n// add_filter( 'the_content', function ( $content ) {{ return $content; }} );\n"
+                "<?php\n/**\n * Plugin Name: {name}\n * Description: {desc}\n * Version: 1.0.0\n * Author: {author}\n{php_extra} * Permissions:\n */\n\n// add_filter( 'the_content', function ( $content ) {{ return $content; }} );\n"
             );
             std::fs::write(dir.join(format!("{project}.php")), php).map_err(|e| e.to_string())?;
-            std::fs::write(dir.join("AGENTS.md"), format!("# {name}: <purpose>\n\n## Files\n- `{project}.php`: main file: header, wiring\n\n## Hooks & routes\n<none yet>\n\n## Data\n<options/meta>\n\n## Permissions\n<declared + why>\n\n## Changelog\n- 1.0.0: created\n")).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("AGENTS.md"), format!("# {name}: <purpose>\n\n## Files\n- `{project}.php`: main file: header, wiring\n\n## Hooks & routes\n<none yet>\n\n## Data\n<options/meta>\n\n## Permissions\n<declared + why>\n\n## Decisions\n{scope_note}\n\n## Changelog\n- 1.0.0: created\n")).map_err(|e| e.to_string())?;
             Ok(format!("Created plugin project “{project}” with {project}.php"))
         }
         _ => {

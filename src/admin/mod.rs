@@ -164,6 +164,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
         "ai/skills" => crate::ai::admin::skills_screen(&s),
         "ai/connections" => crate::ai::connections::screen(&s),
         "ai/tools" => crate::ai::admin::external_tools_screen(&s),
+        "ai/memory" => crate::ai::admin::memory_screen(&s),
         "ai/preview" => crate::ai::admin::preview(&s),
         "install.php" => Resp::redirect(&s.url("")),
         _ => crate::login::die(app, "Not found", "<p>This admin screen does not exist.</p>", 404),
@@ -174,7 +175,8 @@ pub fn handle(app: &App, req: &Req) -> Resp {
 struct MenuItem {
     title: String,
     url: String,
-    icon: &'static str,
+    /// Admin icon or Lucide name (icons::menu_svg).
+    icon: String,
     subs: Vec<(String, String)>,
     badge: i64,
     /// WordPress menu position (2 Dashboard … 80 Settings).
@@ -184,7 +186,7 @@ struct MenuItem {
 fn menu(s: &Screen) -> Vec<MenuItem> {
     let app = s.app;
     let mut m = Vec::new();
-    let item = |title: &str, file: &str, icon: &'static str, subs: Vec<(String, String)>| MenuItem { title: title.into(), url: s.url(file), icon, subs, badge: 0, pos: 0.0 };
+    let item = |title: &str, file: &str, icon: &str, subs: Vec<(String, String)>| MenuItem { title: title.into(), url: s.url(file), icon: icon.into(), subs, badge: 0, pos: 0.0 };
     if s.can("edit_posts") {
         if s.can("manage_options") {
             let mut d = item("Dashboard", "index.php", "dashboard", vec![("Home".into(), s.url("index.php")), ("Updates".into(), s.url("update-core.php"))]);
@@ -205,10 +207,11 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
             let extra = if pt.name == "post" { String::new() } else { format!("&post_type={}", pt.name) };
             subs.push((tx.label.clone(), s.url(&format!("edit-tags.php?taxonomy={}{extra}", tx.name))));
         }
-        let icon: &'static str = match pt.name.as_str() {
-            "post" => "post",
-            "page" => "page",
-            _ => "folder",
+        // Content types may name their own icon (menu_icon), as in WordPress.
+        let icon: String = match pt.name.as_str() {
+            "post" => "post".into(),
+            "page" => "page".into(),
+            _ => icons::resolve(&pt.menu_icon).unwrap_or_else(|| "folder".into()),
         };
         m.push(MenuItem { title: pt.label.clone(), url: s.url(&format!("edit.php{q}")), icon, subs, badge: 0, pos: 0.0 });
         if pt.name == "post" && s.can("upload_files") {
@@ -225,7 +228,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         m.push(item("Appearance", "themes.php", "appearance", vec![("Themes".into(), s.url("themes.php")), ("Theme Options".into(), s.url("theme-options.php")), ("Add New Theme".into(), s.url("theme-install.php")), ("Theme File Editor".into(), s.url("theme-editor.php")), ("Menus".into(), s.url("nav-menus.php")), ("Widgets".into(), s.url("widgets.php"))]));
     }
     if s.can("manage_options") {
-        let mut ai_item = item("AI", "ai", "ai", vec![("Chat".into(), s.url("ai")), ("Agents".into(), s.url("ai/agents")), ("Skills".into(), s.url("ai/skills")), ("Changes".into(), s.url("ai/changes")), ("External tools".into(), s.url("ai/tools")), ("Connections".into(), s.url("ai/connections"))]);
+        let mut ai_item = item("AI", "ai", "ai", vec![("Chat".into(), s.url("ai")), ("Agents".into(), s.url("ai/agents")), ("Skills".into(), s.url("ai/skills")), ("Memory".into(), s.url("ai/memory")), ("Changes".into(), s.url("ai/changes")), ("External tools".into(), s.url("ai/tools")), ("Connections".into(), s.url("ai/connections"))]);
         // Changes waiting for approval plus chats with replies the owner hasn't read.
         ai_item.badge = (crate::ai::changes::pending_count(app) + crate::ai::agent::unread_chats(app, crate::app::current_user_id())) as i64;
         m.push(ai_item);
@@ -286,7 +289,7 @@ fn plugin_menus(s: &Screen, m: &mut Vec<MenuItem>) {
     let pages: Vec<crate::app::AdminPage> = s.app.registry.read().admin_pages.iter().filter(|p| s.can(&p.capability)).cloned().collect();
     let link = |slug: &str| s.url(&format!("admin.php?page={slug}"));
     for p in pages.iter().filter(|p| p.top_level) {
-        m.push(MenuItem { title: p.menu_title.clone(), url: link(&p.slug), icon: icons::known(&p.icon).unwrap_or("plugins"), subs: vec![(p.menu_title.clone(), link(&p.slug))], badge: 0, pos: p.position.unwrap_or(99.0) });
+        m.push(MenuItem { title: p.menu_title.clone(), url: link(&p.slug), icon: icons::resolve(&p.icon).unwrap_or_else(|| "plugins".into()), subs: vec![(p.menu_title.clone(), link(&p.slug))], badge: 0, pos: p.position.unwrap_or(99.0) });
     }
     // parent "none": reachable by its address only (a builder opened from "Edit with …" links).
     for p in pages.iter().filter(|p| !p.top_level && p.parent != "none") {
@@ -306,7 +309,7 @@ fn plugin_menus(s: &Screen, m: &mut Vec<MenuItem>) {
                 g.subs.push(entry);
             }
             // The menu it belongs to isn't shown to this user: its own entry.
-            None => m.push(MenuItem { title: p.menu_title.clone(), url: link(&p.slug), icon: icons::known(&p.icon).unwrap_or("plugins"), subs: vec![], badge: 0, pos: p.position.unwrap_or(99.0) }),
+            None => m.push(MenuItem { title: p.menu_title.clone(), url: link(&p.slug), icon: icons::resolve(&p.icon).unwrap_or_else(|| "plugins".into()), subs: vec![], badge: 0, pos: p.position.unwrap_or(99.0) }),
         }
     }
 }
@@ -430,7 +433,7 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
             if is_current { "current" } else { "" },
             esc_attr(&item.url),
             if is_current && (item.subs.is_empty() || cur_sub == Some((gi, 0))) { " aria-current=\"page\"" } else { "" },
-            svg(item.icon, 20),
+            icons::menu_svg(&item.icon, 20, "plugins"),
             esc_html(&item.title),
             if item.badge > 0 { format!("<span class=\"awaiting\">{}</span>", item.badge) } else { String::new() }
         ));
@@ -1072,7 +1075,7 @@ mod menu_tests {
     use super::{menu_current, MenuItem};
 
     fn item(url: &str, subs: &[&str]) -> MenuItem {
-        MenuItem { title: String::new(), url: format!("http://x/rp-admin/{url}"), icon: "", subs: subs.iter().map(|s| (String::new(), format!("http://x/rp-admin/{s}"))).collect(), badge: 0, pos: 0.0 }
+        MenuItem { title: String::new(), url: format!("http://x/rp-admin/{url}"), icon: String::new(), subs: subs.iter().map(|s| (String::new(), format!("http://x/rp-admin/{s}"))).collect(), badge: 0, pos: 0.0 }
     }
 
     #[test]

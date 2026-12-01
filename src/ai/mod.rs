@@ -17,6 +17,7 @@ pub mod changes;
 pub mod check;
 pub mod connections;
 pub mod mcp;
+pub mod memory;
 pub mod mcp_client;
 pub mod providers;
 pub mod rest;

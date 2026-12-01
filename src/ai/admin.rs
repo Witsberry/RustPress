@@ -971,3 +971,75 @@ pub fn external_tools_screen(s: &Screen) -> Resp {
     ));
     wrap(s, "External tools", "ai/tools", &body)
 }
+
+// ------------------------------------------------------------------ memory
+
+/// AI › Memory: what agents remember about you between chats. Yours only; edit or delete freely.
+pub fn memory_screen(s: &Screen) -> Resp {
+    use crate::ai::memory;
+    let app = s.app;
+    if !s.can("manage_options") {
+        return die_forbidden(app);
+    }
+    let mut msg = String::new();
+    if s.req.is_post() {
+        if !s.check("rp-ai-memory") {
+            return expired(app);
+        }
+        let p = &s.req.post;
+        msg = match p.str("do").as_str() {
+            "save" => {
+                let id = p.str("id");
+                match memory::remember(app, s.uid, &p.str("kind"), &p.str("text"), Some(id.as_str()).filter(|i| !i.is_empty()), "admin") {
+                    Ok(_) => notice("success", "Saved."),
+                    Err(e) => notice("error", &esc_html(&e)),
+                }
+            }
+            "delete" => {
+                let _ = memory::forget(app, s.uid, &p.str("id"));
+                notice("success", "Forgotten.")
+            }
+            "clear" => {
+                memory::clear(app, s.uid);
+                notice("success", "Everything forgotten.")
+            }
+            "toggle" => {
+                app.update_option("rp_ai_memory", if p.has("enabled") { "1" } else { "0" });
+                notice("success", if p.has("enabled") { "Agents may remember again." } else { "Agents won't remember anything new. What's stored stays until you delete it." })
+            }
+            _ => String::new(),
+        };
+    }
+    let nonce = s.nonce_field("rp-ai-memory");
+    let items = memory::list(app, s.uid);
+    let kind_opts = |cur: &str| memory::KINDS.iter().map(|k| format!("<option value=\"{k}\"{}>{k}</option>", if *k == cur { " selected" } else { "" })).collect::<String>();
+    let rows: String = items
+        .iter()
+        .map(|m| {
+            let id = m["id"].as_str().unwrap_or("");
+            let kind = m["kind"].as_str().unwrap_or("preference");
+            let when = chrono::DateTime::from_timestamp(m["updated"].as_i64().unwrap_or(0), 0).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
+            format!(
+                "<div class=\"card\"><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"save\"><input type=\"hidden\" name=\"id\" value=\"{}\"><div class=\"row\" style=\"padding:0\"><select name=\"kind\">{}</select><span class=\"chip\">{when}</span></div><textarea name=\"text\" rows=\"3\" class=\"large-text\" maxlength=\"400\">{}</textarea><div class=\"row\"><button class=\"button\">Save</button></div></form><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"delete\"><input type=\"hidden\" name=\"id\" value=\"{}\"><button class=\"button button-link-delete\">Forget</button></form></div>",
+                esc_attr(id),
+                kind_opts(kind),
+                esc_html(m["text"].as_str().unwrap_or("")),
+                esc_attr(id)
+            )
+        })
+        .collect();
+    let on = memory::enabled(app);
+    let body = format!(
+        r#"<h1>Memory</h1><hr class="wp-header-end">{msg}
+<p class="description" style="max-width:760px">What agents remember about you from one chat to the next: who you are, your brand, taste and how you like to work. They use it to tailor their suggestions, and still ask before deciding anything. Only you see your memory. Secrets are never stored.</p>
+<form method="post" class="panel" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">{nonce}<input type="hidden" name="do" value="toggle"><label><input type="checkbox" name="enabled" value="1"{checked}> Agents may remember new things</label><button class="button">Save</button></form>
+<div class="cards">{rows}</div>{empty}
+<form method="post" class="panel">{nonce}<input type="hidden" name="do" value="save"><h2 style="margin-top:0">Add something agents should know</h2><p><select name="kind">{new_kinds}</select></p><textarea name="text" rows="3" class="large-text" maxlength="400" placeholder="I prefer minimal, editorial designs with lots of white space."></textarea><p><button class="button button-primary">Add</button></p></form>
+{clear}"#,
+        checked = if on { " checked" } else { "" },
+        empty = if items.is_empty() { "<p>Nothing remembered yet.</p>" } else { "" },
+        new_kinds = kind_opts("preference"),
+        clear = if items.is_empty() { String::new() } else { format!("<form method=\"post\" onsubmit=\"return confirm('Forget everything?')\">{nonce}<input type=\"hidden\" name=\"do\" value=\"clear\"><button class=\"button button-link-delete\">Forget everything</button></form>") },
+    );
+    wrap(s, "Memory", "ai/memory", &body)
+}

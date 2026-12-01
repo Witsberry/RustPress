@@ -60,7 +60,8 @@ pub fn enabled(app: &App) -> bool {
 
 /// Plain text, one line, at most `n` characters (cut at a word).
 pub fn clip(s: &str, n: usize) -> String {
-    let t = strip_tags(s).split_whitespace().collect::<Vec<_>>().join(" ");
+    // Entities become characters: these values are escaped once more where they're printed.
+    let t = crate::util::decode_entities(&strip_tags(s)).split_whitespace().collect::<Vec<_>>().join(" ");
     if t.chars().count() <= n {
         return t;
     }
@@ -127,9 +128,21 @@ fn share_image(app: &App, q: &Value) -> Option<Value> {
     s["og_image"].as_i64().filter(|i| *i > 0).and_then(|i| image_of(app, i)).or_else(|| app.opt_i64("site_logo", 0).gt(&0).then(|| image_of(app, app.opt_i64("site_logo", 0))).flatten())
 }
 
+/// Structured data is read as plain text: entities in titles and names become characters.
+fn decode_strings(v: Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(crate::util::decode_entities(&s)),
+        Value::Array(a) => Value::Array(a.into_iter().map(decode_strings).collect()),
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, decode_strings(v))).collect()),
+        other => other,
+    }
+}
+
 fn meta(out: &mut String, attr: &str, key: &str, value: &str) {
     if !value.is_empty() {
-        out.push_str(&format!("<meta {attr}=\"{}\" content=\"{}\" />\n", esc_attr(key), esc_attr(value)));
+        // Titles and descriptions may hold entities (&#39;, &amp;): decode, then escape once, so
+        // share previews show "Men's", not "Men&#39;s".
+        out.push_str(&format!("<meta {attr}=\"{}\" content=\"{}\" />\n", esc_attr(key), esc_attr(&crate::util::decode_entities(value))));
     }
 }
 
@@ -191,6 +204,7 @@ pub fn head(app: &App) -> String {
     let graph = graph(app, &q, &desc, image.as_ref());
     let graph = crate::hooks::apply_filters(app, "rp_schema_graph", graph, &[q.clone()]);
     if graph.as_array().is_some_and(|g| !g.is_empty()) {
+        let graph = decode_strings(graph);
         let text = json!({"@context": "https://schema.org", "@graph": graph}).to_string();
         // Safe inside <script>: nothing can close it or open a comment.
         let text = text.replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026");
