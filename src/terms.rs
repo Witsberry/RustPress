@@ -71,7 +71,10 @@ impl App {
             let by_id = (format!("{SELECT} WHERE t.term_id=?1 ORDER BY tt.term_taxonomy_id LIMIT 1"), params![t.term_id]);
             crate::reqcache::put_term_query(format!("{}|{:?}", by_id.0, by_id.1), vec![t.clone()]);
         }
-        self.db.prime_meta(MetaType::Term, &terms.iter().map(|t| t.term_id).collect::<Vec<_>>());
+        let mut ids: Vec<i64> = terms.iter().map(|t| t.term_id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        self.db.prime_meta(MetaType::Term, &ids);
     }
 
     pub fn get_term(&self, term_id: i64) -> Option<Term> {

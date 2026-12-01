@@ -770,7 +770,7 @@ fn glance_widget(s: &Screen) -> String {
 
 fn activity_widget(s: &Screen) -> String {
     let app = s.app;
-    let (recent, _) = app.query_posts(&PostQuery { per_page: 5, ..Default::default() });
+    let (recent, _) = app.query_posts(&PostQuery { per_page: 5, light: true, ..Default::default() });
     let (scheduled, _) = app.query_posts(&PostQuery { per_page: 5, status: vec!["future".into()], order: "ASC".into(), ..Default::default() });
     let (rc, _) = app.query_comments(&crate::comments::CommentQuery { status: "all".into(), limit: 5, ..Default::default() });
     let fmt = |p: &crate::posts::Post| util::parse_mysql(&p.date).map(|d| util::php_date("M jS, g:i a", &d)).unwrap_or_default();

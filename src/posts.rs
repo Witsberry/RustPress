@@ -117,6 +117,9 @@ pub struct PostQuery {
     pub order_meta: Option<(String, bool)>,
     /// Skip this many (overrides page).
     pub offset: Option<i64>,
+    /// Titles and links only (sitemaps, sidebars, dropdowns): their terms aren't loaded ahead.
+    #[serde(skip)]
+    pub light: bool,
 }
 
 impl Default for PostQuery {
@@ -145,6 +148,7 @@ impl Default for PostQuery {
             tax_sql: None,
             order_meta: None,
             offset: None,
+            light: false,
         }
     }
 }
@@ -351,7 +355,7 @@ impl App {
         crate::reqcache::put_posts(&posts);
         crate::reqcache::remember_post_list(posts.iter().map(|p| p.id).collect());
         // Their terms (categories, tags, the types' own taxonomies), in one query.
-        if posts.len() > 1 {
+        if posts.len() > 1 && posts.len() <= 100 && !q.light {
             let mut taxes: Vec<String> = vec!["category".into(), "post_tag".into()];
             {
                 let reg = self.registry.read();

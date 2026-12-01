@@ -107,6 +107,9 @@ wp.run();"#),
         ("bang.js", "const { mark } = require('../data/mark.json');\nexports.bang = (v) => v + mark;"),
     ]);
     write(&plugins.join("zz-js/data"), &[("mark.json", r#"{"mark": "!"}"#)]);
+    // Browser code next to it isn't part of the sandboxed bundle.
+    write(&plugins.join("zz-js/assets/js"), &[("front.js", "import x from './x.js'; fetch('/'); export default x;")]);
+    write(&plugins.join("zz-js"), &[("tsconfig.json", "{ // comments are fine here\n}")]);
     app.plugins.activate(&app, "zz-js").unwrap();
     check(&app, "zz-js");
     archive_data(&app);
@@ -187,35 +190,41 @@ fn workspace_copies(app: &App) {
         ("plugin.json", r#"{"name": "ZZ WS", "runtime": "js", "entry": "plugin.js", "version": "1.2.0"}"#),
         ("plugin.js", "const wp = require('rustpress')(); wp.run();"),
         ("config.php", "<?php $key = 'secret';"),
+        ("config.js", "module.exports = { key: 'secret' };"),
+        ("service-account.json", r#"{"private_key": "x"}"#),
         (".env", "TOKEN=x"),
     ]);
+    write(&live.join("data"), &[("orders.json", "[1,2]")]);
     write(&live.join("node_modules/dep"), &[("index.js", "module.exports = 1;")]);
     let note = ws::ensure_project(app, "zz-ws").expect("copied");
     assert!(note.contains("1.2.0") && note.contains("config.php"), "{note}");
     let copy = ws::project_dir(app, "zz-ws").unwrap();
     assert!(copy.join("plugin.js").is_file());
-    for private in ["config.php", ".env", "node_modules/dep/index.js"] {
+    for private in ["config.php", "config.js", "service-account.json", "data/orders.json", ".env", "node_modules/dep/index.js"] {
         assert!(!copy.join(private).exists(), "{private} must stay with the installed copy");
+        assert!(!ws::agent_visible(private), "{private} is private");
     }
+    assert!(ws::agent_visible("lib/orders.js") && ws::agent_visible("languages/zz-ws-ar.json") && ws::agent_visible("assets/logo.png"));
     assert!(ws::stale(app, "zz-ws").is_none());
     // An install of the copy keeps the private files.
     std::fs::write(copy.join("plugin.js"), "const wp = require('rustpress')(); /* new */ wp.run();").unwrap();
     let aside = std::env::temp_dir().join(format!("rp-ws-aside-{}", std::process::id()));
-    ws::keep_private(&live, &aside);
+    ws::keep_private(&live, &aside).unwrap();
     std::fs::remove_dir_all(&live).unwrap();
     for (rel, _) in ws::walk(&copy, 100) {
         let to = live.join(&rel);
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         std::fs::copy(copy.join(&rel), to).unwrap();
     }
-    ws::restore_private(&live, &aside);
+    ws::restore_private(&live, &aside).unwrap();
+    assert!(!aside.exists());
     assert!(std::fs::read_to_string(live.join("plugin.js")).unwrap().contains("new"));
-    for private in ["config.php", ".env", "node_modules/dep/index.js"] {
+    for private in ["config.php", "config.js", "service-account.json", "data/orders.json", ".env", "node_modules/dep/index.js"] {
         assert!(live.join(private).is_file(), "{private} kept on install");
     }
     // The install recorded what went live; the owner then edits the installed code by hand and
     // the agent's copy (untouched since) picks it up.
-    let installed = ws::file_hashes(&live);
+    let installed = ws::file_hashes(&live).unwrap();
     ws::write_origin(&copy, "plugin", "1.2.0", &installed, &[]).unwrap();
     std::fs::write(live.join("plugin.js"), "const wp = require('rustpress')(); /* owner edit */ wp.run();").unwrap();
     std::fs::write(live.join("extra.js"), "exports.x = 1;").unwrap();

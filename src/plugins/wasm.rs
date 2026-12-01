@@ -162,7 +162,8 @@ impl WasmPlugin {
     /// A JavaScript plugin: its source runs inside the embedded QuickJS module.
     pub fn load_js(engine: &Engine, path: &Path) -> Result<WasmPlugin, String> {
         let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let source = bundle(path, source)?;
+        let root = path.parent().ok_or("plugin entry has no folder")?;
+        let source = bundle(root, path.file_name().map(|n| n.to_string_lossy().to_string()).as_deref().unwrap_or("plugin.js"), source)?;
         let module = {
             let mut cached = JS_MODULE.lock();
             match cached.as_ref().filter(|(e, _)| Engine::same(e, engine)) {
@@ -312,39 +313,81 @@ impl WasmPlugin {
 /// files go into one script with a small CommonJS loader, so `require` of a relative path works
 /// as in Node. Done once when the plugin loads; calls cost the same. A plugin that requires
 /// nothing of its own runs exactly as written.
-pub fn bundle(entry: &Path, source: String) -> Result<String, String> {
+/// The files a sandboxed plugin's entry reaches through relative `require()`, paths relative to
+/// the plugin folder; and requires that point at no file (path, from, line).
+pub struct Reach {
+    pub files: Vec<(String, String)>,
+    pub missing: Vec<(String, String, usize)>,
+}
+
+/// `from` (a file) + `p` (`./x`, `../y/z`) → a plugin path, if it stays inside the plugin.
+fn join_rel(from: &str, p: &str) -> Option<String> {
+    let mut parts: Vec<&str> = from.split('/').collect();
+    parts.pop();
+    for seg in p.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+pub fn reachable(root: &Path, entry: &str, entry_source: String) -> Result<Reach, String> {
+    static REQ: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"require\(\s*['"](\.\.?/[^'"]+)['"]\s*\)"#).unwrap());
+    if entry.split('/').any(|s| s == ".." || s.is_empty()) || entry.starts_with('/') {
+        return Err(format!("The plugin's entry “{entry}” must be a file inside the plugin folder."));
+    }
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut missing = Vec::new();
+    let mut queue = vec![(entry.to_string(), entry_source)];
+    let mut total = 0usize;
+    while let Some((rel, text)) = queue.pop() {
+        if files.iter().any(|(f, _)| *f == rel) {
+            continue;
+        }
+        total += text.len();
+        if files.len() >= 500 || total > 8 << 20 {
+            return Err("The plugin's JavaScript is too big for the sandbox (at most 500 files, 8 MB).".into());
+        }
+        if rel.ends_with(".js") || rel.ends_with(".mjs") || rel.ends_with(".cjs") {
+            for (i, line) in text.lines().enumerate() {
+                for c in REQ.captures_iter(line) {
+                    let Some(base) = join_rel(&rel, &c[1]) else {
+                        missing.push((c[1].to_string(), rel.clone(), i + 1));
+                        continue;
+                    };
+                    let found = [base.clone(), format!("{base}.js"), format!("{base}.json"), format!("{base}/index.js")].into_iter().find(|cand| {
+                        let p = root.join(cand);
+                        !cand.is_empty() && p.is_file() && std::fs::symlink_metadata(&p).is_ok_and(|m| !m.file_type().is_symlink())
+                    });
+                    match found {
+                        Some(f) if !files.iter().any(|(x, _)| *x == f) && !queue.iter().any(|(x, _)| *x == f) => {
+                            let t = std::fs::read_to_string(root.join(&f)).map_err(|e| format!("{f}: {e}"))?;
+                            queue.push((f, t));
+                        }
+                        Some(_) => {}
+                        None => missing.push((c[1].to_string(), rel.clone(), i + 1)),
+                    }
+                }
+            }
+        }
+        files.push((rel, text));
+    }
+    files.sort();
+    Ok(Reach { files, missing })
+}
+
+pub fn bundle(root: &Path, entry: &str, source: String) -> Result<String, String> {
     static RELATIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"require\(\s*['"]\.\.?/"#).unwrap());
     if !RELATIVE.is_match(&source) {
         return Ok(source);
     }
-    let root = entry.parent().ok_or("plugin entry has no folder")?;
-    fn walk(root: &Path, dir: &Path, depth: usize, files: &mut Vec<(String, String)>, total: &mut usize) -> Result<(), String> {
-        let Ok(rd) = std::fs::read_dir(dir) else { return Ok(()) };
-        let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            let name = e.file_name().to_string_lossy().to_string();
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_dir() {
-                if depth < 6 && !name.starts_with('.') && name != "node_modules" {
-                    walk(root, &e.path(), depth + 1, files, total)?;
-                }
-            } else if ft.is_file() && (name.ends_with(".js") || name.ends_with(".json")) && !(depth == 0 && name == "plugin.json") {
-                let text = std::fs::read_to_string(e.path()).map_err(|err| format!("{name}: {err}"))?;
-                *total += text.len();
-                if files.len() >= 500 || *total > 8 << 20 {
-                    return Err("The plugin's JavaScript files are too many or too big for the sandbox (at most 500 files, 8 MB).".into());
-                }
-                let rel = e.path().strip_prefix(root).map_err(|err| err.to_string())?.to_string_lossy().replace('\\', "/");
-                files.push((rel, text));
-            }
-        }
-        Ok(())
-    }
-    let mut files: Vec<(String, String)> = Vec::new();
-    let mut total = 0usize;
-    walk(root, root, 0, &mut files, &mut total)?;
-    let main = entry.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let files = reachable(root, entry, source)?.files;
+    let main = entry.to_string();
     let mut out = String::from("(function () {\nconst __files = {\n");
     for (rel, text) in &files {
         let key = serde_json::to_string(rel).unwrap_or_default();

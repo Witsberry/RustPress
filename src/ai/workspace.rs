@@ -7,6 +7,7 @@
 
 use crate::app::App;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -464,40 +465,93 @@ mod tests {
 
 // ------------------------------------------------------------ copies of installed themes and plugins
 
-/// Files the core keeps out of an agent's copy of an installed theme or plugin and carries over
-/// when the copy is installed back: settings, credentials, databases, logs, keys, hidden files and
-/// installed dependencies (node_modules, vendor).
-pub fn is_private_file(rel: &str) -> bool {
-    static SECRETISH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(^|[-_.])(keys?|api[-_]?keys?|secrets?|credentials?|passwords?|passwd|tokens?|private|env)([-_.]|$)").unwrap());
-    let file = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
+/// Whether an agent may see a file of an installed theme or plugin (read it, or get it in a
+/// workspace copy): code, templates, manifests, translations and images/fonts, and only when its
+/// name doesn't look like settings or credentials. Everything else (config.*, keys, .env, data
+/// files, databases, logs, hidden files, node_modules, vendor) stays with the installed copy and
+/// is kept when a workspace copy is installed over it.
+pub fn agent_visible(rel: &str) -> bool {
+    // A file named like credentials, whatever its kind: config.php, secrets.js, api-keys.json,
+    // service-account.json, private.pem, keys.php. (Not settings.php or auth.php: those are code.)
+    static CREDENTIALS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(wp-)?(config|secrets?|credentials?|keys?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?|tokens?)(\.[a-z0-9]+)+$|(^|[-_.])(secrets?|credentials?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?)([-_.])").unwrap());
+    let rel = rel.trim_start_matches("./");
+    let segs: Vec<&str> = rel.split('/').collect();
+    if rel.is_empty() || rel.starts_with('/') || segs.iter().any(|seg| seg.is_empty() || *seg == ".." || seg.starts_with('.') || *seg == "node_modules") || segs.first() == Some(&"vendor") {
+        return false;
+    }
+    let file = segs.last().copied().unwrap_or(rel).to_ascii_lowercase();
     let ext = file.rsplit('.').next().unwrap_or("");
-    static SETTINGS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(^|[-_.])(config|settings|auth)([-_.]|$)").unwrap());
-    rel.split('/').any(|seg| seg.starts_with('.') || seg == "node_modules" || seg == "vendor")
-        || SECRETISH.is_match(&file)
-        || ["sqlite", "sqlite3", "db", "log", "pem", "key", "p12", "pfx", "env"].contains(&ext)
-        // config.php, settings.json, auth.ini: not tailwind.config.js or a theme's settings.css.
-        || (SETTINGS.is_match(&file) && ["php", "json", "ini", "yml", "yaml", "toml", "txt", "conf"].contains(&ext) && file != "theme-options.json" && file != "package.json" && file != "composer.json")
+    let manifests = ["plugin.json", "theme.json", "package.json", "package-lock.json", "composer.json", "composer.lock", "block.json", "theme-options.json", "cargo.toml", "cargo.lock", "requirements.txt", "readme.txt", "license.txt", "license", "tsconfig.json"];
+    if manifests.contains(&file.as_str()) {
+        return true;
+    }
+    if CREDENTIALS.is_match(&file) {
+        return false;
+    }
+    let code = ["php", "js", "mjs", "cjs", "ts", "tsx", "jsx", "css", "scss", "html", "htm", "twig", "py", "rs", "rb", "go", "wat", "svg", "md", "vue", "svelte"];
+    let assets = ["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "woff", "woff2", "ttf", "otf", "eot", "wasm"];
+    // Translations: languages/<domain>-<locale>.json, .po, .pot. Other data (json, yml, ini, txt,
+    // csv, xml, env, databases, logs) is the plugin's settings or records: private.
+    let translation = segs.first() == Some(&"languages") && ["json", "po", "pot"].contains(&ext);
+    code.contains(&ext) || assets.contains(&ext) || translation
 }
 
-/// Every file under `dir`, hidden ones included (not `.git`), no symlinks.
-pub fn walk_all(dir: &Path, limit: usize) -> Vec<String> {
+/// Folders kept whole with the installed copy (never walked into).
+fn private_dir(name: &str) -> bool {
+    name.starts_with('.') || name == "node_modules"
+}
+
+/// The files of `dir` an agent may see, sorted; an error rather than a partial list.
+pub fn walk_visible(dir: &Path, limit: usize) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let Ok(ft) = e.file_type() else { continue };
-            if ft.is_symlink() || e.file_name() == ".git" {
+            let name = e.file_name().to_string_lossy().to_string();
+            if ft.is_symlink() || (ft.is_dir() && (private_dir(&name) || (d == dir && name == "vendor"))) {
                 continue;
             }
             let p = e.path();
             if ft.is_dir() {
                 stack.push(p);
             } else if let Ok(rel) = p.strip_prefix(dir) {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
-                if out.len() >= limit {
-                    return out;
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                if agent_visible(&rel) {
+                    out.push(rel);
+                    if out.len() > limit {
+                        return Err(format!("more than {limit} files"));
+                    }
                 }
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// What stays with the installed copy: private files, and private folders as a whole
+/// (`node_modules/`, `.git/`, ending in `/`).
+fn private_entries(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            let name = e.file_name().to_string_lossy().to_string();
+            let p = e.path();
+            let Ok(rel) = p.strip_prefix(dir) else { continue };
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            if ft.is_dir() && !ft.is_symlink() {
+                if private_dir(&name) || (d == dir && name == "vendor") {
+                    out.push(format!("{rel}/"));
+                } else {
+                    stack.push(p);
+                }
+            } else if rel != ".rp-ai" && !agent_visible(&rel) {
+                out.push(rel);
             }
         }
     }
@@ -509,12 +563,14 @@ pub fn walk_all(dir: &Path, limit: usize) -> Vec<String> {
 pub fn installed(app: &App, project: &str) -> Option<(&'static str, PathBuf)> {
     let t = app.cfg.themes_dir().join(project);
     let p = app.cfg.plugins_dir().join(project);
-    if p.join("plugin.json").is_file() || (p.is_dir() && crate::plugins::read_manifest(&p).is_some()) {
-        Some(("plugin", p))
-    } else if t.join("style.css").is_file() {
-        Some(("theme", t))
-    } else {
-        None
+    let plugin = (p.join("plugin.json").is_file() || (p.is_dir() && crate::plugins::read_manifest(&p).is_some())).then(|| ("plugin", p));
+    let theme = t.join("style.css").is_file().then(|| ("theme", t));
+    // A workspace project is compared with the installed one of its own kind (a theme and a
+    // plugin may share a name).
+    match project_dir(app, project).ok().filter(|d| d.is_dir()).map(|d| project_kind(&d)) {
+        Some("theme") => theme,
+        Some(_) => plugin,
+        None => plugin.or(theme),
     }
 }
 
@@ -528,47 +584,67 @@ pub fn installed_version(kind: &str, dir: &Path) -> String {
 
 const ORIGIN: &str = ".rp-origin.json";
 
-/// Copy an installed theme or plugin into the workspace as a project of the same name (all its
-/// files except private ones, which stay where they are and are kept on install). `replace`
-/// starts the project over from the installed version.
+/// Copy an installed theme or plugin into the workspace as a project of the same name (the files
+/// an agent may see; the rest stay where they are and are kept on install). `replace` starts the
+/// project over from the installed version.
 pub fn copy_installed(app: &App, project: &str, replace: bool) -> Result<String, String> {
     let dest = project_dir(app, project)?;
     let (kind, src) = installed(app, project).ok_or_else(|| format!("No installed theme or plugin “{project}”."))?;
+    let files = walk_visible(&src, MAX_PROJECT_FILES).map_err(|e| format!("“{project}” has {e} an agent works on, too many for the workspace."))?;
+    let bytes: u64 = files.iter().filter_map(|f| std::fs::metadata(src.join(f)).ok()).map(|m| m.len()).sum();
+    if bytes > MAX_PROJECT_BYTES {
+        return Err(format!("“{project}” is too big for the workspace ({} MB).", bytes >> 20));
+    }
     if dest.exists() {
         if !replace {
             return Err(format!("The workspace already has “{project}”. Pass replace: true to start it over from the installed version (its workspace changes are lost)."));
         }
         std::fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
     }
-    let files = walk_all(&src, MAX_PROJECT_FILES + 1);
-    if files.len() > MAX_PROJECT_FILES {
-        return Err(format!("“{project}” has more than {MAX_PROJECT_FILES} files, too many for the workspace."));
-    }
-    let mut kept = Vec::new();
     for rel in &files {
-        if is_private_file(rel) {
-            kept.push(rel.clone());
-            continue;
-        }
         let to = dest.join(rel);
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         std::fs::copy(src.join(rel), &to).map_err(|e| format!("{rel}: {e}"))?;
     }
+    let kept = private_entries(&src);
     let version = installed_version(kind, &src);
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-    write_origin(&dest, kind, &version, &file_hashes(&src), &[])?;
-    let mut msg = format!("Copied the installed {kind} “{project}”{} into the workspace ({} files).", if version.is_empty() { String::new() } else { format!(" {version}") }, files.len() - kept.len());
+    write_origin(&dest, kind, &version, &file_hashes(&src).unwrap_or_default(), &[])?;
+    let mut msg = format!("Copied the installed {kind} “{project}”{} into the workspace ({} files).", if version.is_empty() { String::new() } else { format!(" {version}") }, files.len());
     if !kept.is_empty() {
-        msg.push_str(&format!(" {} settings or private files stay with the installed copy and are kept when you install: {}.", kept.len(), kept.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
+        msg.push_str(&format!(" {} settings, data or dependency entries stay with the installed copy and are kept when you install: {}.", kept.len(), kept.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
     }
     Ok(msg)
 }
 
-/// Fingerprints of a folder's files the agent works on (private files left out).
-pub fn file_hashes(dir: &Path) -> std::collections::BTreeMap<String, String> {
-    walk_all(dir, 20_000).into_iter().filter(|rel| !is_private_file(rel)).filter_map(|rel| std::fs::read(dir.join(&rel)).ok().map(|d| (rel, crate::util::sha256_hex(&d)))).collect()
+/// Fingerprints of the files an agent may see (None when there are too many to compare). A file
+/// whose size and time haven't changed isn't read again.
+pub fn file_hashes(dir: &Path) -> Option<std::collections::BTreeMap<String, String>> {
+    static SEEN: std::sync::LazyLock<parking_lot::Mutex<HashMap<PathBuf, (std::time::SystemTime, u64, String)>>> = std::sync::LazyLock::new(Default::default);
+    let files = walk_visible(dir, 5000).ok()?;
+    let mut out = std::collections::BTreeMap::new();
+    for rel in files {
+        let p = dir.join(&rel);
+        let Ok(m) = std::fs::metadata(&p) else { continue };
+        let (t, len) = (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len());
+        if let Some((st, sl, h)) = SEEN.lock().get(&p) {
+            if *st == t && *sl == len {
+                out.insert(rel, h.clone());
+                continue;
+            }
+        }
+        let Ok(data) = std::fs::read(&p) else { continue };
+        let h = crate::util::sha256_hex(&data);
+        let mut seen = SEEN.lock();
+        if seen.len() > 50_000 {
+            seen.clear();
+        }
+        seen.insert(p, (t, len, h.clone()));
+        out.insert(rel, h);
+    }
+    Some(out)
 }
 
 /// What a workspace project was copied from (or last installed as): the installed version and
@@ -605,15 +681,19 @@ pub fn sync(app: &App, project: &str) -> Option<String> {
     let dest = project_dir(app, project).ok()?;
     let (kind, src) = installed(app, project)?;
     let Some(origin) = read_origin(&dest) else {
-        // Made before copies were recorded: say where it differs, without guessing who changed what.
-        let (live, ws) = (file_hashes(&src), file_hashes(&dest));
+        // Made before copies were recorded: from now on the installed version is the base, and
+        // where the two differ is said once (no guessing which side changed).
+        let (live, ws) = (file_hashes(&src)?, file_hashes(&dest)?);
+        let _ = write_origin(&dest, kind, &installed_version(kind, &src), &live, &[]);
         let differ: Vec<&String> = live.keys().chain(ws.keys()).collect::<std::collections::BTreeSet<_>>().into_iter().filter(|f| live.get(*f) != ws.get(*f)).collect();
-        return (!differ.is_empty()).then(|| format!("Note: the workspace copy of “{project}” differs from the installed one in {} (no record of which side changed). If the owner edited the installed version, start over with create_project from_installed and replace: true.", differ.iter().take(10).map(|f| f.as_str()).collect::<Vec<_>>().join(", ")));
+        return (!differ.is_empty()).then(|| format!("Note: the workspace copy of “{project}” differs from the installed one in {} (there's no record of which side changed). If those differences are the owner's edits to the installed version, bring them in (read_installed_file, then write_file) before proposing an install.", differ.iter().take(10).map(|f| f.as_str()).collect::<Vec<_>>().join(", ")));
     };
-    let mut base: std::collections::BTreeMap<String, String> = serde_json::from_value(origin["files"].clone()).unwrap_or_default();
-    let mut conflicts: Vec<String> = serde_json::from_value(origin["conflicts"].clone()).unwrap_or_default();
-    let live = file_hashes(&src);
-    let ws = file_hashes(&dest);
+    // Names from the record are checked like any path an agent gives.
+    let mut base: std::collections::BTreeMap<String, String> = serde_json::from_value::<std::collections::BTreeMap<String, String>>(origin["files"].clone()).unwrap_or_default().into_iter().filter(|(k, _)| clean_rel(k).is_ok() && agent_visible(k)).collect();
+    let mut conflicts: Vec<String> = serde_json::from_value::<Vec<String>>(origin["conflicts"].clone()).unwrap_or_default().into_iter().filter(|k| clean_rel(k).is_ok()).collect();
+    let (Some(live), Some(ws)) = (file_hashes(&src), file_hashes(&dest)) else {
+        return Some(format!("Note: “{project}” has too many files to compare the workspace copy with the installed one."));
+    };
     let (mut pulled, mut new_conflicts) = (Vec::new(), Vec::new());
     let names: std::collections::BTreeSet<String> = base.keys().chain(live.keys()).cloned().collect();
     for rel in names {
@@ -670,6 +750,7 @@ pub fn resolved(app: &App, project: &str, rel: &str) {
     let Some(mut origin) = read_origin(&dest) else { return };
     let Some(list) = origin["conflicts"].as_array_mut() else { return };
     let before = list.len();
+    let rel = rel.trim().trim_start_matches("./");
     list.retain(|c| c.as_str() != Some(rel));
     if list.len() != before {
         let _ = std::fs::write(dest.join(ORIGIN), serde_json::to_string_pretty(&origin).unwrap_or_default());
@@ -687,41 +768,59 @@ pub fn stale(app: &App, project: &str) -> Option<String> {
         return Some(format!("Not merged yet: {} changed both on the installed “{project}” and in the workspace copy.", conflicts.join(", ")));
     }
     let base: std::collections::BTreeMap<String, String> = serde_json::from_value(origin["files"].clone()).unwrap_or_default();
-    (file_hashes(&src) != base).then(|| format!("The installed “{project}” changed since the workspace copy was last brought up to date."))
+    (file_hashes(&src).is_some_and(|h| h != base)).then(|| format!("The installed “{project}” changed since the workspace copy was last brought up to date."))
 }
 
-/// Move an installed folder's private files aside (into `aside`) before it is replaced.
-pub fn keep_private(installed_dir: &Path, aside: &Path) -> usize {
-    let mut n = 0;
-    for rel in walk_all(installed_dir, 200_000) {
-        if !is_private_file(&rel) || rel == ".rp-ai" {
-            continue;
-        }
-        let to = aside.join(&rel);
-        if let Some(parent) = to.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if std::fs::rename(installed_dir.join(&rel), &to).is_ok() {
-            n += 1;
+/// Move an installed folder's private files and folders aside (into `aside`) before it is
+/// replaced. All or nothing: if one can't be moved, the ones moved go back and it's an error, so
+/// the installed folder is never removed with its settings still in it.
+pub fn keep_private(installed_dir: &Path, aside: &Path) -> Result<usize, String> {
+    let entries = private_entries(installed_dir);
+    let mut moved = Vec::new();
+    for rel in &entries {
+        let rel = rel.trim_end_matches('/');
+        let to = aside.join(rel);
+        let res = to.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::rename(installed_dir.join(rel), &to));
+        match res {
+            Ok(_) => moved.push(rel.to_string()),
+            Err(e) => {
+                for m in &moved {
+                    let _ = std::fs::rename(aside.join(m), installed_dir.join(m));
+                }
+                return Err(format!("Couldn't set aside {rel} to keep it ({e}); nothing was changed."));
+            }
         }
     }
-    n
+    Ok(moved.len())
 }
 
-/// Put private files moved aside back into the new folder (only ones the new copy doesn't have),
-/// then remove the folder they waited in.
-pub fn restore_private(dir: &Path, aside: &Path) {
-    for rel in walk_all(aside, 200_000) {
+/// Put what was set aside back into the new folder (the installed settings win over a file of the
+/// same name in the new copy). The aside folder is removed only once it is empty.
+pub fn restore_private(dir: &Path, aside: &Path) -> Result<(), String> {
+    if !aside.is_dir() {
+        return Ok(());
+    }
+    let mut failed = Vec::new();
+    // Top-level entries of the aside folder mirror the installed paths: walk it like the original.
+    for rel in private_entries(aside).into_iter().chain(walk_visible(aside, 100_000).unwrap_or_default()) {
+        let rel = rel.trim_end_matches('/').to_string();
         let to = dir.join(&rel);
-        if to.exists() {
-            continue;
+        if to.is_dir() {
+            let _ = std::fs::remove_dir_all(&to);
+        } else if to.exists() {
+            let _ = std::fs::remove_file(&to);
         }
-        if let Some(parent) = to.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        let ok = to.parent().map(std::fs::create_dir_all).transpose().is_ok() && std::fs::rename(aside.join(&rel), &to).is_ok();
+        if !ok {
+            failed.push(rel);
         }
-        let _ = std::fs::rename(aside.join(&rel), &to);
     }
-    let _ = std::fs::remove_dir_all(aside);
+    if failed.is_empty() {
+        let _ = std::fs::remove_dir_all(aside);
+        Ok(())
+    } else {
+        Err(format!("Couldn't put back {} (still kept in {}).", failed.join(", "), aside.display()))
+    }
 }
 
 /// Remove a workspace project (the owner's choice; never while a change for it waits).

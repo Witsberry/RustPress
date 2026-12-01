@@ -322,6 +322,7 @@ fn templates_stamp(dirs: &[PathBuf]) -> std::time::SystemTime {
 /// Drop every compiled template (after a theme is installed, edited or deleted).
 pub fn flush_templates() {
     ENVS.lock().clear();
+    MENTIONS.lock().clear();
     crate::pagecache::content_changed_by("theme switched");
 }
 
@@ -366,13 +367,15 @@ fn env_key(app: &App) -> Vec<PathBuf> {
 
 /// Whether any template the site renders with mentions `word` (a context variable): data no
 /// template reads isn't worth building. Checked again when the templates change.
+static MENTIONS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<(Vec<PathBuf>, String), (std::time::SystemTime, bool)>>> = std::sync::LazyLock::new(Default::default);
+
 pub fn templates_mention(app: &App, word: &str) -> bool {
-    static SEEN: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<(Vec<PathBuf>, String), (std::time::SystemTime, bool)>>> = std::sync::LazyLock::new(Default::default);
+    let seen_cache = &*MENTIONS;
     let key = env_key(app);
     let _ = cached_env(key.clone());
     let Some(stamp) = ENVS.lock().get(&key).map(|c| c.stamp) else { return true };
     let k = (key, word.to_string());
-    if let Some((s, found)) = SEEN.lock().get(&k) {
+    if let Some((s, found)) = seen_cache.lock().get(&k) {
         if *s == stamp {
             return *found;
         }
@@ -399,7 +402,7 @@ pub fn templates_mention(app: &App, word: &str) -> bool {
     }
     let mut budget = 5000;
     let found = k.0.iter().any(|d| walk(d, 0, word, &mut budget));
-    let mut seen = SEEN.lock();
+    let mut seen = seen_cache.lock();
     if seen.len() > 256 {
         seen.clear();
     }

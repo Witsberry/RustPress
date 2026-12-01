@@ -285,7 +285,7 @@ function usageView(u){{const tot=Math.max(1,u.input+u.cached+u.output);const pct
 // already shown is never added again.
 let polling=false,again=false;
 async function poll(){{if(!cur)return;if(polling){{again=true;return;}}polling=true;again=false;clearTimeout(timer);const id=cur;try{{const c=await api('conversations/'+id+'?after='+seq);if(id!==cur)throw 0;c.events=(c.events||[]).filter(e=>e.seq>seq);live=true;if(running&&!c.running)ping('Agent finished',(c.title||'')+' — '+((c.events||[]).filter(e=>e.kind==='assistant').map(e=>e.text).pop()||'Done.'));(c.events||[]).forEach(e=>{{if(e.kind==='assistant'){{const dr=$('rp-log').querySelector('.draft');if(dr)dr.remove();}}render(e);seq=Math.max(seq,e.seq);}});showDraft(c.running?c.draft:'');setRunning(c.running,c.activity);waiting(c.waiting);markRead();if(wasRunning&&!c.running)usage();wasRunning=c.running;if(!c.running&&c.status!=='running')loadList();}}catch(err){{}}finally{{polling=false;}}if(again||id!==cur){{again=false;poll();return;}}timer=setTimeout(poll,running?500:6000);}}
-async function open(id){{cur=id;seq=0;readSent=0;live=false;$('rp-log').innerHTML='';const c=await api('conversations/'+id);$('rp-title').innerHTML=(c.parent&&c.parent_title?'<a href="#" data-open="'+esc(c.parent)+'" style="font-weight:400;color:#646970;text-decoration:none">'+esc(c.parent_title)+'</a> <span style="color:#a7aaad">›</span> ':'')+esc(String(c.title||'').replace(/^↳\s*/,''));$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;$('rp-tokens').hidden=true;usage();history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{render(e);seq=Math.max(seq,e.seq);}});first=(c.events&&c.events[0])?c.events[0].seq:0;moreBtn(c.more);toBottom();waiting(c.waiting);setRunning(c.running);markRead();loadList();poll();}}
+async function open(id){{cur=id;seq=0;readSent=0;live=false;clearTimeout(timer);$('rp-log').innerHTML='';const c=await api('conversations/'+id);if(id!==cur)return;$('rp-title').innerHTML=(c.parent&&c.parent_title?'<a href="#" data-open="'+esc(c.parent)+'" style="font-weight:400;color:#646970;text-decoration:none">'+esc(c.parent_title)+'</a> <span style="color:#a7aaad">›</span> ':'')+esc(String(c.title||'').replace(/^↳\s*/,''));$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;$('rp-tokens').hidden=true;usage();history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{if(e.seq<=seq)return;render(e);seq=Math.max(seq,e.seq);}});first=(c.events&&c.events[0])?c.events[0].seq:0;moreBtn(c.more);toBottom();waiting(c.waiting);setRunning(c.running);markRead();loadList();poll();}}
 // Long chats open at their latest turns, scrolled to the bottom; earlier ones load on request
 // above what's on screen, without moving it.
 // Something waiting for the owner (a question, changes to approve) stays in sight above the
@@ -1290,14 +1290,14 @@ pub fn workspace_screen(s: &Screen) -> Resp {
         };
         let pending = changes::pending_for_project(app, name);
         let refresh = if live.is_some() && !pending {
-            format!("<form method=\"post\" style=\"display:inline\" onsubmit=\"return confirm('Start “{n}” over from the installed version? Its workspace changes are lost.')\">{nonce}<input type=\"hidden\" name=\"do\" value=\"refresh\"><input type=\"hidden\" name=\"project\" value=\"{n}\"><button class=\"button\">Start over from installed</button></form> ", n = esc_attr(name))
+            format!("<form method=\"post\" style=\"display:inline\" data-confirm=\"Start “{n}” over from the installed version? Its workspace changes are lost.\" onsubmit=\"return confirm(this.dataset.confirm)\">{nonce}<input type=\"hidden\" name=\"do\" value=\"refresh\"><input type=\"hidden\" name=\"project\" value=\"{n}\"><button class=\"button\">Start over from installed</button></form> ", n = esc_attr(name))
         } else {
             String::new()
         };
         let delete = if pending {
             "<span class=\"description\">Change waiting for approval</span>".to_string()
         } else {
-            format!("<form method=\"post\" style=\"display:inline\" onsubmit=\"return confirm('Delete “{n}” from the workspace? This can\\'t be undone. The installed copy isn\\'t touched.')\">{nonce}<input type=\"hidden\" name=\"do\" value=\"delete\"><input type=\"hidden\" name=\"project\" value=\"{n}\"><button class=\"button button-link-delete\">Delete</button></form>", n = esc_attr(name))
+            format!("<form method=\"post\" style=\"display:inline\" data-confirm=\"Delete “{n}” from the workspace? This can't be undone. The installed copy isn't touched.\" onsubmit=\"return confirm(this.dataset.confirm)\">{nonce}<input type=\"hidden\" name=\"do\" value=\"delete\"><input type=\"hidden\" name=\"project\" value=\"{n}\"><button class=\"button button-link-delete\">Delete</button></form>", n = esc_attr(name))
         };
         rows.push_str(&format!(
             "<tr><td><b>{}</b><br><small>{}</small></td><td>{}</td><td>{} files, {}</td><td>{}</td><td>{refresh}{delete}</td></tr>",

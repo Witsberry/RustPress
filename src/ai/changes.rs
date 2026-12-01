@@ -122,6 +122,9 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
                 c["warning"] = json!(format!("This REPLACES the existing {pkind} “{project}”, which was not made by an agent. A snapshot is kept for rollback."));
             }
             let _ = workspace::sync(app, project);
+            if target.exists() {
+                c["live_hashes"] = json!(workspace::file_hashes(&target));
+            }
             if let Some(w) = workspace::stale(app, project) {
                 let prev = c["warning"].as_str().map(|w| format!("{w} ")).unwrap_or_default();
                 c["warning"] = json!(format!("{prev}{w} Installing this copy undoes those installed changes; ask the agent to merge them first unless that's what you want."));
@@ -257,6 +260,10 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
             let kind = c["project_kind"].as_str().unwrap_or_else(|| workspace::project_kind(&src)).to_string();
             let kind = kind.as_str();
             let target = target_dir(app, kind, project);
+            // Edits to the installed copy after the proposal would be undone without anyone seeing.
+            if target.exists() && !c["live_hashes"].is_null() && c["live_hashes"] != json!(workspace::file_hashes(&target)) {
+                return Err(format!("The installed “{project}” was changed after this was proposed, so installing it would undo those changes. Ask the agent to bring them into its copy and propose again."));
+            }
             let mut undo = json!({"kind": kind, "target": target, "existed": target.exists(),
                 "prev_theme": app.opt("stylesheet"), "plugin_was_active": app.plugins.is_active(project)});
             if target.exists() {
@@ -266,19 +273,25 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
                 copy_tree(&target, &snapshot_dir(app, id))?;
             }
             // Settings, credentials, data and installed dependencies the agent's copy never had
-            // stay: moved aside, then back into the new folder.
+            // stay: moved aside (all or nothing), then back into the new folder. What an earlier
+            // attempt left aside goes back first and is never thrown away.
             let aside = payload_dir(app, &format!("{id}-kept"));
-            let _ = std::fs::remove_dir_all(&aside);
+            if aside.is_dir() && target.exists() {
+                workspace::restore_private(&target, &aside)?;
+            }
             if target.exists() {
-                workspace::keep_private(&target, &aside);
-                std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+                workspace::keep_private(&target, &aside)?;
+                if let Err(e) = std::fs::remove_dir_all(&target) {
+                    let _ = workspace::restore_private(&target, &aside);
+                    return Err(e.to_string());
+                }
             }
             copy_tree(&src, &target)?;
-            workspace::restore_private(&target, &aside);
+            workspace::restore_private(&target, &aside)?;
             // The workspace copy now matches what's installed: later edits to either are told apart.
             if let Ok(ws) = workspace::project_dir(app, project) {
                 if ws.is_dir() {
-                    let _ = workspace::write_origin(&ws, kind, &workspace::installed_version(kind, &target), &workspace::file_hashes(&target), &[]);
+                    let _ = workspace::write_origin(&ws, kind, &workspace::installed_version(kind, &target), &workspace::file_hashes(&target).unwrap_or_default(), &[]);
                 }
             }
             crate::themes::flush_templates();
@@ -539,17 +552,30 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
                 let prev = if prev == project && undo["existed"] != json!(true) { crate::themes::DEFAULT_THEME } else { prev };
                 let _ = crate::themes::switch(app, prev);
             }
-            let aside = payload_dir(app, &format!("{id}-kept"));
-            let _ = std::fs::remove_dir_all(&aside);
+            // The current settings and data win over the snapshot's older ones.
+            let aside = payload_dir(app, &format!("{id}-kept-rollback"));
+            if aside.is_dir() && target.exists() {
+                workspace::restore_private(&target, &aside)?;
+            }
             if target.exists() {
                 if undo["existed"] == json!(true) {
-                    workspace::keep_private(&target, &aside);
+                    workspace::keep_private(&target, &aside)?;
                 }
-                std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+                if let Err(e) = std::fs::remove_dir_all(&target) {
+                    let _ = workspace::restore_private(&target, &aside);
+                    return Err(e.to_string());
+                }
             }
             if undo["existed"] == json!(true) {
                 copy_tree(&snapshot_dir(app, id), &target)?;
-                workspace::restore_private(&target, &aside);
+                workspace::restore_private(&target, &aside)?;
+                // The agent's copy isn't replaced by the rolled-back files: its differences now
+                // count as its own changes.
+                if let Ok(ws) = workspace::project_dir(app, project) {
+                    if ws.is_dir() {
+                        let _ = workspace::write_origin(&ws, kind, &workspace::installed_version(kind, &target), &workspace::file_hashes(&target).unwrap_or_default(), &[]);
+                    }
+                }
                 if kind == "plugin" && undo["plugin_was_active"] == json!(true) {
                     let _ = app.plugins.activate(app, project);
                 }
@@ -718,7 +744,8 @@ pub fn line_diff(old: &str, new: &str) -> String {
 
 /// What installing `new` over `old` changes, file by file.
 pub fn dir_diff(old: &Path, new: &Path) -> String {
-    let olds = if old.exists() { workspace::walk(old, 5000) } else { vec![] };
+    // Settings, data and dependencies of the installed copy are kept on install: not "removed".
+    let olds: Vec<(String, u64)> = if old.exists() { workspace::walk(old, 5000).into_iter().filter(|(rel, _)| workspace::agent_visible(rel)).collect() } else { vec![] };
     let news = workspace::walk(new, 5000);
     let mut out = String::new();
     // Every file and every line is shown; a proposal too big to show in full is refused instead.

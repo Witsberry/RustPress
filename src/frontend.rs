@@ -627,7 +627,7 @@ pub fn add_post_data(app: &App, cards: &mut [Value], where_: &str) {
 }
 
 fn sidebar(app: &App) -> Value {
-    let (recent, _) = app.query_posts(&PostQuery { per_page: 5, ..Default::default() });
+    let (recent, _) = app.query_posts(&PostQuery { per_page: 5, light: true, ..Default::default() });
     let (cats, _) = app.get_terms("category", &TermQuery { hide_empty: true, ..Default::default() });
     let (comments, _) = app.query_comments(&CommentQuery { status: "approve".into(), limit: 5, ..Default::default() });
     let months: Vec<(String, i64)> = app
@@ -990,11 +990,13 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     c.insert("is".into(), is);
     c.insert("show_sidebar".into(), json!(hooks::filter_bool(app, "show_sidebar", show_sidebar, &[])));
     // The built-in sidebar costs several queries: only for themes whose templates use it.
-    if show_sidebar && crate::themes::templates_mention(app, "sidebar") {
-        c.insert("sidebar".into(), sidebar(app));
-        // Widgets chosen in Appearance › Widgets replace the built-in sidebar.
+    if show_sidebar {
+        // Widgets chosen in Appearance › Widgets replace the built-in sidebar, which is only
+        // built for themes whose templates use it.
         if crate::widgets::is_configured(app, "sidebar-1") {
             c.insert("sidebar_html".into(), json!(crate::widgets::render(app, "sidebar-1")));
+        } else if !c.contains_key("sidebar") && crate::themes::templates_mention(app, "sidebar") {
+            c.insert("sidebar".into(), sidebar(app));
         }
     }
     c.entry("search_query").or_insert(json!(""));

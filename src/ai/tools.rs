@@ -799,18 +799,11 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             if name == "list_installed_files" {
                 Ok(workspace::walk(&dir, 1000).iter().map(|(f, n)| format!("{f} ({n} bytes)")).collect::<Vec<_>>().join("\n"))
             } else {
-                // Code and templates only: settings and credential files other plugins keep
-                // in their folders stay private.
+                // Code, templates and assets only: settings, credentials and data other plugins
+                // keep in their folders stay private (the same rule as workspace copies).
                 let path = a_str(args, "path");
-                let file = path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
-                let ext = file.rsplit('.').next().unwrap_or("");
-                let code = ["php", "js", "mjs", "cjs", "ts", "css", "scss", "html", "htm", "twig", "py", "rs", "rb", "go", "wat", "svg", "md"].contains(&ext)
-                    || ["plugin.json", "theme.json", "package.json", "composer.json", "block.json", "theme-options.json"].contains(&file.as_str());
-                // Name parts like keys.php, api-key.js, auth.js, config.php, .env (not keyframes.css).
-                let secretish = regex::Regex::new(r"(^|[-_.])(keys?|api[-_]?keys?|secrets?|credentials?|passwords?|passwd|tokens?|auth|config|private|env)([-_.]|$)").unwrap().is_match(&file);
-                let private = !code || secretish;
-                if private {
-                    return Err(format!("“{path}” looks like a settings or credentials file; agents can read installed code and templates, not other plugins' settings."));
+                if !workspace::agent_visible(&path) {
+                    return Err(format!("“{path}” looks like a settings, credentials or data file; agents can read installed code and templates, not other plugins' settings."));
                 }
                 read_part(&dir, &path, args, 200_000)
             }

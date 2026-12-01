@@ -444,7 +444,7 @@ fn listed(app: &App) -> Vec<(String, Vec<crate::posts::Post>)> {
         if !pt.public {
             continue;
         }
-        let (posts, _) = app.query_posts(&crate::posts::PostQuery { post_type: vec![t.clone()], per_page: if t == "page" { 300 } else { 100 }, orderby: if t == "page" { "menu_order".into() } else { "date".into() }, order: if t == "page" { "ASC".into() } else { "DESC".into() }, ..Default::default() });
+        let (posts, _) = app.query_posts(&crate::posts::PostQuery { post_type: vec![t.clone()], per_page: if t == "page" { 300 } else { 100 }, orderby: if t == "page" { "menu_order".into() } else { "date".into() }, order: if t == "page" { "ASC".into() } else { "DESC".into() }, light: true, ..Default::default() });
         let gated = app.hooks.has("rp_ai_readable");
         let posts: Vec<_> = posts.into_iter().filter(|p| readable(app, p) && (!gated || crate::hooks::filter_bool(app, "rp_ai_readable", true, &[json!(p.id), json!(p.post_type)]))).collect();
         // One call per type, not per page: `rp_llms_posts` (ids, post type) returns the ids to list.
