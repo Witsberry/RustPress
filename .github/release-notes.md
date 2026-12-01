@@ -1,56 +1,76 @@
-## What's new in 0.1.9
+## What's new in 0.1.10
 
-**Agents and MCP apps can run the site day to day.** New tools read and propose changes to:
-- settings: general, writing, reading, discussion and media, plus every plugin settings page
-  made with `addSettingsPage`;
-- theme options;
-- menus and menu locations;
-- categories, tags and other taxonomies;
-- comment moderation (approve, hold, spam, trash).
+**Pages with plugins are much faster.** The shop we measured served its home page in 869 ms with 863
+database queries. It now takes about 33 ms with about 80 queries, and the HTML is the same. Plugins
+don't need to change.
+- **Sandboxed JavaScript plugins** keep loaded copies ready (up to 4 each, renewed after 100 calls)
+  and load them ahead of time, so a call costs about a fifth of what it did. A copy that already
+  has the request's details isn't sent them again.
+- **Each call's time limit is wall-clock time, not work done.** Heavy but honest work is no longer
+  cut short, and an endless loop still stops.
+- **Each object's meta is loaded once per request.** Post lists load their posts' meta, featured
+  images and terms together, and term lookups are remembered.
+- **Lists of links cost one plugin call, not one per link.** That covers `post_link`, `term_link`
+  and friends.
+- **PHP, Python and Node plugins call the core over one kept-open connection.** They share the
+  request's cache with the page, and the SDKs keep each object's meta for the rest of a call.
+  40 meta reads in PHP went from about 40 ms to 6 ms.
+- **The first page after a restart is about three times faster.**
 
-Every change is a proposal you approve, checked like the admin screen checks it, and can be
-rolled back. The site address, admin email, registration, roles, permalinks and secret-looking
-plugin fields stay yours alone.
+**Fixed: a plugin's callbacks could run more than once.** When a plugin added two callbacks to
+one hook, each ran twice. Callbacks now run once each, in priority order with other plugins'
+callbacks.
 
-**Plugins built by agents come with AI tools.** `check_project` flags a plugin with screens,
-content types, routes or tables but no AI tool, so the site's agents and MCP apps can use what
-it does. A settings page needs no tool: agents use it through `get_settings` and
-`propose_settings`.
+**Addresses**
+- Plugin content types and taxonomies keep the address base the plugin asked for, such as
+  `/product/…` ([#5](https://github.com/Witsberry/RustPress/issues/5)). The owner can change it
+  under **Settings › Permalinks**, and old addresses redirect.
+- Plugins can move a group of addresses without a call per link, with
+  `rp.addLinkRewrite('/old/', '/new/')`. Links are rewritten, the new addresses answer, and the
+  old ones redirect.
+- `?product=slug` and other plugin query variables open the item.
+- On Settings › Permalinks, choosing a structure fills in Custom, so you can adjust it from there.
 
-**Long chats stay fast.**
-- A chat opens at its latest turns, scrolled to the bottom, like ChatGPT. "Load earlier messages"
-  brings older turns in above, without moving what you're reading.
-- Each chat is stored as a folder of small files: a header, the model's messages, and the
-  transcript in append-only chunks. Writing a reply or adding a step no longer rewrites the whole
-  chat, and opening or refreshing one reads only what it shows. Older chats convert by themselves
-  the first time they change.
-- The chat list, the AI menu badge and the changes count no longer re-read every chat and change
-  on each admin page.
-- Large tool results from earlier turns are shortened when sent to the model (the chat keeps
-  them in full), on top of the existing compaction of long chats, to save tokens.
+**Agents and MCP apps**
+- **time_request** measures a page or route. It reports the time, the queries and the plugin
+  calls, names the busiest plugins, and warns when a page makes many of them.
+- **get_plugin_scopes and propose_plugin_scope** show and change where each plugin runs, so you
+  can ask an agent whether a plugin is needed on a page.
+- **Building plugins:**
+  - Agents pick a plugin language the server can run.
+  - When another language would be clearly better, they ask you to install it, and offer the
+    alternative if you'd rather not.
+  - They aim for the fewest plugin calls and queries, and time what they build.
+  - `check_project` flags queries in loops, a filter called per link, and plugins without AI tools.
+- `site_overview` lists the languages installed on the server.
+- The Plugins screen warns about plugins that start a program on every call.
+- Chat: one open question at a time, with a bar at the bottom for what's waiting on you. Claude
+  Code and Gemini CLI agents search the web with their own tool.
 
-**File editors check your code as you type.** PHP, JavaScript, JSON, Python and theme templates
-are checked shortly after each change: the error shows in the status bar with its line marked, and
-Save waits until it's fixed. The code area now scrolls (long files were cut off), and its
-scrollbars match the dark editor.
+**Plugins**
+- **`request().post`:** plugins get a submitted form's fields (or its JSON body) on their own
+  pages, routes, admin pages and AJAX calls. Sign-in passwords and the core's own forms are never
+  passed to them.
+- **Secure random numbers in the sandbox:** `crypto.getRandomValues`, `wp.randomBytes()` and
+  `wp.randomToken()` ([#3](https://github.com/Witsberry/RustPress/issues/3)).
+- **Theme previews** give plugins the previewed page's path and query variables
+  ([#4](https://github.com/Witsberry/RustPress/issues/4)).
+- **Python SDK:** calls to the core work again. The SDK's `http()` hid the module it needed.
+- **Server-Timing** shows database, plugin and app time. `RP_LOG_PLUGIN_CALLS=1` logs every plugin
+  call with its cost.
 
-**The toolbar no longer covers your site.** Signed-in users' toolbar sits above the page. Headers
-a theme pins to the top move below it, and themes can use
-`top: var(--wp-admin--admin-bar--height, 0px)`.
+**Security**
+A review of all the speed work found and fixed these:
+- Address maps that could send pages into an endless redirect.
+- A request's cache that could outlive the request.
+- A cached read that could miss a write made at the same moment.
+- Work a sandboxed plugin left unfinished that could run during the next visitor's call.
+- A plugin whose copies couldn't be kept was reloaded in a loop.
+- The Python SDK could repeat a call that had timed out.
 
-**Fixes**
-- Theme Options: Save could stay on "Saving…" forever and store nothing, when a hidden field
-  held an address like `/cart` ([#2](https://github.com/Witsberry/RustPress/issues/2)).
-  Addresses like that are accepted now, a save that fails says so, and it gives up after 30
-  seconds with a message.
-- AI › Changes: approve, reject and roll back update the page in place, without reloading.
-  Changes that can't be undone (running a plugin's or an outside service's tool) no longer show
-  a Roll back button.
-- `rp serve` picks up plugins turned on or off from the command line (`rp plugin activate`)
-  within seconds, without a restart.
-
-0.1.8 made `rp update` switch every site and report each one, and fixed several security issues.
-See the [0.1.8 release](https://github.com/Witsberry/RustPress/releases/tag/v0.1.8).
+0.1.9 brought agent and MCP tools for settings, menus, terms and comments, faster long chats, and
+code checks in the file editors. See the
+[0.1.9 release](https://github.com/Witsberry/RustPress/releases/tag/v0.1.9).
 
 ## Download
 
