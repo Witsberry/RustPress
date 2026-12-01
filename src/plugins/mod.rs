@@ -30,6 +30,19 @@ fn log_calls() -> bool {
     *ON.get_or_init(|| std::env::var_os("RP_LOG_PLUGIN_CALLS").is_some_and(|v| v == "1"))
 }
 
+/// Plugins whose SDK can't answer `filter_batch` (older ones): called per value instead.
+static NO_BATCH: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+
+pub fn batch_supported(slug: &str) -> bool {
+    !NO_BATCH.read().contains(slug)
+}
+
+pub fn batch_unsupported(slug: &str) {
+    if !NO_BATCH.read().contains(slug) {
+        NO_BATCH.write().insert(slug.to_string());
+    }
+}
+
 /// Plugin calls of the current request so far, and their total time; resets the count.
 pub fn take_call_breakdown() -> Vec<(String, u32, std::time::Duration)> {
     CALL_BY_PLUGIN.with(|m| std::mem::take(&mut *m.borrow_mut())).into_iter().map(|(k, (n, t))| (k, n, t)).collect()

@@ -3314,6 +3314,22 @@ function __wprs_handle( $req ) {
 			}
 			return array( 'result' => $value );
 
+		case 'filter_batch':
+			// The same filter over many values in one call (the links of a list).
+			$out = array();
+			foreach ( (array) ( $args[0] ?? array() ) as $a ) {
+				$a     = (array) $a;
+				$value = $a[0] ?? null;
+				foreach ( __wprs_sorted( $hook ) as $h ) {
+					if ( 'filter' !== $h['type'] || ( isset( $req['priority'] ) && (int) $h['priority'] !== (int) $req['priority'] ) ) {
+						continue;
+					}
+					$value = call_user_func_array( $h['cb'], array_slice( array_merge( array( $value ), array_slice( $a, 1 ) ), 0, max( 1, $h['args'] ) ) );
+				}
+				$out[] = $value;
+			}
+			return array( 'result' => $out );
+
 		case 'action':
 			// admin-ajax.php: the request's fields are $_POST / $_REQUEST, like WordPress.
 			if ( 0 === strpos( $hook, 'wp_ajax_' ) && is_array( $args[0] ?? null ) ) {

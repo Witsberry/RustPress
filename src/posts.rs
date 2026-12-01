@@ -151,6 +151,15 @@ impl Default for PostQuery {
 
 pub const STATUSES: &[(&str, &str)] = &[("publish", "Published"), ("future", "Scheduled"), ("draft", "Draft"), ("pending", "Pending"), ("private", "Private"), ("trash", "Trash")];
 
+/// The filter a post type's links go through.
+fn link_hook(post_type: &str) -> &'static str {
+    match post_type {
+        "post" => "post_link",
+        "page" => "page_link",
+        _ => "post_type_link",
+    }
+}
+
 impl App {
     pub fn get_post(&self, id: i64) -> Option<Post> {
         if id <= 0 {
@@ -340,6 +349,7 @@ impl App {
             self.db.prime_meta(crate::db::MetaType::Post, &posts.iter().map(|p| p.id).collect::<Vec<_>>());
         }
         crate::reqcache::put_posts(&posts);
+        crate::reqcache::remember_post_list(posts.iter().map(|p| p.id).collect());
         // Their featured images (attachments are posts too), in one query with their meta.
         if posts.len() > 1 && posts.iter().any(|p| p.post_type != "attachment") {
             let thumbs: Vec<i64> = posts.iter().filter_map(|p| self.db.get_meta(crate::db::MetaType::Post, p.id, "_thumbnail_id")).filter_map(|v| v.trim().parse::<i64>().ok()).filter(|id| *id > 0).collect();
@@ -683,15 +693,37 @@ impl App {
     /// get_permalink(), with the `post_link` / `page_link` / `post_type_link` filters.
     pub fn permalink(&self, p: &Post) -> String {
         let link = crate::permalinks::map_link(self, &self.permalink_raw(p));
-        let hook = match p.post_type.as_str() {
-            "post" => "post_link",
-            "page" => "page_link",
-            _ => "post_type_link",
-        };
+        let hook = link_hook(&p.post_type);
         if !self.hooks.has(hook) {
             return link;
         }
-        hooks::filter_str(self, hook, &link, &[json!({"id": p.id, "type": p.post_type, "slug": p.name, "status": p.status, "parent": p.parent})])
+        if let Some(done) = crate::reqcache::link('p', p.id) {
+            return done;
+        }
+        // A plugin filters links: for a post from a list, filter the whole list's links in one
+        // call per plugin and keep them for the request.
+        let plugin_filters = self.hooks.handlers(hook).iter().any(|h| matches!(h.callback, hooks::Callback::Plugin(_)));
+        if plugin_filters {
+            if let Some(ids) = crate::reqcache::post_list_of(p.id) {
+                let posts: Vec<Post> = ids.iter().filter_map(|id| if *id == p.id { Some(p.clone()) } else { self.get_post(*id) }).filter(|x| link_hook(&x.post_type) == hook).collect();
+                let items: Vec<(Value, Vec<Value>)> = posts.iter().map(|x| (json!(crate::permalinks::map_link(self, &self.permalink_raw(x))), vec![json!({"id": x.id, "type": x.post_type, "slug": x.name, "status": x.status, "parent": x.parent})])).collect();
+                let outs = hooks::apply_filters_batch(self, hook, items);
+                for (x, v) in posts.iter().zip(outs) {
+                    let s = match v {
+                        Value::String(s) => s,
+                        Value::Null => String::new(),
+                        other => other.to_string(),
+                    };
+                    crate::reqcache::put_link('p', x.id, s);
+                }
+                if let Some(done) = crate::reqcache::link('p', p.id) {
+                    return done;
+                }
+            }
+        }
+        let out = hooks::filter_str(self, hook, &link, &[json!({"id": p.id, "type": p.post_type, "slug": p.name, "status": p.status, "parent": p.parent})]);
+        crate::reqcache::put_link('p', p.id, out.clone());
+        out
     }
 
     fn permalink_raw(&self, p: &Post) -> String {

@@ -49,6 +49,8 @@ pub fn core_fired(hook: &str) -> bool {
 pub enum HookKind {
     Filter,
     Action,
+    /// A filter over many values in one call (`args[0]` is a list of argument lists).
+    FilterBatch,
 }
 
 impl HookKind {
@@ -56,6 +58,7 @@ impl HookKind {
         match self {
             HookKind::Filter => "filter",
             HookKind::Action => "action",
+            HookKind::FilterBatch => "filter_batch",
         }
     }
 }
@@ -174,6 +177,71 @@ pub fn apply_filters_except(app: &App, hook: &str, value: Value, extra: &[Value]
         }
     }
     value
+}
+
+/// apply_filters() for many values at once (the links of a list of posts): each plugin handler is
+/// called once for all of them (`filter_batch`), core handlers per value. A plugin that can't
+/// answer a batch (an older SDK) is called per value, as before.
+pub fn apply_filters_batch(app: &App, hook: &str, items: Vec<(Value, Vec<Value>)>) -> Vec<Value> {
+    let handlers = app.hooks.handlers(hook);
+    let mut values: Vec<Value> = items.iter().map(|(v, _)| v.clone()).collect();
+    if handlers.is_empty() || items.is_empty() {
+        return values;
+    }
+    let safe = crate::safe_mode::active();
+    for h in handlers {
+        let args_for = |i: usize, v: &Value| -> Vec<Value> {
+            let mut a = Vec::with_capacity(1 + items[i].1.len());
+            a.push(v.clone());
+            a.extend(items[i].1.iter().take(h.accepted_args.saturating_sub(1)).cloned());
+            a
+        };
+        match &h.callback {
+            Callback::Native(f) => {
+                for i in 0..values.len() {
+                    let out = f(app, &args_for(i, &values[i]));
+                    values[i] = out;
+                }
+            }
+            Callback::Plugin(slug) => {
+                if safe || !crate::plugins::scope::allows(app, slug) {
+                    continue;
+                }
+                let batch: Vec<Value> = (0..values.len()).map(|i| Value::Array(args_for(i, &values[i]))).collect();
+                let outs = if crate::plugins::batch_supported(slug) {
+                    match app.plugins.call_hook_at(app, slug, HookKind::FilterBatch, hook, h.priority, &[Value::Array(batch)]) {
+                        Ok(reply) => reply.result.and_then(|r| r.as_array().cloned()).filter(|r| r.len() == values.len()),
+                        Err(_) => None,
+                    }
+                } else {
+                    None
+                };
+                match outs {
+                    Some(outs) => {
+                        for (i, out) in outs.into_iter().enumerate() {
+                            if !out.is_null() {
+                                values[i] = out;
+                            }
+                        }
+                    }
+                    None => {
+                        crate::plugins::batch_unsupported(slug);
+                        for i in 0..values.len() {
+                            match app.plugins.call_hook_at(app, slug, HookKind::Filter, hook, h.priority, &args_for(i, &values[i])) {
+                                Ok(reply) => {
+                                    if let Some(v) = reply.result.filter(|v| !v.is_null()) {
+                                        values[i] = v;
+                                    }
+                                }
+                                Err(e) => app.log(&format!("plugin {slug} failed on filter {hook}: {e}")),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    values
 }
 
 /// Filter a string value.

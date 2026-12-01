@@ -98,6 +98,11 @@ thread_local! {
     static META: RefCell<HashMap<(u8, i64), std::sync::Arc<Vec<(String, String)>>>> = RefCell::new(HashMap::new());
     /// Term lookups (by id, slug, taxonomy…), by their query and parameters.
     static TERM_QUERIES: RefCell<HashMap<String, Vec<Term>>> = RefCell::new(HashMap::new());
+    /// Lists of posts and terms loaded this request (newest last), so a filter over their links
+    /// can run once for the whole list; and the filtered links.
+    static POST_LISTS: RefCell<Vec<Vec<i64>>> = const { RefCell::new(Vec::new()) };
+    static TERM_LISTS: RefCell<Vec<Vec<(i64, String)>>> = const { RefCell::new(Vec::new()) };
+    static LINKS: RefCell<HashMap<(char, i64), String>> = RefCell::new(HashMap::new());
 }
 
 pub fn begin() {
@@ -124,6 +129,67 @@ fn clear_local() {
     VALUES.with(|c| c.borrow_mut().clear());
     META.with(|c| c.borrow_mut().clear());
     TERM_QUERIES.with(|c| c.borrow_mut().clear());
+    POST_LISTS.with(|c| c.borrow_mut().clear());
+    TERM_LISTS.with(|c| c.borrow_mut().clear());
+    LINKS.with(|c| c.borrow_mut().clear());
+}
+
+pub fn remember_post_list(ids: Vec<i64>) {
+    if active() && ids.len() > 1 {
+        POST_LISTS.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.len() >= 100 {
+                l.remove(0);
+            }
+            l.push(ids);
+        });
+    }
+}
+
+pub fn remember_term_list(ids: Vec<(i64, String)>) {
+    if active() && ids.len() > 1 {
+        TERM_LISTS.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.len() >= 100 {
+                l.remove(0);
+            }
+            l.push(ids);
+        });
+    }
+}
+
+/// The newest list holding this post (or term), if any.
+pub fn post_list_of(id: i64) -> Option<Vec<i64>> {
+    if !active() {
+        return None;
+    }
+    POST_LISTS.with(|l| l.borrow().iter().rev().find(|v| v.contains(&id)).cloned())
+}
+
+pub fn term_list_of(id: i64) -> Option<Vec<(i64, String)>> {
+    if !active() {
+        return None;
+    }
+    TERM_LISTS.with(|l| l.borrow().iter().rev().find(|v| v.iter().any(|(t, _)| *t == id)).cloned())
+}
+
+/// A filtered link ('p' post, 't' term) worked out earlier this request.
+pub fn link(kind: char, id: i64) -> Option<String> {
+    if !active() {
+        return None;
+    }
+    LINKS.with(|c| c.borrow().get(&(kind, id)).cloned())
+}
+
+pub fn put_link(kind: char, id: i64, url: String) {
+    if active() {
+        LINKS.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() < 50_000 {
+                c.insert((kind, id), url);
+            }
+        });
+    }
 }
 
 /// All meta of one object, loaded once per request (None outside a request: no cache).

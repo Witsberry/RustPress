@@ -145,6 +145,17 @@ module.exports = function createPlugin() {
         for (const f of sorted('filter')) value = await f.cb(...[value, ...args.slice(1)].slice(0, Math.max(1, f.acceptedArgs)));
         return { result: value };
       }
+      // The same filter over many values in one call (the links of a list): args[0] is a list
+      // of argument lists; the answer is the list of results.
+      case 'filter_batch': {
+        const out = [];
+        for (const a of Array.isArray(args[0]) ? args[0] : []) {
+          let value = a[0];
+          for (const f of sorted('filter')) value = await f.cb(...[value, ...a.slice(1)].slice(0, Math.max(1, f.acceptedArgs)));
+          out.push(value);
+        }
+        return { result: out };
+      }
       case 'action': {
         let output = '';
         for (const f of sorted('action')) {

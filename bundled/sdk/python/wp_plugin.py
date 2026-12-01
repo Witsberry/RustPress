@@ -726,6 +726,16 @@ def _handle(req):
             if f["type"] == "filter":
                 value = f["cb"](*([value] + args[1:])[: max(1, f["args"])])
         return {"result": value}
+    if kind == "filter_batch":
+        # The same filter over many values in one call (the links of a list).
+        results = []
+        for a in (args[0] if args and isinstance(args[0], list) else []):
+            value = a[0] if a else None
+            for f in hs:
+                if f["type"] == "filter":
+                    value = f["cb"](*([value] + list(a[1:]))[: max(1, f["args"])])
+            results.append(value)
+        return {"result": results}
     if kind == "action":
         out = ""
         for f in hs:
