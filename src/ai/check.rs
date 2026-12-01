@@ -218,6 +218,9 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             findings.extend(entities(rel, &ext, &text));
         }
         findings.extend(ui_rules(rel, &ext, &text));
+        if kind == "plugin" || kind == "theme" {
+            findings.extend(query_in_loop(rel, &ext, &text));
+        }
         // OWASP A01: every REST route needs a deliberate permission check.
         let route_calls = text.matches("register_rest_route(").count() + text.matches("registerRestRoute(").count();
         let checks = text.matches("permission_callback").count();
@@ -362,6 +365,64 @@ fn ui_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
     out
 }
 
+/// Database and host calls inside a loop or per-item callback: one round trip per item, on every
+/// view (the N+1 problem). JavaScript and PHP; a heuristic, so it names the line and the fix.
+fn query_in_loop(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
+    static LOOP: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"\b(for|foreach|while)\s*\(|\.(map|forEach|flatMap|filter|reduce|some|every|find)\s*\(|\barray_map\s*\(").unwrap());
+    static CALL: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"\b(getPostMeta|get_post_meta|getOption|get_option|queryPosts|get_posts|WP_Query|getTerms|get_terms|get_the_terms|wp_get_post_terms|getTermMeta|get_term_meta|getUserMeta|get_user_meta|get_userdata|getPost|get_post|rp_db_select|rp_db_get|wp_remote_get|wp_remote_post|wp_remote_request)\s*\(|\b(db|rp\.db|wp\.db)\.(select|get|count)\s*\(|\$wpdb->get_\w+\s*\(|\b(wp|rp)\.(http|rest)\s*\(").unwrap()
+    });
+    if !["js", "mjs", "php"].contains(&ext) {
+        return Vec::new();
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    for m in LOOP.find_iter(text) {
+        // The loop's body: from the loop to the end of its first block, or to the end of the line.
+        let start = m.end();
+        let line_end = text[start..].find('\n').map(|i| start + i).unwrap_or(text.len());
+        let brace = text[start..line_end].find('{').map(|i| start + i);
+        let end = match brace {
+            Some(b) => {
+                let mut depth = 0i32;
+                let mut e = text.len();
+                for (i, c) in bytes.iter().enumerate().skip(b) {
+                    match c {
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                e = i;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                e
+            }
+            None => line_end,
+        };
+        let body = &text[start..end.min(start + 20_000)];
+        if let Some(c) = body.lines().filter(|l| !l.trim_start().starts_with("//") && !l.trim_start().starts_with('*') && !l.trim_start().starts_with('#')).find_map(|l| CALL.find(l).map(|c| c.as_str().to_string())) {
+            let line = text[..m.start()].lines().count().max(1);
+            if out.iter().any(|f: &Finding| f.line == line) {
+                continue;
+            }
+            out.push(Finding {
+                severity: "medium",
+                file: rel.to_string(),
+                line,
+                message: format!("`{}` runs inside a loop: one database or host call per item. Load them in one call before the loop (queryPosts with metaKeys, an `in` list, one read of the option) or cache them (data-access skill).", c.trim_end_matches('(').trim()),
+            });
+            if out.len() >= 8 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// A plugin with screens, content types, routes or tables of its own but no AI tool.
 fn ai_tools_missing(text: &str) -> Option<Finding> {
     let features = ["addMenuPage(", "addSubmenuPage(", "add_menu_page(", "add_submenu_page(", "registerPostType(", "register_post_type(", "registerRestRoute(", "register_rest_route(", "db.createTable(", "createTable(", "rp_create_table(", "create_table(", ".admin_page("];
@@ -391,6 +452,16 @@ mod tests {
         assert_eq!(super::ui_rules("a.php", "php", "add_menu_page( 'T', 'M', 'manage_options', 'shop', 'cb', 'dashicons-admin-generic', 56 );").len(), 1);
         assert_eq!(super::ui_rules("t.html", "html", r#"<form><button type="submit">Go</button></form>"#).len(), 1);
         assert!(super::ui_rules("t.html", "html", r#"<button type="submit" class="btn btn-primary">Go</button>"#).is_empty());
+    }
+
+    #[test]
+    fn finds_calls_in_loops() {
+        let js = "for (const p of posts) {\n  const price = await wp.getPostMeta(p.id, 'price');\n}\nconst ids = posts.map((p) => p.id);\nconst x = items.map((i) => wp.getOption('a_' + i));";
+        let f = super::query_in_loop("a.js", "js", js);
+        assert_eq!(f.iter().map(|f| f.line).collect::<Vec<_>>(), vec![1, 5]);
+        let php = "foreach ( $posts as $p ) {\n\t$price = get_post_meta( $p->ID, 'price', true );\n}\n$all = get_posts( $args );";
+        assert_eq!(super::query_in_loop("a.php", "php", php).len(), 1);
+        assert!(super::query_in_loop("a.js", "js", "const posts = await wp.queryPosts({}, { metaKeys: ['price'] });\nfor (const p of posts) total += p.meta.price;").is_empty());
     }
 
     #[test]

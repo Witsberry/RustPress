@@ -105,7 +105,7 @@ pub fn all() -> Vec<Tool> {
 }
 
 /// Read-only tools the “review” ability (Security Reviewer, QA Tester) gets.
-const REVIEW_TOOLS: &[&str] = &["list_projects", "list_files", "read_file", "check_project", "list_installed_files", "read_installed_file", "list_imports", "list_import_files", "read_import_file", "preview_theme", "screenshot_preview"];
+const REVIEW_TOOLS: &[&str] = &["list_projects", "list_files", "read_file", "check_project", "list_installed_files", "read_installed_file", "list_imports", "list_import_files", "read_import_file", "preview_theme", "screenshot_preview", "time_request", "read_logs"];
 
 fn allowed(t: &Tool, abilities: &[String]) -> bool {
     t.ability == "*" || abilities.iter().any(|a| a == t.ability) || (abilities.iter().any(|a| a == "review") && REVIEW_TOOLS.contains(&t.name))

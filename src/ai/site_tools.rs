@@ -670,6 +670,7 @@ fn time_request(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> 
     let mut lines = Vec::new();
     let mut times = Vec::new();
     let mut most_queries = 0u32;
+    let mut most_calls = 0u32;
     let (mut status, mut size, mut ctype, mut location) = (0u16, 0usize, String::new(), String::new());
     for i in 0..runs {
         let mut h = std::collections::HashMap::new();
@@ -684,6 +685,7 @@ fn time_request(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> 
         let (pcalls, ptime) = crate::plugins::take_call_stats();
         times.push(ms);
         most_queries = most_queries.max(queries);
+        most_calls = most_calls.max(pcalls);
         status = resp.status;
         size = resp.body.len();
         ctype = resp.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.clone()).unwrap_or_default();
@@ -697,6 +699,9 @@ fn time_request(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> 
     let mut out = format!("GET {path} → {status} {ctype}, {} KB{}\n{}\nmedian {median:.0} ms", size / 1024, if location.is_empty() { String::new() } else { format!(", redirects to {location}") }, lines.join("\n"));
     if most_queries > 30 {
         out.push_str(&format!("\nMany queries ({most_queries}): usually one query per item in a list; load them in one query (or prime the cache) instead."));
+    }
+    if most_calls > 50 {
+        out.push_str(&format!("\nMany plugin calls ({most_calls}): plugins hooked into every page or once per item. Give each plugin a scope (plugin.json) for the pages it serves, and hook lists once, not per item."));
     }
     if median > 200.0 {
         out.push_str("\nSlow: find the cause (a query per item instead of one query, a missing index, work done on every request, an outside call without a timeout or cache, plugins hooked into every page when they only need some: declare a scope) and fix it, then time it again.");

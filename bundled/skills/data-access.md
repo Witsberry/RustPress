@@ -46,6 +46,31 @@ a field returned that the visitor shouldn't see is a breach. Both are review fai
   (`wp_schedule_single_event`), not into a visitor's request.
 - Expect thousands of rows: test with realistic volumes, not three.
 
+## No call per item (the most common slowdown)
+Every database or host call costs a round trip; in a loop it costs one per item, on every view.
+- Never call these inside a loop, `.map()`, `.forEach()` or per-item callback: `getPostMeta`,
+  `get_post_meta`, `getOption`, `get_option`, `queryPosts`, `get_posts`, `new WP_Query`,
+  `db.select`, `rp_db_select`, `$wpdb->get_*`, `getTerms`, `get_the_terms`, `wp.http`, REST calls.
+- Instead, one call for the list, with what each item needs:
+  - posts with their fields: `queryPosts(args, { metaKeys: ['price', 'sku'] })` /
+    `get_posts()` then the core's meta cache (WordPress style: meta for a list is loaded together);
+  - related rows: `db.select('table', { id: { in: ids } })`, REST `include=` with `_fields=`;
+  - settings: read once at the start of the request (or keep in a per-request memo keyed by
+    `rp.request().id`), never per item;
+  - lookups that rarely change (page links, image addresses, exchange rates): the object cache.
+- `check_project` flags calls inside loops; fix each one or explain in AGENTS.md why it's bounded
+  (a loop over at most 3 fixed items).
+
+## Definition of done: measured, not assumed
+After the project is installed, `time_request` every page and REST route it adds or changes, and
+one normal page (a plugin hooked into every page costs there too). Uncached, as a visitor:
+- under **200 ms**, under **30 database queries**, and a plugin's own calls in single digits per
+  page (declare a `scope` when it's only needed on some pages);
+- anything over: find the cause (the list above first), fix, propose the update, time again;
+- report the numbers (before and after) to the owner. POST actions (add to cart, forms) can't be
+  timed with `time_request`: ask the owner for the `Server-Timing` numbers their browser shows, or
+  say plainly they weren't measured.
+
 ## Never leak data
 - Return and render only what the visitor is allowed to see and actually needs. Map rows to an
   explicit list of public fields; never echo a whole row, object or option.
