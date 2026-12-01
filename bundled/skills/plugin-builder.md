@@ -40,6 +40,9 @@ description: How to build RustPress plugins the right way, in any language: ask 
   handful of queries, uncached. Slower: find the cause (a query per item, a missing index, work on
   every request, outside calls without a timeout or cache), fix it, propose the update and time it
   again. Report the numbers to the owner.
+- **Globals are shared.** A plugin's top-level variables live on between calls and visitors (in
+  the sandbox and under Node): fine for caches keyed by something safe, never for one visitor's
+  data. Per-request memos key by `rp.request().id`.
 - **Few host calls per request.** Every option, query, cache or REST call from the plugin is a
   round trip to the core. Count them for the busiest actions (add to cart, a list page) and cut:
   - one query for a list (`queryPosts` with meta and tax queries), never one call per item; ask

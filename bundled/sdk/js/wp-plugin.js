@@ -8,7 +8,10 @@
 //
 // The same file also runs in the built-in sandbox (runtime "js": QuickJS inside WebAssembly, no
 // Node needed). There, host calls are synchronous and there is no require() beyond this SDK,
-// no process, no network and no files.
+// no process, no network and no files. As under Node, the plugin's code runs once and its
+// top-level variables live on between calls (a loaded copy serves up to 100 calls, then a
+// fresh one starts): use them for caches, never for one visitor's data (use the request's
+// context, cookies or the database for that).
 'use strict';
 
 // Secure randomness. Node has Web Crypto; in the sandbox, crypto.getRandomValues and

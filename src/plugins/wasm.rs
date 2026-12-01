@@ -79,16 +79,33 @@ pub fn engine() -> Engine {
 pub struct WasmPlugin {
     engine: Engine,
     module: Module,
-    /// JavaScript source handed to the QuickJS module before each call.
+    /// JavaScript source handed to the QuickJS module when an instance starts.
     js_source: Option<String>,
+    /// Warm JavaScript instances (SDK and plugin code already loaded), reused for a few calls.
+    warm: parking_lot::Mutex<Vec<Warm>>,
 }
+
+/// A started instance: its store, entry points and how often it has been used.
+struct Warm {
+    store: Store<HostState>,
+    alloc: wasmtime::TypedFunc<i32, i32>,
+    call: wasmtime::TypedFunc<(i32, i32), i64>,
+    memory: wasmtime::Memory,
+    calls: u32,
+}
+
+/// Warm JavaScript instances kept per plugin, the calls one may serve, and the memory after
+/// which it is dropped: short-lived, so a plugin's globals never live long or grow far.
+const WARM_KEPT: usize = 4;
+const WARM_CALLS: u32 = 100;
+const WARM_MEMORY: usize = 32 << 20;
 
 /// QuickJS compiled to WebAssembly, for `"runtime": "js"` plugins.
 const JS_RUNTIME: &[u8] = include_bytes!("../../bundled/js-runtime.wasm");
 /// The compiled QuickJS module (compiling takes a moment, so it's done once per engine).
 static JS_MODULE: parking_lot::Mutex<Option<(Engine, Module)>> = parking_lot::Mutex::new(None);
 
-/// The most memory one call may use (a fresh instance per call, so nothing builds up between calls).
+/// The most memory one instance may use (warm instances are dropped long before this).
 const MEMORY_LIMIT: usize = 64 << 20;
 
 struct HostState {
@@ -108,7 +125,7 @@ impl WasmPlugin {
                 return Err(format!("WebAssembly plugin must export `{export}`"));
             }
         }
-        Ok(WasmPlugin { engine: engine.clone(), module, js_source: None })
+        Ok(WasmPlugin { engine: engine.clone(), module, js_source: None, warm: Default::default() })
     }
 
     /// A JavaScript plugin: its source runs inside the embedded QuickJS module.
@@ -125,12 +142,11 @@ impl WasmPlugin {
                 }
             }
         };
-        Ok(WasmPlugin { engine: engine.clone(), module, js_source: Some(source) })
+        Ok(WasmPlugin { engine: engine.clone(), module, js_source: Some(source), warm: Default::default() })
     }
 
-    pub fn call(&self, app: &App, slug: &str, request: &str) -> Result<String, String> {
-        // SAFETY: the pointer is only dereferenced inside host functions, which run during
-        // `wp_call` below, while `app` is borrowed by this function.
+    /// Start an instance: its host functions and, for JavaScript, the plugin's code.
+    fn start(&self, app: &App, slug: &str) -> Result<Warm, String> {
         let limits = wasmtime::StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT).instances(4).tables(16).build();
         let mut store = Store::new(&self.engine, HostState { limits, app: app as *const App as usize, slug: slug.to_string() });
         store.limiter(|s| &mut s.limits);
@@ -165,16 +181,46 @@ impl WasmPlugin {
             memory.write(&mut store, p as usize, src.as_bytes()).map_err(|e| e.to_string())?;
             init.call(&mut store, (p, src.len() as i32)).map_err(|e| trap_message(&e))?;
         }
-        let bytes = request.as_bytes();
-        let ptr = alloc.call(&mut store, bytes.len() as i32).map_err(|e| format!("wp_alloc: {e}"))?;
-        memory.write(&mut store, ptr as usize, bytes).map_err(|e| e.to_string())?;
-        let packed = call.call(&mut store, (ptr, bytes.len() as i32)).map_err(|e| trap_message(&e))?;
-        let (rptr, rlen) = ((packed >> 32) as u32 as usize, (packed & 0xffff_ffff) as u32 as usize);
-        let mut out = vec![0u8; rlen];
-        memory.read(&store, rptr, &mut out).map_err(|e| format!("reply out of bounds: {e}"))?;
-        String::from_utf8(out).map_err(|e| e.to_string())
+        Ok(Warm { store, alloc, call, memory, calls: 0 })
+    }
+
+    pub fn call(&self, app: &App, slug: &str, request: &str) -> Result<String, String> {
+        // JavaScript: a warm instance when there is one (the SDK and plugin code are loaded once).
+        // Other WebAssembly plugins start fresh each call, as before.
+        let reuse = self.js_source.is_some();
+        let mut w = match reuse.then(|| self.warm.lock().pop()).flatten() {
+            Some(w) => w,
+            None => self.start(app, slug)?,
+        };
+        // SAFETY: the pointer is only dereferenced inside host functions, which run during
+        // `wp_call` below, while `app` is borrowed by this function.
+        w.store.data_mut().app = app as *const App as usize;
+        w.store.data_mut().slug = slug.to_string();
+        w.store.set_fuel(FUEL_PER_CALL).map_err(|e| e.to_string())?;
+        let out = (|| -> Result<String, String> {
+            let bytes = request.as_bytes();
+            let ptr = w.alloc.call(&mut w.store, bytes.len() as i32).map_err(|e| format!("wp_alloc: {e}"))?;
+            w.memory.write(&mut w.store, ptr as usize, bytes).map_err(|e| e.to_string())?;
+            let packed = w.call.call(&mut w.store, (ptr, bytes.len() as i32)).map_err(|e| trap_message(&e))?;
+            let (rptr, rlen) = ((packed >> 32) as u32 as usize, (packed & 0xffff_ffff) as u32 as usize);
+            let mut out = vec![0u8; rlen];
+            w.memory.read(&w.store, rptr, &mut out).map_err(|e| format!("reply out of bounds: {e}"))?;
+            String::from_utf8(out).map_err(|e| e.to_string())
+        })();
+        // Back to the pool only after a clean call, while young and small; anything odd starts over.
+        w.calls += 1;
+        let clean = out.as_ref().is_ok_and(|s| !s.trim_start().starts_with("{\"error\""));
+        if reuse && clean && w.calls < WARM_CALLS && w.memory.data_size(&w.store) < WARM_MEMORY {
+            w.store.data_mut().app = 0;
+            let mut pool = self.warm.lock();
+            if pool.len() < WARM_KEPT {
+                pool.push(w);
+            }
+        }
+        out
     }
 }
+
 
 fn read_guest(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> wasmtime::Result<Vec<u8>> {
     let mem = match caller.get_export("memory") {

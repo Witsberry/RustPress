@@ -2,8 +2,10 @@
 //! exports `memory`, `wp_alloc`, `wp_init(ptr, len)` (the plugin's JavaScript) and
 //! `wp_call(ptr, len) -> ptr << 32 | len`; imports `wp.host_call` and `wp.log`.
 //!
-//! Each request runs in a fresh JavaScript runtime with a memory limit; the host also gives each
-//! call a fresh WebAssembly instance and a fuel limit, so nothing survives between calls.
+//! The JavaScript runtime (memory-limited) is set up once per WebAssembly instance: the SDK and
+//! the plugin's code run on the first call, later calls only run the request. The host reuses an
+//! instance for a limited number of calls (and drops it after any error), with a fuel limit per
+//! call, so a plugin's globals live like a Node plugin's: briefly, never per visitor.
 
 use rquickjs::{Context, Ctx, Function, Promise, Runtime, Value};
 use std::cell::RefCell;
@@ -20,6 +22,8 @@ const MEMORY_LIMIT: usize = 48 << 20;
 
 thread_local! {
     static SOURCE: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The runtime and context, once the SDK and the plugin's code have run.
+    static READY: RefCell<Option<(Runtime, Context)>> = const { RefCell::new(None) };
 }
 
 #[no_mangle]
@@ -84,13 +88,17 @@ pub extern "C" fn wp_call(ptr: i32, len: i32) -> i64 {
     give(run(&request).unwrap_or_else(error_reply))
 }
 
-fn run(request: &str) -> Result<String, String> {
+/// The runtime with the SDK and the plugin's code loaded (done on the first call).
+fn ready() -> Result<(Runtime, Context), String> {
+    if let Some(r) = READY.with(|r| r.borrow().clone()) {
+        return Ok(r);
+    }
     let rt = Runtime::new().map_err(|e| e.to_string())?;
     rt.set_memory_limit(MEMORY_LIMIT);
     rt.set_max_stack_size(512 * 1024);
     let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
     let source = SOURCE.with(|s| s.borrow().clone());
-    let out: Result<String, String> = ctx.with(|ctx| {
+    ctx.with(|ctx| -> Result<(), String> {
         let g = ctx.globals();
         g.set("__rp_host", Function::new(ctx.clone(), host).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         g.set("__rp_log", Function::new(ctx.clone(), host_log).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -105,6 +113,16 @@ fn run(request: &str) -> Result<String, String> {
         );
         ctx.eval::<(), _>(prelude).map_err(|e| exception(&ctx, e))?;
         ctx.eval::<(), _>(source).map_err(|e| exception(&ctx, e))?;
+        Ok(())
+    })?;
+    READY.with(|r| *r.borrow_mut() = Some((rt.clone(), ctx.clone())));
+    Ok((rt, ctx))
+}
+
+fn run(request: &str) -> Result<String, String> {
+    let (_rt, ctx) = ready()?;
+    ctx.with(|ctx| {
+        let g = ctx.globals();
         let handle: Value = g.get("__rp_handle").map_err(|e| e.to_string())?;
         let Some(handle) = handle.as_function() else {
             return Err("The plugin never called wp.run().".into());
@@ -114,6 +132,5 @@ fn run(request: &str) -> Result<String, String> {
         let value: Value = promise.finish().map_err(|e| exception(&ctx, e))?;
         let json = ctx.json_stringify(value).map_err(|e| exception(&ctx, e))?;
         Ok(json.and_then(|s| s.to_string().ok()).unwrap_or_else(|| "{}".into()))
-    });
-    out
+    })
 }

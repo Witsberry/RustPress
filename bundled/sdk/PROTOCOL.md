@@ -38,8 +38,10 @@ talks to every plugin with the same JSON messages; only the transport differs.
 * `js`: `"entry": "plugin.js"`, written with the JavaScript SDK exactly like a Node plugin
   (`const wp = require('rustpress')(); … wp.run();`). In the sandbox only the SDK can be
   required; `await wp.getOption()` and the other host calls work; there is no `fetch`, timers,
-  files or `process`. Each call starts fresh (keep data in options) with a time budget and 64 MB
-  of memory.
+  files or `process`. The plugin's code runs once per loaded copy; a copy serves up to 100 calls
+  (fewer after an error or when it grows past 32 MB), so top-level variables last briefly and are
+  shared between visitors: caches only, never one visitor's data. Each call has a time budget,
+  and a copy at most 64 MB of memory.
 
 A folder with a classic PHP plugin file (a `Plugin Name:` header comment) needs no manifest.
 
