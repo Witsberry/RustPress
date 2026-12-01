@@ -17,6 +17,27 @@ content types, routes or tables but no AI tool, so the site's agents and MCP app
 it does. A settings page needs no tool: agents use it through `get_settings` and
 `propose_settings`.
 
+**Long chats stay fast.**
+- A chat opens at its latest turns, scrolled to the bottom, like ChatGPT. "Load earlier messages"
+  brings older turns in above, without moving what you're reading.
+- Each chat is stored as a folder of small files: a header, the model's messages, and the
+  transcript in append-only chunks. Writing a reply or adding a step no longer rewrites the whole
+  chat, and opening or refreshing one reads only what it shows. Older chats convert by themselves
+  the first time they change.
+- The chat list, the AI menu badge and the changes count no longer re-read every chat and change
+  on each admin page.
+- Large tool results from earlier turns are shortened when sent to the model (the chat keeps
+  them in full), on top of the existing compaction of long chats, to save tokens.
+
+**File editors check your code as you type.** PHP, JavaScript, JSON, Python and theme templates
+are checked shortly after each change: the error shows in the status bar with its line marked, and
+Save waits until it's fixed. The code area now scrolls (long files were cut off), and its
+scrollbars match the dark editor.
+
+**The toolbar no longer covers your site.** Signed-in users' toolbar sits above the page. Headers
+a theme pins to the top move below it, and themes can use
+`top: var(--wp-admin--admin-bar--height, 0px)`.
+
 **Fixes**
 - Theme Options: Save could stay on "Saving…" forever and store nothing, when a hidden field
   held an address like `/cart` ([#2](https://github.com/Witsberry/RustPress/issues/2)).
