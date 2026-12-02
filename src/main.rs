@@ -1,6 +1,6 @@
 //! RustPress — WordPress core rebuilt in Rust.
 //!
-//!   rp serve    [--root DIR] [--listen 127.0.0.1:8080] [--safe-mode]
+//!   rp serve    [--root DIR] [--listen 127.0.0.1:8080 | --port 8080] [--safe-mode]
 //!   rp install  --url URL --title TITLE --user NAME --password PASS --email EMAIL [--no-sample] [--private]
 //!   rp export   OUT_DIR                     static HTML copy of the public site
 //!   rp plugin   list | activate SLUG | deactivate SLUG | export SLUG [FILE] | install FILE [--replace] [--activate]
@@ -17,6 +17,7 @@
 //!   rp cache    status | flush               the cache (memory, or Redis/Valkey/Memcached from cache_url)
 //!   rp db       schema [TABLE] | optimize [--revisions N] [--dry-run] | plugin-data SLUG [--remove] | leftovers
 //!   rp cgi      [--fcgi-listen ADDR]          run under a web server: FastCGI (mod_fcgid, LiteSpeed, nginx, Caddy) or CGI
+//!   rp node-setup --dir DIR                    a Node.js (Express) app that runs `rp serve` (hosts with Node apps)
 //!   rp cgi-setup --public DIR [--php]          write .htaccess and the start script for shared hosting
 //!                                              (--php: through PHP, where the host doesn't run CGI)
 //!   rp cleanup  [--dry-run]                  clear stale AI workspace files, old backups, trash (runs daily by itself)
@@ -84,6 +85,8 @@ mod headless;
 mod dbtools;
 mod cache;
 mod brand;
+mod threads;
+mod nodeapp;
 mod i18n;
 mod siteicon;
 mod fingerprint;
@@ -155,8 +158,14 @@ fn main() {
         Ok(c) => c,
         Err(e) => fail(&e.to_string()),
     };
-    // --listen, then $RP_LISTEN, then $PORT (container platforms: all interfaces), then the config.
+    // --listen, then --port (the config's address, this port), then $RP_LISTEN, then $PORT
+    // (container platforms: all interfaces), then the config.
+    let port_flag = flag(&args, "--port").map(|p| match p.parse::<u16>() {
+        Ok(n) => format!("{}:{n}", cfg.listen.rsplit_once(':').map(|(h, _)| h).unwrap_or("127.0.0.1")),
+        Err(_) => fail("--port takes a number, e.g. --port 3000"),
+    });
     let listen = flag(&args, "--listen")
+        .or(port_flag)
         .or_else(|| std::env::var("RP_LISTEN").ok().filter(|l| !l.is_empty()))
         .or_else(|| std::env::var("PORT").ok().filter(|p| p.parse::<u16>().is_ok()).map(|p| format!("0.0.0.0:{p}")))
         .unwrap_or_else(|| cfg.listen.clone());
@@ -212,6 +221,18 @@ fn main() {
                 Err(e) => fail(&e),
             }
         }
+        "node-setup" => {
+            let dir = flag(&args, "--dir").unwrap_or_else(|| fail("usage: rp node-setup --dir /path/to/app-folder [--root SITE]"));
+            match nodeapp::setup(&app, std::path::Path::new(&dir)) {
+                Ok(lines) => {
+                    for l in lines {
+                        println!("{l}");
+                    }
+                    println!("Next: deploy that folder as a Node.js (Express) app (entry server.js), or run `npm install && npm start` there. Details: HOSTING.md › Shared hosting › As a Node.js app.");
+                }
+                Err(e) => fail(&e),
+            }
+        }
         // Background work after a CGI response (started by `rp cgi`, detached).
         "cgi-tick" => cgi::background(&app),
         "ai-run" => {
@@ -232,11 +253,11 @@ fn main() {
             None => unreachable!(),
         },
         "serve" => {
-            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads(64).build().unwrap();
+            let rt = threads::runtime(std::env::var("RP_THREADS").ok().and_then(|v| v.parse().ok()).or(app.cfg.threads));
             ai::init(&app);
             headless::register(&app);
             cron::start(app.clone());
-            if let Err(e) = rt.block_on(server::serve(app.clone(), &listen, flag(&args, "--listen").is_some() || std::env::var_os("RP_LISTEN").is_some() || std::env::var_os("PORT").is_some())) {
+            if let Err(e) = rt.block_on(server::serve(app.clone(), &listen, flag(&args, "--listen").is_some() || flag(&args, "--port").is_some() || std::env::var_os("RP_LISTEN").is_some() || std::env::var_os("PORT").is_some())) {
                 fail(&format!("server error: {e}"));
             }
         }

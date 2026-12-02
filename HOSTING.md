@@ -361,7 +361,30 @@ keep running. RustPress runs there as `rp cgi`, started by the web server:
 
 `rp cgi` picks the right one by itself, and `rp cgi-setup` writes what's needed.
 
-### Steps
+### As a Node.js app (preferred where the host offers Node.js apps)
+
+Hosts with Node.js apps (Hostinger Business and Cloud, cPanel's "Setup Node.js App", Plesk) keep an
+app running for you. RustPress then runs as on a server: full speed, AI agents, realtime, plugins
+kept running.
+
+1. Make the app folder (on your computer or over SSH):
+   ```sh
+   rp node-setup --dir rustpress-app --root ~/rustpress-site
+   ```
+   It writes `package.json` (an Express app), `server.js` and `rp-install.js`. `--root` is where the
+   site lives (settings, database, uploads): keep it outside the app folder so redeploys keep it.
+   On the host the same can be set with the app's environment variable `RP_ROOT`.
+2. Deploy the folder as a Node.js app (Hostinger: Websites › Add website › Node.js app; framework
+   Express, entry `server.js`), from a Git repository or a zip. `npm install` downloads RustPress
+   for the server and checks it against the release key; `npm start` starts it. Or put `rp` in the
+   folder yourself.
+3. Open the site: the setup wizard starts.
+
+`server.js` starts `rp serve` on a private port, passes requests and WebSockets to it, and starts it
+again if it stops. On hosts that cap processes, RustPress starts fewer threads by itself (`threads`
+in `rp-config.toml` or `RP_THREADS` sets them).
+
+### Steps (CGI and FastCGI)
 
 1. **Check you have SSH** (hPanel › Advanced › SSH Access on Hostinger; "Terminal" in cPanel).
    Without SSH you can still upload the files with the file manager, but these steps are easiest

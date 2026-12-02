@@ -520,7 +520,7 @@ trait Conn: Read + Write + Send {}
 impl<T: Read + Write + Send> Conn for T {}
 
 fn workers() -> usize {
-    std::env::var("RP_FCGI_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get() * 4).unwrap_or(8)).clamp(2, 256)
+    crate::threads::fastcgi(std::env::var("RP_FCGI_THREADS").ok().and_then(|v| v.parse().ok()))
 }
 
 pub fn run_fastcgi(app: &AppRef, mode: Mode) -> Result<(), String> {

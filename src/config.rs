@@ -55,6 +55,10 @@ pub struct Config {
     /// A plugin service using more memory than this (MB) is restarted; 0 turns the watchdog off.
     #[serde(default = "default_plugin_memory")]
     pub plugin_memory_mb: u64,
+    /// Server worker threads (`rp serve`); default: by CPU count, fewer when the host limits
+    /// processes (shared hosting). RP_THREADS overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads: Option<usize>,
     /// Proxies whose X-Forwarded-For header is believed (the visitor's address). Default: this
     /// machine, for Caddy or nginx in front. Empty: never believe the header.
     #[serde(default = "default_proxies")]
@@ -155,6 +159,7 @@ impl Config {
                 log_max_lines: default_log_lines(),
                 trusted_proxies: default_proxies(),
                 plugin_memory_mb: default_plugin_memory(),
+                threads: None,
                 cache_url: String::new(),
                 root: root.to_path_buf(),
                 prefix_from_default: false,

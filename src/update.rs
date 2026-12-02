@@ -14,7 +14,7 @@ use std::time::Duration;
 const REPO: &str = "Witsberry/RustPress";
 /// The Ed25519 key releases are signed with (`SHA256SUMS.txt.sig` signs `SHA256SUMS.txt`). Only
 /// a release signed by its private key, kept outside the repository, can be installed.
-const SIGNING_KEY: &str = "8c05/Aw4CL+me/43nNtUT81r5vn4bZKnVhdZzab8nYc=";
+pub(crate) const SIGNING_KEY: &str = "8c05/Aw4CL+me/43nNtUT81r5vn4bZKnVhdZzab8nYc=";
 /// Where the last check is cached (for the admin badge).
 const OPTION: &str = "rp_update";
 
