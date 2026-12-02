@@ -64,6 +64,12 @@ jobs:
             rm -rf "$out" && mkdir "$out"
             bin="target/${target}/dist/rp"
             if [ "${{ runner.os }}" = "Windows" ]; then bin="$bin.exe"; fi
+            # Linux builds must be fully static (no glibc version requirement): shared hosts run old ones.
+            case "$target" in *linux*)
+              if ! file "$bin" | grep -q "statically linked\|static-pie linked" || strings "$bin" | grep -q "GLIBC_[0-9]"; then
+                echo "::error::$target build isn't fully static"; file "$bin"; exit 1
+              fi ;;
+            esac
             cp "$bin" README.md HOSTING.md "$out/"
             if [ "${{ runner.os }}" = "Windows" ]; then
               7z a "dist/$out.zip" "$out" >/dev/null
