@@ -31,7 +31,9 @@ lists each protection with the code and test behind it, and where protection end
 sign-in, uploads, plugins and AI agents led to fixes: zip bombs, a deeply nested import that
 could crash the server, guessing that could lock the owner out, REST checks for custom post
 types' own capabilities, a plugin reading a similarly named plugin's settings, sandboxed
-uploaded documents, and more. Tests, property tests and `cargo audit` now run on every push.
+uploaded documents, and more. Tests, property tests and `cargo audit` now run on every push;
+its first run led to updated zip, XML and SQLite libraries (RustSec advisories, none reachable
+the way RustPress used them, updated anyway).
 
 **Cache servers found for you.** Settings › Speed lists the Redis, Valkey and Memcached servers
 on this machine (their usual sockets, in the system or your home folder, and local ports) with

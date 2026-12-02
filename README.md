@@ -6,7 +6,7 @@
 <a href="https://github.com/Witsberry/RustPress/actions/workflows/ci.yml"><img src="https://github.com/Witsberry/RustPress/actions/workflows/ci.yml/badge.svg" alt="CI: tests and dependency audit"></a>
 <a href="https://github.com/Witsberry/RustPress/releases/latest"><img src="https://img.shields.io/github/v/release/Witsberry/RustPress?label=release" alt="Latest release"></a>
 <a href="SECURITY.md"><img src="https://img.shields.io/badge/security-model%20%26%20reporting-informational" alt="Security model"></a>
-<a href="Cargo.toml"><img src="https://img.shields.io/badge/license-GPL--2.0--or--later-blue" alt="License: GPL-2.0-or-later"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0--or--later-blue" alt="License: GPL-2.0-or-later"></a>
 </p>
 
 A publishing core written in Rust: posts and pages, a template hierarchy, hooks (actions and

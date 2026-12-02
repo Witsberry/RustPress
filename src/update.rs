@@ -148,7 +148,7 @@ fn download(r: &Release) -> Result<Vec<u8>, String> {
     let bin = if cfg!(windows) { "rp.exe" } else { "rp" };
     if name.ends_with(".zip") {
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(&data)).map_err(|e| e.to_string())?;
-        let entry = z.file_names().find(|n| n.rsplit('/').next() == Some(bin)).map(String::from).ok_or("The download has no program in it.")?;
+        let entry = z.file_names().filter_map(|n| n.ok().map(|n| n.to_string())).find(|n| n.rsplit('/').next() == Some(bin)).map(String::from).ok_or("The download has no program in it.")?;
         let mut out = Vec::new();
         z.by_name(&entry).map_err(|e| e.to_string())?.read_to_end(&mut out).map_err(|e| e.to_string())?;
         Ok(out)

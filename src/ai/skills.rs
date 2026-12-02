@@ -317,7 +317,7 @@ pub fn fetch_github(repo: &str, branch: &str, folder: &str, skill: &str) -> Resu
 pub fn from_bytes(name_hint: &str, data: &[u8]) -> Result<(String, String, String), String> {
     let text = if data.starts_with(b"PK\x03\x04") {
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
-        let names: Vec<String> = z.file_names().filter(|n| n.ends_with("SKILL.md") || n.ends_with("skill.md")).map(String::from).collect();
+        let names: Vec<String> = z.file_names().filter_map(|n| n.ok().map(|n| n.to_string())).filter(|n| n.ends_with("SKILL.md") || n.ends_with("skill.md")).map(String::from).collect();
         let n = names.iter().min_by_key(|n| n.len()).ok_or("No SKILL.md in the zip.")?.clone();
         let mut s = String::new();
         use std::io::Read;

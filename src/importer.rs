@@ -47,7 +47,7 @@ pub fn parse<R: BufRead>(input: R) -> Result<(Vec<Node>, String), String> {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().as_ref().to_string();
                 if name == "channel" {
                     in_channel = true;
                 } else if in_channel {
@@ -56,14 +56,14 @@ pub fn parse<R: BufRead>(input: R) -> Result<(Vec<Node>, String), String> {
                     if stack.len() >= 64 {
                         return Err("This is not a valid WordPress export file (elements nested too deeply).".into());
                     }
-                    let attrs = e.attributes().flatten().map(|a| (String::from_utf8_lossy(a.key.as_ref()).to_string(), a.unescape_value().map(|v| v.to_string()).unwrap_or_default())).collect();
+                    let attrs = e.attributes().flatten().map(|a| (a.key.as_ref().to_string(), a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(|v| v.to_string()).unwrap_or_default())).collect();
                     stack.push(Node { name, attrs, ..Default::default() });
                 }
             }
             Ok(Event::Empty(e)) => {
                 if in_channel {
-                    let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
-                    let attrs = e.attributes().flatten().map(|a| (String::from_utf8_lossy(a.key.as_ref()).to_string(), a.unescape_value().map(|v| v.to_string()).unwrap_or_default())).collect();
+                    let name = e.name().as_ref().to_string();
+                    let attrs = e.attributes().flatten().map(|a| (a.key.as_ref().to_string(), a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(|v| v.to_string()).unwrap_or_default())).collect();
                     let n = Node { name, attrs, ..Default::default() };
                     match stack.last_mut() {
                         Some(top) => top.children.push(n),
@@ -71,18 +71,38 @@ pub fn parse<R: BufRead>(input: R) -> Result<(Vec<Node>, String), String> {
                     }
                 }
             }
+            // Text comes in pieces: plain text, and each `&amp;` / `&#39;` reference on its own.
             Ok(Event::Text(t)) => {
                 if let Some(top) = stack.last_mut() {
-                    top.text.push_str(&t.unescape().map(|s| s.to_string()).unwrap_or_default());
+                    top.text.push_str(&t.into_inner());
+                }
+            }
+            Ok(Event::GeneralRef(r)) => {
+                if let Some(top) = stack.last_mut() {
+                    match r.resolve_char_ref() {
+                        Ok(Some(c)) => top.text.push(c),
+                        _ => {
+                            let name = r.into_inner();
+                            // Only XML's own entities: an export file declares no others.
+                            match quick_xml::escape::resolve_xml_entity(&name) {
+                                Some(v) => top.text.push_str(v),
+                                None => {
+                                    top.text.push('&');
+                                    top.text.push_str(&name);
+                                    top.text.push(';');
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Ok(Event::CData(c)) => {
                 if let Some(top) = stack.last_mut() {
-                    top.text.push_str(&String::from_utf8_lossy(&c.into_inner()));
+                    top.text.push_str(&c.into_inner());
                 }
             }
             Ok(Event::End(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().as_ref().to_string();
                 if name == "channel" {
                     in_channel = false;
                     continue;
@@ -547,6 +567,19 @@ mod tests {
         assert_eq!(item.raw("title"), "Hi & bye");
         assert_eq!(item.raw("content:encoded"), "<p>x</p>");
         assert_eq!(item.all("category").next().unwrap().attr("nicename"), "news");
+    }
+
+    #[test]
+    fn references_and_nesting() {
+        let xml = r#"<rss><channel><item><title>Men&#39;s &lt;b&gt; &#x2014; &amp;amp; &nbsp;x</title><category domain="category" nicename="a&amp;b">C</category></item></channel></rss>"#;
+        let (nodes, _) = super::parse(std::io::Cursor::new(xml)).unwrap();
+        let item = nodes.iter().find(|n| n.name == "item").unwrap();
+        // XML's own entities and numeric references are decoded; others are left as written.
+        assert_eq!(item.raw("title"), "Men's <b> \u{2014} &amp; &nbsp;x");
+        assert_eq!(item.all("category").next().unwrap().attr("nicename"), "a&b");
+        // Deeply nested input is refused instead of crashing the server.
+        let deep = format!("<rss><channel>{}{}</channel></rss>", "<a>".repeat(10_000), "</a>".repeat(10_000));
+        assert!(super::parse(std::io::Cursor::new(deep)).is_err());
     }
 }
 

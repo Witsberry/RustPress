@@ -85,7 +85,7 @@ pub fn unpack(data: &[u8], dest: &Path) -> Result<(PathBuf, Option<String>), Str
     for i in 0..zip.len() {
         let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
         let Some(rel) = f.enclosed_name().and_then(|p| clean_path(&p)) else {
-            return Err(format!("The archive contains an unsafe path: {}", f.name()));
+            return Err(format!("The archive contains an unsafe path: {}", f.name().unwrap_or_default()));
         };
         let name = rel.to_string_lossy().to_string();
         if name.starts_with("__MACOSX") || name.ends_with(".DS_Store") {

@@ -21,7 +21,7 @@ pub fn import(s: &Screen) -> Resp {
                 let data: Result<Vec<u8>, String> = if f.data.starts_with(b"PK\x03\x04") {
                     let mut z = zip::ZipArchive::new(std::io::Cursor::new(&f.data)).map_err(|e| e.to_string());
                     z.as_mut().map_err(|e| e.clone()).and_then(|z| {
-                        let names: Vec<String> = z.file_names().filter(|n| n.ends_with(".xml")).map(String::from).collect();
+                        let names: Vec<String> = z.file_names().filter_map(|n| n.ok().map(|n| n.to_string())).filter(|n| n.ends_with(".xml")).map(String::from).collect();
                         let n = names.first().ok_or("The zip has no .xml file in it.")?.clone();
                         let mut buf = Vec::new();
                         use std::io::Read;
