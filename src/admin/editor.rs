@@ -312,7 +312,8 @@ fn save(s: &Screen, id: i64) -> Resp {
         password: Some(if visibility == "password" { f.str("post_password") } else { String::new() }),
         date: Some(f.str("post_date")).filter(|d| !d.is_empty()),
         featured_media: if f.has("_thumbnail_id") { Some(f.i64("_thumbnail_id")) } else { None },
-        sticky: if pt.name == "post" { Some(f.has("sticky")) } else { None },
+        // Sticky is an editor's call, as in WordPress.
+        sticky: if pt.name == "post" && s.can(&format!("edit_others_{plural}")) { Some(f.has("sticky")) } else { None },
         ..Default::default()
     };
     if f.has("post_author") && s.can(&format!("edit_others_{plural}")) {

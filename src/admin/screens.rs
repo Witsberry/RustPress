@@ -539,7 +539,9 @@ pub fn user_new(s: &Screen) -> Resp {
         if !s.check("create-user") {
             return expired(app);
         }
-        let weak = crate::password::problem(&f.str("pass1"), &[&f.str("user_login"), &f.str("email")]);
+        let role = f.str("role");
+        let role_ok = app.role_names().iter().any(|(k, _)| *k == role) && (role == app.opt("default_role") || s.can("promote_users"));
+        let weak = if role_ok { crate::password::problem(&f.str("pass1"), &[&f.str("user_login"), &f.str("email")]) } else { Some("You can't give new users that role.".to_string()) };
         match weak.map(Err).unwrap_or_else(|| app.insert_user(&f.str("user_login"), &f.str("email"), &f.str("pass1"), &f.str("role"), "")) {
             Ok(id) => {
                 app.set_user_meta(id, "first_name", &f.str("first_name"));

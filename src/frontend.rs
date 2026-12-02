@@ -752,7 +752,8 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
             if p.post_type == "page" {
                 is["page"] = json!(true);
                 let tpl = app.post_meta(p.id, "_wp_page_template");
-                if !tpl.is_empty() && tpl != "default" {
+                // A template name, never a path (the meta is editable by anyone who can edit the page).
+                if !tpl.is_empty() && tpl != "default" && !tpl.contains("..") && !tpl.starts_with('/') && !tpl.contains(['\\', '\0', ':']) {
                     candidates.push(tpl.trim_end_matches(".html").to_string());
                 }
                 candidates.extend([format!("page-{}", p.name), format!("page-{}", p.id), "page".into()]);

@@ -468,7 +468,11 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     if rel.starts_with("uploads/") {
         // Uploaded files are content, never scripts that run in the site's origin (whatever
         // their type: html, xhtml, svg, xml…).
-        r = r.header("X-Content-Type-Options", "nosniff").header("Content-Security-Policy", "script-src 'none'; object-src 'none'; base-uri 'none'");
+        // Documents (html, xhtml, svg, xml) also open sandboxed: no forms, no top-level
+        // navigation, an opaque origin, so an uploaded page can't pose as the site.
+        let document = matches!(ext.as_str(), "html" | "htm" | "xhtml" | "xht" | "svg" | "xml" | "xsl");
+        let csp = if document { "sandbox; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" } else { "script-src 'none'; object-src 'none'; base-uri 'none'" };
+        r = r.header("X-Content-Type-Options", "nosniff").header("Content-Security-Policy", csp);
     }
     Some(r)
 }

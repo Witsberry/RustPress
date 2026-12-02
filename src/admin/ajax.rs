@@ -51,7 +51,11 @@ pub fn handle(app: &App, req: &Req) -> Resp {
                 return failure(403, "Sorry, you are not allowed to upload files.");
             }
             let Some(f) = req.files.first() else { return failure(400, "No file was uploaded.") };
-            match crate::media::upload(app, &f.filename, &f.data, None, req.post.i64("post_id")) {
+            let parent = req.post.i64("post_id");
+            if parent > 0 && !s.can_for("edit_post", parent) {
+                return failure(403, "Sorry, you are not allowed to attach files to this post.");
+            }
+            match crate::media::upload(app, &f.filename, &f.data, None, parent) {
                 Ok(id) => {
                     let a = app.get_post(id).unwrap_or_default();
                     let url = crate::media::attachment_url(app, &a);

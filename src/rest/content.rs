@@ -238,24 +238,25 @@ fn get_post(app: &App, r: &RestReq, id: Option<i64>, post_type: &str) -> Result 
 }
 
 fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result {
-    let is_page = post_type == "page";
+    // The type's own capabilities (edit_products for capability_type "product"), as the editor uses.
+    let plural = app.cap_plural(post_type);
     let existing = match id {
         Some(i) => Some(app.get_post(i).filter(|p| p.post_type == post_type).ok_or_else(|| err(404, "rest_post_invalid_id", "Invalid post ID."))?),
         None => None,
     };
     match &existing {
         Some(p) if !app.current_user_can_for("edit_post", p.id) => return Err(forbidden("Sorry, you are not allowed to edit this post.")),
-        None if !app.current_user_can(if is_page { "edit_pages" } else { "edit_posts" }) => return Err(forbidden("Sorry, you are not allowed to create posts as this user.")),
+        None if !app.current_user_can(&format!("edit_{plural}")) => return Err(forbidden("Sorry, you are not allowed to create posts as this user.")),
         _ => {}
     }
     let status = r.s("status");
     if let Some(s) = &status {
-        if (s == "publish" || s == "future" || s == "private") && !app.current_user_can(if is_page { "publish_pages" } else { "publish_posts" }) {
+        if (s == "publish" || s == "future" || s == "private") && !app.current_user_can(&format!("publish_{plural}")) {
             return Err(forbidden("Sorry, you are not allowed to publish posts in this post type."));
         }
     }
     if let Some(a) = r.i("author") {
-        if a != current_user_id() && !app.current_user_can(if is_page { "edit_others_pages" } else { "edit_others_posts" }) {
+        if a != current_user_id() && !app.current_user_can(&format!("edit_others_{plural}")) {
             return Err(forbidden("Sorry, you are not allowed to create posts as this user."));
         }
     }
@@ -276,7 +277,8 @@ fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result
         password: r.s("password"),
         date: r.s("date").or_else(|| r.s("date_gmt").and_then(|d| util::parse_mysql(&d)).map(|d| util::mysql(&(d + chrono::Duration::seconds((offset * 3600.0) as i64))))),
         featured_media: r.i("featured_media"),
-        sticky: r.b("sticky"),
+        // Sticky is an editor's call, as in WordPress.
+        sticky: r.b("sticky").filter(|_| app.current_user_can(&format!("edit_others_{plural}"))),
         ..Default::default()
     };
     for t in app.registry.read().taxonomies.clone() {
@@ -379,7 +381,12 @@ fn upload_media(app: &App, r: &RestReq) -> Result {
         }
         (name, r.raw_body.clone())
     };
-    let id = crate::media::upload(app, &name, &data, r.text("title").as_deref(), r.i("post").unwrap_or(0)).map_err(|e| err(400, "rest_upload_unknown_error", &e))?;
+    // Attaching to a post needs the right to edit that post.
+    let parent = r.i("post").unwrap_or(0);
+    if parent > 0 && !app.current_user_can_for("edit_post", parent) {
+        return Err(forbidden("Sorry, you are not allowed to attach files to this post."));
+    }
+    let id = crate::media::upload(app, &name, &data, r.text("title").as_deref(), parent).map_err(|e| err(400, "rest_upload_unknown_error", &e))?;
     if let Some(alt) = r.s("alt_text") {
         app.set_post_meta(id, "_wp_attachment_image_alt", &alt);
     }

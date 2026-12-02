@@ -91,7 +91,7 @@ fn prehash(password: &str) -> String {
 pub fn check_password(password: &str, hash: &str) -> bool {
     if hash.len() <= 32 {
         use md5::{Digest, Md5};
-        return hex::encode(Md5::digest(password.as_bytes())) == hash;
+        return crate::util::ct_eq(hex::encode(Md5::digest(password.as_bytes())).as_bytes(), hash.as_bytes());
     }
     if let Some(rest) = hash.strip_prefix("$wp") {
         return bcrypt::verify(prehash(password), &rest.replacen("$2y$", "$2b$", 1)).unwrap_or(false);

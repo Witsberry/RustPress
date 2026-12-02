@@ -254,7 +254,11 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Approve and apply a pending change (called only from a person's click).
+/// One approval at a time: two clicks at once must not apply a change twice.
+static APPROVING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
+    let _one = APPROVING.lock();
     let mut c = get(app, id).ok_or("No such change.")?;
     if c["status"] != "pending" {
         return Err(format!("This change is already {}.", c["status"].as_str().unwrap_or("")));

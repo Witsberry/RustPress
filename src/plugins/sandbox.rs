@@ -528,6 +528,10 @@ mod seccomp {
             libc::SYS_reboot, libc::SYS_acct, libc::SYS_io_uring_setup, libc::SYS_io_uring_enter, libc::SYS_io_uring_register, libc::SYS_open_by_handle_at, libc::SYS_name_to_handle_at,
             libc::SYS_fanotify_init, libc::SYS_quotactl, libc::SYS_settimeofday, libc::SYS_clock_settime, libc::SYS_fsopen, libc::SYS_fsmount, libc::SYS_move_mount, libc::SYS_open_tree,
             libc::SYS_mount_setattr, libc::SYS_personality, libc::SYS_vhangup, libc::SYS_lookup_dcookie,
+            // Truncating a file by path: Landlock before ABI 3 (Linux 6.2) doesn't govern it, so a
+            // plugin could empty rp-config.toml or the database. ftruncate on a file it opened for
+            // writing (which Landlock does govern) still works.
+            libc::SYS_truncate,
         ];
         #[cfg(target_arch = "x86_64")]
         v.extend([libc::SYS_iopl, libc::SYS_ioperm, libc::SYS_uselib, libc::SYS_modify_ldt]);
@@ -669,6 +673,10 @@ mod tests {
         cmd.status().map(|s| s.code().unwrap_or(-1)).unwrap_or(-2)
     }
 
+    fn command_exists(c: &str) -> bool {
+        std::process::Command::new("sh").arg("-c").arg(format!("command -v {c}")).output().is_ok_and(|o| o.status.success())
+    }
+
     #[test]
     fn contains_files_and_sockets() {
         if !status().available() {
@@ -704,6 +712,17 @@ mod tests {
                 assert_ne!(run(&prep, "/usr/bin/python3 -c 'import socket; s=socket.socket(); s.settimeout(2); s.connect((\"1.1.1.1\", 443))'"), 0, "TCP out refused");
             }
         }
+        // truncate(2) by path is refused by the system-call filter alone (Landlock before ABI 3
+        // doesn't cover it), and with the full sandbox the file can't be emptied either way.
+        let cfg = p(&root.join("rp-config.toml"));
+        if std::path::Path::new("/usr/bin/python3").exists() {
+            let only_filter = std::sync::Arc::new(Prepared { ruleset: None, filter: seccomp::filter(), cgroup_procs: None, nproc: 0, cgroup: None, program: None, tmp: prep.tmp.clone() });
+            assert_ne!(run(&only_filter, &format!("/usr/bin/python3 -c 'import os; os.truncate(\"{cfg}\", 0)'")), 0, "filter: truncate(2) refused");
+        }
+        if command_exists("truncate") {
+            assert_ne!(run(&prep, &format!("truncate -s 0 {cfg}")), 0, "can't empty the config");
+        }
+        assert!(!std::fs::read_to_string(root.join("rp-config.toml")).unwrap().is_empty());
         // Signals: not to the server (this test process) or everyone; its own children, yes.
         assert_ne!(run(&prep, &format!("kill -0 {}", std::process::id())), 0, "server can't be signalled");
         assert_ne!(run(&prep, "kill -0 -1"), 0, "kill(-1) refused");

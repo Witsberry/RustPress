@@ -206,7 +206,7 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
         }
         match app.check_app_password(login, pass) {
             Some(uid) => {
-                crate::throttle::succeeded("api", login);
+                crate::throttle::succeeded("api", &req.remote, login);
                 c.user_id = uid
             }
             None => {

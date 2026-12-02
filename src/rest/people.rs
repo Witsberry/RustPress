@@ -205,7 +205,7 @@ fn create_user(app: &App, r: &RestReq) -> Result {
         return Err(forbidden("Sorry, you are not allowed to create new users."));
     }
     let role = role_param(r).filter(|r| !r.is_empty()).unwrap_or_else(|| app.opt("default_role"));
-    if !app.role_names().iter().any(|(k, _)| *k == role) {
+    if !app.role_names().iter().any(|(k, _)| *k == role) || (role != app.opt("default_role") && !app.current_user_can("promote_users")) {
         return Err(err(400, "rest_user_invalid_role", "Sorry, you are not allowed to give users that role."));
     }
     // A plugin (acting as the administrator) needs "site" to create a user with site-wide powers.
@@ -245,6 +245,9 @@ fn update_user(app: &App, r: &RestReq, id: Option<i64>) -> Result {
     if let Some(role) = role_param(r) {
         if !app.current_user_can("promote_users") || u.id == current_user_id() {
             return Err(forbidden("Sorry, you are not allowed to edit roles of this user."));
+        }
+        if !app.role_names().iter().any(|(k, _)| *k == role) {
+            return Err(err(400, "rest_user_invalid_role", "Sorry, you are not allowed to give users that role."));
         }
         app.set_user_role(u.id, &role);
     }

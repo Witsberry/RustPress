@@ -62,7 +62,13 @@ pub fn die(app: &App, title: &str, message: &str, status: u16) -> Resp {
     Resp::html(html).with_status(status)
 }
 
+/// The log-out link carries a nonce, so another site can't sign people out.
 pub fn logout_url(app: &App) -> String {
+    let uid = crate::app::current_user_id();
+    if uid > 0 {
+        let n = app.create_nonce("log-out", uid, &crate::app::session_token());
+        return app.site_url(&format!("/rp-login?action=logout&_wpnonce={n}"));
+    }
     app.site_url("/rp-login?action=logout")
 }
 
@@ -147,7 +153,7 @@ fn login(app: &App, req: &Req) -> Resp {
         }
         match result {
             Ok(user) => {
-                crate::throttle::succeeded("login", &user_login);
+                crate::throttle::succeeded("login", &req.remote, &user_login);
                 let cookie = app.create_session(user.id, req.post.has("rememberme"), &req.remote, &req.user_agent());
                 hooks::do_action(app, "wp_login", &[json!(user.login), json!(user.id)]);
                 let default = if app.user_can(user.id, "edit_posts", None) { app.admin_url("") } else { app.admin_url("profile.php") };
@@ -200,6 +206,12 @@ fn login(app: &App, req: &Req) -> Resp {
 fn logout(app: &App, req: &Req) -> Resp {
     let mut r = Resp::redirect(&app.site_url("/rp-login?loggedout=true"));
     if let Some((uid, token)) = app.validate_cookie(req) {
+        // Without a valid nonce (a link from another site), ask first, as WordPress does.
+        if !app.verify_nonce(&req.param("_wpnonce"), "log-out", uid, &token) {
+            let n = app.create_nonce("log-out", uid, &token);
+            let url = app.site_url(&format!("/rp-login?action=logout&_wpnonce={n}"));
+            return page(app, "Log Out", &format!("<p class=\"message\">Do you really want to log out?</p><p><a class=\"button button-primary\" href=\"{}\">Log out</a></p>", crate::util::esc_attr(&url)), 200);
+        }
         r = r.cookie(&app.destroy_session(uid, &token));
         hooks::do_action(app, "wp_logout", &[json!(uid)]);
     }
@@ -252,6 +264,11 @@ fn lost_password(app: &App, req: &Req) -> Resp {
     let mut error = String::new();
     if req.is_post() {
         let who = req.post.str("user_login");
+        // Reset emails are limited per address and per account, so nobody can flood a mailbox.
+        if let Some(wait) = crate::throttle::blocked("reset", &req.remote, &who) {
+            return page(app, "Lost Password", &format!("<div id=\"login_error\" class=\"notice notice-error\">{}</div>", util::esc_html(&crate::throttle::wait_message(wait))), 429);
+        }
+        crate::throttle::failed("reset", &req.remote, &who);
         let user = if who.contains('@') { app.get_user_by("email", &who) } else { app.get_user_by("login", &who) };
         match user {
             Some(u) => {
@@ -337,7 +354,7 @@ pub fn post_password_ok(app: &App, p: &Post) -> bool {
         return false;
     }
     let cookie = crate::app::REQUEST_COOKIES.with(|c| c.borrow().get(&postpass_cookie(app)).cloned());
-    cookie.map(|v| v == util::hmac_hex(&app.cfg.secret_key, &p.password)).unwrap_or(false)
+    cookie.map(|v| util::ct_eq(v.as_bytes(), util::hmac_hex(&app.cfg.secret_key, &p.password).as_bytes())).unwrap_or(false)
 }
 
 fn post_pass(app: &App, req: &Req) -> Resp {
