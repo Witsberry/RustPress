@@ -377,7 +377,8 @@ download on the host.
    framework Express, entry `server.js`). The site (settings, database, uploads) is kept in
    `~/rustpress-site`, outside the app folder, so uploading a newer zip keeps it. Set the app's
    environment variable `RP_ROOT` to keep it somewhere else.
-3. Open the site: the setup wizard starts.
+3. Open the site: the setup wizard starts. Its **setup key** is in the deploy log (`RustPress setup
+   key: …`), the app's log, and `~/rustpress-site/.rp-setup-key`; `rp setup-key` prints it too.
 
 Or make the app folder yourself (on your computer or over SSH):
 ```sh

@@ -20,6 +20,7 @@
 //!   rp node-setup --dir DIR [--portable]       a Node.js (Express) app that runs `rp serve` (hosts with Node apps)
 //!   rp cgi-setup --public DIR [--php]          write .htaccess and the start script for shared hosting
 //!                                              (--php: through PHP, where the host doesn't run CGI)
+//!   rp setup-key                             print the setup wizard's key (until the site is set up)
 //!   rp cleanup  [--dry-run]                  clear stale AI workspace files, old backups, trash (runs daily by itself)
 //!   rp version                               print the version
 //!   rp update   [--check] [--now]            install the latest release; running servers switch over without downtime
@@ -241,6 +242,14 @@ fn main() {
                     println!("Next: deploy that folder as a Node.js (Express) app (entry server.js), or run `npm install && npm start` there. Details: HOSTING.md › Shared hosting › As a Node.js app.");
                 }
                 Err(e) => fail(&e),
+            }
+        }
+        "setup-key" => {
+            if app.is_installed() {
+                println!("RustPress is set up: sign in at /rp-login.");
+            } else {
+                let key = admin::setup_key(&app);
+                println!("RustPress setup key: {key}\nNot installed yet: open /rp-admin/install?key={key} on the site to set it up.");
             }
         }
         // Background work after a CGI response (started by `rp cgi`, detached).

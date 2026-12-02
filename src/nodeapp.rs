@@ -123,6 +123,9 @@ async function start() {
   let buf = '';
   c.stderr.on('data', (d) => {
     process.stderr.write(d);
+    // The setup key on standard output too: some hosts' logs show only that.
+    const key = d.toString().match(/^Not installed yet: .*$/m);
+    if (key) console.log(key[0]);
     try { fs.appendFileSync(LOG, d); } catch (e) {}
     if (upstream) return;
     buf = (buf + d.toString()).slice(-4096);
@@ -299,6 +302,20 @@ const VERSION = process.env.RP_VERSION || __VERSION__;
 const REPO = process.env.RP_REPO || __REPO__;
 const KEY = __KEY__; // the RustPress release key (Ed25519)
 const dest = path.join(__dirname, 'rp');
+// The site folder, as server.js picks it.
+const ROOT = process.env.RP_ROOT || __ROOT__ || path.join(require('os').homedir(), 'rustpress-site');
+
+// Until the site is set up, print the setup wizard's key, so it is in the host's deploy log.
+function setupKey() {
+  const rp = process.env.RP_BIN || dest;
+  try {
+    try { fs.chmodSync(rp, 0o755); } catch (e) {}
+    fs.mkdirSync(ROOT, { recursive: true });
+    execFileSync(rp, ['setup-key', '--root', ROOT], { stdio: ['ignore', 'inherit', 'ignore'], timeout: 60000 });
+  } catch (e) {
+    console.log('RustPress: the setup key is in ' + path.join(ROOT, '.rp-setup-key') + ' once the app starts.');
+  }
+}
 
 async function get(url) {
   const r = await fetch(url, { redirect: 'follow' });
@@ -307,7 +324,7 @@ async function get(url) {
 }
 
 (async () => {
-  if (process.env.RP_BIN || fs.existsSync(dest)) return;
+  if (process.env.RP_BIN || fs.existsSync(dest)) return setupKey();
   const arch = { x64: 'x64', arm64: 'arm64' }[process.arch];
   const os = { linux: 'linux', darwin: 'macos' }[process.platform];
   if (!arch || !os) throw new Error(`no RustPress build for ${process.platform}/${process.arch}`);
@@ -327,6 +344,7 @@ async function get(url) {
   fs.chmodSync(dest, 0o755);
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(`RustPress ${VERSION} installed (${os}-${arch}, signature checked).`);
+  setupKey();
 })().catch((e) => {
   console.error('RustPress download failed: ' + e.message);
   process.exit(1);
@@ -351,7 +369,7 @@ fn write(dir: &std::path::Path, exe: Option<&std::path::Path>, root: Option<&std
     let js = |p: Option<&std::path::Path>| p.map_or("null".to_string(), |p| serde_json::to_string(&p.display().to_string()).unwrap_or_default());
     let q = |s: &str| serde_json::to_string(s).unwrap_or_default();
     let server = SERVER_JS.replace("__RP__", &js(exe)).replace("__ROOT__", &js(root));
-    let install = INSTALL_JS.replace("__VERSION__", &q(crate::app::VERSION)).replace("__REPO__", &q(&crate::update::repo())).replace("__KEY__", &q(crate::update::SIGNING_KEY));
+    let install = INSTALL_JS.replace("__ROOT__", &js(root)).replace("__VERSION__", &q(crate::app::VERSION)).replace("__REPO__", &q(&crate::update::repo())).replace("__KEY__", &q(crate::update::SIGNING_KEY));
     let mut done = Vec::new();
     for (name, text) in [("server.js", server.as_str()), ("rp-install.js", install.as_str()), ("package.json", PACKAGE_JSON)] {
         let p = dir.join(name);
