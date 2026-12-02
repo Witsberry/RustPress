@@ -139,8 +139,18 @@ pub enum Dialect {
     Postgres,
 }
 
+/// Open SQLite connections: kept and reused. When all are busy a request waits briefly for one
+/// rather than opening (and closing) a new one, which costs far more than the query under load.
+#[derive(Default)]
+struct SqlitePool {
+    idle: Vec<rusqlite::Connection>,
+    open: usize,
+}
+
+const SQLITE_CONNS: usize = 16;
+
 enum Backend {
-    Sqlite { path: PathBuf, pool: Mutex<Vec<rusqlite::Connection>> },
+    Sqlite { path: PathBuf, pool: Mutex<SqlitePool>, freed: parking_lot::Condvar },
     Mysql(mysql::Pool),
     Postgres { url: String, tls: tokio_postgres_rustls::MakeRustlsConnect, pool: Mutex<Vec<postgres::Client>> },
 }
@@ -380,6 +390,13 @@ impl Db {
                 description: format!("PostgreSQL at {host}, database {}", cfg.get_dbname().unwrap_or("")),
             });
         }
+        // SQLite's memory statistics take one process-wide lock on every allocation, which makes
+        // concurrent requests queue behind each other; nothing here reads them. Must run before
+        // SQLite starts (a later call is refused, harmlessly).
+        static NO_MEMSTATUS: std::sync::Once = std::sync::Once::new();
+        NO_MEMSTATUS.call_once(|| unsafe {
+            rusqlite::ffi::sqlite3_config(rusqlite::ffi::SQLITE_CONFIG_MEMSTATUS, 0 as std::os::raw::c_int);
+        });
         let rel = url.strip_prefix("sqlite://").unwrap_or(url);
         let path = if std::path::Path::new(rel).is_absolute() { PathBuf::from(rel) } else { root.join(rel) };
         if let Some(dir) = path.parent() {
@@ -387,7 +404,7 @@ impl Db {
         }
         let db = Db {
             description: format!("SQLite file {}", path.display()),
-            backend: Backend::Sqlite { path, pool: Mutex::new(Vec::new()) },
+            backend: Backend::Sqlite { path, pool: Mutex::new(SqlitePool::default()), freed: parking_lot::Condvar::new() },
             dialect: Dialect::Sqlite,
             prefix: prefix.into(),
         };
@@ -421,17 +438,13 @@ impl Db {
             return f();
         }
         let pin = match &self.backend {
-            Backend::Sqlite { path, pool } => {
-                let c = match pool.lock().pop() {
-                    Some(c) => c,
-                    None => {
-                        let c = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
-                        c.busy_timeout(std::time::Duration::from_secs(10)).ok();
-                        c
-                    }
-                };
+            Backend::Sqlite { .. } => {
+                let c = self.sqlite_take()?;
                 // IMMEDIATE: take the write lock now, so two transactions can't both read then write.
-                c.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
+                if let Err(e) = c.execute_batch("BEGIN IMMEDIATE") {
+                    self.sqlite_put(c);
+                    return Err(e.to_string());
+                }
                 Pin::Sqlite(c)
             }
             Backend::Mysql(pool) => {
@@ -460,12 +473,7 @@ impl Db {
                 if res.is_err() {
                     let _ = c.execute_batch("ROLLBACK");
                 }
-                if let Backend::Sqlite { pool, .. } = &self.backend {
-                    let mut p = pool.lock();
-                    if p.len() < 16 {
-                        p.push(c);
-                    }
-                }
+                self.sqlite_put(c);
                 res
             }
             Some(Pin::Mysql(mut c)) => {
@@ -500,27 +508,71 @@ impl Db {
     }
 
     fn with_sqlite<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> Result<T, String>) -> Result<T, String> {
-        let Backend::Sqlite { path, pool } = &self.backend else { return Err("not sqlite".into()) };
+        if !matches!(self.backend, Backend::Sqlite { .. }) {
+            return Err("not sqlite".into());
+        }
         if let Some(Pin::Sqlite(c)) = PIN.with(|p| p.borrow_mut().take_if(|x| matches!(x, Pin::Sqlite(_)))) {
             let r = f(&c);
             PIN.with(|p| *p.borrow_mut() = Some(Pin::Sqlite(c)));
             return r;
         }
-        let existing = pool.lock().pop();
-        let conn = match existing {
-            Some(c) => c,
-            None => {
-                let c = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
-                c.busy_timeout(std::time::Duration::from_secs(10)).ok();
-                c
+        // Returned to the pool even if `f` panics (the count of open connections stays right).
+        struct Lease<'a>(&'a Db, Option<rusqlite::Connection>);
+        impl Drop for Lease<'_> {
+            fn drop(&mut self) {
+                if let Some(c) = self.1.take() {
+                    self.0.sqlite_put(c);
+                }
             }
-        };
-        let r = f(&conn);
-        let mut p = pool.lock();
-        if p.len() < 16 {
-            p.push(conn);
         }
-        r
+        let lease = Lease(self, Some(self.sqlite_take()?));
+        f(lease.1.as_ref().expect("connection"))
+    }
+
+    /// An idle SQLite connection, else a new one while fewer than SQLITE_CONNS are open, else the
+    /// next one freed. After a short wait it opens an extra one anyway, so a caller that already
+    /// holds a connection and needs another can't stall the site.
+    fn sqlite_take(&self) -> Result<rusqlite::Connection, String> {
+        let Backend::Sqlite { path, pool, freed } = &self.backend else { return Err("not sqlite".into()) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        let mut p = pool.lock();
+        loop {
+            if let Some(c) = p.idle.pop() {
+                return Ok(c);
+            }
+            if p.open < SQLITE_CONNS {
+                break;
+            }
+            if freed.wait_until(&mut p, deadline).timed_out() {
+                if let Some(c) = p.idle.pop() {
+                    return Ok(c);
+                }
+                break;
+            }
+        }
+        p.open += 1;
+        drop(p);
+        let c = rusqlite::Connection::open(path).map_err(|e| {
+            pool.lock().open -= 1;
+            e.to_string()
+        })?;
+        c.busy_timeout(std::time::Duration::from_secs(10)).ok();
+        Ok(c)
+    }
+
+    /// Give a connection back (closed instead when more than SQLITE_CONNS are open).
+    fn sqlite_put(&self, c: rusqlite::Connection) {
+        let Backend::Sqlite { pool, freed, .. } = &self.backend else { return };
+        let mut p = pool.lock();
+        if p.open > SQLITE_CONNS {
+            p.open -= 1;
+            drop(p);
+            drop(c);
+        } else {
+            p.idle.push(c);
+            drop(p);
+            freed.notify_one();
+        }
     }
 
     fn with_pg<T>(&self, f: impl FnOnce(&mut postgres::Client) -> Result<T, String>) -> Result<T, String> {
@@ -1085,7 +1137,7 @@ mod tests {
     use super::*;
     #[test]
     fn placeholders() {
-        let db = Db { backend: Backend::Sqlite { path: PathBuf::new(), pool: Mutex::new(vec![]) }, dialect: Dialect::Mysql, prefix: "wp_".into(), description: String::new() };
+        let db = Db { backend: Backend::Sqlite { path: PathBuf::new(), pool: Mutex::new(SqlitePool::default()), freed: parking_lot::Condvar::new() }, dialect: Dialect::Mysql, prefix: "wp_".into(), description: String::new() };
         let (sql, p) = db.translate("SELECT * FROM {posts} WHERE a=?2 AND b=?1 AND c='?' AND d=?2", &params![1i64, "x"]);
         assert_eq!(sql, "SELECT * FROM wp_posts WHERE a=? AND b=? AND c='?' AND d=?");
         assert_eq!(p, vec![Val::Text("x".into()), Val::Int(1), Val::Text("x".into())]);

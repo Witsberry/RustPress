@@ -71,6 +71,13 @@ jobs:
               fi ;;
             esac
             cp "$bin" README.md HOSTING.md "$out/"
+            # The Node.js app's files (the same for every architecture): written once, made into
+            # the downloadable Node.js apps in the release job.
+            if [ "$target" = "x86_64-unknown-linux-musl" ]; then
+              "$bin" node-setup --portable --dir node-app
+              cp README.md HOSTING.md node-app/
+              tar czf dist/node-app-files.tar.gz node-app
+            fi
             if [ "${{ runner.os }}" = "Windows" ]; then
               7z a "dist/$out.zip" "$out" >/dev/null
             else
@@ -94,6 +101,26 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      # Upload-and-run Node.js apps (Hostinger, cPanel, Plesk): server.js and package.json with the
+      # static rp inside, so the host's npm install has nothing to download.
+      - name: Node.js apps
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          cd dist
+          tar xzf node-app-files.tar.gz
+          for arch in linux-x64 linux-arm64; do
+            out="rustpress-${version}-node-${arch}"
+            rm -rf "$out" work && mkdir work
+            cp -r node-app "$out"
+            tar xzf "rustpress-${version}-${arch}.tar.gz" -C work
+            cp "work/rustpress-${version}-${arch}/rp" "$out/rp"
+            chmod 755 "$out/rp"
+            # Files at the top of the zip: hosts unpack it straight into the app folder.
+            (cd "$out" && zip -qr "../$out.zip" .)
+            rm -rf "$out" work
+          done
+          rm -rf node-app node-app-files.tar.gz
 
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt

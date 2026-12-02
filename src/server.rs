@@ -94,8 +94,22 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
         src.extend(crate::ai::browser::allowed_hosts(app).iter().map(|h| format!("https://{h}")));
         let src = src.join(" ");
         let site: String = std::iter::once("'self'".to_string()).chain(crate::ai::browser::site_origins(app)).collect::<Vec<_>>().join(" ");
-        let csp = format!("sandbox allow-scripts allow-forms allow-popups allow-modals; default-src {src}; script-src {src} 'unsafe-inline' 'unsafe-eval'; style-src {src} 'unsafe-inline'; img-src {src} data: blob:; font-src {src} data:; media-src {src} blob:; connect-src {site}; form-action {site}; frame-src {src}; worker-src {site} blob:; base-uri 'self'");
-        resp.header("Content-Security-Policy", &csp).header("Cache-Control", "no-store")
+        // No allow-popups (window.open to another site with data in the address).
+        let csp = format!("sandbox allow-scripts allow-forms allow-modals; default-src {src}; script-src {src} 'unsafe-inline' 'unsafe-eval'; style-src {src} 'unsafe-inline'; img-src {src} data: blob:; font-src {src} data:; media-src {src} blob:; connect-src {site}; form-action {site}; frame-src {src}; worker-src {site} blob:; base-uri 'self'");
+        // CSP can't stop a page navigating itself (`location = "https://elsewhere/?d=…"`, a meta
+        // refresh, a link) and browsers dropped `navigate-to`. A first script cancels navigations
+        // to other sites through the Navigation API (Chrome/Edge, Firefox 147+, Safari 26+);
+        // older browsers still allow them, so a preview is safe to open only for a theme whose
+        // code was reviewed. DNS prefetch to data-bearing names is switched off.
+        let mut resp = resp;
+        let html = resp.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/html")) && !resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"));
+        if html {
+            let ok = serde_json::to_string(&crate::ai::browser::site_origins(app)).unwrap_or_else(|_| "[]".into());
+            let guard = format!("<script>(function(){{var ok={ok};ok.push(location.protocol+'//'+location.host);if(window.navigation)navigation.addEventListener('navigate',function(e){{var o='';try{{o=new URL(e.destination.url).origin}}catch(_){{}}if(ok.indexOf(o)<0&&e.cancelable)e.preventDefault()}})}})()</script>");
+            let at = resp.body.windows(5).position(|w| w.eq_ignore_ascii_case(b"<head")).and_then(|i| resp.body[i..].iter().position(|&b| b == b'>').map(|j| i + j + 1)).unwrap_or(0);
+            resp.body.splice(at..at, guard.into_bytes());
+        }
+        resp.header("Content-Security-Policy", &csp).header("Cache-Control", "no-store").header("X-DNS-Prefetch-Control", "off")
     } else {
         resp
     };
@@ -212,6 +226,22 @@ async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<Socke
     .await
     .unwrap_or_else(|_| Resp::text(500, "Internal error"));
     to_axum(resp)
+}
+
+/// RP_PROXY_SECRET (set by the Node.js app launcher, server.js): RustPress only answers requests
+/// that carry it in `x-rp-proxy`, so another account on a shared host that connects to the private
+/// port directly can neither use the site around the launcher nor fake its visitor address.
+async fn proxy_gate(mut request: Request, next: axum::middleware::Next) -> Response {
+    static SECRET: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let secret = SECRET.get_or_init(|| std::env::var("RP_PROXY_SECRET").ok().filter(|s| s.len() >= 16));
+    if let Some(secret) = secret {
+        let given = request.headers().get("x-rp-proxy").map(|v| v.as_bytes().to_vec()).unwrap_or_default();
+        if !crate::util::ct_eq(&given, secret.as_bytes()) {
+            return axum::response::IntoResponse::into_response((axum::http::StatusCode::FORBIDDEN, "Forbidden"));
+        }
+    }
+    request.headers_mut().remove("x-rp-proxy");
+    next.run(request).await
 }
 
 /// The visitor's address (the last X-Forwarded-For hop when the peer is a trusted proxy).
@@ -418,6 +448,7 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
         .route("/apps/{id}/events", axum::routing::post(rt_publish_root))
         .fallback(handler)
         .with_state(app.clone())
+        .layer(axum::middleware::from_fn(proxy_gate))
         .layer(tower_http::compression::CompressionLayer::new());
     let handed_over = inherited_listener();
     let resumed = handed_over.is_some();

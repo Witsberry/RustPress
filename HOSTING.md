@@ -367,22 +367,38 @@ Hosts with Node.js apps (Hostinger Business and Cloud, cPanel's "Setup Node.js A
 app running for you. RustPress then runs as on a server: full speed, AI agents, realtime, plugins
 kept running.
 
-1. Make the app folder (on your computer or over SSH):
-   ```sh
-   rp node-setup --dir rustpress-app --root ~/rustpress-site
-   ```
-   It writes `package.json` (an Express app), `server.js` and `rp-install.js`. `--root` is where the
-   site lives (settings, database, uploads): keep it outside the app folder so redeploys keep it.
-   On the host the same can be set with the app's environment variable `RP_ROOT`.
-2. Deploy the folder as a Node.js app (Hostinger: Websites › Add website › Node.js app; framework
-   Express, entry `server.js`), from a Git repository or a zip. `npm install` downloads RustPress
-   for the server and checks it against the release key; `npm start` starts it. Or put `rp` in the
-   folder yourself.
+**Easiest: download and upload.** Each release has a ready Node.js app:
+`rustpress-<version>-node-linux-x64.zip` (ARM servers: `-node-linux-arm64.zip`). It holds
+`server.js`, `package.json` and the RustPress program, so there's nothing to build and nothing to
+download on the host.
+
+1. Download the zip from the [releases page](https://github.com/Witsberry/RustPress/releases).
+2. Deploy it as a Node.js app (Hostinger: Websites › Add website › Node.js app › upload the zip;
+   framework Express, entry `server.js`). The site (settings, database, uploads) is kept in
+   `~/rustpress-site`, outside the app folder, so uploading a newer zip keeps it. Set the app's
+   environment variable `RP_ROOT` to keep it somewhere else.
 3. Open the site: the setup wizard starts.
+
+Or make the app folder yourself (on your computer or over SSH):
+```sh
+rp node-setup --dir rustpress-app --root ~/rustpress-site
+```
+That writes `package.json` (an Express app), `server.js` and `rp-install.js`, pointing at this
+program and this site. Deployed without `rp` inside, `npm install` downloads RustPress for the
+server and checks it against the release key. `rp node-setup --portable --dir DIR` writes the
+same files as the release zip, with no paths of this machine.
 
 `server.js` starts `rp serve` on a private port, passes requests and WebSockets to it, and starts it
 again if it stops. On hosts that cap processes, RustPress starts fewer threads by itself (`threads`
 in `rp-config.toml` or `RP_THREADS` sets them).
+
+- **The private port is private.** It is picked at random on each start, and RustPress answers only
+  requests carrying a secret that server.js makes for each start. Another account on the same server
+  that connects to the port directly gets 403 and can't fake visitor addresses.
+- **One RustPress per site.** When the host runs several copies of server.js, the first one starts
+  RustPress and the others pass traffic to it. The site folder's `.rp-launcher.json` (mode 600)
+  records where it listens. If that copy is stopped or killed, RustPress stops with it, and another
+  copy takes over within a second or two.
 
 ### Steps (CGI and FastCGI)
 

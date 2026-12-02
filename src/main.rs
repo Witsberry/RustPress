@@ -17,7 +17,7 @@
 //!   rp cache    status | flush               the cache (memory, or Redis/Valkey/Memcached from cache_url)
 //!   rp db       schema [TABLE] | optimize [--revisions N] [--dry-run] | plugin-data SLUG [--remove] | leftovers
 //!   rp cgi      [--fcgi-listen ADDR]          run under a web server: FastCGI (mod_fcgid, LiteSpeed, nginx, Caddy) or CGI
-//!   rp node-setup --dir DIR                    a Node.js (Express) app that runs `rp serve` (hosts with Node apps)
+//!   rp node-setup --dir DIR [--portable]       a Node.js (Express) app that runs `rp serve` (hosts with Node apps)
 //!   rp cgi-setup --public DIR [--php]          write .htaccess and the start script for shared hosting
 //!                                              (--php: through PHP, where the host doesn't run CGI)
 //!   rp cleanup  [--dry-run]                  clear stale AI workspace files, old backups, trash (runs daily by itself)
@@ -154,6 +154,15 @@ fn main() {
         update::cli(&root, has(&args, "--check"), has(&args, "--now"));
         return;
     }
+    if cmd == "node-setup" && has(&args, "--portable") {
+        // The downloadable Node.js app: needs no site, so it runs before one is opened.
+        let dir = flag(&args, "--dir").unwrap_or_else(|| fail("usage: rp node-setup --portable --dir /path/to/app-folder"));
+        match nodeapp::portable(std::path::Path::new(&dir)) {
+            Ok(lines) => lines.iter().for_each(|l| println!("{l}")),
+            Err(e) => fail(&e),
+        }
+        return;
+    }
     let cfg = match config::Config::load_or_create(&root) {
         Ok(c) => c,
         Err(e) => fail(&e.to_string()),
@@ -253,6 +262,15 @@ fn main() {
             None => unreachable!(),
         },
         "serve" => {
+            // Started by a launcher (server.js): stop when it does, even if it was killed outright,
+            // so a redeploy never leaves an old server holding the site.
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("RP_EXIT_WITH_PARENT").is_some() {
+                unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) };
+                if unsafe { libc::getppid() } == 1 {
+                    std::process::exit(0);
+                }
+            }
             let rt = threads::runtime(std::env::var("RP_THREADS").ok().and_then(|v| v.parse().ok()).or(app.cfg.threads));
             ai::init(&app);
             headless::register(&app);

@@ -7,11 +7,12 @@ const SERVER_JS: &str = r#"// RustPress as a Node.js app (written by `rp node-se
 // RustPress on a private port and passes the site's requests (and WebSockets) to it.
 'use strict';
 const { spawn } = require('child_process');
+const crypto = require('crypto');
 const http = require('http');
 const net = require('net');
-
 const fs = require('fs');
 const path = require('path');
+
 // The program: RP_BIN, else the one rp-install.js put next to this file, else where `rp node-setup` ran.
 const RP = process.env.RP_BIN || [path.join(__dirname, 'rp'), __RP__].find((p) => p && fs.existsSync(p));
 // The site (settings, database, uploads): outside the app folder, so redeploys keep it.
@@ -20,47 +21,136 @@ if (!RP) {
   console.error('RustPress program not found: run `npm install` (it downloads it) or set RP_BIN.');
   process.exit(1);
 }
+// File managers often drop the "executable" mark when they unpack an upload.
+try { fs.accessSync(RP, fs.constants.X_OK); } catch (e) { try { fs.chmodSync(RP, 0o755); } catch (e2) {} }
 fs.mkdirSync(ROOT, { recursive: true });
-const INNER = Number(process.env.RP_INNER_PORT) || 20000 + (process.pid % 20000);
 
+// One RustPress per site, even when the host runs several copies of this file: the first one
+// starts it and records where it listens (with the secret RustPress requires on every request,
+// so other accounts on the machine can't use the private port); the others pass traffic to it.
+const STATE = path.join(ROOT, '.rp-launcher.json');
+let upstream = null; // { port, secret } once RustPress is listening
 let child = null;
+let mine = false;
 let stopping = false;
 let restarts = 0;
-function start() {
-  const env = Object.assign({}, process.env);
+
+function alive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+function readState() {
+  try { return JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch (e) { return null; }
+}
+function writeState(st) {
+  const tmp = STATE + '.' + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(st), { mode: 0o600 });
+  fs.renameSync(tmp, STATE);
+}
+// Become the launcher (create the state file first, so two copies can't both start RustPress),
+// or follow the live one.
+function claim() {
+  if (mine) return;
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.closeSync(fs.openSync(STATE, 'wx', 0o600));
+      mine = true;
+      start();
+      return;
+    } catch (e) {
+      const st = readState();
+      if (st && st.pid !== process.pid && alive(st.pid)) {
+        upstream = st.port ? { port: st.port, secret: st.secret } : null;
+        return;
+      }
+      if (!st || !alive(st.pid)) {
+        // The launcher that wrote it is gone (or it's half-written and old): take over.
+        try { if (!st && Date.now() - fs.statSync(STATE).mtimeMs < 5000) return; } catch (e2) {}
+        try { fs.unlinkSync(STATE); } catch (e2) {}
+      }
+    }
+  }
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.unref();
+    s.on('error', reject);
+    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+  });
+}
+
+async function start() {
+  upstream = null;
+  writeState({ pid: process.pid });
+  let port;
+  try { port = await freePort(); } catch (e) { return retry('no free port: ' + e.message); }
+  const secret = crypto.randomBytes(24).toString('hex');
+  const env = Object.assign({}, process.env, { RP_PROXY_SECRET: secret, RP_EXIT_WITH_PARENT: '1' });
   delete env.PORT; // RustPress listens on the private port, not the host's
-  child = spawn(RP, ['serve', '--root', ROOT, '--listen', '127.0.0.1:' + INNER], { env, stdio: 'inherit' });
+  child = spawn(RP, ['serve', '--root', ROOT, '--listen', '127.0.0.1:' + port], { env, stdio: ['ignore', 'inherit', 'pipe'] });
+  let buf = '';
+  child.stderr.on('data', (d) => {
+    process.stderr.write(d);
+    if (upstream) return;
+    buf = (buf + d.toString()).slice(-4096);
+    // Route to the port only once RustPress itself says it listens there.
+    const m = buf.match(/(?:listening on|took over) http:\/\/127\.0\.0\.1:(\d+)/);
+    if (m && Number(m[1]) === port) {
+      upstream = { port, secret };
+      writeState({ pid: process.pid, port, secret });
+    }
+  });
   child.on('exit', (code, signal) => {
     child = null;
-    if (stopping) return;
-    restarts += 1;
-    const wait = Math.min(30000, 500 * restarts);
-    console.error(`RustPress stopped (${signal || code}); starting it again in ${wait} ms`);
-    setTimeout(start, wait);
+    upstream = null;
+    if (!stopping) retry(`RustPress stopped (${signal || code})`);
   });
   setTimeout(() => { restarts = 0; }, 60000).unref();
 }
-start();
+function retry(why) {
+  restarts += 1;
+  const wait = Math.min(30000, 500 * restarts);
+  console.error(`${why}; starting it again in ${wait} ms`);
+  setTimeout(start, wait);
+}
+claim();
 
-const hop = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'trailer']);
-function forwardHeaders(req) {
+const hop = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'trailer', 'x-rp-proxy']);
+function privatePeer(ip) {
+  ip = (ip || '').replace(/^::ffff:/, '');
+  return ip === '' || ip === '::1' || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|fc|fd)/i.test(ip);
+}
+function forwardHeaders(req, up) {
   const h = {};
   for (const [k, v] of Object.entries(req.headers)) if (!hop.has(k)) h[k] = v;
   const ip = req.socket.remoteAddress || '';
-  h['x-forwarded-for'] = req.headers['x-forwarded-for'] ? req.headers['x-forwarded-for'] + ', ' + ip : ip;
+  // Behind the host's own proxy (a local or private peer), its X-Forwarded-For already names the
+  // visitor: pass it on as it is. Otherwise the peer is the visitor.
+  if (!(privatePeer(ip) && req.headers['x-forwarded-for'])) h['x-forwarded-for'] = ip || '127.0.0.1';
   if (!h['x-forwarded-proto']) h['x-forwarded-proto'] = req.socket.encrypted ? 'https' : 'http';
+  h['x-rp-proxy'] = up.secret;
   return h;
+}
+function unavailable(res) {
+  if (!res.headersSent) res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '2' });
+  res.end('RustPress is starting. Reload in a moment.');
 }
 
 function handle(req, res) {
-  const up = http.request({ host: '127.0.0.1', port: INNER, method: req.method, path: req.url, headers: forwardHeaders(req) }, (r) => {
+  if (!upstream) claim();
+  const target = upstream;
+  if (!target) return unavailable(res);
+  const up = http.request({ host: '127.0.0.1', port: target.port, method: req.method, path: req.url, headers: forwardHeaders(req, target) }, (r) => {
     res.writeHead(r.statusCode || 502, r.headers);
     r.pipe(res);
   });
   up.on('error', () => {
-    if (!res.headersSent) res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '2' });
-    res.end('RustPress is starting. Reload in a moment.');
+    if (!mine) { upstream = null; claim(); }
+    unavailable(res);
   });
+  // A visitor who goes away frees RustPress's side too.
+  res.on('close', () => { if (!res.writableFinished) up.destroy(); });
   req.pipe(up);
 }
 
@@ -76,8 +166,11 @@ try {
 }
 
 server.on('upgrade', (req, socket, head) => {
-  const up = net.connect(INNER, '127.0.0.1', () => {
-    const h = forwardHeaders(req);
+  if (!upstream) claim();
+  const target = upstream;
+  if (!target) return socket.destroy();
+  const up = net.connect(target.port, '127.0.0.1', () => {
+    const h = forwardHeaders(req, target);
     h.connection = 'Upgrade';
     h.upgrade = req.headers.upgrade || 'websocket';
     let raw = `${req.method} ${req.url} HTTP/1.1\r\n`;
@@ -89,19 +182,23 @@ server.on('upgrade', (req, socket, head) => {
   const end = () => { socket.destroy(); up.destroy(); };
   up.on('error', end);
   socket.on('error', end);
+  socket.on('close', end);
 });
 
 const port = process.env.PORT || 3000;
-server.listen(port, () => console.log(`RustPress app: listening on ${port}, RustPress on 127.0.0.1:${INNER}`));
+server.listen(port, () => console.log(`RustPress app: listening on ${port}`));
 
-for (const sig of ['SIGTERM', 'SIGINT']) {
-  process.on(sig, () => {
-    stopping = true;
-    if (child) child.kill('SIGTERM');
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 5000).unref();
-  });
+function stop() {
+  stopping = true;
+  if (mine) {
+    const st = readState();
+    if (st && st.pid === process.pid) { try { fs.unlinkSync(STATE); } catch (e) {} }
+  }
+  if (child) child.kill('SIGTERM');
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 5000).unref();
 }
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, stop);
 "#;
 
 const PACKAGE_JSON: &str = r#"{
@@ -166,14 +263,24 @@ async function get(url) {
 });
 "#;
 
-/// Write server.js and package.json into `dir` (the host's app folder).
+/// Write server.js and package.json into `dir`, pointing at this program and this site.
 pub fn setup(app: &crate::app::App, dir: &std::path::Path) -> Result<Vec<String>, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let exe = std::fs::canonicalize(crate::update::current_exe()).map_err(|e| e.to_string())?;
     let root = std::fs::canonicalize(&app.cfg.root).map_err(|e| e.to_string())?;
-    let js = |p: &std::path::Path| serde_json::to_string(&p.display().to_string()).unwrap_or_default();
+    write(dir, Some(&exe), Some(&root))
+}
+
+/// The downloadable app (`rp node-setup --portable`, built for each release): no paths of this
+/// machine. It runs the `rp` next to server.js and keeps the site in ~/rustpress-site (or RP_ROOT).
+pub fn portable(dir: &std::path::Path) -> Result<Vec<String>, String> {
+    write(dir, None, None)
+}
+
+fn write(dir: &std::path::Path, exe: Option<&std::path::Path>, root: Option<&std::path::Path>) -> Result<Vec<String>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let js = |p: Option<&std::path::Path>| p.map_or("null".to_string(), |p| serde_json::to_string(&p.display().to_string()).unwrap_or_default());
     let q = |s: &str| serde_json::to_string(s).unwrap_or_default();
-    let server = SERVER_JS.replace("__RP__", &js(&exe)).replace("__ROOT__", &js(&root));
+    let server = SERVER_JS.replace("__RP__", &js(exe)).replace("__ROOT__", &js(root));
     let install = INSTALL_JS.replace("__VERSION__", &q(crate::app::VERSION)).replace("__REPO__", &q(&crate::update::repo())).replace("__KEY__", &q(crate::update::SIGNING_KEY));
     let mut done = Vec::new();
     for (name, text) in [("server.js", server.as_str()), ("rp-install.js", install.as_str()), ("package.json", PACKAGE_JSON)] {

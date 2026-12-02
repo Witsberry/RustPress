@@ -3,7 +3,7 @@
 //!
 //! Linux, no root and no extra programs:
 //! - Landlock: files only in the plugin's folder, its data and temp folders, the SDK, uploads (read)
-//!   and the interpreter (read); no `rp-config.toml`, other plugins, themes or home folders. TCP
+//!   and the interpreter (read; it's located from the server's PATH, never by running plugin code); no `rp-config.toml`, other plugins, themes or home folders. TCP
 //!   only to RustPress's API port (and a service's own port). Signals and abstract sockets only
 //!   inside the sandbox.
 //! - seccomp: no UDP, raw or local (unix) sockets, ptrace, namespaces, mounts, kernel modules,
@@ -37,6 +37,10 @@ impl Status {
     pub fn available(&self) -> bool {
         self.landlock >= 1 && self.seccomp
     }
+    /// Outgoing TCP is limited to RustPress (Landlock ABI 4, Linux 6.7+).
+    pub fn network_limited(&self) -> bool {
+        self.available() && self.landlock >= 4
+    }
     pub fn lines(&self) -> Vec<(String, String)> {
         let mut v = vec![(
             "Files".to_string(),
@@ -45,7 +49,7 @@ impl Status {
                 n => format!("isolated: own folders only (Landlock ABI {n})"),
             },
         )];
-        v.push(("Network".into(), if self.landlock >= 4 { "only to RustPress (Landlock TCP rules)".into() } else if self.landlock >= 1 { "UDP and local sockets blocked; TCP not limited (Linux 6.7+ limits it)".into() } else { "not limited".into() }));
+        v.push(("Network".into(), if self.landlock >= 4 { "only to RustPress (Landlock TCP rules)".into() } else if self.landlock >= 1 { "NOT limited: plugin programs can open TCP connections to any address, including this server's local services (UDP and local sockets are blocked; Linux 6.7+ limits TCP)".into() } else { "not limited".into() }));
         v.push(("System calls".into(), if self.seccomp { "dangerous ones blocked (seccomp)".into() } else { "not filtered".into() }));
         v.push(("CPU, memory, processes".into(), match &self.cgroups {
             Some(_) => "limited per plugin (cgroups)".into(),
@@ -57,7 +61,14 @@ impl Status {
 
 pub fn status() -> Status {
     static S: std::sync::OnceLock<Status> = std::sync::OnceLock::new();
-    S.get_or_init(detect).clone()
+    S.get_or_init(|| {
+        let s = detect();
+        if s.available() && !s.network_limited() {
+            crate::logs::error("plugins", "sandbox: this Linux kernel can't limit plugin programs' TCP connections (Landlock ABI < 4, needs Linux 6.7+): files are isolated, the network isn't");
+        }
+        s
+    })
+    .clone()
 }
 
 /// Plugin programs may start: sandboxed, or the owner allowed running them without.
@@ -88,6 +99,9 @@ pub struct Prepared {
     filter: Vec<libc::sock_filter>,
     #[cfg(target_os = "linux")]
     cgroup_procs: Option<std::ffi::CString>,
+    /// RLIMIT_NPROC for the program when there's no cgroup (0: leave as is).
+    #[cfg(target_os = "linux")]
+    nproc: libc::rlim_t,
     pub cgroup: Option<PathBuf>,
     /// The interpreter's real file (version-manager shims and wrappers skipped).
     pub program: Option<String>,
@@ -122,11 +136,22 @@ impl Prepared {
         use std::io::Error;
         unsafe {
             if let Some(p) = &self.cgroup_procs {
+                // Not starting outside the plugin's cgroup (its limits would be gone).
                 let fd = libc::open(p.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
-                if fd >= 0 {
-                    libc::write(fd, b"0".as_ptr() as *const libc::c_void, 1);
-                    libc::close(fd);
+                if fd < 0 {
+                    return Err(Error::last_os_error());
                 }
+                let n = libc::write(fd, b"0".as_ptr() as *const libc::c_void, 1);
+                let err = Error::last_os_error();
+                libc::close(fd);
+                if n != 1 {
+                    return Err(err);
+                }
+            } else if self.nproc > 0 {
+                // No cgroup: cap processes (counted per user, so the user's current count plus
+                // room) so a fork bomb stops before it starves the server of threads.
+                let l = libc::rlimit { rlim_cur: self.nproc, rlim_max: self.nproc };
+                libc::setrlimit(libc::RLIMIT_NPROC, &l);
             }
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                 return Err(Error::last_os_error());
@@ -186,7 +211,7 @@ pub fn prepare(spec: &Spec) -> Option<Arc<Prepared>> {
     #[cfg(target_os = "linux")]
     {
         let interp = interpreter(spec.program);
-        let mut read: Vec<PathBuf> = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/sys", "/opt", "/nix/store", "/snap"].iter().map(PathBuf::from).collect();
+        let mut read: Vec<PathBuf> = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/sys", "/nix/store"].iter().map(PathBuf::from).collect();
         // From /etc only what interpreters read (not service files that may hold passwords).
         read.extend(ETC.iter().map(|e| PathBuf::from("/etc").join(e)));
         read.extend(interp.prefixes.iter().cloned());
@@ -199,11 +224,8 @@ pub fn prepare(spec: &Spec) -> Option<Arc<Prepared>> {
                 let _ = std::fs::create_dir_all(&d);
                 write.push(d);
             }
-            let oc = app.cfg.content_path().join("cache").join("php-opcache");
-            let _ = std::fs::create_dir_all(&oc);
-            write.push(oc);
         }
-        let devices: Vec<PathBuf> = ["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty"].iter().map(PathBuf::from).collect();
+        let devices: Vec<PathBuf> = ["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"].iter().map(PathBuf::from).collect();
         let api_port = crate::ai::app_ref().and_then(|a| url::Url::parse(&a.plugin_api_base()).ok()).and_then(|u| u.port_or_known_default());
         let ruleset = match landlock::ruleset(st.landlock, &read, &write, &devices, api_port, spec.bind_port) {
             Ok(fd) => Some(fd),
@@ -214,10 +236,34 @@ pub fn prepare(spec: &Spec) -> Option<Arc<Prepared>> {
         };
         let cgroup = cgroups::for_plugin(spec.slug, spec.memory_mb);
         let cgroup_procs = cgroup.as_ref().and_then(|c| std::ffi::CString::new(c.join("cgroup.procs").display().to_string()).ok());
-        return Some(Arc::new(Prepared { ruleset, filter: seccomp::filter(), cgroup_procs, cgroup, program: interp.real, tmp }));
+        let nproc = if cgroup.is_none() { nproc_cap() } else { 0 };
+        return Some(Arc::new(Prepared { ruleset, filter: seccomp::filter(), cgroup_procs, nproc, cgroup, program: interp.real, tmp }));
     }
     #[allow(unreachable_code)]
     None
+}
+
+/// A plugin's program must be an interpreter on the server's PATH, a system program (absolute
+/// path outside the site), or a file in the plugin's own folder: never another plugin's file or
+/// anything else inside the site.
+pub fn check_program(program: &str, plugin_dir: &Path) -> Result<(), String> {
+    if !program.contains('/') {
+        return Ok(());
+    }
+    let path = if Path::new(program).is_absolute() { PathBuf::from(program) } else { plugin_dir.join(program) };
+    let Ok(real) = std::fs::canonicalize(&path) else { return Ok(()) }; // fails to start anyway
+    let own = std::fs::canonicalize(plugin_dir).unwrap_or(plugin_dir.to_path_buf());
+    if real.starts_with(&own) {
+        return Ok(());
+    }
+    if let Some(app) = crate::ai::app_ref() {
+        for s in [app.cfg.root.clone(), app.cfg.content_path()] {
+            if real.starts_with(std::fs::canonicalize(&s).unwrap_or(s)) {
+                return Err(format!("the plugin's program {program} is inside the site but not in the plugin's own folder"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A refusal to start, as a Prepared that blocks: used when the sandbox should exist but failed.
@@ -226,7 +272,7 @@ pub fn failed_message(slug: &str) -> String {
 }
 
 const ETC: &[&str] = &[
-    "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "ld.so.preload", "alternatives", "ssl", "ca-certificates", "ca-certificates.conf", "pki", "crypto-policies", "localtime", "timezone", "zoneinfo",
+    "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "ld.so.preload", "alternatives", "ssl/certs", "ssl/cert.pem", "ssl/openssl.cnf", "ca-certificates", "ca-certificates.conf", "pki/tls/certs", "pki/tls/cert.pem", "pki/tls/openssl.cnf", "pki/ca-trust/extracted", "crypto-policies", "localtime", "timezone", "zoneinfo",
     "passwd", "group", "nsswitch.conf", "hosts", "host.conf", "resolv.conf", "gai.conf", "os-release", "lsb-release", "debian_version", "mime.types", "locale.alias", "locale.conf", "default/locale",
     "php", "php.ini", "php.d", "php-fpm.d", "python3", "python3.10", "python3.11", "python3.12", "python3.13", "python3.14", "node", "nodejs", "fonts", "ImageMagick-6", "ImageMagick-7", "gss", "selinux/config",
 ];
@@ -245,8 +291,19 @@ fn interpreter(program: &str) -> Interp {
         return Interp { real: real.clone(), prefixes: prefixes.clone() };
     }
     let base = Path::new(program).file_name().and_then(|n| n.to_str()).unwrap_or(program).to_string();
+    // The site's own folders: a program there is the plugin's (or another's) code, never run to
+    // ask it anything (that would run it outside the sandbox), and never granted as a prefix.
+    let site: Vec<PathBuf> = crate::ai::app_ref().map(|a| vec![std::fs::canonicalize(&a.cfg.root).unwrap_or(a.cfg.root.clone()), std::fs::canonicalize(a.cfg.content_path()).unwrap_or(a.cfg.content_path())]).unwrap_or_default();
+    let inside_site = |p: &Path| site.iter().any(|s| p.starts_with(s) || s.starts_with(p));
+    let target = which(program).and_then(|p| std::fs::canonicalize(p).ok());
+    // Only a program found on the server's PATH or given as an absolute path outside the site.
+    let trusted = target.as_ref().is_some_and(|t| !inside_site(t) && (!program.contains('/') || Path::new(program).is_absolute()));
+    if !trusted {
+        return Interp::default();
+    }
+    let target = target.unwrap_or_default();
     let ask = |args: &[&str]| -> Vec<String> {
-        std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
+        std::process::Command::new(&target).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
     };
     let lines: Vec<String> = if base.starts_with("node") {
         ask(&["-p", "process.execPath"])
@@ -258,13 +315,13 @@ fn interpreter(program: &str) -> Interp {
         Vec::new()
     };
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let found = lines.first().map(PathBuf::from).or_else(|| which(program));
-    let real = found.and_then(|p| std::fs::canonicalize(p).ok());
+    let found = lines.first().map(PathBuf::from).unwrap_or_else(|| target.clone());
+    let real = std::fs::canonicalize(found).ok().filter(|r| !inside_site(r));
     let mut prefixes: Vec<PathBuf> = Vec::new();
     let mut add = |p: PathBuf| {
         let p = std::fs::canonicalize(&p).unwrap_or(p);
-        // Never a whole home folder (or what contains it): only the install's own folder.
-        if p.parent().is_none() || home.as_ref().is_some_and(|h| h.starts_with(&p)) {
+        // Never a whole home folder (or what contains it), nor the site: only the install's own folder.
+        if p.parent().is_none() || home.as_ref().is_some_and(|h| h.starts_with(&p)) || inside_site(&p) {
             return;
         }
         if !prefixes.contains(&p) {
@@ -284,6 +341,29 @@ fn interpreter(program: &str) -> Interp {
     let real_s = real.map(|r| r.display().to_string());
     CACHE.lock().insert(program.to_string(), (real_s.clone(), prefixes.clone()));
     Interp { real: real_s, prefixes }
+}
+
+/// This user's processes and threads now, plus room for the plugin (never above the current limit).
+#[cfg(target_os = "linux")]
+fn nproc_cap() -> libc::rlim_t {
+    let uid = unsafe { libc::getuid() };
+    let mut used: u64 = 0;
+    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        if !e.file_name().to_str().is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit())) {
+            continue;
+        }
+        let Ok(st) = std::fs::read_to_string(e.path().join("status")) else { continue };
+        let field = |k: &str| st.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<u64>().ok());
+        if field("Uid:") == Some(uid as u64) {
+            used += field("Threads:").unwrap_or(1);
+        }
+    }
+    let want = used + 256;
+    let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &mut l) } == 0 && l.rlim_cur != libc::RLIM_INFINITY && l.rlim_cur < want {
+        return l.rlim_cur;
+    }
+    want
 }
 
 #[cfg(target_os = "linux")]
@@ -466,16 +546,20 @@ mod seccomp {
         // clone: no new namespaces.
         let ns = (libc::CLONE_NEWNS | libc::CLONE_NEWCGROUP | libc::CLONE_NEWUTS | libc::CLONE_NEWIPC | libc::CLONE_NEWUSER | libc::CLONE_NEWPID | libc::CLONE_NEWNET) as u32 | 0x80 /* CLONE_NEWTIME */;
         f.extend([st(JEQ_K, 0, 4, libc::SYS_clone as u32), st(LD_W_ABS, 0, 0, 16), st(JSET_K, 0, 1, ns), st(RET_K, 0, 0, eperm), st(RET_K, 0, 0, ALLOW)]);
-        // socket: TCP over IPv4/IPv6 only (no UDP, raw, netlink or unix sockets).
+        // socket: TCP over IPv4/IPv6 only (no UDP, raw, netlink or unix sockets), and plain TCP:
+        // protocol 0 or IPPROTO_TCP (SCTP and MPTCP stream sockets aren't covered by Landlock).
         f.extend([
-            st(JEQ_K, 0, 9, libc::SYS_socket as u32),
+            st(JEQ_K, 0, 12, libc::SYS_socket as u32),
             st(LD_W_ABS, 0, 0, 16),
             st(JEQ_K, 2, 0, libc::AF_INET as u32),
             st(JEQ_K, 1, 0, libc::AF_INET6 as u32),
             st(RET_K, 0, 0, eacces),
             st(LD_W_ABS, 0, 0, 24),
             st(AND_K, 0, 0, 0xf),
-            st(JEQ_K, 0, 1, libc::SOCK_STREAM as u32),
+            st(JEQ_K, 0, 4, libc::SOCK_STREAM as u32),
+            st(LD_W_ABS, 0, 0, 32),
+            st(JEQ_K, 1, 0, 0),
+            st(JEQ_K, 0, 1, libc::IPPROTO_TCP as u32),
             st(RET_K, 0, 0, ALLOW),
             st(RET_K, 0, 0, eacces),
         ]);
@@ -575,6 +659,9 @@ mod tests {
         if std::path::Path::new("/usr/bin/python3").exists() {
             assert_ne!(run(&prep, "/usr/bin/python3 -c 'import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM)'"), 0, "UDP refused");
             assert_ne!(run(&prep, "/usr/bin/python3 -c 'import socket; socket.socket(socket.AF_UNIX)'"), 0, "unix sockets refused");
+            assert_ne!(run(&prep, "/usr/bin/python3 -c 'import socket; socket.socket(socket.AF_INET, socket.SOCK_STREAM, 132)'"), 0, "SCTP refused");
+            assert_ne!(run(&prep, "/usr/bin/python3 -c 'import socket; socket.socket(socket.AF_INET, socket.SOCK_STREAM, 262)'"), 0, "MPTCP refused");
+            assert_eq!(run(&prep, "/usr/bin/python3 -c 'import socket; socket.socket(socket.AF_INET, socket.SOCK_STREAM, 6); socket.socket()'"), 0, "plain TCP sockets allowed");
             if status().landlock >= 4 {
                 assert_ne!(run(&prep, "/usr/bin/python3 -c 'import socket; s=socket.socket(); s.settimeout(2); s.connect((\"1.1.1.1\", 443))'"), 0, "TCP out refused");
             }

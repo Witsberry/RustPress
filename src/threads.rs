@@ -2,23 +2,26 @@
 //! CPUs but cap an account at a few dozen processes and threads in all: sizing by CPU count alone
 //! fails there ("can't spawn worker thread"). The budget follows the account's process limit.
 
-/// The most threads (all processes of this user, or of this cgroup) the system allows, when limited.
-pub fn process_limit() -> Option<u64> {
+/// How many more threads this account may start, when the system limits it: the user's process
+/// limit (RLIMIT_NPROC, counted over all of this user's threads) and each enclosing cgroup's
+/// pids.max (counted against that cgroup's own pids.current), whichever leaves fewer.
+pub fn headroom() -> Option<u64> {
     let mut best: Option<u64> = None;
+    let mut take = |n: u64| best = Some(best.map_or(n, |b: u64| b.min(n)));
     #[cfg(unix)]
     {
         let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
         if unsafe { libc::getrlimit(libc::RLIMIT_NPROC, &mut l) } == 0 && l.rlim_cur != libc::RLIM_INFINITY {
-            best = Some(l.rlim_cur as u64);
+            take((l.rlim_cur as u64).saturating_sub(used()));
         }
     }
     #[cfg(target_os = "linux")]
     if let Some(rel) = std::fs::read_to_string("/proc/self/cgroup").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("0::").map(|s| s.trim().to_string()))) {
-        // cgroup v2 pids.max of this group and its parents.
+        let num = |p: &std::path::Path, f: &str| std::fs::read_to_string(p.join(f)).ok().and_then(|t| t.trim().parse::<u64>().ok());
         let mut p = std::path::PathBuf::from("/sys/fs/cgroup").join(rel.trim_start_matches('/'));
         loop {
-            if let Some(n) = std::fs::read_to_string(p.join("pids.max")).ok().and_then(|t| t.trim().parse::<u64>().ok()) {
-                best = Some(best.map_or(n, |b| b.min(n)));
+            if let Some(max) = num(&p, "pids.max") {
+                take(max.saturating_sub(num(&p, "pids.current").unwrap_or(0)));
             }
             if !p.pop() || p == std::path::Path::new("/sys/fs/cgroup") {
                 break;
@@ -28,7 +31,7 @@ pub fn process_limit() -> Option<u64> {
     best
 }
 
-/// Threads already used by this user's processes (Linux), counted against the limit.
+/// Threads already used by this user's processes (Linux), counted against RLIMIT_NPROC.
 fn used() -> u64 {
     #[cfg(target_os = "linux")]
     {
@@ -59,8 +62,8 @@ pub fn server(configured: Option<usize>) -> (usize, usize) {
     let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
     let mut workers = configured.filter(|n| *n > 0).unwrap_or_else(|| cpus.min(8));
     let mut blocking = 64usize;
-    if let Some(limit) = process_limit() {
-        let left = limit.saturating_sub(used()) as usize;
+    if let Some(left) = headroom() {
+        let left = left as usize;
         if configured.is_none() {
             workers = workers.min((left / 4).max(1));
         }
@@ -74,8 +77,8 @@ pub fn fastcgi(configured: Option<usize>) -> usize {
     let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
     let mut n = configured.unwrap_or(cpus * 4).clamp(2, 256);
     if configured.is_none() {
-        if let Some(limit) = process_limit() {
-            n = n.min((limit.saturating_sub(used()) as usize / 2).max(2));
+        if let Some(left) = headroom() {
+            n = n.min((left as usize / 2).max(2));
         }
     }
     n

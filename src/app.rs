@@ -312,6 +312,8 @@ impl App {
                 crate::safe_mode::enable_global();
                 eprintln!("Safe mode: plugins are not loaded and the default theme is used.");
             } else {
+                // Plugin programs' sandbox and settings read the running app: known before they start.
+                crate::ai::set_app(&app);
                 app.plugins.load_active(&app);
             }
             // Only the core's callbacks: a plugin answering `init` here could call back into a site

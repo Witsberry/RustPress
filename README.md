@@ -23,6 +23,10 @@ Or download it for Linux, macOS or Windows from the
 [Releases page](https://github.com/Witsberry/RustPress/releases). It's one self-contained
 program: no Rust, PHP, web server or database server needed.
 
+**Hosting with Node.js apps** (Hostinger, cPanel, Plesk): the installer's second choice, *Node.js
+app*, downloads a ready app (`rustpress-<version>-node-linux-x64.zip`, also on the Releases page)
+to upload in your host's panel. See [HOSTING.md](HOSTING.md#as-a-nodejs-app-preferred-where-the-host-offers-nodejs-apps).
+
 The setup wizard asks for a database (SQLite needs no setup; MySQL, MariaDB, PostgreSQL or an
 existing WordPress database) and your administrator account. The one-time **setup key** in the
 printed address makes sure nobody else sets the site up first.

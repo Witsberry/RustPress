@@ -43,10 +43,14 @@ static APP: OnceLock<AppRef> = OnceLock::new();
 
 /// Remember the running app so agents can work in background threads.
 pub fn init(app: &AppRef) {
-    if APP.set(app.clone()).is_ok() {
-        schedule::register(app);
-        agent::recover_interrupted(app);
-    }
+    // App::new already set APP (plugins need it while loading); this part runs once.
+    let _ = APP.set(app.clone());
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let app = APP.get().cloned().unwrap_or_else(|| app.clone());
+        schedule::register(&app);
+        agent::recover_interrupted(&app);
+    });
 }
 
 /// Only remember the app (for helper processes like `rp mcp`, which must not take over the

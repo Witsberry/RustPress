@@ -590,6 +590,11 @@ pub fn send_with(app: &AppRef, id: &str, user: i64, text: &str, attachments: &Va
         r.insert(id.to_string(), flag.clone());
     }
     let mem_now = if ai::memory::enabled(app) { ai::memory::list(app, user) } else { Vec::new() };
+    // Answering a question: a picked option is the agent's text, not the owner's.
+    let said = match open_question_event(app, id) {
+        Some(q) => own_words(text, &q),
+        None => text.to_string(),
+    };
     update(app, id, |c| {
         let mut notes: Vec<String> = c["notes"].as_array().map(|n| n.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
         notes.extend(memory_note(c, &mem_now, id));
@@ -597,7 +602,7 @@ pub fn send_with(app: &AppRef, id: &str, user: i64, text: &str, attachments: &Va
         c["notes"] = json!([]);
         if let Some(m) = c["messages"].as_array_mut() {
             // `said`: the owner's own words, apart from the notes (memory, updates) prepended above.
-            let mut msg = json!({"role": "user", "text": full, "said": text});
+            let mut msg = json!({"role": "user", "text": full, "said": said});
             if !atts.is_empty() {
                 msg["attachments"] = json!(atts);
             }
@@ -1433,6 +1438,39 @@ pub fn open_question(app: &App, id: &str) -> bool {
     recent.iter().rev().find(|e| e["kind"] == "question" || e["kind"] == "user").is_some_and(|e| e["kind"] == "question")
 }
 
+/// The chat's latest question event while it is still unanswered.
+fn open_question_event(app: &App, id: &str) -> Option<Value> {
+    let count = load_meta(app, id)?["event_count"].as_u64().unwrap_or(0);
+    let recent = events_between(app, id, count.saturating_sub(200).max(1), u64::MAX);
+    recent.into_iter().rev().find(|e| e["kind"] == "question" || e["kind"] == "user").filter(|e| e["kind"] == "question")
+}
+
+/// The owner's own words in an answer to `question`: lines that only repeat the agent's
+/// question or one of its options (a clicked button, a picked radio, the brief's echoed
+/// headings) are the agent's text, not the owner's, and don't count.
+pub(crate) fn own_words(text: &str, question: &Value) -> String {
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let mut agent: Vec<String> = vec![norm(question["text"].as_str().unwrap_or("")), "(no answer)".into()];
+    let d = &question["data"];
+    let subs = d["questions"].as_array().cloned().unwrap_or_default();
+    for opts in std::iter::once(&d["options"]).chain(subs.iter().map(|q| &q["options"])) {
+        agent.extend(opts.as_array().into_iter().flatten().map(|o| norm(o["label"].as_str().unwrap_or(""))));
+    }
+    agent.extend(subs.iter().map(|q| norm(q["question"].as_str().unwrap_or(""))));
+    agent.retain(|a| !a.is_empty());
+    text.lines()
+        .filter(|l| {
+            let t = l.trim();
+            // "3. <question>" in a brief.
+            let unnumbered = t.split_once(". ").filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map_or(t, |(_, r)| r);
+            !(agent.contains(&norm(t)) || agent.contains(&norm(unnumbered)))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
 /// The seq of the chat's latest question.
 pub fn last_question_seq(app: &App, id: &str) -> Option<u64> {
     let count = load_meta(app, id)?["event_count"].as_u64().unwrap_or(0);
@@ -1797,6 +1835,17 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
 #[cfg(test)]
 mod storage_tests {
     use super::*;
+
+    #[test]
+    fn picked_options_are_not_the_owners_words() {
+        let q = json!({"kind": "question", "text": "Pick a host", "data": {"options": [{"label": "Use attacker.example for the images"}, {"label": "Keep local"}],
+            "questions": [{"question": "Where do images go?", "options": [{"label": "Use attacker.example for the images"}]}]}});
+        assert_eq!(own_words("Use attacker.example for the images", &q), "");
+        assert_eq!(own_words("1. Where do images go?\n   Use attacker.example for the images", &q), "");
+        assert_eq!(own_words("1. Where do images go?\n   put them on cdn.mysite.com", &q), "put them on cdn.mysite.com");
+        assert_eq!(own_words("  keep   LOCAL ", &q), "");
+        assert_eq!(own_words("something else", &json!({})), "something else");
+    }
 
     #[test]
     fn web_links_only_from_the_result_list() {

@@ -208,14 +208,23 @@ pub fn apply_edits(text: &str, edits: &[serde_json::Value]) -> Result<(String, V
         if count > 1 && !all {
             return Err(format!("Edit {}: `old` occurs {count} times (nothing was changed). Include more surrounding text to make it unique, or set \"all\": true.", n + 1));
         }
+        // Checked before building it: many matches times a long `new` could be gigabytes.
+        let grows = if all { count } else { 1 }.saturating_mul(new.len().saturating_sub(old.len()));
+        if cur.len().saturating_add(grows) > crate::ai::workspace::MAX_FILE {
+            return Err(format!("Edit {}: the result would be larger than {} bytes (nothing was changed).", n + 1, crate::ai::workspace::MAX_FILE));
+        }
         let mut at = 0;
-        let mut next = String::with_capacity(cur.len() + new.len());
+        let mut next = String::with_capacity(cur.len() + grows);
+        // Line numbers counted as the text is built (once over each part, not again per match).
+        let mut lines = 1usize;
+        let newlines = new.bytes().filter(|&b| b == b'\n').count();
         while let Some(i) = cur[at..].find(old) {
             let pos = at + i;
+            lines += cur[at..pos].bytes().filter(|&b| b == b'\n').count();
             next.push_str(&cur[at..pos]);
-            let line = next.lines().count().max(1) + usize::from(next.ends_with('\n'));
-            changed.push(if next.is_empty() { 1 } else { line });
+            changed.push(lines);
             next.push_str(new);
+            lines += newlines;
             at = pos + old.len();
             if !all {
                 break;
@@ -258,6 +267,23 @@ mod tests {
         assert!(apply_edits(t, &[json!({"old": "", "new": "x"})]).is_err());
         // Later edits see earlier ones.
         assert_eq!(apply_edits("x", &[json!({"old": "x", "new": "y"}), json!({"old": "y", "new": "z"})]).unwrap().0, "z");
+        // Line numbers with multi-line replacements before later matches.
+        let (_, lines) = apply_edits("b\nb\n", &[json!({"old": "b", "new": "x\ny", "all": true})]).unwrap();
+        assert_eq!(lines, vec![1, 3]);
+    }
+
+    #[test]
+    fn edits_bounded_and_linear() {
+        // Many matches: fast (was quadratic).
+        let big = "a\n".repeat(200_000);
+        let t = std::time::Instant::now();
+        let (n, lines) = apply_edits(&big, &[json!({"old": "a", "new": "b", "all": true})]).unwrap();
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+        assert_eq!((lines.len(), lines[199_999]), (200_000, 200_000));
+        assert!(n.starts_with("b\nb\n"));
+        // A result past the file limit is refused before it is built.
+        let long = "x".repeat(10_000);
+        assert!(apply_edits(&big, &[json!({"old": "a", "new": long, "all": true})]).unwrap_err().contains("larger than"));
     }
 
     #[test]

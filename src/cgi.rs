@@ -365,7 +365,7 @@ if (!function_exists('proc_open')) {
 }
 $env = array('GATEWAY_INTERFACE' => 'CGI/1.1', 'RP_PHP_BRIDGE' => '1');
 foreach ($_SERVER as $k => $v) {
-	if (is_string($v) && preg_match('/^(HTTP_|REDIRECT_HTTP_AUTHORIZATION$|REQUEST_|QUERY_STRING$|CONTENT_|SERVER_|REMOTE_ADDR$|REMOTE_PORT$|HTTPS$|SCRIPT_NAME$|PATH_INFO$)/', $k)) {
+	if (is_string($v) && $k !== 'HTTP_PROXY' && preg_match('/^(HTTP_|REDIRECT_HTTP_AUTHORIZATION$|REQUEST_|QUERY_STRING$|CONTENT_|SERVER_|REMOTE_ADDR$|REMOTE_PORT$|HTTPS$|SCRIPT_NAME$|PATH_INFO$)/', $k)) {
 		$env[$k] = $v;
 	}
 }
@@ -391,14 +391,17 @@ if ($body === '' && (!empty($_FILES) || !empty($_POST))) {
 	$env['CONTENT_TYPE'] = 'multipart/form-data; boundary=' . $b;
 }
 $env['CONTENT_LENGTH'] = (string) strlen($body);
-$p = proc_open(array($rp, 'cgi', '--root', $root), array(0 => array('pipe', 'r'), 1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes, $root, $env);
+// Error output goes to a file, not a pipe: a pipe left unread while the reply streams could
+// fill up and stall the request.
+$log = $root . '/rp-php-bridge.log';
+if (@filesize($log) > 1048576) { @unlink($log); }
+$p = proc_open(array($rp, 'cgi', '--root', $root), array(0 => array('pipe', 'r'), 1 => array('pipe', 'w'), 2 => array('file', $log, 'a')), $pipes, $root, $env);
 if (!is_resource($p)) {
 	http_response_code(500);
 	exit('RustPress: could not start the program. Check that it exists and is executable (chmod +x).');
 }
 fwrite($pipes[0], $body);
 fclose($pipes[0]);
-stream_set_blocking($pipes[2], false);
 while (($line = fgets($pipes[1])) !== false) {
 	$line = rtrim($line, "\r\n");
 	if ($line === '') { break; }
@@ -411,11 +414,8 @@ while (($line = fgets($pipes[1])) !== false) {
 while (!feof($pipes[1])) {
 	echo fread($pipes[1], 65536);
 }
-$err = stream_get_contents($pipes[2]);
 fclose($pipes[1]);
-fclose($pipes[2]);
 proc_close($p);
-if ($err !== '' && $err !== false) { error_log('RustPress: ' . substr($err, 0, 2000)); }
 "#;
 
 /// Uploads never run as programs, even if something slipped past the upload filter.

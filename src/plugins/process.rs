@@ -25,7 +25,6 @@ fn php_guard(dir: &Path, sdk: &Path, slug: &str) -> Vec<String> {
             allowed.push(d.display().to_string());
         }
         allowed.push(app.cfg.uploads_dir().display().to_string());
-        allowed.push(app.cfg.content_path().join("cache").join("php-opcache").display().to_string());
     }
     let sep = if cfg!(windows) { ";" } else { ":" };
     vec![
@@ -89,7 +88,7 @@ fn command_for(info: &PluginInfo, sdk: &Path) -> Result<Vec<String>, String> {
         "php" => {
             let mut v = vec![php(), "-d".into(), format!("auto_prepend_file={}", php_sdk.display()), "-d".into(), "display_errors=stderr".into(), "-d".into(), PHP_MEMORY.into()];
             v.extend(php_guard(&info.dir, sdk, &info.slug));
-            v.extend(php_ini(true));
+            v.extend(php_ini(Some(&info.slug)));
             v.push(entry);
             v
         }
@@ -114,7 +113,7 @@ fn env_for(cmd: &mut Command, info: &PluginInfo, sdk: &Path) {
 /// or on disk (per-call mode). The JIT stays off (plugins are string and I/O work, and it conflicts
 /// with debug extensions); `php_options = ["opcache.jit=tracing", "opcache.jit_buffer_size=32M"]`
 /// turns it on. The owner's `php_options` come last and win.
-fn php_ini(per_call: bool) -> Vec<String> {
+fn php_ini(per_call: Option<&str>) -> Vec<String> {
     let mut s: Vec<String> = [
         "opcache.enable=1",
         "opcache.enable_cli=1",
@@ -131,10 +130,11 @@ fn php_ini(per_call: bool) -> Vec<String> {
     .map(|x| x.to_string())
     .collect();
     let app = crate::ai::app_ref();
-    if per_call {
-        // A new PHP process per call: keep compiled scripts on disk between them.
-        if let Some(app) = &app {
-            let dir = app.cfg.content_path().join("cache").join("php-opcache");
+    if let Some(slug) = per_call {
+        // A new PHP process per call: keep compiled scripts on disk between them, in the plugin's
+        // own temp folder (a shared one would let one plugin plant compiled code for another).
+        {
+            let dir = super::sandbox::private_tmp(slug).join("opcache");
             if std::fs::create_dir_all(&dir).is_ok() {
                 #[cfg(unix)]
                 {
@@ -229,7 +229,7 @@ fn php_serve_command_in(info: &PluginInfo, sdk: &Path) -> Option<Vec<String>> {
     ]
     .into_iter()
     .chain(php_guard(&info.dir, sdk, &info.slug))
-    .chain(php_ini(false))
+    .chain(php_ini(None))
     .chain(["-S".into(), "127.0.0.1:{port}".into(), entry])
     .collect())
 }
@@ -523,13 +523,19 @@ impl HttpPlugin {
 /// The OS sandbox for a plugin's program (sandbox.rs), refusing to start without one unless the
 /// owner allowed it. The interpreter is run from its real file (shims need what the sandbox hides).
 fn sandboxed(info: &PluginInfo, sdk: &Path, command: &mut [String], bind_port: Option<u16>) -> Result<Option<std::sync::Arc<super::sandbox::Prepared>>, String> {
-    let Some(app) = crate::ai::app_ref() else { return Ok(None) };
-    super::sandbox::allowed(&app)?;
+    // Never skipped when the system can sandbox: without the app (it isn't known yet) the
+    // defaults apply, and without a sandbox the owner's permission can't be read, so it's refused.
+    let app = crate::ai::app_ref();
     if !super::sandbox::status().available() {
-        return Ok(None);
+        return match &app {
+            Some(app) => super::sandbox::allowed(app).map(|_| None),
+            None => Err(super::sandbox::failed_message(&info.slug)),
+        };
     }
     let program = command.first().cloned().unwrap_or_default();
-    let spec = super::sandbox::Spec { slug: &info.slug, dir: &info.dir, sdk, program: &program, bind_port, memory_mb: app.cfg.plugin_memory_mb };
+    super::sandbox::check_program(&program, &info.dir)?;
+    let memory_mb = app.as_ref().map(|a| a.cfg.plugin_memory_mb).unwrap_or(256);
+    let spec = super::sandbox::Spec { slug: &info.slug, dir: &info.dir, sdk, program: &program, bind_port, memory_mb };
     let p = super::sandbox::prepare(&spec).ok_or_else(|| super::sandbox::failed_message(&info.slug))?;
     if let (Some(real), Some(first)) = (&p.program, command.first_mut()) {
         if !first.starts_with("./") {

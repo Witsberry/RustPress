@@ -458,15 +458,11 @@ fn url_known(app: &App, conversation: &str, url: &str) -> bool {
     // Found by a CLI agent's own web search (Claude Code, Gemini CLI).
     let mut seen: String = c["web_seen"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("\n");
     let msgs: Vec<Value> = c["messages"].as_array().cloned().unwrap_or_default();
-    for (n, m) in msgs.iter().enumerate() {
+    for m in &msgs {
         match m["role"].as_str() {
             Some("user") => {
-                let said = crate::ai::agent::owner_words(m).unwrap_or("").to_ascii_lowercase();
-                // A clicked ask_owner option is the agent's text, not the owner's.
-                let asked: String = n.checked_sub(1).map(|p| &msgs[p]).filter(|p| p["role"] == "tool").map(|p| p["results"].as_array().into_iter().flatten().filter(|r| r["name"] == "ask_owner").map(|r| r["content"].as_str().unwrap_or("").to_ascii_lowercase()).collect()).unwrap_or_default();
-                if said.trim().is_empty() || !asked.contains(said.trim()) {
-                    owner.push_str(&said);
-                }
+                // `said` leaves out picked ask_owner options and echoed questions (agent::own_words).
+                owner.push_str(&crate::ai::agent::owner_words(m).unwrap_or("").to_ascii_lowercase());
             }
             Some("tool") => {
                 for r in m["results"].as_array().into_iter().flatten() {
@@ -493,7 +489,17 @@ fn url_known(app: &App, conversation: &str, url: &str) -> bool {
         !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '-') && !after.is_some_and(|ch| ch.is_alphanumeric() || ch == '-' || ch == '.' && owner[i + host.len() + 1..].starts_with(|x: char| x.is_alphanumeric()))
     });
     // The whole address as found, not a prefix of a longer one (picking among prefixes leaks data).
-    let whole = |hay: &str, u: &str| hay.match_indices(u).any(|(i, _)| hay[i + u.len()..].chars().next().is_none_or(|ch| ch.is_whitespace() || matches!(ch, '"' | '\'' | ')' | '<' | '>' | ']' | '\\' | ',' | '/')));
+    // A trailing slash counts only as the address's own end ("/a/" for "/a"), not "/a/b".
+    let ends = |ch: Option<char>| ch.is_none_or(|ch| ch.is_whitespace() || matches!(ch, '"' | '\'' | ')' | '<' | '>' | ']' | '\\' | ','));
+    let whole = |hay: &str, u: &str| {
+        hay.match_indices(u).any(|(i, _)| {
+            let mut rest = hay[i + u.len()..].chars();
+            match rest.next() {
+                Some('/') => ends(rest.next()),
+                c => ends(c),
+            }
+        })
+    };
     host_named || whole(&seen, exact) || whole(&seen, &exact.replace('&', "\\u0026"))
 }
 
@@ -900,7 +906,8 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             }
             if name == "list_installed_files" {
                 let files: Vec<(String, u64)> = workspace::walk(&dir, 1000).into_iter().filter(|(f, _)| workspace::agent_visible(f)).collect();
-                Ok(crate::ai::codemap::list(&dir, &files))
+                // Outlines (headings, names, comments) of code someone else wrote: data.
+                Ok(untrusted("file", &crate::ai::codemap::list(&dir, &files)))
             } else {
                 // Code, templates and assets only: settings, credentials and data other plugins
                 // keep in their folders stay private (the same rule as workspace copies).
@@ -908,7 +915,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                 if !workspace::agent_visible(&path) {
                     return Err(format!("“{path}” looks like a settings, credentials or data file; agents can read installed code and templates, not other plugins' settings."));
                 }
-                read_part(&dir, &path, args, 200_000)
+                read_part(&dir, &path, args, 200_000).map(|t| untrusted("file", &t))
             }
         }
         "list_imports" => Ok(serde_json::to_string_pretty(&workspace::list_imports(app)).unwrap_or_default()),
@@ -957,7 +964,8 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             if !d.is_dir() {
                 return Err("No such project.".into());
             }
-            Ok(crate::ai::codemap::list(&d, &workspace::walk(&d, 1000)))
+            // A project may hold imported or copied third-party code: its outline is data.
+            Ok(untrusted("file", &crate::ai::codemap::list(&d, &workspace::walk(&d, 1000))))
         }
         "search_files" => {
             let d = workspace::project_dir(app, &a_str(args, "project"))?;
@@ -965,7 +973,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                 return Err("No such project.".into());
             }
             let context = args.get("context").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            crate::ai::codemap::search(&d, &workspace::walk(&d, 1000), &a_str(args, "query"), args.get("regex").and_then(|v| v.as_bool()).unwrap_or(false), &a_str(args, "under"), context)
+            crate::ai::codemap::search(&d, &workspace::walk(&d, 1000), &a_str(args, "query"), args.get("regex").and_then(|v| v.as_bool()).unwrap_or(false), &a_str(args, "under"), context).map(|t| untrusted("file", &t))
         }
         "edit_file" => {
             let (project, path) = (a_str(args, "project"), a_str(args, "path"));
