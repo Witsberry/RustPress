@@ -72,6 +72,7 @@ pub mod deps;
 pub mod files;
 pub mod installer;
 pub mod permissions;
+pub mod sandbox;
 pub mod scope;
 #[cfg(test)]
 mod runtime_tests;

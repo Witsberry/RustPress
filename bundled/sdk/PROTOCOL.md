@@ -12,6 +12,12 @@ talks to every plugin with the same JSON messages; only the transport differs.
 | `http`  | a long-running service; the core POSTs the request to it. Either an external `url`, or a `serve` command the core starts (with `{port}` / `$PORT`) and stops | busy plugins, any web stack (PHP with `php -S`, Node, Go, Python…) |
 | `wasm`  | a WebAssembly module run inside the core by wasmtime, sandboxed, with a time limit per call | fast, safe plugins in Rust, C, Zig, AssemblyScript, TinyGo… |
 
+`stdio` and `http` (`serve`) programs run in the OS sandbox on Linux: they read their own folder,
+the SDK, uploads and their interpreter; they write only their data folder (`plugin-files/<slug>`,
+or the `files` host op) and `$TMPDIR` (also `$HOME`); TCP only to `WP_RS_API` (and a service's
+own `$PORT`), no UDP or unix sockets: other sites through the `http` host op (`network`
+permission). With cgroups: a memory cap, 128 processes, one CPU.
+
 ## Manifest: `plugin.json`
 
 ```json

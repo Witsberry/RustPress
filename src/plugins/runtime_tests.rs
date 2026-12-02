@@ -62,6 +62,12 @@ fn check(app: &App, slug: &str) {
     assert_eq!(calls, 1, "{slug}: five values in one call");
     let meta = crate::hooks::apply_filters(app, "zz_meta", json!(""), &[]);
     assert_eq!(meta, json!("1,2"), "{slug}: meta read through the SDK");
+    // In the OS sandbox: the site's files outside the plugin's folders can't be read.
+    if crate::plugins::sandbox::status().available() && slug != "zz-js" {
+        std::fs::write(app.cfg.root.join("zz-secret.txt"), "s3cret").unwrap();
+        let peek = crate::hooks::apply_filters(app, "zz_peek", json!(""), &[]);
+        assert_eq!(peek, json!("blocked"), "{slug}: read a file outside its folders");
+    }
 }
 
 /// Arabic: plugins get their translations and the direction; admin pages are translated and
@@ -168,6 +174,8 @@ fn archive_data(app: &App) {
 #[test]
 fn every_runtime_answers_the_contract() {
     let (app, root) = site();
+    // Plugin programs run in the OS sandbox (sandbox.rs) when this system has it.
+    crate::ai::set_app(&app);
     let plugins = app.cfg.plugins_dir();
 
     // Sandboxed JavaScript: always.
@@ -211,6 +219,7 @@ add_filter( 'zz_title', function ( $v ) { return $v . '+b'; }, 10 );
 add_filter( 'zz_title', function ( $v ) { return $v . '+c:' . get_option( 'blogname' ); }, 20 );
 add_filter( 'zz_batch', function ( $v ) { return $v . '!'; } );
 add_filter( 'zz_meta', function () { return get_post_meta( 1, 'zz_a', true ) . ',' . get_post_meta( 1, 'zz_b', true ); } );
+add_filter( 'zz_peek', function () { return false === @file_get_contents( __DIR__ . '/../../../zz-secret.txt' ) ? 'blocked' : 'read'; } );
 "#,
         )]);
         app.plugins.activate(&app, "zz-php").unwrap();
@@ -231,6 +240,13 @@ wp.add_filter("zz_title", lambda v: v + "+b", 10)
 wp.add_filter("zz_title", lambda v: v + "+c:" + str(wp.get_option("blogname")), 20)
 wp.add_filter("zz_batch", lambda v: v + "!")
 wp.add_filter("zz_meta", lambda v: "%s,%s" % (wp.get_post_meta(1, "zz_a"), wp.get_post_meta(1, "zz_b")))
+def peek(v):
+    try:
+        open(os.path.join(os.environ["WP_RS_PLUGIN_DIR"], "../../../zz-secret.txt")).read()
+        return "read"
+    except OSError:
+        return "blocked"
+wp.add_filter("zz_peek", peek)
 wp.run()
 "#),
         ]);
@@ -250,6 +266,7 @@ wp.addFilter('zz_title', (v) => v + '+b', 10);
 wp.addFilter('zz_title', async (v) => v + '+c:' + (await wp.getOption('blogname')), 20);
 wp.addFilter('zz_batch', (v) => v + '!');
 wp.addFilter('zz_meta', async () => [await wp.getPostMeta(1, 'zz_a'), await wp.getPostMeta(1, 'zz_b')].join(','));
+wp.addFilter('zz_peek', () => { try { require('fs').readFileSync(__dirname + '/../../../zz-secret.txt'); return 'read'; } catch (e) { return 'blocked'; } });
 wp.run();"#),
         ]);
         app.plugins.activate(&app, "zz-node").unwrap();

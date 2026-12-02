@@ -18,7 +18,8 @@ const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 /// temp). `ini_set` can only narrow these. Not a full sandbox (see runtime docs): use the "js"
 /// or "wasm" runtime for code you don't trust.
 fn php_guard(dir: &Path, sdk: &Path, slug: &str) -> Vec<String> {
-    let mut allowed = vec![dir.display().to_string(), sdk.display().to_string(), std::env::temp_dir().display().to_string()];
+    let tmp = super::sandbox::private_tmp(slug).display().to_string();
+    let mut allowed = vec![dir.display().to_string(), sdk.display().to_string(), tmp.clone()];
     if let Some(app) = crate::ai::app_ref() {
         if let Some(d) = super::files::dir(&app, slug) {
             allowed.push(d.display().to_string());
@@ -36,6 +37,10 @@ fn php_guard(dir: &Path, sdk: &Path, slug: &str) -> Vec<String> {
         format!("open_basedir={}", allowed.join(sep)),
         "-d".into(),
         "allow_url_include=0".into(),
+        "-d".into(),
+        format!("sys_temp_dir={tmp}"),
+        "-d".into(),
+        format!("upload_tmp_dir={tmp}"),
     ]
 }
 
@@ -234,12 +239,14 @@ pub struct StdioPlugin {
     command: Vec<String>,
     sdk: PathBuf,
     timeout: Duration,
+    sandbox: Option<std::sync::Arc<super::sandbox::Prepared>>,
 }
 
 impl StdioPlugin {
     pub fn new(info: &PluginInfo, sdk: &Path, timeout: u64) -> Result<StdioPlugin, String> {
-        let command = command_for(info, sdk)?;
-        Ok(StdioPlugin { info: info.clone(), command, sdk: sdk.to_path_buf(), timeout: Duration::from_secs(timeout.max(1)) })
+        let mut command = command_for(info, sdk)?;
+        let sandbox = sandboxed(info, sdk, &mut command, None)?;
+        Ok(StdioPlugin { info: info.clone(), command, sdk: sdk.to_path_buf(), timeout: Duration::from_secs(timeout.max(1)), sandbox })
     }
 
     pub fn call(&self, request: &str, token: &str, api_base: &str) -> Result<String, String> {
@@ -247,6 +254,9 @@ impl StdioPlugin {
         cmd.args(&self.command[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         env_for(&mut cmd, &self.info, &self.sdk);
         own_process_group(&mut cmd);
+        if let Some(p) = &self.sandbox {
+            super::sandbox::attach(&mut cmd, p);
+        }
         cmd.env("WP_RS_TOKEN", token).env("WP_RS_API", api_base).env("WP_RS_MODE", "stdio").env("RP_TOKEN", token).env("RP_API", api_base).env("RP_MODE", "stdio");
         let mut child = cmd.spawn().map_err(|e| format!("could not start `{}`: {e}", self.command.join(" ")))?;
         let mut stdin = child.stdin.take().unwrap();
@@ -309,6 +319,9 @@ pub struct HttpPlugin {
     agent: ureq::Agent,
     /// How to start (or restart) a managed service: program arguments, folder and environment.
     spawn: Option<(Vec<String>, PathBuf, Vec<(String, String)>, u16)>,
+    /// The running service's sandbox (its cgroup ends every process it left).
+    sandbox: Mutex<Option<std::sync::Arc<super::sandbox::Prepared>>>,
+    info: Option<(PluginInfo, PathBuf)>,
 }
 
 impl HttpPlugin {
@@ -330,7 +343,7 @@ impl HttpPlugin {
             } else {
                 crate::util::public_http_with(timeout.as_secs().max(1), 0)
             };
-            return Ok(HttpPlugin { url: Mutex::new(url), child: Mutex::new(None), agent, spawn: None });
+            return Ok(HttpPlugin { url: Mutex::new(url), child: Mutex::new(None), agent, spawn: None, sandbox: Mutex::new(None), info: None });
         }
         let serve = info.manifest.serve.clone().filter(|s| !s.is_empty()).ok_or("http plugins need a `url` or a `serve` command")?;
         let port = free_port()?;
@@ -355,7 +368,10 @@ impl HttpPlugin {
             env.push(("RP_UPLOADS_DIR".into(), app.cfg.uploads_dir().to_string_lossy().to_string()));
             env.push(("RP_UPLOADS_URL".into(), crate::media::local_uploads_url(&app)));
         }
-        let plugin = HttpPlugin { url: Mutex::new(format!("http://127.0.0.1:{port}/")), child: Mutex::new(None), agent, spawn: Some((args, info.dir.clone(), env, port)) };
+        if let Some(app) = crate::ai::app_ref() {
+            super::sandbox::allowed(&app)?;
+        }
+        let plugin = HttpPlugin { url: Mutex::new(format!("http://127.0.0.1:{port}/")), child: Mutex::new(None), agent, spawn: Some((args, info.dir.clone(), env, port)), sandbox: Mutex::new(None), info: Some((info.clone(), sdk.to_path_buf())) };
         plugin.launch()?;
         Ok(plugin)
     }
@@ -379,6 +395,11 @@ impl HttpPlugin {
     }
 
     fn launch_on(&self, args: &[String], dir: &Path, env: &[(String, String)], port: u16) -> Result<(), String> {
+        let mut args = args.to_vec();
+        let sandbox = match &self.info {
+            Some((info, sdk)) => sandboxed(info, sdk, &mut args, Some(port))?,
+            None => None,
+        };
         let mut cmd = Command::new(&args[0]);
         cmd.args(&args[1..]).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         clean_env(&mut cmd, env.iter().find(|(k, _)| k == "WP_RS_PLUGIN").map(|(_, v)| v.as_str()).unwrap_or(""));
@@ -386,6 +407,10 @@ impl HttpPlugin {
             cmd.env(k, if k == "PORT" { port.to_string() } else { v.clone() });
         }
         own_process_group(&mut cmd);
+        if let Some(p) = &sandbox {
+            super::sandbox::attach(&mut cmd, p);
+        }
+        *self.sandbox.lock() = sandbox;
         let mut child = cmd.spawn().map_err(|e| format!("could not start `{}`: {e}", args.join(" ")))?;
         // Keep the last lines the service printed, to explain a failed start.
         let tail = std::sync::Arc::new(Mutex::new(String::new()));
@@ -468,6 +493,9 @@ impl HttpPlugin {
 
     /// Memory used by the service and its workers, in MB (Linux; None elsewhere or when not running).
     pub fn memory_mb(&self) -> Option<u64> {
+        if let Some(mb) = self.sandbox.lock().as_ref().and_then(|p| p.memory_mb()) {
+            return Some(mb);
+        }
         let pid = self.child.lock().as_ref()?.id();
         group_rss_mb(pid)
     }
@@ -486,7 +514,29 @@ impl HttpPlugin {
         if let Some(mut c) = self.child.lock().take() {
             end_group(&mut c);
         }
+        if let Some(p) = self.sandbox.lock().as_ref() {
+            p.kill_all();
+        }
     }
+}
+
+/// The OS sandbox for a plugin's program (sandbox.rs), refusing to start without one unless the
+/// owner allowed it. The interpreter is run from its real file (shims need what the sandbox hides).
+fn sandboxed(info: &PluginInfo, sdk: &Path, command: &mut [String], bind_port: Option<u16>) -> Result<Option<std::sync::Arc<super::sandbox::Prepared>>, String> {
+    let Some(app) = crate::ai::app_ref() else { return Ok(None) };
+    super::sandbox::allowed(&app)?;
+    if !super::sandbox::status().available() {
+        return Ok(None);
+    }
+    let program = command.first().cloned().unwrap_or_default();
+    let spec = super::sandbox::Spec { slug: &info.slug, dir: &info.dir, sdk, program: &program, bind_port, memory_mb: app.cfg.plugin_memory_mb };
+    let p = super::sandbox::prepare(&spec).ok_or_else(|| super::sandbox::failed_message(&info.slug))?;
+    if let (Some(real), Some(first)) = (&p.program, command.first_mut()) {
+        if !first.starts_with("./") {
+            *first = real.clone();
+        }
+    }
+    Ok(Some(p))
 }
 
 /// Run the service in its own process group, so stopping it stops its workers too, and ask

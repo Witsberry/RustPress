@@ -164,6 +164,8 @@ ExecStart=/opt/rustpress/rp serve --root /srv/mysite --listen 127.0.0.1:8080
 # `systemctl reload rustpress` restarts without dropping a request (also picks up rp-config.toml).
 ExecReload=/bin/kill -USR2 $MAINPID
 Restart=on-failure
+# Lets RustPress give each plugin program hard CPU, memory and process limits (cgroups).
+Delegate=yes
 # Optional: point at MySQL/PostgreSQL here instead of in rp-config.toml.
 # Environment=RP_DATABASE_URL=mysql://user:password@127.0.0.1:3306/rustpress
 
@@ -706,6 +708,7 @@ WorkingDirectory=/srv/%i
 ExecStart=/opt/rustpress/rp serve --root /srv/%i
 ExecReload=/bin/kill -USR2 $MAINPID
 Restart=on-failure
+Delegate=yes
 
 [Install]
 WantedBy=multi-user.target
@@ -725,9 +728,14 @@ PostgreSQL database with different `table_prefix` values.
 * On production, consider `disallow_file_edit = true` (no code editing from the admin) and, once
   the site is set up, `disallow_file_mods = true` (no installing plugins, themes or updates from
   the admin; `rp update` still works).
-* Install plugins only from sources you trust. PHP, JavaScript and Python plugins run as programs
-  with the `rustpress` user's rights; WebAssembly plugins are sandboxed. The Plugins screen
-  shows what each plugin may access, and flags plugins that ask for full access.
+* Plugins: `js` and `wasm` plugins run sandboxed inside RustPress everywhere. PHP, Python and Node
+  plugins run as programs, contained by the OS sandbox on Linux 5.13+: only their own folders
+  (no `rp-config.toml`, other plugins or home folders), no network except RustPress's API (Linux
+  6.7+; outside calls go through the `network` permission), dangerous system calls blocked. With
+  `Delegate=yes` in the service (above) each also gets hard CPU, memory and process limits.
+  Tools › Site Health shows what's active. Where there's no sandbox (macOS, Windows, old kernels)
+  they don't start unless you allow it there. The Plugins screen shows what each plugin may
+  access, and flags plugins that ask for full access.
 * Keep RustPress updated and keep backups off the server.
 * Use strong administrator passwords; only administrators can use AI agents.
 

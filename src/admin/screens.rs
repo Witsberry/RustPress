@@ -1420,6 +1420,13 @@ pub fn tools(s: &Screen) -> Resp {
         return die_forbidden(app);
     }
     let mut cleanup_msg = String::new();
+    if s.req.is_post() && s.req.post.str("do") == "sandbox" {
+        if !s.check("rp-sandbox") {
+            return expired(app);
+        }
+        app.update_option(crate::plugins::sandbox::UNSANDBOXED_OPTION, if s.req.post.has("unsandboxed") { "1" } else { "0" });
+        cleanup_msg = notice("success", "Saved. Plugins pick it up when they next start.");
+    }
     if s.req.is_post() && s.req.post.str("do") == "cleanup" {
         if !s.check("rp-cleanup") {
             return expired(app);
@@ -1490,6 +1497,16 @@ pub fn tools(s: &Screen) -> Resp {
          <form method=\"post\">{}<input type=\"hidden\" name=\"do\" value=\"cleanup\"><button class=\"button\">Clean up now</button></form></div></div>",
         s.nonce_field("rp-cleanup")
     );
-    let body = body.replacen("<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>", &format!("{storage}<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>"), 1);
+    // The OS sandbox for plugin programs (PHP, Python, Node, commands).
+    let st = crate::plugins::sandbox::status();
+    let rows: String = st.lines().iter().map(|(k, v)| format!("<tr><th>{}</th><td>{}</td></tr>", esc_html(k), esc_html(v))).collect();
+    let toggle = if st.available() {
+        String::new()
+    } else {
+        let on = if app.opt(crate::plugins::sandbox::UNSANDBOXED_OPTION) == "1" { " checked" } else { "" };
+        format!("<form method=\"post\">{}<input type=\"hidden\" name=\"do\" value=\"sandbox\"><p><label><input type=\"checkbox\" name=\"unsandboxed\" value=\"1\"{on}> Run plugin programs without the sandbox</label><br><small style=\"color:#646970\">Only for plugins whose code you trust: unsandboxed, a plugin program can read this site's settings and database password and anything this server's user can. Off, PHP, Python and Node plugins don't start here; js and wasm plugins always run (sandboxed inside RustPress).</small></p><button class=\"button\">Save</button></form>", s.nonce_field("rp-sandbox"))
+    };
+    let sandbox = format!("<div class=\"postbox\"><h2 class=\"hndle\">Plugin sandbox</h2><div class=\"inside\"><p>PHP, Python and Node plugins run as separate programs. Here they are {}.</p><table class=\"form-table\">{rows}</table>{toggle}<p class=\"description\">js and wasm plugins run inside RustPress, sandboxed on every system.</p></div></div>", if st.available() { "contained by the operating system" } else { "<b>not sandboxed</b>" });
+    let body = body.replacen("<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>", &format!("{sandbox}{storage}<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>"), 1);
     page(s, "Site Health", "tools.php", &body)
 }
