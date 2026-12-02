@@ -386,7 +386,18 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
             signed = format!("ai-workspace/{p}");
             (signed.as_str(), true)
         }
-        None if rel.starts_with("ai-preview/") => return None,
+        // A previewed child theme's relative links (`@import "../parent/style.css"`, its fonts)
+        // land beside it in the signed folder: an installed theme there is served as the public
+        // file it already is.
+        None if via_signature => {
+            let mut seg = rel.splitn(4, '/').skip(2);
+            let (theme, rest) = (seg.next().unwrap_or(""), seg.next().unwrap_or(""));
+            if theme.is_empty() || theme.starts_with('.') || rest.is_empty() || !app.cfg.content_path().join("themes").join(theme).is_dir() {
+                return None;
+            }
+            signed = format!("themes/{theme}/{rest}");
+            (signed.as_str(), false)
+        }
         None => (rel, rel.starts_with("ai-workspace/") && crate::app::current_user_id() > 0 && app.current_user_can("manage_options")),
     };
     // Plugins: browser files (scripts, styles, images, fonts, media) in a sub-folder of the plugin,

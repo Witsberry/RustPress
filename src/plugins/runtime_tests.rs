@@ -114,6 +114,13 @@ fn languages(app: &App) {
     assert!(crate::media::serve_static(app, "/rp-content/ai-preview/0123456789abcdef0123456789abcdef/wsprev/style.css").is_none());
     assert!(crate::media::serve_static(app, &format!("/rp-content/ai-preview/{tok}/other/style.css")).is_none());
     assert!(crate::media::serve_static(app, "/rp-content/ai-workspace/wsprev/style.css").is_none());
+    // A child theme's `@import "../parent/style.css"` from the signed folder reaches the installed parent.
+    std::fs::create_dir_all(app.cfg.content_path().join("themes/wsparent")).unwrap();
+    std::fs::write(app.cfg.content_path().join("themes/wsparent/style.css"), ".p{color:blue}").unwrap();
+    let r = crate::media::serve_static(app, &format!("/rp-content/ai-preview/{tok}/wsparent/style.css")).expect("installed parent theme");
+    assert_eq!(r.body, b".p{color:blue}".to_vec());
+    assert!(r.headers.iter().any(|(k, v)| k == "Access-Control-Allow-Origin" && v == "*"));
+    assert!(crate::media::serve_static(app, &format!("/rp-content/ai-preview/{tok}/wsparent/../../database.sqlite")).is_none());
     // The agents' browser previews a workspace theme as a visitor with a signed, expiring cookie.
     let c = crate::ai::browser::preview_cookie(app, "wsprev", 600);
     assert_eq!(crate::ai::browser::verify_preview_cookie(app, &c).as_deref(), Some("wsprev"));
