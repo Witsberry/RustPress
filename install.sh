@@ -88,23 +88,34 @@ sudo=""
 if [ -z "$dir" ]; then
   if [ "$(id -u)" = 0 ] || { [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; }; then
     dir=/usr/local/bin
-  elif have sudo && { sudo -n true 2>/dev/null || [ -r /dev/tty ]; }; then
+  elif have sudo && { sudo -n true 2>/dev/null || { [ -r /dev/tty ] && { sudo -v </dev/tty; } 2>/dev/null; }; }; then
+    # sudo works for this user (hosting-panel users such as CyberPanel's often have sudo but may not use it).
     dir=/usr/local/bin; sudo=sudo
   else
     dir="$HOME/.local/bin"
+    have sudo && say "No sudo rights here: installing for this user only, in $dir."
   fi
 fi
-$sudo mkdir -p "$dir"
 # Replace atomically: a running `rp` keeps working until it switches over (`rp update` does that).
-$sudo cp "$tmp/$name/rp" "$dir/.rp.new"
-$sudo mv -f "$dir/.rp.new" "$dir/rp"
+put() { $sudo mkdir -p "$dir" && $sudo cp "$tmp/$name/rp" "$dir/.rp.new" && $sudo mv -f "$dir/.rp.new" "$dir/rp"; }
+if ! put 2>/dev/null; then
+  [ -z "${RP_INSTALL_DIR:-}" ] && [ "$dir" != "$HOME/.local/bin" ] || fail "couldn't write to $dir"
+  dir="$HOME/.local/bin"; sudo=""
+  say "Couldn't write to /usr/local/bin: installing for this user only, in $dir."
+  put || fail "couldn't write to $dir"
+fi
 if [ "$os" = macos ]; then $sudo xattr -d com.apple.quarantine "$dir/rp" 2>/dev/null || true; fi
 
 say "Installed $("$dir/rp" version) at $dir/rp"
 case ":$PATH:" in
   *":$dir:"*) cmd=rp ;;
-  *) cmd="$dir/rp"; say "($dir isn't on your PATH: add it, or use $dir/rp)" ;;
+  *) cmd="$dir/rp"; say "($dir isn't on your PATH. To add it: echo 'export PATH=\"$dir:\$PATH\"' >> ~/.profile  then log in again)" ;;
 esac
+user_note=""
+[ "$(id -u)" = 0 ] || [ "$dir" != "$HOME/.local/bin" ] || user_note="
+Without root (CyberPanel, cPanel, Plesk and other hosting panels): your panel's web server runs the site
+through FastCGI or a reverse proxy, see https://github.com/$REPO/blob/main/HOSTING.md#6-shared-hosting-cgi-and-fastcgi
+"
 cat <<EOF
 
 Next:
@@ -113,4 +124,5 @@ Next:
 
 Run it as a service, add HTTPS, back up and update: https://github.com/$REPO/blob/main/HOSTING.md
 Later updates: $cmd update (or Dashboard › Updates); running sites switch over without downtime.
+$user_note
 EOF
