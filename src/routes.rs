@@ -62,6 +62,13 @@ const ADMIN_MAP: &[(&str, &str)] = &[
     ("admin-ajax.php", "ajax"),
 ];
 
+/// A core admin screen's address, clean ("settings", "posts?post_type=product") or old-style
+/// ("options-general.php"): plugins use these as menu parents.
+pub fn is_core_admin(path: &str) -> bool {
+    let file = path.trim_start_matches('/').split(['?', '#']).next().unwrap_or("");
+    file.ends_with(".php") || (!file.is_empty() && ADMIN_MAP.iter().any(|(_, v)| *v == file))
+}
+
 /// "edit.php?post_type=page" → "posts?post_type=page"; clean paths pass through.
 pub fn clean_admin(path: &str) -> String {
     let path = path.trim_start_matches('/');
@@ -110,6 +117,7 @@ mod tests {
     #[test]
     fn admin_paths() {
         assert_eq!(clean_admin("edit.php?post_type=page"), "posts?post_type=page");
+        assert!(is_core_admin("settings") && is_core_admin("posts?post_type=product") && is_core_admin("options-general.php") && !is_core_admin("shop-orders") && !is_core_admin(""));
         assert_eq!(clean_admin("themes.php"), "themes");
         assert_eq!(clean_admin("index.php"), "");
         assert_eq!(clean_admin("ai/agents?edit=1#f"), "ai/agents?edit=1#f");

@@ -62,12 +62,22 @@ fn yes() -> bool {
 thread_local! {
     static QUEUE: RefCell<Vec<Asset>> = const { RefCell::new(Vec::new()) };
     static PRINTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Where the page being built is (front, admin, login, editor).
+    static PLACE: RefCell<&'static str> = const { RefCell::new("front") };
+}
+
+/// On admin, login and editor pages a plugin's scripts and styles run with the owner's session,
+/// so they need the plugin's "admin" permission.
+fn allowed_here(app: &App, source: &str) -> bool {
+    let place = PLACE.with(|p| *p.borrow());
+    place == "front" || crate::plugins::plugin_has(app, source, "admin")
 }
 
 /// A new page: nothing queued or printed yet.
 pub fn reset() {
     QUEUE.with(|q| q.borrow_mut().clear());
     PRINTED.with(|p| p.borrow_mut().clear());
+    PLACE.with(|p| *p.borrow_mut() = "front");
 }
 
 fn valid_handle(h: &str) -> bool {
@@ -137,6 +147,7 @@ fn declared(app: &App, place: &str) {
 
 /// Fire the enqueue action for this place (front, admin, login) and collect what's queued.
 pub fn collect(app: &App, place: &str, args: &[Value]) {
+    PLACE.with(|p| *p.borrow_mut() = match place { "admin" => "admin", "editor" => "editor", "login" => "login", _ => "front" });
     declared(app, place);
     let action = match place {
         "admin" => "admin_enqueue_scripts",
@@ -225,6 +236,11 @@ pub fn print(app: &App, footer: bool) -> String {
         }
         let now = footer || a.kind == "style" || !a.in_footer;
         if !now {
+            continue;
+        }
+        if !allowed_here(app, &a.source) {
+            crate::logs::warning(&format!("plugin:{}", a.source), &format!("asset “{}” left out of the admin: the plugin needs the “admin” permission", a.handle));
+            PRINTED.with(|p| p.borrow_mut().push(key));
             continue;
         }
         PRINTED.with(|p| p.borrow_mut().push(key));

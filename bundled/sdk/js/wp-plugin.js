@@ -336,9 +336,15 @@ module.exports = function createPlugin() {
     registerPostType: (name, args = {}) => state.postTypes.push(Object.assign({ name, label: name[0].toUpperCase() + name.slice(1) + 's', public: true }, args)),
     registerTaxonomy: (name, objectTypes, args = {}) => state.taxonomies.push(Object.assign({ name, label: name, object_types: [].concat(objectTypes) }, args)),
     addMenuPage: menuPage,
+    // An admin screen's full address: adminUrl('page?page=shop-orders'), adminUrl('posts?post_type=product'),
+    // adminUrl('settings'). RustPress admin addresses have no .php (old WordPress names are converted).
+    adminUrl: (path = '') => {
+      const clean = String(path).replace(/^\/+/, '').replace(/^([\w-]+\.php)/, (f) => ({ 'admin.php': 'page', 'edit.php': 'posts', 'post-new.php': 'posts/new', 'post.php': 'post', 'upload.php': 'media', 'edit-comments.php': 'comments', 'edit-tags.php': 'terms', 'users.php': 'users', 'profile.php': 'profile', 'themes.php': 'themes', 'plugins.php': 'plugins', 'options-general.php': 'settings', 'tools.php': 'tools', 'index.php': '' })[f] ?? f);
+      return String((ctx && ctx.site && ctx.site.url) || '/').replace(/\/?$/, '/') + 'rp-admin/' + clean;
+    },
     // A settings screen the core draws, checks and saves (no HTML to write): fields as in
     // addMetaBox, each key an option named <plugin>_…:
-    //   rp.addSettingsPage('shop-settings', {title: 'Shop', parent: 'options-general.php', sections: [
+    //   rp.addSettingsPage('shop-settings', {title: 'Shop', parent: 'settings', sections: [
     //     {id: 'general', title: 'General', fields: [{key: 'shop_currency', label: 'Currency', type: 'select', options: ['USD', 'EUR'], default: 'USD'}]}]});
     // Read them with getOption('shop_currency'); the rp_settings_saved action fires after a save.
     // A box on the admin dashboard: rp.addDashboardWidget('sales', 'Sales today', async () => html,
@@ -535,6 +541,16 @@ module.exports = function createPlugin() {
         const port = Number(process.env.PORT || 0);
         http
           .createServer((req, res) => {
+            // Only the core may call: it sends the token it started this service with.
+            const expect = process.env.WP_RS_TOKEN || '';
+            const got = String(req.headers['x-wp-rs-token'] || '');
+            const crypto = require('crypto');
+            if (expect && (got.length !== expect.length || !crypto.timingSafeEqual(Buffer.from(got), Buffer.from(expect)))) {
+              res.writeHead(403, { 'Content-Type': 'application/json' });
+              res.end('{"error":"forbidden"}');
+              req.resume();
+              return;
+            }
             let body = '';
             req.on('data', (c) => (body += c));
             req.on('end', async () => {

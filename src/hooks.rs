@@ -160,6 +160,9 @@ pub fn apply_filters_except(app: &App, hook: &str, value: Value, extra: &[Value]
             if !crate::plugins::scope::allows(app, slug) {
                 continue;
             }
+            if crate::plugins::permissions::admin_output_hook(hook) && !crate::plugins::plugin_has(app, slug, "admin") {
+                continue;
+            }
         }
         let mut args = Vec::with_capacity(1 + extra.len());
         args.push(value.clone());
@@ -303,6 +306,9 @@ fn do_action_inner(app: &App, hook: &str, args: &[Value], skip: Option<&str>, fa
         }
         if let Callback::Plugin(slug) = &h.callback {
             if !crate::plugins::scope::allows(app, slug) {
+                continue;
+            }
+            if crate::plugins::permissions::admin_output_hook(hook) && !crate::plugins::plugin_has(app, slug, "admin") {
                 continue;
             }
         }

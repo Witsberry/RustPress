@@ -64,7 +64,11 @@ fn rules() -> Vec<(&'static [&'static str], &'static str, &'static str, &'static
         (&["php", "js", "py"], r"https?://[^\s'\x22)]+", "low", "Calls or links an external address; check it is needed (network access needs the owner's consent)."),
         (&["js", "mjs"], r"\beval\s*\(|new\s+Function\s*\(", "high", "Runs strings as code; remove it."),
         (&["js", "mjs"], r"\.innerHTML\s*=|\.outerHTML\s*=|document\.write\s*\(|insertAdjacentHTML\s*\(", "medium", "Writes raw HTML in the browser (XSS risk); use textContent or escape values."),
-        (&["js", "mjs"], r"require\(\s*['\x22]child_process['\x22]\)|\bexecSync\s*\(|\bspawn\s*\(", "high", "Runs processes; plugins must not."),
+        (&["js", "mjs"], r"child_process|\b(execSync|execFile|execFileSync|spawnSync|fork)\s*\(|\bspawn\s*\(", "high", "Runs processes; plugins must not."),
+        // Common ways around the rules above (not a security boundary: the sandboxed runtimes are).
+        (&["php"], r"\b(pcntl_exec|pcntl_fork|create_function)\s*\(|\$\w+\s*=\s*['\x22](sys|ex|shell|pass|proc|pop)['\x22]\s*\.|\$\w+\s*\(\s*\$_(GET|POST|REQUEST)|\b(ffi|FFI)::|(?:^|[^\w$>:])(dl|putenv)\s*\(", "high", "Calls functions by name or loads native code (a way around review); call functions directly."),
+        (&["php", "js", "mjs", "py"], r"rp-config\.toml|wp-config\.php|/etc/passwd|\.\./\.\./|RP_DATABASE_URL|process\.env\b|getenv\s*\(|os\.environ", "high", "Reads the server's configuration, environment or files outside the plugin; plugins must use their own options and files."),
+        (&["py"], r"__import__\s*\(|importlib\.import_module\s*\(", "high", "Imports modules by name (a way around review); import them directly."),
         (&["py"], r"\beval\s*\(|\bexec\s*\(", "high", "Runs strings as code; remove it."),
         (&["py"], r"os\.system\s*\(|shell\s*=\s*True|subprocess\.", "high", "Runs shell commands; plugins must not."),
         (&["py"], r"pickle\.loads?\s*\(|yaml\.load\s*\((?![^)]*SafeLoader)", "high", "Unsafe deserialization."),
@@ -287,6 +291,15 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
         if let Some(f) = ai_tools_missing(&all) {
             findings.push(f);
         }
+        // Declared permissions without "admin": scripts and admin/login output are left out.
+        let m: serde_json::Value = std::fs::read_to_string(dir.join("plugin.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        if let Some(perms) = m["permissions"].as_array() {
+            let admin_ui = ["admin_enqueue_scripts", "admin_head", "admin_footer", "admin_notices", "login_enqueue_scripts", "login_head", "enqueue_block_editor_assets", "\"admin\"", "'admin'"].iter().any(|s| all.contains(s))
+                || (["addMenuPage(", "addSubmenuPage(", "add_menu_page(", "add_submenu_page(", ".admin_page("].iter().any(|s| all.contains(s)) && all.contains("<script"));
+            if admin_ui && !perms.iter().any(|p| p == "admin") {
+                findings.push(Finding { severity: "high", file: "plugin.json".into(), line: 0, message: "The plugin adds scripts or output to admin, login or editor screens, but `permissions` doesn't list \"admin\": RustPress leaves that out (scripts and event handlers are removed from its admin pages). Add \"admin\" if the screens need scripts; the owner sees it at approval.".into() });
+            }
+        }
     }
     // A program started for every call: 10–50 ms each, on every page it hooks into.
     if kind == "plugin" {
@@ -420,6 +433,14 @@ fn ui_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
             }
         }
     }
+    // Old WordPress admin file names: they work (redirected) but RustPress addresses have no .php.
+    static OLD_ADMIN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"['"`/](admin|edit|post-new|post|upload|edit-comments|edit-tags|users|profile|themes|plugins|options-general|tools)\.php\b"#).unwrap());
+    if ["js", "mjs", "py", "rs"].contains(&ext) {
+        if let Some(m) = OLD_ADMIN.find(text) {
+            let line = text[..m.start()].lines().count().max(1);
+            out.push(Finding { severity: "low", file: rel.to_string(), line, message: "WordPress-style admin address (…php). RustPress admin addresses have no .php: link with rp.adminUrl('page?page=<slug>') / admin_url(\"posts?post_type=<type>\"), and use parents like 'settings', 'tools', 'posts?post_type=<type>'.".into() });
+        }
+    }
     if ["html", "php", "js", "mjs", "py", "rs"].contains(&ext) {
         if let Some(m) = BARE_BUTTON.find(text) {
             let line = text[..m.start()].lines().count().max(1);
@@ -513,6 +534,8 @@ mod tests {
     fn ui_rules() {
         assert_eq!(super::ui_rules("a.js", "js", "wp.addMenuPage('s','S',cb,{topLevel:true, icon:'nope-nope'})").len(), 1);
         assert!(super::ui_rules("a.js", "js", "wp.addMenuPage('s','S',cb,{topLevel:true, icon:'shopping-cart'})").is_empty());
+        assert_eq!(super::ui_rules("a.js", "js", "const u = 'admin.php?page=x';").len(), 1);
+        assert!(super::ui_rules("a.js", "js", "rp.adminUrl('page?page=x')").is_empty());
         assert_eq!(super::ui_rules("a.php", "php", "add_menu_page( 'T', 'M', 'manage_options', 'shop', 'cb', 'dashicons-admin-generic', 56 );").len(), 1);
         assert_eq!(super::ui_rules("t.html", "html", r#"<form><button type="submit">Go</button></form>"#).len(), 1);
         assert!(super::ui_rules("t.html", "html", r#"<button type="submit" class="btn btn-primary">Go</button>"#).is_empty());

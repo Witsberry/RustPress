@@ -464,6 +464,11 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
         let bad = |why: &str| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, format!("template “{name}” {why}"));
         let rel = crate::ai::workspace::clean_rel(name).map_err(|_| bad("must be a path inside the theme"))?;
         let rel_s = rel.to_string_lossy().replace('\\', "/");
+        // Only template-like text files: markup can't hide in a font or image file.
+        let ext = rel_s.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        if !["html", "htm", "twig", "jinja", "jinja2", "j2", "svg", "xml", "txt", "css", "js", "json", "md"].contains(&ext.as_str()) {
+            return Err(bad("isn't a template file (use .html)"));
+        }
         if rel_s == "rp/layout.html" && !dirs.iter().any(|d| d.join(&rel).exists()) {
             return Ok(Some(CORE_LAYOUT.to_string()));
         }

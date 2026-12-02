@@ -40,7 +40,7 @@ Every option, query, cache or REST call is a round trip: count them on the busie
 - **Screens** from 360 px; tables become cards or scroll in their box. Admin classes also `button-link-delete`, `large-text`, `widefat`; front end: theme styles or a small own stylesheet.
 - **Menu icon** says what the screen is (`shopping-cart`, `calendar-days`, `mail`, `ticket`), never `plugins`, `folder`, `file`.
 - **Names:** `<slug>_` options and meta keys, `<slug>/` block and route namespaces, slug-prefixed CSS classes and tables.
-- **Permissions** (plugin.json), only needed ones: `content:read`, `content:write`, `options`, `users`, `mail`, `network` (with host allow-list).
+- **Permissions** (plugin.json), only needed ones: `content:read`, `content:write`, `options`, `users`, `mail`, `network` (with host allow-list), `admin` (scripts, styles or raw HTML on admin/login screens and dashboard widgets; without it admin screens are plain HTML and forms). Prefer `runtime: "js"` (sandboxed); PHP/Python run as programs on the server. Never `url` or `command` in plugin.json.
 - **Every change:** capability + nonce in each form and AJAX call (APIs, `csrf: false` exception: secure-plugins).
 - **Data:** content in post types, taxonomies, meta; settings in options; growing records in own tables; no SQL. Files only the plugin hands out (invoices, paid downloads, exports): private files (`rp.files.put` / `rp_file_put`) served with `{file: …}` after checking who asks, never the media library.
 - **Accessibility:** the accessibility skill (labels, keyboard, focus, contrast).

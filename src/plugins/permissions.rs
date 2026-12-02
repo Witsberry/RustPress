@@ -28,7 +28,28 @@ pub const ALL: &[(&str, &str)] = &[
     ("site", "Settings, plugins & themes"),
     ("mail", "Send email"),
     ("network", "Call other websites"),
+    ("admin", "Scripts and HTML in the admin and login screens"),
 ];
+
+/// Hooks whose output (or enqueued assets) lands on admin or login screens, where it runs with the
+/// owner's session: a plugin needs "admin" to be called on them.
+pub fn admin_output_hook(hook: &str) -> bool {
+    matches!(hook, "admin_head" | "admin_footer" | "admin_notices" | "all_admin_notices" | "admin_print_scripts" | "admin_print_styles" | "admin_print_footer_scripts" | "admin_enqueue_scripts" | "login_enqueue_scripts" | "login_head" | "login_footer" | "login_form" | "login_message" | "register_form" | "lostpassword_form" | "enqueue_block_editor_assets" | "in_admin_header" | "in_admin_footer")
+}
+
+/// Slugs that would make core options or hooks look like the plugin's own (`blogname`,
+/// `page_on_front`, `wp_…` cron hooks): such a plugin gets no "own" options or hooks.
+const RESERVED: &[&str] = &[
+    "admin", "active", "auth", "auto", "avatar", "blacklist", "blog", "blogname", "blogdescription", "can", "category", "close", "comment", "comments", "core", "cron", "date", "db", "default", "disallowed", "embed",
+    "fresh", "gmt", "hack", "home", "html", "image", "initial", "large", "links", "logged", "mailserver", "medium", "menu", "moderation", "nav", "nonce", "options", "page", "permalink", "ping", "posts", "recently",
+    "require", "role", "rp", "rss", "secret", "show", "sidebars", "site", "siteurl", "start", "sticky", "stylesheet", "tag", "template", "theme", "thread", "thumbnail", "time", "timezone", "upload", "uploads", "use",
+    "user", "users", "widget", "wordpress", "wp", "wplang",
+];
+
+pub fn reserved_slug(slug: &str) -> bool {
+    let s = slug.to_ascii_lowercase().replace('-', "_");
+    RESERVED.contains(&s.as_str()) || RESERVED.iter().any(|r| s.starts_with(&format!("{r}_")) && ["wp", "rp", "theme", "widget"].contains(r))
+}
 
 /// Public settings any plugin may read.
 const PUBLIC_OPTIONS: &[&str] = &["blogname", "blogdescription", "home", "siteurl", "date_format", "time_format", "timezone_string", "gmt_offset", "start_of_week", "posts_per_page", "permalink_structure", "show_on_front", "page_on_front", "page_for_posts", "stylesheet", "template", "WPLANG", "blog_charset"];
@@ -36,7 +57,7 @@ const PUBLIC_OPTIONS: &[&str] = &["blogname", "blogdescription", "home", "siteur
 /// Options no plugin can touch, whatever it declares: AI providers and keys, and mail (a plugin
 /// could otherwise redirect password-reset mail).
 fn secret_option(name: &str) -> bool {
-    name.starts_with("rp_ai") || name == "rp_mail" || name == "rp_mail_queue" || name == "rp_headless" || name == "rp_cdn"
+    name.starts_with("rp_ai") || name == "rp_realtime_apps" || name == "rp_mail" || name == "rp_mail_queue" || name == "rp_headless" || name == "rp_cdn"
 }
 
 /// Options that control who can do what or what code runs: changing them needs "site".
@@ -63,6 +84,9 @@ pub fn own_hook(slug: &str, hook: &str) -> bool {
 }
 
 pub fn own_option(slug: &str, name: &str) -> bool {
+    if reserved_slug(slug) {
+        return false;
+    }
     let a = slug.replace('-', "_");
     [slug, a.as_str()].iter().any(|s| name == *s || name.starts_with(&format!("{s}_")) || name.starts_with(&format!("{s}-")))
 }
@@ -139,5 +163,9 @@ mod tests {
         assert_eq!(rest_needs("x", "POST", "/wp/v2/users"), Some("users"));
         assert_eq!(rest_needs("x", "GET", "/myplug/v1/thing"), None);
         assert!(!has(&reader, "never") && !has(&Some(vec!["full".into()]), "never"));
+        assert!(!option_allowed(&none, "blogname", "blogname", true) && !option_allowed(&none, "page", "page_on_front", true));
+        assert!(!own_hook("wp", "wp_scheduled_delete") && own_hook("my-shop", "my_shop_daily"));
+        assert!(!option_allowed(&Some(vec!["options".into()]), "x", "rp_realtime_apps", false));
+        assert!(!has(&reader, "admin") && has(&None, "admin"));
     }
 }

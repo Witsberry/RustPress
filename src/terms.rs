@@ -156,7 +156,10 @@ impl App {
     /// (themes print descriptions as HTML).
     fn term_filtered(&self) -> bool {
         let uid = crate::app::current_user_id();
-        uid > 0 && crate::app::ctx().plugin.is_none() && !self.user_can(uid, "unfiltered_html", None)
+        match crate::app::ctx().plugin {
+            Some(_) => crate::plugins::current_plugin_lacks(self, "site"),
+            None => uid > 0 && !self.user_can(uid, "unfiltered_html", None),
+        }
     }
 
     pub fn insert_term(&self, name: &str, taxonomy: &str, slug: &str, description: &str, parent: i64) -> Result<Term, String> {

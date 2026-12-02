@@ -352,8 +352,8 @@ Admin pages: `{"slug", "title", "menu_title", "capability", "parent", "top_level
 "fullscreen"}`. `top_level: true` makes a menu of its own (at `position`: 2 Dashboard, 5 Posts, 10
 Media, 20 Pages, 25 Comments, 60 Appearance, 65 Plugins, 70 Users, 75 Tools, 80 Settings; default
 after Settings), with itself as the first item. `parent` puts the page under a core menu
-(`options-general.php`, `tools.php`, `themes.php`, `users.php`, `index.php`, `upload.php`,
-`edit.php`, `edit.php?post_type=product`), under another page's slug, or nowhere (`"none"`: reached
+(clean admin addresses: `settings`, `tools`, `themes`, `users`, `media`, `posts`,
+`posts?post_type=product`; the old `options-general.php`-style names still work), under another page's slug, or nowhere (`"none"`: reached
 by its address, e.g. from a row link). Empty: under Plugins. `fullscreen: true` renders the page as
 the whole window, without the admin menu and toolbar (page builders); it still gets the admin's
 styles, `rpAdmin` {ajaxUrl, restRoot, restNonce, dashboard} and the plugin's admin assets.
@@ -567,6 +567,10 @@ is stopped. Document every hook you fire in AGENTS.md: it is your plugin's API.
   `rest_authentication_errors` (deny only: return a reason string), `rest_allow_anonymous_comments`.
 * **Admin:** `admin_init`, `admin_head`, `admin_footer`, `admin_notices`, `admin_bar_menu`
   (filter: `[{"title", "href"}]` toolbar links), `wp_dashboard_setup`.
+  Output on admin and login screens (`admin_head`, `admin_footer`, `admin_notices`, `login_*`,
+  `admin_enqueue_scripts` and the scripts/styles it queues) needs the `admin` permission; without
+  it those hooks aren't called and the plugin's admin pages and dashboard widgets are cleaned to
+  plain HTML and forms (no scripts).
 * **Other:** `wp_mail`, `wp_mail_from`, `wp_mail_from_name`, `wp_mail_failed`, `cron_schedules`,
   `activated_plugin`, `deactivated_plugin`, `switch_theme`, `upgrader_process_complete`,
   `import_end`, `rp_page_cacheable`.

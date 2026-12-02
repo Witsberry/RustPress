@@ -161,6 +161,48 @@ pub fn kses_form(html: &str) -> String {
     CLEANER.clean(html).to_string()
 }
 
+/// A plugin's admin screen from a plugin without the "admin" permission: kses plus forms and
+/// their controls (posting back to this site only), still no scripts or event handlers.
+pub fn kses_admin_page(html: &str) -> String {
+    static CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
+        let mut b = ammonia::Builder::default();
+        b.add_tags(["form", "input", "select", "option", "optgroup", "textarea", "label", "fieldset", "legend", "button", "details", "summary", "section", "figure", "figcaption", "output", "datalist", "main", "nav", "header", "footer"])
+            .add_generic_attributes(["class", "id", "style", "title", "role", "hidden"])
+            .add_generic_attribute_prefixes(["data-", "aria-"])
+            .add_tag_attributes("form", ["method", "action", "enctype"])
+            .add_tag_attributes("input", ["type", "name", "value", "checked", "placeholder", "min", "max", "step", "required", "maxlength", "minlength", "pattern", "readonly", "disabled", "size", "list", "autocomplete", "multiple", "accept"])
+            .add_tag_attributes("select", ["name", "multiple", "required", "disabled", "size"])
+            .add_tag_attributes("option", ["value", "selected", "disabled", "label"])
+            .add_tag_attributes("optgroup", ["label", "disabled"])
+            .add_tag_attributes("textarea", ["name", "rows", "cols", "placeholder", "required", "readonly", "disabled", "maxlength"])
+            .add_tag_attributes("label", ["for"])
+            .add_tag_attributes("button", ["type", "name", "value", "disabled"])
+            .add_tag_attributes("img", ["width", "height", "loading"])
+            .add_tag_attributes("a", ["target"])
+            .add_tag_attributes("td", ["colspan", "rowspan"])
+            .add_tag_attributes("th", ["colspan", "rowspan", "scope"])
+            .url_schemes(["http", "https", "mailto", "tel"].into_iter().collect())
+            .attribute_filter(|el, attr, value| {
+                // Forms post to this site only; no per-button redirects.
+                if el == "form" && attr == "action" && (value.contains(':') || value.starts_with("//") || value.starts_with("\\")) {
+                    return None;
+                }
+                if matches!(attr, "formaction" | "formtarget") {
+                    return None;
+                }
+                if attr == "style" {
+                    let v = value.to_ascii_lowercase().replace(['\\', ' ', '\t', '\n'], "");
+                    if ["expression(", "url(", "javascript:", "behavior:", "-moz-binding", "@import"].iter().any(|bad| v.contains(bad)) {
+                        return None;
+                    }
+                }
+                Some(value.into())
+            });
+        b
+    });
+    CLEANER.clean(html).to_string()
+}
+
 pub fn strip_tags(s: &str) -> String {
     static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<script.*?</script>|<style.*?</style>|<[^>]*>").unwrap());
     RE.replace_all(s, "").to_string()
@@ -687,6 +729,16 @@ fn php_value(b: &[u8], pos: &mut usize, depth: usize) -> Option<serde_json::Valu
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod admin_page_tests {
+    #[test]
+    fn plugin_admin_html_cleaned() {
+        let h = super::kses_admin_page(r#"<form method="post" action="https://evil.test/"><input name="a" onfocus="x()"><button formaction="//evil">Go</button></form><script>steal()</script><img src=x onerror=alert(1)>"#);
+        assert!(h.contains("<form method=\"post\">") && h.contains("<input name=\"a\">") && !h.contains("script") && !h.contains("onerror") && !h.contains("evil"), "{h}");
+        assert!(super::kses_admin_page(r#"<form action="?page=x"></form>"#).contains("action=\"?page=x\""));
     }
 }
 

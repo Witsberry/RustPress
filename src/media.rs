@@ -457,6 +457,14 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     if !workspace || via_signature {
         r = r.header("Access-Control-Allow-Origin", "*");
     }
+    if !workspace && !rel.starts_with("uploads/") && (ext == "svg" || plugin_file) {
+        // Opened directly, an SVG is a document in the site's origin: no scripts in it. Plugin
+        // files are served only as the type their extension says.
+        r = r.header("X-Content-Type-Options", "nosniff");
+        if ext == "svg" {
+            r = r.header("Content-Security-Policy", "script-src 'none'; object-src 'none'; base-uri 'none'");
+        }
+    }
     if rel.starts_with("uploads/") {
         // Uploaded files are content, never scripts that run in the site's origin (whatever
         // their type: html, xhtml, svg, xml…).

@@ -433,8 +433,13 @@ fn read_guest(caller: &mut Caller<'_, HostState>, ptr: i32, len: i32) -> wasmtim
         Some(Extern::Memory(m)) => m,
         _ => return Err(wasmtime::Error::msg("guest has no memory")),
     };
-    let mut buf = vec![0u8; len.max(0) as usize];
-    mem.read(&*caller, ptr as usize, &mut buf)?;
+    // Check the range against the guest's memory before allocating (len can claim 2 GiB).
+    let (start, len) = (ptr as u32 as usize, len.max(0) as usize);
+    if start.checked_add(len).is_none_or(|end| end > mem.data_size(&*caller)) {
+        return Err(wasmtime::Error::msg("out of bounds memory access"));
+    }
+    let mut buf = vec![0u8; len];
+    mem.read(&*caller, start, &mut buf)?;
     Ok(buf)
 }
 

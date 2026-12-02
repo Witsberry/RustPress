@@ -681,6 +681,18 @@ cache = _Cache()
 db = _Db()
 
 
+_ADMIN_NAMES = {"admin.php": "page", "edit.php": "posts", "post-new.php": "posts/new", "post.php": "post", "upload.php": "media", "edit-comments.php": "comments", "edit-tags.php": "terms", "users.php": "users", "profile.php": "profile", "themes.php": "themes", "plugins.php": "plugins", "options-general.php": "settings", "tools.php": "tools", "index.php": ""}
+
+
+def admin_url(path=""):
+    """An admin screen's full address: admin_url("page?page=shop-orders"), admin_url("settings").
+    RustPress admin addresses have no .php (old WordPress names are converted)."""
+    import re
+    path = re.sub(r"^[\w-]+\.php", lambda m: _ADMIN_NAMES.get(m.group(0), m.group(0)), str(path).lstrip("/"))
+    base = ((context.get("site") or {}).get("url") or "/").rstrip("/") + "/"
+    return base + "rp-admin/" + path
+
+
 def get_option(name):
     r = host({"op": "get_option", "name": name})
     return r and r.get("value")
@@ -805,6 +817,15 @@ def _serve(port):
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
+            # Only the core may call: it sends the token it started this service with.
+            expect = os.environ.get("WP_RS_TOKEN") or ""
+            if expect:
+                import hmac
+                if not hmac.compare_digest(expect.encode(), (self.headers.get("X-WP-RS-Token") or "").encode()):
+                    self.send_response(403)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
             n = int(self.headers.get("Content-Length") or 0)
             try:
                 reply = handle(json.loads(self.rfile.read(n) or b'{"kind":"describe"}'))

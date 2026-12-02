@@ -207,6 +207,10 @@ fn create_user(app: &App, r: &RestReq) -> Result {
     if !app.role_names().iter().any(|(k, _)| *k == role) {
         return Err(err(400, "rest_user_invalid_role", "Sorry, you are not allowed to give users that role."));
     }
+    // A plugin (acting as the administrator) needs "site" to create a user with site-wide powers.
+    if crate::plugins::role_is_powerful(app, &role) && crate::plugins::current_plugin_lacks(app, "site") {
+        return Err(forbidden("A plugin needs the “site” permission to create users with this role."));
+    }
     let id = app
         .insert_user(&{
             let pw = r.s("password").unwrap_or_default();
@@ -228,6 +232,14 @@ fn update_user(app: &App, r: &RestReq, id: Option<i64>) -> Result {
     let u = id.and_then(|i| app.get_user(i)).ok_or_else(|| err(404, "rest_user_invalid_id", "Invalid user ID."))?;
     if !app.user_can(current_user_id(), "edit_user", Some(u.id)) {
         return Err(forbidden("Sorry, you are not allowed to edit this user."));
+    }
+    // A plugin without "site" can't grant site-wide powers or take over a powerful account
+    // (its password, email or role).
+    if crate::plugins::current_plugin_lacks(app, "site") {
+        let touches_account = r.s("password").is_some_and(|p| !p.is_empty()) || r.s("email").is_some() || role_param(r).is_some();
+        if (crate::plugins::user_is_powerful(app, u.id) && touches_account) || role_param(r).is_some_and(|role| crate::plugins::role_is_powerful(app, &role)) {
+            return Err(forbidden("A plugin needs the “site” permission to change this user's role, password or email."));
+        }
     }
     if let Some(role) = role_param(r) {
         if !app.current_user_can("promote_users") || u.id == current_user_id() {
@@ -253,6 +265,9 @@ fn delete_user(app: &App, r: &RestReq, id: Option<i64>) -> Result {
     let u = id.and_then(|i| app.get_user(i)).ok_or_else(|| err(404, "rest_user_invalid_id", "Invalid user ID."))?;
     if !app.current_user_can("delete_users") {
         return Err(forbidden("Sorry, you are not allowed to delete this user."));
+    }
+    if crate::plugins::user_is_powerful(app, u.id) && crate::plugins::current_plugin_lacks(app, "site") {
+        return Err(forbidden("A plugin needs the “site” permission to delete this user."));
     }
     if r.b("force") != Some(true) {
         return Err(err(501, "rest_trash_not_supported", "Users do not support trashing. Set 'force=true' to delete."));

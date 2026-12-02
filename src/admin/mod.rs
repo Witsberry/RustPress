@@ -322,7 +322,7 @@ fn plugin_menus(s: &Screen, m: &mut Vec<MenuItem>) {
     for p in pages.iter().filter(|p| !p.top_level && p.parent != "none") {
         let target = if p.parent.is_empty() {
             s.url("plugins.php")
-        } else if p.parent.contains(".php") {
+        } else if crate::routes::is_core_admin(&p.parent) {
             s.url(&p.parent)
         } else {
             link(&p.parent)
@@ -636,7 +636,10 @@ fn dashboard(s: &Screen) -> Resp {
                 Body::Core("draft") => quick_draft_widget(s),
                 Body::Core(_) => engine_widget(s),
                 Body::Plugin(d) => match app.plugins.call(app, &d.source, "dashboard_widget", &d.id, &[json!({"id": d.id, "title": d.title})]) {
-                    Ok(r) => r.output.or_else(|| r.result.and_then(|v| v.as_str().map(String::from))).unwrap_or_default(),
+                    Ok(r) => {
+                        let h = r.output.or_else(|| r.result.and_then(|v| v.as_str().map(String::from))).unwrap_or_default();
+                        if crate::plugins::plugin_has(app, &d.source, "admin") { h } else { crate::util::kses_admin_page(&h) }
+                    }
                     Err(e) => format!("<p class=\"description\">This widget failed: {}</p>", esc_html(&e)),
                 },
             };

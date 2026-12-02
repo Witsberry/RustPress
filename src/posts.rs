@@ -487,7 +487,9 @@ impl App {
             return Err(format!("Invalid post type: {}", p.post_type));
         }
         // Content filtering for users who may not post unfiltered HTML (kses_init_filters).
-        if !self.user_can(current_user_id(), "unfiltered_html", None) && crate::app::ctx().plugin.is_none() && current_user_id() > 0 {
+        // Plugins (which act as the administrator) are filtered too unless they have "site".
+        let plugin = crate::app::ctx().plugin.is_some();
+        if (plugin && crate::plugins::current_plugin_lacks(self, "site")) || (!plugin && current_user_id() > 0 && !self.user_can(current_user_id(), "unfiltered_html", None)) {
             p.content = util::kses(&p.content);
             p.title = util::kses_title(&p.title);
             p.excerpt = util::kses(&p.excerpt);

@@ -45,6 +45,17 @@ $GLOBALS['__wprs'] = array(
 	'options'     => array(),
 );
 
+// Served over HTTP, only the core may call: it sends the token it started this service with.
+if ( PHP_SAPI === 'cli-server' ) {
+	$__wprs_expect = (string) getenv( 'WP_RS_TOKEN' );
+	if ( '' !== $__wprs_expect && ! hash_equals( $__wprs_expect, (string) ( $_SERVER['HTTP_X_WP_RS_TOKEN'] ?? '' ) ) ) {
+		http_response_code( 403 );
+		header( 'Content-Type: application/json' );
+		echo '{"error":"forbidden"}';
+		exit;
+	}
+	unset( $__wprs_expect );
+}
 $__wprs_raw = ( PHP_SAPI === 'cli-server' ) ? file_get_contents( 'php://input' ) : stream_get_contents( STDIN );
 $GLOBALS['__wprs_request'] = json_decode( (string) $__wprs_raw, true ) ?: array( 'kind' => 'describe', 'args' => array(), 'context' => array() );
 unset( $__wprs_raw );
@@ -2023,7 +2034,10 @@ function site_url( $path = '' ) {
 	return rtrim( __wprs_ctx( 'site.url', '' ), '/' ) . '/' . ltrim( $path, '/' );
 }
 function admin_url( $path = '' ) {
-	return site_url( 'rp-admin/' . ltrim( $path, '/' ) );
+	// RustPress admin addresses have no .php: old WordPress screen names are converted.
+	$map  = array( 'admin.php' => 'page', 'edit.php' => 'posts', 'post-new.php' => 'posts/new', 'post.php' => 'post', 'upload.php' => 'media', 'edit-comments.php' => 'comments', 'edit-tags.php' => 'terms', 'users.php' => 'users', 'profile.php' => 'profile', 'themes.php' => 'themes', 'plugins.php' => 'plugins', 'options-general.php' => 'settings', 'tools.php' => 'tools', 'index.php' => '' );
+	$path = preg_replace_callback( '/^[\w-]+\.php/', function ( $m ) use ( $map ) { return $map[ $m[0] ] ?? $m[0]; }, ltrim( $path, '/' ) );
+	return site_url( 'rp-admin/' . $path );
 }
 function rest_url( $path = '' ) {
 	return rtrim( __wprs_ctx( 'api.base', '' ), '/' ) . '/' . ltrim( $path, '/' );

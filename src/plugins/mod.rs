@@ -35,6 +35,16 @@ fn log_calls() -> bool {
 /// and hasn't answered one wrongly since.
 static BATCH: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
 
+/// Whether a plugin declares a permission (an unknown slug, e.g. the core, has none).
+pub fn plugin_has(app: &App, slug: &str, need: &str) -> bool {
+    app.plugins.find(app, slug).is_some_and(|p| permissions::has(&p.manifest.permissions, need))
+}
+
+/// The plugin running this request, if any, lacks `need` (core work and full-access plugins: false).
+pub fn current_plugin_lacks(app: &App, need: &str) -> bool {
+    crate::app::ctx().plugin.as_deref().is_some_and(|slug| !plugin_has(app, slug, need))
+}
+
 pub fn batch_supported(slug: &str) -> bool {
     BATCH.read().contains(slug)
 }
@@ -1335,7 +1345,8 @@ fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Va
         return json!({"error": permissions::denied(slug, "network", &format!("call {host}"))});
     }
     let allowed = app.plugins.find(app, slug).map(|p| p.manifest.network).unwrap_or_default();
-    if !allowed.is_empty() && !allowed.iter().any(|a| a == &host || a.strip_prefix("*.").is_some_and(|d| host.ends_with(&format!(".{d}")) || host == d)) {
+    let host_ok = |host: &str| allowed.is_empty() || allowed.iter().any(|a| a == host || a.strip_prefix("*.").is_some_and(|d| host.ends_with(&format!(".{d}")) || host == d));
+    if !host_ok(&host) {
         return json!({"error": format!("The plugin “{slug}” may only call {} (its network list); not {host}.", allowed.join(", "))});
     }
     let method = op["method"].as_str().unwrap_or("GET").to_ascii_uppercase();
@@ -1343,33 +1354,59 @@ fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Va
         return json!({"error": format!("Unknown method {method}.")});
     }
     let timeout = op["timeout"].as_u64().unwrap_or(15).clamp(1, 15);
-    let mut req = crate::util::public_http(timeout).request(&method, url).set("User-Agent", &format!("RustPress/{} ({slug})", crate::app::VERSION));
-    for (k, v) in op["headers"].as_object().into_iter().flatten() {
-        let v = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
-        if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !k.eq_ignore_ascii_case("host") && !v.contains(['\r', '\n']) {
-            req = req.set(k, &v);
+    // With a network list, redirects are followed here so each hop is checked against it.
+    let agent = if allowed.is_empty() { crate::util::public_http(timeout) } else { crate::util::public_http_with(timeout, 0) };
+    let mut url = url.to_string();
+    let mut method = method;
+    let mut hops = 0;
+    let mut drop_body = false;
+    let resp = loop {
+        let mut req = agent.request(&method, &url).set("User-Agent", &format!("RustPress/{} ({slug})", crate::app::VERSION));
+        for (k, v) in op["headers"].as_object().into_iter().flatten() {
+            let v = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+            if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !k.eq_ignore_ascii_case("host") && !v.contains(['\r', '\n']) {
+                req = req.set(k, &v);
+            }
         }
-    }
-    let body = match &op["body"] {
-        Value::Null => None,
-        Value::String(s) => Some(s.clone().into_bytes()),
-        other => {
-            req = req.set("Content-Type", "application/json");
-            Some(other.to_string().into_bytes())
+        let body = match &op["body"] {
+            _ if drop_body => None,
+            Value::Null => None,
+            Value::String(s) => Some(s.clone().into_bytes()),
+            other => {
+                req = req.set("Content-Type", "application/json");
+                Some(other.to_string().into_bytes())
+            }
+        };
+        let resp = match body {
+            Some(b) => req.send_bytes(&b),
+            None => req.call(),
+        };
+        let resp = match resp {
+            Ok(r) => r,
+            Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => {
+                crate::logs::warning(&format!("plugin:{slug}"), &format!("request to {host} failed: {e}"));
+                return json!({"error": format!("The request to {host} failed: {e}")});
+            }
+        };
+        if !allowed.is_empty() && (300..400).contains(&resp.status()) && resp.status() != 304 {
+            let Some(next) = resp.header("location").and_then(|l| url::Url::parse(&url).ok()?.join(l).ok()) else { break resp };
+            let next_host = next.host_str().unwrap_or("").to_ascii_lowercase();
+            if !matches!(next.scheme(), "http" | "https") || !host_ok(&next_host) {
+                return json!({"error": format!("{host} redirected to {next_host}, which isn't on the plugin's network list.")});
+            }
+            hops += 1;
+            if hops > 5 {
+                return json!({"error": format!("Too many redirects from {host}.")});
+            }
+            if !matches!(resp.status(), 307 | 308) {
+                method = "GET".into();
+                drop_body = true;
+            }
+            url = next.to_string();
+            continue;
         }
-    };
-    let started = std::time::Instant::now();
-    let resp = match body {
-        Some(b) => req.send_bytes(&b),
-        None => req.call(),
-    };
-    let resp = match resp {
-        Ok(r) => r,
-        Err(ureq::Error::Status(_, r)) => r,
-        Err(e) => {
-            crate::logs::warning(&format!("plugin:{slug}"), &format!("request to {host} failed: {e}"));
-            return json!({"error": format!("The request to {host} failed: {e}")});
-        }
+        break resp;
     };
     let status = resp.status();
     let headers: serde_json::Map<String, Value> = resp.headers_names().into_iter().filter_map(|n| resp.header(&n).map(|v| (n.to_ascii_lowercase(), json!(v)))).collect();
@@ -1380,7 +1417,6 @@ fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Va
     }
     let text = String::from_utf8_lossy(&data).to_string();
     let json_body = serde_json::from_str::<Value>(&text).ok();
-    let _ = started;
     json!({"status": status, "headers": headers, "body": text, "json": json_body})
 }
 
@@ -1389,6 +1425,16 @@ const POWERFUL_CAPS: &[&str] = &[
     "manage_options", "edit_users", "create_users", "delete_users", "promote_users", "remove_users", "list_users", "install_plugins", "activate_plugins", "edit_plugins", "delete_plugins", "update_plugins",
     "install_themes", "switch_themes", "edit_themes", "delete_themes", "update_themes", "edit_theme_options", "update_core", "unfiltered_html", "unfiltered_upload", "import", "export", "edit_files", "manage_network",
 ];
+
+/// Whether a role holds a site-wide capability (administrator, or one a plugin built like it).
+pub fn role_is_powerful(app: &App, role: &str) -> bool {
+    role == "administrator" || app.roles()[role]["capabilities"].as_object().is_some_and(|m| m.iter().any(|(k, v)| POWERFUL_CAPS.contains(&k.as_str()) && crate::util::truthy(v)))
+}
+
+/// Whether a user holds a site-wide capability.
+pub fn user_is_powerful(app: &App, uid: i64) -> bool {
+    app.user_caps(uid).iter().any(|c| POWERFUL_CAPS.contains(&c.as_str()))
+}
 
 /// Roles and capabilities (shop manager, customer, member…). Changing them needs the "users"
 /// permission; granting site-wide capabilities, "site" too. The core's roles can't be removed and

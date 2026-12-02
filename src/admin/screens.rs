@@ -1155,6 +1155,8 @@ pub fn plugin_page(s: &Screen) -> Resp {
         Ok(r) => r.output.or_else(|| r.result.and_then(|v| v.as_str().map(String::from))).unwrap_or_default(),
         Err(e) => notice("error", &format!("The plugin failed to render this page: {}", esc_html(&e))),
     };
+    // Without the "admin" permission a plugin's screen is plain HTML and forms: no scripts.
+    let html = if crate::plugins::plugin_has(app, &p.source, "admin") { html } else { crate::util::kses_admin_page(&html) };
     // Forms printed by the plugin get a nonce so the core can check them.
     let html = html.replace("</form>", &format!("{}</form>", s.nonce_field(&format!("plugin-page_{slug}"))));
     // Settings API forms post to options.php: they come back to this screen, where the plugin

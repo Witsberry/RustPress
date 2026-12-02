@@ -10,6 +10,67 @@ use std::time::{Duration, Instant};
 /// Memory caps for plugin programs, so a leak fails the plugin instead of the server.
 const PHP_MEMORY: &str = "memory_limit=128M";
 const NODE_HEAP: &str = "--max-old-space-size=256";
+/// Most a per-call program may print (stdout or stderr) before it's cut off.
+const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
+
+/// What PHP plugins can't do, whatever their code says: run programs, change the environment,
+/// load native code; and files only in their own folders (plugin, its data, uploads, the SDK,
+/// temp). `ini_set` can only narrow these. Not a full sandbox (see runtime docs): use the "js"
+/// or "wasm" runtime for code you don't trust.
+fn php_guard(dir: &Path, sdk: &Path, slug: &str) -> Vec<String> {
+    let mut allowed = vec![dir.display().to_string(), sdk.display().to_string(), std::env::temp_dir().display().to_string()];
+    if let Some(app) = crate::ai::app_ref() {
+        if let Some(d) = super::files::dir(&app, slug) {
+            allowed.push(d.display().to_string());
+        }
+        allowed.push(app.cfg.uploads_dir().display().to_string());
+        allowed.push(app.cfg.content_path().join("cache").join("php-opcache").display().to_string());
+    }
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    vec![
+        "-d".into(),
+        "disable_functions=exec,passthru,shell_exec,system,proc_open,popen,proc_nice,pcntl_exec,pcntl_fork,pcntl_signal,pcntl_alarm,putenv,dl,mail,posix_kill,posix_setuid,posix_setgid,posix_setsid,apache_setenv,ini_alter".into(),
+        "-d".into(),
+        "ffi.enable=0".into(),
+        "-d".into(),
+        format!("open_basedir={}", allowed.join(sep)),
+        "-d".into(),
+        "allow_url_include=0".into(),
+    ]
+}
+
+/// Environment variables a plugin program keeps from the server's own (the rest, such as
+/// database addresses or keys set for RustPress, isn't passed on).
+const ENV_KEEP: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "NODE_PATH", "PYTHONPATH", "PHPRC", "PHP_INI_SCAN_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR"];
+
+/// Version managers' settings (their `node`/`python`/`php` shims need them).
+const ENV_KEEP_PREFIX: &[&str] = &["LC_", "XDG_", "FNM_", "NVM_", "ASDF_", "VOLTA_", "PYENV_", "RBENV_", "PHPENV_", "MISE_", "LERD_"];
+
+/// Start from an empty environment with only ENV_KEEP and ENV_KEEP_PREFIX.
+fn clean_env(cmd: &mut Command, _slug: &str) {
+    cmd.env_clear();
+    for (k, v) in std::env::vars_os() {
+        let Some(name) = k.to_str() else { continue };
+        if ENV_KEEP.contains(&name) || ENV_KEEP_PREFIX.iter().any(|p| name.starts_with(p)) {
+            cmd.env(&k, v);
+        }
+    }
+}
+
+/// Resource limits for plugin programs (Unix): bounded file sizes and open files, no core dumps.
+/// (Process counts are per user, so a limit here would also count the server's own threads.)
+#[cfg(unix)]
+fn limit_resources() {
+    unsafe {
+        let set = |res, n: libc::rlim_t| {
+            let l = libc::rlimit { rlim_cur: n, rlim_max: n };
+            libc::setrlimit(res, &l);
+        };
+        set(libc::RLIMIT_FSIZE, 1 << 30);
+        set(libc::RLIMIT_NOFILE, 1024);
+        set(libc::RLIMIT_CORE, 0);
+    }
+}
 
 /// The command that runs a plugin's entry file, picked by its extension.
 fn command_for(info: &PluginInfo, sdk: &Path) -> Result<Vec<String>, String> {
@@ -22,6 +83,7 @@ fn command_for(info: &PluginInfo, sdk: &Path) -> Result<Vec<String>, String> {
         // The SDK is prepended so classic add_filter()/add_action() code runs as is.
         "php" => {
             let mut v = vec![php(), "-d".into(), format!("auto_prepend_file={}", php_sdk.display()), "-d".into(), "display_errors=stderr".into(), "-d".into(), PHP_MEMORY.into()];
+            v.extend(php_guard(&info.dir, sdk, &info.slug));
             v.extend(php_ini(true));
             v.push(entry);
             v
@@ -35,6 +97,7 @@ fn command_for(info: &PluginInfo, sdk: &Path) -> Result<Vec<String>, String> {
 }
 
 fn env_for(cmd: &mut Command, info: &PluginInfo, sdk: &Path) {
+    clean_env(cmd, &info.slug);
     // Where uploads live, for storage plugins (S3, R2…) that copy them.
     if let Some(app) = crate::ai::app_ref() {
         cmd.env("RP_UPLOADS_DIR", app.cfg.uploads_dir()).env("RP_UPLOADS_URL", crate::media::local_uploads_url(&app));
@@ -139,6 +202,10 @@ pub fn python_serve_command(info: &PluginInfo) -> Option<Vec<String>> {
 }
 
 pub fn php_serve_command(info: &PluginInfo) -> Option<Vec<String>> {
+    php_serve_command_in(info, Path::new("{sdk}"))
+}
+
+fn php_serve_command_in(info: &PluginInfo, sdk: &Path) -> Option<Vec<String>> {
     if info.manifest.command.is_some() || crate::config::env("RP_PHP_PER_CALL", "WP_RS_PHP_PER_CALL").is_some() {
         return None;
     }
@@ -156,6 +223,7 @@ pub fn php_serve_command(info: &PluginInfo) -> Option<Vec<String>> {
         PHP_MEMORY.into(),
     ]
     .into_iter()
+    .chain(php_guard(&info.dir, sdk, &info.slug))
     .chain(php_ini(false))
     .chain(["-S".into(), "127.0.0.1:{port}".into(), entry])
     .collect())
@@ -178,6 +246,7 @@ impl StdioPlugin {
         let mut cmd = Command::new(&self.command[0]);
         cmd.args(&self.command[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         env_for(&mut cmd, &self.info, &self.sdk);
+        own_process_group(&mut cmd);
         cmd.env("WP_RS_TOKEN", token).env("WP_RS_API", api_base).env("WP_RS_MODE", "stdio").env("RP_TOKEN", token).env("RP_API", api_base).env("RP_MODE", "stdio");
         let mut child = cmd.spawn().map_err(|e| format!("could not start `{}`: {e}", self.command.join(" ")))?;
         let mut stdin = child.stdin.take().unwrap();
@@ -187,32 +256,44 @@ impl StdioPlugin {
         });
         let mut stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
-        let reader = std::thread::spawn(move || {
-            let mut s = String::new();
-            let _ = stdout.read_to_string(&mut s);
-            s
+        // Read at most MAX_OUTPUT, then keep draining so the program isn't blocked on a full pipe.
+        fn capped(mut r: impl Read) -> String {
+            let mut v = Vec::new();
+            let _ = (&mut r).take(MAX_OUTPUT).read_to_end(&mut v);
+            let _ = std::io::copy(&mut r, &mut std::io::sink());
+            String::from_utf8_lossy(&v).into_owned()
+        }
+        let (out_tx, out_rx) = std::sync::mpsc::channel();
+        let (err_tx, err_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = out_tx.send(capped(&mut stdout));
         });
-        let err_reader = std::thread::spawn(move || {
-            let mut s = String::new();
-            let _ = stderr.read_to_string(&mut s);
-            s
+        std::thread::spawn(move || {
+            let _ = err_tx.send(capped(&mut stderr));
         });
         let started = Instant::now();
         let status = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break s,
                 Ok(None) if started.elapsed() > self.timeout => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    end_group(&mut child);
                     return Err(format!("timed out after {}s", self.timeout.as_secs()));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(2)),
                 Err(e) => return Err(e.to_string()),
             }
         };
+        // Programs it left behind holding the pipes open don't hold the request: wait a moment
+        // for the output, then end the group.
         let _ = writer.join();
-        let out = reader.join().unwrap_or_default();
-        let err = err_reader.join().unwrap_or_default();
+        let left = self.timeout.saturating_sub(started.elapsed()).max(Duration::from_millis(200));
+        let out = out_rx.recv_timeout(left);
+        let err = err_rx.recv_timeout(Duration::from_millis(200)).unwrap_or_default();
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
+        }
+        let out = out.map_err(|_| "its output never ended (a program it started kept it open)".to_string())?;
         if !status.success() && out.trim().is_empty() {
             return Err(format!("exited with {status}: {}", err.trim().chars().take(400).collect::<String>()));
         }
@@ -235,6 +316,20 @@ impl HttpPlugin {
         let timeout = Duration::from_secs(timeout.max(1));
         let agent = ureq::AgentBuilder::new().timeout(timeout).max_idle_connections_per_host(8).build();
         if let Some(url) = info.manifest.url.clone().filter(|u| !u.is_empty()) {
+            // A service elsewhere: it gets every call (with the plugin's token and visitor
+            // data), so it needs "network", and only public addresses are reached (no SSRF into
+            // this server's network) unless RP_PLUGIN_LOCAL_URLS=1 (a developer's own service).
+            if !super::permissions::has(&info.manifest.permissions, "network") {
+                return Err("A plugin served from an address (`url`) needs the “network” permission.".into());
+            }
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Err("The plugin's `url` must be an http(s) address.".into());
+            }
+            let agent = if crate::config::env("RP_PLUGIN_LOCAL_URLS", "WP_RS_PLUGIN_LOCAL_URLS").is_some_and(|v| v == "1") {
+                agent
+            } else {
+                crate::util::public_http_with(timeout.as_secs().max(1), 0)
+            };
             return Ok(HttpPlugin { url: Mutex::new(url), child: Mutex::new(None), agent, spawn: None });
         }
         let serve = info.manifest.serve.clone().filter(|s| !s.is_empty()).ok_or("http plugins need a `url` or a `serve` command")?;
@@ -255,6 +350,8 @@ impl HttpPlugin {
         ];
         let mut env = env;
         if let Some(app) = crate::ai::app_ref() {
+            // The service answers only requests carrying this (the SDKs check it).
+            env.push(("WP_RS_TOKEN".into(), super::host_token(&app, &info.slug)));
             env.push(("RP_UPLOADS_DIR".into(), app.cfg.uploads_dir().to_string_lossy().to_string()));
             env.push(("RP_UPLOADS_URL".into(), crate::media::local_uploads_url(&app)));
         }
@@ -284,6 +381,7 @@ impl HttpPlugin {
     fn launch_on(&self, args: &[String], dir: &Path, env: &[(String, String)], port: u16) -> Result<(), String> {
         let mut cmd = Command::new(&args[0]);
         cmd.args(&args[1..]).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        clean_env(&mut cmd, env.iter().find(|(k, _)| k == "WP_RS_PLUGIN").map(|(_, v)| v.as_str()).unwrap_or(""));
         for (k, v) in env {
             cmd.env(k, if k == "PORT" { port.to_string() } else { v.clone() });
         }
@@ -402,6 +500,7 @@ fn own_process_group(cmd: &mut Command) {
         unsafe {
             cmd.pre_exec(|| {
                 libc::setpgid(0, 0);
+                limit_resources();
                 #[cfg(target_os = "linux")]
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
                 Ok(())

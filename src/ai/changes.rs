@@ -109,13 +109,27 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
             }
             c["diff"] = json!(diff);
             if pkind == "plugin" {
-                let perms = crate::plugins::read_manifest(&src).and_then(|m| m.permissions);
+                let manifest = crate::plugins::read_manifest(&src);
+                // A remote service or a custom program: what would run isn't in this diff.
+                if let Some(m) = &manifest {
+                    if m.url.as_deref().is_some_and(|u| !u.trim().is_empty()) {
+                        let _ = std::fs::remove_dir_all(&src);
+                        return Err("Agents can't propose a plugin served from another address (`url` in plugin.json): the code that would run isn't part of what the owner reviews. Build it to run here (js, wasm, PHP or Python).".into());
+                    }
+                    if m.command.as_ref().is_some_and(|c| !c.is_empty()) {
+                        let _ = std::fs::remove_dir_all(&src);
+                        return Err("Agents can't propose a plugin that starts its own program (`command` in plugin.json). Use an `entry` file in js, wasm, PHP or Python.".into());
+                    }
+                }
+                let perms = manifest.as_ref().and_then(|m| m.permissions.clone());
                 c["permissions"] = json!(crate::plugins::permissions::label(&perms));
                 c["summary"] = json!(format!("{}, permissions: {}", c["summary"].as_str().unwrap_or(""), crate::plugins::permissions::label(&perms)));
+                // Only "js" and "wasm" run in the sandbox; anything else is a program on the server.
+                let runtime = manifest.as_ref().map(|m| m.runtime.clone()).unwrap_or_default();
+                let serves = manifest.as_ref().is_some_and(|m| m.serve.as_ref().is_some_and(|s| !s.is_empty()));
                 let has_php = workspace::walk(&src, 500).iter().any(|(f, _)| f.ends_with(".php"));
-                let has_proc = workspace::walk(&src, 500).iter().any(|(f, _)| f.ends_with(".py") || f.ends_with(".js") && f.contains("main"));
-                if has_php || has_proc {
-                    c["warning"] = json!("This plugin runs code on the server with the site's full trust. Read it before approving.");
+                if serves || has_php || !matches!(runtime.as_str(), "js" | "wasm" | "none") {
+                    c["warning"] = json!(format!("This plugin runs as a program on the server ({}), outside the sandbox: its permissions limit what it asks the site for, not what its code can do on this server (files, network). Read it before approving, or ask for a JavaScript (\"js\") version, which runs sandboxed.", if has_php { "PHP".to_string() } else if runtime.is_empty() || runtime == "stdio" { "per-call program".into() } else { runtime.clone() }));
                 }
             }
             if c["replaces_non_ai"] == json!(true) {
@@ -760,7 +774,9 @@ pub fn dir_diff(old: &Path, new: &Path) -> String {
         let nt = std::fs::read_to_string(&nn).ok();
         if !o.exists() {
             match nt {
-                Some(t) if workspace::is_text_path(&nn) => {
+                // Any file that is text is shown, whatever its extension: a template or script can't
+                // hide in `assets/x.woff2`.
+                Some(t) => {
                     out.push_str(&format!("=== added {rel}\n"));
                     for l in t.lines() {
                         out.push_str("+ ");
