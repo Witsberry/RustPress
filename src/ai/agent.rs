@@ -797,7 +797,7 @@ These are the owner's decisions. Call ask_owner once with a short brief: the opt
         p.push_str("1. Understand: site_overview. When something is broken, start with read_logs; if the cause is in RustPress itself (not a theme or plugin you can change), explain it and call report_core_issue (a pre-filled bug report for the owner).\n\
 2. Shape: pass the decision gates. For a new feature (not a small fix), ask the product owner teammate first when there is one, unless they asked you.\n\
 3. Plan: read rustpress_docs for the job (themes; plugins, then the sdk-* topic of the plugin's language) and load the skills it needs: theme-builder, design-taste, accessibility and responsive-layout for a theme, plugin-builder for a plugin, data-access before designing anything that stores or reads data (db_schema shows the tables). Before adding anything that answers at an address (page, feed, API route), list_endpoints and use a free address; if the request needs a taken one, ask_owner.\n\
-4. Build in your workspace, small files with one concern each, and keep the project's AGENTS.md current. Existing code, cheapest first: list_files (map: what each file defines), search_files (exact lines), read_file from_line for just those lines, then edit_file for the change; write_file only for new files or full rewrites. Don't read whole files you don't need (rustpress_docs docs). AGENTS.md is for agents: terse fragments, exact names, no prose. Comment code only where an agent would misread it without one (why, invariant, gotcha), in one short line; never restate what the code says.\n\
+4. Build in your workspace, small files with one concern each, and keep the project's AGENTS.md current. Existing code, cheapest first: list_files (map: what each file defines), search_files (exact lines), read_file from_line for just those lines, then edit_file for the change; write_file only for new files or full rewrites. To move or rename a file use move_file (exact bytes), never write_file plus delete_file; delete only files nothing uses, after check_project passes without them. Don't read whole files you don't need (rustpress_docs docs). AGENTS.md is for agents: terse fragments, exact names, no prose. Comment code only where an agent would misread it without one (why, invariant, gotcha), in one short line; never restate what the code says.\n\
 5. Verify: load secure-plugins and memory-safety and review your own code against them; run check_project until no error or high finding remains (fix medium ones or explain why they don't apply); ask_agent the security and QA teammates to review and fix what they report; open themes with browse (project + url) at 390 and 1280 px, clicking through menus, search and forms and reading the console and request errors; read_logs for today.\n\
 6. Propose: propose_install or the matching proposal, with a one-line reason.\n\
 7. After the owner approves: time the new pages and REST routes with time_request (uncached, as a visitor). Over 200 ms or many queries: find the cause and fix it before reporting done, with the numbers.\n\
@@ -986,7 +986,7 @@ fn estimate_tokens(msgs: &[Value]) -> usize {
 /// Keep long chats affordable: once the history passes the limit, older turns are summarised
 /// by the same model into one note and the latest turns stay word for word. Between
 /// compactions the history only grows at the end, so provider prompt caches keep hitting.
-fn compact_if_needed(app: &App, id: &str, p: &ai::Provider, model: &str) -> Result<(), String> {
+fn compact_if_needed(app: &App, id: &str, p: &ai::Provider, model: &str, user: i64, stop: &Arc<AtomicBool>) -> Result<(), String> {
     let limit = ai::settings(app).get("compact_at").and_then(|v| v.as_u64()).unwrap_or(60_000) as usize;
     let msgs = load(app, id).and_then(|c| c["messages"].as_array().cloned()).unwrap_or_default();
     let before = estimate_tokens(&msgs);
@@ -1028,7 +1028,7 @@ fn compact_if_needed(app: &App, id: &str, p: &ai::Provider, model: &str) -> Resu
         }
     }
     let ask = format!("Compress this earlier part of a conversation between a site owner and an AI agent working on their RustPress site. The agent will continue from your summary alone, so keep every fact it needs: the owner's goals, requirements, preferences and answers; decisions and why; projects, files and paths created or changed; change IDs proposed and whether approved; problems found and how they were solved; open questions; the current plan and next steps. Drop pleasantries, repetition and raw file contents. Dense, compact notes; nothing important lost.\n\n<conversation>\n{transcript}</conversation>");
-    let r = providers::chat(p, model, "low", "You write compact, complete summaries of agent work sessions.", &[json!({"role": "user", "text": ask})], &[], &mut |_, _| {})?;
+    let r = stoppable_chat(p, model, "low", "You write compact, complete summaries of agent work sessions.", &[json!({"role": "user", "text": ask})], &[], user, stop, &mut |_, _| {})?;
     if r.text.trim().is_empty() {
         return Err("the summary came back empty".into());
     }
@@ -1188,8 +1188,44 @@ fn root_chat(app: &App, id: &str) -> String {
     cur
 }
 
+const STOPPED: &str = "\u{0}stopped";
+
+/// A model call that Stop can interrupt: the request runs on its own thread and this one watches
+/// the stop flag, so Stop takes effect at once instead of after the reply (which can take
+/// minutes). An abandoned request finishes in the background and its reply is dropped.
+#[allow(clippy::too_many_arguments)]
+fn stoppable_chat(p: &ai::Provider, model: &str, effort: &str, system: &str, msgs: &[Value], defs: &[Value], user: i64, stop: &Arc<AtomicBool>, on_text: &mut dyn FnMut(&str, bool)) -> Result<providers::Reply, String> {
+    enum Msg {
+        Text(String, bool),
+        Done(Result<providers::Reply, String>),
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Msg>();
+    let (p, model, effort, system, msgs, defs) = (p.clone(), model.to_string(), effort.to_string(), system.to_string(), msgs.to_vec(), defs.to_vec());
+    std::thread::spawn(move || {
+        crate::app::set_ctx(crate::app::RequestCtx { user_id: user, is_admin: true, ..Default::default() });
+        let t = tx.clone();
+        let r = providers::chat(&p, &model, &effort, &system, &msgs, &defs, &mut |s, thinking| {
+            let _ = t.send(Msg::Text(s.to_string(), thinking));
+        });
+        let _ = tx.send(Msg::Done(r));
+    });
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err(STOPPED.into());
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+            Ok(Msg::Text(s, thinking)) => on_text(&s, thinking),
+            Ok(Msg::Done(r)) => return r,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("The model request ended unexpectedly.".into()),
+        }
+    }
+}
+
 fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>) -> Result<(), String> {
     let p = ai::provider(app, &agent.provider).ok_or("This agent's provider was removed. Edit the agent.")?;
+    // Each stage names itself, so a run that hangs before the model answers shows where.
+    set_activity(app, id, "Choosing the model…");
     let mut pick = choose_model(app, id, agent, &p);
     let root = root_chat(app, id);
     let chat_limit = ai::settings(app).get("chat_token_limit").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -1214,8 +1250,10 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
         return Ok(());
     }
     let mut error_streak = 0;
+    set_activity(app, id, "Preparing instructions…");
     let system = system_prompt(app, agent, &chat_memory(app, id, user));
     let ctx = rc(agent, user, id);
+    set_activity(app, id, "Loading tools…");
     let mut defs = tools::definitions(app, &ctx.abilities);
     if load_meta(app, id).is_some_and(|m| m["parent"].as_str().is_some_and(|p| !p.is_empty())) {
         for d in defs.iter_mut().filter(|d| d["name"] == "fetch_url") {
@@ -1237,23 +1275,41 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
         if over_limit() {
             return Err(limit_msg());
         }
-        if let Err(e) = compact_if_needed(app, id, &p, &pick.model) {
-            event(app, id, "status", &format!("Could not compact the conversation: {e}"), json!({}));
+        match compact_if_needed(app, id, &p, &pick.model, user, stop) {
+            Err(e) if e == STOPPED => {
+                event(app, id, "status", "Stopped.", json!({}));
+                return Ok(());
+            }
+            Err(e) => event(app, id, "status", &format!("Could not compact the conversation: {e}"), json!({})),
+            Ok(()) => {}
         }
+        set_activity(app, id, "Reading the conversation…");
         let msgs = load(app, id).and_then(|c| c["messages"].as_array().cloned()).unwrap_or_default();
         let msgs = ai::attachments::expand(app, id, msgs, false);
         let msgs = ai::attachments::prune_old_results(ai::attachments::prune_screenshots(msgs));
         set_activity(app, id, &format!("Thinking… ({})", if pick.model.is_empty() { p.name.as_str() } else { pick.model.as_str() }));
         let mut draft = Draft::new(app, id);
         let mut model_used = if pick.model.is_empty() { p.name.clone() } else { pick.model.clone() };
-        let reply = match providers::chat(&p, &pick.model, &pick.effort, &system, &msgs, &defs, &mut |t, thinking| if thinking { draft.think(t) } else { draft.push(t) }) {
+        let reply = match stoppable_chat(&p, &pick.model, &pick.effort, &system, &msgs, &defs, user, stop, &mut |t, thinking| if thinking { draft.think(t) } else { draft.push(t) }) {
             Ok(r) => r,
+            Err(e) if e == STOPPED => {
+                draft.clear();
+                event(app, id, "status", "Stopped.", json!({}));
+                return Ok(());
+            }
             Err(e) => match ai::provider(app, &agent.fallback_provider).filter(|_| !agent.fallback_model.is_empty()) {
                 Some(fp) if !ai::is_cli(&fp.kind) => {
                     event(app, id, "status", &format!("{e} — trying the fallback model {}.", agent.fallback_model), json!({}));
                     draft.clear();
                     model_used = agent.fallback_model.clone();
-                    providers::chat(&fp, &agent.fallback_model, "", &system, &msgs, &defs, &mut |t, thinking| if thinking { draft.think(t) } else { draft.push(t) })?
+                    match stoppable_chat(&fp, &agent.fallback_model, "", &system, &msgs, &defs, user, stop, &mut |t, thinking| if thinking { draft.think(t) } else { draft.push(t) }) {
+                        Err(e) if e == STOPPED => {
+                            draft.clear();
+                            event(app, id, "status", "Stopped.", json!({}));
+                            return Ok(());
+                        }
+                        r => r?,
+                    }
                 }
                 _ => return Err(e),
             },
@@ -2017,6 +2073,28 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
 
 #[cfg(test)]
 mod storage_tests {
+    #[test]
+    fn stop_interrupts_a_model_call_that_never_answers() {
+        // A server that accepts the request and never replies.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let _held: Vec<_> = l.incoming().take(2).collect();
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        });
+        let p = ai::Provider { kind: "compatible".into(), base_url: format!("http://127.0.0.1:{port}/v1"), api_key: "x".into(), models: vec!["m".into()], ..Default::default() };
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            s2.store(true, Ordering::SeqCst);
+        });
+        let t = std::time::Instant::now();
+        let r = stoppable_chat(&p, "m", "", "sys", &[json!({"role": "user", "text": "hi"})], &[], 1, &stop, &mut |_, _| {});
+        assert_eq!(r.err().as_deref(), Some(STOPPED));
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+
     use super::*;
 
     #[test]

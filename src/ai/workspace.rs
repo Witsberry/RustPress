@@ -221,15 +221,98 @@ pub fn write_file(app: &App, project: &str, rel: &str, content: &str) -> Result<
     Ok(format!("{} {project}/{} ({} bytes)", if exists { "Updated" } else { "Created" }, clean_rel(rel)?.to_string_lossy(), content.len()))
 }
 
+/// Deleted files go to a per-project trash (outside the project, so never installed) and can be
+/// brought back with `restore_file`. Agents sometimes "move" code by deleting it; nothing is lost.
+fn trash_dir(app: &App, project: &str) -> PathBuf {
+    crate::ai::ai_dir(app).join("trash").join(project)
+}
+
+fn trash_name(rel: &str) -> String {
+    rel.replace('/', "%2F")
+}
+
 pub fn delete_file(app: &App, project: &str, rel: &str) -> Result<String, String> {
     crate::themes::flush_templates();
-    let dir = project_dir(app, project)?;
-    let p = resolve(&dir, rel)?;
+    delete_in(&project_dir(app, project)?, &trash_dir(app, project), rel).map(|r| format!("Deleted {project}/{r} (a copy is kept: restore_file brings it back)"))
+}
+
+fn delete_in(dir: &Path, trash_dir: &Path, rel: &str) -> Result<String, String> {
+    let p = resolve(dir, rel)?;
     if !p.is_file() {
         return Err(format!("No such file: {rel}"));
     }
+    let rel = clean_rel(rel)?.to_string_lossy().replace('\\', "/");
+    let trash = trash_dir.join(format!("{}-{}", chrono::Utc::now().format("%Y%m%d%H%M%S%3f"), trash_name(&rel)));
+    let _ = std::fs::create_dir_all(trash_dir);
+    if std::fs::copy(&p, &trash).is_err() {
+        return Err("Couldn't keep a copy of the file, so it wasn't deleted.".into());
+    }
     std::fs::remove_file(&p).map_err(|e| e.to_string())?;
-    Ok(format!("Deleted {project}/{rel}"))
+    remove_empty_parents(dir, &p);
+    Ok(rel)
+}
+
+/// Brings back the most recently deleted copy of `rel`.
+pub fn restore_file(app: &App, project: &str, rel: &str) -> Result<String, String> {
+    crate::themes::flush_templates();
+    restore_in(&project_dir(app, project)?, &trash_dir(app, project), rel).map(|r| format!("Restored {project}/{r}"))
+}
+
+fn restore_in(dir: &Path, trash_dir: &Path, rel: &str) -> Result<String, String> {
+    let p = resolve(dir, rel)?;
+    if p.exists() {
+        return Err(format!("{rel} exists; delete or move it first."));
+    }
+    let rel = clean_rel(rel)?.to_string_lossy().replace('\\', "/");
+    let suffix = format!("-{}", trash_name(&rel));
+    let latest = std::fs::read_dir(trash_dir)
+        .map_err(|_| format!("No deleted copy of {rel}."))?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(&suffix) && n.len() == 17 + suffix.len())
+        .max()
+        .ok_or_else(|| format!("No deleted copy of {rel}."))?;
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(trash_dir.join(&latest), &p).map_err(|e| e.to_string())?;
+    Ok(rel)
+}
+
+/// Moves or renames a file, byte for byte (no retyping, so nothing is lost on the way).
+pub fn move_file(app: &App, project: &str, from: &str, to: &str) -> Result<String, String> {
+    crate::themes::flush_templates();
+    move_in(&project_dir(app, project)?, from, to)?;
+    Ok(format!("Moved {project}/{from} to {to}. Update whatever loads it (require/import/include paths)."))
+}
+
+fn move_in(dir: &Path, from: &str, to: &str) -> Result<(), String> {
+    let (a, b) = (resolve(dir, from)?, resolve(dir, to)?);
+    if !a.is_file() {
+        return Err(format!("No such file: {from}"));
+    }
+    if b.exists() {
+        return Err(format!("{to} already exists."));
+    }
+    if !is_text_path(&b) && is_text_path(&a) {
+        return Err("The new name must keep a text file extension.".into());
+    }
+    if let Some(parent) = b.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&a, &b).map_err(|e| e.to_string())?;
+    remove_empty_parents(dir, &a);
+    Ok(())
+}
+
+fn remove_empty_parents(base: &Path, file: &Path) {
+    let mut d = file.parent();
+    while let Some(x) = d {
+        if x == base || !x.starts_with(base) || std::fs::remove_dir(x).is_err() {
+            break;
+        }
+        d = x.parent();
+    }
 }
 
 /// Start a project: a theme (a working copy of the starter theme, or of an installed theme) or
@@ -483,6 +566,36 @@ mod tests {
         assert!(clean_rel("a/.git/config").is_err());
         assert_eq!(clean_rel("./templates/index.html").unwrap(), PathBuf::from("templates/index.html"));
         assert_eq!(slug("My Theme!"), "my-theme");
+    }
+
+    #[test]
+    fn deleted_files_come_back_and_moves_keep_bytes() {
+        let base = std::env::temp_dir().join(format!("rp-ws-{}", crate::util::random_token(8)));
+        let (dir, trash) = (base.join("p"), base.join("trash"));
+        std::fs::create_dir_all(dir.join("lib/client")).unwrap();
+        std::fs::write(dir.join("lib/client/core.js"), "one").unwrap();
+        // Move: exact bytes, empty folders tidied, no overwrite.
+        move_in(&dir, "lib/client/core.js", "assets/client/core.js").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("assets/client/core.js")).unwrap(), "one");
+        assert!(!dir.join("lib").exists());
+        std::fs::write(dir.join("x.js"), "x").unwrap();
+        assert!(move_in(&dir, "x.js", "assets/client/core.js").is_err());
+        assert!(move_in(&dir, "x.js", "../out.js").is_err());
+        // Delete keeps a copy; restore brings back the latest one.
+        delete_in(&dir, &trash, "assets/client/core.js").unwrap();
+        assert!(!dir.join("assets/client/core.js").exists());
+        std::fs::create_dir_all(dir.join("assets/client")).unwrap();
+        std::fs::write(dir.join("assets/client/core.js"), "two").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        delete_in(&dir, &trash, "assets/client/core.js").unwrap();
+        restore_in(&dir, &trash, "assets/client/core.js").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("assets/client/core.js")).unwrap(), "two");
+        assert!(restore_in(&dir, &trash, "assets/client/core.js").is_err(), "exists");
+        std::fs::remove_file(dir.join("assets/client/core.js")).unwrap();
+        restore_in(&dir, &trash, "assets/client/core.js").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("assets/client/core.js")).unwrap(), "one");
+        assert!(restore_in(&dir, &trash, "nothing.js").is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

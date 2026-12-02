@@ -5,6 +5,14 @@ ETag and Last-Modified, so browsers and CDNs check back with a tiny 304 instead 
 again. Uploads are cached for a week, other files for an hour. Byte ranges are supported, so
 videos seek and big downloads resume.
 
+**Agents**
+- **Stop works at once.** Pressing Stop ends a run even while the model is still answering (it
+  used to wait for the reply, which could take minutes).
+- **The chat says what a run is doing** before the model answers (choosing the model, loading
+  tools, reading the conversation), instead of a bare "Starting…".
+- **Files can't be lost in a reorganization.** New `move_file` moves or renames a file with its
+  exact content, and deleted files are kept so `restore_file` can bring them back.
+
 **Signing in, tightened**
 - **Another site can't sign you in.** The login form refuses posts from other sites, which
   blocks login CSRF (being signed into an attacker's account without noticing).

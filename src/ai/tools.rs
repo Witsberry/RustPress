@@ -98,7 +98,9 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "read_file", ability: "code", risk: "read", description: "Read a workspace project file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "from_line": {"type": "integer", "description": "numbered lines from here (1-based), for a long file"}, "lines": {"type": "integer", "description": "with from_line; default 400"}}), &["project", "path"]) },
         Tool { name: "write_file", ability: "code", risk: "draft", description: "Create a workspace project text file, or replace all of it. To change part of an existing file, use edit_file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "string"}}), &["project", "path", "content"]) },
         Tool { name: "edit_file", ability: "code", risk: "draft", description: "Change part of a workspace project file: each edit replaces exact text `old` (copied from read_file or search_files, without line numbers, unique in the file) with `new`. All edits apply or none. Much cheaper than rewriting the file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "edits": {"type": "array", "items": {"type": "object", "properties": {"old": {"type": "string"}, "new": {"type": "string"}, "all": {"type": "boolean", "description": "replace every occurrence"}}, "required": ["old", "new"]}}}), &["project", "path", "edits"]) },
-        Tool { name: "delete_file", ability: "code", risk: "draft", description: "Delete a workspace project file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}}), &["project", "path"]) },
+        Tool { name: "move_file", ability: "code", risk: "draft", description: "Move or rename a workspace project file, keeping its exact content. Use this to reorganize files, never write_file plus delete_file. Then fix the paths that load it.", schema: || obj(json!({"project": {"type": "string"}, "from": {"type": "string"}, "to": {"type": "string"}}), &["project", "from", "to"]) },
+        Tool { name: "delete_file", ability: "code", risk: "draft", description: "Delete a workspace project file that nothing needs any more (to move or rename, use move_file). A copy is kept; restore_file brings it back.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}}), &["project", "path"]) },
+        Tool { name: "restore_file", ability: "code", risk: "draft", description: "Bring back a workspace project file deleted with delete_file (its most recent copy).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}}), &["project", "path"]) },
         Tool { name: "preview_theme", ability: "code", risk: "read", description: "Check a workspace theme renders and get a private preview link for the owner (administrators only).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string", "description": "e.g. / or /hello-world/"}}), &["project"]) },
         Tool { name: "browse", ability: "*", risk: "read", description: "Open this site's pages in a headless browser as a signed-out visitor: screenshot, console errors, failed and blocked requests, status, title, page text. `project`: see a workspace theme. Steps test interactions: [{\"click\": \"button.menu-toggle\"}, {\"type\": \"input[name=s]\", \"text\": \"shoes\"}, {\"press\": \"Enter\"}, {\"scroll\": 1200}, {\"wait\": 500}, {\"goto\": \"/about/\"}]. Forms that send data (comments, checkout) are blocked.", schema: || obj(json!({"url": {"type": "string", "description": "a path (/about/) or full address on this site"}, "project": {"type": "string"}, "width": {"type": "integer", "description": "1280 desktop (default), 390 phone"}, "full_page": {"type": "boolean", "description": "whole page (up to 3000px tall), not the first screen"}, "steps": {"type": "array", "items": {"type": "object"}, "description": "in order after load (max 20)"}}), &[]) },
         Tool { name: "screenshot_preview", ability: "code", risk: "read", description: "See a workspace theme page as an image from a headless browser: real layout, spacing, colours, overflow. Returns the top of the page (tall viewport). Without a browser on the server it says so and returns the HTML text.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string", "description": "e.g. / or /hello-world/"}, "width": {"type": "integer", "description": "viewport pixels; default 1280, ~390 for phone"}}), &["project"]) },
@@ -419,7 +421,7 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Outpu
     // The screenshot tool is the one that can hand back an image; the rest return text.
     // An installed theme or plugin the workspace doesn't have is copied in first, and a copy older
     // than the installed version is flagged, so changes start from what's live.
-    let note = if ["list_files", "search_files", "read_file", "write_file", "edit_file", "delete_file", "check_project", "preview_theme", "propose_install", "compare_installed"].contains(&name) && !a_str(args, "project").is_empty() {
+    let note = if ["list_files", "search_files", "read_file", "write_file", "edit_file", "delete_file", "move_file", "restore_file", "check_project", "preview_theme", "propose_install", "compare_installed"].contains(&name) && !a_str(args, "project").is_empty() {
         workspace::ensure_project(app, &a_str(args, "project"))
     } else {
         None
@@ -1008,6 +1010,21 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             let old = workspace::project_dir(app, &a_str(args, "project")).ok().and_then(|d| workspace::resolve(&d, &a_str(args, "path")).ok()).and_then(|p| std::fs::read_to_string(p).ok());
             let r = workspace::delete_file(app, &a_str(args, "project"), &a_str(args, "path"))?;
             file_event(app, rc, &format!("{}/{}", a_str(args, "project"), a_str(args, "path")), old.as_deref(), None);
+            Ok(r)
+        }
+        "move_file" => {
+            let (project, from, to) = (a_str(args, "project"), a_str(args, "from"), a_str(args, "to"));
+            let r = workspace::move_file(app, &project, &from, &to)?;
+            if !rc.conversation.is_empty() {
+                let path = format!("{project}/{to}");
+                crate::ai::agent::event(app, &rc.conversation, "file", &format!("Moved {project}/{from} to {to}"), json!({"path": path, "diff": "", "added": 0, "removed": 0}));
+            }
+            Ok(r)
+        }
+        "restore_file" => {
+            let r = workspace::restore_file(app, &a_str(args, "project"), &a_str(args, "path"))?;
+            let new = workspace::project_dir(app, &a_str(args, "project")).ok().and_then(|d| workspace::resolve(&d, &a_str(args, "path")).ok()).and_then(|p| std::fs::read_to_string(p).ok());
+            file_event(app, rc, &format!("{}/{}", a_str(args, "project"), a_str(args, "path")), None, new.as_deref());
             Ok(r)
         }
         "preview_theme" => {
