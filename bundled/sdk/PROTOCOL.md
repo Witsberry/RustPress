@@ -20,7 +20,7 @@ permission). With cgroups: a memory cap, 128 processes, one CPU; without them, a
 `command[0]` is an interpreter (`php`, `python3`, `node`) or a file in the plugin's folder.
 Programs can't signal the server or processes outside their own group. Browser side: admin
 screens are never framed or served to other pages' scripts, and only the core's service worker
-is allowed.
+is allowed (the whole site as one app: Settings › General › App; plugin apps aren't available yet).
 
 ## Manifest: `plugin.json`
 

@@ -634,6 +634,9 @@ programs while compiling. Without the sandbox, nothing is built.
 
 * Planned next: **translations** (the admin and themes in other languages) and the **full block
   editor** (this one edits flat blocks and opens nested layouts in the code editor).
+* Later: **apps from plugins** (a plugin's own pages as a separate installable app with offline
+  pages, through the core's service worker). Today the whole site is one app (Settings › General
+  › App), and plugins can't register service workers.
 * Not planned for now: multisite, XML-RPC, pingbacks/trackbacks, and running unmodified PHP
   plugins that rely on WordPress internals beyond the SDK's functions (WooCommerce, Elementor…).
 
