@@ -71,6 +71,10 @@ pub struct NewComment {
     pub agent: String,
     /// Other fields the form sent (from plugins' comment_form fields: captcha, consent…).
     pub fields: serde_json::Value,
+    /// Sent from the admin or the API (which need the admin's nonce): an `unfiltered_html` user's
+    /// HTML is kept. From the public comment form it is always filtered, because any script on the
+    /// public page (a plugin's or a theme's) could post there as a signed-in administrator.
+    pub trusted_context: bool,
 }
 
 impl App {
@@ -172,7 +176,7 @@ impl App {
             return Err("<strong>Error:</strong> Your comment is too long.".into());
         }
         let content = hooks::filter_str(self, "pre_comment_content", &c.content, &[]);
-        let content = if self.user_can(uid, "unfiltered_html", None) { content } else { util::kses(&content) };
+        let content = if c.trusted_context && self.user_can(uid, "unfiltered_html", None) { content } else { util::kses(&content) };
         // Duplicate detection (wp_allow_comment).
         let dup = self.db.query_i64(
             "SELECT COUNT(*) FROM {comments} WHERE comment_post_ID=?1 AND comment_content=?2 AND (comment_author=?3 OR comment_author_email=?4)",

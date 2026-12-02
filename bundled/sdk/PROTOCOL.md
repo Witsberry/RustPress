@@ -16,7 +16,11 @@ talks to every plugin with the same JSON messages; only the transport differs.
 the SDK, uploads and their interpreter; they write only their data folder (`plugin-files/<slug>`,
 or the `files` host op) and `$TMPDIR` (also `$HOME`); TCP only to `WP_RS_API` (and a service's
 own `$PORT`), no UDP or unix sockets: other sites through the `http` host op (`network`
-permission). With cgroups: a memory cap, 128 processes, one CPU.
+permission). With cgroups: a memory cap, 128 processes, one CPU; without them, a process cap.
+`command[0]` is an interpreter (`php`, `python3`, `node`) or a file in the plugin's folder.
+Programs can't signal the server or processes outside their own group. Browser side: admin
+screens are never framed or served to other pages' scripts, and only the core's service worker
+is allowed.
 
 ## Manifest: `plugin.json`
 

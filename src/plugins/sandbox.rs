@@ -563,8 +563,40 @@ mod seccomp {
             st(RET_K, 0, 0, ALLOW),
             st(RET_K, 0, 0, eacces),
         ]);
+        // Signals: never to the server, its process group, the program that started it (a
+        // launcher such as server.js) or everyone at once (kill(-1)). Landlock scopes signals only
+        // from kernel 6.12; this works on every kernel. tkill (an old call; libraries use tgkill)
+        // is refused outright, since it takes any thread id of the server.
+        let protected = protected_pids();
+        f.extend([st(JEQ_K, 0, 1, libc::SYS_tkill as u32), st(RET_K, 0, 0, eperm)]);
+        for nr in [libc::SYS_kill, libc::SYS_tgkill, libc::SYS_rt_sigqueueinfo, libc::SYS_rt_tgsigqueueinfo, libc::SYS_pidfd_open] {
+            let n = protected.len();
+            f.push(st(JEQ_K, 0, (n + 3) as u8, nr as u32));
+            f.push(st(LD_W_ABS, 0, 0, 16));
+            for (i, p) in protected.iter().enumerate() {
+                f.push(st(JEQ_K, (n - i) as u8, 0, *p));
+            }
+            f.push(st(RET_K, 0, 0, ALLOW));
+            f.push(st(RET_K, 0, 0, eperm));
+        }
         f.push(st(RET_K, 0, 0, ALLOW));
         f
+    }
+
+    /// The process ids (as the low 32 bits the kernel reads) a plugin may not signal: this server,
+    /// its process group, its parent and the parent's group (negative: a whole group), and -1.
+    fn protected_pids() -> Vec<u32> {
+        let me = std::process::id() as i32;
+        let parent = unsafe { libc::getppid() };
+        let mut v: Vec<i32> = vec![me, -me, -1, -unsafe { libc::getpgid(0) }];
+        if parent > 1 {
+            v.extend([parent, -parent, -unsafe { libc::getpgid(parent) }]);
+        }
+        let mut out: Vec<u32> = v.into_iter().filter(|p| *p != 0 && *p != 1 && *p != -0).map(|p| p as u32).collect();
+        out.sort_unstable();
+        out.dedup();
+        out.truncate(16);
+        out
     }
 }
 
@@ -666,6 +698,21 @@ mod tests {
                 assert_ne!(run(&prep, "/usr/bin/python3 -c 'import socket; s=socket.socket(); s.settimeout(2); s.connect((\"1.1.1.1\", 443))'"), 0, "TCP out refused");
             }
         }
+        // Signals: not to the server (this test process) or everyone; its own children, yes.
+        assert_ne!(run(&prep, &format!("kill -0 {}", std::process::id())), 0, "server can't be signalled");
+        assert_ne!(run(&prep, "kill -0 -1"), 0, "kill(-1) refused");
+        assert_eq!(run(&prep, "sleep 5 & kill $!"), 0, "own children can be signalled");
+        // The same with the system-call filter alone (kernels before 6.12 have no Landlock signal
+        // scoping).
+        let only_filter = std::sync::Arc::new(Prepared { ruleset: None, filter: seccomp::filter(), cgroup_procs: None, nproc: 0, cgroup: None, program: None, tmp: prep.tmp.clone() });
+        assert_ne!(run(&only_filter, &format!("kill -0 {}", std::process::id())), 0, "filter: server can't be signalled");
+        assert_ne!(run(&only_filter, "kill -0 -1"), 0, "filter: kill(-1) refused");
+        assert_eq!(run(&only_filter, "sleep 5 & kill $!"), 0, "filter: own children can be signalled");
+        // Control: an unrelated process of this user is still reachable with the filter alone, so
+        // the refusals above are the protected list, not a blanket ban.
+        let mut other_proc = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        assert_eq!(run(&only_filter, &format!("kill -0 {}", other_proc.id())), 0, "filter: other processes reachable");
+        let _ = other_proc.kill();
         // With delegated cgroups (systemd Delegate=yes), the program lands in the plugin's group.
         if let Some(cg) = &prep.cgroup {
             let mut cmd = std::process::Command::new("/bin/cat");

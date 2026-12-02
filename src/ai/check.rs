@@ -441,6 +441,22 @@ fn ui_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
             out.push(Finding { severity: "low", file: rel.to_string(), line, message: "WordPress-style admin address (…php). RustPress admin addresses have no .php: link with rp.adminUrl('page?page=<slug>') / admin_url(\"posts?post_type=<type>\"), and use parents like 'settings', 'tools', 'posts?post_type=<type>'.".into() });
         }
     }
+    // Browser rules the core enforces: no service workers; admin screens open only as pages (never
+    // framed); public-page code never reads admin pages for their nonces.
+    if ["html", "php", "js", "mjs", "py", "rs"].contains(&ext) {
+        let at = |needle: &str| text.find(needle).map(|i| text[..i].lines().count().max(1));
+        if let Some(line) = at("serviceWorker.register") {
+            out.push(Finding { severity: "medium", file: rel.to_string(), line, message: "Service workers are refused on RustPress sites (a site-wide worker could sit between the signed-in owner and the admin). Drop it; cache with HTTP headers or the core's page cache.".into() });
+        }
+        static ADMIN_FRAME: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"<iframe[^>]*src=["'][^"']*(rp|wp)-admin"#).unwrap());
+        if let Some(m) = ADMIN_FRAME.find(text) {
+            let line = text[..m.start()].lines().count().max(1);
+            out.push(Finding { severity: "medium", file: rel.to_string(), line, message: "Admin screens don't open inside frames (the core refuses them). Link to the screen, or show the content in the page itself.".into() });
+        }
+        if let Some(line) = at("_wpnonce").filter(|_| text.contains("DOMParser") || text.contains(".match(/name=\"_wpnonce")) {
+            out.push(Finding { severity: "medium", file: rel.to_string(), line, message: "Reading a nonce out of an admin page doesn't work (admin pages aren't served to other pages' scripts). Make your own: createNonce('<action>') / wp_create_nonce() into the page, checked with verifyNonce / check_ajax_referer.".into() });
+        }
+    }
     if ["html", "php", "js", "mjs", "py", "rs"].contains(&ext) {
         if let Some(m) = BARE_BUTTON.find(text) {
             let line = text[..m.start()].lines().count().max(1);

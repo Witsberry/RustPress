@@ -49,8 +49,14 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
         crate::rest::handle(app, &req)
     } else if path == crate::routes::LOGIN {
         crate::login::handle(app, &req)
+    } else if req.header("service-worker") == "script" {
+        // Service workers: none in RustPress. A plugin's or theme's script registering one could
+        // sit between the signed-in owner and every page (the admin too) on this site.
+        Resp::text(403, "Service workers aren't allowed on this site.")
+    } else if (path == crate::routes::ADMIN || path.starts_with("/rp-admin/")) && !admin_request_allowed(app, &req, uid) {
+        Resp::text(403, "This admin address only opens as a page, or from the admin's own scripts.").header("Cache-Control", "no-store")
     } else if path == crate::routes::ADMIN || path.starts_with("/rp-admin/") {
-        crate::admin::handle(app, &req)
+        with_admin_key(app, uid, crate::admin::handle(app, &req))
     } else if path == crate::routes::CRON || path == "/wp-cron.php" {
         match crate::cron::run_due_throttled(app) {
             Some(n) => Resp::text(200, &format!("{n} event(s) run")).header("Cache-Control", "no-store"),
@@ -125,6 +131,10 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     if !has("referrer-policy") {
         resp = resp.header("Referrer-Policy", "strict-origin-when-cross-origin");
     }
+    if framed_off && !has("cross-origin-opener-policy") {
+        // A public page that opens the admin in a window gets no handle on it.
+        resp = resp.header("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+    }
     if framed_off && !has("x-frame-options") {
         resp = resp.header("X-Frame-Options", "SAMEORIGIN");
         if !has("content-security-policy") {
@@ -161,6 +171,61 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     crate::plugins::scope::end_request();
     resp
 }
+
+/// Admin pages hold the signed-in owner's nonces (the keys to every admin action and the API).
+/// A plugin's or theme's script on a public page runs on the same site with the owner's cookie, so
+/// it could load an admin page in the background, read them and act as the owner. Browsers say
+/// how each request was made (Sec-Fetch-*, which scripts can't set): an admin page is answered as a
+/// page the owner opened (top level, not in a frame), as the admin's static files, or to scripts
+/// that carry the admin's own key (X-RP-Admin, added by the admin page's scripts only). Admin
+/// pages also cut the link to a public page that opens them (Cross-Origin-Opener-Policy).
+/// admin-ajax keeps its own rules: every core action there needs an admin nonce, and plugins'
+/// public pages use it. Browsers without these headers (old ones) are let through.
+fn admin_request_allowed(app: &App, req: &Req, uid: i64) -> bool {
+    if uid == 0 || matches!(req.path.as_str(), "/rp-admin/ajax" | "/rp-admin/admin-ajax.php" | "/rp-admin/css-rtl") || req.path.starts_with("/rp-admin/js/") {
+        return true;
+    }
+    let mode = req.header("sec-fetch-mode");
+    let dest = req.header("sec-fetch-dest");
+    if mode.is_empty() {
+        return true;
+    }
+    if mode == "navigate" {
+        // A page (or a download), never inside a frame.
+        return matches!(dest, "document" | "empty" | "");
+    }
+    if req.method == "GET" && matches!(dest, "script" | "style" | "image" | "font" | "audio" | "video" | "track" | "manifest") {
+        // Loaded by a tag: the page can't read it (and nosniff stops HTML posing as a script).
+        return true;
+    }
+    let token = crate::app::session_token();
+    let key = req.header("x-rp-admin");
+    let rest = if !req.header("x-rp-nonce").is_empty() { req.header("x-rp-nonce") } else { req.header("x-wp-nonce") };
+    (!key.is_empty() && app.verify_nonce(key, ADMIN_CONTEXT, uid, &token)) || (!rest.is_empty() && app.verify_nonce(rest, "wp_rest", uid, &token))
+}
+
+/// Every admin page gets, before any other script, the admin's key and a wrapper that adds it to
+/// the page's own requests to admin addresses (fetch and XMLHttpRequest: the core's scripts and
+/// plugins' admin scripts alike). Public pages never get it.
+fn with_admin_key(app: &App, uid: i64, mut resp: Resp) -> Resp {
+    let html = resp.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/html"));
+    if uid == 0 || !html {
+        return resp;
+    }
+    let Some(at) = resp.body.windows(6).position(|w| w.eq_ignore_ascii_case(b"<head>")).map(|i| i + 6) else { return resp };
+    let key = app.create_nonce(ADMIN_CONTEXT, uid, &crate::app::session_token());
+    let script = format!(
+        r#"<script>(function(){{var K={key},L=location;function mine(u){{try{{var x=new URL(u,L.href);return x.origin===L.origin&&/^\/(rp|wp)-admin(\/|$)/.test(x.pathname)}}catch(e){{return false}}}}
+var F=window.fetch;if(F)window.fetch=function(i,o){{var u=i&&typeof i==='object'&&'url' in i?i.url:String(i);if(mine(u)){{o=Object.assign({{}},o);var h=new Headers(o.headers||(i instanceof Request?i.headers:void 0));h.set('X-RP-Admin',K);o.headers=h}}return F.call(this,i,o)}};
+var X=XMLHttpRequest.prototype,O=X.open,S=X.send;X.open=function(m,u){{this.__rpA=mine(u);return O.apply(this,arguments)}};X.send=function(){{if(this.__rpA)try{{this.setRequestHeader('X-RP-Admin',K)}}catch(e){{}}return S.apply(this,arguments)}};}})();</script>"#,
+        key = serde_json::to_string(&key).unwrap_or_default()
+    );
+    resp.body.splice(at..at, script.into_bytes());
+    resp
+}
+
+/// The nonce action of the admin's own key (X-RP-Admin).
+pub const ADMIN_CONTEXT: &str = "rp_admin_context";
 
 fn current_user_id_now() -> i64 {
     crate::app::current_user_id()

@@ -41,7 +41,7 @@ Whatever must survive a theme switch (content, features) is a plugin's job.
 
 ## Performance
 - time_request after install: home, a post, an archive, heavy pages; under 200 ms uncached, else fix the cost (query per item, huge menus, option lookups in a loop).
-- JS only when a feature needs it: small, `defer`, progressive enhancement.
+- JS only when a feature needs it: small, `defer`, progressive enhancement. No service workers (the core's app mode does that) and never frame or fetch admin screens.
 - Images: `srcset`/`sizes` from the context, width/height always, `loading="lazy"` except the first large image (`fetchpriority="high"`).
 - One small compiled stylesheet (no unused component libraries).
 

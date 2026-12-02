@@ -2035,7 +2035,7 @@ pub fn serve_page(app: &App, req: &crate::http::Req) -> Option<crate::http::Resp
         return Some(crate::csrf::rejected(app, req.header("accept").contains("json") || req.header("content-type").contains("json")));
     }
     crate::hooks::request_init(app, false);
-    const PRIVATE: &[&str] = &["authorization", "proxy-authorization", "x-rp-nonce", "x-wp-nonce", "x-wp-rs-token"];
+    const PRIVATE: &[&str] = &["authorization", "proxy-authorization", "x-rp-nonce", "x-wp-nonce", "x-rp-admin", "x-wp-rs-token"];
     let mut headers = serde_json::Map::new();
     for (k, v) in req.headers.iter() {
         if PRIVATE.contains(&k.as_str()) {

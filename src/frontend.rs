@@ -1118,6 +1118,7 @@ fn post_comment(app: &App, req: &Req) -> Resp {
         ip: req.remote.clone(),
         agent: req.user_agent(),
         fields: json!(p.0.iter().filter(|(k, _)| !["comment_post_ID", "author", "email", "url", "comment", "comment_parent"].contains(&k.as_str())).map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>()),
+        trusted_context: false,
     };
     let email = c.email.clone();
     let author = c.author.clone();

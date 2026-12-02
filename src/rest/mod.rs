@@ -397,7 +397,7 @@ fn route_request(app: &App, r: &RestReq) -> Result {
         }
         let _restore = scopeguard_ctx(prev_ctx, cross_plugin);
         // Never hand a plugin the visitor's credentials (session cookie, authorization, nonces).
-        const PRIVATE: &[&str] = &["cookie", "authorization", "proxy-authorization", "x-rp-nonce", "x-wp-nonce", "x-wp-rs-token"];
+        const PRIVATE: &[&str] = &["cookie", "authorization", "proxy-authorization", "x-rp-nonce", "x-wp-nonce", "x-rp-admin", "x-wp-rs-token"];
         let headers: Map<String, Value> = r.headers.iter().filter(|(k, _)| !PRIVATE.contains(&k.to_ascii_lowercase().as_str())).map(|(k, v)| (k.clone(), json!(v))).collect();
         let args = json!({"method": m, "route": route, "params": r.params, "body": r.params, "headers": headers});
         return match app.plugins.call(app, &pr.source, "rest", route, &[args]) {
