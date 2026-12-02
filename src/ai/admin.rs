@@ -1322,3 +1322,61 @@ pub fn workspace_screen(s: &Screen) -> Resp {
     );
     wrap(s, "AI workspace", "ai/workspace", &body)
 }
+
+// ------------------------------------------------------------------ browser
+
+/// AI › Browser: the headless browser agents use to open the site's pages (browse tool).
+pub fn browser_screen(s: &Screen) -> Resp {
+    use crate::ai::browser;
+    let app = s.app;
+    if !s.can("manage_options") {
+        return die_forbidden(app);
+    }
+    let mut msg = String::new();
+    let mut result = String::new();
+    if s.req.is_post() {
+        if !s.check("rp-ai-browser") {
+            return expired(app);
+        }
+        let p = &s.req.post;
+        match p.str("do").as_str() {
+            "toggle" => {
+                app.update_option(browser::OPTION, if p.has("enabled") { "1" } else { "0" });
+                msg = notice("success", if p.has("enabled") { "Agents may use the browser." } else { "Agents can't use the browser now." });
+            }
+            "test" => {
+                let width = if p.str("width") == "390" { 390 } else { 1280 };
+                let visit = browser::Visit { url: app.home_url("/"), project: None, width, full_page: false, steps: vec![] };
+                match browser::version().and_then(|v| browser::visit(app, &visit).map(|o| (v, o))) {
+                    Ok((v, o)) => {
+                        use base64::Engine;
+                        let img = o.jpeg.map(|j| format!("<p><img src=\"data:image/jpeg;base64,{}\" alt=\"The home page as the agents' browser sees it\" style=\"max-width:100%;border:1px solid #dcdcde\"></p>", base64::engine::general_purpose::STANDARD.encode(j))).unwrap_or_default();
+                        msg = notice("success", &format!("The browser works: {}.", esc_html(&v)));
+                        result = format!("<div class=\"panel\" style=\"max-width:1000px\"><h2>What an agent gets</h2>{img}<pre style=\"white-space:pre-wrap;font-size:12px\">{}</pre></div>", esc_html(&o.report));
+                    }
+                    Err(e) => msg = notice("error", &esc_html(&e)),
+                }
+            }
+            _ => {}
+        }
+    }
+    let nonce = s.nonce_field("rp-ai-browser");
+    let found = match crate::ai::shots::browser() {
+        Ok(p) => format!("<p>Browser found: <code>{}</code>. Use <b>Test</b> to start it once and see its version.</p>", esc_html(&p.display().to_string())),
+        Err(e) => format!("<div class=\"notice notice-warning\"><p>{}</p><p>On Debian or Ubuntu: <code>sudo apt install chromium</code> (or Google Chrome). Set <code>RP_CHROME</code> to the program's path if it's somewhere else.</p></div>", esc_html(&e)),
+    };
+    let checked = if browser::enabled(app) { " checked" } else { "" };
+    let body = format!(
+        r#"<h1>Browser</h1><p style="max-width:780px">Agents open your site's pages in a headless browser on the server (the <code>browse</code> tool): they see a screenshot, click through menus and search, check phone and desktop widths, and read JavaScript and loading errors. Nothing to install in RustPress: it uses Chrome, Chromium, Edge or Brave on the server.</p>{msg}
+<div class="panel" style="max-width:1000px">{found}
+<form method="post">{nonce}<input type="hidden" name="do" value="toggle"><label><input type="checkbox" name="enabled" value="1"{checked}> Let agents use the browser</label> <button class="button">Save</button></form></div>
+<div class="panel" style="max-width:1000px"><h2>Rules agents can't change</h2><ul style="list-style:disc;padding-left:20px">
+<li>Only this site's pages ({sites}). Files they load from other sites (fonts, CDNs, embeds) must be on the public internet: the server's own network is off limits.</li>
+<li>As a visitor, never logged in. Workspace themes are shown with a signed preview that lasts ten minutes.</li>
+<li>Nothing is sent: forms and requests that send data (comments, checkout, contact forms) are blocked, so testing never creates anything.</li>
+<li>A fresh browser profile every time, one browser at a time, at most a minute per visit.</li></ul></div>
+<div class="panel" style="max-width:1000px"><h2>Test</h2><form method="post">{nonce}<input type="hidden" name="do" value="test"><button class="button button-primary" name="width" value="1280">Open the home page (desktop)</button> <button class="button" name="width" value="390">Phone width</button></form></div>{result}"#,
+        sites = esc_html(&browser::site_origins(app).join(", ")),
+    );
+    page(s, "Browser", "ai", &body)
+}

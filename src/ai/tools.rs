@@ -95,6 +95,7 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "write_file", ability: "code", risk: "draft", description: "Create or replace a text file in a workspace project (whole content).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "string"}}), &["project", "path", "content"]) },
         Tool { name: "delete_file", ability: "code", risk: "draft", description: "Delete a file in a workspace project.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}}), &["project", "path"]) },
         Tool { name: "preview_theme", ability: "code", risk: "read", description: "Check a workspace theme renders, and get a private preview link for the owner (only administrators see the preview).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string", "description": "Page to render, e.g. / or /hello-world/"}}), &["project"]) },
+        Tool { name: "browse", ability: "*", risk: "read", description: "Open this site's pages in a real headless browser as a visitor (never logged in) and see them: a screenshot plus console errors, failed and blocked requests, status, title and page text. Give `project` to see a workspace theme. Steps let you test interactions: [{\"click\": \"button.menu-toggle\"}, {\"type\": \"input[name=s]\", \"text\": \"shoes\"}, {\"press\": \"Enter\"}, {\"scroll\": 1200}, {\"wait\": 500}, {\"goto\": \"/about/\"}]. Use it to check menus, search, layout at phone width (390) and desktop (1280), and to find JavaScript or loading errors. Forms that send data (comments, checkout) are blocked, so nothing is created.", schema: || obj(json!({"url": {"type": "string", "description": "a path such as / or /about/, or a full address on this site"}, "project": {"type": "string", "description": "workspace theme to preview"}, "width": {"type": "integer", "description": "viewport width; 1280 desktop (default), 390 phone"}, "full_page": {"type": "boolean", "description": "capture the whole page (up to 3000px tall) instead of the first screen"}, "steps": {"type": "array", "items": {"type": "object"}, "description": "actions after the page loads, in order (max 20)"}}), &[]) },
         Tool { name: "screenshot_preview", ability: "code", risk: "read", description: "Render a workspace theme page in a headless browser and look at it as an image — so you can see the real layout, spacing, colours and any overflow, not just the HTML. Use it to check a design and catch visual problems before propose_install. Needs a browser on the server; if there's none it falls back to the HTML text and says so. Returns the top of the page (a tall viewport); give a width for mobile (e.g. 390) or desktop (default 1280).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string", "description": "Page to render, e.g. / or /hello-world/"}, "width": {"type": "integer", "description": "viewport width in pixels; default 1280, use ~390 for mobile"}}), &["project"]) },
         Tool { name: "create_draft", ability: "content", risk: "draft", description: "Create a new post or page as a draft (block markup or HTML). The owner publishes it. Titles are plain text: write ’ & — as characters, never HTML entities.", schema: || obj(json!({"type": {"type": "string", "enum": ["post", "page"]}, "title": {"type": "string"}, "content": {"type": "string"}, "excerpt": {"type": "string"}, "slug": {"type": "string", "description": "Address part (lowercase-with-dashes, e.g. \"men\"). Optional: made from the title when left out."}}), &["title", "content"]) },
         Tool { name: "propose_content_update", ability: "content", risk: "ask", description: "Propose changes to an existing post or page: title, content, excerpt and/or its address (slug). The owner reviews the diff and approves. Changing a published page's slug keeps the old address working with a 301 redirect.", schema: || obj(json!({"id": {"type": "integer"}, "title": {"type": "string"}, "content": {"type": "string"}, "excerpt": {"type": "string"}, "slug": {"type": "string", "description": "New address part, lowercase-with-dashes (e.g. \"men\")"}, "reason": {"type": "string"}}), &["id", "reason"]) },
@@ -117,7 +118,7 @@ fn read_part(dir: &std::path::Path, path: &str, args: &Value, max: usize) -> Res
     }
 }
 
-const REVIEW_TOOLS: &[&str] = &["list_projects", "list_files", "read_file", "check_project", "list_installed_files", "read_installed_file", "list_imports", "list_import_files", "read_import_file", "preview_theme", "screenshot_preview", "time_request", "read_logs"];
+const REVIEW_TOOLS: &[&str] = &["browse", "list_projects", "list_files", "read_file", "check_project", "list_installed_files", "read_installed_file", "list_imports", "list_import_files", "read_import_file", "preview_theme", "screenshot_preview", "time_request", "read_logs"];
 
 fn allowed(t: &Tool, abilities: &[String]) -> bool {
     t.ability == "*" || abilities.iter().any(|a| a == t.ability) || (abilities.iter().any(|a| a == "review") && REVIEW_TOOLS.contains(&t.name))
@@ -340,6 +341,36 @@ fn screenshot_preview(app: &App, _rc: &RunCtx, args: &Value) -> Result<Output, S
     }
 }
 
+/// Open this site's pages in the agents' headless browser (see browser.rs for the limits).
+fn browse(app: &App, args: &Value) -> Result<Output, String> {
+    if !crate::ai::browser::enabled(app) {
+        return Err("The owner turned the agents' browser off (AI › Browser). Use screenshot_preview or preview_theme instead.".into());
+    }
+    let url = crate::ai::browser::resolve_url(app, &a_str(args, "url"))?;
+    let project = a_str(args, "project");
+    let project = if project.is_empty() {
+        None
+    } else {
+        let d = workspace::project_dir(app, &project)?;
+        if !d.is_dir() || workspace::project_kind(&d) != "theme" {
+            return Err(format!("“{project}” isn't a theme in the workspace."));
+        }
+        if crate::tailwind::input(&d).is_some() {
+            crate::tailwind::build(app, &d).map_err(|e| format!("The theme's Tailwind CSS failed to build: {e}"))?;
+        }
+        Some(project)
+    };
+    let visit = crate::ai::browser::Visit {
+        url,
+        project,
+        width: args.get("width").and_then(|v| v.as_u64()).unwrap_or(1280) as u32,
+        full_page: args.get("full_page").and_then(|v| v.as_bool()).unwrap_or(false),
+        steps: args.get("steps").and_then(|v| v.as_array()).cloned().unwrap_or_default(),
+    };
+    let out = crate::ai::browser::visit(app, &visit)?;
+    Ok(Output { text: out.report, image: out.jpeg.map(|bytes| Shot { mime: "image/jpeg".into(), bytes }) })
+}
+
 pub(crate) fn a_str(args: &Value, k: &str) -> String {
     args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string()
 }
@@ -379,7 +410,7 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Outpu
     } else {
         None
     };
-    let res = if name == "screenshot_preview" { screenshot_preview(app, rc, args) } else { run(app, rc, name, args).map(Output::text) };
+    let res = if name == "screenshot_preview" { screenshot_preview(app, rc, args) } else if name == "browse" { browse(app, args) } else { run(app, rc, name, args).map(Output::text) };
     let res = match note {
         Some(n) => res.map(|mut o| {
             o.text = format!("{n}\n\n{}", o.text);

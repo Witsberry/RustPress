@@ -117,7 +117,14 @@ pub fn preview_project(app: &App) -> Option<String> {
     if let Some(p) = PREVIEW.with(|p| p.borrow().clone()) {
         return Some(p);
     }
-    if crate::app::ctx().export || crate::app::current_user_id() == 0 {
+    if crate::app::ctx().export {
+        return None;
+    }
+    // The agents' browser (AI › Browser) previews as a visitor with a short-lived signed cookie.
+    if let Some(p) = crate::app::REQUEST_COOKIES.with(|c| c.borrow().get(crate::ai::browser::PREVIEW_SIG_COOKIE).cloned()).and_then(|v| crate::ai::browser::verify_preview_cookie(app, &v)) {
+        return Some(p);
+    }
+    if crate::app::current_user_id() == 0 {
         return None;
     }
     let c = crate::app::REQUEST_COOKIES.with(|c| c.borrow().get(PREVIEW_COOKIE).cloned())?;

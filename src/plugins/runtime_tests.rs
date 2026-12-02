@@ -114,6 +114,12 @@ fn languages(app: &App) {
     assert!(crate::media::serve_static(app, "/rp-content/ai-preview/0123456789abcdef0123456789abcdef/wsprev/style.css").is_none());
     assert!(crate::media::serve_static(app, &format!("/rp-content/ai-preview/{tok}/other/style.css")).is_none());
     assert!(crate::media::serve_static(app, "/rp-content/ai-workspace/wsprev/style.css").is_none());
+    // The agents' browser previews a workspace theme as a visitor with a signed, expiring cookie.
+    let c = crate::ai::browser::preview_cookie(app, "wsprev", 600);
+    assert_eq!(crate::ai::browser::verify_preview_cookie(app, &c).as_deref(), Some("wsprev"));
+    assert!(crate::ai::browser::verify_preview_cookie(app, &c.replace("wsprev.", "other.")).is_none());
+    assert!(crate::ai::browser::verify_preview_cookie(app, "wsprev.1.0123456789abcdef0123456789abcdef").is_none());
+    assert!(crate::ai::browser::resolve_url(app, "https://evil.example/").is_err() && crate::ai::browser::resolve_url(app, "/about/").is_ok());
     // A `>` inside an attribute doesn't end the tag.
     let page = crate::http::Resp::new(200, "text/html", "<!DOCTYPE html><html><body><a title=\"a > b\" style=\"margin-left:2px\">Posts</a></body></html>");
     let out = String::from_utf8(crate::i18n::localize_resp(app, page, "ar").body).unwrap();

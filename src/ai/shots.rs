@@ -106,7 +106,7 @@ pub fn capture(html: &str, width: u32, height: u32) -> Result<Vec<u8>, String> {
 }
 
 /// Re-encode the PNG as a JPEG (smaller to send to the model), capping the height.
-fn to_jpeg(png: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn to_jpeg(png: &[u8]) -> Result<Vec<u8>, String> {
     let img = image::load_from_memory(png).map_err(|e| format!("The screenshot could not be read: {e}"))?;
     // Keep the width, cap the height so a very long page doesn't make a huge image.
     let img = if img.height() > 3000 { img.crop_imm(0, 0, img.width(), 3000) } else { img };

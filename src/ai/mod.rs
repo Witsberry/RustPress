@@ -13,6 +13,7 @@
 pub mod admin;
 pub mod agent;
 pub mod attachments;
+pub mod browser;
 pub mod changes;
 pub mod check;
 pub mod connections;
