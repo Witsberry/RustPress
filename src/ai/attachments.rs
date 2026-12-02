@@ -115,6 +115,10 @@ pub fn prune_old_results(mut msgs: Vec<Value>) -> Vec<Value> {
     let Some(&boundary) = owner.len().checked_sub(2).and_then(|i| owner.get(i)) else { return msgs };
     for m in msgs[..boundary].iter_mut().filter(|m| m["role"] == "tool") {
         for r in m["results"].as_array_mut().into_iter().flatten() {
+            // Skills are instructions for the whole chat (they are no longer pinned in full).
+            if r["name"] == "load_skill" {
+                continue;
+            }
             let text = r["content"].as_str().unwrap_or("");
             if text.chars().count() > OVER {
                 let head: String = text.chars().take(KEEP).collect();
@@ -148,7 +152,7 @@ pub fn prune_screenshots(mut msgs: Vec<Value>) -> Vec<Value> {
                 o.remove("image");
             }
             let text = r["content"].as_str().unwrap_or("").to_string();
-            r["content"] = json!(format!("{text}\n[Earlier screenshot dropped to save tokens; call screenshot_preview again if you need to see the page as it is now.]"));
+            r["content"] = json!(format!("{text}\n[Earlier screenshot dropped to save tokens; take another screenshot (browse or screenshot_preview) to see the page as it is now.]"));
         }
     }
     msgs

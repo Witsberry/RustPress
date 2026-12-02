@@ -341,20 +341,53 @@ pub fn from_bytes(name_hint: &str, data: &[u8]) -> Result<(String, String, Strin
     }
 }
 
-/// The lines agents see in their system prompt, plus the full text of pinned skills.
+/// Pinned skills small enough to sit in the system prompt (the rest are loaded when needed).
+const INLINE_ONE: usize = 2_600;
+const INLINE_ALL: usize = 5_200;
+
+/// The pinned skills whose full text is in the system prompt: the short ones, within a budget.
+pub fn inlined(app: &App, pinned: &[String]) -> Vec<Skill> {
+    let all = list(app);
+    let mut used = 0;
+    let mut v = Vec::new();
+    for p in pinned {
+        if let Some(k) = all.iter().find(|k| &k.name == p) {
+            let n = k.body.trim().len();
+            if n <= INLINE_ONE && used + n <= INLINE_ALL {
+                used += n;
+                v.push(k.clone());
+            }
+        }
+    }
+    v
+}
+
+/// The skills index agents see in their system prompt: pinned ones first (short ones in full),
+/// then the others. Long skills cost thousands of tokens on every step, so they are loaded with
+/// load_skill at the step that needs them and stay in the chat from then on.
 pub fn prompt_section(app: &App, pinned: &[String]) -> String {
     let all = list(app);
     if all.is_empty() {
         return String::new();
     }
-    let mut s = String::from("Skills you can load with load_skill when a task matches (load before starting that work):\n");
-    for k in &all {
-        s.push_str(&format!("- {}: {}\n", k.name, k.description));
-    }
-    for p in pinned {
-        if let Some(k) = all.iter().find(|k| &k.name == p) {
-            s.push_str(&format!("\n<skill name=\"{}\" pinned=\"true\">\n{}\n</skill>\n", k.name, k.body.trim()));
+    let inline = inlined(app, pinned);
+    let core: Vec<&Skill> = pinned.iter().filter_map(|p| all.iter().find(|k| &k.name == p)).filter(|k| !inline.iter().any(|i| i.name == k.name)).collect();
+    let mut s = String::new();
+    if !core.is_empty() {
+        s.push_str("Your core skills: load each with load_skill at the step that needs it (once per chat):\n");
+        for k in &core {
+            s.push_str(&format!("- {}: {}\n", k.name, k.description));
         }
+    }
+    let rest: Vec<&Skill> = all.iter().filter(|k| !pinned.contains(&k.name)).collect();
+    if !rest.is_empty() {
+        s.push_str("Other skills you can load when a task matches:\n");
+        for k in rest {
+            s.push_str(&format!("- {}: {}\n", k.name, k.description));
+        }
+    }
+    for k in &inline {
+        s.push_str(&format!("\n<skill name=\"{}\" pinned=\"true\">\n{}\n</skill>\n", k.name, k.body.trim()));
     }
     s
 }

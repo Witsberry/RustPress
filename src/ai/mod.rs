@@ -272,13 +272,15 @@ pub fn agent(app: &App, id: &str) -> Option<Agent> {
 /// Skills pinned to the ready-made agents.
 pub fn preset_skills(name: &str) -> Vec<&'static str> {
     match name {
-        "Site Builder" => vec!["theme-builder", "design-taste", "secure-plugins", "memory-safety", "data-access"],
-        "Theme Designer" => vec!["theme-builder", "design-taste", "responsive-layout", "accessibility", "secure-plugins", "memory-safety", "data-access"],
-        "Plugin Developer" => vec!["secure-plugins", "web-performance", "memory-safety", "data-access"],
+        // Short skills come first and sit in the prompt in full; long ones are listed as core skills
+        // and loaded at the step that needs them (skills::prompt_section).
+        "Site Builder" => vec!["design-taste", "theme-builder", "plugin-builder", "data-access", "secure-plugins", "memory-safety"],
+        "Theme Designer" => vec!["design-taste", "responsive-layout", "theme-builder", "accessibility", "data-access", "secure-plugins", "memory-safety"],
+        "Plugin Developer" => vec!["web-performance", "plugin-builder", "data-access", "secure-plugins", "memory-safety"],
         "Content Writer" => vec!["copywriting", "seo"],
         "Security Reviewer" => vec!["secure-plugins", "memory-safety", "data-access"],
-        "QA Tester" => vec!["memory-safety", "secure-plugins", "accessibility", "web-performance", "data-access"],
-        "WordPress Migrator" => vec!["wordpress-migration", "theme-builder", "secure-plugins", "memory-safety", "data-access"],
+        "QA Tester" => vec!["accessibility", "web-performance", "memory-safety", "secure-plugins", "data-access"],
+        "WordPress Migrator" => vec!["wordpress-migration", "theme-builder", "plugin-builder", "data-access", "secure-plugins", "memory-safety"],
         _ => vec![],
     }
 }

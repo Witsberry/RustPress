@@ -12,10 +12,8 @@ description: How to build RustPress plugins the right way, in any language: ask 
    the data it stores and for how long, screens and settings, emails and notifications, payment or
    other providers, volumes to expect, and what "done" looks like. Write a short spec (scope and
    out of scope, features, data, roles, integrations, acceptance criteria) and ask the owner to
-   confirm it before writing code. Only when the owner says to decide yourself: choose, and list
-   your assumptions. **Identity (before create_project):** only for this site, or reusable on other
-   sites? Then name, slug, author, author URL, description, licence. A reusable plugin never carries
-   this site's name; offer to brainstorm 3–5 names. Suggest defaults from memory, let them choose.
+   confirm it before writing code. Ask the identity and language questions (decision gates) in the
+   same brief.
 2. **Pick the runtime: best for the job, among what this server has.** `site_overview` lists the
    plugin runtimes installed here (versions, what's missing, how to install it). Choose the best fit
    for the job; if that one isn't installed, don't build for it and don't silently switch: tell the
@@ -23,8 +21,8 @@ description: How to build RustPress plugins the right way, in any language: ask 
    the best installed alternative with its trade-offs, recommending one. Install it: wait until
    `site_overview` shows it. Refused: build with the alternative. The same for every runtime and
    language (PHP, Python, Node, Rust's build tools).
-   Speed, measured on a release build: Each call into the plugin and each call it
-   makes back into the core cost, measured on a release build:
+   Speed: each call into the plugin and each call it makes back into the core cost, measured on a
+   release build:
    - `"runtime": "js"` (sandboxed JavaScript) or `wasm` (Rust and others): ~0.15–0.3 ms per call
      into the plugin, core calls in-process (a few hundredths of a ms). The default for anything
      on the page path.
@@ -69,7 +67,7 @@ description: How to build RustPress plugins the right way, in any language: ask 
     maps (`addLinkRewrite`), scope; the core does these without calling the plugin;
   - no hooks that fire per item (`the_title`, `post_class`, link filters, `get_post_metadata`)
     unless the feature truly needs every item changed;
-  - one hook per page for page-wide work (`wp_footer` once, not several actions for one feature);
+  - one hook per page for page-wide work (`rp_footer` once, not several actions for one feature);
   - don't make other plugins call you per item: a value they ask for repeatedly (currency, prices,
     settings) goes in one filter call per request (memo by `rp.request().id`) or in an option they
     read once.

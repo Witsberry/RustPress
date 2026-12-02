@@ -25,9 +25,20 @@ impl Report {
     }
     pub fn text(&self) -> String {
         let mut out = format!("Checked {} files: {} errors, {} high, {} medium, {} low.\n", self.files, self.count("error"), self.count("high"), self.count("medium"), self.count("low"));
+        // The same message at several places is listed once with every place (saves the model
+        // reading one long message thirty times).
         for sev in ["error", "high", "medium", "low"] {
+            let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
             for f in self.findings.iter().filter(|f| f.severity == sev) {
-                out.push_str(&format!("[{sev}] {}{}: {}\n", f.file, if f.line > 0 { format!(":{}", f.line) } else { String::new() }, f.message));
+                let at = format!("{}{}", f.file, if f.line > 0 { format!(":{}", f.line) } else { String::new() });
+                match groups.iter_mut().find(|g| g.0 == f.message) {
+                    Some(g) => g.1.push(at),
+                    None => groups.push((&f.message, vec![at])),
+                }
+            }
+            for (msg, places) in groups {
+                let shown = if places.len() > 12 { format!("{} and {} more", places[..12].join(", "), places.len() - 12) } else { places.join(", ") };
+                out.push_str(&format!("[{sev}] {shown}: {msg}\n"));
             }
         }
         if self.findings.is_empty() {

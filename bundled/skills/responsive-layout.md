@@ -12,4 +12,4 @@ description: Mobile-first CSS layout: fluid type and space, grids, breakpoints, 
 - Images/media: `max-width: 100%; height: auto`; embeds via `aspect-ratio: 16/9`.
 - Navigation: ≤ 5 items inline; beyond that a toggle (`button[aria-expanded]`) revealing a vertical list; CSS-only checkbox hack acceptable if accessible.
 - Tables: wrap in `overflow-x: auto` container.
-- Test: 360, 768, 1024, 1440 widths; landscape phone; 200% zoom; long words (`overflow-wrap: anywhere` on titles).
+- Test with browse at 390 and 1280 (768 where the layout changes); nothing breaks from 360 px up or at 200% zoom; long words (`overflow-wrap: anywhere` on titles).

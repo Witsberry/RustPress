@@ -299,7 +299,10 @@ impl Identity {
     }
 }
 
-pub fn create_project(app: &App, kind: &str, project: &str, id: Identity, from_theme: &str) -> Result<String, String> {
+pub fn create_project(app: &App, kind: &str, project: &str, id: Identity, from_theme: &str, runtime: &str) -> Result<String, String> {
+    if kind == "plugin" && !matches!(runtime, "" | "js" | "php" | "none") {
+        return Err(format!("runtime “{runtime}”: create_project starts js (sandboxed JavaScript, the default), php or none (a language pack). For node, python, http or wasm, start with js and replace plugin.json and the entry following rustpress_docs plugins."));
+    }
     let dir = project_dir(app, project)?;
     if dir.exists() {
         return Err(format!("Project “{project}” already exists."));
@@ -358,6 +361,24 @@ pub fn create_project(app: &App, kind: &str, project: &str, id: Identity, from_t
             std::fs::write(dir.join("style.css"), format!("{header}{body}")).map_err(|e| e.to_string())?;
             std::fs::write(dir.join("AGENTS.md"), format!("# {name}: <purpose>\n\n## Files\n- `style.css`: header + styles\n- `templates/`: page templates (hierarchy)\n- `parts/`: shared pieces (base layout, cards, comments)\n\n## Templates\n<which exist, context vars used>\n\n## Decisions\n{scope_note}\nStarted from {base}.\n\n## Changelog\n- 1.0.0: created\n")).map_err(|e| e.to_string())?;
             Ok(format!("Created theme project “{project}” from {base}. Files: {}", walk(&dir, 200).iter().map(|f| f.0.clone()).collect::<Vec<_>>().join(", ")))
+        }
+        "plugin" if runtime != "php" => {
+            let mut m = serde_json::json!({"name": name, "version": "1.0.0", "description": desc, "author": author});
+            if !id.author_uri.is_empty() {
+                m["plugin_uri"] = serde_json::json!(id.author_uri);
+            }
+            if runtime == "none" {
+                m["runtime"] = serde_json::json!("none");
+            } else {
+                m["runtime"] = serde_json::json!("js");
+                m["entry"] = serde_json::json!("plugin.js");
+                m["permissions"] = serde_json::json!([]);
+                std::fs::write(dir.join("plugin.js"), "const wp = require('rustpress')();\n\n// wp.addFilter('the_content', (content) => content);\n\nwp.run();\n").map_err(|e| e.to_string())?;
+            }
+            std::fs::write(dir.join("plugin.json"), serde_json::to_string_pretty(&m).unwrap_or_default() + "\n").map_err(|e| e.to_string())?;
+            let (files, made) = if runtime == "none" { ("- `plugin.json`: header (`runtime: none`: no code)\n- `languages/`: <domain>-<locale>.json packs", "plugin.json") } else { ("- `plugin.json`: header, runtime js, permissions\n- `plugin.js`: entry: wiring only; logic in small files under lib/", "plugin.json and plugin.js") };
+            std::fs::write(dir.join("AGENTS.md"), format!("# {name}: <purpose>\n\n## Files\n{files}\n\n## Hooks & routes\n<none yet>\n\n## Data\n<options/meta/tables>\n\n## Permissions\n<declared + why>\n\n## Decisions\n{scope_note}\n\n## Changelog\n- 1.0.0: created\n")).map_err(|e| e.to_string())?;
+            Ok(format!("Created plugin project “{project}” with {made}"))
         }
         "plugin" => {
             let php_extra: String = extra.lines().map(|l| format!(" * {l}\n")).collect();

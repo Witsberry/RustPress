@@ -13,10 +13,7 @@ description: How to build RustPress themes the right way: brief first, design to
    organization or person behind it, profiles elsewhere and a one-sentence summary (Settings › SEO,
    used for JSON-LD and llms.txt). Then write a one-screen spec (goal, audience, pages, sections,
    options, acceptance criteria) and ask the owner to confirm it. Fill Settings › SEO with the
-   answers. Only when the owner says to decide yourself: choose, and list your assumptions.
-   **Identity too (before create_project):** only for this site, or reusable on other sites? Then
-   name, slug, author, author URL, description, licence. A reusable theme never carries this site's
-   name; offer to brainstorm 3–5 names. Suggest defaults from what you remember about the owner.
+   answers. Ask the identity questions (decision gates) in the same brief.
 2. **Design tokens before any template.** In `tailwind.css` `@theme` (or `:root` custom properties):
    colour roles (bg, surface, text, muted, border, accent, accent-contrast, focus, success, warning,
    danger) for light and dark, a type scale (modular, 1.2–1.333, fluid with clamp() for display
@@ -46,7 +43,7 @@ a theme change is a plugin's job, so switching themes never loses content or fea
   blocks people put in content, forms that save or send, SEO or analytics code, payments. Propose a
   small plugin for those (and ask the owner) instead.
 - **Plugin features the theme styles:** if the design needs one (a shop, events, bookings), check
-  whether a plugin provides it (list_plugins) and style its markup and templates; declare it only
+  whether a plugin provides it (site_overview lists them) and style its markup and templates; declare it only
   when the theme truly can't work without it: `Requires Plugins: shop-core` in `style.css` (and
   `Requires RustPress: 0.1.4` when needed). RustPress then won't activate the theme until it's there.
   Optional ones are checked in templates and hidden when absent; a missing plugin never breaks a page.
@@ -75,8 +72,8 @@ Links to the site's own pages, posts, categories or media are never typed addres
 ## Accessible on every device (WCAG 2.2 AA, load the accessibility skill)
 - Sticky or fixed headers and bars pinned to the top use
   `top: var(--wp-admin--admin-bar--height, 0px)`, so signed-in users' toolbar never covers them.
-- Mobile first; check 360, 768, 1024, 1440 wide and at 200% zoom: no horizontal scroll, nothing cut off.
-  Look at each with screenshot_preview, not only the HTML.
+- Mobile first; no horizontal scroll and nothing cut off from 360 px up and at 200% zoom.
+  Look with browse at 390 and 1280 (and 768 when the layout changes there), not only at the HTML.
 - When one layout can't serve every size without compromise (wide tables, mega menus, filters,
   comparison grids), build a variant per size: cards or an accordion on phones, the full layout on
   desktop, switched by breakpoint. Never squeeze a desktop component onto a phone.
@@ -156,4 +153,4 @@ Links to the site's own pages, posts, categories or media are never typed addres
 ## Deliver
 - AGENTS.md lists every option and which template uses it.
 - preview_theme the home page, a post, a page, search and 404; check_project; then propose_install.
-- screenshot_preview the key pages (desktop and ~390px mobile) and actually look: spacing, hierarchy, overflow, contrast, broken images. Fix what looks off before proposing. (Falls back to text when the server has no browser.)
+- browse the key pages with `project` at 390 and 1280 and actually look: spacing, hierarchy, overflow, contrast, broken images; open the mobile menu and run a search (steps); fix every console or request error it reports. (No browser on the server: screenshot_preview falls back to text.)
