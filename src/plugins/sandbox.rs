@@ -513,11 +513,17 @@ mod seccomp {
         cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) && unsafe { libc::prctl(libc::PR_GET_SECCOMP, 0, 0, 0, 0) } >= 0
     }
 
+    // libc has no kexec_file_load for aarch64 musl: the kernel's number (asm-generic table).
+    #[cfg(target_arch = "x86_64")]
+    const SYS_KEXEC_FILE_LOAD: i64 = libc::SYS_kexec_file_load;
+    #[cfg(target_arch = "aarch64")]
+    const SYS_KEXEC_FILE_LOAD: i64 = 294;
+
     /// System calls a plugin never needs.
     fn denied() -> Vec<i64> {
         let mut v: Vec<i64> = vec![
             libc::SYS_ptrace, libc::SYS_process_vm_readv, libc::SYS_process_vm_writev, libc::SYS_mount, libc::SYS_umount2, libc::SYS_pivot_root, libc::SYS_chroot,
-            libc::SYS_kexec_load, libc::SYS_kexec_file_load, libc::SYS_init_module, libc::SYS_finit_module, libc::SYS_delete_module, libc::SYS_bpf, libc::SYS_perf_event_open,
+            libc::SYS_kexec_load, SYS_KEXEC_FILE_LOAD, libc::SYS_init_module, libc::SYS_finit_module, libc::SYS_delete_module, libc::SYS_bpf, libc::SYS_perf_event_open,
             libc::SYS_keyctl, libc::SYS_add_key, libc::SYS_request_key, libc::SYS_userfaultfd, libc::SYS_unshare, libc::SYS_setns, libc::SYS_swapon, libc::SYS_swapoff,
             libc::SYS_reboot, libc::SYS_acct, libc::SYS_io_uring_setup, libc::SYS_io_uring_enter, libc::SYS_io_uring_register, libc::SYS_open_by_handle_at, libc::SYS_name_to_handle_at,
             libc::SYS_fanotify_init, libc::SYS_quotactl, libc::SYS_settimeofday, libc::SYS_clock_settime, libc::SYS_fsopen, libc::SYS_fsmount, libc::SYS_move_mount, libc::SYS_open_tree,
