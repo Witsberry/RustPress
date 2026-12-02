@@ -321,13 +321,18 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
     }
     // Web access: Claude's own web search and fetch replace the core's tools.
     let web = tools.iter().any(|t| t["web"] == true);
+    // Claude's fetch opens any address named in a "user" message; a teammate chat's task is
+    // written by an agent, so there the core fetch_url (owner-named or found addresses only) stays.
+    let native_fetch = tools.iter().any(|t| t["name"] == "fetch_url" && t["web"] == true);
     let mut tools: Vec<Value> = tools.iter().filter(|t| t["web"] != true).map(|t| json!({"name": t["name"], "description": t["description"], "input_schema": t["schema"]})).collect();
     if web {
         // Dynamic filtering variants on current models; the basic ones on older models.
         let current = ["fable", "mythos", "opus-5", "opus-4-8", "opus-4-7", "opus-4-6", "sonnet-5", "sonnet-4-6"].iter().any(|m| model.contains(m));
         let (search, fetch) = if current { ("web_search_20260209", "web_fetch_20260209") } else { ("web_search_20250305", "web_fetch_20250910") };
         tools.push(json!({"type": search, "name": "web_search", "max_uses": 8}));
-        tools.push(json!({"type": fetch, "name": "web_fetch", "max_uses": 8, "max_content_tokens": 40000}));
+        if native_fetch {
+            tools.push(json!({"type": fetch, "name": "web_fetch", "max_uses": 8, "max_content_tokens": 40000}));
+        }
     }
     // Prompt caching: the stable prefix (tools, system, earlier turns) is cached between turns.
     let mut body = json!({"model": model, "max_tokens": 64000, "stream": true, "cache_control": {"type": "ephemeral"}, "system": system, "messages": messages});

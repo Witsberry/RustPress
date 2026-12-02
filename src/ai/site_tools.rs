@@ -403,7 +403,7 @@ pub fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Option<Result<St
         "propose_menu" => propose_menu(app, rc, args),
         "list_terms" => list_terms(app, args),
         "propose_term" => propose_term(app, rc, args),
-        "list_comments" => Ok(list_comments(app, args)),
+        "list_comments" => Ok(crate::ai::tools::untrusted("comments", &list_comments(app, args))),
         "time_request" => time_request(app, rc, args),
         "get_plugin_scopes" => get_plugin_scopes(app),
         "propose_plugin_scope" => propose_plugin_scope(app, rc, args),

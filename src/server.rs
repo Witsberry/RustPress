@@ -87,7 +87,15 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     // Pages rendered with an unapproved workspace theme run in a sandbox (an opaque origin): their
     // scripts can't use the administrator's session, read the admin's pages or approve changes.
     let resp = if crate::themes::preview_project(app).is_some() && !path.starts_with(crate::routes::ADMIN) && !path.starts_with("/rp-json") && !path.starts_with("/wp-json") {
-        resp.header("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-modals").header("Cache-Control", "no-store")
+        // And they load only from this site and the agents' allowed hosts (AI › Browser), so a theme
+        // an agent wrote can't send what it put in the page to another site when the owner opens it.
+        let mut src: Vec<String> = vec!["'self'".into()];
+        src.extend(crate::ai::browser::site_origins(app));
+        src.extend(crate::ai::browser::allowed_hosts(app).iter().map(|h| format!("https://{h}")));
+        let src = src.join(" ");
+        let site: String = std::iter::once("'self'".to_string()).chain(crate::ai::browser::site_origins(app)).collect::<Vec<_>>().join(" ");
+        let csp = format!("sandbox allow-scripts allow-forms allow-popups allow-modals; default-src {src}; script-src {src} 'unsafe-inline' 'unsafe-eval'; style-src {src} 'unsafe-inline'; img-src {src} data: blob:; font-src {src} data:; media-src {src} blob:; connect-src {site}; form-action {site}; frame-src {src}; worker-src {site} blob:; base-uri 'self'");
+        resp.header("Content-Security-Policy", &csp).header("Cache-Control", "no-store")
     } else {
         resp
     };

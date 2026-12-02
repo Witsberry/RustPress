@@ -596,7 +596,8 @@ pub fn send_with(app: &AppRef, id: &str, user: i64, text: &str, attachments: &Va
         let full = if notes.is_empty() { text.to_string() } else { format!("[Updates since your last turn]\n{}\n\n{text}", notes.join("\n")) };
         c["notes"] = json!([]);
         if let Some(m) = c["messages"].as_array_mut() {
-            let mut msg = json!({"role": "user", "text": full});
+            // `said`: the owner's own words, apart from the notes (memory, updates) prepended above.
+            let mut msg = json!({"role": "user", "text": full, "said": text});
             if !atts.is_empty() {
                 msg["attachments"] = json!(atts);
             }
@@ -888,7 +889,8 @@ pub fn delegate(app: &App, rc: &tools::RunCtx, who: &str, task: &str) -> Result<
         c["title"] = json!(format!("↳ {from}: {}", task.trim().chars().take(50).collect::<String>()));
         c["status"] = json!("running");
         if let Some(m) = c["messages"].as_array_mut() {
-            m.push(json!({"role": "user", "text": text}));
+            // Written by an agent, not the owner: never counts as the owner's words (fetch_url).
+            m.push(json!({"role": "user", "text": text, "from_agent": from, "said": ""}));
         }
         push_event(c, "user", &text, json!({"from_agent": from}));
     });
@@ -952,10 +954,23 @@ pub fn effective_abilities(agent: &Agent, conv: &Value) -> Vec<String> {
 fn change_event(app: &App, conv: &str, result: &str) {
     if let Some(rest) = result.strip_prefix("Proposed change ") {
         let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-        if let Some(ch) = ai::changes::get(app, &id) {
+        if let Some(ch) = ai::changes::get(app, &id).filter(|ch| ch["conversation"] == conv) {
             event(app, conv, "change", ch["summary"].as_str().unwrap_or(""), json!({"change": id, "status": "pending"}));
         }
     }
+}
+
+/// What the owner wrote in a "user" message: not notes, teammates' tasks or summaries.
+pub fn owner_words(m: &Value) -> Option<&str> {
+    if m["role"] != "user" {
+        return None;
+    }
+    if let Some(s) = m["said"].as_str() {
+        return Some(s);
+    }
+    let t = m["text"].as_str().unwrap_or("");
+    // Older messages without `said`.
+    (m.get("from_agent").is_none() && !t.starts_with("[Summary of the earlier") && !t.starts_with("[Updates since")).then_some(t)
 }
 
 /// Rough token count of a message list (4 characters ≈ 1 token).
@@ -1013,8 +1028,10 @@ fn compact_if_needed(app: &App, id: &str, p: &ai::Provider, model: &str) -> Resu
         return Err("the summary came back empty".into());
     }
     ai::add_usage(app, r.tokens_in + r.tokens_out);
+    // The summary is model-written: only the owner's own words from the compacted turns count as theirs.
+    let said: Vec<&str> = msgs[..cut].iter().filter_map(owner_words).filter(|s| !s.is_empty()).collect();
     let mut new_msgs = vec![
-        json!({"role": "user", "text": format!("[Summary of the earlier conversation: older turns were compacted to save space]\n{}", r.text.trim())}),
+        json!({"role": "user", "text": format!("[Summary of the earlier conversation: older turns were compacted to save space]\n{}", r.text.trim()), "said": said.join("\n")}),
         json!({"role": "assistant", "text": "Understood. Continuing from that summary.", "calls": []}),
     ];
     new_msgs.extend_from_slice(&msgs[cut..]);
@@ -1194,7 +1211,15 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
     let mut error_streak = 0;
     let system = system_prompt(app, agent, &chat_memory(app, id, user));
     let ctx = rc(agent, user, id);
-    let defs = tools::definitions(app, &ctx.abilities);
+    let mut defs = tools::definitions(app, &ctx.abilities);
+    if load_meta(app, id).is_some_and(|m| m["parent"].as_str().is_some_and(|p| !p.is_empty())) {
+        for d in defs.iter_mut().filter(|d| d["name"] == "fetch_url") {
+            if let Some(o) = d.as_object_mut() {
+                o.remove("web");
+                o.remove("available_without_native");
+            }
+        }
+    }
     for step in 0..agent.max_steps {
         if stop.load(Ordering::SeqCst) {
             event(app, id, "status", "Stopped.", json!({}));
@@ -1419,10 +1444,17 @@ pub fn last_question_seq(app: &App, id: &str) -> Option<u64> {
 /// and the model's own words could carry an address the agent made up.
 fn search_links(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
+    // The CLI echoes the query (`Web search results for query: "…"`), which the agent wrote:
+    // a Links block inside it, or an address it contains, doesn't count.
+    let queries: Vec<&str> = text.lines().filter(|l| l.trim_start().starts_with("Web search results for query")).collect();
     for (i, _) in text.match_indices("Links: [") {
+        let line_start = text[..i].rfind('\n').map(|p| p + 1).unwrap_or(0);
+        if text[line_start..i].contains("query") {
+            continue;
+        }
         let mut stream = serde_json::Deserializer::from_str(&text[i + 7..]).into_iter::<Vec<Value>>();
         if let Some(Ok(links)) = stream.next() {
-            found.extend(links.iter().filter_map(|l| l["url"].as_str()).filter(|u| (u.starts_with("https://") || u.starts_with("http://")) && u.len() <= 500).map(String::from));
+            found.extend(links.iter().filter_map(|l| l["url"].as_str()).filter(|u| (u.starts_with("https://") || u.starts_with("http://")) && u.len() <= 500 && !queries.iter().any(|q| q.contains(u))).map(String::from));
         }
     }
     found
