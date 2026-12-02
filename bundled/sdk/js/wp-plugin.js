@@ -1,10 +1,10 @@
 // RustPress plugin SDK for JavaScript (Node 18+). No dependencies.
 //
-//   const wp = require(process.env.WP_RS_SDK + '/js/wp-plugin.js')();
-//   wp.addFilter('the_title', (title) => title.toUpperCase());
-//   wp.addShortcode('now', () => new Date().toISOString());
-//   wp.registerRestRoute('demo/v1', '/hello/{name}', { methods: 'GET', callback: (req) => ({ hi: req.params.name }) });
-//   wp.run();   // stdio or HTTP, whichever the core asked for
+//   const rp = require(process.env.WP_RS_SDK + '/js/wp-plugin.js')();   // in the sandbox: require('rustpress')()
+//   rp.addFilter('the_title', (title) => title.toUpperCase());
+//   rp.addShortcode('now', () => new Date().toISOString());
+//   rp.registerRestRoute('demo/v1', '/hello/{name}', { methods: 'GET', callback: (req) => ({ hi: req.params.name }) });
+//   rp.run();   // stdio or HTTP, whichever the core asked for
 //
 // The same file also runs in the built-in sandbox (runtime "js": QuickJS inside WebAssembly, no
 // Node needed). There, host calls are synchronous and there is no require() beyond this SDK,
@@ -358,9 +358,9 @@ module.exports = function createPlugin() {
     // drafts or plugin data, nothing live) or 'ask' (changes the site: runs once the owner approves).
     // ability: 'content' (default) or 'site'. The callback gets (args, { user, agent }); validate
     // args like any input and return a string or JSON with only what the agent needs.
-    //   wp.registerAiTool('create_product', { description: 'Create a product as a draft', risk: 'draft',
+    //   rp.registerAiTool('create_product', { description: 'Create a product as a draft', risk: 'draft',
     //     inputSchema: { type: 'object', properties: { title: { type: 'string' }, price: { type: 'number' } }, required: ['title'] } },
-    //     async (a) => ({ id: await wp.db.insert('products', { title: a.title, price: a.price }) }));
+    //     async (a) => ({ id: (await rp.db.insert('products', { title: a.title, price: a.price })).id }));
     // A box of fields on the post editor. Declare `fields` and RustPress draws, checks and saves
     // them as post meta (types: text, textarea, html, number, url, email, date, time, datetime,
     // color, checkbox, select, radio, image, file, post, user, repeater). Or pass `render(post)` to
@@ -488,7 +488,7 @@ module.exports = function createPlugin() {
     deleteOption: async (name) => host({ op: 'delete_option', name }),
     // Object cache (Redis/Valkey/Memcached when the site has one, else memory): JSON values up to
     // 1 MB, ttl in seconds (0: up to 30 days), per plugin and group.
-    //   const hits = await wp.cache.incr('hits', 1, 'stats');  await wp.cache.set('top', list, { group: 'stats', ttl: 300 });
+    //   const hits = await rp.cache.incr('hits', 1, 'stats');  await rp.cache.set('top', list, { group: 'stats', ttl: 300 });
     cache: {
       get: async (key, group = '') => { const r = await host({ op: 'cache_get', key: String(key), group }); return r && r.found ? r.value : undefined; },
       set: (key, value, o = {}) => host({ op: 'cache_set', key: String(key), group: o.group || '', value, ttl: o.ttl || 0 }),
@@ -498,9 +498,9 @@ module.exports = function createPlugin() {
     },
     // The plugin's own tables. Columns are typed (int, float, bool, string, text, datetime, json),
     // `id` is added; values are always bound, never SQL. Index the columns you filter or sort by.
-    //   await wp.db.createTable('orders', { status: 'string', total: 'float', data: 'json' }, ['status']);
-    //   await wp.db.insert('orders', { status: 'paid', total: 12.5 });
-    //   await wp.db.select('orders', { status: 'paid', total: { '>=': 10 } }, { orderBy: 'id', order: 'desc', limit: 20 });
+    //   await rp.db.createTable('orders', { status: 'string', total: 'float', data: 'json' }, ['status']);
+    //   await rp.db.insert('orders', { status: 'paid', total: 12.5 });
+    //   await rp.db.select('orders', { status: 'paid', total: { '>=': 10 } }, { orderBy: 'id', order: 'desc', limit: 20 });
     // Writes empty the page cache unless { affectsPages: false } (counters, logs).
     db: {
       createTable: (table, columns, indexes = []) => host({ op: 'db_create_table', table, columns, indexes }),

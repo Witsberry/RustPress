@@ -40,8 +40,9 @@ curl -fsSL https://raw.githubusercontent.com/Witsberry/RustPress/main/install.sh
 ```
 
 It picks the right build, checks it against the release checksums and the RustPress release
-signature (with openssl), and installs `rp` into `/usr/local/bin` (asking for sudo), or
-`~/.local/bin` when that isn't possible. Options: `RP_VERSION=0.1.1` for a given version,
+signature (with openssl), and installs `rp` into `/usr/local/bin` (with sudo when this user may use it), or into
+`~/.local/bin` otherwise: hosting-panel accounts (CyberPanel, CloudPanel, cPanel…) usually have
+sudo but may not use it, and get a per-user install plus the line that adds it to the PATH. Options: `RP_VERSION=0.1.1` for a given version,
 `RP_INSTALL_DIR=/opt/rustpress/bin` for another folder. Prefer to read it first? Download
 [`install.sh`](install.sh), look, then run `sh install.sh`. On shared hosting without root it
 installs into `~/.local/bin`; use that path in `rp cgi-setup`.
@@ -523,7 +524,7 @@ model (Ollama, LM Studio) if nothing may leave the server.
 **Tools › Logs** shows what went wrong, day by day: plugin failures and PHP errors, theme and
 template errors, database errors, crashes, failed emails and scheduled events, update problems,
 and JavaScript errors from visitors' and admins' browsers (only from the site's own pages,
-rate-limited). Plugins add their own entries (`wp.log(msg, 'error')`, `rp_log()`, `log()`).
+rate-limited). Plugins add their own entries (`rp.log(msg, 'error')`, `rp_log()`, `log()`).
 Filter by level, source and text, download a day, or press *Ask an agent* to hand an error to an
 AI agent, which can also read the log itself (`read_logs`).
 

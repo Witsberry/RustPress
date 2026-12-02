@@ -189,6 +189,13 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
     --skill name`, `owner/repo` or a SKILL.md address.
   - You review a skill before it's installed. Its reference files stay separate, and agents open
     them only when needed.
+  - Short skills pinned to an agent sit in its instructions; long ones are loaded at the step that
+    needs them (plan, build, verify), so every step of a run sends less.
+* **Browser** (AI › Browser): agents open the site's pages in a headless Chrome, Chromium, Edge
+  or Brave on the server (nothing to add to RustPress) and get a screenshot plus console errors,
+  failed and blocked requests, the status and the page text. They click, type and press keys
+  through menus, search and forms, at phone and desktop widths, and preview workspace themes the
+  same way. The screen shows the browser found, tests it and turns it off.
 * **Memory** (AI › Memory): agents remember lasting facts about you across chats: who you are,
   your brand, taste and how you like to work. They use it to tailor suggestions, never to decide
   for you. You can edit it, clear it or turn it off.
@@ -211,7 +218,12 @@ Guard rails:
   is proposed, so what is installed is exactly what was shown. Applying keeps a snapshot, so every
   change can be **rolled back** (AI › Changes).
 * Workspace themes can be **previewed** privately; preview pages run in a sandbox, so scripts in
-  an unapproved theme can't act as the administrator.
+  an unapproved theme can't act as the administrator. Their stylesheets, fonts and scripts load
+  from a signed, hour-long address instead of the login cookie.
+* The agents' browser opens only this site's pages, as a visitor (never logged in). Files from
+  other sites load only from public internet addresses (never the server's own network), and
+  forms and other requests that send data are blocked, so testing never creates comments, orders
+  or messages. A fresh profile each time, one at a time, a minute at most.
 * Theme templates, Tailwind CSS and Rust plugin builds can't read files outside the project or
   run code on the server (Rust builds run in a bubblewrap sandbox).
 * A teammate never gets writing abilities the agent asking it lacks.
@@ -231,9 +243,9 @@ tools: a shop plugin registers `create_product`, and the site's agents, Claude D
 AI app can then fill the catalogue.
 
 ```js
-wp.registerAiTool('create_product', { description: 'Create a product', risk: 'ask',
+rp.registerAiTool('create_product', { description: 'Create a product', risk: 'ask',
   inputSchema: { type: 'object', properties: { title: { type: 'string' }, price: { type: 'number' } }, required: ['title'] } },
-  async (a) => ({ id: (await wp.db.insert('products', { title: a.title, price: a.price })).id }));
+  async (a) => ({ id: (await rp.db.insert('products', { title: a.title, price: a.price })).id }));
 ```
 
 A tool's `risk` decides what happens: `read` and `draft` tools run at once; `ask` tools (the
@@ -251,7 +263,8 @@ stored encrypted, and only https servers on the public internet are reached. Ima
 stay with the chat; files it links to (a rendered video, say) go to the media library when an agent
 calls `save_media_from_url`, which only accepts addresses a tool returned or you gave.
 
-Claude Code and other MCP clients reach the same guarded tools through `rp mcp`: chats started
+Claude Code and other MCP clients reach the same guarded tools through `rp mcp`, and get the
+site's rules and workflow with them (the MCP server's instructions): chats started
 with Claude Code run it with its built-in shell and file tools turned off, and without the server
 owner's personal Claude Code setup. Gemini CLI works the same way (no built-in tools, our
 settings forced over any user or folder settings), but Google has replaced it with Antigravity CLI
@@ -263,7 +276,8 @@ the server's environment.
 Working as a team:
 
 * **Teammates.** Agents see each other and hand sub-tasks over (`ask_agent`), up to two levels
-  deep, without loops. The chat links each hand-off. Ready-made roles include a **Product Owner**
+  deep, without loops. Agents write to each other tersely (fewer tokens); what reaches you
+  (replies, questions, reports) is plain language. The chat links each hand-off. Ready-made roles include a **Product Owner**
   (shapes features, asks you the questions that matter, writes acceptance criteria), a **Security
   Reviewer** and a **QA Tester** (read-only). When reviewers exist, builders must get their review
   before proposing an install.
@@ -286,7 +300,10 @@ Working as a team:
   QA Tester go through the OWASP Top 10 before it is.
 * **Logs.** Agents read the site log (`read_logs`) when something breaks and after previews.
 * **Docs.** Every project carries a compressed `AGENTS.md` (files, hooks, data, permissions,
-  decisions, changelog) kept up to date, so the next agent or developer understands it.
+  decisions, changelog) kept up to date, so the next agent or developer understands it. Code
+  comments only where the code alone would mislead (why, invariants, gotchas). The RustPress
+  reference agents read (`rustpress_docs`) comes in sections, with search, so long SDKs cost only
+  the part needed.
 * **Live.** Replies stream in, and an activity line shows what the agent is doing (thinking
   summary, the tool it runs, the teammate it waits for). The bell in the admin bar tells you when
   an agent finishes, asks you something or proposes a change, on any screen. It can also send a
@@ -361,6 +378,8 @@ admin and the API (**Settings › Headless**):
 * **Headless mode:** the theme front end turns off; visitors are redirected to the same address on
   your front end, and permalinks, sitemaps and "View" links point there (media stays here).
 * **CORS:** browsers on the origins you list may call the API (exact origins, no cookies).
+  Public files (themes, plugins, uploads) may be read from any origin, and anonymous GETs from
+  sandboxed pages (origin `null`) get public data, never with cookies.
 * **Webhooks:** posts, pages, terms, menus, comments and settings changes are POSTed (batched) to
   your URLs, signed: `X-RP-Signature: sha256=HMAC_SHA256(secret, X-RP-Timestamp + "." + body)`.
 * **Previews:** "Preview" on a draft opens `<front end>/api/preview?id=&type=&token=`; the token
@@ -482,7 +501,7 @@ a page or route returns `{file: 'invoices/42.pdf'}` once the plugin has checked 
 Images, PDFs and QR codes a plugin makes go back as bytes (`body_base64`).
 
 **Plugins can answer at the site root**, like an SEO plugin serving `/sitemap.xml` without a
-file on disk: `rp_register_page( '/sitemap.xml', $callback )` in PHP, `wp.registerPage(path, cb)`
+file on disk: `rp_register_page( '/sitemap.xml', $callback )` in PHP, `rp.registerPage(path, cb)`
 in JavaScript (`{name}` segments and a trailing `*` match). A plugin's address replaces the
 core's `/sitemap.xml` or `/robots.txt`; core paths (`/rp-admin`, `/rp-json`, `/rp-content`,
 `/rp-login`…) and addresses another plugin already holds are refused. The AI agents list every
@@ -505,10 +524,10 @@ A sandboxed JavaScript plugin needs nothing on the server (no Node):
 ```
 
 ```js
-const wp = require('rustpress')();
-wp.addShortcode('twice', (atts) => String(Number(atts.n || 0) * 2));
-wp.addFilter('the_content', async (html) => html + '<p>' + wp.esc(await wp.getOption('blogname')) + '</p>');
-wp.run();
+const rp = require('rustpress')();
+rp.addShortcode('twice', (atts) => String(Number(atts.n || 0) * 2));
+rp.addFilter('the_content', async (html) => html + '<p>' + rp.esc(await rp.getOption('blogname')) + '</p>');
+rp.run();
 ```
 
 The same file runs under Node too. The sandbox engine is built from `js-runtime/`
@@ -524,7 +543,7 @@ SDKs (written to `sdk/` beside `rp-config.toml`): PHP, JavaScript (Node and the 
 Python, Rust (WASM). Plugins call back into the site with their token (`POST
 /rp-json/rp/v1/host`) or the `wp.host_call` import: `get_option`, `update_option`,
 `delete_option`, `rest`, `apply_filters`, `do_action`, `mail`, scheduled events
-(`cron_schedule`, `cron_clear`…) and `log` with a level (`wp.log(msg, 'error')`, `rp_log()`,
+(`cron_schedule`, `cron_clear`…) and `log` with a level (`rp.log(msg, 'error')`, `rp_log()`,
 `log()`), which lands in Tools › Logs.
 
 Bundled examples: **Hello PHP** (classic PHP: reading time, `[hello]`, footer note, admin notice,

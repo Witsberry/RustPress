@@ -36,9 +36,9 @@ talks to every plugin with the same JSON messages; only the transport differs.
   Shortcodes, blocks, REST routes, admin pages and scheduled events aren't limited. The owner can
   change it under Plugins › Where it runs.
 * `js`: `"entry": "plugin.js"`, written with the JavaScript SDK exactly like a Node plugin
-  (`const wp = require('rustpress')(); … wp.run();`). In the sandbox the SDK and the plugin's
+  (`const rp = require('rustpress')(); … rp.run();`). In the sandbox the SDK and the plugin's
   own `.js` and `.json` files can be required (`require('./lib/orders.js')`, relative to the file,
-  joined into one script when the plugin loads, so it costs nothing per call); no npm packages; `await wp.getOption()` and the other host calls work; there is no `fetch`, timers,
+  joined into one script when the plugin loads, so it costs nothing per call); no npm packages; `await rp.getOption()` and the other host calls work; there is no `fetch`, timers,
   files or `process`. The plugin's code runs once per loaded copy; a copy serves up to 100 calls
   (fewer after an error or when it grows past 32 MB), so top-level variables last briefly and are
   shared between visitors: caches only, never one visitor's data. Each call has a time budget,
@@ -305,7 +305,7 @@ them all, other roles get them with `add_cap`.
 ## Public addresses
 
 A plugin can answer at the site root: `"pages": [{"path": "/sitemap.xml", "methods": ["GET"]}]` in
-describe (SDKs: `wp.registerPage(path, cb)`, `rp_register_page( $path, $cb )`). `{name}` matches one
+describe (SDKs: `rp.registerPage(path, cb)`, `rp_register_page( $path, $cb )`). `{name}` matches one
 path segment and a trailing `*` the rest. Plugin addresses come before the theme's pages, so
 `/sitemap.xml` or `/robots.txt` replace the core's. Core paths (`/rp-admin`, `/rp-json`,
 `/rp-content`, `/rp-login`, `/rp-cron`, `/rp-comments`, `/rp-log`, `/wp-*`) can't be taken, and an
@@ -342,7 +342,7 @@ parts}, "post": {submitted fields, as in context.request.post}, "body": "<raw te
 run at once; `ask` (the default) becomes a proposal and runs when the owner approves. `ability`:
 `content` (default) or `site`. The call is `{"kind": "ai_tool", "hook": "<name>", "args": [input, {"user", "agent"}]}`;
 reply with `result` (a string or JSON). Validate the input like any request, and return only what
-the agent needs (results go to an AI model). SDKs: `wp.registerAiTool(name, {description,
+the agent needs (results go to an AI model). SDKs: `rp.registerAiTool(name, {description,
 inputSchema, risk, ability}, cb)`, `rp_register_ai_tool( $name, $args, $cb )`.
 
 Plugin REST routes are served at `/rp-json/<namespace><route>`; admin pages at
@@ -410,7 +410,7 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
 * `{"op": "rest", "method": "GET", "path": "/wp/v2/posts?per_page=3", "body": null}` → `{"status", "data"}`
 * `{"op": "apply_filters", "hook": "…", "value": …, "args": []}` / `{"op": "do_action", …}`
 * `{"op": "log", "message": "…", "level": "error|warning|info"}`: writes to the site log (Tools › Logs,
-  `rp-content/logs/`) as `plugin:<slug>`; agents read it with read_logs. SDKs: `wp.log(msg, level)`
+  `rp-content/logs/`) as `plugin:<slug>`; agents read it with read_logs. SDKs: `rp.log(msg, level)`
   (JavaScript), `rp_log( $msg, $level )` (PHP), `log(msg, level)` (Python). PHP errors and anything a
   plugin service prints to stderr are collected there too.
 
@@ -420,7 +420,7 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   `{"op": "cache_set", "group", "key", "value", "ttl"}`, `{"op": "cache_delete", "group", "key"}`,
   `{"op": "cache_incr", "group", "key", "by": 1}` → `{"value"}`, `{"op": "cache_flush_group", "group"}`.
   SDKs: `wp_cache_get/set/add/replace/delete/incr/decr/flush_group`, `get/set/delete_transient`
-  (PHP), `wp.cache.get/set/delete/incr/flushGroup` (JavaScript).
+  (PHP), `rp.cache.get/set/delete/incr/flushGroup` (JavaScript).
 * `{"op": "http", "method": "POST", "url": "https://api.example.com/…", "headers": {}, "body": "…" or
   JSON, "timeout": 15}` → `{"status", "headers", "body", "json"}`: calls another website. Needs the
   `network` permission; `"network": ["api.stripe.com", "*.paypal.com"]` in plugin.json (PHP header
@@ -443,7 +443,7 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   `where` is `{"column": value}` (null matches NULL) or `{"column": {"<op>": value}}` with `=`, `!=`,
   `<`, `<=`, `>`, `>=`, `like`, `in` (a list); conditions are ANDed. Update and delete need a `where`.
   Writes empty the page cache unless `"affects_pages": false` (counters, logs). Errors come back as
-  `{"error": "…"}`. SDKs: `wp.db.createTable / insert / select / count / update / delete / dropTable`
+  `{"error": "…"}`. SDKs: `rp.db.createTable / insert / select / count / update / delete / dropTable`
   (JavaScript), `rp_db_create_table / rp_db_insert / rp_db_select / rp_db_count / rp_db_update /
   rp_db_delete / rp_db_drop_table` (PHP).
 
