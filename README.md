@@ -177,6 +177,14 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
   (OpenRouter, Groq, Ollama and LM Studio for local models), or **Claude Code** installed on the
   server — no API key, it uses its own login. Keys are stored encrypted with the site's secret key
   and never shown again. Each agent picks a model and an optional fallback model.
+* **Auto models**: set an agent (or one chat, from the picker next to the message box) to *Auto*
+  and each message goes to the provider's light, standard or heavy model (haiku/sonnet/opus,
+  mini/full, flash/pro; adjustable per provider), chosen by rules, with no extra model call:
+  quick questions go light, building and reviews go heavy. The model holds for the whole
+  message so prompt caching keeps hitting. It only steps up, never down: a lighter model about
+  to change anything, repeated errors or a refusal hand the work to a stronger one. Effort
+  follows the tier (capped by the agent's setting), teammate chats pick for their own role, and
+  every reply shows which model wrote it.
 * **Agents** get abilities: *read the site*, *write content*, *build themes & plugins*,
   *review code*, *propose installs*. Ready-made: Site Builder, Theme Designer, Plugin Developer,
   Content Writer, Product Owner, Security Reviewer, QA Tester, WordPress Migrator.
@@ -234,7 +242,7 @@ Guard rails:
   secrets, emails, your site's address and server paths are masked, and nothing is sent until
   you submit it yourself.
 * Every tool call goes to an audit log (`rp-content/ai/audit.log`, shown under AI › Changes);
-  a daily token limit stops runaway agents.
+  a daily token limit and an optional per-chat limit (with its teammate chats) stop runaway agents.
 
 **Build AI apps on the site.** The same tools are an MCP server two ways: `rp mcp` (stdio, on the
 server) and `POST /rp-json/rp/v1/ai/mcp?abilities=content` (HTTP, for AI apps anywhere, with an

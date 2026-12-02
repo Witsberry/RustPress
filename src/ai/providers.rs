@@ -347,7 +347,16 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
         body["fallbacks"] = json!("default");
         req = req.set("anthropic-beta", "server-side-fallback-2026-07-01");
     }
-    let mut v = post_stream(req.clone(), &body, "anthropic", on_text)?;
+    // Auto mode sets effort on any tier's model; one that doesn't take it answers without.
+    let mut v = match post_stream(req.clone(), &body, "anthropic", on_text) {
+        Err(e) if body.get("output_config").is_some() && e.to_ascii_lowercase().contains("effort") => {
+            if let Some(o) = body.as_object_mut() {
+                o.remove("output_config");
+            }
+            post_stream(req.clone(), &body, "anthropic", on_text)?
+        }
+        r => r?,
+    };
     let mut content = v["content"].as_array().cloned().unwrap_or_default();
     // A long server-tool turn (web search) can pause: send it back to let the model continue. The
     // assistant's turn is everything it produced, paused part and continuation together.

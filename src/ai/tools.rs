@@ -382,6 +382,11 @@ pub(crate) fn a_str(args: &Value, k: &str) -> String {
 
 /// Run a tool for an agent. Returns text (and sometimes an image) for the model; errors are `Err`.
 pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Output, String> {
+    if !rc.conversation.is_empty() {
+        if let Some(stop) = crate::ai::agent::auto_gate(app, &rc.conversation, name) {
+            return Err(stop);
+        }
+    }
     if name.starts_with("mcp__") {
         return run_external_tool(app, rc, name, args).map(Output::text);
     }

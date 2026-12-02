@@ -62,7 +62,7 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
                     (window[start..].to_vec(), more)
                 }
             };
-            ok(json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "tokens_cached": c["tokens_cached"], "parent": c["parent"], "parent_title": c["parent"].as_str().filter(|p| !p.is_empty()).and_then(|p| agent::load_meta(app, p)).map(|p| p["title"].clone()).unwrap_or(Value::Null), "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events, "more": more, "waiting": waiting}))
+            ok(json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "tokens_cached": c["tokens_cached"], "parent": c["parent"], "parent_title": c["parent"].as_str().filter(|p| !p.is_empty()).and_then(|p| agent::load_meta(app, p)).map(|p| p["title"].clone()).unwrap_or(Value::Null), "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events, "more": more, "waiting": waiting, "model": model_info(app, &c)}))
         }
         ("DELETE", ["conversations", id]) => {
             own(id)?;
@@ -104,6 +104,17 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             crate::ai::audit(app, json!({"event": "attachments", "conversation": id, "files": out.iter().map(|a| a["name"].clone()).collect::<Vec<_>>(), "user": uid}));
             ok(json!({"attachments": out}))
         }
+        // The chat's model: "" (the agent's), "auto", or one of the agent's provider's models.
+        ("POST", ["conversations", id, "model"]) => {
+            let c = own(id)?;
+            let m = r.s("model").unwrap_or_default().trim().to_string();
+            let p = crate::ai::agent(app, c["agent"].as_str().unwrap_or("")).and_then(|a| crate::ai::provider(app, &a.provider)).ok_or_else(|| bad("This chat's agent or provider was removed.".into()))?;
+            if !m.is_empty() && m != crate::ai::models::AUTO && !p.models.contains(&m) {
+                return Err(bad("Pick one of the provider's models.".into()));
+            }
+            agent::set_model_choice(app, id, &m);
+            ok(model_info(app, &agent::load_meta(app, id).unwrap_or_default()))
+        }
         ("POST", ["conversations", id, "stop"]) => {
             own(id)?;
             ok(json!({"stopped": agent::cancel(id)}))
@@ -131,4 +142,12 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
         }
         _ => Err(no_route()),
     }
+}
+
+/// What the chat's model picker shows: the choice, the agent's own setting, the models it may
+/// use and which of them auto mode uses for light, standard and heavy work.
+fn model_info(app: &App, c: &Value) -> Value {
+    let Some(a) = crate::ai::agent(app, c["agent"].as_str().unwrap_or("")) else { return Value::Null };
+    let Some(p) = crate::ai::provider(app, &a.provider) else { return Value::Null };
+    json!({"choice": c["model_choice"].as_str().unwrap_or(""), "agent": a.model, "models": p.models, "tiers": crate::ai::models::tiers(&p), "tier": c["auto_tier"]})
 }

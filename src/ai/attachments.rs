@@ -99,6 +99,9 @@ pub fn checked(app: &App, conversation: &str, list: &Value) -> Vec<Value> {
 
 /// How many of the most recent screenshots keep their image in what we send the model.
 const SCREENSHOTS_KEPT: usize = 2;
+/// Old screenshots are dropped this many at a time: dropping one per new screenshot would change
+/// earlier history on every step and miss the prompt cache each time.
+const SCREENSHOTS_BATCH: usize = 4;
 
 /// Screenshots (from `screenshot_preview`) are large and go stale the moment the agent changes the
 /// page, so only the most recent few are worth their tokens. In the messages we send the model,
@@ -142,10 +145,11 @@ pub fn prune_screenshots(mut msgs: Vec<Value>) -> Vec<Value> {
             }
         }
     }
-    if spots.len() <= SCREENSHOTS_KEPT {
+    // 2..5 kept: the stripped count only moves in whole batches, so the sent prefix stays stable.
+    let strip = spots.len().saturating_sub(SCREENSHOTS_KEPT) / SCREENSHOTS_BATCH * SCREENSHOTS_BATCH;
+    if strip == 0 {
         return msgs;
     }
-    let strip = spots.len() - SCREENSHOTS_KEPT;
     for &(mi, ri) in &spots[..strip] {
         if let Some(r) = msgs[mi]["results"].as_array_mut().and_then(|a| a.get_mut(ri)) {
             if let Some(o) = r.as_object_mut() {
@@ -249,25 +253,20 @@ mod prune_tests {
     }
 
     #[test]
-    fn keeps_only_the_last_two_screenshots() {
-        let msgs = vec![
-            json!({"role": "user", "text": "build a theme"}),
-            shot("a"),
-            json!({"role": "assistant", "text": "fixing"}),
-            shot("b"),
-            shot("c"),
-            shot("d"),
-        ];
-        let out = super::prune_screenshots(msgs);
+    fn screenshots_dropped_in_batches() {
         let has_image = |m: &serde_json::Value| m["results"][0].get("image").is_some_and(|v| v.is_object());
-        // a and b stripped, c and d kept.
-        assert!(!has_image(&out[1]), "oldest should be stripped");
-        assert!(!has_image(&out[3]), "second-oldest should be stripped");
-        assert!(has_image(&out[4]), "recent kept");
-        assert!(has_image(&out[5]), "newest kept");
+        let kept = |n: usize| {
+            let msgs: Vec<_> = (0..n).map(|i| shot(&i.to_string())).collect();
+            super::prune_screenshots(msgs).iter().filter(|m| has_image(m)).count()
+        };
+        // Up to 5 all kept (prefix unchanged step to step); the 6th drops the oldest 4 at once.
+        assert_eq!((1..=10).map(kept).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5, 2, 3, 4, 5, 2]);
+        let msgs = vec![json!({"role": "user", "text": "build"}), shot("a"), shot("b"), shot("c"), shot("d"), shot("e"), shot("f")];
+        let out = super::prune_screenshots(msgs);
+        assert!(!has_image(&out[1]) && !has_image(&out[4]) && has_image(&out[5]) && has_image(&out[6]));
         // Stripped results keep their text and gain a note.
-        assert!(out[1]["results"][0]["content"].as_str().unwrap().contains("dropped to save tokens"));
-        assert!(out[1]["results"][0]["content"].as_str().unwrap().contains("Screenshot a"));
+        let t = out[1]["results"][0]["content"].as_str().unwrap();
+        assert!(t.contains("dropped to save tokens") && t.contains("Screenshot a"));
     }
 
     #[test]

@@ -94,6 +94,8 @@ const CSS: &str = r#"
 .rp-chat form.composer{border-top:0;padding:8px 12px calc(10px + env(safe-area-inset-bottom));background:#fff}
 .rp-chat .cbox{flex:1;display:flex;align-items:flex-end;gap:6px;border:1px solid #c3c4c7;border-radius:14px;padding:6px;background:#fff;transition:border-color .15s,box-shadow .15s}
 .rp-chat .cbox:focus-within{border-color:#2271b1;box-shadow:0 0 0 1px #2271b1}
+.rp-chat .rp-model{max-width:9.5em;border:0;background:#f0f0f1;border-radius:8px;font-size:12px;min-height:32px;padding:0 6px;color:#3c434a;align-self:flex-end}
+.rp-chat .rp-mdl{margin-top:6px;font-size:11px;color:#8c8f94}
 .rp-chat form.composer .cbox textarea{border:0;box-shadow:none;outline:0;resize:none;min-height:24px;max-height:40vh;padding:6px 4px;font:15px/1.45 inherit;background:transparent}
 .rp-chat .ib{flex:none;display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:10px;border:0;background:transparent;color:#50575e;cursor:pointer}
 .rp-chat .ib:hover{background:#f0f0f1;color:#1d2327}.rp-chat .ib:focus-visible{outline:2px solid #2271b1}
@@ -184,7 +186,7 @@ pub fn chat(s: &Screen) -> Resp {
   <div class="rp-drop" aria-hidden="true">Drop files to attach</div>
   <div class="rp-waiting" id="rp-waiting" role="status" aria-live="polite" hidden><span id="rp-waiting-t"></span><button type="button" class="button button-primary" id="rp-waiting-go"></button></div>
   <div id="rp-atts" class="rp-atts" hidden></div>
-  <form class="composer" id="rp-form"><div class="cbox"><button type="button" class="ib" id="rp-import-btn" title="Attach images, PDFs, text files or a theme/plugin .zip (or paste / drop them)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1 12.2 20.3a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg><span class="screen-reader-text">Attach files</span></button><input type="file" id="rp-import" accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.md,.html,.htm,.css,.csv,.json,.zip" multiple hidden><textarea id="rp-text" placeholder="Message the agent…" rows="1" aria-label="Message"></textarea><button class="ib send" id="rp-send" title="Send (Enter)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg><span class="screen-reader-text">Send</span></button><button class="ib stop" id="rp-stop" type="button" hidden title="Stop"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2" fill="currentColor"/></svg><span class="screen-reader-text">Stop</span></button></div></form>
+  <form class="composer" id="rp-form"><div class="cbox"><button type="button" class="ib" id="rp-import-btn" title="Attach images, PDFs, text files or a theme/plugin .zip (or paste / drop them)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1 12.2 20.3a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg><span class="screen-reader-text">Attach files</span></button><input type="file" id="rp-import" accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.md,.html,.htm,.css,.csv,.json,.zip" multiple hidden><textarea id="rp-text" placeholder="Message the agent…" rows="1" aria-label="Message"></textarea><select id="rp-model" class="rp-model" aria-label="Model for this chat" hidden></select><button class="ib send" id="rp-send" title="Send (Enter)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg><span class="screen-reader-text">Send</span></button><button class="ib stop" id="rp-stop" type="button" hidden title="Stop"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2" fill="currentColor"/></svg><span class="screen-reader-text">Stop</span></button></div></form>
  </main>
 </div>
 <style>{hljs_css}</style><script src="{hljs_url}"></script>
@@ -255,7 +257,7 @@ let live=false;
 function render(e){{const d=e.data||{{}};
  if(live&&!older){{if(e.kind==='question')ping('An agent has a question',e.text);else if(e.kind==='change')ping('Approval needed',e.text);else if(e.kind==='error')ping('Agent error',e.text);}}
  if(e.kind==='user')add('<div class="msg user">'+esc(e.text)+((d.attachments||[]).length?'<div style="font-size:12px;opacity:.85;margin-top:4px">📎 '+d.attachments.map(esc).join(', ')+'</div>':'')+'</div>');
- else if(e.kind==='assistant')add('<div class="msg assistant">'+md(e.text)+'</div>');
+ else if(e.kind==='assistant')add('<div class="msg assistant">'+md(e.text)+(d.model?'<div class="rp-mdl" title="'+esc(d.why?'Auto chose '+d.tier+': '+d.why:'')+'">'+esc(d.model)+(d.tier?' · auto '+esc(d.tier):'')+'</div>':'')+'</div>');
  else if(e.kind==='tool_call'){{calls[d.id]=e.text;add('<div class="step" id="call-'+esc(d.id)+'"><span class="st"></span><code>'+summarize(e.text,d.args)+'</code></div>');}}
  else if(e.kind==='tool_result'){{const el=document.getElementById('call-'+d.id);if(el){{el.querySelector('.st').className='st '+(d.ok?'ok':'err');if(d.preview)el.insertAdjacentHTML('beforeend','<details><summary>'+(d.ok?'result':'error')+'</summary><pre>'+esc(d.preview)+'</pre></details>');}}}}
  else if(e.kind==='change'){{const id=d.change;const ex=document.getElementById('chg-'+id);if(ex&&older)return;if(ex){{ex.querySelector('.state').innerHTML=badge(d.status);if(d.status!=='pending')ex.querySelectorAll('[data-act]').forEach(b=>b.remove());if(d.status==='applied'&&d.rollback!==false&&!ex.querySelector('[data-rb]'))ex.querySelector('.row').insertAdjacentHTML('beforeend','<button class="button" type="button" data-rb="'+esc(id)+'">Roll back</button>');}}
@@ -274,7 +276,7 @@ let wasRunning=false,usageData=null;
 const fmtN=n=>{{n=Number(n||0);return n>=1e6?(n/1e6).toFixed(n>=1e7?0:1)+'M':n>=1e3?(n/1e3).toFixed(n>=1e4?0:1)+'k':String(n);}};
 async function usage(){{if(!cur)return;try{{const u=await api('conversations/'+cur+'/usage');usageData=u;const t=$('rp-tokens');t.hidden=!u.total;t.textContent=fmtN(u.total)+' tokens'+(u.chats>1?' · '+u.chats+' chats':'');}}catch(_){{}}}}
 function usageView(u){{const tot=Math.max(1,u.input+u.cached+u.output);const pct=x=>(100*x/tot).toFixed(1)+'%';
- const rows=Object.entries(u.models||{{}}).sort((a,b)=>b[1].total-a[1].total).map(([m,x])=>'<tr><td><code>'+esc(m)+'</code></td><td>'+fmtN(x.input)+'</td><td>'+fmtN(x.cached)+'</td><td>'+fmtN(x.output)+'</td><td><b>'+fmtN(x.total)+'</b></td><td>'+(x.calls||0)+'</td></tr>').join('');
+ const rows=Object.entries(u.models||{{}}).sort((a,b)=>b[1].total-a[1].total).map(([m,x])=>'<tr><td><code>'+esc(m)+'</code></td><td>'+fmtN(x.input)+'</td><td>'+fmtN(x.cached)+'</td><td>'+fmtN(x.output)+'</td><td><b>'+fmtN(x.total)+'</b></td><td>'+(x.calls||0)+(x.auto_calls?' <small>('+x.auto_calls+' auto)</small>':'')+'</td></tr>').join('');
  const chats=(u.by_chat||[]).filter(c=>c.tokens>0).sort((a,b)=>b.tokens-a.tokens).map(c=>'<tr><td>'+esc(String(c.title||'').replace(/^↳\s*/,''))+' <small style="color:#646970">'+esc(c.agent_name||'')+'</small></td><td colspan="5"><b>'+fmtN(c.tokens)+'</b></td></tr>').join('');
  return '<div class="rp-usage"><div class="tiles"><div class="tile"><b>'+fmtN(u.total)+'</b><span>tokens in total</span></div><div class="tile"><b>'+fmtN(u.input)+'</b><span>input (full price)</span></div><div class="tile"><b>'+fmtN(u.cached)+'</b><span>cached input (about a tenth of the price)</span></div><div class="tile"><b>'+fmtN(u.output)+'</b><span>output (the priciest)</span></div></div>'
  +'<div class="bars" role="img" aria-label="Share of input, cached and output tokens"><i style="width:'+pct(u.input)+';background:#2271b1"></i><i style="width:'+pct(u.cached)+';background:#72aee6"></i><i style="width:'+pct(u.output)+';background:#dba617"></i></div><span class="k"><i style="background:#2271b1"></i>input</span><span class="k"><i style="background:#72aee6"></i>cached</span><span class="k"><i style="background:#dba617"></i>output</span>'
@@ -285,7 +287,7 @@ function usageView(u){{const tot=Math.max(1,u.input+u.cached+u.output);const pct
 // already shown is never added again.
 let polling=false,again=false;
 async function poll(){{if(!cur)return;if(polling){{again=true;return;}}polling=true;again=false;clearTimeout(timer);const id=cur;try{{const c=await api('conversations/'+id+'?after='+seq);if(id!==cur)throw 0;c.events=(c.events||[]).filter(e=>e.seq>seq);live=true;if(running&&!c.running)ping('Agent finished',(c.title||'')+' — '+((c.events||[]).filter(e=>e.kind==='assistant').map(e=>e.text).pop()||'Done.'));(c.events||[]).forEach(e=>{{if(e.kind==='assistant'){{const dr=$('rp-log').querySelector('.draft');if(dr)dr.remove();}}render(e);seq=Math.max(seq,e.seq);}});showDraft(c.running?c.draft:'');setRunning(c.running,c.activity);waiting(c.waiting);markRead();if(wasRunning&&!c.running)usage();wasRunning=c.running;if(!c.running&&c.status!=='running')loadList();}}catch(err){{}}finally{{polling=false;}}if(again||id!==cur){{again=false;poll();return;}}timer=setTimeout(poll,running?500:6000);}}
-async function open(id){{cur=id;seq=0;readSent=0;live=false;clearTimeout(timer);$('rp-log').innerHTML='';const c=await api('conversations/'+id);if(id!==cur)return;$('rp-title').innerHTML=(c.parent&&c.parent_title?'<a href="#" data-open="'+esc(c.parent)+'" style="font-weight:400;color:#646970;text-decoration:none">'+esc(c.parent_title)+'</a> <span style="color:#a7aaad">›</span> ':'')+esc(String(c.title||'').replace(/^↳\s*/,''));$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;$('rp-tokens').hidden=true;usage();history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{if(e.seq<=seq)return;render(e);seq=Math.max(seq,e.seq);}});first=(c.events&&c.events[0])?c.events[0].seq:0;moreBtn(c.more);toBottom();waiting(c.waiting);setRunning(c.running);markRead();loadList();poll();}}
+async function open(id){{cur=id;seq=0;readSent=0;live=false;clearTimeout(timer);$('rp-log').innerHTML='';const c=await api('conversations/'+id);if(id!==cur)return;$('rp-title').innerHTML=(c.parent&&c.parent_title?'<a href="#" data-open="'+esc(c.parent)+'" style="font-weight:400;color:#646970;text-decoration:none">'+esc(c.parent_title)+'</a> <span style="color:#a7aaad">›</span> ':'')+esc(String(c.title||'').replace(/^↳\s*/,''));$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;$('rp-tokens').hidden=true;modelPick(c.model);usage();history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{if(e.seq<=seq)return;render(e);seq=Math.max(seq,e.seq);}});first=(c.events&&c.events[0])?c.events[0].seq:0;moreBtn(c.more);toBottom();waiting(c.waiting);setRunning(c.running);markRead();loadList();poll();}}
 // Long chats open at their latest turns, scrolled to the bottom; earlier ones load on request
 // above what's on screen, without moving it.
 // Something waiting for the owner (a question, changes to approve) stays in sight above the
@@ -308,6 +310,8 @@ async function loadOlder(){{if(!cur||!first)return;const id=cur,log=$('rp-log'),
  if(c.events&&c.events[0])first=c.events[0].seq;if(btn){{btn.disabled=false;btn.textContent='Load earlier messages';}}moreBtn(c.more);}}
 // Pushed by the live admin connection when a chat changes.
 window.rpChatPoke=id=>{{if(id===cur)poll();loadList();}};
+function modelPick(m){{const el=$('rp-model');if(!m||!(m.models||[]).length){{el.hidden=true;return;}}const t=m.tiers||[];const ag=m.agent==='auto'?'Auto':(m.agent||'provider default');el.innerHTML='<option value="">Agent: '+esc(ag)+'</option><option value="auto">Auto</option>'+m.models.map(x=>'<option value="'+esc(x)+'">'+esc(x)+'</option>').join('');el.value=m.choice||'';el.title='Model for this chat from the next message. Auto: light '+(t[0]||'')+', standard '+(t[1]||'')+', heavy '+(t[2]||'')+'; it steps up when the work needs it.';el.hidden=false;}}
+$('rp-model').onchange=async()=>{{if(!cur)return;try{{modelPick(await api('conversations/'+cur+'/model',{{method:'POST',json:{{model:$('rp-model').value}}}}));}}catch(err){{add('<div class="notice-line err">'+esc(err.message)+'</div>');}}}};
 async function newChat(){{const c=await api('conversations',{{method:'POST',json:{{agent:$('rp-agent').value}}}});await open(c.id);$('rp-text').focus();}}
 let pending=[];
 function showAtts(){{const box=$('rp-atts');box.hidden=!pending.length;box.innerHTML=pending.map((a,i)=>'<span class="rp-att'+(a.uploading?' up':'')+'">'+(a.thumb?'<img src="'+esc(a.thumb)+'" alt="">':'<span class="ext">'+esc((a.name.split('.').pop()||'').slice(0,4).toUpperCase())+'</span>')+'<span title="'+esc(a.name)+'">'+esc(a.name)+(a.kind==='import'?' (imported)':'')+(a.uploading?' · uploading…':'')+'</span>'+(a.uploading?'':'<button type="button" data-rm-att="'+i+'" aria-label="Remove '+esc(a.name)+'">×</button>')+'</span>').join('');}}
@@ -497,7 +501,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
                     (Some((name, desc, instr, abilities)), Some(pr)) => {
                         cfg["agents"].as_array_mut().unwrap().push(json!({
                             "id": ai::new_id("a"), "name": name, "description": desc, "provider": pr.id,
-                            "model": pr.models.first().cloned().unwrap_or_default(), "instructions": instr, "abilities": abilities, "effort": "", "max_steps": 30, "skills": crate::ai::preset_skills(name),
+                            "model": if pr.models.len() > 1 { ai::models::AUTO.to_string() } else { pr.models.first().cloned().unwrap_or_default() }, "instructions": instr, "abilities": abilities, "effort": "", "max_steps": 30, "skills": crate::ai::preset_skills(name),
                         }));
                         ai::save_config(app, &cfg);
                         msg = notice("success", &format!("Added “{}” using {}. <a href=\"{}\">Start a chat</a>", esc_html(name), esc_html(&pr.name), esc_attr(&s.url("ai"))));
@@ -506,7 +510,24 @@ pub fn agents_screen(s: &Screen) -> Resp {
                     _ => msg = notice("error", "Unknown preset."),
                 }
             }
+            "provider_tiers" => {
+                let id = p.str("id");
+                if let Some(pr) = cfg["providers"].as_array_mut().and_then(|a| a.iter_mut().find(|x| x["id"] == id.as_str())) {
+                    let models: Vec<String> = pr["models"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(String::from)).collect();
+                    let mut t = serde_json::Map::new();
+                    for k in ai::models::TIERS {
+                        let m = p.str(k).trim().to_string();
+                        if models.contains(&m) {
+                            t.insert(k.to_string(), json!(m));
+                        }
+                    }
+                    pr["tiers"] = Value::Object(t);
+                    ai::save_config(app, &cfg);
+                    msg = notice("success", "Auto models saved.");
+                }
+            }
             "save_settings" => {
+                cfg["settings"]["chat_token_limit"] = json!(p.str("chat_token_limit").parse::<u64>().unwrap_or(0));
                 cfg["settings"]["daily_token_limit"] = json!(p.str("daily_token_limit").parse::<u64>().unwrap_or(2_000_000));
                 cfg["settings"]["compact_at"] = json!(p.str("compact_at").parse::<u64>().unwrap_or(60_000));
                 ai::save_config(app, &cfg);
@@ -563,12 +584,13 @@ pub fn agents_screen(s: &Screen) -> Resp {
         for p in &providers {
             let kind = PROVIDER_KINDS.iter().find(|(k, _)| *k == p.kind).map(|x| x.1).unwrap_or(&p.kind);
             body.push_str(&format!(
-                "<div class=\"card\"><h3>{}</h3><p>{}</p><p>{}</p><div>{}</div><div class=\"row\"><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"test_provider\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button\">Test</button></form><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"remove_provider\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button-link-delete\">Remove</button></form></div></div>",
+                "<div class=\"card\"><h3>{}</h3><p>{}</p><p>{}</p><div>{}</div>{tiers}<div class=\"row\"><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"test_provider\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button\">Test</button></form><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"remove_provider\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button-link-delete\">Remove</button></form></div></div>",
                 esc_html(&p.name),
                 esc_html(kind),
                 if ai::is_cli(&p.kind) { format!("Command: <code>{}</code>", esc_html(if p.command.is_empty() { p.kind.trim_end_matches("-cli") } else { &p.command })) } else if p.api_key.is_empty() { "No key".into() } else { format!("Key {}", esc_html(&ai::mask(&p.api_key))) },
                 p.models.iter().map(|m| format!("<span class=\"chip\">{}</span>", esc_html(m))).collect::<Vec<_>>().join(" "),
                 id = esc_attr(&p.id),
+                tiers = tier_form(p, &nonce),
             ));
         }
         body.push_str("</div>");
@@ -622,7 +644,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
     }
     if !providers.is_empty() {
         let a = agents.iter().find(|a| a.id == editing).cloned().unwrap_or_else(|| ai::Agent { abilities: vec!["site".into(), "content".into(), "code".into(), "deploy".into()], max_steps: 30, provider: providers[0].id.clone(), ..Default::default() });
-        let models: String = providers.iter().flat_map(|p| p.models.clone()).map(|m| format!("<option value=\"{}\">", esc_attr(&m))).collect();
+        let models: String = std::iter::once(ai::models::AUTO.to_string()).chain(providers.iter().flat_map(|p| p.models.clone())).map(|m| format!("<option value=\"{}\">", esc_attr(&m))).collect();
         let abilities: String = ABILITIES
             .iter()
             .map(|(k, l, d)| format!("<label><input type=\"checkbox\" name=\"ab_{k}\" value=\"1\"{}><span><b>{}</b><small>{}</small></span></label>", if a.abilities.iter().any(|x| x == k) { " checked" } else { "" }, esc_html(l), esc_html(d)))
@@ -631,9 +653,9 @@ pub fn agents_screen(s: &Screen) -> Resp {
         body.push_str(&format!(
             r#"<details class="panel" id="agent-form"{open}><summary style="cursor:pointer;font-weight:600;font-size:15px">{title}</summary><form method="post" style="margin-top:14px">{nonce}<input type="hidden" name="do" value="save_agent"><input type="hidden" name="id" value="{id}">
 <div class="grid2"><label class="f"><span>Name</span><input type="text" name="name" value="{name}" required></label><label class="f"><span>Short description</span><input type="text" name="description" value="{desc}"></label>
-<label class="f"><span>Provider</span><select name="provider">{prov}</select></label><label class="f"><span>Model</span><input type="text" name="model" value="{model}" list="rp-models-list" placeholder="provider default"></label>
+<label class="f"><span>Provider</span><select name="provider">{prov}</select></label><label class="f"><span>Model</span><input type="text" name="model" value="{model}" list="rp-models-list" placeholder="provider default"><small style="color:#646970"><code>auto</code>: a light, standard or heavy model per message (set on the provider), stepping up when the work needs it.</small></label>
 <label class="f"><span>Fallback provider <small>(if the main one fails)</small></span><select name="fallback_provider">{fprov}</select></label><label class="f"><span>Fallback model</span><input type="text" name="fallback_model" value="{fmodel}" list="rp-models-list"></label>
-<label class="f"><span>Effort <small>(Claude)</small></span><select name="effort">{effort}</select></label><label class="f"><span>Max steps per message</span><input type="number" name="max_steps" min="1" max="100" value="{steps}"></label></div>
+<label class="f"><span>Effort <small>(Claude; on auto, the most a message may use)</small></span><select name="effort">{effort}</select></label><label class="f"><span>Max steps per message</span><input type="number" name="max_steps" min="1" max="100" value="{steps}"></label></div>
 <datalist id="rp-models-list">{models}</datalist>
 <div class="f" style="margin-bottom:12px"><b style="display:block;margin-bottom:6px">What it may do</b><div class="abilities">{abilities}</div><p style="color:#646970;margin:8px 0 0">Live changes always wait for your approval. Agents never touch core files, configuration, users or other plugins.</p></div>
 <div class="f" style="margin-bottom:12px"><b style="display:block;margin-bottom:6px">Always load these skills <small style="font-weight:400;color:#646970">(others it loads when needed)</small></b><div class="abilities">{skills}</div></div>
@@ -655,8 +677,9 @@ pub fn agents_screen(s: &Screen) -> Resp {
     }
 
     // Settings.
+    let chat_limit = ai::settings(app).get("chat_token_limit").and_then(|v| v.as_u64()).unwrap_or(0);
     body.push_str(&format!(
-        r#"<h2>Limits</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="save_settings"><label class="f"><span>Daily token limit (all agents, 0 = no limit)</span><input type="number" name="daily_token_limit" min="0" step="10000" value="{}"></label><label class="f"><span>Compact a chat when its history passes (tokens, 0 = never)</span><input type="number" name="compact_at" min="0" step="5000" value="{}"><small style="color:#646970">Older turns are summarised; recent ones stay word for word. Prompt caching keeps repeat turns cheap in between.</small></label><p style="color:#646970">Used today: {} tokens.</p><button class="button">Save</button></form>
+        r#"<h2>Limits</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="save_settings"><label class="f"><span>Daily token limit (all agents, 0 = no limit)</span><input type="number" name="daily_token_limit" min="0" step="10000" value="{}"></label><label class="f"><span>Token limit per chat, with its teammate chats (0 = no limit)</span><input type="number" name="chat_token_limit" min="0" step="10000" value="{chat_limit}"><small style="color:#646970">Cached input counts as a tenth, as in the daily limit.</small></label><label class="f"><span>Compact a chat when its history passes (tokens, 0 = never)</span><input type="number" name="compact_at" min="0" step="5000" value="{}"><small style="color:#646970">Older turns are summarised; recent ones stay word for word. Prompt caching keeps repeat turns cheap in between.</small></label><p style="color:#646970">Used today: {} tokens.</p><button class="button">Save</button></form>
 <h2>Use these tools from other apps</h2><div class="panel"><p>Any MCP client on this server (Claude Code, Claude Desktop, IDEs) can use the same guarded tools:</p><pre style="background:#f6f7f7;padding:10px;border-radius:6px;overflow:auto">rp mcp --root {} --user {} --abilities site,content,code,deploy</pre><p>AI apps elsewhere connect over HTTP (MCP, JSON responses) with an administrator's application password (Users › Profile, or <code>rp user app-password LOGIN NAME</code>):</p><pre style="background:#f6f7f7;padding:10px;border-radius:6px;overflow:auto">POST {}/rp/v1/ai/mcp?abilities=content</pre><p style="color:#646970">Changes to the live site still wait for approval here. Give each app its own password, the fewest abilities, and revoke it when it's no longer used.</p></div>"#,
         ai::daily_limit(app),
         ai::settings(app).get("compact_at").and_then(|v| v.as_u64()).unwrap_or(60_000),
@@ -1379,4 +1402,22 @@ pub fn browser_screen(s: &Screen) -> Resp {
         sites = esc_html(&browser::site_origins(app).join(", ")),
     );
     page(s, "Browser", "ai", &body)
+}
+
+/// The provider card's auto-mode models: which model handles light, standard and heavy work.
+fn tier_form(p: &ai::Provider, nonce: &str) -> String {
+    if p.models.len() < 2 {
+        return String::new();
+    }
+    let cur = ai::models::tiers(p);
+    let help = ["questions, lookups", "content, settings, menus", "code, reviews, planning"];
+    let selects: String = ai::models::TIERS
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let opts: String = p.models.iter().map(|m| format!("<option{}>{}</option>", if *m == cur[i] { " selected" } else { "" }, esc_html(m))).collect();
+            format!("<label class=\"f\" style=\"margin:0\"><span>{} <small>({})</small></span><select name=\"{t}\">{opts}</select></label>", esc_html(&format!("{}{}", t[..1].to_uppercase(), &t[1..])), help[i])
+        })
+        .collect();
+    format!("<details style=\"margin:8px 0\"><summary style=\"cursor:pointer\">Auto models</summary><form method=\"post\" style=\"display:grid;gap:6px;margin-top:8px\">{nonce}<input type=\"hidden\" name=\"do\" value=\"provider_tiers\"><input type=\"hidden\" name=\"id\" value=\"{}\">{selects}<button class=\"button\">Save</button></form></details>", esc_attr(&p.id))
 }

@@ -14,6 +14,7 @@ pub mod admin;
 pub mod agent;
 pub mod attachments;
 pub mod browser;
+pub mod models;
 pub mod changes;
 pub mod check;
 pub mod connections;
@@ -177,6 +178,8 @@ pub struct Provider {
     pub api_key: String,
     pub models: Vec<String>,
     pub command: String,
+    /// {"light", "standard", "heavy"}: models for auto mode (models.rs); missing ones are guessed.
+    pub tiers: Value,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -227,6 +230,7 @@ pub fn providers(app: &App) -> Vec<Provider> {
                     api_key: decrypt(app, &s(p, "key")).unwrap_or_default(),
                     models: strs(p, "models"),
                     command: s(p, "command"),
+                    tiers: p.get("tiers").cloned().unwrap_or(Value::Null),
                 })
                 .collect()
         })
