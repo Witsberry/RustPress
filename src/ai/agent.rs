@@ -1113,6 +1113,8 @@ fn short_args(args: &Value) -> Value {
 /// The model for this message: the chat's pick, else the agent's; "auto" chooses a tier from the
 /// message (models.rs). Fixed for the whole message so every step hits the prompt cache.
 fn choose_model(app: &App, id: &str, agent: &Agent, p: &ai::Provider) -> ai::models::Pick {
+    // A step-up left by a run that failed would rerun and mute the next message.
+    update_meta(app, id, false, |m| m.as_object_mut().map(|o| o.remove("step_up")));
     let meta = load_meta(app, id).unwrap_or_default();
     let choice = meta["model_choice"].as_str().unwrap_or("").to_string();
     let pick = ai::models::pick(p, agent, &choice, || {
@@ -1120,7 +1122,7 @@ fn choose_model(app: &App, id: &str, agent: &Agent, p: &ai::Provider) -> ai::mod
         let last = msgs.iter().rev().find(|m| m["role"] == "user").cloned().unwrap_or_default();
         let text = last["text"].as_str().unwrap_or("");
         // The note block added before the owner's words doesn't count toward the request.
-        let text = text.rsplit_once("\n\n").filter(|_| text.starts_with("[Updates since")).map(|(_, t)| t).unwrap_or(text);
+        let text = text.split_once("\n\n").filter(|_| text.starts_with("[Updates since")).map(|(_, t)| t).unwrap_or(text);
         let teammate = meta["parent"].as_str().is_some_and(|p| !p.is_empty());
         let has_files = last["attachments"].as_array().is_some_and(|a| !a.is_empty());
         ai::models::classify(agent, text, has_files, meta["auto_tier"].as_str(), teammate, ai::models::answering(&msgs, QUESTION_MARK))
