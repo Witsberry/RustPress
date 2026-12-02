@@ -321,7 +321,7 @@ fn screenshot_preview(app: &App, _rc: &RunCtx, args: &Value) -> Result<Output, S
     let (status, html) = crate::themes::with_preview(&project, || crate::frontend::render_path(app, &path)).map_err(|e| format!("The theme failed to render {path}: {e}"))?;
     let link = app.admin_url(&format!("ai/preview?project={project}"));
 
-    if !crate::ai::shots::available() {
+    if !crate::ai::shots::available() || !crate::ai::browser::enabled(app) {
         // No browser: give what preview_theme would, and say why there's no picture.
         let text = crate::util::strip_tags(&html);
         let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(1500).collect();
@@ -330,11 +330,13 @@ fn screenshot_preview(app: &App, _rc: &RunCtx, args: &Value) -> Result<Output, S
         )));
     }
 
+    // The same locked-down browser as browse (browser.rs): the page as a visitor sees it.
     let width = args.get("width").and_then(|v| v.as_u64()).unwrap_or(1280) as u32;
-    let height = if width < 600 { 2400 } else { 1800 };
-    match crate::ai::shots::capture(&html, width, height) {
+    let url = crate::ai::browser::resolve_url(app, &path)?;
+    let visit = crate::ai::browser::Visit { url, project: Some(project.clone()), width, full_page: true, steps: vec![] };
+    match crate::ai::browser::visit(app, &visit).and_then(|o| o.jpeg.ok_or_else(|| "no image".to_string())) {
         Ok(jpeg) => Ok(Output {
-            text: format!("Screenshot of {path} at {width}px wide (status {status}). This is the top of the page; render a specific sub-page to see more. Preview link for the owner: {link}"),
+            text: format!("Screenshot of {path} at {width}px wide (status {status}), up to 3000px of the page. Use browse for errors and clicking through. Preview link for the owner: {link}"),
             image: Some(Shot { mime: "image/jpeg".into(), bytes: jpeg }),
         }),
         Err(e) => {

@@ -1365,12 +1365,15 @@ pub fn browser_screen(s: &Screen) -> Resp {
         match p.str("do").as_str() {
             "toggle" => {
                 app.update_option(browser::OPTION, if p.has("enabled") { "1" } else { "0" });
-                msg = notice("success", if p.has("enabled") { "Agents may use the browser." } else { "Agents can't use the browser now." });
+                app.update_option(browser::NO_SANDBOX_OPTION, if p.has("no_sandbox") { "1" } else { "0" });
+                let hosts: Vec<String> = p.str("hosts").lines().map(|l| l.trim().trim_end_matches('.').to_ascii_lowercase()).filter(|h| !h.is_empty() && h.contains('.') && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')).take(50).collect();
+                app.update_option(browser::HOSTS_OPTION, &hosts.join("\n"));
+                msg = notice("success", if p.has("enabled") { "Saved. Agents may use the browser." } else { "Saved. Agents can't use the browser now." });
             }
             "test" => {
                 let width = if p.str("width") == "390" { 390 } else { 1280 };
                 let visit = browser::Visit { url: app.home_url("/"), project: None, width, full_page: false, steps: vec![] };
-                match browser::version().and_then(|v| browser::visit(app, &visit).map(|o| (v, o))) {
+                match browser::version(app).and_then(|v| browser::visit(app, &visit).map(|o| (v, o))) {
                     Ok((v, o)) => {
                         use base64::Engine;
                         let img = o.jpeg.map(|j| format!("<p><img src=\"data:image/jpeg;base64,{}\" alt=\"The home page as the agents' browser sees it\" style=\"max-width:100%;border:1px solid #dcdcde\"></p>", base64::engine::general_purpose::STANDARD.encode(j))).unwrap_or_default();
@@ -1389,17 +1392,25 @@ pub fn browser_screen(s: &Screen) -> Resp {
         Err(e) => format!("<div class=\"notice notice-warning\"><p>{}</p><p>On Debian or Ubuntu: <code>sudo apt install chromium</code> (or Google Chrome). Set <code>RP_CHROME</code> to the program's path if it's somewhere else.</p></div>", esc_html(&e)),
     };
     let checked = if browser::enabled(app) { " checked" } else { "" };
+    let no_sandbox = if app.opt(browser::NO_SANDBOX_OPTION) == "1" { " checked" } else { "" };
+    let root = browser::running_as_root();
     let body = format!(
         r#"<h1>Browser</h1><p style="max-width:780px">Agents open your site's pages in a headless browser on the server (the <code>browse</code> tool): they see a screenshot, click through menus and search, check phone and desktop widths, and read JavaScript and loading errors. Nothing to install in RustPress: it uses Chrome, Chromium, Edge or Brave on the server.</p>{msg}
 <div class="panel" style="max-width:1000px">{found}
-<form method="post">{nonce}<input type="hidden" name="do" value="toggle"><label><input type="checkbox" name="enabled" value="1"{checked}> Let agents use the browser</label> <button class="button">Save</button></form></div>
+<form method="post">{nonce}<input type="hidden" name="do" value="toggle"><p><label><input type="checkbox" name="enabled" value="1"{checked}> Let agents use the browser</label></p>
+<p><label><input type="checkbox" name="no_sandbox" value="1"{no_sandbox}> Allow running Chrome without its sandbox</label><br><small style="color:#646970">Only if it won't start otherwise{root_note}. Less safe: a bug in the browser would then run as this server's user. Off, the browser refuses to start instead.</small></p>
+<label class="f"><span>Other sites pages may load fonts, styles, images and scripts from <small>(one host per line, besides the usual CDNs)</small></span><textarea name="hosts" rows="3" style="width:100%;max-width:520px" placeholder="cdn.example.com">{hosts}</textarea></label>
+<button class="button">Save</button></form></div>
 <div class="panel" style="max-width:1000px"><h2>Rules agents can't change</h2><ul style="list-style:disc;padding-left:20px">
-<li>Only this site's pages ({sites}). Files they load from other sites (fonts, CDNs, embeds) must be on the public internet: the server's own network is off limits.</li>
-<li>As a visitor, never logged in. Workspace themes are shown with a signed preview that lasts ten minutes.</li>
-<li>Nothing is sent: forms and requests that send data (comments, checkout, contact forms) are blocked, so testing never creates anything.</li>
-<li>A fresh browser profile every time, one browser at a time, at most a minute per visit.</li></ul></div>
+<li>Only this site's pages ({sites}), as a visitor, never logged in. Workspace themes are shown with a signed preview that lasts ten minutes.</li>
+<li>From other sites only stylesheets, fonts, images, scripts and media, and only from the usual CDNs ({cdns}) and hosts you add above. They must be on the public internet: the server's own network is off limits, checked when the browser connects.</li>
+<li>Nothing is sent: forms and requests that send data (comments, checkout, contact forms) are blocked, so testing never creates anything. No WebSockets over plain HTTP, no service workers, no popups.</li>
+<li>Chrome's own sandbox stays on unless you allow otherwise above. A fresh browser profile every time, one browser at a time, at most a minute per visit.</li></ul></div>
 <div class="panel" style="max-width:1000px"><h2>Test</h2><form method="post">{nonce}<input type="hidden" name="do" value="test"><button class="button button-primary" name="width" value="1280">Open the home page (desktop)</button> <button class="button" name="width" value="390">Phone width</button></form></div>{result}"#,
         sites = esc_html(&browser::site_origins(app).join(", ")),
+        cdns = esc_html(&browser::CDN_HOSTS.join(", ")),
+        hosts = esc_html(&app.opt(browser::HOSTS_OPTION)),
+        root_note = if root { " (RustPress runs as root here, so Chrome needs this)" } else { "" },
     );
     page(s, "Browser", "ai", &body)
 }

@@ -228,10 +228,14 @@ Guard rails:
 * Workspace themes can be **previewed** privately; preview pages run in a sandbox, so scripts in
   an unapproved theme can't act as the administrator. Their stylesheets, fonts and scripts load
   from a signed, hour-long address instead of the login cookie.
-* The agents' browser opens only this site's pages, as a visitor (never logged in). Files from
-  other sites load only from public internet addresses (never the server's own network), and
-  forms and other requests that send data are blocked, so testing never creates comments, orders
-  or messages. A fresh profile each time, one at a time, a minute at most.
+* The agents' browser opens only this site's pages, as a visitor (never logged in). All its
+  traffic goes through a guard that checks each address when it connects: this site, plus
+  stylesheets, fonts, images and scripts from the usual CDNs and hosts you add, on public
+  addresses only (never the server's own network, so a page can't reach internal services or
+  send the site's data elsewhere). Forms and other requests that send data are blocked, so
+  testing never creates comments, orders or messages; service workers and popups never run.
+  Chrome keeps its sandbox unless you allow otherwise. A fresh profile each time, one at a time,
+  a minute at most.
 * Theme templates, Tailwind CSS and Rust plugin builds can't read files outside the project or
   run code on the server (Rust builds run in a bubblewrap sandbox).
 * A teammate never gets writing abilities the agent asking it lacks.

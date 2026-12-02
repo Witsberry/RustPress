@@ -50,7 +50,7 @@ pub fn remember(app: &App, user: i64, kind: &str, text: &str, id: Option<&str>, 
         return Err("The owner turned agent memory off (AI › Memory).".into());
     }
     let kind = if KINDS.contains(&kind) { kind } else { "preference" };
-    let text: String = text.trim().chars().take(MAX_TEXT).collect();
+    let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_TEXT).collect();
     if text.len() < 3 {
         return Err("Say what to remember in a short sentence.".into());
     }
@@ -104,7 +104,8 @@ pub fn text(app: &App, user: i64, budget: usize) -> String {
     let mut out = String::new();
     for kind in KINDS {
         for m in items.iter().filter(|m| m["kind"] == *kind) {
-            let line = format!("- [{}] ({kind}) {}\n", m["id"].as_str().unwrap_or(""), m["text"].as_str().unwrap_or(""));
+            // One line each: a stored newline can't forge another entry or a heading.
+            let line = format!("- [{}] ({kind}) {}\n", m["id"].as_str().unwrap_or(""), m["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" "));
             if out.len() + line.len() > budget {
                 return out;
             }
