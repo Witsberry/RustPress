@@ -1557,6 +1557,159 @@ fn parse_gemini(v: &Value, pending: &mut String) -> Vec<Ev> {
     out
 }
 
+/// Antigravity CLI (`agy acp`): an Agent Client Protocol client. JSON-RPC lines both ways:
+/// initialize, session/new with our MCP server, then one session/prompt. The agent's requests
+/// for permission are granted for our own server's tools only (mcp_rustpress_*); its shell, files
+/// outside its empty folder and everything else are refused. Requests to read or write our files
+/// or open a terminal are refused too (we don't offer them in initialize).
+struct Acp {
+    stdin: Option<std::process::ChildStdin>,
+    session: Value,
+    prompt: String,
+    model: String,
+    names: HashMap<String, String>,
+    done: bool,
+}
+
+const ACP_INIT: u64 = 1;
+const ACP_NEW: u64 = 2;
+const ACP_PROMPT: u64 = 3;
+const ACP_MODEL: u64 = 4;
+
+impl Acp {
+    fn new(session: Value, prompt: String, model: String) -> Acp {
+        Acp { stdin: None, session, prompt, model, names: HashMap::new(), done: false }
+    }
+
+    fn send(&mut self, v: Value) {
+        use std::io::Write;
+        if let Some(w) = self.stdin.as_mut() {
+            if writeln!(w, "{v}").and_then(|_| w.flush()).is_err() {
+                self.stdin = None;
+            }
+        }
+    }
+
+    fn start(&mut self, stdin: Option<std::process::ChildStdin>) {
+        self.stdin = stdin;
+        self.send(json!({"jsonrpc": "2.0", "id": ACP_INIT, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}}}));
+    }
+
+    fn step(&mut self, v: &Value, pending: &mut String) -> Vec<Ev> {
+        let mut out = Vec::new();
+        let flush = |pending: &mut String, out: &mut Vec<Ev>| {
+            if !pending.trim().is_empty() {
+                out.push(Ev::Text(std::mem::take(pending)));
+            }
+            pending.clear();
+        };
+        let method = v["method"].as_str().unwrap_or("");
+        // A reply to one of our requests.
+        if method.is_empty() {
+            let failed = v["error"]["message"].as_str().map(String::from).or_else(|| (!v["error"].is_null()).then(|| v["error"].to_string()));
+            match v["id"].as_u64() {
+                Some(ACP_INIT) => match failed {
+                    Some(e) => {
+                        out.push(Ev::Error(format!("Antigravity CLI didn't start: {e}")));
+                        self.done = true;
+                    }
+                    None => {
+                        let params = self.session.take();
+                        self.send(json!({"jsonrpc": "2.0", "id": ACP_NEW, "method": "session/new", "params": params}));
+                    }
+                },
+                Some(ACP_NEW) => match (failed, v["result"]["sessionId"].as_str()) {
+                    (None, Some(sid)) => {
+                        let sid = sid.to_string();
+                        out.push(Ev::Session(sid.clone()));
+                        let known = v["result"]["models"]["availableModels"].as_array().is_none_or(|l| l.iter().any(|m| m["modelId"] == self.model.as_str()));
+                        if !self.model.is_empty() && known {
+                            let model = self.model.clone();
+                            self.send(json!({"jsonrpc": "2.0", "id": ACP_MODEL, "method": "session/set_model", "params": {"sessionId": sid, "modelId": model}}));
+                        }
+                        let text = std::mem::take(&mut self.prompt);
+                        self.send(json!({"jsonrpc": "2.0", "id": ACP_PROMPT, "method": "session/prompt", "params": {"sessionId": sid, "prompt": [{"type": "text", "text": text}]}}));
+                    }
+                    (e, _) => {
+                        let e = e.unwrap_or_else(|| "no session".into());
+                        out.push(Ev::Error(if e.to_lowercase().contains("auth") || e.to_lowercase().contains("login") { format!("Antigravity CLI is not signed in on this server: run `agy` once over SSH and sign in. ({e})") } else { format!("Antigravity CLI: {e}") }));
+                        self.done = true;
+                    }
+                },
+                Some(ACP_PROMPT) => {
+                    flush(pending, &mut out);
+                    let u = &v["result"]["usage"];
+                    let tokens = ["inputTokens", "outputTokens", "thoughtTokens"].iter().filter_map(|k| u[*k].as_u64()).sum::<u64>();
+                    if tokens > 0 {
+                        out.push(Ev::Usage(tokens));
+                    }
+                    if let Some(e) = failed {
+                        out.push(Ev::Error(format!("Antigravity CLI: {e}")));
+                    } else if v["result"]["stopReason"] == "refusal" {
+                        out.push(Ev::Error("The model refused this request.".into()));
+                    }
+                    self.done = true;
+                }
+                _ => {}
+            }
+            return out;
+        }
+        // A request from the agent: answer it.
+        if !v["id"].is_null() {
+            let rid = v["id"].clone();
+            let reply = if method == "session/request_permission" {
+                let call = &v["params"]["toolCall"];
+                let name = call["name"].as_str().or_else(|| call["toolCallId"].as_str().and_then(|c| self.names.get(c).map(|s| s.as_str()))).unwrap_or("");
+                let ours = name.starts_with("mcp_rustpress_");
+                let opts = v["params"]["options"].as_array().cloned().unwrap_or_default();
+                let want = if ours { "allow" } else { "reject" };
+                match opts.iter().find(|o| o["kind"].as_str().is_some_and(|k| k.starts_with(want))) {
+                    Some(o) => json!({"jsonrpc": "2.0", "id": rid, "result": {"outcome": {"outcome": "selected", "optionId": o["optionId"]}}}),
+                    None if ours => json!({"jsonrpc": "2.0", "id": rid, "result": {"outcome": {"outcome": "selected", "optionId": opts.first().map(|o| o["optionId"].clone()).unwrap_or(json!("allow"))}}}),
+                    None => json!({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "Not allowed here: use the rustpress tools only."}}),
+                }
+            } else {
+                json!({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Not available here: use the rustpress tools only."}})
+            };
+            self.send(reply);
+            return out;
+        }
+        if method != "session/update" {
+            return out;
+        }
+        let u = &v["params"]["update"];
+        let short = |n: &str| n.strip_prefix("mcp_rustpress_").unwrap_or(n).to_string();
+        match u["sessionUpdate"].as_str() {
+            Some("agent_message_chunk") => {
+                let t = u["content"]["text"].as_str().unwrap_or("");
+                pending.push_str(t);
+                out.push(Ev::Delta(t.to_string()));
+            }
+            Some("tool_call") => {
+                flush(pending, &mut out);
+                let cid = u["toolCallId"].as_str().unwrap_or("").to_string();
+                let name = u["name"].as_str().or(u["title"].as_str()).unwrap_or("").to_string();
+                self.names.insert(cid.clone(), name.clone());
+                let mut args = u["rawInput"].clone();
+                if let Some(o) = args.as_object_mut() {
+                    o.remove("toolSummary");
+                }
+                out.push(Ev::Call(cid, short(&name), args));
+            }
+            Some("tool_call_update") if matches!(u["status"].as_str(), Some("completed" | "failed")) => {
+                let cid = u["toolCallId"].as_str().unwrap_or("").to_string();
+                let mut text = content_text(&u["rawOutput"]);
+                if text.is_empty() {
+                    text = u["content"].as_array().into_iter().flatten().map(|c| content_text(&c["content"]["text"])).collect::<Vec<_>>().join("\n");
+                }
+                out.push(Ev::Result(cid, u["status"] == "completed", text));
+            }
+            _ => {}
+        }
+        out
+    }
+}
+
 /// Codex CLI `exec --json`.
 fn parse_codex(v: &Value) -> Vec<Ev> {
     let mut out = Vec::new();
@@ -1596,11 +1749,7 @@ fn transcript(conv: &Value, limit: usize) -> String {
 }
 
 fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, pick: &ai::models::Pick, resume: Option<&str>, stop: &Arc<AtomicBool>) -> Result<(), String> {
-    let (bin_name, label) = match p.kind.as_str() {
-        "gemini-cli" => ("gemini", "Gemini CLI"),
-        "codex-cli" => ("codex", "Codex CLI"),
-        _ => ("claude", "Claude Code"),
-    };
+    let (bin_name, label) = ai::cli_bin(&p.kind);
     let bin = ai::cli_program(&p.command, bin_name).ok_or(format!("The `{bin_name}` command was not found on this server. Install {label} and log in, or set its path on the provider."))?;
     let auto = pick.tier.is_some();
     let used = if pick.model.is_empty() { label.to_string() } else { format!("{label} · {}", pick.model) };
@@ -1624,6 +1773,7 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
     // that server only, not to the CLI (whose environment is cleared below).
     let mcp_env: serde_json::Map<String, Value> = ["RP_DATABASE_URL", "WP_RS_DATABASE_URL"].iter().filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), json!(v)))).collect();
     let mut cmd;
+    let mut acp: Option<Acp> = None;
     // Variables a CLI needs from us; applied after its environment is cleared below.
     let mut extra_env: Vec<(String, std::ffi::OsString)> = Vec::new();
     match p.kind.as_str() {
@@ -1653,6 +1803,21 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
                 cmd.arg("--model").arg(&pick.model);
             }
             cmd.arg(format!("{system}\n\n{}Owner: {prompt}", transcript(&conv, 10)));
+        }
+        "antigravity-cli" => {
+            // Agent Client Protocol over stdin/stdout. Every tool call outside the folder it
+            // starts in asks first ("request-review"); only our own server's tools are allowed
+            // (see Acp). The folder is a private, empty one per chat.
+            let dir = ai::ai_dir(app).join("cli").join(id);
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            cmd = std::process::Command::new(&bin);
+            cmd.current_dir(&dir).args(["--settings", r#"{"toolPermission":"request-review"}"#, "acp"]);
+            let env: Vec<Value> = mcp_env.iter().map(|(k, v)| json!({"name": k, "value": v})).collect();
+            acp = Some(Acp::new(
+                json!({"cwd": dir, "mcpServers": [{"name": "rustpress", "command": exe, "args": mcp_args, "env": env}]}),
+                format!("{system}\n\nTools named mcp_rustpress_* are the rustpress tools. Ask the owner with mcp_rustpress_ask_owner, never ask_question.{}\n\n{}Owner: {prompt}", if web { "" } else { " Web search is turned off: don't use search_web." }, transcript(&conv, 10)),
+                pick.model.clone(),
+            ));
         }
         "codex-cli" => {
             // Codex can't be started without its shell tool, and even its read-only sandbox lets
@@ -1721,9 +1886,12 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
     if let Some(h) = ai::home_of(&bin).or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).is_none().then(ai::home).flatten()) {
         cmd.env("HOME", h);
     }
-    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    cmd.stdin(if acp.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() }).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     set_activity(app, id, &format!("Starting {label}…"));
     let mut child = cmd.spawn().map_err(|e| ai::start_error(&bin, &e))?;
+    if let Some(a) = acp.as_mut() {
+        a.start(child.stdin.take());
+    }
     let stdout = child.stdout.take().unwrap();
     let mut stderr_pipe = child.stderr.take();
     let stderr_h = std::thread::spawn(move || {
@@ -1755,6 +1923,7 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
     for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         let evs = match p.kind.as_str() {
+            "antigravity-cli" => acp.as_mut().map(|a| a.step(&v, &mut pending)).unwrap_or_default(),
             "gemini-cli" => parse_gemini(&v, &mut pending),
             "codex-cli" => parse_codex(&v),
             _ => parse_claude(&v),
@@ -1811,6 +1980,11 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
                 Ev::Error(e) => event(app, id, "error", &e, json!({})),
             }
         }
+        // The ACP server keeps running between prompts; one prompt per run.
+        if acp.as_ref().is_some_and(|a| a.done) {
+            let _ = child.lock().kill();
+            break;
+        }
     }
     draft.clear();
     if !pending.trim().is_empty() {
@@ -1831,7 +2005,7 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
         event(app, id, "status", "Stopped.", json!({}));
         return Ok(());
     }
-    if !status.success() && final_text.is_empty() {
+    if !status.success() && final_text.is_empty() && !acp.as_ref().is_some_and(|a| a.done) {
         return Err(format!("{label} exited with {status}. {}", stderr.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" ")));
     }
     Ok(())
@@ -1850,6 +2024,43 @@ mod storage_tests {
         assert_eq!(own_words("1. Where do images go?\n   put them on cdn.mysite.com", &q), "put them on cdn.mysite.com");
         assert_eq!(own_words("  keep   LOCAL ", &q), "");
         assert_eq!(own_words("something else", &json!({})), "something else");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acp_allows_only_our_tools() {
+        use std::io::BufRead;
+        let mut cat = std::process::Command::new("cat").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut acp = Acp::new(json!({"cwd": "/x", "mcpServers": []}), "hi".into(), "m-low".into());
+        acp.start(cat.stdin.take());
+        let mut out = std::io::BufReader::new(cat.stdout.take().unwrap()).lines();
+        let mut next = || serde_json::from_str::<Value>(&out.next().unwrap().unwrap()).unwrap();
+        assert_eq!(next()["method"], "initialize");
+        let mut pending = String::new();
+        acp.step(&json!({"jsonrpc": "2.0", "id": 1, "result": {}}), &mut pending);
+        assert_eq!(next()["method"], "session/new");
+        let evs = acp.step(&json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1", "models": {"availableModels": [{"modelId": "m-low"}]}}}), &mut pending);
+        assert!(matches!(&evs[..], [Ev::Session(s)] if s == "s1"));
+        assert_eq!(next()["method"], "session/set_model");
+        let p = next();
+        assert_eq!((p["method"].as_str(), p["params"]["prompt"][0]["text"].as_str()), (Some("session/prompt"), Some("hi")));
+        let opts = json!([{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}]);
+        let ask = |id: u64, name: &str| json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {"toolCall": {"toolCallId": "c", "name": name}, "options": opts}});
+        acp.step(&ask(7, "mcp_rustpress_site_overview"), &mut pending);
+        assert_eq!(next()["result"]["outcome"]["optionId"], "allow");
+        for (i, name) in ["run_command", "read_file", "mcp_other_x", ""].iter().enumerate() {
+            acp.step(&ask(8 + i as u64, name), &mut pending);
+            let r = next();
+            assert_eq!((r["id"].as_u64(), r["result"]["outcome"]["optionId"].as_str()), (Some(8 + i as u64), Some("deny")), "{name}");
+        }
+        acp.step(&json!({"jsonrpc": "2.0", "id": 20, "method": "fs/read_text_file", "params": {"path": "/etc/passwd"}}), &mut pending);
+        assert!(next()["error"].is_object());
+        acp.step(&json!({"method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "Done."}}}}), &mut pending);
+        let evs = acp.step(&json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 5}}}), &mut pending);
+        assert!(matches!(&evs[..], [Ev::Text(t), Ev::Usage(15)] if t == "Done."));
+        assert!(acp.done);
+        drop(acp);
+        let _ = cat.wait();
     }
 
     #[test]

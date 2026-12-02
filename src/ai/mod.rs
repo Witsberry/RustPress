@@ -136,7 +136,7 @@ pub const PROVIDER_KINDS: &[(&str, &str)] = &[
     ("gemini", "Google Gemini"),
     ("compatible", "OpenAI-compatible (OpenRouter, Groq, Ollama, LM Studio…)"),
     ("claude-cli", "Claude Code CLI (no API key)"),
-    ("gemini-cli", "Gemini CLI (deprecated by Google: paid API keys only; use the Gemini provider)"),
+    ("antigravity-cli", "Antigravity CLI (agy, Google: no API key)"),
 ];
 
 pub fn default_models(kind: &str) -> Vec<&'static str> {
@@ -146,8 +146,19 @@ pub fn default_models(kind: &str) -> Vec<&'static str> {
         "gemini" => vec!["gemini-2.5-pro", "gemini-2.5-flash"],
         "claude-cli" => vec!["opus", "sonnet", "haiku"],
         "gemini-cli" => vec!["gemini-2.5-pro", "gemini-2.5-flash"],
+        "antigravity-cli" => vec!["gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-4-hydrogen-xhigh"],
         "codex-cli" => vec!["gpt-5-codex", "gpt-5"],
         _ => vec![],
+    }
+}
+
+/// The program a command-line provider runs, and its name.
+pub fn cli_bin(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "antigravity-cli" => ("agy", "Antigravity CLI"),
+        "gemini-cli" => ("gemini", "Gemini CLI"),
+        "codex-cli" => ("codex", "Codex CLI"),
+        _ => ("claude", "Claude Code"),
     }
 }
 
@@ -464,7 +475,7 @@ pub fn audit_tail(app: &App, n: usize) -> Vec<Value> {
 /// Command-line agents found on this server.
 pub fn detect_clis() -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
-    for (name, bin) in [("Claude Code", "claude"), ("Gemini CLI", "gemini"), ("Codex CLI", "codex"), ("Ollama", "ollama")] {
+    for (name, bin) in [("Claude Code", "claude"), ("Antigravity CLI", "agy"), ("Codex CLI", "codex"), ("Ollama", "ollama")] {
         if let Some(p) = which(bin) {
             out.push((name, p));
         }

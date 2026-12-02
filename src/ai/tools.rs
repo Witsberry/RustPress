@@ -558,7 +558,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
         }
         "web_search" => {
             let cli = crate::ai::agent::load_meta(app, &rc.conversation).and_then(|c| crate::ai::agent(app, c["agent"].as_str().unwrap_or(""))).and_then(|a| crate::ai::provider(app, &a.provider)).is_some_and(|p| crate::ai::is_cli(&p.kind));
-            let key = brave_key(app).ok_or(if cli { "Use your own web search tool (WebSearch in Claude Code, google_web_search in Gemini CLI) instead of this one." } else { "This model has no built-in web search; add a Brave Search API key under AI › Agents › Web access." })?;
+            let key = brave_key(app).ok_or(if cli { "Use your own web search tool (WebSearch in Claude Code, search_web in Antigravity CLI) instead of this one." } else { "This model has no built-in web search; add a Brave Search API key under AI › Agents › Web access." })?;
             let q = args["query"].as_str().unwrap_or("").trim();
             if q.is_empty() || q.len() > 400 {
                 return Err("Give a search query (up to 400 characters).".into());

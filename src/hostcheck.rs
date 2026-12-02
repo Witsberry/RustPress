@@ -257,7 +257,7 @@ pub fn run(root: &std::path::Path, online: bool, cron_url: Option<String>) -> Ve
             None => check(label, None, "not found: plugins in it can't run here"),
         });
     }
-    for (bin, label) in [("claude", "Claude Code CLI"), ("gemini", "Gemini CLI")] {
+    for (bin, label) in [("claude", "Claude Code CLI"), ("agy", "Antigravity CLI")] {
         if let Some(p) = crate::ai::which(bin) {
             v.push(check(label, None, format!("{} ({p})", version(&p, "--version").unwrap_or_else(|| "found, but `--version` failed".into()))));
         }

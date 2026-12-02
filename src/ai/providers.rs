@@ -621,11 +621,7 @@ fn gemini(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
 /// A tiny request to check a provider works (the setup screen's “Test” button).
 pub fn test(p: &Provider, model: &str) -> Result<String, String> {
     if crate::ai::is_cli(&p.kind) {
-        let name = match p.kind.as_str() {
-            "gemini-cli" => "gemini",
-            "codex-cli" => "codex",
-            _ => "claude",
-        };
+        let name = crate::ai::cli_bin(&p.kind).0;
         let bin = crate::ai::cli_program(&p.command, name).ok_or(format!("The `{name}` command was not found on this server. Set the full path that `which {name}` prints over SSH."))?;
         let mut c = std::process::Command::new(&bin);
         if let Some(h) = crate::ai::home_of(&bin) {

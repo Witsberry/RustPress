@@ -560,7 +560,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
 
     // Detected command-line agents.
     let clis = ai::detect_clis();
-    for (cli_name, kind, note) in [("Claude Code", "claude-cli", ""), ("Gemini CLI", "gemini-cli", " (deprecated by Google; prefer the Gemini API provider)")] {
+    for (cli_name, kind, note) in [("Claude Code", "claude-cli", ""), ("Antigravity CLI", "antigravity-cli", "")] {
         if let Some((_, path)) = clis.iter().find(|(n, _)| *n == cli_name) {
             if !providers.iter().any(|p| p.kind == kind) {
                 body.push_str(&format!(
@@ -587,7 +587,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
                 "<div class=\"card\"><h3>{}</h3><p>{}</p><p>{}</p><div>{}</div>{tiers}<div class=\"row\"><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"test_provider\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button\">Test</button></form><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"remove_provider\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button-link-delete\">Remove</button></form></div></div>",
                 esc_html(&p.name),
                 esc_html(kind),
-                if ai::is_cli(&p.kind) { format!("Command: <code>{}</code>", esc_html(if p.command.is_empty() { p.kind.trim_end_matches("-cli") } else { &p.command })) } else if p.api_key.is_empty() { "No key".into() } else { format!("Key {}", esc_html(&ai::mask(&p.api_key))) },
+                if ai::is_cli(&p.kind) { format!("Command: <code>{}</code>", esc_html(if p.command.is_empty() { ai::cli_bin(&p.kind).0 } else { &p.command })) } else if p.api_key.is_empty() { "No key".into() } else { format!("Key {}", esc_html(&ai::mask(&p.api_key))) },
                 p.models.iter().map(|m| format!("<span class=\"chip\">{}</span>", esc_html(m))).collect::<Vec<_>>().join(" "),
                 id = esc_attr(&p.id),
                 tiers = tier_form(p, &nonce),

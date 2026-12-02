@@ -43,7 +43,7 @@ pub fn tiers(p: &Provider) -> [String; 3] {
     out
 }
 
-/// Guess tiers from names: haiku/mini/nano/flash light, sonnet standard, opus/pro heavy.
+/// Guess tiers from names: haiku/mini/nano/flash/-low light, sonnet/-medium standard, opus/pro heavy.
 pub fn infer(models: &[String]) -> [String; 3] {
     let find = |keys: &[&str], not: &[&str]| models.iter().find(|m| {
         let l = m.to_ascii_lowercase();
@@ -51,8 +51,8 @@ pub fn infer(models: &[String]) -> [String; 3] {
     }).cloned();
     let first = models.first().cloned().unwrap_or_default();
     let heavy = find(&["opus", "-pro", "pro-", "fable"], &[]).or_else(|| find(&[""], &["-mini", "-nano", "flash", "haiku", "lite"])).unwrap_or(first);
-    let standard = find(&["sonnet"], &[]).unwrap_or_else(|| heavy.clone());
-    let light = find(&["haiku", "-nano", "-mini", "flash"], &[]).unwrap_or_else(|| standard.clone());
+    let standard = find(&["sonnet", "-medium"], &[]).unwrap_or_else(|| heavy.clone());
+    let light = find(&["haiku", "-nano", "-mini", "flash", "-low"], &[]).unwrap_or_else(|| standard.clone());
     [light, standard, heavy]
 }
 

@@ -8,11 +8,18 @@ local TCP even inside one program).
   call, still over pipes.
 - **Node.js service plugins run there:** services written with the SDK answer over their pipes,
   many calls at once.
-- **Claude Code and Gemini CLI are found** when the host sets HOME to the site's folder: the
+- **Claude Code and Antigravity CLI are found** when the host sets HOME to the site's folder: the
   account's own home is searched too, and the CLI runs with it so it finds its sign-in.
 - **Uploading the same plugin or theme twice** (a double click, or a retried slow request)
   counts as installed instead of "already exists".
 - **Site Health › This host** shows the site's own cron address to add in the hosting panel.
+
+**Antigravity CLI replaces Gemini CLI.** Google moved Gemini CLI to paid API keys; its successor
+`agy` now works as an AI provider without an API key (AI › Agents finds it when it is installed
+and signed in). It runs over its Agent Client Protocol with every tool asking first: RustPress
+allows its own tools only and refuses the shell and files outside a private empty folder. Models:
+`gemini-4-hydrogen-low`, `-medium`, `-high`, `-xhigh`, with auto mode picking among them.
+Existing Gemini CLI providers keep working.
 
 **Cache servers found for you.** Settings › Speed lists the Redis, Valkey and Memcached servers
 on this machine (their usual sockets, in the system or your home folder, and local ports) with
