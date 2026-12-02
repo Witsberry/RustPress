@@ -109,6 +109,8 @@ fn languages(app: &App) {
     let tok = crate::themes::preview_token(app, "wsprev", 0);
     let r = crate::media::serve_static(app, &format!("/rp-content/ai-preview/{tok}/wsprev/style.css")).expect("signed preview file");
     assert!(r.headers.iter().any(|(k, v)| k == "Cache-Control" && v == "no-store"));
+    // Fonts and module scripts load from sandboxed previews (origin "null"): public files allow any origin.
+    assert!(r.headers.iter().any(|(k, v)| k == "Access-Control-Allow-Origin" && v == "*"));
     assert!(crate::media::serve_static(app, "/rp-content/ai-preview/0123456789abcdef0123456789abcdef/wsprev/style.css").is_none());
     assert!(crate::media::serve_static(app, &format!("/rp-content/ai-preview/{tok}/other/style.css")).is_none());
     assert!(crate::media::serve_static(app, "/rp-content/ai-workspace/wsprev/style.css").is_none());

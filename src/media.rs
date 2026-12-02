@@ -380,6 +380,7 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     // Workspace files (AI drafts) are only served to administrators, or through a preview's signed
     // folder (the preview page's sandbox keeps the login cookie off its file requests).
     let signed: String;
+    let via_signature = rel.starts_with("ai-preview/");
     let (rel, workspace) = match rel.strip_prefix("ai-preview/").and_then(|r| crate::themes::preview_path(app, r)) {
         Some(p) => {
             signed = format!("ai-workspace/{p}");
@@ -438,6 +439,12 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     if workspace {
         // Unapproved agent files: never active content in the site's origin.
         r = r.header("X-Content-Type-Options", "nosniff").header("Content-Security-Policy", "sandbox allow-scripts");
+    }
+    // Public files may be read from any origin (never with cookies: `*` rules that out). Fonts and
+    // module scripts need it from sandboxed pages, such as theme previews (origin "null"), and
+    // from screenshots of a page (file://). Not the cookie-only workspace path.
+    if !workspace || via_signature {
+        r = r.header("Access-Control-Allow-Origin", "*");
     }
     if rel.starts_with("uploads/") {
         // Uploaded files are content, never scripts that run in the site's origin (whatever

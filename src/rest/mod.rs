@@ -176,6 +176,11 @@ pub fn handle(app: &App, req: &Req) -> Resp {
     for (k, v) in cors {
         r = r.header(&k, &v);
     }
+    // Sandboxed pages (theme previews, origin "null") read public data: an anonymous GET answers
+    // what anyone can fetch, and `*` never carries cookies.
+    if req.header("origin") == "null" && matches!(req.method.as_str(), "GET" | "HEAD") && crate::app::current_user_id() == 0 && req.header("authorization").is_empty() && !r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("access-control-allow-origin")) {
+        r = r.header("Access-Control-Allow-Origin", "*");
+    }
     r
 }
 
