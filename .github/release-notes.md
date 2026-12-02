@@ -26,6 +26,13 @@ on the server (no API key; each one says Found, Added or Not found, with how to 
 API key. Command-line agents are also found where npm puts them on Node.js hosts (nvm, cPanel's
 `~/nodevenv`, Volta, Bun, pnpm, `~/.npm-global`), and start even when the server's PATH is bare.
 
+**Security, checked and written down.** [SECURITY.md](https://github.com/Witsberry/RustPress/blob/main/SECURITY.md)
+lists each protection with the code and test behind it, and where protection ends. An audit of
+sign-in, uploads, plugins and AI agents led to fixes: zip bombs, a deeply nested import that
+could crash the server, guessing that could lock the owner out, REST checks for custom post
+types' own capabilities, a plugin reading a similarly named plugin's settings, sandboxed
+uploaded documents, and more. Tests, property tests and `cargo audit` now run on every push.
+
 **Cache servers found for you.** Settings › Speed lists the Redis, Valkey and Memcached servers
 on this machine (their usual sockets, in the system or your home folder, and local ports) with
 their version, or says when one is installed but not running; "Use this" fills in the address.

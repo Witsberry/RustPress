@@ -1,0 +1,138 @@
+# Security
+
+This file explains how RustPress protects a site and what each protection rests on. Every claim
+points to the code that enforces it and, where there is one, the test that checks it. It also
+says plainly where protection ends. If a claim below is wrong, that is a bug: please report it.
+
+## Reporting a vulnerability
+
+Use GitHub's private reporting: **Security › Report a vulnerability** on
+[Witsberry/RustPress](https://github.com/Witsberry/RustPress/security/advisories/new). Please
+don't open a public issue. Include the version (`rp version`), the setup (VPS, Docker, FastCGI,
+Node.js host) and the steps. We confirm within 3 working days and publish an advisory with the fix.
+
+## How this is checked
+
+- **Tests on every push** (`.github/workflows/ci.yml`): the whole suite, including the security
+  tests named below.
+- **Property tests** (`src/proptests.rs`): instead of a few hand-picked examples, thousands of
+  random and hostile inputs per run. Each test states a rule that must hold for all of them:
+  sanitized HTML never keeps scripts or event handlers, escaped text never holds markup, archive
+  paths never leave their folder, private addresses are always refused, stored PHP values never
+  crash the reader. CI runs 2,000 cases per rule. This is property testing inside `cargo test`,
+  not coverage-guided fuzzing.
+- **Dependency advisories**: `cargo audit` against the RustSec database on every push and weekly;
+  Dependabot opens update pull requests.
+- **Boundary audits**: each boundary below was reviewed by reading the code paths end to end and
+  trying the attacks listed. Findings were fixed with a test where one could be written (see the
+  git log for "Security:" commits).
+- **Not yet done**: an independent penetration test, coverage-guided fuzzing, reproducible builds.
+
+## Boundaries
+
+### Signing in and sessions
+
+| Protection | Where |
+|---|---|
+| Session cookie: HttpOnly, SameSite=Lax, Secure on https; random 43-character token, only its SHA-256 stored; MAC checked in constant time | `src/auth.rs` |
+| New session on every sign-in; signing out deletes it; a password change ends every other session | `src/login.rs`, `src/users.rs` (`set_password`) |
+| Password reset keys: ~119 bits, stored bcrypt-hashed, 24 hours, single use; reset requests rate limited | `src/login.rs` |
+| Guessing: limits per address, per account from one address, and per account overall. An address that signed in before isn't held back by the account-wide limit, so guessing can't lock the owner out | `src/throttle.rs`, tests `blocks_after_repeated_failures`, `guessing_from_many_addresses_cant_lock_the_owner_out` |
+| Client address: `X-Forwarded-For` only from trusted proxies (loopback by default), rightmost hop | `src/server.rs`, `src/config.rs` |
+| Every admin form and action checks a nonce tied to the user and session; plugin admin calls pass an Origin/Fetch-metadata check | `src/admin/`, `src/csrf.rs` |
+| Signing out needs a nonce (a confirmation page otherwise) | `src/login.rs` (`logout`) |
+
+### Who may do what
+
+| Protection | Where |
+|---|---|
+| WordPress roles and capabilities with per-object checks (own vs others' posts, status) | `src/users.rs` (`map_meta_cap`) |
+| REST checks the post type's own capabilities (`edit_products` for a `product` type), per object | `src/rest/content.rs` |
+| Role changes need `promote_users`; nobody changes their own role; the role must exist | `src/rest/people.rs`, `src/admin/screens.rs` |
+| Sticky needs `edit_others_*`; attaching an upload to a post needs the right to edit that post | `src/rest/content.rs`, `src/admin/editor.rs`, `src/admin/ajax.rs` |
+| REST over cookies needs a nonce; application passwords work for the REST API only | `src/rest/mod.rs` |
+
+### Files that come in
+
+| Protection | Where |
+|---|---|
+| Zip paths: only plain components (no `..`, absolute or drive paths); links stored as plain files; unpacked into a fresh folder and moved into place | `src/archive.rs` (`clean_path`), `src/plugins/installer.rs`, property test `archive_paths_stay_inside` |
+| Zip bombs: the bytes actually read count, not the sizes an archive claims; at most 20,000 files | `src/archive.rs`, `src/plugins/installer.rs`, `src/ai/workspace.rs`, test `real_size_counts_not_the_claimed_one` |
+| Uploads: extension allow-list; php, html and js never, even if a plugin allows them; SVG only for users allowed any file type | `src/media.rs` |
+| Uploaded files are served with `nosniff` and a CSP without scripts; documents (html, svg, xml) also `sandbox` and no forms | `src/media.rs` |
+| Images: size checked from the header and decoder limits (no decompression bombs) | `src/media.rs`, `src/ai/attachments.rs` |
+| WordPress import: no DTDs or entity expansion (no XXE, no billion laughs); nesting limited to 64 levels | `src/importer.rs` |
+| Static files: decoded once, then `..`, null bytes and hidden folders refused; config, database and code files never served | `src/media.rs` |
+
+### Requests RustPress makes for others (SSRF)
+
+Addresses that someone else chose (imports, `fetch_url`, plugin `http` calls, webhooks) go
+through `util::public_http`. The address is checked inside the resolver, so the address checked
+is the one connected to, for every redirect too: DNS rebinding can't slip through. Refused:
+loopback, private, link-local (cloud metadata), CGNAT, benchmarking, reserved, multicast,
+IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms of those, unique-local and link-local IPv6.
+Property test `private_addresses_refused`.
+
+### Updates
+
+The Ed25519 public key is built into the program (`src/update.rs`). The checksum list must pass
+its signature before anything is downloaded; the download must match its SHA-256; the file name
+must carry the release's version (an old signed build can't pose as a new one); older versions
+are refused; the new program must start and report the right version before it replaces the
+running one.
+
+### Plugins
+
+How far a plugin is contained depends on its runtime. **Only WebAssembly is a sandbox in the
+strict sense; treat PHP, Python, Node.js and command plugins as trusted code that RustPress
+contains where the system allows.**
+
+| Runtime | Contained by | Not contained |
+|---|---|---|
+| WebAssembly (Rust, JS) | No files, network or environment (WASI stubs only); 64 MB memory; a time limit per call; every host call checks the plugin's declared permissions (`src/plugins/wasm.rs`, `src/plugins/mod.rs`) | A plugin that declares no permissions may use every host call; time spent inside host calls isn't counted |
+| PHP, Python, Node.js, command | Linux 5.13+: Landlock (reads system folders, its own folder and uploads; writes only its temp and data folders; no config, other plugins or home), seccomp (no UDP, raw or unix sockets, ptrace, namespaces, mounts, io_uring, `truncate` by path, signals to the server); cleared environment; timeouts that kill the whole process group. Without Landlock and seccomp, plugin programs don't start unless the owner allows it (`src/plugins/sandbox.rs`, test `contains_files_and_sockets`) | Same user as the server, no namespaces. Outgoing TCP limited only on Linux 6.7+ (Landlock ABI 4). Hard memory and CPU limits only with delegated cgroups. PHP's `disable_functions` and `open_basedir` are not a security boundary |
+| HTTP services | Bound to 127.0.0.1; SDK services check a per-plugin token | Any local user can connect; a custom service that skips the SDK accepts anyone |
+
+Across runtimes: plugins never reach users, user meta, options or password hashes through SQL
+(`src/wpdb.rs` allows only listed statements on plugin tables, values bound as parameters);
+secret options (AI keys, mail, CDN) are refused even with full permissions; a plugin's own
+options, meta, hooks and cron events are those named after its slug, and a plugin whose slug
+extends another's (`shop-orders` vs `shop`) owns its own names (test `a_longer_slug_owns_its_names`).
+
+When the owner turns sandboxing off (`rp_plugins_unsandboxed`), a plugin program can read
+`rp-config.toml`, which holds the secret key and database password: that is full control of
+the site.
+
+### AI agents and MCP
+
+| Protection | Where |
+|---|---|
+| Only administrators (`manage_options`) use agents and MCP; tokens for other users are refused | `src/ai/tools.rs`, `src/ai/mcp.rs`, `src/ai/connections.rs` |
+| Changes to the live site are proposals the owner approves; unknown and external tools default to asking; approvals show the exact arguments or full diff; installs use a frozen, hashed copy; approvals run one at a time; every change can be rolled back | `src/ai/changes.rs` |
+| MCP tokens stored hashed, compared in constant time, with expiry, revocation, IP allow-lists, rate limits and per-connection tool lists; OAuth with PKCE, single-use codes, rotating refresh tokens | `src/ai/connections.rs` |
+| Agents build in a workspace with no hidden files, `..` or links; Rust plugins are compiled inside bubblewrap with an allow-listed set of crates | `src/ai/workspace.rs`, `src/ai/wasm_build.rs` |
+| The agents' browser goes through a proxy that refuses private addresses, GET/HEAD only, other sites only for static files | `src/ai/browser.rs`, `src/ai/browser_proxy.rs` |
+| Command-line agents (Claude Code, Antigravity CLI) run with RustPress's tools only and none of the server's environment beyond their own vendor's sign-in variables. Claude Code: built-in tools off. Antigravity CLI: every tool asks first and only RustPress's tools are granted, by tool name (test `acp_allows_only_our_tools`) | `src/ai/agent.rs` |
+| Page, comment and web content reaches the model marked as untrusted data; picked answer options and other agents' messages don't count as the owner's words | `src/ai/tools.rs`, `src/ai/agent.rs` |
+
+Known limits:
+
+- **Prompt injection is contained, not prevented.** An injected instruction can make an agent
+  propose something harmful; the owner's approval is the safeguard. Read diffs before approving.
+- `fetch_url` reads addresses that the owner gave or that appeared in earlier results. A page
+  written by an attacker can list addresses for an agent to pick from, which leaks a little
+  information per fetch. Turn web access off for agents that handle private data.
+- Saving media from a URL or a generated image publishes the file at once. The upload rules still
+  apply, but it doesn't wait for approval.
+- A content change is applied as proposed: edits a person made to that post between the proposal
+  and the approval are replaced.
+- Antigravity CLI's own web search can't be refused; with web access off the agent is only told
+  not to use it.
+
+## Other known limits
+
+- Application passwords are accepted over plain http (WordPress refuses them without https). Use
+  https, which `rp serve` behind any proxy or the hosting panel provides.
+- The login and lost-password forms say when an account doesn't exist (as WordPress does).
+- Changing a profile's email or password doesn't ask for the current password.
+- The login form has no CSRF token (another site could sign a visitor into the attacker's account).
