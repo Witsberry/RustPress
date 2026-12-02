@@ -432,6 +432,7 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     if !file.is_file() {
         return None;
     }
+    let meta = std::fs::metadata(&file).ok()?;
     let data = std::fs::read(&file).ok()?;
     // Theme and plugin stylesheets go out minified (uploads are served as they are).
     let data = if ext == "css" && !rel.starts_with("uploads/") && app.opt("rp_minify") != "0" { crate::minify::css_file(&file, data) } else { data };
@@ -443,10 +444,24 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
         if crate::fingerprint::hash(&file).as_deref() == Some(h.as_str()) { "public, max-age=31536000, immutable" } else { "public, max-age=60" }
     } else if rel.starts_with("uploads/site-icon/") {
         "public, max-age=31536000, immutable"
+    } else if rel.starts_with("uploads/") {
+        // Uploads keep their name for life (a new upload gets a new name): a week, then a
+        // cheap check (304) while the copy is used for one more day.
+        "public, max-age=604800, stale-while-revalidate=86400"
     } else {
-        "public, max-age=3600"
+        "public, max-age=3600, stale-while-revalidate=86400"
     };
+    // Validators, so an expired copy is checked (304) instead of downloaded again; the server
+    // answers If-None-Match / If-Modified-Since and byte ranges (server::conditional).
+    let modified = meta.modified().ok().map(chrono::DateTime::<chrono::Utc>::from);
+    let etag = format!("\"{:x}-{:x}\"", data.len(), modified.map(|m| m.timestamp_nanos_opt().unwrap_or(0)).unwrap_or(0));
     let mut r = crate::http::Resp::new(200, &mime, data).header("Cache-Control", cache);
+    if !workspace {
+        r = r.header("ETag", &etag).header("Accept-Ranges", "bytes");
+        if let Some(m) = modified {
+            r = r.header("Last-Modified", &m.format("%a, %d %b %Y %H:%M:%S GMT").to_string());
+        }
+    }
     if workspace {
         // Unapproved agent files: never active content in the site's origin.
         r = r.header("X-Content-Type-Options", "nosniff").header("Content-Security-Policy", "sandbox allow-scripts");

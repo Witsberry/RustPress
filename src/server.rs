@@ -36,7 +36,7 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     let resp = if let Some(to) = legacy_redirect(&req) {
         Resp::redirect(&to).with_status(301)
     } else if path.starts_with("/rp-content/") || path.starts_with("/wp-content/") {
-        crate::media::serve_static(app, &path).unwrap_or_else(|| Resp::text(404, "Not found"))
+        crate::media::serve_static(app, &path).map(|r| conditional(&req, r)).unwrap_or_else(|| Resp::text(404, "Not found"))
     } else if !app.is_installed() {
         if path == "/rp-admin/install" {
             crate::admin::install_page(app, &req)
@@ -284,6 +284,10 @@ async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<Socke
         let head = req.method == "HEAD";
         let mut r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch(&app, req))).unwrap_or_else(|_| Resp::text(500, "Internal error"));
         if head {
+            // The size the GET would send (players and download managers ask with HEAD).
+            if !r.headers.iter().any(|(h, _)| h.eq_ignore_ascii_case("content-length")) {
+                r.headers.push(("Content-Length".into(), r.body.len().to_string()));
+            }
             r.body.clear();
         }
         r
@@ -637,6 +641,58 @@ async fn prepare_handover(app: &AppRef, raw_fd: i32) -> Option<i32> {
     Some(fd)
 }
 
+/// A file response for this request: 304 when the browser's copy is current (If-None-Match,
+/// else If-Modified-Since), 206 for one byte range (video and audio seeking, resumed downloads),
+/// 416 for a range outside the file. Needs the ETag / Last-Modified set by media::serve_static.
+pub fn conditional(req: &Req, mut r: Resp) -> Resp {
+    if r.status != 200 {
+        return r;
+    }
+    let get = |r: &Resp, k: &str| r.headers.iter().find(|(h, _)| h.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone());
+    let etag = get(&r, "etag");
+    let modified = get(&r, "last-modified");
+    let weak = |t: &str| t.trim().trim_start_matches("W/").to_string();
+    let inm = req.header("if-none-match");
+    let fresh = if !inm.is_empty() {
+        etag.as_deref().is_some_and(|e| inm.split(',').any(|t| t.trim() == "*" || weak(t) == weak(e)))
+    } else {
+        let ims = req.header("if-modified-since");
+        !ims.is_empty() && modified.as_deref().is_some_and(|m| m == ims.trim())
+    };
+    if fresh {
+        r.status = 304;
+        r.body.clear();
+        r.headers.retain(|(h, _)| ["cache-control", "etag", "last-modified", "vary", "access-control-allow-origin"].contains(&h.to_ascii_lowercase().as_str()));
+        return r;
+    }
+    let range = req.header("range").trim();
+    let if_range = req.header("if-range").trim();
+    let range_ok = if_range.is_empty() || etag.as_deref() == Some(if_range) || modified.as_deref() == Some(if_range);
+    if let Some(spec) = range.strip_prefix("bytes=").filter(|s| !s.contains(',') && range_ok) {
+        let len = r.body.len() as u64;
+        let (a, b) = spec.split_once('-').unwrap_or(("", ""));
+        let span = match (a.trim().parse::<u64>().ok(), b.trim().parse::<u64>().ok()) {
+            (Some(start), end) if start < len => Some((start, end.unwrap_or(len - 1).min(len - 1))),
+            // "bytes=-500": the last 500 bytes.
+            (None, Some(n)) if n > 0 && len > 0 => Some((len.saturating_sub(n), len - 1)),
+            _ => None,
+        };
+        match span {
+            Some((start, end)) if start <= end => {
+                r.body = r.body[start as usize..=end as usize].to_vec();
+                r.status = 206;
+                r.headers.push(("Content-Range".into(), format!("bytes {start}-{end}/{len}")));
+            }
+            _ => {
+                r.status = 416;
+                r.body.clear();
+                r.headers.push(("Content-Range".into(), format!("bytes */{len}")));
+            }
+        }
+    }
+    r
+}
+
 pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result<()> {
     // Plugins' host calls get their own port and threads: a page waiting on a plugin can't use
     // up the threads the plugin needs to call back (set first, so it is the address plugins get).
@@ -652,7 +708,14 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
         .fallback(handler)
         .with_state(app.clone())
         .layer(axum::middleware::from_fn(proxy_gate))
-        .layer(tower_http::compression::CompressionLayer::new());
+        // Not partial responses (their byte ranges are of the file as stored), video or audio.
+        .layer(tower_http::compression::CompressionLayer::new().compress_when({
+            use tower_http::compression::Predicate as _;
+            tower_http::compression::predicate::DefaultPredicate::new()
+                .and(tower_http::compression::predicate::NotForContentType::const_new("video/"))
+                .and(tower_http::compression::predicate::NotForContentType::const_new("audio/"))
+                .and(|status: axum::http::StatusCode, _: axum::http::Version, _: &axum::http::HeaderMap, _: &axum::http::Extensions| status != axum::http::StatusCode::PARTIAL_CONTENT)
+        }));
     #[cfg(unix)]
     if let Some(path) = listen.strip_prefix("unix:") {
         return serve_unix(app, router, std::path::Path::new(path)).await;
@@ -767,5 +830,39 @@ pub fn fire_purged(app: &App) {
         if app.hooks.has("rp_cache_purged") {
             let _ = crate::hooks::do_action(app, "rp_cache_purged", &[]);
         }
+    }
+}
+
+#[cfg(test)]
+mod conditional_tests {
+    use super::conditional;
+    use crate::http::{Req, Resp};
+
+    fn file() -> Resp {
+        Resp::new(200, "video/mp4", (0..=255u8).collect::<Vec<u8>>()).header("ETag", "\"abc\"").header("Last-Modified", "Wed, 02 Dec 2026 20:53:41 GMT")
+    }
+    fn req(h: &[(&str, &str)]) -> Req {
+        Req::new("GET", "/rp-content/uploads/a.mp4", h.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), vec![], "127.0.0.1")
+    }
+    fn range(r: &Resp) -> Option<String> {
+        r.headers.iter().find(|(h, _)| h == "Content-Range").map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn revalidation_and_ranges() {
+        assert_eq!(conditional(&req(&[]), file()).status, 200);
+        let r = conditional(&req(&[("if-none-match", "W/\"abc\", \"x\"")]), file());
+        assert!(r.status == 304 && r.body.is_empty());
+        assert_eq!(conditional(&req(&[("if-none-match", "\"old\"")]), file()).status, 200);
+        assert_eq!(conditional(&req(&[("if-modified-since", "Wed, 02 Dec 2026 20:53:41 GMT")]), file()).status, 304);
+        let r = conditional(&req(&[("range", "bytes=10-19")]), file());
+        assert_eq!((r.status, r.body.clone(), range(&r)), (206, (10..20u8).collect(), Some("bytes 10-19/256".into())));
+        let r = conditional(&req(&[("range", "bytes=-6")]), file());
+        assert_eq!((r.status, r.body.len()), (206, 6));
+        assert_eq!(conditional(&req(&[("range", "bytes=250-")]), file()).body.len(), 6);
+        assert_eq!(conditional(&req(&[("range", "bytes=300-")]), file()).status, 416);
+        // A changed file (If-Range no longer matches) is sent whole; several ranges too.
+        assert_eq!(conditional(&req(&[("range", "bytes=0-1"), ("if-range", "\"old\"")]), file()).status, 200);
+        assert_eq!(conditional(&req(&[("range", "bytes=0-1,5-6")]), file()).status, 200);
     }
 }
