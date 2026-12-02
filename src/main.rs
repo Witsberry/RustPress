@@ -20,6 +20,7 @@
 //!   rp node-setup --dir DIR [--portable]       a Node.js (Express) app that runs `rp serve` (hosts with Node apps)
 //!   rp cgi-setup --public DIR [--php]          write .htaccess and the start script for shared hosting
 //!                                              (--php: through PHP, where the host doesn't run CGI)
+//!   rp doctor                                what this host allows (threads, memory, local connections…)
 //!   rp setup-key                             print the setup wizard's key (until the site is set up)
 //!   rp cleanup  [--dry-run]                  clear stale AI workspace files, old backups, trash (runs daily by itself)
 //!   rp version                               print the version
@@ -40,6 +41,7 @@ mod admin;
 mod ai;
 mod app;
 mod pwa;
+mod hostcheck;
 mod archive;
 mod auth;
 mod blocks;
@@ -150,6 +152,18 @@ fn main() {
     // These two don't touch a site (no config or database is created).
     if cmd == "version" || has(&args, "--version") {
         println!("{} {}", app::PRODUCT, app::VERSION);
+        return;
+    }
+    if cmd == "host-probe" {
+        hostcheck::probe_child(pos.get(1).map(|s| s.as_str()).unwrap_or(""), pos.get(2).map(|s| s.as_str()));
+        return;
+    }
+    if cmd == "doctor" {
+        let _ = std::fs::create_dir_all(&root);
+        for c in hostcheck::run(&root, true) {
+            let mark = match c.ok { Some(true) => "ok  ", Some(false) => "FAIL", None => "    " };
+            println!("{mark} {}: {}", c.name, c.detail);
+        }
         return;
     }
     if cmd == "update" {

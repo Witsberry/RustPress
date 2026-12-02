@@ -1515,6 +1515,18 @@ pub fn tools(s: &Screen) -> Resp {
         format!("<form method=\"post\">{}<input type=\"hidden\" name=\"do\" value=\"sandbox\"><p><label><input type=\"checkbox\" name=\"unsandboxed\" value=\"1\"{on}> Run plugin programs without the sandbox</label><br><small style=\"color:#646970\">Only for plugins whose code you trust: unsandboxed, a plugin program can read this site's settings and database password and anything this server's user can. Off, PHP, Python and Node plugins don't start here; js and wasm plugins always run (sandboxed inside RustPress).</small></p><button class=\"button\">Save</button></form>", s.nonce_field("rp-sandbox"))
     };
     let sandbox = format!("<div class=\"postbox\"><h2 class=\"hndle\">Plugin sandbox</h2><div class=\"inside\"><p>PHP, Python and Node plugins run as separate programs. Here they are {}.</p><table class=\"form-table\">{rows}</table>{toggle}<p class=\"description\">js and wasm plugins run inside RustPress, sandboxed on every system.</p></div></div>", if !st.available() { "<b>not sandboxed</b>" } else if st.landlock < 4 { "contained by the operating system, <b>except outgoing network connections</b> (this Linux kernel can't limit TCP; 6.7+ can)" } else { "contained by the operating system" });
-    let body = body.replacen("<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>", &format!("{sandbox}{storage}<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>"), 1);
+    let host: String = crate::hostcheck::run(&app.cfg.root, false)
+        .iter()
+        .map(|c| {
+            let mark = match c.ok {
+                Some(true) => "<span style=\"color:#00a32a\">✓</span> ",
+                Some(false) => "<span style=\"color:#d63638\">✗</span> ",
+                None => "",
+            };
+            format!("<tr><th>{}</th><td>{mark}{}</td></tr>", esc_html(c.name), esc_html(&c.detail))
+        })
+        .collect();
+    let host = format!("<div class=\"postbox\"><h2 class=\"hndle\">This host</h2><div class=\"inside\"><table class=\"form-table\">{host}</table><p class=\"description\">Measured now. <code>rp doctor</code> on the server also checks outgoing connections.</p></div></div>");
+    let body = body.replacen("<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>", &format!("{host}{sandbox}{storage}<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>"), 1);
     page(s, "Site Health", "tools.php", &body)
 }

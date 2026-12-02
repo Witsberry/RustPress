@@ -19,6 +19,11 @@
   initialized"), and hosts that cap virtual memory get plugin memories that grow in place.
 - **Node.js plugins find `node`** when the host starts apps with a bare PATH (the Node.js app
   passes its own node; CloudLinux, cPanel and Plesk Node.js folders are searched too).
+- **PHP plugins no longer stall** on hosts that refuse local TCP between programs: RustPress
+  tests it once and runs them per call right away, instead of waiting about 20 seconds for a
+  kept-running PHP server that can't be reached.
+- **Site Health › This host** and `rp doctor` show what the host allows: thread and memory
+  limits, local connections between programs, Node.js, PHP and Python, disk and outgoing HTTPS.
 - **Updates from the admin work in the Node.js app** (Dashboard › Updates): RustPress hands its
   socket to the new version in the same process, after agent runs finish, without dropping a
   request.

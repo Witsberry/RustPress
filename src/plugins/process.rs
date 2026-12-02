@@ -359,6 +359,9 @@ impl HttpPlugin {
             return Ok(HttpPlugin { url: Mutex::new(url), child: Mutex::new(None), agent, spawn: None, sandbox: Mutex::new(None), info: None });
         }
         let serve = info.manifest.serve.clone().filter(|s| !s.is_empty()).ok_or("http plugins need a `url` or a `serve` command")?;
+        if !crate::hostcheck::local_tcp_ok() {
+            return Err("This host refuses local connections between programs, so a plugin service (runtime \"http\" with a `serve` command) can't run here. Use a JavaScript (\"js\") or WebAssembly version of the plugin; Site Health › This host shows what the host allows.".into());
+        }
         let port = free_port()?;
         let mut args: Vec<String> = serve.iter().map(|a| a.replace("{port}", &port.to_string()).replace("{sdk}", &sdk.display().to_string())).collect();
         // Cap Node's heap unless the plugin set its own.

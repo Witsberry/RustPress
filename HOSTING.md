@@ -397,6 +397,17 @@ in `rp-config.toml` or `RP_THREADS` sets them).
 - **The socket is private.** It is `.rp.sock` in the site folder (or in the home folder when that
   path is too long), mode 600, and RustPress answers only requests carrying a secret that server.js
   makes for each start; anything else gets 403 and can't fake visitor addresses.
+- **What the host allows:** Tools › Site Health › *This host* (or `rp doctor` over SSH) measures
+  the account's thread and memory limits, whether programs can reach each other over local TCP,
+  which of Node.js, PHP and Python are installed, disk space and outgoing HTTPS. Known limits of
+  Node.js hosting:
+  - Some hosts refuse local TCP between programs. RustPress then runs PHP and Python plugins per
+    call (slower) and can't run plugin services (`runtime: http` with a `serve` command); use
+    JavaScript (`js`) or WebAssembly plugins, which run inside RustPress.
+  - Hosts may stop the app when nobody visits; scheduled posts and emails then run on the next
+    visit. For exact times, add a cron job in the panel: `curl -s https://YOUR-SITE/rp-cron`
+    every 5 minutes.
+  - Thread and memory caps are low: RustPress sizes its threads and plugin compiling to fit.
 - **One RustPress per site.** When the host runs several copies of server.js, the first one starts
   RustPress and the others pass traffic to it. The site folder's `.rp-launcher.json` (mode 600)
   records where it listens. If that copy is stopped or killed, RustPress stops with it, and another

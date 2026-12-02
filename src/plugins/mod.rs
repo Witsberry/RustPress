@@ -512,7 +512,7 @@ impl PluginManager {
                 // PHP plugins (PHP's built-in server) and Python plugins (the SDK's HTTP mode)
                 // stay running and are reused for every call; other programs, or these if that
                 // fails, run per call.
-                if let Some(serve) = process::php_serve_command(info).or_else(|| process::python_serve_command(info)) {
+                if let Some(serve) = process::php_serve_command(info).or_else(|| process::python_serve_command(info)).filter(|_| crate::hostcheck::local_tcp_ok()) {
                     let mut persistent = info.clone();
                     persistent.manifest.serve = Some(serve);
                     match process::HttpPlugin::start(&persistent, &self.sdk_dir, self.timeout) {
