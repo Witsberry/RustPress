@@ -17,7 +17,8 @@
 //!   rp cache    status | flush               the cache (memory, or Redis/Valkey/Memcached from cache_url)
 //!   rp db       schema [TABLE] | optimize [--revisions N] [--dry-run] | plugin-data SLUG [--remove] | leftovers
 //!   rp cgi      [--fcgi-listen ADDR]          run under a web server: FastCGI (mod_fcgid, LiteSpeed, nginx, Caddy) or CGI
-//!   rp cgi-setup --public DIR                  write .htaccess and the start script for shared hosting
+//!   rp cgi-setup --public DIR [--php]          write .htaccess and the start script for shared hosting
+//!                                              (--php: through PHP, where the host doesn't run CGI)
 //!   rp cleanup  [--dry-run]                  clear stale AI workspace files, old backups, trash (runs daily by itself)
 //!   rp version                               print the version
 //!   rp update   [--check] [--now]            install the latest release; running servers switch over without downtime
@@ -200,8 +201,8 @@ fn main() {
             }
         }
         "cgi-setup" => {
-            let public = flag(&args, "--public").unwrap_or_else(|| fail("usage: rp cgi-setup --public /path/to/public_html [--force]"));
-            match cgi::setup(&app, std::path::Path::new(&public), has(&args, "--force")) {
+            let public = flag(&args, "--public").unwrap_or_else(|| fail("usage: rp cgi-setup --public /path/to/public_html [--force] [--php]"));
+            match cgi::setup(&app, std::path::Path::new(&public), has(&args, "--force"), has(&args, "--php")) {
                 Ok(lines) => {
                     for l in lines {
                         println!("{l}");

@@ -381,6 +381,19 @@ keep running. RustPress runs there as `rp cgi`, started by the web server:
    address to RustPress (FastCGI when the server has it, else CGI) and links the uploads folder so
    images are served straight from disk. An existing `.htaccess` isn't overwritten: the new one is
    written as `.htaccess.rustpress` (add `--force` to replace it; the old one is kept).
+   **Your site shows the start script's text** (`#!/bin/sh … exec … rp cgi`) instead of the
+   site: the host doesn't run CGI programs (common on LiteSpeed shared plans, Hostinger's
+   included). Switch to the PHP bridge, which starts RustPress through PHP (about 10 ms a page):
+   ```sh
+   ~/rustpress/rp cgi-setup --public ~/public_html --root ~/rustpress/site --php --force
+   ```
+   It writes `rp.php`, an `.htaccess` that sends every address to it (and hides the start
+   scripts), and a `.user.ini` so uploads reach RustPress untouched. It needs PHP's `proc_open`
+   (allowed on most hosts; if not, the page says so).
+
+   **`GLIBC_2.39 not found`** (or another `GLIBC_` version) when running `rp`: that's a build
+   made on a newer Linux. Use the release download `rp-linux-x86_64`: it's fully static and runs
+   on any Linux.
 4. **Open your domain**: the setup wizard starts. Pick SQLite (simplest) or your host's MySQL
    database (create it in the panel first; the wizard asks for its name, user and password).
 5. **Add a cron job** (hPanel › Advanced › Cron Jobs; cPanel › Cron Jobs), every minute (every 5

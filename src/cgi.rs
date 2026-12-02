@@ -333,6 +333,91 @@ RewriteRule ^ rp.cgi [L]
 </IfModule>
 "#;
 
+/// For hosts that run PHP but not CGI programs (`--php`).
+const HTACCESS_PHP: &str = r#"# RustPress through PHP (written by `rp cgi-setup --php`; safe to edit)
+Options -Indexes +SymLinksIfOwnerMatch
+<FilesMatch "^rp\.f?cgi$">
+Require all denied
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteBase /
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+RewriteCond %{REQUEST_URI} ^/rp-content/uploads/
+RewriteCond %{REQUEST_FILENAME} -f
+RewriteRule ^ - [L]
+RewriteRule ^rp\.php$ - [L]
+RewriteRule ^ rp.php [L]
+</IfModule>
+"#;
+
+/// The PHP bridge (`rp.php`): `rp cgi` per request, started by PHP.
+const PHP_BRIDGE: &str = r#"<?php
+// RustPress through PHP (written by `rp cgi-setup --php`): for hosts that run PHP but not CGI
+// programs. Each request starts `rp cgi` with the request as CGI variables and relays its reply.
+header_remove('X-Powered-By');
+$rp = '__RP__';
+$root = '__ROOT__';
+if (!function_exists('proc_open')) {
+	http_response_code(500);
+	exit('RustPress: this host turned off PHP\'s proc_open, so RustPress can\'t start through PHP. Ask the host to allow it or to enable CGI/FastCGI. See HOSTING.md › Shared hosting.');
+}
+$env = array('GATEWAY_INTERFACE' => 'CGI/1.1', 'RP_PHP_BRIDGE' => '1');
+foreach ($_SERVER as $k => $v) {
+	if (is_string($v) && preg_match('/^(HTTP_|REDIRECT_HTTP_AUTHORIZATION$|REQUEST_|QUERY_STRING$|CONTENT_|SERVER_|REMOTE_ADDR$|REMOTE_PORT$|HTTPS$|SCRIPT_NAME$|PATH_INFO$)/', $k)) {
+		$env[$k] = $v;
+	}
+}
+foreach (array('PATH', 'HOME', 'LANG', 'TMPDIR') as $k) {
+	if (getenv($k) !== false) { $env[$k] = getenv($k); }
+}
+$body = file_get_contents('php://input');
+// PHP already read a file upload into $_FILES (php://input is empty): send it on as it came.
+if ($body === '' && (!empty($_FILES) || !empty($_POST))) {
+	$b = '----rp' . bin2hex(random_bytes(12));
+	$add = function ($name, $value) use (&$body, $b) { $body .= "--$b\r\nContent-Disposition: form-data; name=\"" . addcslashes($name, "\"\\") . "\"\r\n\r\n$value\r\n"; };
+	$walk = function ($prefix, $v) use (&$walk, $add) { if (is_array($v)) { foreach ($v as $k => $x) { $walk($prefix === '' ? $k : $prefix . '[' . $k . ']', $x); } } else { $add($prefix, (string) $v); } };
+	$walk('', $_POST);
+	foreach ($_FILES as $field => $f) {
+		$names = (array) $f['name']; $tmps = (array) $f['tmp_name']; $types = (array) $f['type']; $errs = (array) $f['error'];
+		foreach ($names as $i => $n) {
+			if ($errs[$i] !== UPLOAD_ERR_OK) { continue; }
+			$key = is_array($f['name']) ? $field . '[' . $i . ']' : $field;
+			$body .= "--$b\r\nContent-Disposition: form-data; name=\"" . addcslashes($key, "\"\\") . "\"; filename=\"" . addcslashes($n, "\"\\") . "\"\r\nContent-Type: " . ($types[$i] ?: 'application/octet-stream') . "\r\n\r\n" . file_get_contents($tmps[$i]) . "\r\n";
+		}
+	}
+	$body .= "--$b--\r\n";
+	$env['CONTENT_TYPE'] = 'multipart/form-data; boundary=' . $b;
+}
+$env['CONTENT_LENGTH'] = (string) strlen($body);
+$p = proc_open(array($rp, 'cgi', '--root', $root), array(0 => array('pipe', 'r'), 1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes, $root, $env);
+if (!is_resource($p)) {
+	http_response_code(500);
+	exit('RustPress: could not start the program. Check that it exists and is executable (chmod +x).');
+}
+fwrite($pipes[0], $body);
+fclose($pipes[0]);
+stream_set_blocking($pipes[2], false);
+while (($line = fgets($pipes[1])) !== false) {
+	$line = rtrim($line, "\r\n");
+	if ($line === '') { break; }
+	if (stripos($line, 'Status:') === 0) {
+		http_response_code((int) trim(substr($line, 7)));
+	} elseif (stripos($line, 'Content-Length:') !== 0) {
+		header($line, false);
+	}
+}
+while (!feof($pipes[1])) {
+	echo fread($pipes[1], 65536);
+}
+$err = stream_get_contents($pipes[2]);
+fclose($pipes[1]);
+fclose($pipes[2]);
+proc_close($p);
+if ($err !== '' && $err !== false) { error_log('RustPress: ' . substr($err, 0, 2000)); }
+"#;
+
 /// Uploads never run as programs, even if something slipped past the upload filter.
 const UPLOADS_HTACCESS: &str = r#"# RustPress: files here are only ever downloaded, never run.
 Options -ExecCGI -Indexes
@@ -343,7 +428,7 @@ ForceType text/plain
 "#;
 
 /// `rp cgi-setup --public DIR [--force]`: the files a shared host needs in its public folder.
-pub fn setup(app: &App, public: &std::path::Path, force: bool) -> Result<Vec<String>, String> {
+pub fn setup(app: &App, public: &std::path::Path, force: bool, php: bool) -> Result<Vec<String>, String> {
     let public = std::fs::canonicalize(public).map_err(|e| format!("{}: {e}", public.display()))?;
     let root = std::fs::canonicalize(&app.cfg.root).map_err(|e| e.to_string())?;
     // The site folder holds the configuration, the database and the logs: never under the web root.
@@ -369,6 +454,21 @@ pub fn setup(app: &App, public: &std::path::Path, force: bool) -> Result<Vec<Str
         }
         done.push(format!("wrote {}", p.display()));
     }
+    // The PHP bridge, always written; used when the host doesn't run CGI programs (`--php`).
+    let php_q = |s: &str| s.replace('\\', "\\\\").replace('\'', "\\'");
+    let bridge = PHP_BRIDGE.replace("__RP__", &php_q(&exe.display().to_string())).replace("__ROOT__", &php_q(&root.display().to_string()));
+    std::fs::write(public.join("rp.php"), bridge).map_err(|e| e.to_string())?;
+    done.push(format!("wrote {}", public.join("rp.php").display()));
+    if php {
+        // PHP must leave request bodies alone (uploads are passed on as they came).
+        let ini = public.join(".user.ini");
+        let old = std::fs::read_to_string(&ini).unwrap_or_default();
+        if !old.contains("enable_post_data_reading") {
+            std::fs::write(&ini, format!("{old}{}; RustPress (rp cgi-setup --php): request bodies go to RustPress unread.\nenable_post_data_reading = Off\n", if old.is_empty() || old.ends_with('\n') { "" } else { "\n" })).map_err(|e| e.to_string())?;
+            done.push(format!("wrote {}", ini.display()));
+        }
+    }
+    let htaccess = if php { HTACCESS_PHP } else { HTACCESS };
     let ht = public.join(".htaccess");
     let existing = std::fs::read_to_string(&ht).unwrap_or_default();
     if existing.is_empty() || existing.starts_with("# RustPress") || force {
@@ -376,10 +476,10 @@ pub fn setup(app: &App, public: &std::path::Path, force: bool) -> Result<Vec<Str
             let _ = std::fs::write(public.join(".htaccess.before-rustpress"), &existing);
             done.push("kept the old .htaccess as .htaccess.before-rustpress".into());
         }
-        std::fs::write(&ht, HTACCESS).map_err(|e| e.to_string())?;
+        std::fs::write(&ht, htaccess).map_err(|e| e.to_string())?;
         done.push(format!("wrote {}", ht.display()));
     } else {
-        std::fs::write(public.join(".htaccess.rustpress"), HTACCESS).map_err(|e| e.to_string())?;
+        std::fs::write(public.join(".htaccess.rustpress"), htaccess).map_err(|e| e.to_string())?;
         done.push(format!("{} already exists: wrote .htaccess.rustpress next to it (merge it, or run again with --force to replace it)", ht.display()));
     }
     // Only the uploads folder is linked into the public folder; everything else goes through RustPress.
