@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7ba4de67da8bc89005596158b0ec4351e41d2bb0d1785c6ee1b9b295ae0bf356 # shrinks to html = "</<a href=\" JaVaScRiPt:alert(1)\">x</a>"
+cc 2697863441b4547089a7158647cc442cf31af6a87f4dab02aa9d7f358f4eb26a # shrinks to html = "<svg onload=alert(1)><noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">"
