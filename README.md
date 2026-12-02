@@ -439,7 +439,8 @@ export async function GET(req: Request) {
 Built with the OWASP Top 10 in mind and reviewed against it: parameterized SQL everywhere,
 an HTML5 allow-list sanitizer for anything untrusted users post, safe URL handling, nonces and
 capability checks on every state change, brute-force limits on logins and API passwords,
-security headers (no framing of the admin, nosniff), signed self-updates, a one-time setup key,
+security headers (no framing of the admin, nosniff), admin screens kept from plugins' and
+themes' public-page scripts, plugins in an OS sandbox, signed self-updates, a one-time setup key,
 SSRF protection for imports, uploads served with a script-blocking policy, request size and
 parsing limits, constant-time secret comparisons and a private `rp-config.toml`. See the
 security checklist in [HOSTING.md](HOSTING.md#11-security-checklist).
@@ -596,6 +597,9 @@ programs while compiling. Without the sandbox, nothing is built.
 
   A published page whose address changes keeps its old address working. Imported WordPress
   `_wp_old_slug` addresses carry over.
+* **Installable app** (Settings › General › App): visitors add the site to their home screen,
+  and pages they opened work offline. The core's own service worker never keeps the admin or
+  signed-in pages; turned off, it removes itself from visitors' devices.
 * **Realtime** (Settings › Realtime): a built-in WebSocket server that speaks the Pusher
   protocol, so `pusher-js`, Laravel Echo and Pusher server libraries work against your own site.
   - Supports public, private and presence channels, with per-app keys and allowed origins.

@@ -49,9 +49,9 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
         crate::rest::handle(app, &req)
     } else if path == crate::routes::LOGIN {
         crate::login::handle(app, &req)
-    } else if req.header("service-worker") == "script" {
-        // Service workers: none in RustPress. A plugin's or theme's script registering one could
-        // sit between the signed-in owner and every page (the admin too) on this site.
+    } else if req.header("service-worker") == "script" && path != crate::pwa::SW_PATH {
+        // Service workers: only the core's (pwa.rs). A plugin's or theme's could sit between the
+        // signed-in owner and every page (the admin too) on this site.
         Resp::text(403, "Service workers aren't allowed on this site.")
     } else if (path == crate::routes::ADMIN || path.starts_with("/rp-admin/")) && !admin_request_allowed(app, &req, uid) {
         Resp::text(403, "This admin address only opens as a page, or from the admin's own scripts.").header("Cache-Control", "no-store")

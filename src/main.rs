@@ -38,6 +38,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod admin;
 mod ai;
 mod app;
+mod pwa;
 mod archive;
 mod auth;
 mod blocks;

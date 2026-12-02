@@ -207,7 +207,7 @@ pub fn manifest(app: &App) -> Resp {
             icons.push(json!({"src": app.content_url(&format!("uploads/site-icon/icon-{s}.{h}.png")), "sizes": format!("{s}x{s}"), "type": "image/png", "purpose": "any"}));
         }
     }
-    let m = json!({"name": name, "short_name": short, "description": app.opt("blogdescription"), "start_url": app.home_url("/"), "scope": app.home_url("/"), "display": "browser", "background_color": "#ffffff", "icons": icons});
+    let m = json!({"name": name, "short_name": short, "description": app.opt("blogdescription"), "start_url": app.home_url("/"), "scope": app.home_url("/"), "display": if crate::pwa::enabled(app) { "standalone" } else { "browser" }, "background_color": crate::pwa::color(app), "theme_color": crate::pwa::color(app), "icons": icons});
     Resp::new(200, "application/manifest+json", serde_json::to_vec_pretty(&m).unwrap_or_default()).header("Cache-Control", "public, max-age=3600")
 }
 

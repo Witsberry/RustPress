@@ -1178,7 +1178,7 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
     }
     let section = if file == "options.php" { s.req.param("option_page") } else { file.trim_start_matches("options-").trim_end_matches(".php").to_string() };
     let fields: &[&str] = match section.as_str() {
-        "general" => &["blogname", "blogdescription", "site_icon", "site_logo", "siteurl", "home", "admin_email", "users_can_register", "default_role", "WPLANG", "gmt_offset", "date_format", "time_format", "start_of_week", "rp_csrf_except"],
+        "general" => &["blogname", "blogdescription", "site_icon", "site_logo", "siteurl", "home", "admin_email", "users_can_register", "default_role", "WPLANG", "gmt_offset", "date_format", "time_format", "start_of_week", "rp_csrf_except", "rp_pwa", "rp_pwa_color"],
         "writing" => &["default_category", "default_post_format"],
         "reading" => &["show_on_front", "page_on_front", "page_for_posts", "posts_per_page", "posts_per_rss", "rss_use_excerpt", "blog_public"],
         "discussion" => &["default_comment_status", "default_ping_status", "require_name_email", "comment_registration", "close_comments_for_old_posts", "close_comments_days_old", "thread_comments", "thread_comments_depth", "comment_moderation", "comment_previously_approved", "show_avatars"],
@@ -1186,7 +1186,7 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
         "permalink" => &["permalink_structure", "category_base", "tag_base"],
         _ => return Resp::redirect(&s.url("options-general.php")),
     };
-    let checkboxes = ["users_can_register", "rss_use_excerpt", "require_name_email", "comment_registration", "close_comments_for_old_posts", "thread_comments", "comment_moderation", "comment_previously_approved", "show_avatars", "uploads_use_yearmonth_folders"];
+    let checkboxes = ["rp_pwa", "users_can_register", "rss_use_excerpt", "require_name_email", "comment_registration", "close_comments_for_old_posts", "thread_comments", "comment_moderation", "comment_previously_approved", "show_avatars", "uploads_use_yearmonth_folders"];
     let mut msg = String::new();
     if s.req.is_post() {
         if !s.check(&format!("{section}-options")) {
@@ -1207,6 +1207,9 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
             } else if *f == "WPLANG" {
                 let v = crate::i18n::clean(&s.req.post.str(f)).filter(|l| crate::i18n::available(app).iter().any(|(x, _)| x == l)).unwrap_or_else(|| "en_US".into());
                 app.update_option(f, if v == "en_US" { "" } else { &v });
+            } else if *f == "rp_pwa_color" {
+                let v = s.req.post.str(f).trim().to_ascii_lowercase();
+                app.update_option(f, if crate::pwa::valid_color(&v) { &v } else { "" });
             } else if *f == "rp_csrf_except" {
                 // Paths only, one per line (a trailing * matches the rest).
                 let v: Vec<String> = s.req.post.str(f).lines().map(|l| l.trim().to_string()).filter(|l| l.starts_with('/') && l.len() <= 200 && !l.contains(char::is_whitespace)).take(50).collect();
@@ -1282,6 +1285,11 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
                     text("blogdescription", "Tagline", "In a few words, explain what this site is about."),
                     image_row(s, "site_icon", "Site Icon", "The browser tab icon, the home-screen icon on phones and the icon search results show. A square image of at least 512 × 512 pixels (PNG or SVG); RustPress makes every size from it."),
                     image_row(s, "site_logo", "Site Logo", "Your logo, for themes that show one (available to themes as <code>site.logo</code>)."),
+                    format!(
+                        "<tr><th>App</th><td><label><input type=\"checkbox\" name=\"rp_pwa\" value=\"1\"{}> Installable app</label><p class=\"description\">Visitors can add the site to their home screen and open it like an app (with the Site Icon), and pages they opened still work offline. Signed-in pages and the admin are never kept.</p><p><label>App colour <input type=\"color\" name=\"rp_pwa_color\" value=\"{}\"></label></p></td></tr>",
+                        if crate::pwa::enabled(app) { " checked" } else { "" },
+                        esc_attr(&crate::pwa::color(app))
+                    ),
                     text("siteurl", "Software Address (URL)", ""),
                     text("home", "Site Address (URL)", "Enter the address here if you want your site home page to be different from the software’s address."),
                     text("admin_email", "Administration Email Address", "This address is used for admin purposes."),

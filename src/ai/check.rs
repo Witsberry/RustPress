@@ -446,7 +446,7 @@ fn ui_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
     if ["html", "php", "js", "mjs", "py", "rs"].contains(&ext) {
         let at = |needle: &str| text.find(needle).map(|i| text[..i].lines().count().max(1));
         if let Some(line) = at("serviceWorker.register") {
-            out.push(Finding { severity: "medium", file: rel.to_string(), line, message: "Service workers are refused on RustPress sites (a site-wide worker could sit between the signed-in owner and the admin). Drop it; cache with HTTP headers or the core's page cache.".into() });
+            out.push(Finding { severity: "medium", file: rel.to_string(), line, message: "Only the core's service worker is allowed (a site-wide worker could sit between the signed-in owner and the admin). Drop it: installable app and offline pages are Settings › General › App.".into() });
         }
         static ADMIN_FRAME: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"<iframe[^>]*src=["'][^"']*(rp|wp)-admin"#).unwrap());
         if let Some(m) = ADMIN_FRAME.find(text) {
