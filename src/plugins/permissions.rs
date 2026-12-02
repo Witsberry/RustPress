@@ -83,12 +83,27 @@ pub fn own_hook(slug: &str, hook: &str) -> bool {
     own_option(slug, hook)
 }
 
-pub fn own_option(slug: &str, name: &str) -> bool {
-    if reserved_slug(slug) {
-        return false;
+/// Installed plugins' slugs (kept by `Plugins::discover`), so a name that fits two plugins
+/// (`shop_orders_key`: "shop" and "shop-orders") belongs to the longer one only.
+static KNOWN_SLUGS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+pub fn set_known_slugs(slugs: Vec<String>) {
+    if let Ok(mut k) = KNOWN_SLUGS.write() {
+        *k = slugs;
     }
+}
+
+fn named_after(slug: &str, name: &str) -> bool {
     let a = slug.replace('-', "_");
     [slug, a.as_str()].iter().any(|s| name == *s || name.starts_with(&format!("{s}_")) || name.starts_with(&format!("{s}-")))
+}
+
+pub fn own_option(slug: &str, name: &str) -> bool {
+    if reserved_slug(slug) || !named_after(slug, name) {
+        return false;
+    }
+    let known = KNOWN_SLUGS.read().map(|k| k.clone()).unwrap_or_default();
+    !known.iter().any(|o| o.len() > slug.len() && o != slug && named_after(o, name))
 }
 
 pub fn option_allowed(perms: &Option<Vec<String>>, slug: &str, name: &str, write: bool) -> bool {
@@ -167,5 +182,14 @@ mod tests {
         assert!(!own_hook("wp", "wp_scheduled_delete") && own_hook("my-shop", "my_shop_daily"));
         assert!(!option_allowed(&Some(vec!["options".into()]), "x", "rp_realtime_apps", false));
         assert!(!has(&reader, "admin") && has(&None, "admin"));
+    }
+
+    #[test]
+    fn a_longer_slug_owns_its_names() {
+        set_known_slugs(vec!["shop".into(), "shop-orders".into()]);
+        assert!(own_option("shop", "shop_color"));
+        assert!(!own_option("shop", "shop_orders_api_key") && !own_option("shop", "shop-orders-x") && !own_hook("shop", "shop_orders_daily"));
+        assert!(own_option("shop-orders", "shop_orders_api_key"));
+        set_known_slugs(vec![]);
     }
 }

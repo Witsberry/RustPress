@@ -102,16 +102,20 @@ pub fn unpack(data: &[u8], dest: &Path) -> Result<(PathBuf, Option<String>), Str
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             continue;
         }
-        total += f.size();
-        if total > MAX_UNPACKED {
+        if total + f.size() > MAX_UNPACKED {
             return Err("The archive unpacks to more than 512 MB.".into());
         }
         if let Some(d) = out.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        // Links inside archives are written as plain files, never followed.
-        let mut buf = Vec::with_capacity(f.size().min(MAX_UNPACKED) as usize);
-        f.by_ref().take(MAX_UNPACKED).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        // Links inside archives are written as plain files, never followed. What is actually
+        // read counts, not the size the archive claims (a zip bomb can claim 0 bytes).
+        let mut buf = Vec::with_capacity(f.size().min(16 << 20) as usize);
+        f.by_ref().take(MAX_UNPACKED - total + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        total += buf.len() as u64;
+        if total > MAX_UNPACKED {
+            return Err("The archive unpacks to more than 512 MB.".into());
+        }
         std::fs::write(&out, &buf).map_err(|e| e.to_string())?;
     }
     if tops.len() == 1 && !top_level_files {
@@ -144,5 +148,36 @@ mod tests {
         assert!(root.join("templates/index.html").is_file());
         assert!(!root.join(".secret").exists());
         let _ = std::fs::remove_dir_all(base);
+    }
+}
+
+#[cfg(test)]
+mod bomb_tests {
+    use std::io::Write;
+
+    /// A zip whose entry claims 0 bytes but holds more: the real size counts.
+    fn lying_zip(real: usize) -> Vec<u8> {
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        w.start_file("pkg/big.bin", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+        w.write_all(&vec![0u8; real]).unwrap();
+        let mut data = w.finish().unwrap().into_inner();
+        // Rewrite the uncompressed size to 0 in the local header (offset 22) and the central
+        // directory entry (offset 24 after its signature).
+        data[22..26].copy_from_slice(&0u32.to_le_bytes());
+        let cd = data.windows(4).rposition(|w| w == [0x50, 0x4b, 0x01, 0x02]).unwrap();
+        data[cd + 24..cd + 28].copy_from_slice(&0u32.to_le_bytes());
+        data
+    }
+
+    #[test]
+    fn real_size_counts_not_the_claimed_one() {
+        let dir = std::env::temp_dir().join(format!("rp-bomb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = lying_zip((super::MAX_UNPACKED + 1024) as usize);
+        assert!(data.len() < 2 << 20, "the test zip itself stays small");
+        let r = super::unpack(&data, &dir);
+        assert!(r.is_err(), "{r:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

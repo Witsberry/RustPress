@@ -41,6 +41,8 @@ mod admin;
 mod ai;
 mod app;
 mod pwa;
+#[cfg(test)]
+mod proptests;
 mod hostcheck;
 mod archive;
 mod auth;

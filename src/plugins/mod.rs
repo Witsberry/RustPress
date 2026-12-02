@@ -442,6 +442,7 @@ impl PluginManager {
                 });
             }
         }
+        permissions::set_known_slugs(out.iter().map(|p| p.slug.clone()).collect());
         out
     }
 

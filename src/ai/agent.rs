@@ -1659,8 +1659,10 @@ impl Acp {
             let rid = v["id"].clone();
             let reply = if method == "session/request_permission" {
                 let call = &v["params"]["toolCall"];
+                // The tool's name only: a shell call's title is its command line, which the
+                // model writes.
                 let name = call["name"].as_str().or_else(|| call["toolCallId"].as_str().and_then(|c| self.names.get(c).map(|s| s.as_str()))).unwrap_or("");
-                let ours = name.starts_with("mcp_rustpress_");
+                let ours = name.strip_prefix("mcp_rustpress_").is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
                 let opts = v["params"]["options"].as_array().cloned().unwrap_or_default();
                 let want = if ours { "allow" } else { "reject" };
                 match opts.iter().find(|o| o["kind"].as_str().is_some_and(|k| k.starts_with(want))) {
@@ -1688,8 +1690,10 @@ impl Acp {
             Some("tool_call") => {
                 flush(pending, &mut out);
                 let cid = u["toolCallId"].as_str().unwrap_or("").to_string();
-                let name = u["name"].as_str().or(u["title"].as_str()).unwrap_or("").to_string();
-                self.names.insert(cid.clone(), name.clone());
+                let name = u["name"].as_str().unwrap_or("").to_string();
+                if !name.is_empty() {
+                    self.names.insert(cid.clone(), name.clone());
+                }
                 let mut args = u["rawInput"].clone();
                 if let Some(o) = args.as_object_mut() {
                     o.remove("toolSummary");
@@ -1867,13 +1871,12 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
         let keep = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "CODEX_HOME", "GEMINI_CLI_SYSTEM_SETTINGS_PATH"].contains(&name.as_str())
             || name.starts_with("LC_")
             || name.starts_with("XDG_")
-            || name.starts_with("ANTHROPIC_")
-            || name.starts_with("CLAUDE_")
-            || name.starts_with("GEMINI_")
-            || name.starts_with("GOOGLE_")
-            || name.starts_with("VERTEX")
-            || name.starts_with("AWS_")
-            || name.starts_with("OPENAI_");
+            // Each CLI gets its own vendor's sign-in variables only.
+            || match p.kind.as_str() {
+                "claude-cli" => name.starts_with("ANTHROPIC_") || name.starts_with("CLAUDE_") || name.starts_with("AWS_") || name.starts_with("VERTEX") || name.starts_with("GOOGLE_") || name.starts_with("CLOUD_ML_"),
+                "gemini-cli" | "antigravity-cli" => name.starts_with("GEMINI_") || name.starts_with("GOOGLE_") || name.starts_with("VERTEX"),
+                _ => false,
+            };
         if keep && name != "GEMINI_CLI_SYSTEM_SETTINGS_PATH" {
             cmd.env(k, v);
         }
@@ -2049,11 +2052,15 @@ mod storage_tests {
         let ask = |id: u64, name: &str| json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {"toolCall": {"toolCallId": "c", "name": name}, "options": opts}});
         acp.step(&ask(7, "mcp_rustpress_site_overview"), &mut pending);
         assert_eq!(next()["result"]["outcome"]["optionId"], "allow");
-        for (i, name) in ["run_command", "read_file", "mcp_other_x", ""].iter().enumerate() {
+        for (i, name) in ["run_command", "read_file", "mcp_other_x", "", "mcp_rustpress_", "mcp_rustpress_x; cat /etc/passwd"].iter().enumerate() {
             acp.step(&ask(8 + i as u64, name), &mut pending);
             let r = next();
             assert_eq!((r["id"].as_u64(), r["result"]["outcome"]["optionId"].as_str()), (Some(8 + i as u64), Some("deny")), "{name}");
         }
+        // A shell call whose title (its command line) looks like one of our tools.
+        acp.step(&json!({"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call", "toolCallId": "sh", "title": "mcp_rustpress_site_overview"}}}), &mut pending);
+        acp.step(&json!({"jsonrpc": "2.0", "id": 19, "method": "session/request_permission", "params": {"toolCall": {"toolCallId": "sh", "title": "mcp_rustpress_site_overview"}, "options": opts}}), &mut pending);
+        assert_eq!(next()["result"]["outcome"]["optionId"], "deny");
         acp.step(&json!({"jsonrpc": "2.0", "id": 20, "method": "fs/read_text_file", "params": {"path": "/etc/passwd"}}), &mut pending);
         assert!(next()["error"].is_object());
         acp.step(&json!({"method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "Done."}}}}), &mut pending);

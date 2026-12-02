@@ -51,6 +51,11 @@ pub fn parse<R: BufRead>(input: R) -> Result<(Vec<Node>, String), String> {
                 if name == "channel" {
                     in_channel = true;
                 } else if in_channel {
+                    // Export files nest a few levels; a deeper one is crafted, and freeing a very
+                    // deep tree would overflow the stack and abort the server.
+                    if stack.len() >= 64 {
+                        return Err("This is not a valid WordPress export file (elements nested too deeply).".into());
+                    }
                     let attrs = e.attributes().flatten().map(|a| (String::from_utf8_lossy(a.key.as_ref()).to_string(), a.unescape_value().map(|v| v.to_string()).unwrap_or_default())).collect();
                     stack.push(Node { name, attrs, ..Default::default() });
                 }

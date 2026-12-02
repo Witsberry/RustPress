@@ -77,3 +77,6 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+[dev-dependencies]
+proptest = "1"

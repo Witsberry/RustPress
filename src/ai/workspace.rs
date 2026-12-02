@@ -431,12 +431,14 @@ pub fn import_zip(app: &App, filename: &str, data: &[u8]) -> Result<(String, usi
         }
         let Ok(rel) = clean_rel(&rel_s) else { continue };
         tops.insert(rel.components().next().map(|c| c.as_os_str().to_string_lossy().to_string()).unwrap_or_default());
-        total += f.size();
-        if total > 256 << 20 {
+        // What is actually read counts, not the size the archive claims.
+        const MAX: u64 = 256 << 20;
+        let mut buf = Vec::new();
+        f.by_ref().take((64 << 20).min(MAX - total + 1)).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        total += buf.len() as u64;
+        if total > MAX {
             return Err("The archive unpacks to more than 256 MB.".into());
         }
-        let mut buf = Vec::new();
-        f.by_ref().take(64 << 20).read_to_end(&mut buf).map_err(|e| e.to_string())?;
         entries.push((rel, buf));
     }
     // One top folder (the usual WordPress zip) is unwrapped.

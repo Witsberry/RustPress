@@ -244,7 +244,8 @@ impl WasmPlugin {
             .map_err(|e| e.to_string())?;
         linker
             .func_wrap("wp", "log", |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> wasmtime::Result<()> {
-                let input = read_guest(&mut caller, ptr, len)?;
+                // One log line is at most 8 KB.
+                let input = read_guest(&mut caller, ptr, len.clamp(0, 8192))?;
                 let app = unsafe { &*(caller.data().app as *const App) };
                 app.log(&format!("[{}] {}", caller.data().slug, String::from_utf8_lossy(&input)));
                 Ok(())

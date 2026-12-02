@@ -49,7 +49,16 @@ pub fn store(app: &App, conversation: &str, filename: &str, data: &[u8]) -> Resu
     }
     // Big images are scaled down: the model sees as much, for a fraction of the tokens.
     let (bytes, mime) = if kind == "image" && mime != "image/gif" {
-        match image::load_from_memory(data) {
+        // Decoding limits: a small, highly compressed image can claim a huge size.
+        let decoded = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().map_err(|e| e.to_string()).and_then(|mut r| {
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(12000);
+            limits.max_image_height = Some(12000);
+            limits.max_alloc = Some(256 << 20);
+            r.limits(limits);
+            r.decode().map_err(|e| e.to_string())
+        });
+        match decoded {
             Ok(img) if img.width().max(img.height()) > IMAGE_EDGE => {
                 let small = img.resize(IMAGE_EDGE, IMAGE_EDGE, image::imageops::FilterType::Lanczos3);
                 let mut out = std::io::Cursor::new(Vec::new());

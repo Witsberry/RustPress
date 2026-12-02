@@ -1,0 +1,42 @@
+# Every push and pull request: the test suite (including the security tests and the
+# property-based tests that throw random input at the parsers), and a check of every dependency
+# against the RustSec advisory database. The advisory check also runs weekly, so a new advisory
+# against an existing dependency shows up without a code change.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --locked --release
+        env:
+          # More random cases than a local run.
+          PROPTEST_CASES: "2000"
+
+  audit:
+    name: dependency advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: cargo audit
+        # Fails on known vulnerabilities; unmaintained-crate notices are listed but do not fail.
+        run: cargo audit
