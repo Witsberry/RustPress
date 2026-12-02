@@ -17,6 +17,7 @@ pub mod browser;
 pub mod browser_proxy;
 pub mod changes;
 pub mod check;
+pub mod codemap;
 pub mod connections;
 pub mod mcp;
 pub mod memory;

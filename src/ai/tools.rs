@@ -93,9 +93,11 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "check_project", ability: "code", risk: "read", description: "Lint, security-scan and build a workspace project: syntax, XSS/injection/secrets, memory leaks, sandbox rules, permissions, docs, file sizes; builds Tailwind CSS and plugin.wasm.", schema: || obj(json!({"project": {"type": "string"}}), &["project"]) },
         Tool { name: "list_projects", ability: "code", risk: "read", description: "Your workspace projects (themes and plugins being built).", schema: || obj(json!({}), &[]) },
         Tool { name: "create_project", ability: "code", risk: "draft", description: "Start a workspace project, or copy an installed theme or plugin to change it (from_installed). Themes: the Tailwind starter, or from_theme (copy of an installed theme). Plugins: runtime js (sandboxed), php, or none (language pack). The slug becomes the installed folder name.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "project": {"type": "string", "description": "slug, lowercase-with-dashes"}, "runtime": {"type": "string", "enum": ["js", "php", "none"], "description": "plugins; default js"}, "scope": {"type": "string", "enum": ["site", "reusable"]}, "name": {"type": "string"}, "author": {"type": "string"}, "author_uri": {"type": "string"}, "description": {"type": "string", "description": "one sentence"}, "license": {"type": "string", "description": "e.g. GPL-2.0-or-later, MIT, Proprietary"}, "from_theme": {"type": "string"}, "from_installed": {"type": "boolean", "description": "copy the installed theme or plugin named `project` (the only way to change one); its settings and private files stay installed"}, "replace": {"type": "boolean", "description": "with from_installed: restart an existing project from the installed version"}}), &["project"]) },
-        Tool { name: "list_files", ability: "code", risk: "read", description: "Files of a workspace project.", schema: || obj(json!({"project": {"type": "string"}}), &["project"]) },
+        Tool { name: "list_files", ability: "code", risk: "read", description: "Map of a workspace project: each file with its line count and what it defines (functions, classes, hooks, routes, template blocks, CSS sections). Start here instead of reading files.", schema: || obj(json!({"project": {"type": "string"}}), &["project"]) },
+        Tool { name: "search_files", ability: "code", risk: "read", description: "Find lines in a workspace project's files: plain text (any case) or a regex. Returns file, line number and the line, to read_file just that part.", schema: || obj(json!({"project": {"type": "string"}, "query": {"type": "string"}, "regex": {"type": "boolean"}, "under": {"type": "string", "description": "only paths starting (or ending) with this, e.g. templates/ or .css"}, "context": {"type": "integer", "description": "lines around each match, 0-3 (default 0)"}}), &["project", "query"]) },
         Tool { name: "read_file", ability: "code", risk: "read", description: "Read a workspace project file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "from_line": {"type": "integer", "description": "numbered lines from here (1-based), for a long file"}, "lines": {"type": "integer", "description": "with from_line; default 400"}}), &["project", "path"]) },
-        Tool { name: "write_file", ability: "code", risk: "draft", description: "Create or replace a workspace project text file (whole content).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "string"}}), &["project", "path", "content"]) },
+        Tool { name: "write_file", ability: "code", risk: "draft", description: "Create a workspace project text file, or replace all of it. To change part of an existing file, use edit_file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "string"}}), &["project", "path", "content"]) },
+        Tool { name: "edit_file", ability: "code", risk: "draft", description: "Change part of a workspace project file: each edit replaces exact text `old` (copied from read_file or search_files, without line numbers, unique in the file) with `new`. All edits apply or none. Much cheaper than rewriting the file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "edits": {"type": "array", "items": {"type": "object", "properties": {"old": {"type": "string"}, "new": {"type": "string"}, "all": {"type": "boolean", "description": "replace every occurrence"}}, "required": ["old", "new"]}}}), &["project", "path", "edits"]) },
         Tool { name: "delete_file", ability: "code", risk: "draft", description: "Delete a workspace project file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}}), &["project", "path"]) },
         Tool { name: "preview_theme", ability: "code", risk: "read", description: "Check a workspace theme renders and get a private preview link for the owner (administrators only).", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string", "description": "e.g. / or /hello-world/"}}), &["project"]) },
         Tool { name: "browse", ability: "*", risk: "read", description: "Open this site's pages in a headless browser as a signed-out visitor: screenshot, console errors, failed and blocked requests, status, title, page text. `project`: see a workspace theme. Steps test interactions: [{\"click\": \"button.menu-toggle\"}, {\"type\": \"input[name=s]\", \"text\": \"shoes\"}, {\"press\": \"Enter\"}, {\"scroll\": 1200}, {\"wait\": 500}, {\"goto\": \"/about/\"}]. Forms that send data (comments, checkout) are blocked.", schema: || obj(json!({"url": {"type": "string", "description": "a path (/about/) or full address on this site"}, "project": {"type": "string"}, "width": {"type": "integer", "description": "1280 desktop (default), 390 phone"}, "full_page": {"type": "boolean", "description": "whole page (up to 3000px tall), not the first screen"}, "steps": {"type": "array", "items": {"type": "object"}, "description": "in order after load (max 20)"}}), &[]) },
@@ -121,7 +123,7 @@ fn read_part(dir: &std::path::Path, path: &str, args: &Value, max: usize) -> Res
     }
 }
 
-const REVIEW_TOOLS: &[&str] = &["browse", "db_schema", "list_endpoints", "list_projects", "list_files", "read_file", "check_project", "list_installed_files", "read_installed_file", "list_imports", "list_import_files", "read_import_file", "preview_theme", "screenshot_preview", "time_request", "read_logs"];
+const REVIEW_TOOLS: &[&str] = &["browse", "db_schema", "list_endpoints", "list_projects", "list_files", "search_files", "read_file", "check_project", "list_installed_files", "read_installed_file", "list_imports", "list_import_files", "read_import_file", "preview_theme", "screenshot_preview", "time_request", "read_logs"];
 
 fn allowed(t: &Tool, abilities: &[String]) -> bool {
     t.ability == "*" || abilities.iter().any(|a| a == t.ability) || (abilities.iter().any(|a| a == "review") && REVIEW_TOOLS.contains(&t.name))
@@ -417,7 +419,7 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Outpu
     // The screenshot tool is the one that can hand back an image; the rest return text.
     // An installed theme or plugin the workspace doesn't have is copied in first, and a copy older
     // than the installed version is flagged, so changes start from what's live.
-    let note = if ["list_files", "read_file", "write_file", "delete_file", "check_project", "preview_theme", "propose_install", "compare_installed"].contains(&name) && !a_str(args, "project").is_empty() {
+    let note = if ["list_files", "search_files", "read_file", "write_file", "edit_file", "delete_file", "check_project", "preview_theme", "propose_install", "compare_installed"].contains(&name) && !a_str(args, "project").is_empty() {
         workspace::ensure_project(app, &a_str(args, "project"))
     } else {
         None
@@ -938,7 +940,31 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             if !d.is_dir() {
                 return Err("No such project.".into());
             }
-            Ok(workspace::walk(&d, 1000).iter().map(|(f, n)| format!("{f} ({n} bytes)")).collect::<Vec<_>>().join("\n"))
+            Ok(crate::ai::codemap::list(&d, &workspace::walk(&d, 1000)))
+        }
+        "search_files" => {
+            let d = workspace::project_dir(app, &a_str(args, "project"))?;
+            if !d.is_dir() {
+                return Err("No such project.".into());
+            }
+            let context = args.get("context").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            crate::ai::codemap::search(&d, &workspace::walk(&d, 1000), &a_str(args, "query"), args.get("regex").and_then(|v| v.as_bool()).unwrap_or(false), &a_str(args, "under"), context)
+        }
+        "edit_file" => {
+            let (project, path) = (a_str(args, "project"), a_str(args, "path"));
+            let d = workspace::project_dir(app, &project)?;
+            let file = workspace::resolve(&d, &path)?;
+            let old = std::fs::read_to_string(&file).map_err(|_| format!("No such file {path} in {project}. Create it with write_file."))?;
+            let edits = args.get("edits").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let (new, lines) = crate::ai::codemap::apply_edits(&old, &edits)?;
+            if new == old {
+                return Ok("No change: the replacements equal the original text.".into());
+            }
+            workspace::write_file(app, &project, &path, &new)?;
+            workspace::resolved(app, &project, &path);
+            file_event(app, rc, &format!("{project}/{path}"), Some(&old), Some(&new));
+            let shown: Vec<String> = lines.iter().take(20).map(|l| l.to_string()).collect();
+            Ok(format!("Edited {path}: {} change{} at line {} (now {} lines).", lines.len(), if lines.len() == 1 { "" } else { "s" }, shown.join(", "), new.lines().count()))
         }
         "read_file" => {
             let d = workspace::project_dir(app, &a_str(args, "project"))?;
