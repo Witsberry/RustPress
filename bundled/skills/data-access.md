@@ -28,7 +28,7 @@ description: Storage, portable fast queries, no per-item calls, transactions, ti
 Writes that must agree (order + items + stock; transfer; booking + slot; refund + ledger line) are one unit:
 - `rp.db.transaction([...])` (JS) / `rp_db_transaction()` (PHP) / `wp.db.transaction()` (Python): `db_insert`, `db_update`, `db_delete`, `db_select`, `db_count` on the plugin's own tables.
 - Counters: compare-and-set. Update `where` the value is still what you read (`{"sku": "a", "qty": 3}`) with `"expect": 1`; lost the race → nothing saved, `{"error", "failed_op"}` returned: re-read and retry once, or tell the visitor it's sold out. Never check-stock-then-insert as two calls.
-- `"$0.id"` = id inserted by operation 0.
+- Ops: `{op: "db_insert", table, row}`, `{op: "db_update", table, set, where, expect}`, `{op: "db_delete", table, where, expect}`. `"$N.id"` = id inserted by operation N. Returns `{results}`.
 - `expect` counts changed rows: guards must always change a value (stock 3 → 2, pending → paid) so all three databases count alike (MySQL skips rows set to their existing value).
 - Nothing slow inside (HTTP, email): after commit or scheduled.
 - Payments: pending order in one transaction, call the provider, mark paid in another, idempotently (webhooks can repeat: update `where` status is still `pending`, `expect` at most 1).

@@ -1309,7 +1309,7 @@ Other files (css, js, images, fonts) are served from the theme folder via {{ the
 `{{ wp_head }}` prints the description, robots, canonical, Open Graph, Twitter cards and JSON-LD (Settings › SEO); robots.txt, /llms.txt, /llms-full.txt and `/page.md` versions exist. Never add meta descriptions, OG tags, JSON-LD, robots or llms files to a theme. Use one h1 per page, headings in order, real links (`<a href>`) and buttons, `<main>`, `<nav aria-label>`, `<article>`, `<time datetime>` and alt text.
 
 ## Context variables
-- site: {name, description, home, lang, logo: {id, url, alt, width, height} or null (Settings › General › Site Logo: the header logo, not a theme option or file; site name as alt and fallback), icon: 512 px site icon URL or null}; page_title; stylesheet_url; theme_url; body_class; year; generator. Favicon, Apple touch icon and web manifest come from `{{ wp_head }}`: never add your own
+- site: {name, description, home, lang, dir (ltr|rtl), rtl, locale, logo: {id, url, alt, width, height} or null (Settings › General › Site Logo: the header logo, not a theme option or file; site name as alt and fallback), icon: 512 px site icon URL or null}; page_title; stylesheet_url; theme_url; body_class; year; generator. Favicon, Apple touch icon and web manifest come from `{{ wp_head }}`: never add your own
 - is: {home, front_page, single, page, singular, archive, search, 404, paged}
 - nav: [{title, url, current}] (home + top-level pages)
 - post (singular views): {id, type, slug, status, title (HTML, use |safe), url, content (HTML, |safe), excerpt (|safe),
@@ -1332,6 +1332,10 @@ Other files (css, js, images, fonts) are served from the theme folder via {{ the
 - Required hook output (print with |safe): wp_head in <head>; admin_bar and wp_body_open right after <body> (the toolbar is fixed at the top; a sticky or fixed header uses top: var(--wp-admin--admin-bar--height, 0px) to sit below it); wp_footer before </body>.
 - {{ x }} escapes once and leaves existing entities (&amp; &#39;) as they are; never add |e or escape again. Plain characters (’ ' & —) in templates and theme-options.json.
 - Filters: |date("F j, Y") on MySQL dates, |excerpt(30), |urlencode, |tojson and the standard Jinja filters.
+
+## Languages and right-to-left
+- Theme strings: {{ __("Read more") }}, {{ __("%s items", count) }}, {{ __("Add to cart", domain="my-shop") }}; looked up in the theme's, then parent's, then core packs: languages/<slug>-<locale>.json. Never hard-code visible text without __().
+- <html lang="{{ site.lang }}" dir="{{ site.dir }}">. RTL sites (is_rtl or site.rtl) auto-load rtl.css (the theme's, else the parent's). Prefer logical CSS (margin-inline-start, text-align: start, inset-inline) so rtl.css stays tiny.
 
 ## Starting a theme
 create_project kind=theme gives the Tailwind starter: tailwind.css (tokens in @theme, compiled to assets/build.css, linked as {{ theme_css }}), theme-options.json (owner settings: Appearance › Theme Options) and templates using options.*. Load the theme-builder skill. Keep templates small: shared pieces in parts/, large CSS split by concern (assets/css/*.css linked from parts/base.html). Write AGENTS.md (topic “docs”)."#;
@@ -1394,6 +1398,7 @@ Python (`import wp_plugin as wp`) has the same functions in snake_case (`wp.add_
 ### Data, content, users
 | task | JavaScript (`rp.` …) | PHP |
 |---|---|---|
+| writes that must agree (order + items + stock, booking + slot) | `await rp.db.transaction([{op: 'db_update', table: 'stock', set: {qty: 2}, where: {sku, qty: 3}, expect: 1}, {op: 'db_insert', table: 'orders', row: {…}}, {op: 'db_insert', table: 'items', row: {order_id: '$1.id'}}])`: all or nothing; lost race returns `{error, failed_op}` (data-access skill). Python: `wp.db.transaction([...])` | `rp_db_transaction( [ ... ] )` same ops |
 | list and filter content (product grid, filters, related items) | `await queryPosts({post_type: 'product', posts_per_page: 12, paged, meta_query: [{key: 'shop_price', value: [10, 50], compare: 'BETWEEN', type: 'NUMERIC'}], tax_query: [{taxonomy: 'product_cat', field: 'slug', terms: ['mugs']}], meta_key: 'shop_price', orderby: 'meta_value_num', order: 'ASC'}, {metaKeys: ['shop_price']})` → `{posts, found_posts, max_num_pages}`; one query, never one per item; runs on SQLite, MySQL and PostgreSQL | `new WP_Query( $args )` + `while ( $q->have_posts() ) { $q->the_post(); … } wp_reset_postdata();`, `get_posts( $args )`, `get_post( $id )` (args as in WordPress: meta_query with relation/compare/type, tax_query, orderby meta_value_num, post__in, fields => 'ids') |
 | create and change content, terms, comments (import, sync, order records as posts) | `await api('POST', '/wp/v2/product', {title, status: 'publish', meta: {…}, product_cat: [ids]})`, `api('POST', '/wp/v2/tags', {name})`, `api('DELETE', '/wp/v2/posts/12?force=true')` (needs content:write) | `wp_insert_post( array( 'post_type', 'post_title', 'post_status', 'meta_input', 'tax_input' ), true )`, `wp_update_post`, `wp_delete_post`, `wp_set_object_terms`, `get_terms`, `get_term_by`, `wp_insert_term`, `get_the_terms`, `get_users`, `get_user_by`, `get_comments`, `wp_insert_comment`, `wp_get_attachment_image_src`, `get_the_post_thumbnail_url` (WP_Error on failure) |
 | content, users (the site's REST API) | `await api('GET', '/wp/v2/posts?per_page=3')` (needs the matching permission) | `rp_api( 'GET', '/wp/v2/posts?per_page=3' )` |
