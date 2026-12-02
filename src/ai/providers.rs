@@ -627,7 +627,11 @@ pub fn test(p: &Provider, model: &str) -> Result<String, String> {
             _ => "claude",
         };
         let bin = crate::ai::cli_program(&p.command, name).ok_or(format!("The `{name}` command was not found on this server. Set the full path that `which {name}` prints over SSH."))?;
-        let out = std::process::Command::new(&bin).arg("--version").output().map_err(|e| crate::ai::start_error(&bin, &e))?;
+        let mut c = std::process::Command::new(&bin);
+        if let Some(h) = crate::ai::home_of(&bin) {
+            c.env("HOME", h);
+        }
+        let out = c.arg("--version").output().map_err(|e| crate::ai::start_error(&bin, &e))?;
         if !out.status.success() {
             return Err(format!("{bin} --version failed: {}", String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect::<String>()));
         }

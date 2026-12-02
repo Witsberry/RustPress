@@ -1716,11 +1716,10 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
-    // The CLI keeps its sign-in in the home folder; some hosts start the site without HOME.
-    if std::env::var_os("HOME").is_none_or(|h| h.is_empty()) {
-        if let Some(h) = ai::home() {
-            cmd.env("HOME", h);
-        }
+    // The CLI keeps its sign-in in the home folder it is installed under (Node.js hosts may set
+    // HOME to the site's folder instead, or not at all).
+    if let Some(h) = ai::home_of(&bin).or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).is_none().then(ai::home).flatten()) {
+        cmd.env("HOME", h);
     }
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     set_activity(app, id, &format!("Starting {label}…"));

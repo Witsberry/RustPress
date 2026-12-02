@@ -472,33 +472,47 @@ pub fn detect_clis() -> Vec<(&'static str, String)> {
     out
 }
 
-/// The account's home folder: $HOME, else the user database (Node.js hosts may start programs
-/// without HOME).
-pub fn home() -> Option<PathBuf> {
+/// The account's home folders: $HOME, then the one in the user database when it differs (Node.js
+/// hosts such as Hostinger set HOME to the site's folder, not the account's home).
+pub fn homes() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = Vec::new();
     if let Some(h) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|h| !h.is_empty()) {
-        return Some(PathBuf::from(h));
+        v.push(PathBuf::from(h));
     }
     #[cfg(unix)]
     unsafe {
         let pw = libc::getpwuid(libc::getuid());
         if !pw.is_null() && !(*pw).pw_dir.is_null() {
-            let dir = std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().to_string();
-            if !dir.is_empty() {
-                return Some(PathBuf::from(dir));
+            let dir = PathBuf::from(std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().to_string());
+            if !dir.as_os_str().is_empty() && !v.contains(&dir) {
+                v.push(dir);
             }
         }
     }
-    None
+    v
 }
 
-/// A provider's command as typed: `~/…` and `$HOME/…` mean the home folder (no shell runs it).
+/// The account's home folder: $HOME, else the user database.
+pub fn home() -> Option<PathBuf> {
+    homes().into_iter().next()
+}
+
+/// The home folder a program lives under, when it is one of the account's homes: the CLI runs
+/// with it as HOME, so it finds the sign-in it saved there.
+pub fn home_of(program: &str) -> Option<PathBuf> {
+    let p = std::path::Path::new(program);
+    homes().into_iter().filter(|h| p.starts_with(h)).max_by_key(|h| h.as_os_str().len())
+}
+
+/// A provider's command as typed: `~/…` and `$HOME/…` mean the home folder (no shell runs it);
+/// the first of the account's homes where that file exists.
 pub fn expand_command(cmd: &str) -> String {
     let cmd = cmd.trim();
-    let rest = cmd.strip_prefix("~/").or_else(|| cmd.strip_prefix("$HOME/")).or_else(|| cmd.strip_prefix("${HOME}/"));
-    match (rest, home()) {
-        (Some(r), Some(h)) => h.join(r).to_string_lossy().to_string(),
-        _ => cmd.to_string(),
-    }
+    let Some(rest) = cmd.strip_prefix("~/").or_else(|| cmd.strip_prefix("$HOME/")).or_else(|| cmd.strip_prefix("${HOME}/")) else {
+        return cmd.to_string();
+    };
+    let all = homes();
+    all.iter().map(|h| h.join(rest)).find(|p| p.exists()).or_else(|| all.first().map(|h| h.join(rest))).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| cmd.to_string())
 }
 
 /// The program for a CLI provider: its command, else found on this server.
@@ -514,7 +528,7 @@ pub fn start_error(bin: &str, e: &std::io::Error) -> String {
     }
     let p = std::path::Path::new(bin);
     if !p.exists() {
-        let who = home().map(|h| format!(" (this server process sees its home folder as {})", h.display())).unwrap_or_default();
+        let who = format!(" (looked in {})", homes().iter().map(|h| h.display().to_string()).collect::<Vec<_>>().join(" and "));
         return format!("Could not run {bin}: there is no such file{who}. Give the full path that `which claude` prints over SSH.");
     }
     let head = std::fs::read(p).map(|b| b.into_iter().take(256).collect::<Vec<u8>>()).unwrap_or_default();
@@ -558,7 +572,7 @@ pub fn which(bin: &str) -> Option<String> {
             dirs.extend(found.into_iter().map(|(_, d)| d));
         }
     }
-    if let Some(h) = home() {
+    for h in homes() {
         dirs.push(h.join("bin"));
         dirs.push(h.join(".local/bin"));
         dirs.push(h.join(".claude/local"));

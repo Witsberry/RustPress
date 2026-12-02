@@ -116,7 +116,10 @@ async function start() {
   env.RP_NODE = process.execPath; // Node plugins and tools run with this node
   const home = env.HOME || require('os').homedir();
   if (!env.HOME) env.HOME = home;
-  const extra = [path.dirname(process.execPath), path.join(home, '.local', 'bin'), path.join(home, '.npm-global', 'bin'), path.join(home, 'bin')];
+  // The account's own home too: some hosts set HOME to the site's folder.
+  let account = home;
+  try { account = require('os').userInfo().homedir || home; } catch (e) {}
+  const extra = [path.dirname(process.execPath)].concat(...[...new Set([home, account])].map((h) => [path.join(h, '.local', 'bin'), path.join(h, '.npm-global', 'bin'), path.join(h, 'bin')]));
   const have = (env.PATH || '').split(path.delimiter).filter(Boolean);
   env.PATH = have.concat(extra.filter((d) => !have.includes(d))).join(path.delimiter);
   log(`starting ${RP} on ${SOCK} (site ${ROOT})`);
