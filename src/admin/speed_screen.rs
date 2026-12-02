@@ -113,11 +113,29 @@ pub fn screen(s: &Screen) -> Resp {
         Ok(s) => format!("<span style=\"color:#007017\">● {} ({})</span>", esc_html(&cache_now.describe()), esc_html(&s)),
         Err(e) => format!("<span style=\"color:#b32d2e\">● {}: can't reach it ({})</span>", esc_html(&cache_now.describe()), esc_html(&e)),
     };
+    // What this machine has: a click puts the address in the field (saving tests it first).
+    let found = crate::cache::detect();
+    let found_html = if found.is_empty() {
+        "<p class=\"description\">Found on this server: no Redis, Valkey or Memcached (looked for their usual sockets, the local ports 6379 and 11211, and their programs). Your host may offer one in its panel; paste its address below.</p>".to_string()
+    } else {
+        let rows: String = found
+            .iter()
+            .map(|f| {
+                let use_btn = match (&f.url, cache_env) {
+                    (Some(u), false) => format!("<button type=\"button\" class=\"button button-small\" onclick=\"var i=document.getElementById('cache_url');i.value=this.dataset.url;i.focus();\" data-url=\"{}\">Use this</button>", esc_attr(u)),
+                    _ => String::new(),
+                };
+                format!("<tr><td><b>{}</b></td><td>{}{}</td><td>{}</td></tr>", esc_html(f.name), esc_html(&f.status), f.url.as_ref().map(|u| format!("<br><code>{}</code>", esc_html(u))).unwrap_or_default(), use_btn)
+            })
+            .collect();
+        format!("<p><b>Found on this server</b></p><table class=\"widefat striped\" style=\"max-width:760px\"><tbody>{rows}</tbody></table>")
+    };
     let cache_section = format!(
         r#"<h2>Cache server (Redis, Valkey, Memcached)</h2>
 <p>Optional. One server needs none: pages are kept in memory. A cache server lets several RustPress servers share cached pages, keeps the cache across restarts, and gives plugins a shared object cache. Now: {cache_status}</p>
+{found_html}
 <form method="post">{nonce}<table class="form-table"><tr><th><label for="cache_url">Address</label></th><td><input name="cache_url" id="cache_url" class="large-text code" value="{cache_url}" placeholder="redis://:password@127.0.0.1:6379/0" autocomplete="off"{ro}>
-<p class="description">Examples: <code>redis://127.0.0.1:6379</code> · <code>redis://:password@10.0.0.5:6379/1</code> · <code>rediss://user:password@host:6380</code> (TLS) · <code>valkey://127.0.0.1:6379</code> · <code>memcached://127.0.0.1:11211</code>. Leave empty for memory. Saved in <code>rp-config.toml</code>, not in the database; the password is never shown again.{env_note}</p></td></tr></table>
+<p class="description">Examples: <code>redis://127.0.0.1:6379</code> · <code>redis://:password@10.0.0.5:6379/1</code> · <code>rediss://user:password@host:6380</code> (TLS) · <code>valkey://127.0.0.1:6379</code> · <code>memcached://127.0.0.1:11211</code> · <code>redis+unix:///var/run/redis/redis.sock</code> · <code>memcached+unix:///home/you/memcached.sock</code> (a Unix socket: faster, and works where local TCP is refused). Leave empty for memory. Saved in <code>rp-config.toml</code>, not in the database; the password is never shown again.{env_note}</p></td></tr></table>
 <p><button class="button" name="do" value="cache_test"{dis}>Test connection</button> <button class="button button-primary" name="do" value="cache_save"{dis}>Save and restart</button></p></form>"#,
         cache_url = esc_attr(&crate::cache::safe_url(&app.cfg.cache_url)),
         ro = if cache_env { " readonly" } else { "" },

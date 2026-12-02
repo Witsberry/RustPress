@@ -38,6 +38,9 @@ struct Remote {
     user: String,
     password: String,
     db: u32,
+    /// A Unix socket instead of host and port (`redis+unix:///path/redis.sock`): no TCP, faster,
+    /// and it works on hosts that refuse local TCP.
+    socket: Option<std::path::PathBuf>,
     idle: Mutex<Vec<Conn>>,
 }
 
@@ -123,13 +126,129 @@ pub fn safe_url(url: &str) -> String {
     }
 }
 
+/// A cache server found on this machine, for Settings › Speed.
+pub struct Found {
+    /// "Redis", "Valkey" or "Memcached".
+    pub name: &'static str,
+    /// The address to use (cache_url), when it is running.
+    pub url: Option<String>,
+    /// What was seen: version, "needs a password", "installed, not running".
+    pub status: String,
+}
+
+/// Look for Redis, Valkey and Memcached on this machine: their usual sockets (system and the
+/// account's home), the usual local ports, and installed programs that aren't running.
+pub fn detect() -> Vec<Found> {
+    let mut found: Vec<Found> = Vec::new();
+    let mut seen_running = std::collections::HashSet::new();
+    let homes = crate::ai::homes();
+    let mut sockets: Vec<(Kind, std::path::PathBuf)> = Vec::new();
+    for p in ["/var/run/redis/redis-server.sock", "/var/run/redis/redis.sock", "/run/redis/redis-server.sock", "/run/redis/redis.sock", "/tmp/redis.sock", "/var/run/valkey/valkey.sock", "/run/valkey/valkey.sock", "/tmp/valkey.sock"] {
+        sockets.push((Kind::Redis, p.into()));
+    }
+    for p in ["/var/run/memcached/memcached.sock", "/run/memcached/memcached.sock", "/tmp/memcached.sock"] {
+        sockets.push((Kind::Memcached, p.into()));
+    }
+    for h in &homes {
+        for f in ["redis.sock", ".redis/redis.sock", "redis/redis.sock", "valkey.sock", ".valkey/valkey.sock"] {
+            sockets.push((Kind::Redis, h.join(f)));
+        }
+        for f in ["memcached.sock", ".memcached/memcached.sock", "memcached/memcached.sock"] {
+            sockets.push((Kind::Memcached, h.join(f)));
+        }
+    }
+    #[cfg(unix)]
+    for (kind, path) in sockets {
+        let is_socket = std::fs::symlink_metadata(&path).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type()));
+        if !is_socket {
+            continue;
+        }
+        let scheme = if kind == Kind::Redis { "redis+unix" } else { "memcached+unix" };
+        let Ok(u) = std::os::unix::net::UnixStream::connect(&path) else { continue };
+        u.set_read_timeout(Some(std::time::Duration::from_millis(500))).ok();
+        u.set_write_timeout(Some(std::time::Duration::from_millis(500))).ok();
+        let (name, status) = probe(kind, BufReader::new(Box::new(u)));
+        seen_running.insert(name);
+        found.push(Found { name, url: Some(format!("{scheme}://{}", path.display())), status });
+    }
+    for (kind, port, scheme) in [(Kind::Redis, 6379u16, "redis"), (Kind::Memcached, 11211, "memcached")] {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let Ok(t) = TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(300)) else { continue };
+        t.set_read_timeout(Some(std::time::Duration::from_millis(500))).ok();
+        t.set_write_timeout(Some(std::time::Duration::from_millis(500))).ok();
+        let (name, status) = probe(kind, BufReader::new(Box::new(t)));
+        seen_running.insert(name);
+        let scheme = if name == "Valkey" { "valkey" } else { scheme };
+        found.push(Found { name, url: Some(format!("{scheme}://127.0.0.1:{port}")), status });
+    }
+    for (bin, name) in [("redis-server", "Redis"), ("valkey-server", "Valkey"), ("memcached", "Memcached")] {
+        if seen_running.contains(name) {
+            continue;
+        }
+        let path = crate::ai::which(bin).or_else(|| ["/usr/sbin", "/usr/local/sbin"].iter().map(|d| format!("{d}/{bin}")).find(|p| std::path::Path::new(p).is_file()));
+        if let Some(p) = path {
+            found.push(Found { name, url: None, status: format!("installed ({p}) but not running, or not where RustPress can reach it") });
+        }
+    }
+    found
+}
+
+/// Ask a server what it is: Redis or Valkey (PING, then INFO), or Memcached (version).
+fn probe(kind: Kind, mut c: Conn) -> (&'static str, String) {
+    if kind == Kind::Memcached {
+        let _ = c.get_mut().write_all(b"version\r\n");
+        return match read_line(&mut c) {
+            Ok(l) if l.starts_with("VERSION") => ("Memcached", format!("running, version {}", l.trim_start_matches("VERSION").trim())),
+            Ok(l) => ("Memcached", format!("answers, but not like Memcached ({l})")),
+            Err(e) => ("Memcached", format!("doesn't answer ({e})")),
+        };
+    }
+    match redis_cmd(&mut c, &[b"PING"]) {
+        Ok(_) => {}
+        Err(e) if e.contains("NOAUTH") || e.contains("AUTH") => return ("Redis", "running, needs a password (add it to the address: redis://:PASSWORD@…)".into()),
+        Err(e) => return ("Redis", format!("doesn't answer ({e})")),
+    }
+    let info = match redis_cmd(&mut c, &[b"INFO", b"server"]) {
+        Ok(Reply::Bulk(Some(b))) => String::from_utf8_lossy(&b).to_string(),
+        _ => String::new(),
+    };
+    let field = |k: &str| info.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string());
+    match field("valkey_version:").or_else(|| (field("server_name:").as_deref() == Some("valkey")).then(|| field("redis_version:").unwrap_or_default())) {
+        Some(v) => ("Valkey", format!("running, version {v}")),
+        None => ("Redis", format!("running{}", field("redis_version:").map(|v| format!(", version {v}")).unwrap_or_default())),
+    }
+}
+
 fn parse(url: &str) -> Result<Option<Remote>, String> {
     let url = url.trim();
     if url.is_empty() || url == "memory" {
         return Ok(None);
     }
     let (scheme, rest) = url.split_once("://").ok_or_else(|| format!("cache_url “{url}” needs a scheme: redis://, rediss://, valkey://, valkeys:// or memcached://"))?;
-    let (kind, tls, port) = match scheme.to_ascii_lowercase().as_str() {
+    let lower = scheme.to_ascii_lowercase();
+    if let Some(base) = lower.strip_suffix("+unix") {
+        let kind = match base {
+            "redis" | "valkey" => Kind::Redis,
+            "memcached" | "memcache" => Kind::Memcached,
+            other => return Err(format!("cache_url scheme “{other}+unix” isn't supported (redis+unix, valkey+unix, memcached+unix)")),
+        };
+        let (auth, path) = match rest.rsplit_once('@') {
+            Some((a, p)) => (a, p),
+            None => ("", rest),
+        };
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        if !path.starts_with('/') {
+            return Err("a socket cache_url needs the socket's full path, e.g. redis+unix:///var/run/redis/redis.sock".into());
+        }
+        let dec = |s: &str| percent_encoding::percent_decode_str(s).decode_utf8_lossy().to_string();
+        let (user, password) = match auth.split_once(':') {
+            Some((u, p)) => (dec(u), dec(p)),
+            None => (String::new(), dec(auth)),
+        };
+        let db = query.split('&').find_map(|p| p.strip_prefix("db=")).and_then(|d| d.parse().ok()).unwrap_or(0);
+        return Ok(Some(Remote { kind, host: String::new(), port: 0, tls: false, user, password, db, socket: Some(dec(path).into()), idle: Mutex::new(Vec::new()) }));
+    }
+    let (kind, tls, port) = match lower.as_str() {
         "redis" | "valkey" => (Kind::Redis, false, 6379),
         "rediss" | "valkeys" => (Kind::Redis, true, 6379),
         "memcached" | "memcache" => (Kind::Memcached, false, 11211),
@@ -156,7 +275,7 @@ fn parse(url: &str) -> Result<Option<Remote>, String> {
         return Err("Memcached with a password (SASL) isn't supported; keep Memcached on a private network, or use Redis/Valkey".into());
     }
     let db = path.split('?').next().unwrap_or("").parse().unwrap_or(0);
-    Ok(Some(Remote { kind, host, port, tls, user, password, db, idle: Mutex::new(Vec::new()) }))
+    Ok(Some(Remote { kind, host, port, tls, user, password, db, socket: None, idle: Mutex::new(Vec::new()) }))
 }
 
 fn now() -> i64 {
@@ -165,6 +284,15 @@ fn now() -> i64 {
 
 impl Remote {
     fn connect(&self) -> Result<Conn, String> {
+        #[cfg(unix)]
+        if let Some(path) = &self.socket {
+            let u = std::os::unix::net::UnixStream::connect(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            u.set_read_timeout(Some(TIMEOUT)).ok();
+            u.set_write_timeout(Some(TIMEOUT)).ok();
+            let mut c: Conn = BufReader::new(Box::new(u));
+            self.after_connect(&mut c)?;
+            return Ok(c);
+        }
         let addr = (self.host.as_str(), self.port).to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no address")?;
         let tcp = TcpStream::connect_timeout(&addr, TIMEOUT).map_err(|e| e.to_string())?;
         tcp.set_read_timeout(Some(TIMEOUT)).ok();
@@ -184,16 +312,21 @@ impl Remote {
             Box::new(tcp)
         };
         let mut c = BufReader::new(stream);
+        self.after_connect(&mut c)?;
+        Ok(c)
+    }
+
+    fn after_connect(&self, c: &mut Conn) -> Result<(), String> {
         if self.kind == Kind::Redis {
             if !self.password.is_empty() {
-                let r = if self.user.is_empty() { redis_cmd(&mut c, &[b"AUTH", self.password.as_bytes()]) } else { redis_cmd(&mut c, &[b"AUTH", self.user.as_bytes(), self.password.as_bytes()]) };
+                let r = if self.user.is_empty() { redis_cmd(c, &[b"AUTH", self.password.as_bytes()]) } else { redis_cmd(c, &[b"AUTH", self.user.as_bytes(), self.password.as_bytes()]) };
                 r.map_err(|e| format!("AUTH failed: {e}"))?;
             }
             if self.db > 0 {
-                redis_cmd(&mut c, &[b"SELECT", self.db.to_string().as_bytes()])?;
+                redis_cmd(c, &[b"SELECT", self.db.to_string().as_bytes()])?;
             }
         }
-        Ok(c)
+        Ok(())
     }
 
     /// Run `f` on a pooled connection; a connection that failed is dropped, not reused.
@@ -324,6 +457,7 @@ impl Cache {
         }
         match &self.remote {
             None => "memory (this server only)".into(),
+            Some(r) if r.socket.is_some() => format!("{} at socket {}{}", if r.kind == Kind::Redis { "Redis/Valkey" } else { "Memcached" }, r.socket.as_ref().unwrap().display(), if r.db > 0 { format!(", database {}", r.db) } else { String::new() }),
             Some(r) => format!("{} at {}:{}{}{}", if r.kind == Kind::Redis { "Redis/Valkey" } else { "Memcached" }, r.host, r.port, if r.tls { " (TLS)" } else { "" }, if r.db > 0 { format!(", database {}", r.db) } else { String::new() }),
         }
     }
@@ -742,5 +876,18 @@ mod tests {
         assert_eq!(super::plugin_op("shop", &serde_json::json!({"op": "cache_get", "group": "g", "key": "k"}))["found"], false);
         // Another plugin's namespace is separate.
         assert_eq!(super::plugin_op("other", &serde_json::json!({"op": "cache_get", "group": "g", "key": "k"}))["found"], false);
+    }
+}
+
+#[cfg(test)]
+mod detect_tests {
+    /// Prints what this machine has (a Redis on /tmp/redis.sock is found when one runs there).
+    #[test]
+    fn detects_local_socket() {
+        for f in super::detect() {
+            eprintln!("FOUND {} | {} | {:?}", f.name, f.status, f.url);
+        }
+        assert!(super::parse("redis+unix:///tmp/redis.sock?db=2").unwrap().unwrap().socket.is_some());
+        assert!(super::parse("memcached+unix://relative.sock").is_err());
     }
 }

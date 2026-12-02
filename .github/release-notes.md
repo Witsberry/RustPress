@@ -14,6 +14,12 @@ local TCP even inside one program).
   counts as installed instead of "already exists".
 - **Site Health › This host** shows the site's own cron address to add in the hosting panel.
 
+**Cache servers found for you.** Settings › Speed lists the Redis, Valkey and Memcached servers
+on this machine (their usual sockets, in the system or your home folder, and local ports) with
+their version, or says when one is installed but not running; "Use this" fills in the address.
+Cache servers can now be reached over a Unix socket (`redis+unix:///path/redis.sock`,
+`memcached+unix:///path`): faster, and they work where local TCP is refused.
+
 **Faster local databases.** PostgreSQL on the same machine is reached through its Unix socket
 (falling back to TCP when its sign-in rules differ); MySQL and MariaDB already were.
 
