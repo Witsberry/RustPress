@@ -388,13 +388,14 @@ program and this site. Deployed without `rp` inside, `npm install` downloads Rus
 server and checks it against the release key. `rp node-setup --portable --dir DIR` writes the
 same files as the release zip, with no paths of this machine.
 
-`server.js` starts `rp serve` on a private port, passes requests and WebSockets to it, and starts it
+`server.js` starts `rp serve` on a private Unix socket (no port, so it works on hosts that refuse
+local TCP between processes), passes requests and WebSockets to it, and starts it
 again if it stops. On hosts that cap processes, RustPress starts fewer threads by itself (`threads`
 in `rp-config.toml` or `RP_THREADS` sets them).
 
-- **The private port is private.** It is picked at random on each start, and RustPress answers only
-  requests carrying a secret that server.js makes for each start. Another account on the same server
-  that connects to the port directly gets 403 and can't fake visitor addresses.
+- **The socket is private.** It is `.rp.sock` in the site folder (or in the home folder when that
+  path is too long), mode 600, and RustPress answers only requests carrying a secret that server.js
+  makes for each start; anything else gets 403 and can't fake visitor addresses.
 - **One RustPress per site.** When the host runs several copies of server.js, the first one starts
   RustPress and the others pass traffic to it. The site folder's `.rp-launcher.json` (mode 600)
   records where it listens. If that copy is stopped or killed, RustPress stops with it, and another

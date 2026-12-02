@@ -1,10 +1,10 @@
 //! `rp node-setup`: run RustPress as a host's "Node.js app" (Hostinger Business/Cloud, cPanel's
 //! Node.js apps, Plesk…). The host starts `server.js` and sends the site's traffic to `$PORT`;
-//! server.js starts `rp serve` on a private port, restarts it if it stops, and passes requests and
+//! server.js starts `rp serve` on a private Unix socket, restarts it if it stops, and passes requests and
 //! WebSockets through. Everything works as on a server (agents, realtime, plugins kept running).
 
 const SERVER_JS: &str = r#"// RustPress as a Node.js app (written by `rp node-setup`). The host runs this file; it starts
-// RustPress on a private port and passes the site's requests (and WebSockets) to it.
+// RustPress on a private socket and passes the site's requests (and WebSockets) to it.
 'use strict';
 const { spawn } = require('child_process');
 const crypto = require('crypto');
@@ -27,7 +27,7 @@ fs.mkdirSync(ROOT, { recursive: true });
 
 // One RustPress per site, even when the host runs several copies of this file: the first one
 // starts it and records where it listens (with the secret RustPress requires on every request,
-// so other accounts on the machine can't use the private port); the others pass traffic to it.
+// so nothing else can use it); the others pass traffic to it.
 const STATE = path.join(ROOT, '.rp-launcher.json');
 // This copy's own id: process ids repeat (containers restart apps with the same one), so a state
 // file is only another live copy's when its id differs from ours and it was refreshed lately.
@@ -42,7 +42,24 @@ function log(msg) {
   } catch (e) {}
   try { fs.appendFileSync(LOG, line, { mode: 0o600 }); } catch (e) {}
 }
-let upstream = null; // { port, secret } once RustPress is listening
+let upstream = null; // { socket, secret } once RustPress is listening
+// RustPress listens on a Unix socket, not a port: some shared hosts refuse local TCP between
+// processes, and a socket file only this account can open needs no port. In the site folder, else
+// the home folder, else a temp folder only this account owns (a socket path has about 100 bytes).
+const SOCK = (() => {
+  const os = require('os');
+  const tag = crypto.createHash('sha256').update(ROOT).digest('hex').slice(0, 12);
+  const short = (p) => Buffer.byteLength(p) < 100;
+  const inRoot = path.join(ROOT, '.rp.sock');
+  if (short(inRoot)) return inRoot;
+  const inHome = path.join(os.homedir(), '.rp-' + tag + '.sock');
+  if (short(inHome)) return inHome;
+  const dir = path.join(os.tmpdir(), 'rp-' + tag);
+  try { fs.mkdirSync(dir, { mode: 0o700 }); } catch (e) {}
+  const st = fs.lstatSync(dir);
+  if (!st.isDirectory() || st.uid !== process.getuid() || (st.mode & 0o077)) throw new Error(dir + ' is not a private folder of this account');
+  return path.join(dir, 'rp.sock');
+})();
 let child = null;
 let mine = false;
 let stopping = false;
@@ -75,7 +92,7 @@ function claim() {
     } catch (e) {
       const st = readState();
       if (st && st.id && st.id !== ME && fresh() && alive(st.pid)) {
-        upstream = st.port ? { port: st.port, secret: st.secret } : null;
+        upstream = st.socket ? { socket: st.socket, secret: st.secret } : null;
         return;
       }
       // Just created by another copy and not written yet: wait for it.
@@ -87,25 +104,15 @@ function claim() {
   }
 }
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const s = net.createServer();
-    s.unref();
-    s.on('error', reject);
-    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
-  });
-}
 
 async function start() {
   upstream = null;
   writeState({ pid: process.pid });
-  let port;
-  try { port = await freePort(); } catch (e) { return retry('no free port: ' + e.message); }
   const secret = crypto.randomBytes(24).toString('hex');
   const env = Object.assign({}, process.env, { RP_PROXY_SECRET: secret, RP_EXIT_WITH_PARENT: '1' });
   delete env.PORT; // RustPress listens on the private port, not the host's
-  log(`starting ${RP} on 127.0.0.1:${port} (site ${ROOT})`);
-  const c = child = spawn(RP, ['serve', '--root', ROOT, '--listen', '127.0.0.1:' + port], { env, stdio: ['ignore', 'inherit', 'pipe'] });
+  log(`starting ${RP} on ${SOCK} (site ${ROOT})`);
+  const c = child = spawn(RP, ['serve', '--root', ROOT, '--listen', 'unix:' + SOCK], { env, stdio: ['ignore', 'inherit', 'pipe'] });
   // The program couldn't be started at all (missing, not executable, wrong processor…).
   c.on('error', (e) => {
     if (child !== c) return;
@@ -119,11 +126,11 @@ async function start() {
     try { fs.appendFileSync(LOG, d); } catch (e) {}
     if (upstream) return;
     buf = (buf + d.toString()).slice(-4096);
-    // Route to the port only once RustPress itself says it listens there.
-    const m = buf.match(/(?:listening on|took over) http:\/\/127\.0\.0\.1:(\d+)/);
-    if (m && Number(m[1]) === port) {
-      upstream = { port, secret };
-      writeState({ pid: process.pid, port, secret });
+    // Route to the socket only once RustPress itself says it listens there.
+    const m = buf.match(/listening on unix:(.+)/);
+    if (m && m[1].trim() === SOCK) {
+      upstream = { socket: SOCK, secret };
+      writeState({ pid: process.pid, socket: SOCK, secret });
       log('RustPress is ready');
     }
   });
@@ -191,14 +198,14 @@ async function handle(req, res) {
     note(`503: RustPress isn't ready (${mine ? 'this copy starts it' : 'waiting for the copy that starts it'})`);
     return unavailable(res);
   }
-  const up = http.request({ agent, host: '127.0.0.1', port: target.port, method: req.method, path: req.url, headers: forwardHeaders(req, target) }, (r) => {
+  const up = http.request({ agent, socketPath: target.socket, method: req.method, path: req.url, headers: forwardHeaders(req, target) }, (r) => {
     failures = 0;
     res.writeHead(r.statusCode || 502, r.headers);
     r.pipe(res);
   });
   up.on('error', (e) => {
     failures += 1;
-    note(`503: RustPress at 127.0.0.1:${target.port} can't be reached (${e.code || e.message})`);
+    note(`503: RustPress at ${target.socket} can't be reached (${e.code || e.message}; socket file ${fs.existsSync(target.socket) ? 'exists' : 'missing'})`);
     if (!mine) {
       upstream = null;
       // The shared one isn't reachable from here (hosts may isolate copies): run our own.
@@ -232,7 +239,7 @@ try {
 server.on('upgrade', async (req, socket, head) => {
   const target = await ready(20000);
   if (!target) return socket.destroy();
-  const up = net.connect(target.port, '127.0.0.1', () => {
+  const up = net.connect(target.socket, () => {
     const h = forwardHeaders(req, target);
     h.connection = 'Upgrade';
     h.upgrade = req.headers.upgrade || 'websocket';

@@ -499,6 +499,64 @@ pub fn start_local_host_api(app: AppRef) {
         .ok();
 }
 
+/// A Unix socket listener whose connections read as from this machine (127.0.0.1): what a
+/// launcher on the same account (server.js) connects through. Some shared hosts refuse local TCP
+/// between processes; a socket file in the site's private folder needs no port at all.
+#[cfg(unix)]
+struct UnixListener(tokio::net::UnixListener);
+
+#[cfg(unix)]
+impl axum::serve::Listener for UnixListener {
+    type Io = tokio::net::UnixStream;
+    type Addr = SocketAddr;
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            match self.0.accept().await {
+                Ok((stream, _)) => return (stream, SocketAddr::from(([127, 0, 0, 1], 0))),
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            }
+        }
+    }
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        Ok(SocketAddr::from(([127, 0, 0, 1], 0)))
+    }
+}
+
+/// `rp serve --listen unix:/path/to.sock`: the site on a Unix socket only this account can open.
+#[cfg(unix)]
+async fn serve_unix(app: AppRef, router: axum::Router, path: &std::path::Path) -> std::io::Result<()> {
+    use axum::serve::ListenerExt;
+    use std::os::unix::fs::PermissionsExt;
+    // A socket left by an earlier run: remove it (only a socket, never another file).
+    if std::fs::symlink_metadata(path).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type())) {
+        let _ = std::fs::remove_file(path);
+    }
+    let listener = tokio::net::UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    crate::update::set_switch_wait(&app.cfg.root, "");
+    if !app.is_installed() {
+        let key = crate::admin::setup_key(&app);
+        eprintln!("Not installed yet: open /rp-admin/install?key={key} on the site to set it up (setup key: {key}).");
+    }
+    eprintln!("{} {} listening on unix:{}", crate::app::PRODUCT, crate::app::VERSION, path.display());
+    eprintln!("Database: {}", app.db.description);
+    for slug in app.plugins.active_list_slugs() {
+        app.plugins.keep_warm(&slug);
+    }
+    let pid_file = crate::update::pid_file(&app.cfg.root);
+    let _ = std::fs::write(&pid_file, std::process::id().to_string());
+    let listener = UnixListener(listener).tap_io(|_| {});
+    let r = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(async {
+            // An update or a stop: finish what is in flight and exit (the launcher starts the new one).
+            let _ = stop_signal().await;
+        })
+        .await;
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(&pid_file);
+    r
+}
+
 pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result<()> {
     // Plugins' host calls get their own port and threads: a page waiting on a plugin can't use
     // up the threads the plugin needs to call back (set first, so it is the address plugins get).
@@ -515,6 +573,10 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
         .with_state(app.clone())
         .layer(axum::middleware::from_fn(proxy_gate))
         .layer(tower_http::compression::CompressionLayer::new());
+    #[cfg(unix)]
+    if let Some(path) = listen.strip_prefix("unix:") {
+        return serve_unix(app, router, std::path::Path::new(path)).await;
+    }
     let handed_over = inherited_listener();
     let resumed = handed_over.is_some();
     let listener = match handed_over {
