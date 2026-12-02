@@ -126,11 +126,39 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
     }
 }
 
+/// A form post from this site's own pages: the browser's Fetch Metadata says so, or (older
+/// browsers) the Origin or Referer names this site. Requests with neither (scripts, old clients)
+/// pass: a browser always sends one of them on a cross-site form post.
+fn same_site_post(app: &App, req: &Req) -> bool {
+    same_site(req, &[crate::csrf::host_of(&app.home_url("/")), crate::csrf::host_of(&app.site_url("/"))])
+}
+
+/// Login CSRF check: Fetch metadata when the browser sends it, else Origin, else Referer. A
+/// request with none of them (old browsers, privacy add-ons) passes, as WordPress's form would.
+fn same_site(req: &Req, hosts: &[String]) -> bool {
+    let ours = |url: &str| {
+        let h = crate::csrf::host_of(url);
+        !h.is_empty() && (h == req.header("host").to_ascii_lowercase() || hosts.contains(&h))
+    };
+    let (origin, referer) = (req.header("origin"), req.header("referer"));
+    match req.header("sec-fetch-site") {
+        "same-origin" | "none" => true,
+        "cross-site" | "same-site" => ours(origin),
+        _ if origin == "null" => false,
+        _ if !origin.is_empty() => ours(origin),
+        _ => referer.is_empty() || ours(referer),
+    }
+}
+
 fn login(app: &App, req: &Req) -> Resp {
     let redirect_to = req.param("redirect_to");
     let mut error = String::new();
     let mut user_login = String::new();
-    if req.is_post() {
+    if req.is_post() && !same_site_post(app, req) {
+        // Login CSRF: another site posting this form would sign the visitor into an account the
+        // attacker controls (and see what they then type into it).
+        error = "<strong>Error:</strong> This sign-in came from another site. Sign in on this page.".into();
+    } else if req.is_post() {
         user_login = req.post.str("log");
         let result = match crate::throttle::blocked("login", &req.remote, &user_login) {
             Some(wait) => Err(crate::throttle::wait_message(wait)),
@@ -180,7 +208,7 @@ fn login(app: &App, req: &Req) -> Resp {
         if crate::mail::mode(app) == "log" {
             messages.push_str("<p class=\"message\">Check the site's server log for your password reset link (email is not set up yet: Settings › Email).</p>");
         } else {
-            messages.push_str("<p class=\"message\">Check your email for the confirmation link, then visit the login page.</p>");
+            messages.push_str("<p class=\"message\">If an account matches what you entered, an email with a link to set a new password is on its way. Check your email, then visit the login page.</p>");
         }
     }
     if !error.is_empty() {
@@ -263,32 +291,11 @@ fn register(app: &App, req: &Req) -> Resp {
 fn lost_password(app: &App, req: &Req) -> Resp {
     let mut error = String::new();
     if req.is_post() {
-        let who = req.post.str("user_login");
-        // Reset emails are limited per address and per account, so nobody can flood a mailbox.
-        if let Some(wait) = crate::throttle::blocked("reset", &req.remote, &who) {
-            return page(app, "Lost Password", &format!("<div id=\"login_error\" class=\"notice notice-error\">{}</div>", util::esc_html(&crate::throttle::wait_message(wait))), 429);
-        }
-        crate::throttle::failed("reset", &req.remote, &who);
-        let user = if who.contains('@') { app.get_user_by("email", &who) } else { app.get_user_by("login", &who) };
-        match user {
-            Some(u) => {
-                // get_password_reset_key(): store a hash of the key, hand out the key.
-                let key = util::random_token(20);
-                let stored = format!("{}:{}", chrono::Utc::now().timestamp(), crate::users::hash_password(&key));
-                let _ = app.db.execute("UPDATE {users} SET user_activation_key=?1 WHERE ID=?2", &crate::db::params![stored, u.id]);
-                let link = app.site_url(&format!("/rp-login?action=rp&key={key}&login={}", util::url_encode(&u.login)));
-                app.log(&format!("Password reset requested for {}", u.login));
-                crate::mail::queue(
-                    app,
-                    &u.email,
-                    &format!("[{}] Password Reset", app.blogname()),
-                    &format!("Someone has requested a password reset for the following account:\n\nSite: {}\nUsername: {}\n\nIf this was a mistake, ignore this email and nothing will happen.\n\nTo reset your password, visit the following address:\n\n{link}\n", app.blogname(), u.login),
-                    None,
-                );
-                hooks::do_action(app, "retrieve_password_key", &[json!(u.login), json!(link)]);
-                return Resp::redirect(&app.site_url("/rp-login?checkemail=confirm"));
-            }
-            None => error = "<strong>Error:</strong> There is no account with that username or email address.".into(),
+        let who = req.post.str("user_login").trim().to_string();
+        if who.is_empty() {
+            error = "<strong>Error:</strong> Please enter a username or email address.".into();
+        } else {
+            return send_reset(app, req, &who);
         }
     }
     let err = if error.is_empty() { String::new() } else { format!("<div id=\"login_error\">{error}</div>") };
@@ -300,6 +307,39 @@ fn lost_password(app: &App, req: &Req) -> Resp {
         nav = nav(app, "lostpassword")
     );
     page(app, "Lost Password", &body, 200)
+}
+
+/// Sends the reset email if the account exists; the same answer either way.
+fn send_reset(app: &App, req: &Req, who: &str) -> Resp {
+    // Reset emails are limited per address and per account, so nobody can flood a mailbox.
+    if let Some(wait) = crate::throttle::blocked("reset", &req.remote, who) {
+        return page(app, "Lost Password", &format!("<div id=\"login_error\" class=\"notice notice-error\">{}</div>", util::esc_html(&crate::throttle::wait_message(wait))), 429);
+    }
+    crate::throttle::failed("reset", &req.remote, who);
+    let user = if who.contains('@') { app.get_user_by("email", who) } else { app.get_user_by("login", who) };
+    match user {
+        Some(u) => {
+            // get_password_reset_key(): store a hash of the key, hand out the key.
+            let key = util::random_token(20);
+            let stored = format!("{}:{}", chrono::Utc::now().timestamp(), crate::users::hash_password(&key));
+            let _ = app.db.execute("UPDATE {users} SET user_activation_key=?1 WHERE ID=?2", &crate::db::params![stored, u.id]);
+            let link = app.site_url(&format!("/rp-login?action=rp&key={key}&login={}", util::url_encode(&u.login)));
+            app.log(&format!("Password reset requested for {}", u.login));
+            crate::mail::queue(
+                app,
+                &u.email,
+                &format!("[{}] Password Reset", app.blogname()),
+                &format!("Someone has requested a password reset for the following account:\n\nSite: {}\nUsername: {}\n\nIf this was a mistake, ignore this email and nothing will happen.\n\nTo reset your password, visit the following address:\n\n{link}\n", app.blogname(), u.login),
+                None,
+            );
+            hooks::do_action(app, "retrieve_password_key", &[json!(u.login), json!(link)]);
+        }
+        // The same answer whether or not the account exists.
+        None => {
+            hooks::do_action(app, "lost_password_unknown", &[json!(who)]);
+        }
+    }
+    Resp::redirect(&app.site_url("/rp-login?checkemail=confirm"))
 }
 
 fn reset_password(app: &App, req: &Req) -> Resp {
@@ -373,4 +413,38 @@ fn form_fields(req: &Req, secret: &[&str]) -> serde_json::Value {
         }
     }
     serde_json::Value::Object(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn post(headers: &[(&str, &str)]) -> Req {
+        let mut r = Req::default();
+        r.method = "POST".into();
+        r.headers.insert("host".into(), "site.example".into());
+        for (k, v) in headers {
+            r.headers.insert((*k).into(), (*v).into());
+        }
+        r
+    }
+
+    #[test]
+    fn login_form_refuses_other_sites() {
+        let hosts = ["site.example".to_string()];
+        let ok = |h: &[(&str, &str)]| same_site(&post(h), &hosts);
+        assert!(ok(&[("sec-fetch-site", "same-origin")]));
+        assert!(ok(&[("sec-fetch-site", "none")]));
+        assert!(!ok(&[("sec-fetch-site", "cross-site"), ("origin", "https://evil.example")]));
+        assert!(!ok(&[("sec-fetch-site", "cross-site")]));
+        assert!(ok(&[("sec-fetch-site", "same-site"), ("origin", "https://site.example")]));
+        assert!(!ok(&[("origin", "https://evil.example")]));
+        assert!(!ok(&[("origin", "null")]));
+        assert!(ok(&[("origin", "https://site.example")]));
+        assert!(!ok(&[("referer", "https://evil.example/x")]));
+        assert!(ok(&[("referer", "https://site.example/rp-login")]));
+        assert!(ok(&[]));
+        // A look-alike host is not ours.
+        assert!(!ok(&[("origin", "https://site.example.evil.example")]));
+    }
 }

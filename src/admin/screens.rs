@@ -613,7 +613,12 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
             msg = notice("success", "Application password revoked.");
         } else {
             let (p1, p2) = (f.str("pass1"), f.str("pass2"));
-            if !p1.is_empty() && p1 != p2 {
+            // Your own email or password: the current password first, so a borrowed browser or a
+            // stolen session can't take the account over. Admins editing others are exempt.
+            let sensitive = own && (!p1.is_empty() || !f.str("email").trim().eq_ignore_ascii_case(u.email.trim()));
+            if sensitive && !crate::users::check_password(&f.str("current_pass"), &u.pass) {
+                msg = notice("error", "<strong>Error:</strong> Enter your current password to change your email address or password.");
+            } else if !p1.is_empty() && p1 != p2 {
                 msg = notice("error", "<strong>Error:</strong> Passwords do not match.");
             } else if let Some(e) = (!p1.is_empty()).then(|| {
                 let u = app.get_user(user_id);
@@ -695,7 +700,7 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
 <tr><th><label for="url">Website</label></th><td><input type="url" name="url" id="url" value="{url}" class="regular-text"></td></tr></table>
 <h2>About {about}</h2><table class="form-table"><tr><th><label for="description">Biographical Info</label></th><td><textarea name="description" id="description" rows="5" class="large-text">{bio}</textarea></td></tr></table>
 <h2>Account Management</h2><table class="form-table">
-<tr><th><label for="pass1">New Password</label></th><td><input type="password" name="pass1" id="pass1" class="regular-text" autocomplete="new-password"><p class="description">Leave blank to keep the current password.</p></td></tr>
+{current_pass}<tr><th><label for="pass1">New Password</label></th><td><input type="password" name="pass1" id="pass1" class="regular-text" autocomplete="new-password"><p class="description">Leave blank to keep the current password.</p></td></tr>
 <tr><th><label for="pass2">Repeat New Password</label></th><td><input type="password" name="pass2" id="pass2" class="regular-text" autocomplete="new-password"></td></tr>
 <tr><th>Sessions</th><td>{sessions} active session{sp}.</td></tr></table>
 {plugin_fields}
@@ -716,6 +721,7 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
         bio = esc_html(&app.user_meta(u.id, "description")),
         sp = if sessions == 1 { "" } else { "s" },
         button = if own { "Update Profile" } else { "Update User" },
+        current_pass = if own { "<tr><th><label for=\"current_pass\">Current Password</label></th><td><input type=\"password\" name=\"current_pass\" id=\"current_pass\" class=\"regular-text\" autocomplete=\"current-password\"><p class=\"description\">Needed to change your email address or password.</p></td></tr>" } else { "" },
         plugin_fields = format!(
             "{}{}",
             crate::fields::render_object(app, "user", "", u.id),

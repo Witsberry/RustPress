@@ -31,7 +31,7 @@ fn safe_method(m: &str) -> bool {
     matches!(m, "GET" | "HEAD" | "OPTIONS" | "TRACE")
 }
 
-fn host_of(url: &str) -> String {
+pub fn host_of(url: &str) -> String {
     url.split("://").nth(1).unwrap_or(url).split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase()
 }
 

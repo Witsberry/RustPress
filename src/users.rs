@@ -453,13 +453,19 @@ impl App {
             return Err("<strong>Error:</strong> The username and password fields are required.".into());
         }
         let user = if login.contains('@') { self.get_user_by("email", login) } else { self.get_user_by("login", login) };
+        // One message for an unknown account and a wrong password, and the same work for both
+        // (a password check against a stand-in hash), so neither the words nor the response
+        // time tell whether an account exists.
+        let wrong = || format!("<strong>Error:</strong> The username, email address or password is incorrect. <a href=\"{}\">Lost your password?</a>", util::esc_attr(&self.site_url("/rp-login?action=lostpassword")));
         let Some(user) = user else {
+            static STAND_IN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| hash_password(&util::random_token(24)));
+            let _ = check_password(password, &STAND_IN);
             hooks::do_action(self, "wp_login_failed", &[json!(login)]);
-            return Err(format!("<strong>Error:</strong> The username <strong>{}</strong> is not registered on this site.", util::esc_html(login)));
+            return Err(wrong());
         };
         if !check_password(password, &user.pass) {
             hooks::do_action(self, "wp_login_failed", &[json!(login)]);
-            return Err(format!("<strong>Error:</strong> The password you entered for the username <strong>{}</strong> is incorrect.", util::esc_html(&user.login)));
+            return Err(wrong());
         }
         // Upgrade old hashes to the current scheme on login, as WordPress does.
         if !user.pass.starts_with("$wp") {

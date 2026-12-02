@@ -1,3 +1,21 @@
+## What's new in 0.1.15
+
+**Images and files load faster on repeat visits.** Uploads and theme files are served with
+ETag and Last-Modified, so browsers and CDNs check back with a tiny 304 instead of downloading
+again. Uploads are cached for a week, other files for an hour. Byte ranges are supported, so
+videos seek and big downloads resume.
+
+**Signing in, tightened**
+- **Another site can't sign you in.** The login form refuses posts from other sites, which
+  blocks login CSRF (being signed into an attacker's account without noticing).
+- **Accounts can't be probed.** Login and lost-password give the same answer and take the same
+  time whether or not an account exists.
+- **Changing your own email or password asks for your current password.** A borrowed browser
+  or a stolen session can't take the account over. Administrators editing other users aren't
+  asked.
+- **Application passwords need https,** as in WordPress. On this computer (localhost, `.localhost`,
+  `.test`) they still work over http.
+
 ## What's new in 0.1.14
 
 **Plugin programs work where local connections are refused** (Hostinger's Node.js hosting refuses

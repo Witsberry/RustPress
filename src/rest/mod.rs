@@ -184,6 +184,34 @@ pub fn handle(app: &App, req: &Req) -> Resp {
     r
 }
 
+/// Application passwords travel in every request, so only over https, or to this computer
+/// (localhost and the .localhost/.test development names), where nothing crosses a network.
+fn secure_enough(app: &App, req: &Req) -> bool {
+    req.header("x-forwarded-proto") == "https" || app.home_url("/").starts_with("https://") || local_host(req.header("host"))
+}
+
+fn local_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    matches!(name, "localhost" | "127.0.0.1" | "::1") || name.ends_with(".localhost") || name.ends_with(".test")
+}
+
+#[cfg(test)]
+mod https_tests {
+    #[test]
+    fn app_passwords_only_local_without_https() {
+        for h in ["localhost", "localhost:8080", "127.0.0.1:3000", "[::1]:8080", "shop.localhost", "site.test:80"] {
+            assert!(super::local_host(h), "{h}");
+        }
+        for h in ["example.com", "localhost.example.com", "127.0.0.1.nip.io", "[2001:db8::1]", "test", ""] {
+            assert!(!super::local_host(h), "{h}");
+        }
+    }
+}
+
 fn handle_inner(app: &App, req: &Req) -> Resp {
     let route = if req.get.has("rest_route") { req.get.str("rest_route") } else { req.path.trim_start_matches("/rp-json").trim_start_matches("/wp-json").to_string() };
     let route = if route.is_empty() { "/".to_string() } else { route };
@@ -201,6 +229,10 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
         use base64::Engine;
         let decoded = base64::engine::general_purpose::STANDARD.decode(basic.trim()).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
         let (login, pass) = decoded.split_once(':').unwrap_or(("", ""));
+        if !secure_enough(app, req) {
+            // As WordPress: a password sent in the clear can be read on the way.
+            return to_resp(err(401, "application_passwords_disabled", "Application passwords need https. Serve the site over https (or use it from this computer)."));
+        }
         if let Some(wait) = crate::throttle::blocked("api", &req.remote, login) {
             return to_resp(err(429, "too_many_attempts", &crate::throttle::wait_message(wait)));
         }

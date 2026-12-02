@@ -41,6 +41,10 @@ Node.js host) and the steps. We confirm within 3 working days and publish an adv
 | Client address: `X-Forwarded-For` only from trusted proxies (loopback by default), rightmost hop | `src/server.rs`, `src/config.rs` |
 | Every admin form and action checks a nonce tied to the user and session; plugin admin calls pass an Origin/Fetch-metadata check | `src/admin/`, `src/csrf.rs` |
 | Signing out needs a nonce (a confirmation page otherwise) | `src/login.rs` (`logout`) |
+| The login form refuses posts from other sites (Fetch metadata, then Origin, then Referer), so no login CSRF | `src/login.rs` (`same_site`), test `login_form_refuses_other_sites` |
+| Login and lost-password answer the same, in the same time, whether or not an account exists | `src/users.rs` (`authenticate`), `src/login.rs` (`send_reset`) |
+| Changing your own email or password needs the current password | `src/admin/screens.rs` (`profile`) |
+| Application passwords only over https, or on this computer (localhost, `.localhost`, `.test`) | `src/rest/mod.rs` (`secure_enough`), test `app_passwords_only_local_without_https` |
 
 ### Who may do what
 
@@ -128,11 +132,3 @@ Known limits:
   and the approval are replaced.
 - Antigravity CLI's own web search can't be refused; with web access off the agent is only told
   not to use it.
-
-## Other known limits
-
-- Application passwords are accepted over plain http (WordPress refuses them without https). Use
-  https, which `rp serve` behind any proxy or the hosting panel provides.
-- The login and lost-password forms say when an account doesn't exist (as WordPress does).
-- Changing a profile's email or password doesn't ask for the current password.
-- The login form has no CSRF token (another site could sign a visitor into the attacker's account).
