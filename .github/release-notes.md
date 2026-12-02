@@ -1,84 +1,55 @@
-## What's new in 0.1.11
+## What's new in 0.1.12
 
-**Languages and right-to-left.**
-- Settings › General has a **Site Language**, and each user can pick their own admin language in
-  their profile.
-- **Arabic, Hebrew, Persian, Urdu** and other right-to-left languages flip the admin, sign-in and
-  site layout:
-  - the admin's own styles and plugins' and themes' stylesheets are mirrored (a plugin's own
-    `-rtl.css` is used when it has one);
-  - themes get `site.dir`, `is_rtl` and their `rtl.css`;
-  - the default theme and the Tailwind starter use direction-neutral CSS.
-- **Language packs:** any plugin or theme can ship `languages/<domain>-<locale>.json`.
-  - Domain `rustpress` translates the admin.
-  - A plugin's or theme's slug translates its own text: `__()` in templates and in the JS, PHP and
-    Python SDKs.
-  - A pack can be a plugin with no code (`"runtime": "none"`).
-- **Agents** can list languages, find the text still to translate (including admin text people saw
-  untranslated) and write packs.
+**Shared hosting, the easy way: a Node.js app.** Hosts with Node.js apps (Hostinger Business and
+Cloud, cPanel's "Setup Node.js App", Plesk) can now run RustPress at full speed, with AI agents,
+realtime and plugins kept running.
+- **Download and upload:** `rustpress-0.1.12-node-linux-x64.zip` (ARM: `-node-linux-arm64.zip`)
+  holds `server.js`, `package.json` and RustPress. Upload it as a Node.js app (framework Express,
+  entry `server.js`) and open the site. The site's data lives in `~/rustpress-site`, so a newer
+  zip keeps it.
+- **Or the installer:** `install.sh` now asks *Standard* or *Node.js app*.
+- **Or build it:** `rp node-setup --dir app` (or `--portable`).
+- Safe on shared servers: a random private port, a per-start secret RustPress requires (other
+  accounts get 403), one RustPress per site however many copies the host starts, and RustPress
+  stops with its launcher.
+- **Threads follow the host's process limit**, which fixes "can't spawn worker thread" on shared
+  hosts. `rp serve --port 3000` sets the port.
+- **PHP-only hosts:** `rp cgi-setup --php` runs RustPress through a small PHP bridge.
 
-**Database transactions for plugins.** `db.transaction([...])` runs several writes on a plugin's
-tables as one unit: all are saved or none.
-- **Guards:** each update can say how many rows it must change, which gives safe stock and booking
-  checks.
-- **Linked rows:** `"$0.id"` links rows created together, such as an order and its items.
-- **Tested on SQLite, PostgreSQL and MySQL:** eight buyers at once for the last item, and exactly
-  one gets it.
+**Installable app (PWA).** Settings › General › App: visitors add the site to their home screen,
+and pages they opened work offline. The core's own service worker never keeps the admin or
+signed-in pages; turned off, it removes itself from visitors' devices.
 
-**Plugin packages.**
-- **Install:** a `.package.zip` installs several plugins together. Each is checked first, and if
-  one step fails nothing changes. Active plugins are updated in place: their settings and data
-  stay, and they come back on in dependency order.
-- **Download:** the Plugins screen can download ticked plugins as one package.
-- **Grouping:** related plugins are listed together, add-ons under the plugin they need. A
-  `group` name in plugin.json does the same for plugins that don't require each other.
+**Plugins in an OS sandbox.** PHP, Python and Node plugins run with Landlock, seccomp and (with
+systemd `Delegate=yes`) cgroups: their own folder only, no other plugins' files or the site's
+settings, no network except through the core, no signals to the server, capped memory, processes
+and CPU. Site Health shows what this server enforces. Plugins also lost several ways to gain
+rights they weren't given, and admin addresses are clean (no `.php`).
 
-**Agents change installed themes and plugins safely.**
-- **They start from a copy of what's installed**, made automatically. Edits you make to the
-  installed code come into their copy. Files changed on both sides are flagged until merged
-  (`compare_installed`, `take_installed_file`).
-- **Settings, credentials, data files and dependencies never reach the agent's copy**, and are
-  kept when it's installed.
-- **AI › Workspace** lists the agents' projects, with Delete, Start over from installed and Clear
-  workspace.
+**The admin is kept from public-page scripts.** A plugin's or theme's script on a public page
+can no longer load admin pages to act as a signed-in owner: admin addresses answer only real
+page visits and the admin's own scripts. Service workers other than the core's are refused, and
+comments from the public form are always HTML-filtered.
 
-**Plugins can be split into files.** Sandboxed JavaScript plugins can `require('./lib/orders.js')`
-and JSON files; only what the entry uses is loaded, so calls cost the same. Agents keep files
-small and mapped in `AGENTS.md`, read long files in parts, and Claude Code agents get much larger
-tool results (the old 50 KB ceiling is gone).
+**AI agents**
+- **A real browser** (AI › Browser): agents open pages, click and check their work, behind a
+  network guard.
+- **Code tools:** a project map, search with line numbers, and exact in-place edits.
+- **Auto models:** light, standard or heavy per message, stepping up when the work needs it.
+- **Prompt-injection defences:** a fetched page or file can't make an agent send site data
+  elsewhere, and options the owner clicks no longer count as the owner's own words.
+- Shorter instructions, skills loaded on demand.
 
-**Themes**
-- **Archive templates** get the term, taxonomy, post type or author as data
-  ([#6](https://github.com/Witsberry/RustPress/issues/6)).
-- **Plugin data in lists:** plugins add fields to listed posts (`post.data.price`) through
-  `rp_post_data`, with one call for the whole list.
-- **Templates** can use `|urlencode` and the other standard Jinja filters.
+**Faster API under load.** SQLite no longer serializes concurrent requests: REST reads went
+from about 1,200 to 6,300 requests per second at 64 connections.
 
-**Faster pages** ([#7](https://github.com/Witsberry/RustPress/issues/7))
-- **Theme options:** the posts, pages and images they point at load in one query.
-- **Post lists:** their categories, tags and other terms load in one query.
-- **Sidebar:** the built-in sidebar is only built when the theme shows it.
-- **Result:** on a shop theme, a privacy page went from 21 to 14 queries and a brand archive from
-  48 to 33.
+**Theme previews** load child themes' parent styles, fonts, module scripts and public REST
+calls. The preview can't open pop-ups, and in current browsers it can't navigate to other sites.
 
-**Agents are held to faster, safer data work:**
-- no query or plugin call per item;
-- bounded loops, and nothing quadratic over growing data;
-- transactions for writes that must agree.
-
-**Fixes**
-- Chat: a reply no longer shows twice while the chat is open.
-- A plugin's filter and action on the same hook no longer run its callbacks twice.
-
-**Security.** Independent reviews of all this work found and fixed:
-- agents could read another plugin's credential and data files through workspace copies;
-- an install could lose a plugin's settings if a step failed;
-- the admin translator could have rewritten text being edited, or fragments returned by plugin
-  AJAX calls;
-- a plugin's language pack could relabel the admin.
-
-0.1.10 made pages with plugins much faster. See the
-[0.1.10 release](https://github.com/Witsberry/RustPress/releases/tag/v0.1.10).
+**Security.** Two independent reviews of this release found and fixed: plugins started with the
+site running outside the sandbox, a network-rule bypass through SCTP and MPTCP sockets, plugin
+programs run unsandboxed while probing interpreters, shared PHP code caches between plugins, and
+the issues above. All Linux builds are fully static (no glibc version needed).
 
 ## Download
 
@@ -89,6 +60,8 @@ tool results (the old 50 KB ceiling is gone).
 | macOS, Apple Silicon | `rustpress-…-macos-arm64.tar.gz` |
 | macOS, Intel | `rustpress-…-macos-x64.tar.gz` |
 | Windows 10/11, Server | `rustpress-…-windows-x64.zip` |
+| Node.js app (Hostinger, cPanel, Plesk), Intel/AMD | `rustpress-…-node-linux-x64.zip` |
+| Node.js app, ARM | `rustpress-…-node-linux-arm64.zip` |
 
 `SHA256SUMS.txt` has the checksums.
 
