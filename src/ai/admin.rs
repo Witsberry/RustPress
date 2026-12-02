@@ -558,23 +558,6 @@ pub fn agents_screen(s: &Screen) -> Resp {
     let agents = ai::agents(app);
     let mut body = format!("<h1>AI agents</h1><p style=\"max-width:760px\">Connect a model provider, then create agents. Agents build in their own workspace and ask before changing your live site. <a href=\"{}\">Open chat</a></p>{msg}", esc_attr(&s.url("ai")));
 
-    // Detected command-line agents.
-    let clis = ai::detect_clis();
-    for (cli_name, kind, note) in [("Claude Code", "claude-cli", ""), ("Antigravity CLI", "antigravity-cli", "")] {
-        if let Some((_, path)) = clis.iter().find(|(n, _)| *n == cli_name) {
-            if !providers.iter().any(|p| p.kind == kind) {
-                body.push_str(&format!(
-                    "<div class=\"notice notice-info\"><p><b>{cli_name} is installed on this server</b> ({}). Use it without an API key — it runs with its own login{note}.</p><form method=\"post\" style=\"margin:0 0 8px\">{nonce}<input type=\"hidden\" name=\"do\" value=\"add_cli\"><input type=\"hidden\" name=\"kind\" value=\"{kind}\"><input type=\"hidden\" name=\"command\" value=\"{}\"><button class=\"button button-primary\">Use {cli_name}</button></form></div>",
-                    esc_html(path),
-                    esc_attr(path)
-                ));
-            }
-        }
-    }
-    if clis.iter().any(|(n, _)| *n == "Ollama") && !providers.iter().any(|p| p.kind == "compatible") {
-        body.push_str("<div class=\"notice notice-info\"><p><b>Ollama is installed</b> — add an “OpenAI-compatible” provider with URL <code>http://127.0.0.1:11434/v1</code> and your model name (e.g. <code>qwen3</code>) to run fully local models.</p></div>");
-    }
-
     // Providers.
     body.push_str("<h2>Providers</h2>");
     if providers.is_empty() {
@@ -595,17 +578,43 @@ pub fn agents_screen(s: &Screen) -> Resp {
         }
         body.push_str("</div>");
     }
-    let kinds: String = PROVIDER_KINDS.iter().map(|(k, l)| format!("<option value=\"{k}\">{}</option>", esc_html(l))).collect();
+    // Two ways to connect a model, side by side: a command-line agent signed in on this server
+    // (no API key), or an API key. Each command-line agent says whether it was found.
+    let clis = ai::detect_clis();
+    let mut cli_rows = String::new();
+    for (cli_name, kind, install) in [
+        ("Claude Code", "claude-cli", "Install over SSH as this site's user (<code>curl -fsSL https://claude.ai/install.sh | bash</code>), then run <code>claude</code> once to sign in with your Claude plan."),
+        ("Antigravity CLI", "antigravity-cli", "Google's agent (replaces Gemini CLI). Install it over SSH as this site's user, then run <code>agy</code> once to sign in with your Google account."),
+    ] {
+        let found = clis.iter().find(|(n, _)| *n == cli_name).map(|(_, p)| p.clone());
+        let added = providers.iter().any(|p| p.kind == kind);
+        let state = match (&found, added) {
+            (_, true) => "<span class=\"chip\">Added</span>".to_string(),
+            (Some(path), false) => format!("<span class=\"chip\" style=\"background:#edfaef;color:#00a32a\">Found</span> <code style=\"font-size:11px;word-break:break-all\">{}</code><form method=\"post\" style=\"margin:6px 0 0\">{nonce}<input type=\"hidden\" name=\"do\" value=\"add_cli\"><input type=\"hidden\" name=\"kind\" value=\"{kind}\"><input type=\"hidden\" name=\"command\" value=\"{}\"><button class=\"button button-primary\">Use {cli_name}</button></form>", esc_html(path), esc_attr(path)),
+            (None, false) => format!("<span class=\"chip\">Not found</span><br><small style=\"color:#646970\">{install} Installed somewhere else? <a href=\"#rp-add\" data-kind=\"{kind}\">Add it with its path</a>.</small>"),
+        };
+        cli_rows.push_str(&format!("<li style=\"margin:0 0 12px\"><b>{cli_name}</b> {state}</li>"));
+    }
+    let ollama = if clis.iter().any(|(n, _)| *n == "Ollama") { " Ollama is installed here: use <code>http://127.0.0.1:11434/v1</code> for fully local models." } else { "" };
+    let api_rows: String = [("anthropic", "Claude (Anthropic)"), ("openai", "OpenAI"), ("gemini", "Google Gemini"), ("compatible", "OpenAI-compatible: OpenRouter, Groq, Ollama, LM Studio…")]
+        .iter()
+        .map(|(k, l)| format!("<li style=\"margin:0 0 8px\"><a href=\"#rp-add\" data-kind=\"{k}\">{}</a>{}</li>", esc_html(l), if providers.iter().any(|p| p.kind == *k) { " <span class=\"chip\">Added</span>" } else { "" }))
+        .collect();
+    body.push_str(&format!(
+        "<h2>Connect a model</h2><div class=\"cards\" style=\"grid-template-columns:repeat(auto-fit,minmax(300px,1fr));max-width:900px\"><div class=\"card\"><h3>Command-line agent</h3><p>No API key: a program on this server signed in with your own plan or account. It runs with RustPress's tools only.</p><ul style=\"margin:8px 0 0;padding:0;list-style:none\">{cli_rows}</ul></div><div class=\"card\"><h3>API key</h3><p>Pay per use with a key from the provider. Works on any host.{ollama}</p><ul style=\"margin:8px 0 0;padding:0;list-style:none\">{api_rows}</ul></div></div>"
+    ));
+    let group = |cli: bool| -> String { PROVIDER_KINDS.iter().filter(|(k, _)| ai::is_cli(k) == cli).map(|(k, l)| format!("<option value=\"{k}\">{}</option>", esc_html(l))).collect() };
+    let kinds = format!("<optgroup label=\"API key\">{}</optgroup><optgroup label=\"Command-line agent (no API key)\">{}</optgroup>", group(false), group(true));
     let defaults = json!(PROVIDER_KINDS.iter().map(|(k, _)| (k.to_string(), json!({"models": ai::default_models(k).join(", "), "url": ai::default_base_url(k)}))).collect::<serde_json::Map<String, Value>>());
     body.push_str(&format!(
-        r#"<details class="panel"{open}><summary style="cursor:pointer;font-weight:600;font-size:15px">Add a provider</summary><form method="post" style="margin-top:14px">{nonce}<input type="hidden" name="do" value="add_provider">
+        r#"<details class="panel" id="rp-add" style="scroll-margin-top:48px"{open}><summary style="cursor:pointer;font-weight:600;font-size:15px">Add a provider</summary><form method="post" style="margin-top:14px">{nonce}<input type="hidden" name="do" value="add_provider">
 <div class="grid2"><label class="f"><span>Type</span><select name="kind" id="rp-kind">{kinds}</select></label><label class="f"><span>Name <small>(optional)</small></span><input type="text" name="name" placeholder="e.g. Claude"></label></div>
 <label class="f" id="rp-key-row"><span>API key</span><input type="password" name="api_key" autocomplete="off" placeholder="Paste your key — it's stored encrypted and never shown again"></label>
 <label class="f" id="rp-url-row"><span>Base URL</span><input type="text" name="base_url" id="rp-url" placeholder=""></label>
-<label class="f" id="rp-cmd-row" hidden><span>Command path <small>(optional)</small></span><input type="text" name="command" placeholder="claude"></label>
+<label class="f" id="rp-cmd-row" hidden><span>Command path <small>(optional)</small></span><input type="text" name="command" placeholder="full path, e.g. ~/.local/bin/claude"></label>
 <label class="f"><span>Models</span><input type="text" name="models" id="rp-models"><small style="color:#646970">Comma-separated. The first one is the default.</small></label>
 <button class="button button-primary">Add provider</button></form></details>
-<script>(function(){{const d={defaults};const k=document.getElementById('rp-kind');function f(){{const v=k.value;document.getElementById('rp-models').value=d[v].models;document.getElementById('rp-url').placeholder=d[v].url||'';document.getElementById('rp-url-row').hidden=!(v==='compatible'||v==='openai'||v==='anthropic'||v==='gemini');document.getElementById('rp-key-row').hidden=v.endsWith('-cli');document.getElementById('rp-cmd-row').hidden=!v.endsWith('-cli');}}k.onchange=f;f();}})();</script>"#,
+<script>(function(){{const d={defaults};const k=document.getElementById('rp-kind');function f(){{const v=k.value;document.getElementById('rp-models').value=d[v].models;document.getElementById('rp-url').placeholder=d[v].url||'';document.getElementById('rp-url-row').hidden=!(v==='compatible'||v==='openai'||v==='anthropic'||v==='gemini');document.getElementById('rp-key-row').hidden=v.endsWith('-cli');document.getElementById('rp-cmd-row').hidden=!v.endsWith('-cli');}}k.onchange=f;f();document.querySelectorAll('a[data-kind]').forEach(a=>a.addEventListener('click',e=>{{e.preventDefault();k.value=a.dataset.kind;f();const p=document.getElementById('rp-add');p.open=true;p.scrollIntoView({{behavior:'smooth',block:'start'}});}}));}})();</script>"#,
         open = if providers.is_empty() { " open" } else { "" },
         defaults = defaults.to_string().replace("</", "<\\/"),
     ));

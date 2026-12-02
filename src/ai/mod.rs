@@ -36,7 +36,7 @@ pub mod workspace;
 use crate::app::{App, AppRef};
 use base64::Engine;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 static APP: OnceLock<AppRef> = OnceLock::new();
@@ -557,6 +557,36 @@ pub fn start_error(bin: &str, e: &std::io::Error) -> String {
     format!("Could not run {bin}: the file is there, but a library or loader it needs is missing on this server ({e}).")
 }
 
+/// `<root>/<…>/<version>/bin` folders, `depth` levels below root, the highest version first.
+fn versioned_bins(root: &Path, depth: usize) -> Vec<PathBuf> {
+    let mut level = vec![root.to_path_buf()];
+    for _ in 0..depth {
+        level = level.iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path())).filter(|p| p.is_dir()).collect();
+    }
+    let ver = |p: &PathBuf| -> Vec<u64> { p.file_name().map(|n| n.to_string_lossy().trim_start_matches('v').split('.').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default() };
+    level.sort_by_key(|p| std::cmp::Reverse(ver(p)));
+    level.into_iter().map(|p| p.join("bin")).filter(|p| p.is_dir()).collect()
+}
+
+/// PATH for running a command-line agent: its own folder and Node.js's in front, so a program
+/// installed with npm (`#!/usr/bin/env node`) starts even where the server's PATH is bare.
+pub fn cli_path(program: &str) -> std::ffi::OsString {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(d) = Path::new(program).parent() {
+        dirs.push(d.to_path_buf());
+    }
+    if let Some(n) = which("node") {
+        dirs.extend(Path::new(&n).parent().map(Path::to_path_buf));
+    }
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    if std::env::var_os("PATH").is_none_or(|p| p.is_empty()) {
+        dirs.extend(["/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    }
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|d| !d.as_os_str().is_empty() && seen.insert(d.clone()));
+    std::env::join_paths(dirs).unwrap_or_default()
+}
+
 pub fn which(bin: &str) -> Option<String> {
     // The Node.js app passes the node it runs on (hosts often start apps with a bare PATH).
     if bin == "node" {
@@ -584,11 +614,14 @@ pub fn which(bin: &str) -> Option<String> {
         }
     }
     for h in homes() {
-        dirs.push(h.join("bin"));
-        dirs.push(h.join(".local/bin"));
-        dirs.push(h.join(".claude/local"));
-        dirs.push(h.join(".npm-global/bin"));
-        dirs.push(h.join("AppData/Roaming/npm"));
+        for d in ["bin", ".local/bin", ".claude/local", ".npm-global/bin", ".npm-packages/bin", ".volta/bin", ".bun/bin", ".local/share/pnpm", ".yarn/bin", ".config/yarn/global/node_modules/.bin", "AppData/Roaming/npm"] {
+            dirs.push(h.join(d));
+        }
+        // Node.js version managers and panels keep `npm install -g` programs per Node.js version:
+        // nvm (~/.nvm/versions/node/v22.1.0/bin), CloudLinux/cPanel "Setup Node.js App"
+        // (~/nodevenv/<app>/<version>/bin). Newest version first.
+        dirs.extend(versioned_bins(&h.join(".nvm/versions/node"), 1));
+        dirs.extend(versioned_bins(&h.join("nodevenv"), 2));
     }
     // Windows programs carry an extension (claude.cmd, php.exe).
     let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
@@ -630,5 +663,25 @@ mod preset_tests {
         for p in super::presets() {
             assert!(!p.1.contains('—') && !p.2.contains('—'), "{}", p.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod which_tests {
+    #[test]
+    fn newest_version_bins_first() {
+        let root = std::env::temp_dir().join(format!("rp-vbins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for v in ["v9.11.2", "v22.1.0", "v18.20.4"] {
+            std::fs::create_dir_all(root.join("nvm").join(v).join("bin")).unwrap();
+        }
+        for (app, v) in [("site", "18"), ("site", "22"), ("other", "20")] {
+            std::fs::create_dir_all(root.join("venv").join(app).join(v).join("bin")).unwrap();
+        }
+        let names = |d: usize, sub: &str| super::versioned_bins(&root.join(sub), d).iter().map(|p| p.parent().unwrap().file_name().unwrap().to_string_lossy().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(1, "nvm"), ["v22.1.0", "v18.20.4", "v9.11.2"]);
+        assert_eq!(names(2, "venv"), ["22", "20", "18"]);
+        assert!(super::versioned_bins(&root.join("missing"), 1).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

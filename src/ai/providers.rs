@@ -624,6 +624,7 @@ pub fn test(p: &Provider, model: &str) -> Result<String, String> {
         let name = crate::ai::cli_bin(&p.kind).0;
         let bin = crate::ai::cli_program(&p.command, name).ok_or(format!("The `{name}` command was not found on this server. Set the full path that `which {name}` prints over SSH."))?;
         let mut c = std::process::Command::new(&bin);
+        c.env("PATH", crate::ai::cli_path(&bin));
         if let Some(h) = crate::ai::home_of(&bin) {
             c.env("HOME", h);
         }

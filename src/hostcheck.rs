@@ -153,7 +153,7 @@ fn unix_between_processes(dir: &std::path::Path) -> Result<(), String> {
 }
 
 fn version(bin: &str, arg: &str) -> Option<String> {
-    let o = std::process::Command::new(bin).arg(arg).stdin(std::process::Stdio::null()).output().ok()?;
+    let o = std::process::Command::new(bin).arg(arg).env("PATH", crate::ai::cli_path(bin)).stdin(std::process::Stdio::null()).output().ok()?;
     let text = if o.stdout.is_empty() { o.stderr } else { o.stdout };
     String::from_utf8_lossy(&text).lines().next().map(|l| l.trim().to_string()).filter(|l| !l.is_empty())
 }

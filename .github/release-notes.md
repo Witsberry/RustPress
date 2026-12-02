@@ -21,6 +21,11 @@ allows its own tools only and refuses the shell and files outside a private empt
 `gemini-4-hydrogen-low`, `-medium`, `-high`, `-xhigh`, with auto mode picking among them.
 Existing Gemini CLI providers keep working.
 
+**AI › Agents shows both ways to connect a model** side by side: a command-line agent signed in
+on the server (no API key; each one says Found, Added or Not found, with how to install it) or an
+API key. Command-line agents are also found where npm puts them on Node.js hosts (nvm, cPanel's
+`~/nodevenv`, Volta, Bun, pnpm, `~/.npm-global`), and start even when the server's PATH is bare.
+
 **Cache servers found for you.** Settings › Speed lists the Redis, Valkey and Memcached servers
 on this machine (their usual sockets, in the system or your home folder, and local ports) with
 their version, or says when one is installed but not running; "Use this" fills in the address.

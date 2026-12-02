@@ -1881,6 +1881,7 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
+    cmd.env("PATH", ai::cli_path(&bin));
     // The CLI keeps its sign-in in the home folder it is installed under (Node.js hosts may set
     // HOME to the site's folder instead, or not at all).
     if let Some(h) = ai::home_of(&bin).or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).is_none().then(ai::home).flatten()) {
