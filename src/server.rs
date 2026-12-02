@@ -522,39 +522,119 @@ impl axum::serve::Listener for UnixListener {
     }
 }
 
-/// `rp serve --listen unix:/path/to.sock`: the site on a Unix socket only this account can open.
+/// `rp serve --listen unix:/path/to.sock`: the site on a Unix socket only this account can open
+/// (the Node.js app's launcher). Updates hand the socket to the new program like `serve` does.
 #[cfg(unix)]
 async fn serve_unix(app: AppRef, router: axum::Router, path: &std::path::Path) -> std::io::Result<()> {
     use axum::serve::ListenerExt;
+    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::PermissionsExt;
-    // A socket left by an earlier run: remove it (only a socket, never another file).
-    if std::fs::symlink_metadata(path).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type())) {
-        let _ = std::fs::remove_file(path);
-    }
-    let listener = tokio::net::UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    let inherited = std::env::var(LISTEN_FD).ok().and_then(|f| f.parse::<i32>().ok());
+    std::env::remove_var(LISTEN_FD);
+    let resumed = inherited.is_some();
+    let listener = match inherited {
+        Some(fd) => {
+            // SAFETY: the fd was passed on purpose by the previous process and is not used elsewhere.
+            let l = unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd) };
+            l.set_nonblocking(true)?;
+            tokio::net::UnixListener::from_std(l)?
+        }
+        None => {
+            // A socket left by an earlier run: remove it (only a socket, never another file).
+            if std::fs::symlink_metadata(path).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type())) {
+                let _ = std::fs::remove_file(path);
+            }
+            let l = tokio::net::UnixListener::bind(path)?;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+            l
+        }
+    };
+    let raw_fd = listener.as_raw_fd();
     crate::update::set_switch_wait(&app.cfg.root, "");
     if !app.is_installed() {
         let key = crate::admin::setup_key(&app);
         eprintln!("Not installed yet: open /rp-admin/install?key={key} on the site to set it up (setup key: {key}).");
     }
-    eprintln!("{} {} listening on unix:{}", crate::app::PRODUCT, crate::app::VERSION, path.display());
+    eprintln!("{} {} {} unix:{}", crate::app::PRODUCT, crate::app::VERSION, if resumed { "took over" } else { "listening on" }, path.display());
     eprintln!("Database: {}", app.db.description);
     for slug in app.plugins.active_list_slugs() {
         app.plugins.keep_warm(&slug);
     }
+    follow_plugin_changes(&app);
     let pid_file = crate::update::pid_file(&app.cfg.root);
     let _ = std::fs::write(&pid_file, std::process::id().to_string());
+    let keep_fd = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(-1));
+    let keep = keep_fd.clone();
+    let shutdown_app = app.clone();
     let listener = UnixListener(listener).tap_io(|_| {});
     let r = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(async {
-            // An update or a stop: finish what is in flight and exit (the launcher starts the new one).
-            let _ = stop_signal().await;
+        .with_graceful_shutdown(async move {
+            if stop_signal().await {
+                if let Some(fd) = prepare_handover(&shutdown_app, raw_fd).await {
+                    keep.store(fd, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                }
+            }
+            eprintln!("Stopping…");
+            shutdown_app.plugins.stop_all();
         })
         .await;
+    let fd = keep_fd.load(std::sync::atomic::Ordering::SeqCst);
+    if fd >= 0 {
+        // The new program keeps the same socket file and process (the launcher sees no change).
+        exec_handover(&app, fd);
+    }
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(&pid_file);
     r
+}
+
+/// Plugins turned on or off by another process (`rp plugin activate` on the server): follow.
+fn follow_plugin_changes(app: &AppRef) {
+    let app = app.clone();
+    tokio::spawn(async move {
+        let mut seen = crate::cgi::state_time(&app);
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let now = crate::cgi::state_time(&app);
+            if now != seen {
+                seen = now;
+                let a = app.clone();
+                let _ = tokio::task::spawn_blocking(move || a.plugins.sync_active(&a)).await;
+            }
+        }
+    });
+}
+
+/// An update or restart: keep serving while agent runs and an import finish (at most 10
+/// minutes), then keep a copy of the listening socket for the new program (new connections wait
+/// in the kernel's queue meanwhile) and give in-flight requests 30 seconds. None if it can't.
+#[cfg(unix)]
+async fn prepare_handover(app: &AppRef, raw_fd: i32) -> Option<i32> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    let mut told = false;
+    while (crate::ai::agent::running_count() > 0 || crate::importer::running()) && std::time::Instant::now() < deadline {
+        let why = format!("waiting for {} AI agent run(s){} to finish (at most 10 minutes)", crate::ai::agent::running_count(), if crate::importer::running() { " and an import" } else { "" });
+        if !told {
+            eprintln!("Switching over once {} agent run(s){} finish…", crate::ai::agent::running_count(), if crate::importer::running() { " and the running import" } else { "" });
+            told = true;
+        }
+        // `rp update` and the Updates screen show why the switch hasn't happened yet.
+        crate::update::set_switch_wait(&app.cfg.root, &why);
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    let fd = unsafe { libc::dup(raw_fd) };
+    if fd < 0 {
+        return None;
+    }
+    crate::update::set_switch_wait(&app.cfg.root, "switching now");
+    eprintln!("Handing over to the new version…");
+    let a = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        exec_handover(&a, fd);
+    });
+    Some(fd)
 }
 
 pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result<()> {
@@ -601,22 +681,7 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
     for slug in app.plugins.active_list_slugs() {
         app.plugins.keep_warm(&slug);
     }
-    // Plugins turned on or off by another process (`rp plugin activate` on the server): follow.
-    {
-        let app = app.clone();
-        tokio::spawn(async move {
-            let mut seen = crate::cgi::state_time(&app);
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                let now = crate::cgi::state_time(&app);
-                if now != seen {
-                    seen = now;
-                    let a = app.clone();
-                    let _ = tokio::task::spawn_blocking(move || a.plugins.sync_active(&a)).await;
-                }
-            }
-        });
-    }
+    follow_plugin_changes(&app);
     let pid_file = crate::update::pid_file(&app.cfg.root);
     let _ = std::fs::write(&pid_file, std::process::id().to_string());
     #[cfg(unix)]
@@ -632,32 +697,8 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
             let handover = stop_signal().await;
             #[cfg(unix)]
             if handover {
-                // Keep serving while agents finish their runs and an import finishes (at most 10 minutes).
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
-                let mut told = false;
-                while (crate::ai::agent::running_count() > 0 || crate::importer::running()) && std::time::Instant::now() < deadline {
-                    let why = format!("waiting for {} AI agent run(s){} to finish (at most 10 minutes)", crate::ai::agent::running_count(), if crate::importer::running() { " and an import" } else { "" });
-                    if !told {
-                        eprintln!("Switching over once {} agent run(s){} finish…", crate::ai::agent::running_count(), if crate::importer::running() { " and the running import" } else { "" });
-                        told = true;
-                    }
-                    // `rp update` and the Updates screen show why the switch hasn't happened yet.
-                    crate::update::set_switch_wait(&shutdown_app.cfg.root, &why);
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                }
-                // A copy of the socket outlives the server: while the next version starts, new
-                // connections wait in the kernel's queue instead of being refused.
-                let fd = unsafe { libc::dup(raw_fd) };
-                if fd >= 0 {
+                if let Some(fd) = prepare_handover(&shutdown_app, raw_fd).await {
                     keep.store(fd, std::sync::atomic::Ordering::SeqCst);
-                    crate::update::set_switch_wait(&shutdown_app.cfg.root, "switching now");
-                    eprintln!("Handing over to the new version…");
-                    // In-flight requests get 30 seconds to finish, then the switch happens anyway.
-                    let app = shutdown_app.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_secs(30));
-                        exec_handover(&app, fd);
-                    });
                     return;
                 }
             }

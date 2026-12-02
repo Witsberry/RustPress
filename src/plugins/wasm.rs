@@ -84,9 +84,56 @@ fn compile_cached(engine: &Engine, bytes: &[u8]) -> Result<Module, String> {
     Ok(m)
 }
 
+fn compile_pool_ok() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| {
+        if crate::threads::headroom().is_some_and(|n| n < 64) {
+            return false;
+        }
+        let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 4);
+        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("rp-wasm-compile-{i}")).build_global().is_ok()
+    })
+}
+
+/// Whether this process may reserve address space the way wasmtime does by default (several
+/// instances of 4 GiB each, never touched).
+fn large_reservations_ok() -> bool {
+    #[cfg(unix)]
+    {
+        let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        if unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut l) } == 0 && l.rlim_cur != libc::RLIM_INFINITY {
+            return false;
+        }
+        // Limits not shown as rlimits (CloudLinux LVE): try 32 GiB of reserved, inaccessible space.
+        let len: usize = 32 << 30;
+        let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_NONE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE, -1, 0) };
+        if p == libc::MAP_FAILED {
+            return false;
+        }
+        unsafe { libc::munmap(p, len) };
+        true
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 pub fn engine() -> Engine {
     let mut c = Config::new();
     c.epoch_interruption(true);
+    // Compiling uses rayon's global pool, which by default starts a thread per CPU and panics
+    // when it can't (shared hosts cap an account's threads: "The global thread pool has not been
+    // initialized"). Start a small pool ourselves; if even that can't start, compile on the
+    // calling thread.
+    if !compile_pool_ok() {
+        c.parallel_compilation(false);
+    }
+    // By default each instance reserves 4 GiB of address space; hosts that cap virtual memory
+    // (CloudLinux LVE, RLIMIT_AS) refuse that. There, memories grow in place with bounds checks.
+    if !large_reservations_ok() {
+        c.memory_reservation(0).memory_guard_size(64 << 10).memory_reservation_for_growth(1 << 20).memory_may_move(true);
+    }
     let engine = Engine::new(&c).expect("wasmtime engine");
     // The clock every call's deadline is measured in.
     let ticker = engine.weak();

@@ -1601,7 +1601,7 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
         "codex-cli" => ("codex", "Codex CLI"),
         _ => ("claude", "Claude Code"),
     };
-    let bin = if p.command.trim().is_empty() { ai::which(bin_name).ok_or(format!("The `{bin_name}` command was not found on this server. Install {label} and log in, or set its path on the provider."))? } else { p.command.trim().to_string() };
+    let bin = ai::cli_program(&p.command, bin_name).ok_or(format!("The `{bin_name}` command was not found on this server. Install {label} and log in, or set its path on the provider."))?;
     let auto = pick.tier.is_some();
     let used = if pick.model.is_empty() { label.to_string() } else { format!("{label} · {}", pick.model) };
     let conv = load(app, id).ok_or("No such conversation.")?;
@@ -1716,9 +1716,15 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
+    // The CLI keeps its sign-in in the home folder; some hosts start the site without HOME.
+    if std::env::var_os("HOME").is_none_or(|h| h.is_empty()) {
+        if let Some(h) = ai::home() {
+            cmd.env("HOME", h);
+        }
+    }
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     set_activity(app, id, &format!("Starting {label}…"));
-    let mut child = cmd.spawn().map_err(|e| format!("Could not start {bin}: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| ai::start_error(&bin, &e))?;
     let stdout = child.stdout.take().unwrap();
     let mut stderr_pipe = child.stderr.take();
     let stderr_h = std::thread::spawn(move || {

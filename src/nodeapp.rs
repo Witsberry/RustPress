@@ -110,7 +110,15 @@ async function start() {
   writeState({ pid: process.pid });
   const secret = crypto.randomBytes(24).toString('hex');
   const env = Object.assign({}, process.env, { RP_PROXY_SECRET: secret, RP_EXIT_WITH_PARENT: '1' });
-  delete env.PORT; // RustPress listens on the private port, not the host's
+  delete env.PORT; // RustPress listens on its private socket, not the host's port
+  // Tools RustPress runs (Claude Code installed with npm is a `node` script) need this Node and the
+  // account's own program folders on the PATH; hosts often start apps with a bare PATH.
+  env.RP_NODE = process.execPath; // Node plugins and tools run with this node
+  const home = env.HOME || require('os').homedir();
+  if (!env.HOME) env.HOME = home;
+  const extra = [path.dirname(process.execPath), path.join(home, '.local', 'bin'), path.join(home, '.npm-global', 'bin'), path.join(home, 'bin')];
+  const have = (env.PATH || '').split(path.delimiter).filter(Boolean);
+  env.PATH = have.concat(extra.filter((d) => !have.includes(d))).join(path.delimiter);
   log(`starting ${RP} on ${SOCK} (site ${ROOT})`);
   const c = child = spawn(RP, ['serve', '--root', ROOT, '--listen', 'unix:' + SOCK], { env, stdio: ['ignore', 'inherit', 'pipe'] });
   // The program couldn't be started at all (missing, not executable, wrong processor…).

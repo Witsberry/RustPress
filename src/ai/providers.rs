@@ -626,8 +626,11 @@ pub fn test(p: &Provider, model: &str) -> Result<String, String> {
             "codex-cli" => "codex",
             _ => "claude",
         };
-        let bin = if p.command.is_empty() { crate::ai::which(name).ok_or(format!("The `{name}` command was not found on this server."))? } else { p.command.clone() };
-        let out = std::process::Command::new(&bin).arg("--version").output().map_err(|e| format!("Could not run {bin}: {e}"))?;
+        let bin = crate::ai::cli_program(&p.command, name).ok_or(format!("The `{name}` command was not found on this server. Set the full path that `which {name}` prints over SSH."))?;
+        let out = std::process::Command::new(&bin).arg("--version").output().map_err(|e| crate::ai::start_error(&bin, &e))?;
+        if !out.status.success() {
+            return Err(format!("{bin} --version failed: {}", String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect::<String>()));
+        }
         return Ok(format!("Found {}", String::from_utf8_lossy(&out.stdout).trim()));
     }
     let r = chat(p, model, "", "Reply with the single word: ready", &[json!({"role": "user", "text": "Are you there?"})], &[], &mut |_, _| {})?;

@@ -1,6 +1,6 @@
 [package]
 name = "rustpress"
-version = "0.1.12"
+version = "0.1.13"
 edition = "2021"
 description = "RustPress: fast, AI-native publishing in Rust, with WASM and any-language (HTTP / stdio) plugins"
 license = "GPL-2.0-or-later"
@@ -28,6 +28,7 @@ rand = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 parking_lot = "0.12"
+rayon = "1"
 wasmtime = { version = "36", default-features = false, features = ["cranelift", "runtime", "std", "wat", "parallel-compilation"] }
 ureq = { version = "2", features = ["json"] }
 form_urlencoded = "1"

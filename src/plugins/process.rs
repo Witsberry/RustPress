@@ -242,9 +242,22 @@ pub struct StdioPlugin {
     sandbox: Option<std::sync::Arc<super::sandbox::Prepared>>,
 }
 
+/// A bare program name (`node`, `python3`) as a full path when this process's PATH lacks it but
+/// it is installed where hosts put it (Node.js apps often start with a bare PATH).
+fn resolve_program(args: &mut [String]) {
+    if let Some(first) = args.first_mut() {
+        if !first.contains('/') && !first.contains('\\') {
+            if let Some(p) = crate::ai::which(first) {
+                *first = p;
+            }
+        }
+    }
+}
+
 impl StdioPlugin {
     pub fn new(info: &PluginInfo, sdk: &Path, timeout: u64) -> Result<StdioPlugin, String> {
         let mut command = command_for(info, sdk)?;
+        resolve_program(&mut command);
         let sandbox = sandboxed(info, sdk, &mut command, None)?;
         Ok(StdioPlugin { info: info.clone(), command, sdk: sdk.to_path_buf(), timeout: Duration::from_secs(timeout.max(1)), sandbox })
     }
@@ -396,6 +409,7 @@ impl HttpPlugin {
 
     fn launch_on(&self, args: &[String], dir: &Path, env: &[(String, String)], port: u16) -> Result<(), String> {
         let mut args = args.to_vec();
+        resolve_program(&mut args);
         let sandbox = match &self.info {
             Some((info, sdk)) => sandboxed(info, sdk, &mut args, Some(port))?,
             None => None,

@@ -1,55 +1,31 @@
-## What's new in 0.1.12
+## What's new in 0.1.13
 
-**Shared hosting, the easy way: a Node.js app.** Hosts with Node.js apps (Hostinger Business and
-Cloud, cPanel's "Setup Node.js App", Plesk) can now run RustPress at full speed, with AI agents,
-realtime and plugins kept running.
-- **Download and upload:** `rustpress-0.1.12-node-linux-x64.zip` (ARM: `-node-linux-arm64.zip`)
-  holds `server.js`, `package.json` and RustPress. Upload it as a Node.js app (framework Express,
-  entry `server.js`) and open the site. The site's data lives in `~/rustpress-site`, so a newer
-  zip keeps it.
-- **Or the installer:** `install.sh` now asks *Standard* or *Node.js app*.
-- **Or build it:** `rp node-setup --dir app` (or `--portable`).
-- Safe on shared servers: a random private port, a per-start secret RustPress requires (other
-  accounts get 403), one RustPress per site however many copies the host starts, and RustPress
-  stops with its launcher.
-- **Threads follow the host's process limit**, which fixes "can't spawn worker thread" on shared
-  hosts. `rp serve --port 3000` sets the port.
-- **PHP-only hosts:** `rp cgi-setup --php` runs RustPress through a small PHP bridge.
+**Node.js app fixes for Hostinger and similar hosts.**
+- **Works where local ports are blocked:** server.js now talks to RustPress over a private Unix
+  socket (mode 600, plus the per-start secret) instead of a local TCP port, which some shared
+  hosts refuse between processes. This fixes sites stuck on "RustPress is starting".
+- **The setup key is in the deploy log:** `npm install` prints `RustPress setup key: …` until the
+  site is set up, and the app's log shows it too. `rp setup-key` prints it on demand.
+- **Claude Code and Gemini CLI are found on these hosts:** a provider command may start with
+  `~/`, the CLI gets a home folder when the host starts apps without one, and the Node.js app
+  puts its own `node` and `~/.local/bin` on the PATH (Claude Code installed with npm is a `node`
+  script). When a CLI can't start, the message says why: no such file, a missing interpreter, or a
+  missing library.
+- server.js doesn't get stuck on a stale launcher file, waits for RustPress instead of answering
+  503 during start-up, and logs why RustPress didn't start (`rp-launcher.log` in the site folder).
 
-**Installable app (PWA).** Settings › General › App: visitors add the site to their home screen,
-and pages they opened work offline. The core's own service worker never keeps the admin or
-signed-in pages; turned off, it removes itself from visitors' devices.
+- **JavaScript and WebAssembly plugins activate on thread-capped hosts:** compiling them no
+  longer starts a thread per CPU (it crashed with "The global thread pool has not been
+  initialized"), and hosts that cap virtual memory get plugin memories that grow in place.
+- **Node.js plugins find `node`** when the host starts apps with a bare PATH (the Node.js app
+  passes its own node; CloudLinux, cPanel and Plesk Node.js folders are searched too).
+- **Updates from the admin work in the Node.js app** (Dashboard › Updates): RustPress hands its
+  socket to the new version in the same process, after agent runs finish, without dropping a
+  request.
 
-**Plugins in an OS sandbox.** PHP, Python and Node plugins run with Landlock, seccomp and (with
-systemd `Delegate=yes`) cgroups: their own folder only, no other plugins' files or the site's
-settings, no network except through the core, no signals to the server, capped memory, processes
-and CPU. Site Health shows what this server enforces. Plugins also lost several ways to gain
-rights they weren't given, and admin addresses are clean (no `.php`).
-
-**The admin is kept from public-page scripts.** A plugin's or theme's script on a public page
-can no longer load admin pages to act as a signed-in owner: admin addresses answer only real
-page visits and the admin's own scripts. Service workers other than the core's are refused, and
-comments from the public form are always HTML-filtered.
-
-**AI agents**
-- **A real browser** (AI › Browser): agents open pages, click and check their work, behind a
-  network guard.
-- **Code tools:** a project map, search with line numbers, and exact in-place edits.
-- **Auto models:** light, standard or heavy per message, stepping up when the work needs it.
-- **Prompt-injection defences:** a fetched page or file can't make an agent send site data
-  elsewhere, and options the owner clicks no longer count as the owner's own words.
-- Shorter instructions, skills loaded on demand.
-
-**Faster API under load.** SQLite no longer serializes concurrent requests: REST reads went
-from about 1,200 to 6,300 requests per second at 64 connections.
-
-**Theme previews** load child themes' parent styles, fonts, module scripts and public REST
-calls. The preview can't open pop-ups, and in current browsers it can't navigate to other sites.
-
-**Security.** Two independent reviews of this release found and fixed: plugins started with the
-site running outside the sandbox, a network-rule bypass through SCTP and MPTCP sockets, plugin
-programs run unsandboxed while probing interpreters, shared PHP code caches between plugins, and
-the issues above. All Linux builds are fully static (no glibc version needed).
+To update a Node.js app from 0.1.12: upload `rustpress-0.1.13-node-linux-x64.zip` over the old
+app and restart it (the site in `~/rustpress-site` is kept). From 0.1.13 on, Dashboard › Updates
+is enough; upload a new zip only when its release notes say server.js changed.
 
 ## Download
 

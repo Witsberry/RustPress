@@ -472,11 +472,94 @@ pub fn detect_clis() -> Vec<(&'static str, String)> {
     out
 }
 
+/// The account's home folder: $HOME, else the user database (Node.js hosts may start programs
+/// without HOME).
+pub fn home() -> Option<PathBuf> {
+    if let Some(h) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|h| !h.is_empty()) {
+        return Some(PathBuf::from(h));
+    }
+    #[cfg(unix)]
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if !pw.is_null() && !(*pw).pw_dir.is_null() {
+            let dir = std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().to_string();
+            if !dir.is_empty() {
+                return Some(PathBuf::from(dir));
+            }
+        }
+    }
+    None
+}
+
+/// A provider's command as typed: `~/…` and `$HOME/…` mean the home folder (no shell runs it).
+pub fn expand_command(cmd: &str) -> String {
+    let cmd = cmd.trim();
+    let rest = cmd.strip_prefix("~/").or_else(|| cmd.strip_prefix("$HOME/")).or_else(|| cmd.strip_prefix("${HOME}/"));
+    match (rest, home()) {
+        (Some(r), Some(h)) => h.join(r).to_string_lossy().to_string(),
+        _ => cmd.to_string(),
+    }
+}
+
+/// The program for a CLI provider: its command, else found on this server.
+pub fn cli_program(command: &str, name: &str) -> Option<String> {
+    if command.trim().is_empty() { which(name) } else { Some(expand_command(command)) }
+}
+
+/// Why a program couldn't start, in words: "No such file" also means a script's interpreter
+/// (`#!/usr/bin/env node`) or a program's loader is missing.
+pub fn start_error(bin: &str, e: &std::io::Error) -> String {
+    if e.kind() != std::io::ErrorKind::NotFound {
+        return format!("Could not run {bin}: {e}");
+    }
+    let p = std::path::Path::new(bin);
+    if !p.exists() {
+        let who = home().map(|h| format!(" (this server process sees its home folder as {})", h.display())).unwrap_or_default();
+        return format!("Could not run {bin}: there is no such file{who}. Give the full path that `which claude` prints over SSH.");
+    }
+    let head = std::fs::read(p).map(|b| b.into_iter().take(256).collect::<Vec<u8>>()).unwrap_or_default();
+    if head.starts_with(b"#!") {
+        let line = String::from_utf8_lossy(&head[2..]).lines().next().unwrap_or("").trim().to_string();
+        let mut words = line.split_whitespace();
+        let interp = match (words.next(), words.next()) {
+            (Some(env), Some(prog)) if env.ends_with("/env") => prog.to_string(),
+            (Some(prog), _) => prog.to_string(),
+            _ => String::new(),
+        };
+        let path = std::env::var("PATH").unwrap_or_default();
+        return format!("Could not run {bin}: it is a script for `{interp}`, which this server process can't find (PATH is \"{path}\"). Install it with the native installer, or put `{interp}`'s folder on the PATH.");
+    }
+    format!("Could not run {bin}: the file is there, but a library or loader it needs is missing on this server ({e}).")
+}
+
 pub fn which(bin: &str) -> Option<String> {
-    let path = std::env::var_os("PATH")?;
+    // The Node.js app passes the node it runs on (hosts often start apps with a bare PATH).
+    if bin == "node" {
+        if let Some(n) = std::env::var_os("RP_NODE").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file()) {
+            return Some(n.to_string_lossy().to_string());
+        }
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-        let h = PathBuf::from(home);
+    // Where hosting panels install Node.js versions (newest first): CloudLinux/Hostinger, cPanel, Plesk.
+    if bin == "node" || bin == "npm" {
+        for (parent, prefix, sub) in [("/opt/alt", "alt-nodejs", "root/usr/bin"), ("/opt/cpanel", "ea-nodejs", "bin"), ("/opt/plesk/node", "", "bin")] {
+            let mut found: Vec<(u64, PathBuf)> = std::fs::read_dir(parent)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    let ver = name.strip_prefix(prefix)?.split('.').next()?.parse::<u64>().ok()?;
+                    Some((ver, e.path().join(sub)))
+                })
+                .collect();
+            found.sort_by(|a, b| b.0.cmp(&a.0));
+            dirs.extend(found.into_iter().map(|(_, d)| d));
+        }
+    }
+    if let Some(h) = home() {
+        dirs.push(h.join("bin"));
         dirs.push(h.join(".local/bin"));
         dirs.push(h.join(".claude/local"));
         dirs.push(h.join(".npm-global/bin"));

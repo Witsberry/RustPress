@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "rustpress"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "ammonia",
  "axum",
@@ -2837,6 +2837,7 @@ dependencies = [
  "proc-macro2",
  "quick-xml",
  "rand 0.8.8",
+ "rayon",
  "regex",
  "resvg",
  "ring",
