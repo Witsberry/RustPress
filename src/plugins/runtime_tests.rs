@@ -102,6 +102,16 @@ fn languages(app: &App) {
     assert_eq!(crate::i18n::dict(app, crate::i18n::CORE, "ar").get("Posts").as_deref(), Some("المقالات"));
     let _ = std::fs::remove_file(app.cfg.plugins_dir().join("zz-js/languages/rustpress-ar.json"));
     assert_eq!(crate::i18n::fill_args("%s items in %s", &["3".into(), "cart".into()]), "3 items in cart");
+    // Workspace theme files during a preview: served from a signed folder (no login cookie needed),
+    // never with a wrong or missing signature.
+    std::fs::create_dir_all(app.cfg.content_path().join("ai-workspace/wsprev")).unwrap();
+    std::fs::write(app.cfg.content_path().join("ai-workspace/wsprev/style.css"), ".a{color:red}").unwrap();
+    let tok = crate::themes::preview_token(app, "wsprev", 0);
+    let r = crate::media::serve_static(app, &format!("/rp-content/ai-preview/{tok}/wsprev/style.css")).expect("signed preview file");
+    assert!(r.headers.iter().any(|(k, v)| k == "Cache-Control" && v == "no-store"));
+    assert!(crate::media::serve_static(app, "/rp-content/ai-preview/0123456789abcdef0123456789abcdef/wsprev/style.css").is_none());
+    assert!(crate::media::serve_static(app, &format!("/rp-content/ai-preview/{tok}/other/style.css")).is_none());
+    assert!(crate::media::serve_static(app, "/rp-content/ai-workspace/wsprev/style.css").is_none());
     // A `>` inside an attribute doesn't end the tag.
     let page = crate::http::Resp::new(200, "text/html", "<!DOCTYPE html><html><body><a title=\"a > b\" style=\"margin-left:2px\">Posts</a></body></html>");
     let out = String::from_utf8(crate::i18n::localize_resp(app, page, "ar").body).unwrap();

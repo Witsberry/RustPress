@@ -377,8 +377,17 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
             rel
         }
     };
-    // Workspace files (AI drafts) are only served to administrators previewing a theme.
-    let workspace = rel.starts_with("ai-workspace/") && crate::app::current_user_id() > 0 && app.current_user_can("manage_options");
+    // Workspace files (AI drafts) are only served to administrators, or through a preview's signed
+    // folder (the preview page's sandbox keeps the login cookie off its file requests).
+    let signed: String;
+    let (rel, workspace) = match rel.strip_prefix("ai-preview/").and_then(|r| crate::themes::preview_path(app, r)) {
+        Some(p) => {
+            signed = format!("ai-workspace/{p}");
+            (signed.as_str(), true)
+        }
+        None if rel.starts_with("ai-preview/") => return None,
+        None => (rel, rel.starts_with("ai-workspace/") && crate::app::current_user_id() > 0 && app.current_user_can("manage_options")),
+    };
     // Plugins: browser files (scripts, styles, images, fonts, media) in a sub-folder of the plugin,
     // like WordPress plugins' js/, css/, build/ or assets/; never the plugin's main files or code
     // the server runs (checked by extension below).

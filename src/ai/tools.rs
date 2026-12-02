@@ -1129,7 +1129,7 @@ A theme is a folder: `style.css` (header comment with `Theme Name:`, optional `T
 Templates live in `templates/` and are chosen by the WordPress-style hierarchy:
 front-page, home, single-{type}-{slug}, single-{type}, single, page-{slug}, page-{id}, page, singular,
 category-{slug}, category, tag-{slug}, tag, taxonomy-{tax}-{term}, taxonomy, author, date, archive-{type}, archive, search, 404, index.
-`templates/index.html` is required. Shared pieces go in `parts/` (e.g. parts/base.html with {% block main %}).
+`templates/index.html` is required (a child theme uses its parent's, so it needs none). Shared pieces go in `parts/` (e.g. parts/base.html with {% block main %}).
 Other files (css, js, images, fonts) are served from the theme folder: use {{ theme_url }} (ends with /). Link scripts and styles by their plain names (`{{ theme_url }}css/app.css`, `{{ stylesheet_url }}`): RustPress serves them under content-hashed names (`app.3fa9c1d2e0.css`, cached for a year, renamed the moment the file changes), so never add `?ver=`, timestamps or your own cache-busting, and never inline big CSS to dodge caching.
 
 Context variables:
@@ -1148,7 +1148,10 @@ SEO is built in: `{{ wp_head }}` prints the description, robots, canonical, Open
   post_type (name) or none, author {id, name, slug, link} or none}; search_query
 - post_nav: {prev {title,url}, next {title,url}} on single posts
 - comments (when shown): {count, list [{id, depth, author, author_url, avatar, date, date_iso, content, pending}], open, max_depth,
-  reply_to, reply_to_id, must_log_in, login_url, logout_url, user_name, require_name_email, action}
+  reply_to, reply_to_id, must_log_in, login_url, logout_url, user_name, require_name_email, action, form_extra}
+  Comment `content` is safe HTML (paragraphs, links; the core cleans it): print it with `{{ c.content|safe }}`. `author_url` is
+  empty or an http(s) link. `form_extra` is the fields plugins add to the form (captcha, consent): print it with
+  `{{ comments.form_extra|safe }}` inside the form. Everything else (author, reply_to, user_name) prints escaped.
 - show_sidebar; sidebar {recent_posts, recent_comments, archives, categories, extra}
 - Escaping: {{ x }} escapes once and leaves existing entities (&amp; &#39;) as they are, so titles and names never show entity text; never add |e or escape again yourself. Write plain characters (’ ' & —) in templates and theme-options.json, never entities.
 - Required hooks output (print with |safe): wp_head in <head>; admin_bar and wp_body_open right after <body> (the toolbar is fixed at the top and the page starts below it; a sticky or fixed header uses top: var(--wp-admin--admin-bar--height, 0px) so it sits below the toolbar for signed-in users); wp_footer before </body>.

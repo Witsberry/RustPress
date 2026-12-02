@@ -57,7 +57,7 @@ fn rules() -> Vec<(&'static [&'static str], &'static str, &'static str, &'static
         (&["py"], r"\beval\s*\(|\bexec\s*\(", "high", "Runs strings as code; remove it."),
         (&["py"], r"os\.system\s*\(|shell\s*=\s*True|subprocess\.", "high", "Runs shell commands; plugins must not."),
         (&["py"], r"pickle\.loads?\s*\(|yaml\.load\s*\((?![^)]*SafeLoader)", "high", "Unsafe deserialization."),
-        (&["html"], r"\{\{\s*(search_query|c\.author|c\.content|archive\.title|comments\.[a-z_]+)\s*\|\s*safe", "high", "Prints visitor-controlled text unescaped (XSS); drop |safe for this value."),
+        (&["html"], r"\{\{\s*(search_query|c\.author|c\.author_url|archive\.title|comments\.(?:reply_to|user_name))\s*\|\s*safe", "high", "Prints visitor-controlled text unescaped (XSS); drop |safe for this value."),
         // OWASP A01/A10: open redirects and server-side request forgery.
         (&["php"], r#"(?i)(header\s*\(\s*['"]location:[^;]*\$_(GET|POST|REQUEST)|wp_redirect\s*\(\s*\$_(GET|POST|REQUEST))"#, "high", "Redirects to an address from the request (open redirect); allow-list the targets or use wp_safe_redirect."),
         (&["php"], r"(?i)(curl_init|file_get_contents|fopen|wp_remote_(get|post|request)|fsockopen)\s*\([^;]*\$_(GET|POST|REQUEST|COOKIE)", "high", "Fetches an address taken from the request (SSRF): visitors could reach internal services. Allow-list hosts and schemes."),
@@ -354,7 +354,9 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             }
         }
     }
-    if kind == "theme" && !dir.join("templates/index.html").is_file() {
+    // A child theme (Template: in style.css) uses its parent's templates.
+    let child = std::fs::read_to_string(dir.join("style.css")).is_ok_and(|css| css.lines().take(40).any(|l| l.trim_start_matches([' ', '*', '\t']).to_ascii_lowercase().starts_with("template:") && !l.split_once(':').map(|x| x.1.trim()).unwrap_or("").is_empty()));
+    if kind == "theme" && !child && !dir.join("templates/index.html").is_file() {
         findings.push(Finding { severity: "error", file: "templates/index.html".into(), line: 0, message: "Every theme needs templates/index.html.".into() });
     }
     Report { findings, files: files.len() }
@@ -557,6 +559,21 @@ mod tests {
         assert!(t.contains("`seen` is a module-level collection") && !t.contains("`ok` is a module-level"), "{t}");
         assert!(t.contains("open redirect") && t.contains("SSRF") && t.contains("Weak randomness") && t.contains("no permission_callback"), "{t}");
         assert!(t.contains("static `$memo`") && t.contains("lru_cache(maxsize=None)") && t.contains("module-level `hits`") && t.contains("setInterval is never cleared"), "{t}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn child_themes_and_comment_markup() {
+        let d = std::env::temp_dir().join(format!("rp-check-child-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("templates")).unwrap();
+        std::fs::write(d.join("style.css"), "/*\nTheme Name: Dark\nTemplate: twentyrust\n*/\n").unwrap();
+        std::fs::write(d.join("templates/single.html"), "{{ c.content|safe }}{{ comments.form_extra|safe }}").unwrap();
+        let t = super::check_dir(&d, "theme").text();
+        assert!(!t.contains("index.html") && !t.contains("XSS"), "{t}");
+        std::fs::write(d.join("style.css"), "/*\nTheme Name: Solo\n*/\n").unwrap();
+        std::fs::write(d.join("templates/single.html"), "{{ c.author|safe }}{{ comments.reply_to | safe }}").unwrap();
+        let t = super::check_dir(&d, "theme").text();
+        assert!(t.contains("templates/index.html") && t.contains("XSS"), "{t}");
         let _ = std::fs::remove_dir_all(d);
     }
 }

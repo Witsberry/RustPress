@@ -1079,11 +1079,13 @@ fn comments_ctx(app: &App, req: &Req, p: &Post) -> Value {
             "id": c.id,
             "depth": if threaded { *depth } else { 0 },
             "author": c.author,
-            "author_url": c.author_url,
+            // Only web links (imported or edited comments could hold javascript: or data: URLs).
+            "author_url": if c.author_url.starts_with("http://") || c.author_url.starts_with("https://") { c.author_url.as_str() } else { "" },
             "avatar": app.avatar(&c.author_email, &c.author, 40),
             "date": util::parse_mysql(&c.date).map(|d| format!("{} at {}", util::php_date(&app.opt("date_format"), &d), util::php_date(&app.opt("time_format"), &d))).unwrap_or_default(),
             "date_iso": util::rest_date(&c.date),
-            "content": app.comment_text(c),
+            // Safe HTML: cleaned here too, not only when saved (imported and edited comments skip that).
+            "content": util::kses(&app.comment_text(c)),
             "pending": c.approved == "0",
         })).collect::<Vec<_>>(),
         "action": app.site_url("/rp-comments"),

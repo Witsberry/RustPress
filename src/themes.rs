@@ -95,6 +95,22 @@ pub fn with_preview<T>(project: &str, f: impl FnOnce() -> T) -> T {
 
 pub const PREVIEW_COOKIE: &str = "rp_preview_theme";
 
+/// The signed folder workspace theme files are served from during a preview
+/// (`rp-content/ai-preview/<token>/<project>/…`). Preview pages run in a sandbox, so the browser
+/// doesn't send the login cookie with their stylesheet and image requests: the signature stands in
+/// for it. Valid for the hour it was made in and the next; relative `url()`s in CSS keep it.
+pub fn preview_token(app: &App, project: &str, hours_ago: u64) -> String {
+    let hour = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 3600).unwrap_or(0).saturating_sub(hours_ago);
+    crate::util::hmac_hex(&app.cfg.secret_key, &format!("ai-preview|{project}|{hour}"))[..32].to_string()
+}
+
+/// `token/project/file` from a preview URL: the workspace path (`project/file`) when it's signed.
+pub fn preview_path(app: &App, rest: &str) -> Option<String> {
+    let (token, path) = rest.split_once('/')?;
+    let project = path.split('/').next().filter(|p| !p.is_empty())?;
+    (0..2).any(|h| crate::util::ct_eq(preview_token(app, project, h).as_bytes(), token.as_bytes())).then(|| path.to_string())
+}
+
 /// The workspace theme being previewed: set for agent checks, or by an administrator's
 /// preview cookie. Visitors never see previews.
 pub fn preview_project(app: &App) -> Option<String> {
@@ -264,7 +280,7 @@ const CORE_LAYOUT: &str = include_str!("../assets/layout.html");
 pub fn asset_url(app: &App, file: &str) -> String {
     if let Some(t) = preview_theme(app) {
         if t.dir.join(file).exists() || t.template.is_empty() {
-            return app.content_url(&format!("ai-workspace/{}/{file}", t.slug));
+            return app.content_url(&format!("ai-preview/{}/{}/{file}", preview_token(app, &t.slug, 0), t.slug));
         }
         return app.content_url(&format!("themes/{}/{file}", t.template));
     }
