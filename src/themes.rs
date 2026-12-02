@@ -654,6 +654,9 @@ pub fn install_upload_opts(app: &App, filename: &str, data: &[u8], replace: bool
         }
         let target = themes_dir.join(&slug);
         let mut replaced = false;
+        if target.exists() && crate::plugins::installer::same_files(&root, &target) {
+            return Ok(Installed { slug, name: info.name.clone(), replaced: false, warning: None });
+        }
         if target.exists() {
             if !replace {
                 return Err(format!("A theme folder named “{slug}” already exists. Tick “Replace the existing theme” to update it."));

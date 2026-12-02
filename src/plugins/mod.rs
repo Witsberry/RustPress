@@ -870,7 +870,7 @@ impl PluginManager {
         let text = match &loaded.runtime {
             // A warm JavaScript copy that already has this exact context gets only a marker.
             Runtime::Wasm(w) => w.call_with_context(app, slug, &base, &ctx_json)?,
-            Runtime::Stdio(p) => p.call(&body, &loaded.token, &app.plugin_api_base())?,
+            Runtime::Stdio(p) => p.call(app, &body, &loaded.token, &app.plugin_api_base())?,
             Runtime::Http(h) => h.call(&body, &loaded.token)?,
             Runtime::None => if kind == "describe" { "{\"result\":{}}".to_string() } else { "{\"result\":null}".to_string() },
         };

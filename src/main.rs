@@ -160,7 +160,7 @@ fn main() {
     }
     if cmd == "doctor" {
         let _ = std::fs::create_dir_all(&root);
-        for c in hostcheck::run(&root, true) {
+        for c in hostcheck::run(&root, true, None) {
             let mark = match c.ok { Some(true) => "ok  ", Some(false) => "FAIL", None => "    " };
             println!("{mark} {}: {}", c.name, c.detail);
         }

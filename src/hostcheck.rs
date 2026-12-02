@@ -103,6 +103,11 @@ pub fn local_tcp_ok() -> bool {
     if cfg!(test) {
         return true;
     }
+    // RP_LOCAL_TCP=0: behave as on a host that refuses it (testing, or hosts where the probe passes
+    // but plugin services still can't be reached).
+    if std::env::var("RP_LOCAL_TCP").is_ok_and(|v| v == "0") {
+        return false;
+    }
     static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OK.get_or_init(|| match tcp_between_processes() {
         Ok(()) => true,
@@ -197,7 +202,7 @@ pub fn under_node_app() -> bool {
 }
 
 /// Every check (takes about a second: it starts two helper processes and may go online).
-pub fn run(root: &std::path::Path, online: bool) -> Vec<Check> {
+pub fn run(root: &std::path::Path, online: bool, cron_url: Option<String>) -> Vec<Check> {
     let human = crate::housekeeping::human;
     let mut v = Vec::new();
     v.push(check(
@@ -272,7 +277,10 @@ pub fn run(root: &std::path::Path, online: bool) -> Vec<Check> {
         v.push(check(
             "When idle",
             None,
-            "Node.js hosts may stop the app when nobody visits. Scheduled posts, emails and plugin tasks then run on the next visit; for exact times add a cron job in the hosting panel every 5 minutes: `curl -s https://YOUR-SITE/rp-cron >/dev/null`.",
+            format!(
+                "Node.js hosts may stop the app when nobody visits. Scheduled posts, emails and plugin tasks then run on the next visit; for exact times add a cron job in the hosting panel that runs every 5 minutes: curl -s {} >/dev/null",
+                cron_url.unwrap_or_else(|| "https://YOUR-SITE/rp-cron".into())
+            ),
         ));
     }
     v

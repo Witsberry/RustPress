@@ -46,6 +46,8 @@ const randomU8 = (n) => webcrypto().getRandomValues(new Uint8Array(n));
 module.exports = function createPlugin() {
   const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, metaBoxes: {}, meta: [], assets: [], blocks: {}, blockTypes: {}, activate: [], deactivate: [] };
   let ctx = {};
+  // Set when the core talks to this service over its stdin/stdout (WP_RS_MODE=pipe).
+  let pipe = null;
   // Translations by "locale|domain", loaded once per copy.
   const i18n = {};
   const locale = () => (ctx && ctx.site && ctx.site.locale) || 'en_US';
@@ -91,6 +93,14 @@ module.exports = function createPlugin() {
   async function host(op) {
     if (!READS.test(String((op && op.op) || ''))) metaCache = new Map();
     if (typeof __rp_host === 'function') return JSON.parse(__rp_host(JSON.stringify(op)));
+    if (pipe) {
+      const hid = String(pipe.next++);
+      const call = pipe.als.getStore() || '0';
+      return new Promise((resolve) => {
+        pipe.waiting.set(hid, resolve);
+        pipe.out('\x1eRPHOST ' + call + ' ' + hid + ' ' + JSON.stringify(op) + '\n');
+      });
+    }
     const base = (ctx.api && ctx.api.base) || process.env.WP_RS_API;
     const token = (ctx.api && ctx.api.token) || process.env.WP_RS_TOKEN;
     if (!base || !token) return null;
@@ -536,7 +546,40 @@ module.exports = function createPlugin() {
         globalThis.__rp_handle = safeHandle; // the sandbox calls it once per request
         return;
       }
-      if (process.env.WP_RS_MODE === 'http') {
+      if (process.env.WP_RS_MODE === 'pipe') {
+        // Over stdin/stdout (hosts that refuse local connections): tagged lines, so calls running
+        // at once don't mix. The plugin's own console output goes to stderr (the site log).
+        const util = require('util');
+        const { AsyncLocalStorage } = require('async_hooks');
+        const write = process.stdout.write.bind(process.stdout);
+        pipe = { als: new AsyncLocalStorage(), waiting: new Map(), next: 1, out: (s) => write(s) };
+        const toLog = (...a) => process.stderr.write(util.format(...a) + '\n');
+        console.log = console.info = console.debug = toLog;
+        process.stdout.write = (chunk, ...rest) => process.stderr.write(chunk, ...rest);
+        const rl = require('readline').createInterface({ input: process.stdin, crlfDelay: Infinity });
+        rl.on('line', (line) => {
+          if (line.startsWith('\x1eRPCALL ')) {
+            const sp = line.indexOf(' ', 8);
+            const id = line.slice(8, sp);
+            const body = line.slice(sp + 1);
+            pipe.als.run(id, async () => {
+              const reply = await safeHandle(body);
+              pipe.out('\x1eRPREPLY ' + id + ' ' + JSON.stringify(reply) + '\n');
+            });
+          } else if (line.startsWith('\x1eRPRES ')) {
+            const sp = line.indexOf(' ', 7);
+            const hid = line.slice(7, sp);
+            const done = pipe.waiting.get(hid);
+            if (done) {
+              pipe.waiting.delete(hid);
+              let v = null;
+              try { v = JSON.parse(line.slice(sp + 1)); } catch (e) {}
+              done(v);
+            }
+          }
+        });
+        rl.on('close', () => process.exit(0));
+      } else if (process.env.WP_RS_MODE === 'http') {
         const http = require('http');
         const port = Number(process.env.PORT || 0);
         http

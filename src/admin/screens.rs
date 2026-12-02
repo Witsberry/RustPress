@@ -1515,7 +1515,7 @@ pub fn tools(s: &Screen) -> Resp {
         format!("<form method=\"post\">{}<input type=\"hidden\" name=\"do\" value=\"sandbox\"><p><label><input type=\"checkbox\" name=\"unsandboxed\" value=\"1\"{on}> Run plugin programs without the sandbox</label><br><small style=\"color:#646970\">Only for plugins whose code you trust: unsandboxed, a plugin program can read this site's settings and database password and anything this server's user can. Off, PHP, Python and Node plugins don't start here; js and wasm plugins always run (sandboxed inside RustPress).</small></p><button class=\"button\">Save</button></form>", s.nonce_field("rp-sandbox"))
     };
     let sandbox = format!("<div class=\"postbox\"><h2 class=\"hndle\">Plugin sandbox</h2><div class=\"inside\"><p>PHP, Python and Node plugins run as separate programs. Here they are {}.</p><table class=\"form-table\">{rows}</table>{toggle}<p class=\"description\">js and wasm plugins run inside RustPress, sandboxed on every system.</p></div></div>", if !st.available() { "<b>not sandboxed</b>" } else if st.landlock < 4 { "contained by the operating system, <b>except outgoing network connections</b> (this Linux kernel can't limit TCP; 6.7+ can)" } else { "contained by the operating system" });
-    let host: String = crate::hostcheck::run(&app.cfg.root, false)
+    let host: String = crate::hostcheck::run(&app.cfg.root, false, Some(app.home_url("/rp-cron")))
         .iter()
         .map(|c| {
             let mark = match c.ok {

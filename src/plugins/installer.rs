@@ -21,6 +21,37 @@ pub struct Installed {
     pub warning: Option<String>,
 }
 
+/// Whether every file of the upload is already installed with the same contents (the same upload
+/// sent twice: a double click, or a proxy retrying a slow request). Then it counts as installed.
+pub fn same_files(upload: &Path, installed: &Path) -> bool {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> bool {
+        let Ok(rd) = std::fs::read_dir(dir) else { return false };
+        for e in rd.flatten() {
+            let p = e.path();
+            let Ok(t) = e.file_type() else { return false };
+            if t.is_dir() {
+                if !walk(base, &p, out) {
+                    return false;
+                }
+            } else if t.is_file() {
+                out.push(p.strip_prefix(base).map(Path::to_path_buf).unwrap_or_default());
+            }
+            if out.len() > MAX_FILES {
+                return false;
+            }
+        }
+        true
+    }
+    let mut files = Vec::new();
+    if !installed.is_dir() || !walk(upload, upload, &mut files) || files.is_empty() {
+        return false;
+    }
+    files.iter().all(|rel| match (std::fs::read(upload.join(rel)), std::fs::read(installed.join(rel))) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    })
+}
+
 fn safe_slug(s: &str) -> String {
     let slug: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' }).collect();
     let slug = slug.trim_matches('-').to_string();
@@ -199,6 +230,10 @@ impl PluginManager {
             let manifest = super::read_manifest(&root).ok_or("No plugin found in the upload: it needs a plugin.json, a PHP file with a “Plugin Name:” header, or a plugin.wasm.")?;
             let target = plugins_dir.join(&slug);
             let mut replaced = false;
+            if target.exists() && same_files(&root, &target) {
+                let warning = compatibility_warning(&target, &manifest.runtime);
+                return Ok(Installed { slug, name: manifest.name, replaced: false, warning });
+            }
             if target.exists() || plugins_dir.join(format!("{slug}.php")).exists() {
                 if !replace {
                     return Err(format!("A plugin folder named “{slug}” already exists. Tick “Replace the existing plugin” to update it."));

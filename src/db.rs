@@ -267,6 +267,37 @@ fn mysql_tls(url: &str) -> (String, Option<mysql::SslOpts>) {
 /// the server offers it), `require` (TLS, the certificate isn't checked: managed databases often use
 /// their own authority), `verify-ca` / `verify-full` (checked against public roots, or the
 /// `sslrootcert=/path/ca.pem` file). Returns the URL for the driver and the TLS connector.
+/// The URL through the local server's Unix socket, when the URL names this machine (localhost,
+/// 127.0.0.1, ::1), doesn't require TLS, and the socket exists. `RP_DB_TCP=1` keeps TCP.
+fn pg_local_socket(url: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    if std::env::var("RP_DB_TCP").is_ok_and(|v| v == "1") {
+        return None;
+    }
+    let (scheme, rest) = url.split_once("://")?;
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let (user, hostport) = match authority.rsplit_once('@') {
+        Some((u, h)) => (format!("{u}@"), h),
+        None => (String::new(), authority),
+    };
+    let (host, port) = if let Some(h) = hostport.strip_prefix('[') {
+        let (h, after) = h.split_once(']')?;
+        (h, after.strip_prefix(':').unwrap_or(""))
+    } else {
+        hostport.split_once(':').unwrap_or((hostport, ""))
+    };
+    if !matches!(host, "localhost" | "127.0.0.1" | "::1") {
+        return None;
+    }
+    let query = tail.split_once('?').map(|(_, q)| q).unwrap_or("");
+    if query.split('&').any(|p| p.starts_with("sslmode=") && !matches!(p, "sslmode=disable" | "sslmode=prefer" | "sslmode=allow")) || query.split('&').any(|p| p.starts_with("host=")) {
+        return None;
+    }
+    let port = if port.is_empty() { "5432" } else { port };
+    let dir = ["/var/run/postgresql", "/run/postgresql", "/tmp"].into_iter().find(|d| exists(&format!("{d}/.s.PGSQL.{port}")))?;
+    Some(format!("{scheme}://{user}{}:{port}{tail}", dir.replace('/', "%2F")))
+}
+
 fn pg_tls(url: &str) -> Result<(String, tokio_postgres_rustls::MakeRustlsConnect), String> {
     use std::sync::Arc;
     let (base, query) = url.split_once('?').unwrap_or((url, ""));
@@ -380,7 +411,16 @@ impl Db {
         }
         if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
             let (url, tls) = pg_tls(url)?;
-            let client = postgres::Client::connect(&url, tls.clone()).map_err(|e| format!("could not connect to PostgreSQL: {e}"))?;
+            // A server on this machine: its Unix socket skips TCP for every query. Socket and TCP
+            // sign-ins can differ (peer vs password), so the address as given is the fallback.
+            let socket = pg_local_socket(&url, |p| std::path::Path::new(p).exists()).and_then(|u| postgres::Client::connect(&u, tls.clone()).ok().map(|c| (u, c)));
+            let (url, client) = match socket {
+                Some(found) => found,
+                None => {
+                    let c = postgres::Client::connect(&url, tls.clone()).map_err(|e| format!("could not connect to PostgreSQL: {e}"))?;
+                    (url, c)
+                }
+            };
             let cfg: postgres::Config = url.parse().map_err(|e| format!("database URL: {e}"))?;
             let host = cfg.get_hosts().first().map(|h| format!("{h:?}")).unwrap_or_default();
             return Ok(Db {
@@ -1144,5 +1184,20 @@ mod tests {
         let db = Db { dialect: Dialect::Postgres, ..db };
         let (sql, _) = db.translate("x=? AND y=?", &params![1i64, 2i64]);
         assert_eq!(sql, "x=$1 AND y=$2");
+    }
+}
+
+#[cfg(test)]
+mod socket_tests {
+    #[test]
+    fn local_postgres_uses_its_socket() {
+        let yes = |p: &str| p == "/var/run/postgresql/.s.PGSQL.5432";
+        assert_eq!(super::pg_local_socket("postgres://u:p@localhost/db", yes).as_deref(), Some("postgres://u:p@%2Fvar%2Frun%2Fpostgresql:5432/db"));
+        assert_eq!(super::pg_local_socket("postgresql://u@127.0.0.1:5432/db?sslmode=prefer", yes).as_deref(), Some("postgresql://u@%2Fvar%2Frun%2Fpostgresql:5432/db?sslmode=prefer"));
+        assert!(super::pg_local_socket("postgres://u:p@db.example.com/db", yes).is_none());
+        assert!(super::pg_local_socket("postgres://u:p@localhost/db?sslmode=require", yes).is_none());
+        assert!(super::pg_local_socket("postgres://u:p@localhost:6543/db", yes).is_none());
+        let cfg: postgres::Config = "postgres://u:p@%2Fvar%2Frun%2Fpostgresql:5432/db".parse().unwrap();
+        assert!(matches!(cfg.get_hosts().first(), Some(postgres::config::Host::Unix(p)) if p == std::path::Path::new("/var/run/postgresql")));
     }
 }

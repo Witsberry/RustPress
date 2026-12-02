@@ -401,9 +401,11 @@ in `rp-config.toml` or `RP_THREADS` sets them).
   the account's thread and memory limits, whether programs can reach each other over local TCP,
   which of Node.js, PHP and Python are installed, disk space and outgoing HTTPS. Known limits of
   Node.js hosting:
-  - Some hosts refuse local TCP between programs. RustPress then runs PHP and Python plugins per
-    call (slower) and can't run plugin services (`runtime: http` with a `serve` command); use
-    JavaScript (`js`) or WebAssembly plugins, which run inside RustPress.
+  - Some hosts (Hostinger) refuse local TCP even inside one program. RustPress then talks to
+    plugin programs over their stdin/stdout instead: PHP plugins run in a kept-running worker
+    that forks a fresh copy per call (needs PHP's `pcntl`; per call otherwise), and Node.js
+    services written with the SDK (`wp.run()`) answer over their pipes. Python plugins and other
+    services need local TCP for their calls back to RustPress; prefer `js` or WebAssembly there.
   - Hosts may stop the app when nobody visits; scheduled posts and emails then run on the next
     visit. For exact times, add a cron job in the panel: `curl -s https://YOUR-SITE/rp-cron`
     every 5 minutes.
@@ -815,7 +817,7 @@ PostgreSQL database with different `table_prefix` values.
 | setting | default | what it does |
 |---------|---------|--------------|
 | `listen` | `127.0.0.1:8080` | address and port; `--listen` overrides it |
-| `database_url` | `sqlite://rp-content/database.sqlite` | `mysql://user:pass@host:3306/db`, `mariadb://…`, `postgres://user:pass@host:5432/db` |
+| `database_url` | `sqlite://rp-content/database.sqlite` | `mysql://user:pass@host:3306/db`, `mariadb://…`, `postgres://user:pass@host:5432/db`. A server on the same machine (`localhost`, `127.0.0.1`) is reached through its Unix socket when it has one (faster per query; PostgreSQL falls back to TCP if the socket's sign-in rules differ, `RP_DB_TCP=1` keeps TCP; MySQL: `?socket=/path/mysqld.sock` names it) |
 | `table_prefix` | `rp_` | database table prefix (a WordPress database usually uses `wp_`) |
 | `content_dir` | `rp-content` | themes, plugins, uploads |
 | `secret_key` | random | signs logins and encrypts stored keys. Changing it logs everyone out |

@@ -206,6 +206,26 @@ pub fn python_serve_command(info: &PluginInfo) -> Option<Vec<String>> {
     entry.ends_with(".py").then(|| vec!["python3".to_string(), "-u".to_string(), entry])
 }
 
+/// A PHP plugin run with the SDK (no custom command): what a kept-running worker runs.
+fn php_worker_command(info: &PluginInfo, sdk: &Path) -> Option<Vec<String>> {
+    if info.manifest.command.is_some() {
+        return None;
+    }
+    let entry = info.manifest.entry.clone()?;
+    if !entry.ends_with(".php") {
+        return None;
+    }
+    let php_sdk = sdk.join("php").join("wp-plugin.php");
+    let mut v = vec![php(), "-d".into(), format!("auto_prepend_file={}", php_sdk.display()), "-d".into(), "display_errors=stderr".into(), "-d".into(), PHP_MEMORY.into()];
+    // The worker itself forks a copy per call; everything else stays as for any PHP plugin, and
+    // the copies run in the same OS sandbox (forking gives them nothing new).
+    v.extend(php_guard(&info.dir, sdk, &info.slug).into_iter().map(|a| a.replace(",pcntl_fork,", ",")));
+    // In memory: the worker's copies share what it compiled.
+    v.extend(php_ini(None));
+    v.push(entry);
+    Some(v)
+}
+
 pub fn php_serve_command(info: &PluginInfo) -> Option<Vec<String>> {
     php_serve_command_in(info, Path::new("{sdk}"))
 }
@@ -240,6 +260,94 @@ pub struct StdioPlugin {
     sdk: PathBuf,
     timeout: Duration,
     sandbox: Option<std::sync::Arc<super::sandbox::Prepared>>,
+    /// PHP with the SDK: talks over its pipes (host calls included), and runs as kept-running
+    /// workers that fork a fresh copy per call when PHP can fork.
+    php: Option<PhpWorkers>,
+}
+
+/// Lines a PHP plugin writes besides its output: a host call, the end of a worker's answer, and
+/// whether a worker can fork.
+const HOST_FRAME: &str = "\u{1e}RPHOST ";
+const END_FRAME: &str = "\u{1e}RPEND";
+const READY_FRAME: &str = "\u{1e}RPREADY";
+/// Idle PHP workers kept per plugin, and the calls one serves before it is replaced.
+const PHP_WORKERS_KEPT: usize = 4;
+const PHP_WORKER_CALLS: u32 = 1000;
+
+struct PhpWorkers {
+    command: Vec<String>,
+    idle: Mutex<Vec<PhpWorker>>,
+    /// 0 not tried yet, 1 forking works, 2 it doesn't (PHP without pcntl): per call over pipes.
+    fork: std::sync::atomic::AtomicU8,
+}
+
+struct PhpWorker {
+    child: Child,
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<Vec<u8>>,
+    calls: u32,
+}
+
+impl Drop for PhpWorker {
+    fn drop(&mut self) {
+        end_group(&mut self.child);
+    }
+}
+
+/// Read a program's output line by line on a thread (so reads can time out).
+fn line_reader(out: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut r = std::io::BufReader::new(out);
+        loop {
+            let mut line = Vec::new();
+            match std::io::BufRead::read_until(&mut r, b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
+/// Answer a PHP call over its pipes: run its host calls here, collect its output, until the end
+/// marker (`until_end`) or the end of its output. Returns the output, or an error on timeout.
+fn converse(app: &crate::app::App, slug: &str, stdin: &mut impl Write, lines: &std::sync::mpsc::Receiver<Vec<u8>>, deadline: Instant, until_end: bool) -> Result<String, String> {
+    let mut out: Vec<u8> = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("timed out".into());
+        }
+        match lines.recv_timeout(left) {
+            Ok(line) => {
+                let text = String::from_utf8_lossy(&line);
+                if let Some(op) = text.strip_prefix(HOST_FRAME) {
+                    let op: serde_json::Value = serde_json::from_str(op.trim_end()).unwrap_or(serde_json::Value::Null);
+                    let reply = super::host_op(app, slug, &op).to_string();
+                    stdin.write_all(reply.as_bytes()).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush()).map_err(|e| format!("the plugin stopped reading: {e}"))?;
+                } else if until_end && text.trim_end() == END_FRAME {
+                    break;
+                } else if (out.len() as u64) < MAX_OUTPUT {
+                    out.extend_from_slice(&line);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err("timed out".into()),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                if until_end {
+                    return Err("PHP stopped while answering".into());
+                }
+                break;
+            }
+        }
+    }
+    let out = String::from_utf8_lossy(&out).into_owned();
+    // Programs may print other text first; the reply is the last JSON line.
+    Ok(out.lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or(out.trim()).to_string())
 }
 
 /// A bare program name (`node`, `python3`) as a full path when this process's PATH lacks it but
@@ -259,10 +367,144 @@ impl StdioPlugin {
         let mut command = command_for(info, sdk)?;
         resolve_program(&mut command);
         let sandbox = sandboxed(info, sdk, &mut command, None)?;
-        Ok(StdioPlugin { info: info.clone(), command, sdk: sdk.to_path_buf(), timeout: Duration::from_secs(timeout.max(1)), sandbox })
+        let php = php_worker_command(info, sdk).map(|mut c| {
+            c[0] = command[0].clone(); // the same PHP, as the sandbox resolved it
+            PhpWorkers { command: c, idle: Mutex::new(Vec::new()), fork: std::sync::atomic::AtomicU8::new(if crate::config::env("RP_PHP_PER_CALL", "WP_RS_PHP_PER_CALL").is_some() { 2 } else { 0 }) }
+        });
+        Ok(StdioPlugin { info: info.clone(), command, sdk: sdk.to_path_buf(), timeout: Duration::from_secs(timeout.max(1)), sandbox, php })
     }
 
-    pub fn call(&self, request: &str, token: &str, api_base: &str) -> Result<String, String> {
+    /// A PHP command run over pipes (worker or per call), with this plugin's environment.
+    fn php_command(&self, args: &[String], worker: bool, token: &str, api_base: &str) -> Command {
+        let mut cmd = Command::new(&args[0]);
+        cmd.args(&args[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        env_for(&mut cmd, &self.info, &self.sdk);
+        own_process_group(&mut cmd);
+        if let Some(p) = &self.sandbox {
+            super::sandbox::attach(&mut cmd, p);
+        }
+        cmd.env("WP_RS_TOKEN", token).env("WP_RS_API", api_base).env("RP_TOKEN", token).env("RP_API", api_base).env("WP_RS_PIPE", "1");
+        let mode = if worker { "worker" } else { "stdio" };
+        cmd.env("WP_RS_MODE", mode).env("RP_MODE", mode);
+        cmd
+    }
+
+    /// PHP's errors and warnings go to the site log (a worker's copies share its stderr).
+    fn log_stderr(&self, err: impl Read + Send + 'static) {
+        let source = format!("plugin:{}", self.info.slug);
+        std::thread::spawn(move || {
+            let r = std::io::BufReader::new(err);
+            for line in std::io::BufRead::lines(r).map_while(Result::ok) {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let lower = line.to_ascii_lowercase();
+                if lower.contains("fatal error") || lower.contains("parse error") || lower.contains("uncaught") {
+                    crate::logs::error(&source, line);
+                } else {
+                    crate::logs::warning(&source, line);
+                }
+            }
+        });
+    }
+
+    /// Start a PHP worker and wait for it to say it can fork.
+    fn start_worker(&self, w: &PhpWorkers, token: &str, api_base: &str) -> Result<PhpWorker, String> {
+        let mut child = self.php_command(&w.command, true, token, api_base).spawn().map_err(|e| format!("could not start PHP: {e}"))?;
+        let stdin = child.stdin.take().ok_or("no stdin")?;
+        let lines = line_reader(child.stdout.take().ok_or("no stdout")?);
+        if let Some(err) = child.stderr.take() {
+            self.log_stderr(err);
+        }
+        let mut worker = PhpWorker { child, stdin, lines, calls: 0 };
+        match worker.lines.recv_timeout(Duration::from_secs(15)) {
+            Ok(l) if String::from_utf8_lossy(&l).trim_end() == READY_FRAME => Ok(worker),
+            _ => {
+                end_group(&mut worker.child);
+                Err("PHP can't fork here (no pcntl)".into())
+            }
+        }
+    }
+
+    /// One call through a kept-running PHP worker (None: workers don't work here).
+    fn call_worker(&self, app: &crate::app::App, w: &PhpWorkers, request: &str, token: &str, api_base: &str) -> Option<Result<String, String>> {
+        use std::sync::atomic::Ordering;
+        if w.fork.load(Ordering::Relaxed) == 2 {
+            return None;
+        }
+        let pooled = w.idle.lock().pop();
+        let mut worker = match pooled {
+            Some(x) => x,
+            None => match self.start_worker(w, token, api_base) {
+                Ok(x) => {
+                    w.fork.store(1, Ordering::Relaxed);
+                    x
+                }
+                Err(e) => {
+                    if w.fork.swap(2, Ordering::Relaxed) != 2 {
+                        crate::logs::warning("plugins", &format!("{}: {e}; PHP runs per call instead", self.info.slug));
+                    }
+                    return None;
+                }
+            },
+        };
+        let line = request.replace('\n', " ");
+        if worker.stdin.write_all(line.as_bytes()).and_then(|_| worker.stdin.write_all(b"\n")).and_then(|_| worker.stdin.flush()).is_err() {
+            // A worker that went away while idle: try once with a fresh one.
+            drop(worker);
+            worker = self.start_worker(w, token, api_base).ok()?;
+            if worker.stdin.write_all(line.as_bytes()).and_then(|_| worker.stdin.write_all(b"\n")).and_then(|_| worker.stdin.flush()).is_err() {
+                return Some(Err("PHP stopped".into()));
+            }
+        }
+        let r = converse(app, &self.info.slug, &mut worker.stdin, &worker.lines, Instant::now() + self.timeout, true);
+        worker.calls += 1;
+        // A worker that timed out or failed is ended (dropping it ends its process group).
+        if r.is_ok() && worker.calls < PHP_WORKER_CALLS {
+            let mut idle = w.idle.lock();
+            if idle.len() < PHP_WORKERS_KEPT {
+                idle.push(worker);
+            }
+        }
+        Some(r.map_err(|e| if e == "timed out" { format!("timed out after {}s", self.timeout.as_secs()) } else { e }))
+    }
+
+    /// One call as a new PHP, talking over its pipes (host calls included).
+    fn call_php_once(&self, app: &crate::app::App, request: &str, token: &str, api_base: &str) -> Result<String, String> {
+        let mut child = self.php_command(&self.command, false, token, api_base).spawn().map_err(|e| format!("could not start `{}`: {e}", self.command.join(" ")))?;
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        let lines = line_reader(child.stdout.take().ok_or("no stdout")?);
+        let tail = std::sync::Arc::new(Mutex::new(String::new()));
+        if let Some(mut err) = child.stderr.take() {
+            let tail = tail.clone();
+            std::thread::spawn(move || {
+                let mut s = String::new();
+                let _ = (&mut err).take(64 * 1024).read_to_string(&mut s);
+                let _ = std::io::copy(&mut err, &mut std::io::sink());
+                *tail.lock() = s;
+            });
+        }
+        let line = request.replace('\n', " ");
+        let _ = stdin.write_all(line.as_bytes()).and_then(|_| stdin.write_all(b"\n")).and_then(|_| stdin.flush());
+        let r = converse(app, &self.info.slug, &mut stdin, &lines, Instant::now() + self.timeout, false);
+        drop(stdin);
+        end_group(&mut child);
+        match r {
+            Ok(out) if out.trim_start().starts_with('{') => Ok(out),
+            Ok(_) => Err(format!("PHP gave no reply: {}", tail.lock().trim().chars().take(400).collect::<String>())),
+            Err(e) if e == "timed out" => Err(format!("timed out after {}s", self.timeout.as_secs())),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn call(&self, app: &crate::app::App, request: &str, token: &str, api_base: &str) -> Result<String, String> {
+        if let Some(w) = &self.php {
+            if let Some(r) = self.call_worker(app, w, request, token, api_base) {
+                return r;
+            }
+            return self.call_php_once(app, request, token, api_base);
+        }
         let mut cmd = Command::new(&self.command[0]);
         cmd.args(&self.command[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         env_for(&mut cmd, &self.info, &self.sdk);
@@ -335,6 +577,92 @@ pub struct HttpPlugin {
     /// The running service's sandbox (its cgroup ends every process it left).
     sandbox: Mutex<Option<std::sync::Arc<super::sandbox::Prepared>>>,
     info: Option<(PluginInfo, PathBuf)>,
+    /// Talks over the service's stdin/stdout instead of a port (hosts that refuse local TCP;
+    /// Node.js services written with the SDK).
+    pipe: Option<PipeLink>,
+}
+
+/// A service reached over its pipes: tagged lines, so calls running at the same time don't mix.
+///   core → service  "\x1eRPCALL <id> <request>"  and  "\x1eRPRES <host id> <result>"
+///   service → core  "\x1eRPREPLY <id> <reply>"   and  "\x1eRPHOST <call id> <host id> <op>"
+struct PipeLink {
+    stdin: Mutex<Option<std::process::ChildStdin>>,
+    pending: std::sync::Arc<Mutex<std::collections::HashMap<u64, std::sync::mpsc::Sender<PipeMsg>>>>,
+    next: std::sync::atomic::AtomicU64,
+    timeout: Duration,
+}
+
+enum PipeMsg {
+    Host(String, serde_json::Value),
+    Reply(String),
+}
+
+impl PipeLink {
+    fn send(&self, line: &str) -> Result<(), String> {
+        let mut g = self.stdin.lock();
+        let w = g.as_mut().ok_or("the plugin service isn't running")?;
+        w.write_all(line.as_bytes()).and_then(|_| w.write_all(b"\n")).and_then(|_| w.flush()).map_err(|e| format!("the plugin service stopped reading: {e}"))
+    }
+
+    /// Route the service's lines to the calls waiting for them; anything else goes to the log.
+    fn read(&self, out: impl Read + Send + 'static, slug: String) {
+        let pending = self.pending.clone();
+        std::thread::spawn(move || {
+            let r = std::io::BufReader::new(out);
+            for line in std::io::BufRead::lines(r).map_while(Result::ok) {
+                if let Some(rest) = line.strip_prefix("\u{1e}RPREPLY ") {
+                    let (id, body) = rest.split_once(' ').unwrap_or((rest, ""));
+                    if let Some(tx) = id.parse::<u64>().ok().and_then(|id| pending.lock().remove(&id)) {
+                        let _ = tx.send(PipeMsg::Reply(body.to_string()));
+                    }
+                } else if let Some(rest) = line.strip_prefix("\u{1e}RPHOST ") {
+                    let mut parts = rest.splitn(3, ' ');
+                    let (call, hid, op) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or("null"));
+                    let op: serde_json::Value = serde_json::from_str(op).unwrap_or(serde_json::Value::Null);
+                    if let Some(tx) = call.parse::<u64>().ok().and_then(|id| pending.lock().get(&id).cloned()) {
+                        let _ = tx.send(PipeMsg::Host(hid.to_string(), op));
+                    }
+                } else if !line.trim().is_empty() {
+                    crate::logs::warning(&format!("plugin:{slug}"), line.trim());
+                }
+            }
+            // The service ended: every waiting call fails now rather than at its time limit.
+            pending.lock().clear();
+        });
+    }
+
+    /// One call: host calls run here, on the thread answering the visitor (as for js plugins).
+    fn call(&self, app: &crate::app::App, slug: &str, request: &str) -> Result<String, String> {
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending.lock().insert(id, tx);
+        let done = |r| {
+            self.pending.lock().remove(&id);
+            r
+        };
+        if let Err(e) = self.send(&format!("\u{1e}RPCALL {id} {}", request.replace('\n', " "))) {
+            return done(Err(e));
+        }
+        let deadline = Instant::now() + self.timeout;
+        loop {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(PipeMsg::Reply(body)) => return done(Ok(body)),
+                Ok(PipeMsg::Host(hid, op)) => {
+                    let result = super::host_op(app, slug, &op).to_string();
+                    if let Err(e) = self.send(&format!("\u{1e}RPRES {hid} {result}")) {
+                        return done(Err(e));
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return done(Err(format!("timed out after {}s", self.timeout.as_secs()))),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return done(Err("the plugin service stopped".into())),
+            }
+        }
+    }
+}
+
+/// A Node.js service written with the SDK (`serve: ["node", …]`): it can answer over its pipes.
+fn node_service(args: &[String]) -> bool {
+    args.first().is_some_and(|a| a == "node" || a.ends_with("/node") || a.ends_with("node.exe"))
 }
 
 impl HttpPlugin {
@@ -356,13 +684,14 @@ impl HttpPlugin {
             } else {
                 crate::util::public_http_with(timeout.as_secs().max(1), 0)
             };
-            return Ok(HttpPlugin { url: Mutex::new(url), child: Mutex::new(None), agent, spawn: None, sandbox: Mutex::new(None), info: None });
+            return Ok(HttpPlugin { url: Mutex::new(url), child: Mutex::new(None), agent, spawn: None, sandbox: Mutex::new(None), info: None, pipe: None });
         }
         let serve = info.manifest.serve.clone().filter(|s| !s.is_empty()).ok_or("http plugins need a `url` or a `serve` command")?;
-        if !crate::hostcheck::local_tcp_ok() {
-            return Err("This host refuses local connections between programs, so a plugin service (runtime \"http\" with a `serve` command) can't run here. Use a JavaScript (\"js\") or WebAssembly version of the plugin; Site Health › This host shows what the host allows.".into());
+        let piped = !crate::hostcheck::local_tcp_ok();
+        if piped && !node_service(&serve) {
+            return Err("This host refuses local connections between programs, so this plugin service (runtime \"http\" with a `serve` command) can't run here; Node.js services written with the RustPress SDK can. Use a JavaScript (\"js\") or WebAssembly version of the plugin; Site Health › This host shows what the host allows.".into());
         }
-        let port = free_port()?;
+        let port = if piped { 0 } else { free_port()? };
         let mut args: Vec<String> = serve.iter().map(|a| a.replace("{port}", &port.to_string()).replace("{sdk}", &sdk.display().to_string())).collect();
         // Cap Node's heap unless the plugin set its own.
         if args.first().is_some_and(|a| a == "node" || a.ends_with("/node") || a.ends_with("node.exe")) && !args.iter().any(|a| a.starts_with("--max-old-space-size")) {
@@ -373,7 +702,7 @@ impl HttpPlugin {
             ("WP_RS_SDK".to_string(), sdk.display().to_string()),
             ("WP_RS_PLUGIN_DIR".to_string(), info.dir.display().to_string()),
             ("PORT".to_string(), port.to_string()),
-            ("WP_RS_MODE".to_string(), "http".to_string()),
+            ("WP_RS_MODE".to_string(), if piped { "pipe" } else { "http" }.to_string()),
             // PHP's built-in server answers several requests at once with workers.
             ("PHP_CLI_SERVER_WORKERS".to_string(), "4".to_string()),
         ];
@@ -387,13 +716,17 @@ impl HttpPlugin {
         if let Some(app) = crate::ai::app_ref() {
             super::sandbox::allowed(&app)?;
         }
-        let plugin = HttpPlugin { url: Mutex::new(format!("http://127.0.0.1:{port}/")), child: Mutex::new(None), agent, spawn: Some((args, info.dir.clone(), env, port)), sandbox: Mutex::new(None), info: Some((info.clone(), sdk.to_path_buf())) };
+        let pipe = piped.then(|| PipeLink { stdin: Mutex::new(None), pending: Default::default(), next: std::sync::atomic::AtomicU64::new(1), timeout });
+        let plugin = HttpPlugin { url: Mutex::new(format!("http://127.0.0.1:{port}/")), child: Mutex::new(None), agent, spawn: Some((args, info.dir.clone(), env, port)), sandbox: Mutex::new(None), info: Some((info.clone(), sdk.to_path_buf())), pipe };
         plugin.launch()?;
         Ok(plugin)
     }
 
     fn launch(&self) -> Result<(), String> {
         let Some((args, dir, env, first_port)) = &self.spawn else { return Ok(()) };
+        if let Some(link) = &self.pipe {
+            return self.launch_piped(link, args, dir, env);
+        }
         // Try the chosen port, then once more on a fresh one (the first may have been taken).
         let mut last_err = String::new();
         for attempt in 0..2 {
@@ -408,6 +741,53 @@ impl HttpPlugin {
             }
         }
         Err(last_err)
+    }
+
+    /// Start the service talking over its pipes (no port), and check it answers.
+    fn launch_piped(&self, link: &PipeLink, args: &[String], dir: &Path, env: &[(String, String)]) -> Result<(), String> {
+        let mut args = args.to_vec();
+        resolve_program(&mut args);
+        let sandbox = match &self.info {
+            Some((info, sdk)) => sandboxed(info, sdk, &mut args, None)?,
+            None => None,
+        };
+        let mut cmd = Command::new(&args[0]);
+        cmd.args(&args[1..]).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let slug = env.iter().find(|(k, _)| k == "WP_RS_PLUGIN").map(|(_, v)| v.clone()).unwrap_or_default();
+        clean_env(&mut cmd, &slug);
+        for (k, v) in env {
+            if k != "PORT" {
+                cmd.env(k, v);
+            }
+        }
+        own_process_group(&mut cmd);
+        if let Some(p) = &sandbox {
+            super::sandbox::attach(&mut cmd, p);
+        }
+        *self.sandbox.lock() = sandbox;
+        let mut child = cmd.spawn().map_err(|e| format!("could not start `{}`: {e}", args.join(" ")))?;
+        *link.stdin.lock() = child.stdin.take();
+        link.read(child.stdout.take().ok_or("no stdout")?, slug.clone());
+        if let Some(err) = child.stderr.take() {
+            let source = format!("plugin:{slug}");
+            std::thread::spawn(move || {
+                for line in std::io::BufRead::lines(std::io::BufReader::new(err)).map_while(Result::ok) {
+                    let line = line.trim();
+                    if !line.is_empty() {
+                        crate::logs::warning(&source, line);
+                    }
+                }
+            });
+        }
+        *self.child.lock() = Some(child);
+        // It answers once its code has loaded: ask what it registers.
+        let app = crate::ai::app_ref().ok_or("RustPress isn't running")?;
+        link.call(&app, &slug, "{\"kind\":\"describe\",\"args\":[],\"context\":{}}").map(|_| ()).map_err(|e| {
+            if let Some(mut c) = self.child.lock().take() {
+                end_group(&mut c);
+            }
+            format!("the plugin service didn't answer over its pipes ({e}). It needs the RustPress SDK's `wp.run()`.")
+        })
     }
 
     fn launch_on(&self, args: &[String], dir: &Path, env: &[(String, String)], port: u16) -> Result<(), String> {
@@ -493,6 +873,15 @@ impl HttpPlugin {
     }
 
     pub fn call(&self, request: &str, token: &str) -> Result<String, String> {
+        if let Some(link) = &self.pipe {
+            let dead = self.child.lock().as_mut().map(|c| matches!(c.try_wait(), Ok(Some(_)))).unwrap_or(true);
+            if dead {
+                self.launch()?;
+            }
+            let app = crate::ai::app_ref().ok_or("RustPress isn't running")?;
+            let slug = self.info.as_ref().map(|(i, _)| i.slug.clone()).unwrap_or_default();
+            return link.call(&app, &slug, request);
+        }
         match self.post(request, token) {
             Ok(body) => Ok(body),
             Err(ureq::Error::Transport(t)) if self.spawn.is_some() => {

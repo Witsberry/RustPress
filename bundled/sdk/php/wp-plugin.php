@@ -56,35 +56,44 @@ if ( PHP_SAPI === 'cli-server' ) {
 	}
 	unset( $__wprs_expect );
 }
-$__wprs_raw = ( PHP_SAPI === 'cli-server' ) ? file_get_contents( 'php://input' ) : stream_get_contents( STDIN );
-$GLOBALS['__wprs_request'] = json_decode( (string) $__wprs_raw, true ) ?: array( 'kind' => 'describe', 'args' => array(), 'context' => array() );
-unset( $__wprs_raw );
+/**
+ * Start answering one request: the JSON the core sent, and the visitor's request the PHP way.
+ * Called once per run, or per call in a kept-running worker (after it forks a fresh copy).
+ */
+function __wprs_begin( $raw ) {
+	$GLOBALS['__wprs_request'] = json_decode( (string) $raw, true ) ?: array( 'kind' => 'describe', 'args' => array(), 'context' => array() );
 
-// The visitor's request, the PHP way: $_GET, $_COOKIE (this plugin's own cookies) and $_SERVER.
-$__wprs_req = $GLOBALS['__wprs_request']['context']['request'] ?? array();
-if ( is_array( $__wprs_req ) && isset( $__wprs_req['method'] ) ) {
-	$_GET    = (array) ( $__wprs_req['get'] ?? array() );
-	$_COOKIE = (array) ( $__wprs_req['cookies'] ?? array() );
-	$_REQUEST = $_GET;
-	$_SERVER['REQUEST_METHOD']  = (string) $__wprs_req['method'];
-	$_SERVER['REQUEST_URI']     = (string) ( $__wprs_req['path'] ?? '/' ) . ( empty( $_GET ) ? '' : '?' . http_build_query( $_GET ) );
-	$_SERVER['REMOTE_ADDR']     = (string) ( $__wprs_req['ip'] ?? '' );
-	$_SERVER['HTTP_USER_AGENT'] = (string) ( $__wprs_req['user_agent'] ?? '' );
-	$_SERVER['HTTP_REFERER']    = (string) ( $__wprs_req['referer'] ?? '' );
-	if ( ! empty( $__wprs_req['https'] ) ) {
-		$_SERVER['HTTPS'] = 'on';
+	// The visitor's request, the PHP way: $_GET, $_COOKIE (this plugin's own cookies) and $_SERVER.
+	$__wprs_req = $GLOBALS['__wprs_request']['context']['request'] ?? array();
+	if ( is_array( $__wprs_req ) && isset( $__wprs_req['method'] ) ) {
+		$_GET    = (array) ( $__wprs_req['get'] ?? array() );
+		$_COOKIE = (array) ( $__wprs_req['cookies'] ?? array() );
+		$_REQUEST = $_GET;
+		$_SERVER['REQUEST_METHOD']  = (string) $__wprs_req['method'];
+		$_SERVER['REQUEST_URI']     = (string) ( $__wprs_req['path'] ?? '/' ) . ( empty( $_GET ) ? '' : '?' . http_build_query( $_GET ) );
+		$_SERVER['REMOTE_ADDR']     = (string) ( $__wprs_req['ip'] ?? '' );
+		$_SERVER['HTTP_USER_AGENT'] = (string) ( $__wprs_req['user_agent'] ?? '' );
+		$_SERVER['HTTP_REFERER']    = (string) ( $__wprs_req['referer'] ?? '' );
+		if ( ! empty( $__wprs_req['https'] ) ) {
+			$_SERVER['HTTPS'] = 'on';
+		}
+		$_REQUEST = array_merge( $_GET, $_COOKIE );
 	}
-	$_REQUEST = array_merge( $_GET, $_COOKIE );
-}
-unset( $__wprs_req );
 
-// While the editor saves a post, plugins' save_post handlers read the form as $_POST.
-if ( ! empty( $GLOBALS['__wprs_request']['context']['request']['post'] ) && is_array( $GLOBALS['__wprs_request']['context']['request']['post'] ) ) {
-	$_POST = $GLOBALS['__wprs_request']['context']['request']['post'];
+	// While the editor saves a post, plugins' save_post handlers read the form as $_POST.
+	if ( ! empty( $GLOBALS['__wprs_request']['context']['request']['post'] ) && is_array( $GLOBALS['__wprs_request']['context']['request']['post'] ) ) {
+		$_POST = $GLOBALS['__wprs_request']['context']['request']['post'];
+	}
+
+	// Anything the plugin prints while loading is discarded; replies are JSON only.
+	ob_start();
 }
 
-// Anything the plugin prints while loading is discarded; replies are JSON only.
-ob_start();
+// The request: the HTTP body under `php -S`; else stdin (one line when the core talks over the
+// pipes, everything otherwise). A worker reads one per call at the end of this file.
+if ( 'worker' !== getenv( 'WP_RS_MODE' ) ) {
+	__wprs_begin( PHP_SAPI === 'cli-server' ? file_get_contents( 'php://input' ) : ( getenv( 'WP_RS_PIPE' ) ? (string) fgets( STDIN ) : stream_get_contents( STDIN ) ) );
+}
 
 function __wprs_ctx( $key = null, $default = null ) {
 	$c = $GLOBALS['__wprs_request']['context'] ?? array();
@@ -879,8 +888,19 @@ function register_deactivation_hook( $file, $callback ) {
 function __wprs_host( $op ) {
 	$base  = __wprs_ctx( 'api.base', getenv( 'WP_RS_API' ) );
 	$token = __wprs_ctx( 'api.token', getenv( 'WP_RS_TOKEN' ) );
-	if ( ! $base || ! $token ) {
+	if ( ( ! $base || ! $token ) && ! getenv( 'WP_RS_PIPE' ) ) {
 		return null;
+	}
+	// Over the pipes the core started this PHP with: no network needed (some hosts refuse local TCP).
+	if ( getenv( 'WP_RS_PIPE' ) && PHP_SAPI === 'cli' ) {
+		$name = (string) ( $op['op'] ?? '' );
+		if ( ! preg_match( '/^(get_|query|count|cache_get|nonce_|can_|current_user|list_)/', $name ) ) {
+			$GLOBALS['__wprs']['meta_cache'] = array();
+		}
+		fwrite( STDOUT, "\x1eRPHOST " . json_encode( $op, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR ) . "\n" );
+		fflush( STDOUT );
+		$res = fgets( STDIN );
+		return false === $res ? null : json_decode( $res, true );
 	}
 	$url = rtrim( $base, '/' ) . '/rp/v1/host';
 	// Anything but a plain read may change meta (saving a post, a query, another plugin): forget it.
@@ -3522,6 +3542,10 @@ function __wprs_handle( $req ) {
 }
 
 register_shutdown_function( function () {
+	// A worker's own process answers nothing: its copies do.
+	if ( ! empty( $GLOBALS['__wprs_worker_parent'] ) ) {
+		return;
+	}
 	$fatal = error_get_last();
 	while ( ob_get_level() > 0 ) {
 		ob_end_clean();
@@ -3573,3 +3597,47 @@ register_shutdown_function( function () {
 	}
 	echo "\n" . json_encode( $reply, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR ) . "\n";
 } );
+
+/*
+ * Kept running by the core (WP_RS_MODE=worker): this SDK is loaded once; for each call (one JSON
+ * line on stdin) a fresh copy is forked, which loads the plugin and answers exactly as a new PHP
+ * would, so nothing carries over between calls. "\x1eRPEND" marks the end of each answer.
+ */
+if ( 'worker' === getenv( 'WP_RS_MODE' ) && PHP_SAPI === 'cli' ) {
+	$GLOBALS['__wprs_worker_parent'] = true;
+	if ( ! function_exists( 'pcntl_fork' ) || ! function_exists( 'pcntl_waitpid' ) ) {
+		fwrite( STDOUT, "\x1eRPNOFORK\n" );
+		exit( 0 );
+	}
+	// The plugin's file is loaded by each copy itself: copies share the open script's read
+	// position, so PHP's own run of it would find it already read after the first call.
+	$__wprs_entry = realpath( (string) ( $_SERVER['SCRIPT_FILENAME'] ?? '' ) );
+	fwrite( STDOUT, "\x1eRPREADY\n" );
+	fflush( STDOUT );
+	while ( true ) {
+		$__wprs_line = fgets( STDIN );
+		if ( false === $__wprs_line ) {
+			exit( 0 );
+		}
+		if ( '' === trim( $__wprs_line ) ) {
+			continue;
+		}
+		$__wprs_pid = pcntl_fork();
+		if ( 0 === $__wprs_pid ) {
+			$GLOBALS['__wprs_worker_parent'] = false;
+			__wprs_begin( $__wprs_line );
+			unset( $__wprs_line, $__wprs_pid );
+			if ( $__wprs_entry ) {
+				require $__wprs_entry;
+			}
+			exit; // the shutdown handler answers
+		}
+		if ( -1 === $__wprs_pid ) {
+			fwrite( STDOUT, "\n" . json_encode( array( 'error' => 'PHP could not start a copy for this call.' ) ) . "\n" );
+		} else {
+			pcntl_waitpid( $__wprs_pid, $__wprs_status );
+		}
+		fwrite( STDOUT, "\x1eRPEND\n" );
+		fflush( STDOUT );
+	}
+}
