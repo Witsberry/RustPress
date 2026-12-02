@@ -35,7 +35,7 @@ const ME = crypto.randomBytes(8).toString('hex');
 // What happened, for the host's log and rp-launcher.log in the site folder.
 const LOG = path.join(ROOT, 'rp-launcher.log');
 function log(msg) {
-  const line = `${new Date().toISOString()} ${msg}\n`;
+  const line = `${new Date().toISOString()} [${process.pid}] ${msg}\n`;
   process.stderr.write(line);
   try {
     if (fs.statSync(LOG).size > 262144) fs.renameSync(LOG, LOG + '.1');
@@ -166,16 +166,51 @@ function unavailable(res) {
   res.end('RustPress is starting. Reload in a moment.');
 }
 
-function handle(req, res) {
-  if (!upstream) claim();
-  const target = upstream;
-  if (!target) return unavailable(res);
-  const up = http.request({ host: '127.0.0.1', port: target.port, method: req.method, path: req.url, headers: forwardHeaders(req, target) }, (r) => {
+// RustPress takes a moment to start (and hosts start copies of this file on demand): a request
+// waits for it rather than getting "starting" straight away.
+async function ready(ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    if (!upstream) claim();
+    if (upstream) return upstream;
+    if (Date.now() > end) return null;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+}
+let lastNote = 0;
+function note(msg) {
+  if (Date.now() - lastNote > 10000) { lastNote = Date.now(); log(msg); }
+}
+let failures = 0;
+// A direct connection of our own: never a proxy from the environment (Node 24 can route through
+// HTTP_PROXY), and connections are reused.
+const agent = new http.Agent({ keepAlive: true, maxSockets: 256 });
+async function handle(req, res) {
+  const target = await ready(20000);
+  if (!target) {
+    note(`503: RustPress isn't ready (${mine ? 'this copy starts it' : 'waiting for the copy that starts it'})`);
+    return unavailable(res);
+  }
+  const up = http.request({ agent, host: '127.0.0.1', port: target.port, method: req.method, path: req.url, headers: forwardHeaders(req, target) }, (r) => {
+    failures = 0;
     res.writeHead(r.statusCode || 502, r.headers);
     r.pipe(res);
   });
-  up.on('error', () => {
-    if (!mine) { upstream = null; claim(); }
+  up.on('error', (e) => {
+    failures += 1;
+    note(`503: RustPress at 127.0.0.1:${target.port} can't be reached (${e.code || e.message})`);
+    if (!mine) {
+      upstream = null;
+      // The shared one isn't reachable from here (hosts may isolate copies): run our own.
+      if (failures >= 3) {
+        log('the shared RustPress can\'t be reached from this copy; starting one for it');
+        failures = 0;
+        mine = true;
+        start();
+      } else {
+        claim();
+      }
+    }
     unavailable(res);
   });
   // A visitor who goes away frees RustPress's side too.
@@ -194,9 +229,8 @@ try {
   server = http.createServer(handle);
 }
 
-server.on('upgrade', (req, socket, head) => {
-  if (!upstream) claim();
-  const target = upstream;
+server.on('upgrade', async (req, socket, head) => {
+  const target = await ready(20000);
   if (!target) return socket.destroy();
   const up = net.connect(target.port, '127.0.0.1', () => {
     const h = forwardHeaders(req, target);
@@ -215,7 +249,7 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 const port = process.env.PORT || 3000;
-server.listen(port, () => console.log(`RustPress app: listening on ${port}`));
+server.listen(port, () => log(`app listening on ${port} (Node ${process.version})`));
 
 function stop() {
   stopping = true;
