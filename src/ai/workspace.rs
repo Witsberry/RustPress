@@ -373,7 +373,7 @@ pub fn create_project(app: &App, kind: &str, project: &str, id: Identity, from_t
                 m["runtime"] = serde_json::json!("js");
                 m["entry"] = serde_json::json!("plugin.js");
                 m["permissions"] = serde_json::json!([]);
-                std::fs::write(dir.join("plugin.js"), "const wp = require('rustpress')();\n\n// wp.addFilter('the_content', (content) => content);\n\nwp.run();\n").map_err(|e| e.to_string())?;
+                std::fs::write(dir.join("plugin.js"), "const rp = require('rustpress')();\n\n// rp.addFilter('the_content', (content) => content);\n\nrp.run();\n").map_err(|e| e.to_string())?;
             }
             std::fs::write(dir.join("plugin.json"), serde_json::to_string_pretty(&m).unwrap_or_default() + "\n").map_err(|e| e.to_string())?;
             let (files, made) = if runtime == "none" { ("- `plugin.json`: header (`runtime: none`: no code)\n- `languages/`: <domain>-<locale>.json packs", "plugin.json") } else { ("- `plugin.json`: header, runtime js, permissions\n- `plugin.js`: entry: wiring only; logic in small files under lib/", "plugin.json and plugin.js") };

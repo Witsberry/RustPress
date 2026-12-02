@@ -1,118 +1,55 @@
 ---
 name: data-access
-description: Fast database access and no data leaks. Load before writing or reviewing any plugin, theme or site code that reads or stores data.
+description: Storage, portable fast queries, no per-item calls, transactions, timing, no leaks. Load before code that reads or stores data.
 ---
-# Data access: fast queries, nothing leaked
+# Data access
 
-Every page view may run your code. A slow query or a query per item multiplies across visitors;
-a field returned that the visitor shouldn't see is a breach. Both are review failures.
+## Storage
+- Content: post types, taxonomies, meta. Settings: options. Growing records (orders, logs, votes, form entries): the plugin's own tables (`db_create_table`); never a growing list in one option or meta value.
+- Test with realistic volumes (thousands of rows), not three.
 
-## Know the data first
-- Call `db_schema` (structure and row counts, never rows) before designing storage or queries,
-  and `list_endpoints` before adding an address.
-- Use what exists before adding storage: post types, taxonomies and metadata for content; options
-  for a few settings; **plugin tables** (`db_create_table`) for records that grow (orders, logs,
-  votes, form entries). Never store growing lists in one option or one meta value.
+## Portable: SQLite, MySQL, PostgreSQL
+- Sites may switch databases. No SQL: `db_create_table`, `db_select` (`where`/`order`/`limit`), `db_insert`, `db_update`, `db_delete`, `db_count` (`rp_db_*` PHP, `rp.db.*` JS); content via WP_Query args (`meta_query`, `tax_query`, `orderby: meta_value_num`; `new WP_Query`, `get_posts`, `rp.queryPosts`). Parameters bound; numbers compare as numbers.
+- No SQL strings, dialect functions (`GROUP_CONCAT`, `ILIKE`, `JSON_EXTRACT`) or `$wpdb->query()` text in new plugins; `$wpdb` is for porting WordPress plugins unchanged (rewrite hot paths with the API when you can). API can't express it: `report_core_issue` with the use case.
 
-## One code path for SQLite, MySQL and PostgreSQL
-- A site may run on any of the three, and move between them. Plugins never write SQL: use the
-  structured database API (`db_create_table`, `db_select` with `where`/`order`/`limit`,
-  `db_insert`, `db_update`, `db_delete`, `db_count`; `rp_db_*` in PHP, `rp.db.*` in JS) and
-  WP_Query arguments for content (`meta_query`, `tax_query`, `orderby: meta_value_num`; `new
-  WP_Query`, `get_posts`, `rp.queryPosts`). The core turns them into the right SQL for each
-  database, with bound parameters, and numbers compare as numbers everywhere.
-- Never build SQL strings, dialect-specific functions (`GROUP_CONCAT`, `ILIKE`, `JSON_EXTRACT`) or
-  `$wpdb->query()` text in a new plugin. `$wpdb` exists for porting WordPress plugins unchanged: the
-  core checks each statement (own tables, content tables read-only, portable functions, bound
-  values), so ported code runs on every database; rewrite hot paths with the API when you can. If something can't be expressed with the API, say so and use
-  `report_core_issue` with the use case instead of working around it.
-
-## Fast queries
-- Index every column you filter or sort by (`indexes` in `db_create_table`); `id` is indexed.
-- Ask for one page: always a `limit` (default 100, at most 1000) and `offset`/cursor paging. Never
-  load a whole table to filter or count it in code: use `where` and `db_count`.
-- No query per item (N+1): fetch related rows in one call with `{"id": {"in": [...]}}`, or
-  through the REST API's `include=` and `_fields=`.
-- Ask only for the fields you need (`_fields=id,title,link` on REST); don't pull post content to
-  show titles.
-- Cache expensive results in the object cache (`wp_cache_set` / `wp.cache.set`, with a `ttl`;
-  shared through Redis/Valkey/Memcached when the site has one) and delete or flush the group when
-  the data changes. In-process caches are bounded (see memory-safety). Never cache per-visitor data
-  under a shared key; vary the page cache with `rp_page_cache_key` or opt out with
-  `rp_page_cacheable`.
-- Writes that don't change public pages (view counters, logs, analytics) pass
-  `affects_pages: false`, so they don't empty the page cache on every visit.
-- Expensive or bulk work (imports, recalculations, emails) goes to scheduled tasks
-  (`wp_schedule_single_event`), not into a visitor's request.
-- Expect thousands of rows: test with realistic volumes, not three.
+## Queries
+- Index filtered/sorted columns (`indexes` in `db_create_table`; `id` already). Always `limit` (default 100, max 1000) with offset/cursor paging; count with `db_count` and filter with `where`, never in code over a whole table.
+- Only needed fields (`_fields=id,title,link`), not post content for titles.
+- Object cache for expensive results (`wp_cache_set` / `wp.cache.set` with `ttl`; shared via Redis/Valkey/Memcached when present) flushed when data changes. In-process caches bounded (memory-safety). Never per-visitor data under a shared key.
+- Writes visitors never see (counters, logs, analytics): `affects_pages: false` (keeps the page cache).
+- Bulk or expensive work (imports, recalculations, emails): `wp_schedule_single_event`, not a visitor's request.
 
 ## No call per item (the most common slowdown)
-Every database or host call costs a round trip; in a loop it costs one per item, on every view.
-- Never call these inside a loop, `.map()`, `.forEach()` or per-item callback: `getPostMeta`,
-  `get_post_meta`, `getOption`, `get_option`, `queryPosts`, `get_posts`, `new WP_Query`,
-  `db.select`, `rp_db_select`, `$wpdb->get_*`, `getTerms`, `get_the_terms`, `wp.http`, REST calls.
-- Instead, one call for the list, with what each item needs:
-  - posts with their fields: `queryPosts(args, { metaKeys: ['price', 'sku'] })` /
-    `get_posts()` then the core's meta cache (WordPress style: meta for a list is loaded together);
-  - related rows: `db.select('table', { id: { in: ids } })`, REST `include=` with `_fields=`;
-  - settings: read once at the start of the request (or keep in a per-request memo keyed by
-    `rp.request().id`), never per item;
-  - lookups that rarely change (page links, image addresses, exchange rates): the object cache.
-- `check_project` flags calls inside loops; fix each one or explain in AGENTS.md why it's bounded
-  (a loop over at most 3 fixed items).
+- Never in a loop, `.map()`, `.forEach()` or per-item callback: `getPostMeta`, `get_post_meta`, `getOption`, `get_option`, `queryPosts`, `get_posts`, `new WP_Query`, `db.select`, `rp_db_select`, `$wpdb->get_*`, `getTerms`, `get_the_terms`, `wp.http`, REST calls.
+- Instead: posts with fields `queryPosts(args, { metaKeys: ['price', 'sku'] })` / `get_posts()` (the core loads a list's meta together); related rows `db.select('table', { id: { in: ids } })` or REST `include=` + `_fields=`; settings read once per request (or memo keyed by `rp.request().id`); rarely changing lookups (page links, image addresses, exchange rates) in the object cache.
+- `check_project` flags calls in loops: fix, or justify in AGENTS.md (e.g. at most 3 fixed items).
 
-## Transactions: all saved or none
-Any change made of several writes that must agree (an order with its items and the stock it
-takes, a transfer between two balances, a booking and the slot it fills, a refund and its
-ledger line) is one transaction, never separate calls:
-- `db.transaction([...])` / `rp_db_transaction()` / `wp.db.transaction()`: a list of `db_insert`,
-  `db_update`, `db_delete`, `db_select`, `db_count` on the plugin's own tables, run as one unit.
-- Guard shared counters with a compare-and-set, not read-then-write: update `where` the value is
-  still what you read (`{"sku": "a", "qty": 3}`) and `"expect": 1`; if another visitor got there
-  first, nothing is saved and you get `{"error", "failed_op"}`: re-read and retry once, or tell the
-  visitor it's sold out. Never "check stock, then insert the order" as two calls.
-- Link rows created together with `"$0.id"` (the id operation 0 inserted).
-- `expect` counts rows the update changed: write guards so the update always changes a value
-  (stock 3 → 2, status pending → paid), which counts the same on SQLite, MySQL and PostgreSQL
-  (MySQL doesn't count a row set to the value it already had).
-- Keep transactions short: no outside HTTP calls, emails or slow work inside; do those after it
-  commits (or in a scheduled task).
-- Payments: record the pending order in one transaction, call the payment service, then mark it
-  paid in another, idempotently (the webhook may arrive twice: update `where` status is still
-  `pending`, `expect` at most 1).
+## Transactions
+Writes that must agree (order + items + stock; transfer; booking + slot; refund + ledger line) are one unit:
+- `rp.db.transaction([...])` (JS) / `rp_db_transaction()` (PHP) / `wp.db.transaction()` (Python): `db_insert`, `db_update`, `db_delete`, `db_select`, `db_count` on the plugin's own tables.
+- Counters: compare-and-set. Update `where` the value is still what you read (`{"sku": "a", "qty": 3}`) with `"expect": 1`; lost the race → nothing saved, `{"error", "failed_op"}` returned: re-read and retry once, or tell the visitor it's sold out. Never check-stock-then-insert as two calls.
+- `"$0.id"` = id inserted by operation 0.
+- `expect` counts changed rows: guards must always change a value (stock 3 → 2, pending → paid) so all three databases count alike (MySQL skips rows set to their existing value).
+- Nothing slow inside (HTTP, email): after commit or scheduled.
+- Payments: pending order in one transaction, call the provider, mark paid in another, idempotently (webhooks can repeat: update `where` status is still `pending`, `expect` at most 1).
 
-## Loops and work per request
-- Every loop has a known bound: paging loops stop at a maximum page count, retries at a maximum
-  number of tries, recursion at a maximum depth. No `while (true)` waiting for something.
-- Nothing quadratic over data that grows: no nested loops over two lists of rows (index one into
-  a map by id first), no `array_search`/`indexOf` inside a loop over thousands of items.
-- Never sleep or poll inside a request; use scheduled tasks or the queue.
-- Work on many rows (imports, re-pricing, emails to all customers) runs in scheduled batches of
-  a few hundred, each its own request, with progress stored so it can resume.
-- The sandbox stops a call that runs past its time limit; that's a safety net, not a plan.
+## Loops
+- Every loop bounded: max pages, max retries, max recursion depth; no `while (true)` waiting.
+- Nothing quadratic over growing data: map one list by id instead of nested loops; no `array_search`/`indexOf` in a loop over thousands.
+- No sleep or polling in a request: scheduled tasks or the queue.
+- Many rows (imports, re-pricing, mailing all customers): scheduled batches of a few hundred, one request each, resumable progress.
+- The sandbox's per-call time limit is a safety net, not a plan.
 
-## Definition of done: measured, not assumed
-After the project is installed, `time_request` every page and REST route it adds or changes, and
-one normal page (a plugin hooked into every page costs there too). Uncached, as a visitor:
-- under **200 ms**, under **30 database queries**, and a plugin's own calls in single digits per
-  page (declare a `scope` when it's only needed on some pages);
-- anything over: find the cause (the list above first), fix, propose the update, time again;
-- report the numbers (before and after) to the owner. POST actions (add to cart, forms) can't be
-  timed with `time_request`: ask the owner for the `Server-Timing` numbers their browser shows, or
-  say plainly they weren't measured.
+## Definition of done: measured
+`time_request` (uncached, as visitor) every added or changed page and REST route plus one normal page:
+- under **200 ms**, under **30 queries**, the plugin's own calls in single digits per page (`scope` if only some pages need it);
+- over: find the cause (query per item, missing index, work on every request, outside call without timeout or cache), fix, propose, re-time; report before/after;
+- POST/AJAX (add to cart, forms) can't be timed by `time_request`: the core sends administrators a `Server-Timing` header (queries, total; DevTools › Network › Timing); ask the owner for it or log your own timings, else say it wasn't measured.
 
-## Never leak data
-- Return and render only what the visitor is allowed to see and actually needs. Map rows to an
-  explicit list of public fields; never echo a whole row, object or option.
-- Never expose emails, IP addresses, tokens, password hashes, private meta (`_`-prefixed keys),
-  drafts, private posts or other users' records on public pages, feeds, REST routes or HTML
-  attributes, JSON in the page, or error messages.
-- Every REST route and public address checks permission for what it returns
-  (`permission_callback`), and per-user data checks it belongs to the current user (no IDOR:
-  never trust an id from the request on its own).
-- Error messages say what went wrong for the visitor, not the query, table or stack trace; details
-  go to the log (`rp_log` / `wp.log`), which masks secrets.
-- Pages showing per-visitor data are not cacheable (`rp_page_cacheable` filter returns false, or
-  send `Cache-Control: private`).
-- Keep only what's needed, as long as needed: delete what's no longer used (scheduled cleanup),
-  and say in the plugin's readme what it stores.
+## No leaks
+- Map rows to an explicit list of public fields; never echo a whole row, object or option.
+- Private data (system rules, plus password hashes, `_`-prefixed meta) stays out of HTML attributes, page JSON and errors too.
+- Every route and public address checks permission and ownership for what it returns (secure-plugins A01; never trust a request id alone).
+- Visitor errors: what went wrong, no query, table or stack trace; details to `rp_log` / `wp.log` (masks secrets).
+- Pages varying per cookie or header: vary the page cache (`rp_page_cache_key`); per-visitor pages opt out (`rp_page_cacheable` false, or `Cache-Control: private`).
+- Keep data only as long as needed (scheduled cleanup); readme says what's stored.

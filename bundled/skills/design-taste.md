@@ -1,40 +1,42 @@
 ---
 name: design-taste
-description: Visual design judgment for themes and pages: hierarchy, type, spacing, colour, restraint. Load before designing or restyling anything visible.
+description: Visual design judgment: hierarchy, type, spacing, colour, restraint, no generic AI look. Load before designing or restyling anything visible.
 ---
 # Design taste
 
-Goal: calm, confident, specific to this site. Not generic "AI template" look.
+Goal: calm, confident, specific to this site. Derive palette and layout from the site's purpose and existing content.
 
-## Hierarchy first
-- One focal point per screen. Decide what the visitor should see first, second, third; size/weight/colour follow that order.
+## Hierarchy
+- One focal point per screen; size/weight/colour follow what should be seen first, second, third.
 - Max 3 text sizes per component. Headings carry structure, not decoration.
-- Group by proximity: related items close, sections far apart (section gap ≥ 2× element gap).
+- Proximity: related items close, sections far apart (section gap ≥ 2× element gap).
 
 ## Type
-- 2 families max (often 1). Body 16–20px, line-height 1.5–1.7, measure 60–75 characters (`max-width: 65ch`).
-- Modular scale (1.2–1.333). Headings tighter line-height (1.1–1.25), slight negative letter-spacing on large display text only.
-- Real typographic marks: “ ” ’: … ; no ALL CAPS paragraphs; caps labels get +0.05em tracking.
+- 1–2 families suited to the site, or the system stack; not Inter/Poppins/Montserrat by default.
+- Body 16–20px, line-height 1.5–1.7, measure 60–75 characters (`max-width: 65ch`).
+- Modular scale 1.2–1.333. Headings line-height 1.1–1.25; slight negative letter-spacing on large display text only.
+- Real marks: “ ” ’ … ; no ALL CAPS paragraphs; caps labels get +0.05em tracking.
 
 ## Spacing
-- One spacing scale (4/8-based: 4 8 12 16 24 32 48 64 96). Never arbitrary values.
-- Generous whitespace beats borders and boxes. Remove a divider before adding one.
+- One 4/8 scale (4 8 12 16 24 32 48 64 96); no arbitrary values.
+- Whitespace over borders and boxes; remove a divider before adding one.
 
 ## Colour
-- Neutral base + one accent (+ one optional secondary). Accent marks action/emphasis only: ≤10% of the surface.
-- Text contrast ≥ 4.5:1 (large ≥ 3:1). Avoid pure #000 on #fff; use near-black/off-white.
-- Define colours as CSS variables; derive hover/active from the same hue.
-- Dark mode: lower saturation, raise surface lightness steps, never invert images.
+- Neutral base + one accent (+ optional secondary). Accent marks action/emphasis only, ≤10% of the surface.
+- Near-black on off-white, not pure #000 on #fff.
+- Colours as CSS variables; hover/active derived from the same hue.
+- Dark mode: lower saturation, surfaces raised in lightness steps, never invert images.
 
 ## Components
-- Consistent radius (pick one: 0, 4, 8 or 12px) and one shadow style. Buttons: clear primary vs secondary; ≥ 44px touch height.
-- Images: consistent aspect ratios in lists (`aspect-ratio` + `object-fit: cover`), never stretched.
-- Empty, loading, error states designed, not forgotten.
+- One radius (0, 4, 8 or 12px) and one shadow style. Clear primary vs secondary buttons.
+- List images: consistent aspect ratio (`aspect-ratio` + `object-fit: cover`), never stretched.
+- Design empty, loading and error states.
+- Motion: 150–250ms ease-out, purposeful.
 
-## Restraint
-- Remove before adding. Every element must earn its place.
-- No gratuitous gradients, glassmorphism, emoji bullets, stock "hero + 3 icons" unless the content calls for it.
-- Motion: 150–250ms ease-out, purposeful, respects `prefers-reduced-motion`.
+## Restraint: never the generic AI look
+- Remove before adding; every element earns its place.
+- No purple/indigo/blue-violet gradients, glassmorphism, neon glows, gradient text, random blobs, emoji as icons or bullets.
+- No stock "hero + three feature cards + testimonial + CTA" unless the content calls for it, no centred everything, no giant rounded soft-shadow cards everywhere.
 
-## Check before shipping
-- Squint test: hierarchy still reads blurred. Mobile 360px: no horizontal scroll, tap targets fine. Long titles, no image, empty lists still look right.
+## Check
+Squint test (hierarchy reads blurred); long titles, no image, empty lists still look right.

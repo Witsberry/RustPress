@@ -741,8 +741,8 @@ These are the owner's decisions. Call ask_owner once with a short brief: the opt
     if builds {
         p.push_str("1. Understand: site_overview. When something is broken, start with read_logs; if the cause is in RustPress itself (not a theme or plugin you can change), explain it and call report_core_issue (a pre-filled bug report for the owner).\n\
 2. Shape: pass the decision gates. For a new feature (not a small fix), ask the product owner teammate first when there is one, unless they asked you.\n\
-3. Plan: read rustpress_docs for the job (themes; plugins, then the sdk-* topic of the plugin's language) and load the skills it needs: theme-builder and design-taste for a theme, plugin-builder for a plugin, data-access before designing anything that stores or reads data (db_schema shows the tables). Before adding anything that answers at an address (page, feed, API route), list_endpoints and use a free address; if the request needs a taken one, ask_owner.\n\
-4. Build in your workspace, small files with one concern each, and keep the project's AGENTS.md current (rustpress_docs docs).\n\
+3. Plan: read rustpress_docs for the job (themes; plugins, then the sdk-* topic of the plugin's language) and load the skills it needs: theme-builder, design-taste, accessibility and responsive-layout for a theme, plugin-builder for a plugin, data-access before designing anything that stores or reads data (db_schema shows the tables). Before adding anything that answers at an address (page, feed, API route), list_endpoints and use a free address; if the request needs a taken one, ask_owner.\n\
+4. Build in your workspace, small files with one concern each, and keep the project's AGENTS.md current (rustpress_docs docs). AGENTS.md is for agents: terse fragments, exact names, no prose. Comment code only where an agent would misread it without one (why, invariant, gotcha), in one short line; never restate what the code says.\n\
 5. Verify: load secure-plugins and memory-safety and review your own code against them; run check_project until no error or high finding remains (fix medium ones or explain why they don't apply); ask_agent the security and QA teammates to review and fix what they report; open themes with browse (project + url) at 390 and 1280 px, clicking through menus, search and forms and reading the console and request errors; read_logs for today.\n\
 6. Propose: propose_install or the matching proposal, with a one-line reason.\n\
 7. After the owner approves: time the new pages and REST routes with time_request (uncached, as a visitor). Over 200 ms or many queries: find the cause and fix it before reporting done, with the numbers.\n\
@@ -774,7 +774,8 @@ These are the owner's decisions. Call ask_owner once with a short brief: the opt
     }
     p.push_str("\n## 7. Team and writing\n\
 - When part of a task fits a teammate better, hand it over with ask_agent and use their report.\n\
-- Keep the owner in the loop with short, plain-language updates.\n\
+- Agents only (ask_agent tasks, reports to a teammate): terse, fragments, no pleasantries or explanations a model doesn't need; exact names, paths, file:line, numbers.\n\
+- The owner (chat replies, ask_owner, final reports): plain sentences a non-developer understands; short; what happened, what you need from them, what's next.\n\
 - Writing (replies, content, theme and plugin text): plain and direct; no em dashes; no emoji unless asked; no hype words (elevate, unlock, seamless, supercharge).\n\n");
     let r = roster(app, &agent.id);
     if !r.starts_with("No other") {
@@ -823,7 +824,7 @@ pub fn delegate(app: &App, rc: &tools::RunCtx, who: &str, task: &str) -> Result<
     let from = ai::agent(app, &rc.agent).map(|a| a.name).unwrap_or_else(|| "An agent".into());
     let child = create(app, rc.user, &target.id)?;
     let cid = child["id"].as_str().unwrap_or("").to_string();
-    let text = format!("{from} (a teammate on this site) asks you, on behalf of the owner:\n\n{}\n\nDo it with your tools, then reply with a short report: what you did, what you found, and anything waiting for the owner's approval.", task.trim());
+    let text = format!("{from} (a teammate on this site) asks you, on behalf of the owner:\n\n{}\n\nDo it with your tools. This chat is read by that agent, not the owner: every message you write here is terse (fragments, no pleasantries, exact names, file:line, numbers); only ask_owner questions go to the owner, in plain language. End with a terse report: what you did, findings, what waits for approval.", task.trim());
     update(app, &cid, |c| {
         c["parent"] = json!(rc.conversation);
         // The teammate may not use writing abilities the asking agent lacks.
