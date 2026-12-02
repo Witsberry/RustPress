@@ -29,6 +29,19 @@ fs.mkdirSync(ROOT, { recursive: true });
 // starts it and records where it listens (with the secret RustPress requires on every request,
 // so other accounts on the machine can't use the private port); the others pass traffic to it.
 const STATE = path.join(ROOT, '.rp-launcher.json');
+// This copy's own id: process ids repeat (containers restart apps with the same one), so a state
+// file is only another live copy's when its id differs from ours and it was refreshed lately.
+const ME = crypto.randomBytes(8).toString('hex');
+// What happened, for the host's log and rp-launcher.log in the site folder.
+const LOG = path.join(ROOT, 'rp-launcher.log');
+function log(msg) {
+  const line = `${new Date().toISOString()} ${msg}\n`;
+  process.stderr.write(line);
+  try {
+    if (fs.statSync(LOG).size > 262144) fs.renameSync(LOG, LOG + '.1');
+  } catch (e) {}
+  try { fs.appendFileSync(LOG, line, { mode: 0o600 }); } catch (e) {}
+}
 let upstream = null; // { port, secret } once RustPress is listening
 let child = null;
 let mine = false;
@@ -42,9 +55,12 @@ function readState() {
   try { return JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch (e) { return null; }
 }
 function writeState(st) {
-  const tmp = STATE + '.' + process.pid;
-  fs.writeFileSync(tmp, JSON.stringify(st), { mode: 0o600 });
+  const tmp = STATE + '.' + ME;
+  fs.writeFileSync(tmp, JSON.stringify(Object.assign({ id: ME }, st)), { mode: 0o600 });
   fs.renameSync(tmp, STATE);
+}
+function fresh() {
+  try { return Date.now() - fs.statSync(STATE).mtimeMs < 30000; } catch (e) { return false; }
 }
 // Become the launcher (create the state file first, so two copies can't both start RustPress),
 // or follow the live one.
@@ -58,15 +74,15 @@ function claim() {
       return;
     } catch (e) {
       const st = readState();
-      if (st && st.pid !== process.pid && alive(st.pid)) {
+      if (st && st.id && st.id !== ME && fresh() && alive(st.pid)) {
         upstream = st.port ? { port: st.port, secret: st.secret } : null;
         return;
       }
-      if (!st || !alive(st.pid)) {
-        // The launcher that wrote it is gone (or it's half-written and old): take over.
-        try { if (!st && Date.now() - fs.statSync(STATE).mtimeMs < 5000) return; } catch (e2) {}
-        try { fs.unlinkSync(STATE); } catch (e2) {}
-      }
+      // Just created by another copy and not written yet: wait for it.
+      try { if (!st && Date.now() - fs.statSync(STATE).mtimeMs < 5000) return; } catch (e2) {}
+      // Left by a copy that is gone (or by an earlier life of this process): take over.
+      log('taking over from a launcher that is no longer running');
+      try { fs.unlinkSync(STATE); } catch (e2) {}
     }
   }
 }
@@ -88,10 +104,19 @@ async function start() {
   const secret = crypto.randomBytes(24).toString('hex');
   const env = Object.assign({}, process.env, { RP_PROXY_SECRET: secret, RP_EXIT_WITH_PARENT: '1' });
   delete env.PORT; // RustPress listens on the private port, not the host's
-  child = spawn(RP, ['serve', '--root', ROOT, '--listen', '127.0.0.1:' + port], { env, stdio: ['ignore', 'inherit', 'pipe'] });
+  log(`starting ${RP} on 127.0.0.1:${port} (site ${ROOT})`);
+  const c = child = spawn(RP, ['serve', '--root', ROOT, '--listen', '127.0.0.1:' + port], { env, stdio: ['ignore', 'inherit', 'pipe'] });
+  // The program couldn't be started at all (missing, not executable, wrong processor…).
+  c.on('error', (e) => {
+    if (child !== c) return;
+    log(`RustPress could not be started: ${e.message}`);
+    child = null;
+    if (!stopping) retry('start failed');
+  });
   let buf = '';
-  child.stderr.on('data', (d) => {
+  c.stderr.on('data', (d) => {
     process.stderr.write(d);
+    try { fs.appendFileSync(LOG, d); } catch (e) {}
     if (upstream) return;
     buf = (buf + d.toString()).slice(-4096);
     // Route to the port only once RustPress itself says it listens there.
@@ -99,9 +124,11 @@ async function start() {
     if (m && Number(m[1]) === port) {
       upstream = { port, secret };
       writeState({ pid: process.pid, port, secret });
+      log('RustPress is ready');
     }
   });
-  child.on('exit', (code, signal) => {
+  c.on('exit', (code, signal) => {
+    if (child !== c) return;
     child = null;
     upstream = null;
     if (!stopping) retry(`RustPress stopped (${signal || code})`);
@@ -111,9 +138,11 @@ async function start() {
 function retry(why) {
   restarts += 1;
   const wait = Math.min(30000, 500 * restarts);
-  console.error(`${why}; starting it again in ${wait} ms`);
+  log(`${why}; starting it again in ${wait} ms`);
   setTimeout(start, wait);
 }
+// The launcher keeps its state file fresh, so other copies know it's alive.
+setInterval(() => { if (mine) { const t = new Date(); try { fs.utimesSync(STATE, t, t); } catch (e) {} } }, 10000).unref();
 claim();
 
 const hop = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'trailer', 'x-rp-proxy']);
@@ -192,7 +221,7 @@ function stop() {
   stopping = true;
   if (mine) {
     const st = readState();
-    if (st && st.pid === process.pid) { try { fs.unlinkSync(STATE); } catch (e) {} }
+    if (st && st.id === ME) { try { fs.unlinkSync(STATE); } catch (e) {} }
   }
   if (child) child.kill('SIGTERM');
   server.close(() => process.exit(0));
