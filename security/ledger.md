@@ -95,4 +95,6 @@ One line per fixed finding: date · boundary or class · what · fix commit · r
 - 2026-12 · webhooks · outside requests not through the public-address client · 59acf11
 - 2026-11 · auth · login CSRF; account enumeration by answer and timing; app passwords over http · 296b58b
 
+Phase 49 (attack chains) re-checked 2026-12-03: visitor→comment→admin XSS, plugin→hook→admin, fetched page→agent→exfiltration, CGI brute force→admin, upload→same-origin script, Host→cache poisoning; each chain broken by at least one fix above. Phase 50: every line above has a fix in code and a test or check.
+
 Known open: none. Accepted, documented in SECURITY.md: no header timeout under bare `rp serve` (proxy covers it); Landlock network rules port-only; system prompt in argv for the Claude Code provider.
