@@ -728,7 +728,7 @@ mod tests {
 pub fn agent_visible(rel: &str) -> bool {
     // A file named like credentials, whatever its kind: config.php, secrets.js, api-keys.json,
     // service-account.json, private.pem, keys.php. (Not settings.php or auth.php: those are code.)
-    static CREDENTIALS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(wp-)?(config|secrets?|credentials?|keys?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?|tokens?)(\.[a-z0-9]+)+$|(^|[-_.])(secrets?|credentials?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?)([-_.])").unwrap());
+    static CREDENTIALS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(wp-)?(config|secrets?|credentials?|keys?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?|tokens?)(\.[a-z0-9]+)+$|(^|[-_.])(secrets?|credentials?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?)([-_.])|(secrets?|credentials?)[-_.]").unwrap());
     // Judge the path the file is actually read from (` config.php` reads `config.php`).
     let Ok(cleaned) = clean_rel(rel) else { return false };
     let cleaned = cleaned.to_string_lossy().replace('\\', "/");

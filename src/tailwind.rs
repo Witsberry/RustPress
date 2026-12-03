@@ -460,7 +460,7 @@ fn sandbox(cli: &Path, dir: &Path, out: &Path) -> Option<std::process::Command> 
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let bwrap = crate::ai::which("bwrap")?;
+    let bwrap = crate::ai::agent::system_bwrap()?;
     let base = |c: &mut std::process::Command| {
         c.args(["--die-with-parent", "--unshare-all", "--new-session", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
         for sys in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc/ld.so.cache", "/etc/passwd", "/etc/group"] {

@@ -169,14 +169,19 @@ ExecReload=/bin/kill -USR2 $MAINPID
 Restart=on-failure
 # Lets RustPress give each plugin program hard CPU, memory and process limits (cgroups).
 Delegate=yes
-# Optional: point at MySQL/PostgreSQL here instead of in rp-config.toml.
-# Environment=RP_DATABASE_URL=mysql://user:password@127.0.0.1:3306/rustpress
+# Optional: point at MySQL/PostgreSQL here instead of in rp-config.toml. The address holds the
+# database password, so it goes in a file only root can read (not in this unit, which anyone
+# on the server can read with `systemctl show`): /etc/rustpress/env, owner root, mode 0600,
+# with the line RP_DATABASE_URL=mysql://user:password@127.0.0.1:3306/rustpress
+# EnvironmentFile=/etc/rustpress/env
 
 [Install]
 WantedBy=multi-user.target
 ```
 
 ```sh
+# Only with EnvironmentFile=: the database address, readable by root only.
+sudo install -d -m 0700 /etc/rustpress && sudo install -m 0600 /dev/null /etc/rustpress/env && sudoedit /etc/rustpress/env
 sudo systemctl daemon-reload
 sudo systemctl enable --now rustpress
 sudo systemctl status rustpress        # should say "active (running)"
@@ -206,6 +211,8 @@ ExecStart=/opt/rustpress/rp serve --root /srv/mysite --listen 127.0.0.1:8080
 ExecReload=/bin/kill -USR2 $MAINPID
 Restart=on-failure
 Delegate=yes
+# MySQL/PostgreSQL address with its password: in a root-only file (0600), never Environment=.
+# EnvironmentFile=/etc/rustpress/env
 
 # The whole system read-only, except these two folders.
 ProtectSystem=strict

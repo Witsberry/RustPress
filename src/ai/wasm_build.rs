@@ -41,7 +41,7 @@ fn cargo() -> Option<PathBuf> {
 pub fn toolchain() -> (bool, bool, bool) {
     let cargo = cargo();
     let target = cargo.as_ref().and_then(|c| std::process::Command::new(c.with_file_name(if cfg!(windows) { "rustc.exe" } else { "rustc" })).args(["--print", "sysroot"]).output().ok()).map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()).join("lib/rustlib").join(TARGET).is_dir()).unwrap_or(false);
-    (cargo.is_some(), target, crate::ai::which("bwrap").is_some())
+    (cargo.is_some(), target, crate::ai::agent::system_bwrap().is_some())
 }
 
 pub const INSTALL_HELP: &str = "To build WebAssembly plugins on this server, install Rust for the user RustPress runs as (https://rustup.rs: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`) and the WebAssembly target (`rustup target add wasm32-unknown-unknown`). Or build the plugin elsewhere and upload plugin.wasm.";
@@ -153,7 +153,7 @@ fn sandbox(cargo: &Path, base: &Path, sdk: &Path, src_dir: &Path) -> Option<Comm
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let bwrap = crate::ai::which("bwrap")?;
+    let bwrap = crate::ai::agent::system_bwrap()?;
     let home = home()?;
     let cargo_home = std::env::var_os("CARGO_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".cargo"));
     let rustup_home = std::env::var_os("RUSTUP_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".rustup"));

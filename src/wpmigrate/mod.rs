@@ -644,7 +644,10 @@ pub fn source_root(app: &App, kind: &str, slug: &str) -> Result<(PathBuf, Option
 
 /// Settings and secrets a WordPress folder (or an uploaded import) may hold: never read.
 pub(crate) fn private_name(rel: &str) -> bool {
-    let file = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
+    // The file a path really names (a trailing `/`, `/.` or space would hide it); unclear: private.
+    let Ok(clean) = crate::ai::workspace::clean_rel(rel) else { return true };
+    let clean = clean.to_string_lossy().replace('\\', "/");
+    let file = clean.rsplit('/').next().unwrap_or(&clean).to_ascii_lowercase();
     file.starts_with("wp-config") || file.starts_with(".env") || file.starts_with(".htpasswd") || file.starts_with("id_rsa") || file.starts_with("id_ed25519") || file.contains("credential") || file.contains("secret")
         || [".sql", ".log", ".bak", ".key", ".pem", ".p12", ".pfx", ".keystore"].iter().any(|e| file.ends_with(e))
 }

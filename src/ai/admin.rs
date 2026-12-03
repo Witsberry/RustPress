@@ -595,7 +595,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
         // where it can't run in the sandbox that hides the site's files.
         let bin = providers.iter().find(|p| p.kind == kind).and_then(|p| ai::cli_program(&p.command, ai::cli_bin(kind).0)).or(found.clone());
         let caveat = match bin {
-            Some(b) if kind == "antigravity-cli" && !crate::ai::agent::cli_confined(app, &b) => "<br><small style=\"color:var(--rp-error)\">Can't be fully confined on this server (no working bubblewrap): it may read files in its own folder, which is kept apart from the site's files.</small>",
+            Some(b) if kind == "antigravity-cli" && !crate::ai::agent::cli_confined(app, &b) => "<br><small style=\"color:var(--rp-error)\">Can't be fully confined on this server (no working bubblewrap): its own shell and file tools may run without asking and could read the site's files. Prefer Claude Code or an API key here.</small>",
             _ => "",
         };
         cli_rows.push_str(&format!("<li style=\"margin:0 0 12px\"><b>{cli_name}</b> {state}{caveat}</li>"));

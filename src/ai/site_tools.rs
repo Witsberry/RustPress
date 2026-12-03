@@ -190,17 +190,15 @@ fn kind_hint(k: K) -> String {
 /// A field that likely holds a secret, by its key and label: never shown to agents or changed by
 /// them. Generous on purpose (a few false alarms are fine; a leaked key is not).
 fn secretish(key: &str, label: &str) -> bool {
-    let l = format!("{key} {label}").to_ascii_lowercase();
-    let words: Vec<&str> = l.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    // A key is public only when "public", "publishable" or "site" comes right before it
-    // (`stripe_publishable_key`, reCAPTCHA's `site_key`), not when the word is anywhere.
-    let public_word = |w: &str| ["publishable", "public", "site"].contains(&w);
-    let secret_key_word = |i: usize, w: &str| {
-        (w == "key" && !(i > 0 && public_word(words[i - 1]))) || (w.ends_with("key") && w.len() > 3 && !["publishablekey", "publickey", "sitekey"].contains(&w))
-    };
-    ["secret", "token", "password", "passwd", "passphrase", "apikey", "private", "webhook", "credential", "dsn", "bearer", "signing", "license", "licence", "hmac", "oauth"].iter().any(|w| l.contains(w))
-        || words.iter().any(|w| ["pass", "pwd", "auth", "hook", "api", "salt"].contains(w) || w.ends_with("salt"))
-        || words.iter().enumerate().any(|(i, w)| secret_key_word(i, w))
+    let both = format!("{key} {label}");
+    let l = both.to_ascii_lowercase();
+    // The log's rule first (names ending in "key" unless "public"/"publishable"/"site" comes
+    // right before it, salts, signatures, sessions…), so logs and settings agree; then more.
+    let words = crate::logs::name_words(&both);
+    crate::logs::secret_name(&key) || crate::logs::secret_name(&label)
+        || words.iter().enumerate().any(|(i, _)| crate::logs::secret_key_word(&words, i))
+        || ["secret", "token", "password", "passwd", "passphrase", "apikey", "private", "webhook", "credential", "dsn", "bearer", "signing", "license", "licence", "hmac", "oauth", "totp", "seed", "recovery", "backupcode", "backup_code", "jwt"].iter().any(|w| l.contains(w))
+        || words.iter().any(|w| ["pass", "pw", "pwd", "auth", "hook", "api", "salt", "otp", "mfa", "2fa"].contains(&w.as_str()) || w.ends_with("salt"))
 }
 
 /// A value that looks like a secret whatever its field is called: what `logs::redact` would mask
@@ -218,15 +216,19 @@ fn secret_value(v: &str) -> bool {
 /// Long and random-looking: mixed case with digits and varied characters, or a long hex string.
 fn token_like(p: &str) -> bool {
     let n = p.len();
-    if n < 24 {
+    if n < 16 {
         return false;
     }
     let (upper, lower, digit) = (p.bytes().any(|b| b.is_ascii_uppercase()), p.bytes().any(|b| b.is_ascii_lowercase()), p.bytes().any(|b| b.is_ascii_digit()));
+    // A base32 seed (two-factor, TOTP): upper case and digits 2–7, 16 characters or more.
+    if n >= 16 && p.bytes().filter(|b| (b'2'..=b'7').contains(b)).count() >= 2 && p.bytes().all(|b| b.is_ascii_uppercase() || (b'2'..=b'7').contains(&b) || b == b'=') {
+        return true;
+    }
     let hex = n >= 32 && digit && p.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') && p.bytes().any(|b| b.is_ascii_alphabetic());
     if hex {
         return true;
     }
-    if !(upper && lower && digit) {
+    if n < 24 || !(upper && lower && digit) {
         return false;
     }
     let mut counts = [0u32; 256];
@@ -1347,9 +1349,29 @@ mod tests {
         for v in ["sk_live_51HxAbCdEfGh", "https://admin:hunter22@db.example.com/x", "Xk9fQ2mZr8LpT4vWn6YbJ3sH", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", r#"{"token":"abc123"}"#] {
             assert!(super::secret_value(v), "{v}");
         }
-        for v in ["#1e3a8a", "Welcome to our shop", "https://example.com/wp-content/uploads/2024/05/IMG_1234-Scaled.jpg", "my-long-page-title-2024-edition", "pk_live_51HxPublic", "42"] {
+        for v in ["#1e3a8a", "Welcome to our shop", "https://example.com/wp-content/uploads/2024/05/IMG_1234-Scaled.jpg", "my-long-page-title-2024-edition", "pk_live_51HxPublic", "42", "WELCOME TO OUR SHOP", "SUMMERSALEONLYTODAY"] {
             assert!(!super::secret_value(v), "{v}");
         }
+        // Names ending in "key" (as in the log), two-factor seeds and codes, short password names.
+        for (k, l) in [("license_key", ""), ("APP_KEY", ""), ("encryption_key", ""), ("mailgunKey", ""), ("totp_seed", ""), ("mfa_seed", ""), ("recovery_codes", ""), ("backup_codes", ""), ("db_pw", ""), ("jwt", ""), ("session_cookie", ""), ("webhook_signature", "")] {
+            assert!(secretish(k, l), "{k}");
+            if !["totp_seed", "mfa_seed", "recovery_codes", "backup_codes", "db_pw", "jwt"].contains(&k) {
+                assert!(crate::logs::secret_name(k), "the log agrees on {k}");
+            }
+        }
+        // A base32 two-factor seed is a secret value.
+        assert!(super::secret_value("JBSWY3DPEHPK3PXP"));
+        assert!(super::secret_value("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"));
+    }
+
+    #[test]
+    fn import_paths_are_judged_as_read() {
+        use crate::ai::tools::import_visible as ok;
+        for bad in [" wp-config-backup.php", "wp-config-backup.php/.", "inc/awscredentials.js/", "./wp-config.php", "clientsecret.php", "inc/mysecrets.php", "inc/credentials.js", "styles/../wp-config.json", ".env", "inc/.env.js"] {
+            assert!(!ok(bad), "{bad:?} visible");
+        }
+        assert!(ok("style.css") && ok("inc/app.js") && ok("styles/dark.json") && ok("theme.json"));
+        assert!(!crate::ai::workspace::agent_visible("clientsecret.php") && !crate::ai::workspace::agent_visible("inc/mysecrets.php"));
     }
 
     #[test]
@@ -1385,6 +1407,12 @@ wp.run();"#,
         std::fs::write(imp.join("inc/stripe-credentials.js"), "const k = 'sk_live_x';").unwrap();
         std::fs::write(imp.join("inc/private.pem"), "-----BEGIN PRIVATE KEY-----").unwrap();
         std::fs::write(imp.join("inc/app.js"), "console.log(1)").unwrap();
+        std::fs::write(imp.join("wp-config-backup.php"), "<?php define('DB_PASSWORD', 'old');").unwrap();
+        std::fs::write(imp.join("inc/awscredentials.js"), "const k = 'AKIA';").unwrap();
+        std::fs::write(imp.join("clientsecret.js"), "const s = 'x';").unwrap();
+        for p in [" wp-config-backup.php", "wp-config-backup.php/.", "inc/awscredentials.js/", "clientsecret.js"] {
+            assert!(crate::ai::tools::execute(&app, &rc, "read_import_file", &json!({"import": "shop-theme", "path": p})).is_err(), "{p:?} read");
+        }
         let list = crate::ai::tools::execute(&app, &rc, "list_import_files", &json!({"import": "shop-theme"})).unwrap().text;
         assert!(list.contains("inc/app.js") && list.contains("style.css"), "{list}");
         for p in ["wp-config.php", "dump.sql", "inc/stripe-credentials.js", "inc/private.pem"] {

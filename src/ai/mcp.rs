@@ -68,26 +68,45 @@ pub struct SocketServer {
 #[cfg(unix)]
 impl SocketServer {
     pub fn start(app: crate::app::AppRef, conversation: &str) -> Result<SocketServer, String> {
-        use std::os::unix::fs::PermissionsExt;
         let rc = run_ctx(&app, Some(conversation.to_string()), None, None)?;
+        Self::serve(app, rc)
+    }
+
+    fn serve(app: crate::app::AppRef, rc: RunCtx) -> Result<SocketServer, String> {
+        use std::os::unix::fs::PermissionsExt;
         // Short path (sockets allow ~100 bytes), a folder only this user can enter.
         let dir = std::env::temp_dir().join(format!("rp-mcp-{}", crate::util::random_token(12)));
         std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
         let path = dir.join("s");
         let listener = std::os::unix::net::UnixListener::bind(&path).map_err(|e| e.to_string())?;
+        // Polled, so the loop ends when the run does even if nobody connects again.
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = stop.clone();
+        let busy = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         std::thread::spawn(move || {
-            for conn in listener.incoming() {
-                if flag.load(std::sync::atomic::Ordering::SeqCst) {
-                    break;
+            use std::sync::atomic::Ordering::SeqCst;
+            while !flag.load(SeqCst) {
+                let conn = match listener.accept() {
+                    Ok((c, _)) => c,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        continue;
+                    }
+                    Err(_) => continue,
+                };
+                // A few connections at a time (one CLI normally opens one).
+                if busy.load(SeqCst) >= MAX_SOCKET_CONNECTIONS || conn.set_nonblocking(false).is_err() {
+                    continue;
                 }
-                let Ok(conn) = conn else { continue };
-                let (app, rc) = (app.clone(), rc.clone());
+                busy.fetch_add(1, SeqCst);
+                let (app, rc, busy) = (app.clone(), rc.clone(), busy.clone());
                 std::thread::spawn(move || {
-                    let Ok(read) = conn.try_clone() else { return };
-                    let _ = serve_io(&app, &rc, std::io::BufReader::new(read), conn);
+                    if let Ok(read) = conn.try_clone() {
+                        let _ = serve_io(&app, &rc, std::io::BufReader::new(read), conn);
+                    }
+                    busy.fetch_sub(1, SeqCst);
                 });
             }
         });
@@ -95,12 +114,14 @@ impl SocketServer {
     }
 }
 
+/// Connections served at once on one chat's socket.
+#[cfg(unix)]
+const MAX_SOCKET_CONNECTIONS: usize = 4;
+
 #[cfg(unix)]
 impl Drop for SocketServer {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        // Wake the accept loop so it sees the flag.
-        let _ = std::os::unix::net::UnixStream::connect(&self.path);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -203,5 +224,31 @@ mod tests {
         let mut line = String::new();
         std::io::BufReader::new(a.try_clone().unwrap()).read_line(&mut line).unwrap();
         assert!(line.contains("\"id\":1") && line.contains("site_overview"), "{line}");
+    }
+
+    #[test]
+    fn the_socket_server_caps_connections_and_stops() {
+        use std::os::unix::net::UnixStream;
+        let app = crate::testsite::site("mcp-socket-cap");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        let rc = super::run_ctx(&app, None, Some(admin), Some("site".into())).unwrap();
+        let server = super::SocketServer::serve(app.clone(), rc).unwrap();
+        let path = server.path.clone();
+        let ask = |c: &mut UnixStream| -> String {
+            c.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let _ = writeln!(c, r#"{{"jsonrpc":"2.0","id":7,"method":"tools/list"}}"#);
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(c.try_clone().unwrap()).read_line(&mut line);
+            line
+        };
+        let mut open: Vec<UnixStream> = (0..super::MAX_SOCKET_CONNECTIONS).map(|_| UnixStream::connect(&path).unwrap()).collect();
+        for c in open.iter_mut() {
+            assert!(ask(c).contains("\"id\":7"));
+        }
+        let mut extra = UnixStream::connect(&path).unwrap();
+        assert!(!ask(&mut extra).contains("\"id\":7"), "a connection over the cap is closed");
+        drop(server);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert!(!path.exists() && UnixStream::connect(&path).is_err(), "gone when the run ends");
     }
 }

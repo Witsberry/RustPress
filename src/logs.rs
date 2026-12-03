@@ -109,14 +109,56 @@ fn mask_auth_headers(s: &str, keep: &[&str]) -> String {
 
 /// Whether a setting or field name holds a secret: a secret word anywhere in it, in any case or
 /// separator style (`client_secret`, `X-Auth-Token`, `stripeSecretKey`, `DB.password`). Not
-/// counts (`max_tokens`, `token_count`), `token_type` nor `author`.
+/// counts (`max_tokens`, `token_count`), `token_type` nor `author`. A name ending in "key"
+/// (`license_key`, `APP_KEY`, `mailgunKey`) is secret unless "public", "publishable" or "site"
+/// comes right before it: the same rule the settings tools use (`secret_key_word`).
 pub fn secret_name(name: &str) -> bool {
-    let n: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
+    let words = name_words(name);
+    let n: String = words.concat();
     if n.contains("tokens") || n.contains("tokencount") || n.contains("tokentype") || n.contains("expires") {
         return false;
     }
     let auth = n.match_indices("auth").any(|(i, _)| !n[i + 4..].starts_with("or"));
-    auth || ["password", "passwd", "pwd", "passphrase", "secret", "apikey", "accesskey", "privatekey", "token", "credential", "signingkey", "sessid", "sessionid"].iter().any(|w| n.contains(w))
+    auth || ["password", "passwd", "pwd", "passphrase", "secret", "apikey", "accesskey", "privatekey", "token", "credential", "signingkey", "sessid", "session", "salt", "hmac", "signature", "cookie"].iter().any(|w| n.contains(w))
+        || words.iter().enumerate().any(|(i, _)| secret_key_word(&words, i))
+}
+
+/// The words of a name, lower case: split at anything not a letter or digit and where camelCase
+/// turns upper (`stripeSecretKey` → stripe, secret, key).
+pub fn name_words(name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if !c.is_ascii_alphanumeric() {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if c.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        cur.push(c.to_ascii_lowercase());
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Word `i` names a secret key: "key"/"keys", or a word ending in "key" (`apikey`), unless
+/// "public", "publishable" or "site" comes right before it (`publishable_key`, reCAPTCHA's
+/// `site_key`) or it is one of those joined (`sitekey`).
+pub fn secret_key_word(words: &[String], i: usize) -> bool {
+    let w = words[i].as_str();
+    let public = |p: &str| ["publishable", "public", "site"].contains(&p);
+    if w == "key" || w == "keys" {
+        return !(i > 0 && public(&words[i - 1]));
+    }
+    w.len() > 3 && w.ends_with("key") && !["publishablekey", "publickey", "sitekey", "monkey", "hotkey", "turkey", "whiskey", "jockey", "hockey"].contains(&w)
 }
 
 /// Values after a secret name: `name=v`, `name: v`, `"name":"v"`, `'name' => 'v'` (PHP).
@@ -376,6 +418,12 @@ mod tests {
             assert!(!out.contains(secret), "{input} → {out}");
         }
         // Ordinary text and public values stay readable.
+        // Names ending in "key", salts, signatures, cookies and sessions.
+        for (input, secret) in [("license_key=LK-1234-5678", "LK-1234"), ("APP_KEY=base64:abcd", "base64:abcd"), ("encryption_key: e9k2", "e9k2"), ("mailgun_key=mg1x", "mg1x"), ("AUTH_SALT=s4lt", "s4lt"), ("hmac=ab12", "ab12"), ("X-Signature: sig99", "sig99"), ("Set-Cookie: wordpress_logged_in=c00k", "c00k"), ("session_id=s355", "s355")] {
+            let out = super::redact(input);
+            assert!(!out.contains(secret), "{input} → {out}");
+        }
+        assert!(super::redact("recaptcha_site_key=6Lc-public publishable_key=pk1").contains("6Lc-public"), "public keys stay");
         for plain in ["author=Bob", "max_tokens=4096", "basic information about the site", "Bearer tokens are short-lived", "pk_live_51HxPublicKey", "token_type: bearer", "https://example.com/wp-content/uploads/2024/05/photo.jpg", "level: error"] {
             assert_eq!(super::redact(plain), plain);
         }

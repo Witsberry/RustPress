@@ -134,8 +134,12 @@ fn read_part(dir: &std::path::Path, path: &str, args: &Value, max: usize) -> Res
 /// Files of an uploaded import an agent may see (list, read, or get in a converted project): the
 /// rule `read_wp_source` uses, plus a block theme's style variations (`styles/*.json`).
 pub(crate) fn import_visible(rel: &str) -> bool {
-    let variation = rel.starts_with("styles/") && rel.ends_with(".json") && !rel[7..].contains(['/', '\\']) && !rel[7..].starts_with('.');
-    (workspace::agent_visible(rel) || variation) && !crate::wpmigrate::private_name(rel)
+    // Judge the path that is actually read (` wp-config.php`, `x.php/.` and `x.js/` read the
+    // same files as without the space, dot or slash), as `read_confined` does.
+    let Ok(clean) = workspace::clean_rel(rel) else { return false };
+    let rel = clean.to_string_lossy().replace('\\', "/");
+    let variation = rel.starts_with("styles/") && rel.ends_with(".json") && !rel[7..].contains('/') && !rel[7..].starts_with('.');
+    (workspace::agent_visible(&rel) || variation) && !crate::wpmigrate::private_name(&rel)
 }
 
 const REVIEW_TOOLS: &[&str] = &["browse", "db_schema", "list_endpoints", "list_projects", "list_files", "search_files", "read_file", "check_project", "list_installed_files", "read_installed_file", "list_imports", "list_import_files", "read_import_file", "wp_inventory", "read_wp_source", "preview_theme", "screenshot_preview", "time_request", "read_logs"];
