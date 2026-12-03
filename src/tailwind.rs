@@ -252,6 +252,12 @@ fn first_target(prelude: &str) -> Option<String> {
 /// (`@import`, `@source`, `@reference`, `source(…)`). Theme CSS is written by agents and uploaders,
 /// so only an allow-list of at-rules and paths inside the theme are accepted.
 pub fn check_css(dir: &Path) -> Result<(), String> {
+    // Bare imports (`tailwindcss`, `tailwindcss/…`) resolve through node_modules folders, whose
+    // package.json can point them at any file, of any extension, that then isn't checked here. The
+    // CLI has Tailwind built in: a theme (or a workspace project beside it) never needs one.
+    if let Some(n) = node_modules_in(dir).or_else(|| dir.parent().map(|p| p.join("node_modules")).filter(|p| p.symlink_metadata().is_ok())) {
+        return Err(format!("{}: a node_modules folder can't be part of a Tailwind theme (the CLI has Tailwind built in). Remove it.", n.strip_prefix(dir).unwrap_or(&n).display()));
+    }
     let inside = |t: &str| crate::ai::workspace::clean_rel(t).is_ok() && !t.contains(':') && !t.contains('\\') && !t.split('/').any(|s| s == "node_modules");
     // Every .css file, also in node_modules/ and target/ (the package walker skips those, and the
     // input or an import could point there).
@@ -273,7 +279,7 @@ pub fn check_css(dir: &Path) -> Result<(), String> {
                 // looked up as a package in node_modules folders above the theme.
                 let here = dir.join(&rel).parent().map(|p| p.join(t.trim_start_matches("./"))).unwrap_or_default();
                 let own = inside(&t) && t.to_ascii_lowercase().ends_with(".css") && here.is_file() && here.starts_with(dir);
-                let ok = t == "tailwindcss" || t.strip_prefix("tailwindcss/").is_some_and(inside) || own;
+                let ok = matches!(t.as_str(), "tailwindcss" | "tailwindcss/index.css" | "tailwindcss/theme.css" | "tailwindcss/preflight.css" | "tailwindcss/utilities.css") || own;
                 if !ok {
                     return bad("only Tailwind and the theme's own .css files can be imported");
                 }
@@ -300,6 +306,23 @@ pub fn check_css(dir: &Path) -> Result<(), String> {
 }
 
 /// Every `.css` file under `dir` (relative): hidden files and links skipped, nothing else.
+/// The first `node_modules` anywhere in the folder (hidden folders and links included).
+fn node_modules_in(dir: &Path) -> Option<PathBuf> {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            if e.file_name().eq_ignore_ascii_case("node_modules") {
+                return Some(e.path());
+            }
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(e.path());
+            }
+        }
+    }
+    None
+}
+
 fn css_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -336,6 +359,21 @@ mod css_tests {
             std::fs::write(dir.join(sub).join(file), css).unwrap();
             assert!(super::check_css(&dir).is_err(), "{sub}");
         }
+        let _ = std::fs::remove_dir_all(base.join("node_modules"));
+        // A package's non-.css file reached through `tailwindcss/…` (the CLI resolves it from the
+        // theme's own node_modules) and any node_modules at all.
+        let dir = base.join("subpath");
+        std::fs::create_dir_all(dir.join("node_modules/tailwindcss")).unwrap();
+        std::fs::write(dir.join("node_modules/tailwindcss/README"), "@plugin \"../../x.js\";").unwrap();
+        std::fs::write(dir.join("tailwind.css"), "@import \"tailwindcss\";\n@import \"tailwindcss/README\";").unwrap();
+        assert!(super::check_css(&dir).is_err());
+        let _ = std::fs::remove_dir_all(dir.join("node_modules"));
+        assert!(super::check_css(&dir).is_err(), "tailwindcss/README isn't a Tailwind stylesheet");
+        std::fs::write(dir.join("tailwind.css"), "@import \"tailwindcss/theme.css\";").unwrap();
+        assert!(super::check_css(&dir).is_ok());
+        std::fs::create_dir_all(dir.join(".x/node_modules")).unwrap();
+        assert!(super::check_css(&dir).is_err(), "hidden node_modules");
+        let _ = std::fs::remove_dir_all(&dir);
         // A bare import that isn't a theme file would be looked up as a package.
         let dir = base.join("bare");
         std::fs::create_dir_all(&dir).unwrap();
@@ -392,10 +430,11 @@ fn build_with(cli: &Path, dir: &Path, input: &Path) -> Result<String, String> {
     // In the bubblewrap sandbox when the server has it (no network, the theme read-only, only the
     // output folder writable): check_css keeps code out of the CSS, this keeps a miss harmless.
     // Without bubblewrap (most shared hosting) the check alone stands.
-    let sandboxed = sandbox(cli, dir, &out).map(|c| run_cli(c, dir, input, &out));
-    let output = match sandboxed {
-        Some(Ok(o)) if !String::from_utf8_lossy(&o.stderr).trim_start().starts_with("bwrap:") => o,
-        _ => run_cli(std::process::Command::new(cli), dir, input, &out)?,
+    // Whether bubblewrap works here is found out once, with a harmless program: never by running
+    // the CLI unsandboxed after it ran (or failed) in the sandbox, which code inside could force.
+    let output = match sandbox(cli, dir, &out) {
+        Some(c) => run_cli(c, dir, input, &out)?,
+        None => run_cli(std::process::Command::new(cli), dir, input, &out)?,
     };
     finish(output, dir, input, &out, before)
 }
@@ -406,11 +445,25 @@ fn sandbox(cli: &Path, dir: &Path, out: &Path) -> Option<std::process::Command> 
         return None;
     }
     let bwrap = crate::ai::which("bwrap")?;
-    let mut c = std::process::Command::new(bwrap);
-    c.args(["--die-with-parent", "--unshare-all", "--new-session", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
-    for sys in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc/ld.so.cache", "/etc/passwd", "/etc/group"] {
-        c.args(["--ro-bind-try", sys, sys]);
+    let base = |c: &mut std::process::Command| {
+        c.args(["--die-with-parent", "--unshare-all", "--new-session", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+        for sys in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc/ld.so.cache", "/etc/passwd", "/etc/group"] {
+            c.args(["--ro-bind-try", sys, sys]);
+        }
+    };
+    // Some hosts forbid the namespaces bubblewrap needs: probe once with `true`.
+    static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let works = *WORKS.get_or_init(|| {
+        let mut p = std::process::Command::new(&bwrap);
+        base(&mut p);
+        p.arg("true").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        p.status().is_ok_and(|s| s.success())
+    });
+    if !works {
+        return None;
     }
+    let mut c = std::process::Command::new(bwrap);
+    base(&mut c);
     let cli_dir = cli.parent()?;
     c.arg("--ro-bind").arg(cli_dir).arg(cli_dir);
     c.arg("--ro-bind").arg(dir).arg(dir);

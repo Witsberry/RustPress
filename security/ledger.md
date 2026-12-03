@@ -1,6 +1,9 @@
 # Findings ledger
 One line per fixed finding: date · boundary or class · what · fix commit · regression test. Newest first. Check these still hold when touching the area.
 
+- 2026-12 · 03/06 · Tailwind: `@import "tailwindcss/<any file>"` resolved through a theme's own node_modules ran agent JS before approval (critical; bypass of the earlier fix) · this commit · only Tailwind's own stylesheets importable, any node_modules refuses the build; test `checks_css_in_skipped_folders`
+- 2026-12 · 03 · Tailwind sandbox: a failed or "bwrap:"-printing run was re-run unsandboxed (code inside could force it) · this commit · bubblewrap probed once with `true`, never a re-run
+- 2026-12 · 07 · $wpdb: USING/NATURAL inside a parenthesized join, and Postgres column aliases on a joined table, read secret columns · this commit · checked on every nested join, no alias on one; secret column names refused in plugin tables; cases in `guard_refuses_what_isnt_listed`
 - 2026-12 · 08 · skill description (in every agent's system prompt) not shown on approval, no length cap · this commit · description in the diff and base; one line, 300 chars, no hidden characters; test in `runtime_tests`
 - 2026-12 · 03 · read_installed_file read `config.php` when the path started with a space or tab · this commit · `agent_visible` judges the cleaned path; test in `runtime_tests`
 - 2026-12 · 01 · agent drafts with outside image/video addresses leaked data when the owner opened them · this commit · `tools::outside_loads` in create_draft and content updates; test in `runtime_tests`

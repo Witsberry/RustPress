@@ -291,6 +291,10 @@ pub fn create_table(app: &App, slug: &str, table: &str, columns: &Map<String, Va
         if !valid_name(c) || c == "id" {
             return Err(format!("“{c}” isn't a valid column name (lowercase letters, digits and _; `id` is added for you)."));
         }
+        // A column named like a core secret would let joins on it guess the secret.
+        if crate::wpdb::SECRET_COLUMNS.contains(&c.as_str()) {
+            return Err(format!("“{c}” is the name of a private core column; pick another name."));
+        }
         if !TYPES.contains(&ty) {
             return Err(format!("Column “{c}”: type must be one of {}.", TYPES.join(", ")));
         }

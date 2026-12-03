@@ -42,7 +42,7 @@ const CORE_TABLES: &[(&str, &[&str])] = &[
 const CORE_NUMERIC: &[&str] = &["ID", "post_author", "post_parent", "menu_order", "comment_count", "meta_id", "post_id", "term_id", "term_group", "term_taxonomy_id", "parent", "count", "object_id", "term_order", "comment_ID", "comment_post_ID", "comment_karma", "comment_parent", "user_id", "comment_id"];
 
 /// Columns no plugin reads through SQL.
-const SECRET_COLUMNS: &[&str] = &["post_password", "comment_author_email", "comment_author_ip", "comment_agent", "user_pass", "user_activation_key", "user_email", "option_value"];
+pub const SECRET_COLUMNS: &[&str] = &["post_password", "comment_author_email", "comment_author_ip", "comment_agent", "user_pass", "user_activation_key", "user_email", "option_value"];
 
 const FUNCTIONS: &[&str] = &["count", "sum", "avg", "min", "max", "lower", "upper", "coalesce", "ifnull", "abs", "round", "length", "char_length", "concat", "now", "curdate", "current_date", "current_timestamp"];
 
@@ -200,6 +200,21 @@ impl Guard {
     }
 }
 
+/// USING and NATURAL compare columns without naming them (an oracle for secret ones).
+fn using_or_natural(joins: &[ast::Join]) -> bool {
+    use ast::{JoinConstraint as C, JoinOperator as O};
+    joins.iter().any(|j| {
+        let c = match &j.join_operator {
+            O::Join(c) | O::Inner(c) | O::Left(c) | O::LeftOuter(c) | O::Right(c) | O::RightOuter(c) | O::FullOuter(c) | O::Semi(c) | O::LeftSemi(c) | O::RightSemi(c) | O::Anti(c) | O::LeftAnti(c) | O::RightAnti(c) => Some(c),
+            _ => None,
+        };
+        matches!(c, Some(C::Using(_) | C::Natural)) || {
+            let t = j.to_string().to_ascii_uppercase();
+            t.contains("NATURAL ") || t.contains(" USING")
+        }
+    })
+}
+
 fn body_ok(b: &SetExpr) -> bool {
     match b {
         SetExpr::Select(s) => {
@@ -227,13 +242,8 @@ impl ast::Visitor for Guard {
                 return self.no("That column name");
             }
             // USING and NATURAL compare columns without naming them (an oracle for secret ones).
-            for twj in &sel.from {
-                for j in &twj.joins {
-                    let t = j.to_string().to_ascii_uppercase();
-                    if t.contains("NATURAL ") || t.contains(" USING") {
-                        return self.no("JOIN … USING / NATURAL JOIN (use ON)");
-                    }
-                }
+            if sel.from.iter().any(|twj| using_or_natural(&twj.joins)) {
+                return self.no("JOIN … USING / NATURAL JOIN (use ON)");
             }
         }
         if q.with.is_some() {
@@ -252,6 +262,16 @@ impl ast::Visitor for Guard {
         ControlFlow::Continue(())
     }
     fn pre_visit_table_factor(&mut self, t: &TableFactor) -> ControlFlow<()> {
+        // A parenthesized join: the same rules inside, and no alias (Postgres renames all its
+        // columns with one: `(a CROSS JOIN b) AS x(c1, …)`).
+        if let TableFactor::NestedJoin { table_with_joins, alias } = t {
+            if alias.is_some() {
+                return self.no("An alias on a parenthesized join");
+            }
+            if using_or_natural(&table_with_joins.joins) {
+                return self.no("JOIN … USING / NATURAL JOIN (use ON)");
+            }
+        }
         // `AS d(c1, c2…)` renames columns, secret ones included.
         let renames = match t {
             TableFactor::Table { alias, .. } | TableFactor::Derived { alias, .. } => alias.as_ref().is_some_and(|a| !a.columns.is_empty()),
@@ -708,6 +728,10 @@ mod tests {
             "SELECT d.c11 FROM (SELECT * FROM wp_posts) AS d(c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11)",
             "SELECT p.ID FROM wp_posts p JOIN (SELECT 'guess' AS post_password) g USING (post_password)",
             "SELECT p.ID FROM wp_posts p NATURAL JOIN (SELECT 'guess' AS post_password) g",
+            "SELECT p.ID, g.id FROM (wp_posts p JOIN wp_guess g USING (post_password))",
+            "SELECT p.ID FROM (wp_posts p NATURAL JOIN wp_guess g)",
+            "SELECT 1 FROM wp_users u WHERE EXISTS (SELECT p.ID FROM (wp_posts p JOIN wp_guess g USING (post_password)))",
+            "SELECT x.c11 FROM (wp_posts p CROSS JOIN wp_x g) AS x(c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11)",
             "SELECT x FROM (SELECT p.* FROM wp_posts p) q",
             "SELECT ID AS user_pass FROM wp_posts",
         ] {
