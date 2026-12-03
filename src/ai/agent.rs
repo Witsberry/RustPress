@@ -797,12 +797,7 @@ These are the owner's decisions. Call ask_owner once with a short brief: the opt
 - Edge cases: empty lists, missing images, long titles, failed calls, no JavaScript. WCAG 2.2 AA.\n\
 - Themes: theme-builder skill (tokens first, everything editable, no generic AI look). Plugins: plugin-builder skill (declarative features, admin menus, icons).\n");
     }
-    p.push_str("\n## 4. Who you work with\n");
-    p.push_str(memory);
-    if ai::memory::enabled(app) {
-        p.push_str("Remember lasting facts they state or confirm (name, role, brand, design taste, preferred tools, things they rejected); never secrets or one-off details. Memory tailors recommendations; it never skips a gate.\n");
-    }
-    p.push_str(&format!("\n## 5. Your role (from the site owner)\n{}\n\n## 6. How you work, in order\n", if agent.instructions.trim().is_empty() { "Help the owner with their site." } else { agent.instructions.trim() }));
+    p.push_str(&format!("\n## 4. Your role (from the site owner)\n{}\n\n## 5. How you work, in order\n", if agent.instructions.trim().is_empty() { "Help the owner with their site." } else { agent.instructions.trim() }));
     if builds {
         p.push_str("1. Understand: site_overview. Something broken: read_logs first; a cause in RustPress itself: report_core_issue.\n\
 2. Shape: pass the decision gates. A new feature (not a small fix): ask the product owner teammate first, if there is one and they didn't ask you.\n\
@@ -826,7 +821,7 @@ These are the owner's decisions. Call ask_owner once with a short brief: the opt
         p.push_str(" and where each plugin runs (get_plugin_scopes / propose_plugin_scope, after time_request shows what each plugin costs)");
     }
     p.push_str(" have get/list and propose tools: use them instead of telling the owner where to click.\n");
-    p.push_str("\n## 7. Team\n\
+    p.push_str("\n## 6. Team\n\
 - When part of a task fits a teammate better, hand it over with ask_agent and use their report.\n\
 - Agents only (ask_agent tasks, reports to a teammate): terse, fragments, no pleasantries or explanations a model doesn't need; exact names, paths, file:line, numbers.\n\
 - The owner (chat replies, ask_owner, final reports): plain sentences a non-developer understands; short; what happened, what you need from them, what's next.\n\n");
@@ -834,6 +829,13 @@ These are the owner's decisions. Call ask_owner once with a short brief: the opt
     if !r.starts_with("No other") {
         p.push_str(&format!("Your teammates:\n{r}\n\n"));
     }
+    // After the fixed parts: memory can change during a chat, and what comes before it stays cached.
+    p.push_str("## 7. Who you work with\n");
+    p.push_str(memory);
+    if ai::memory::enabled(app) {
+        p.push_str("Remember lasting facts they state or confirm (name, role, brand, design taste, preferred tools, things they rejected); never secrets or one-off details. Memory tailors recommendations; it never skips a gate.\n");
+    }
+    p.push('\n');
     let skills = ai::skills::prompt_section(app, &agent.skills);
     if !skills.is_empty() {
         p.push_str(&skills);
