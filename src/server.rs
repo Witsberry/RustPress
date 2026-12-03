@@ -256,6 +256,31 @@ async fn host_only(state: State<AppRef>, info: ConnectInfo<SocketAddr>, request:
     handler(state, info, Request::from_parts(parts, body)).await
 }
 
+/// The request's headers by lowercase name (repeats joined). HTTP/2 and HTTP/3 send the host as
+/// the `:authority` pseudo-header (in the URI), not a Host header: it becomes `host`, so links,
+/// redirects and the page cache's key see the same host as over HTTP/1.1.
+fn request_headers(parts: &axum::http::request::Parts) -> HashMap<String, String> {
+    let mut headers = HashMap::new();
+    for (k, v) in parts.headers.iter() {
+        if let Ok(v) = v.to_str() {
+            headers
+                .entry(k.as_str().to_ascii_lowercase())
+                .and_modify(|e: &mut String| {
+                    e.push_str(if k == "cookie" { "; " } else { ", " });
+                    e.push_str(v)
+                })
+                .or_insert_with(|| v.to_string());
+        }
+    }
+    if !headers.contains_key("host") {
+        if let Some(a) = parts.uri.authority() {
+            // Without any user:password@ part.
+            headers.insert("host".into(), a.as_str().rsplit('@').next().unwrap_or("").to_string());
+        }
+    }
+    headers
+}
+
 async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     // Large bodies (uploads, imports) only for requests whose login or credentials check out
@@ -280,18 +305,7 @@ async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<Socke
         Ok(Err(_)) => return to_axum(Resp::text(413, "Request too large")),
         Err(_) => return to_axum(Resp::text(408, "Request timeout")),
     };
-    let mut headers = HashMap::new();
-    for (k, v) in parts.headers.iter() {
-        if let Ok(v) = v.to_str() {
-            headers
-                .entry(k.as_str().to_ascii_lowercase())
-                .and_modify(|e: &mut String| {
-                    e.push_str(if k == "cookie" { "; " } else { ", " });
-                    e.push_str(v)
-                })
-                .or_insert_with(|| v.to_string());
-        }
-    }
+    let mut headers = request_headers(&parts);
     let pq = parts.uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into());
     let method = parts.method.as_str().to_string();
     // Behind a trusted reverse proxy (`trusted_proxies`, default this machine), the visitor is the
@@ -956,6 +970,19 @@ mod header_tests {
         let defaults = vec!["127.0.0.1".to_string(), "::1".to_string()];
         assert!(crate::util::ip_trusted(&defaults, std::net::IpAddr::from([127, 0, 0, 1])));
         assert!(!crate::util::ip_trusted(&defaults, std::net::IpAddr::from([203, 0, 113, 9])));
+    }
+
+    #[test]
+    fn http2_authority_is_the_host() {
+        let parts = |r: axum::http::Request<()>| r.into_parts().0;
+        // HTTP/2: no Host header, the host is in the URI.
+        let h = request_headers(&parts(axum::http::Request::builder().version(axum::http::Version::HTTP_2).uri("https://u:p@site.test:8443/p?x=1").body(()).unwrap()));
+        assert_eq!(h.get("host").map(String::as_str), Some("site.test:8443"));
+        // HTTP/1.1: the Host header as sent; repeated headers joined.
+        let h = request_headers(&parts(axum::http::Request::builder().uri("/p").header("Host", "a.test").header("Accept", "a").header("Accept", "b").body(()).unwrap()));
+        assert_eq!((h.get("host").map(String::as_str), h.get("accept").map(String::as_str)), (Some("a.test"), Some("a, b")));
+        // Neither: no host made up.
+        assert!(request_headers(&parts(axum::http::Request::builder().uri("/p").body(()).unwrap())).get("host").is_none());
     }
 
     #[test]

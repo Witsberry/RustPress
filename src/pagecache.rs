@@ -9,8 +9,12 @@
 //!   (`content_changed`); entries also expire after `rp_page_cache_ttl` seconds (600).
 //! * Bounded: 2000 pages or 64 MB (in 16 parts by key, each with its own lock), oldest dropped
 //!   first. Off with option `rp_page_cache` = 0.
-//! * Text pages of 1 KB or more are also kept as gzip and brotli, compressed once when stored
-//!   (the copies count toward the 64 MB). Each visitor gets the copy Accept-Encoding asks for,
+//! * Pages are kept apart by scheme and host (`https://host|/path?query`; HTTP/2's :authority
+//!   counts as the host).
+//! * Text pages of 1 KB to 2 MB also get a gzip and a brotli copy, each made the first time a
+//!   visitor asks for it and kept (counted toward the 64 MB; a copy that doesn't fit isn't kept,
+//!   and the compression layer compresses per request instead). Bigger pages, and every page
+//!   under plain CGI (cgi.rs gzips there), are kept as they are. Each visitor gets the copy Accept-Encoding asks for,
 //!   with Content-Encoding and `Vary: Accept-Encoding`; the server's compression layer leaves
 //!   responses that already have a Content-Encoding alone. Compressing these is safe from
 //!   BREACH-style attacks: a shared page holds nothing secret (pages that set a cookie, say
@@ -18,12 +22,13 @@
 //!   CSRF tokens come from `/rp-csrf` and a cookie, not the page), so its size tells an attacker
 //!   nothing they couldn't fetch themselves.
 //! * One render per page at a time: requests that miss the same page while it is being rendered
-//!   wait (up to 10 s) and get it, if it may be shared; otherwise, or if the render fails, each
+//!   wait (up to 4 s) and get it, if it may be shared; otherwise, or if the render fails, each
 //!   renders its own.
 //! * With a cache server (`cache_url`: Redis, Valkey, Memcached) pages are also kept there, so
 //!   every server behind a load balancer shares them, and invalidation reaches all of them
-//!   (within a second). Only the page as rendered goes there; each server compresses its own
-//!   copies once and keeps them in memory until the page would expire.
+//!   (within a second). Only the page as rendered goes there; each server makes its own copies.
+//!   A page read back from there is checked again (size, status, type, cookies, encoding,
+//!   private/no-store) before anyone gets it.
 //! * Plugins: `rp_page_cache_key` (vary the cache, e.g. by a currency cookie), `rp_page_cache_ttl`,
 //!   `rp_page_cacheable`, and the `rp_cache_purged` action (purge a CDN when pages go stale).
 
@@ -33,36 +38,52 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAX_ENTRIES: usize = 2000;
 /// Every copy of a page counts (the page as rendered and its gzip and brotli copies).
 const MAX_BYTES: usize = 64 << 20;
-/// Text pages at least this big are also kept compressed.
+/// Pages this big or bigger aren't kept (a 3–4 MB sitemap still is).
+const MAX_PAGE: usize = 4 << 20;
+/// Text pages at least this big get compressed copies...
 const COMPRESS_MIN: usize = 1024;
+/// ...up to half of a shard's share; bigger ones are kept as they are (the compression layer
+/// compresses them per request, as before).
+const COMPRESS_MAX: usize = MAX_BYTES / SHARDS / 2;
 /// How long requests for a page that is being rendered wait for it before rendering it themselves.
-const WAIT_FOR_RENDER: Duration = Duration::from_secs(10);
+const WAIT_FOR_RENDER: Duration = Duration::from_secs(4);
 
-/// A cached page: as rendered, and (text pages of 1 KB or more) as gzip and brotli, compressed
-/// once when stored instead of on every request.
+/// A cached page: as rendered, and (text pages of 1 KB to 2 MB) its gzip and brotli copies, each
+/// made the first time a visitor asks for it and kept.
 struct Entry {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
-    gzip: Option<Vec<u8>>,
-    br: Option<Vec<u8>>,
+    compressible: bool,
+    /// Set once tried: the copy, or None when it isn't smaller or didn't fit in the cache.
+    gzip: OnceLock<Option<Vec<u8>>>,
+    br: OnceLock<Option<Vec<u8>>>,
     at: Instant,
     generation: u64,
 }
 
+/// Counts a new copy of a page against the cache's limit; false when it doesn't fit.
+type Account<'a> = &'a dyn Fn(&Entry, usize) -> bool;
+
 impl Entry {
     /// `headers` as the page set them, without Content-Length, Content-Encoding or Server-Timing.
-    fn new(status: u16, mut headers: Vec<(String, String)>, body: Vec<u8>, generation: u64, at: Instant) -> Entry {
+    fn new(status: u16, headers: Vec<(String, String)>, body: Vec<u8>, generation: u64, at: Instant) -> Entry {
+        Entry::build(status, headers, body, generation, at, crate::cgi::is_plain())
+    }
+
+    fn build(status: u16, mut headers: Vec<(String, String)>, mut body: Vec<u8>, generation: u64, at: Instant, plain_cgi: bool) -> Entry {
         let ctype = headers.iter().find(|(h, _)| h.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
         let texty = ctype.starts_with("text/") || ["json", "xml", "javascript"].iter().any(|t| ctype.contains(t));
-        let (gzip, br) = if texty && body.len() >= COMPRESS_MIN { (gzip(&body), brotli(&body)) } else { (None, None) };
-        if gzip.is_some() || br.is_some() {
+        // Plain CGI: one request per process, so copies would be made and thrown away; cgi.rs
+        // gzips the response itself.
+        let compressible = texty && (COMPRESS_MIN..=COMPRESS_MAX).contains(&body.len()) && !plain_cgi;
+        if compressible {
             // Shared caches (CDNs, proxies) keep one copy per encoding.
             match headers.iter_mut().find(|(h, _)| h.eq_ignore_ascii_case("vary")) {
                 Some((_, v)) if v.trim() == "*" || v.to_ascii_lowercase().contains("accept-encoding") => {}
@@ -70,23 +91,65 @@ impl Entry {
                 None => headers.push(("Vary".into(), "Accept-Encoding".into())),
             }
         }
-        Entry { status, headers, body, gzip, br, at, generation }
+        body.shrink_to_fit();
+        Entry { status, headers, body, compressible, gzip: OnceLock::new(), br: OnceLock::new(), at, generation }
     }
 
-    /// Bytes held, every copy counted.
-    fn size(&self) -> usize {
-        self.body.len() + self.gzip.as_ref().map_or(0, Vec::len) + self.br.as_ref().map_or(0, Vec::len) + self.headers.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()
-    }
-
-    /// The page for a request that accepts `accept_encoding`: the copy it prefers.
-    fn respond(&self, accept_encoding: &str) -> Resp {
-        let coding = pick(accept_encoding, self.br.is_some(), self.gzip.is_some());
-        let body = match coding {
-            Coding::Br => self.br.as_ref(),
-            Coding::Gzip => self.gzip.as_ref(),
+    fn cell(&self, coding: Coding) -> Option<&OnceLock<Option<Vec<u8>>>> {
+        match coding {
+            Coding::Br => Some(&self.br),
+            Coding::Gzip => Some(&self.gzip),
             Coding::Identity => None,
+        }
+    }
+
+    /// Whether a copy in `coding` can be had (made already, or not tried yet).
+    fn offers(&self, coding: Coding) -> bool {
+        self.compressible && self.cell(coding).is_some_and(|c| !matches!(c.get(), Some(None)))
+    }
+
+    /// The copy in `coding`, made now if this is the first ask (counted by `account`).
+    fn copy(&self, coding: Coding, account: Account) -> Option<&Vec<u8>> {
+        let cell = self.cell(coding)?;
+        cell.get_or_init(|| {
+            let mut z = if coding == Coding::Br { brotli(&self.body) } else { gzip(&self.body) }?;
+            z.shrink_to_fit();
+            account(self, z.len()).then_some(z)
+        })
+        .as_ref()
+    }
+
+    /// Bytes held, every copy made counted.
+    fn size(&self) -> usize {
+        let copy = |c: &OnceLock<Option<Vec<u8>>>| c.get().and_then(Option::as_ref).map_or(0, Vec::len);
+        self.body.len() + copy(&self.gzip) + copy(&self.br) + self.headers.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>()
+    }
+
+    /// The page for a request that accepts `accept_encoding`: the copy it prefers. For HEAD, no
+    /// body, and the Content-Length the GET would have.
+    fn respond(&self, accept_encoding: &str, head: bool, account: Account) -> Resp {
+        let (mut br, mut gz) = (self.offers(Coding::Br), self.offers(Coding::Gzip));
+        let (coding, body) = loop {
+            let coding = pick(accept_encoding, br, gz);
+            if coding == Coding::Identity {
+                break (coding, &self.body);
+            }
+            match self.copy(coding, account) {
+                Some(b) => break (coding, b),
+                // Not smaller, or no room: the next choice.
+                None if coding == Coding::Br => br = false,
+                None => gz = false,
+            }
         };
-        let mut r = Resp { status: self.status, headers: self.headers.clone(), body: body.unwrap_or(&self.body).clone() };
+        let mut r = Resp { status: self.status, headers: self.headers.clone(), body: Vec::new() };
+        if head {
+            // CGI writes Content-Length itself (from the body).
+            if !crate::cgi::is_cgi() {
+                r.headers.push(("Content-Length".into(), body.len().to_string()));
+            }
+        } else {
+            r.body = body.clone();
+        }
         if let Some(name) = coding.name() {
             // A strong ETag names one exact body: a compressed copy gets the weak form (as nginx does).
             for (h, v) in r.headers.iter_mut() {
@@ -109,7 +172,9 @@ fn gzip(body: &[u8]) -> Option<Vec<u8>> {
 fn brotli(body: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(body.len() / 4);
     {
-        let mut enc = brotli::CompressorWriter::new(&mut out, 4096, 5, 22);
+        // A window no bigger than the page (less memory for small pages).
+        let lgwin = (usize::BITS - body.len().saturating_sub(1).leading_zeros()).clamp(16, 22);
+        let mut enc = brotli::CompressorWriter::new(&mut out, 4096, 5, lgwin);
         enc.write_all(body).ok()?;
         enc.into_inner(); // ends the stream
     }
@@ -184,7 +249,7 @@ impl Store {
     /// Keep `e`, dropping the oldest pages while it wouldn't fit.
     fn insert(&mut self, key: String, e: Arc<Entry>, max_entries: usize, max_bytes: usize) {
         if let Some(old) = self.map.remove(&key) {
-            self.bytes -= old.size();
+            self.bytes = self.bytes.saturating_sub(old.size());
         }
         let size = e.size();
         if size > max_bytes {
@@ -193,11 +258,26 @@ impl Store {
         while (self.map.len() >= max_entries || self.bytes + size > max_bytes) && !self.map.is_empty() {
             let oldest = self.map.iter().min_by_key(|(_, e)| e.at).map(|(k, _)| k.clone());
             if let Some(old) = oldest.and_then(|o| self.map.remove(&o)) {
-                self.bytes -= old.size();
+                self.bytes = self.bytes.saturating_sub(old.size());
             }
         }
         self.bytes += size;
         self.map.insert(key, e);
+    }
+
+    /// Count a copy of `e` (`n` bytes) made after it was stored: false when it doesn't fit.
+    /// A page no longer kept here keeps its copy only as long as the request holding it.
+    fn add_copy(&mut self, key: &str, e: &Entry, n: usize, max_bytes: usize) -> bool {
+        match self.map.get(key) {
+            Some(kept) if std::ptr::eq(Arc::as_ptr(kept), e) => {
+                if self.bytes + n > max_bytes {
+                    return false;
+                }
+                self.bytes += n;
+                true
+            }
+            _ => true,
+        }
     }
 
     fn clear(&mut self) {
@@ -222,6 +302,11 @@ fn shard(key: &str) -> &'static Mutex<Store> {
 /// Keep a page in its part of the cache.
 fn keep(key: &str, e: Arc<Entry>) {
     shard(key).lock().insert(key.to_string(), e, MAX_ENTRIES / SHARDS, MAX_BYTES / SHARDS);
+}
+
+/// Count a copy of the page kept under `key` against its part of the cache.
+fn account_copy(key: &str, e: &Entry, n: usize) -> bool {
+    shard(key).lock().add_copy(key, e, n, MAX_BYTES / SHARDS)
 }
 
 /// The latest reasons the cache was emptied (this process), for Settings › Speed.
@@ -257,7 +342,9 @@ pub fn content_changed() {
     crate::cache::bump_page_generation();
     PURGED.store(true, Ordering::Relaxed);
     for s in CACHE.iter() {
-        s.lock().clear();
+        // Freed after the lock is let go.
+        let old = std::mem::take(&mut *s.lock());
+        drop(old);
     }
 }
 
@@ -329,7 +416,10 @@ fn eligible(app: &App, req: &Req) -> bool {
 }
 
 fn key(app: &App, req: &Req) -> String {
-    let k = format!("{}|{}", req.header("host"), req.full_path());
+    // The scheme too: an http and an https page differ (links, canonical URLs). The proxy's
+    // X-Forwarded-Proto only counts from a trusted proxy (server.rs drops it otherwise).
+    let scheme = if req.header("x-forwarded-proto").eq_ignore_ascii_case("https") { "https" } else { "http" };
+    let k = format!("{scheme}://{}|{}", req.header("host").to_ascii_lowercase(), req.full_path());
     let v = crate::hooks::apply_filters(app, "rp_page_cache_key", serde_json::json!(k.clone()), &[serde_json::json!(req.path)]);
     v.as_str().map(|s| s.chars().take(500).collect()).unwrap_or(k)
 }
@@ -347,12 +437,28 @@ fn encode(status: u16, at: i64, headers: &[(String, String)], body: &[u8]) -> Ve
     out
 }
 
-fn decode(b: &[u8]) -> Option<(u16, i64, Vec<(String, String)>, Vec<u8>)> {
+/// A page from the cache server, only if it could have been stored here (another process, or
+/// whoever else can write to the cache server, may have put anything there).
+fn decode(mut b: Vec<u8>) -> Option<(u16, i64, Vec<(String, String)>, Vec<u8>)> {
     let status = u16::from_be_bytes(b.get(0..2)?.try_into().ok()?);
     let at = i64::from_be_bytes(b.get(2..10)?.try_into().ok()?);
     let n = u32::from_be_bytes(b.get(10..14)?.try_into().ok()?) as usize;
-    let headers = serde_json::from_slice(b.get(14..14usize.checked_add(n)?)?).ok()?;
-    Some((status, at, headers, b.get(14 + n..)?.to_vec()))
+    let end = 14usize.checked_add(n)?;
+    let headers: Vec<(String, String)> = serde_json::from_slice(b.get(14..end)?).ok()?;
+    if b.len() - end >= MAX_PAGE || !shareable_headers(status, &headers) {
+        return None;
+    }
+    b.drain(..end); // the body, without copying it again
+    Some((status, at, headers, b))
+}
+
+/// What the response says about itself allows sharing it: a complete 200 page (HTML, XML,
+/// Markdown), not already encoded, that sets no cookie and isn't private or no-store.
+fn shareable_headers(status: u16, headers: &[(String, String)]) -> bool {
+    let ctype = headers.iter().find(|(h, _)| h.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
+    status == 200
+        && (ctype.starts_with("text/html") || ctype.contains("xml") || ctype.starts_with("text/markdown"))
+        && !headers.iter().any(|(h, v)| h.eq_ignore_ascii_case("set-cookie") || h.eq_ignore_ascii_case("content-encoding") || (h.eq_ignore_ascii_case("cache-control") && (v.contains("no-store") || v.contains("private"))))
 }
 
 fn remote_key(generation: u64, key: &str) -> String {
@@ -377,8 +483,8 @@ fn private(mut r: Resp) -> Resp {
 }
 
 /// A shareable page as sent: the copy this request takes, Cache-Control for CDNs, X-Cache.
-fn send(app: &App, e: &Entry, req: &Req, x_cache: &str) -> Resp {
-    let r = e.respond(req.header("accept-encoding"));
+fn send(app: &App, e: &Entry, k: &str, req: &Req, x_cache: &str) -> Resp {
+    let r = e.respond(req.header("accept-encoding"), req.method == "HEAD", &|e, n| account_copy(k, e, n));
     let r = match shared_header(app) {
         Some(h) if !r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cache-control")) => r.header("Cache-Control", &h),
         _ => r,
@@ -490,14 +596,14 @@ pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
     let hit = shard(&k).lock().get(&k, generation, ttl);
     if let Some(e) = hit {
         HITS.fetch_add(1, Ordering::Relaxed);
-        return send(app, &e, req, "HIT");
+        return send(app, &e, &k, req, "HIT");
     }
     // Only requests that see the same generation share a render: after a change, a newer one.
-    match coalesce(&format!("{generation}|{k}"), WAIT_FOR_RENDER,|| fill(app, req, &k, ttl, generation, render)) {
+    match coalesce(&format!("{generation}|{k}"), WAIT_FOR_RENDER, || fill(app, req, &k, ttl, generation, render)) {
         Got::Own(r) => r,
         Got::Shared(e) => {
             HITS.fetch_add(1, Ordering::Relaxed);
-            send(app, &e, req, "HIT")
+            send(app, &e, &k, req, "HIT")
         }
     }
 }
@@ -507,22 +613,19 @@ pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
 fn fill(app: &App, req: &Req, k: &str, ttl: u64, generation: u64, render: impl FnOnce() -> Resp) -> (Resp, Option<Arc<Entry>>) {
     let shared = crate::cache::get().is_shared();
     if shared {
-        if let Some((status, at, headers, body)) = crate::cache::get().get(&remote_key(generation, k)).and_then(|b| decode(&b)) {
-            // Kept here too, compressed once, until it would have expired on the cache server.
+        if let Some((status, at, headers, body)) = crate::cache::get().get(&remote_key(generation, k)).and_then(decode) {
+            // Kept here too, with its own copies, until it would have expired on the cache server.
             let age = Duration::from_secs((chrono::Utc::now().timestamp() - at).clamp(0, ttl as i64) as u64);
             let e = Arc::new(Entry::new(status, headers, body, generation, Instant::now().checked_sub(age).unwrap_or_else(Instant::now)));
             keep(k, e.clone());
             HITS.fetch_add(1, Ordering::Relaxed);
-            return (send(app, &e, req, "HIT"), Some(e));
+            return (send(app, &e, k, req, "HIT"), Some(e));
         }
     }
     let resp = render();
     MISSES.fetch_add(1, Ordering::Relaxed);
-    let ctype = resp.headers.iter().find(|(h, _)| h.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
-    let shareable = resp.status == 200
-        && (ctype.starts_with("text/html") || ctype.contains("xml") || ctype.starts_with("text/markdown"))
-        && !resp.headers.iter().any(|(h, v)| h.eq_ignore_ascii_case("set-cookie") || h.eq_ignore_ascii_case("content-encoding") || (h.eq_ignore_ascii_case("cache-control") && (v.contains("no-store") || v.contains("private"))))
-        && resp.body.len() < (4 << 20)
+    let shareable = shareable_headers(resp.status, &resp.headers)
+        && resp.body.len() < MAX_PAGE
         && !crate::visitor::has_pending() // a plugin set a cookie: this page is the visitor's own
         && crate::hooks::filter_bool(app, "rp_page_cacheable", true, &[serde_json::json!(req.path)])
         && crate::cache::page_generation() as u64 == generation; // nothing changed while rendering
@@ -535,7 +638,7 @@ fn fill(app: &App, req: &Req, k: &str, ttl: u64, generation: u64, render: impl F
     }
     let e = Arc::new(Entry::new(resp.status, headers, resp.body, generation, Instant::now()));
     keep(k, e.clone());
-    (send(app, &e, req, "MISS"), Some(e))
+    (send(app, &e, k, req, "MISS"), Some(e))
 }
 
 #[cfg(test)]
@@ -609,51 +712,99 @@ mod tests {
         assert_eq!(pick("br, gzip", false, false), Identity);
     }
 
+    /// Every copy fits (no cache limit in the way).
+    fn room(_: &Entry, _: usize) -> bool {
+        true
+    }
+
+    fn made(c: &OnceLock<Option<Vec<u8>>>) -> bool {
+        c.get().is_some_and(Option::is_some)
+    }
+
     #[test]
     fn compressed_copies_carry_content_encoding_and_vary() {
         let body = page(20_000, 1);
         let e = html(body.clone());
-        assert!(e.gzip.is_some() && e.br.is_some());
+        // Copies are made when first asked for, one encoding at a time.
+        assert!(e.compressible && e.gzip.get().is_none() && e.br.get().is_none());
+        let plain = e.size();
 
-        let r = e.respond("gzip, deflate, br");
+        let r = e.respond("gzip, deflate, br", false, &room);
+        assert!(made(&e.br) && e.gzip.get().is_none(), "only the copy asked for");
+        assert_eq!(e.size(), plain + e.br.get().unwrap().as_ref().unwrap().len());
         assert_eq!(header(&r, "content-encoding"), ["br"]);
         assert_eq!(header(&r, "vary"), ["Accept-Encoding"]);
         assert_eq!(header(&r, "etag"), ["W/\"v1\""]);
         assert!(r.body.len() < body.len());
         assert_eq!(unbrotli(&r.body), body);
 
-        let r = e.respond("gzip");
+        let r = e.respond("gzip", false, &room);
         assert_eq!(header(&r, "content-encoding"), ["gzip"]);
         assert_eq!(ungzip(&r.body), body);
 
         // Refused or not asked for: the page as it is, still marked as varying.
         for accept in ["", "identity", "br;q=0, gzip;q=0"] {
-            let r = e.respond(accept);
+            let r = e.respond(accept, false, &room);
             assert!(header(&r, "content-encoding").is_empty(), "{accept}");
             assert_eq!(header(&r, "vary"), ["Accept-Encoding"]);
             assert_eq!(header(&r, "etag"), ["\"v1\""]);
             assert_eq!(r.body, body);
         }
 
+        // HEAD: no body, the length of the copy the GET sends.
+        let r = e.respond("br", true, &room);
+        assert!(r.body.is_empty());
+        assert_eq!(header(&r, "content-length"), [e.br.get().unwrap().as_ref().unwrap().len().to_string().as_str()]);
+        assert_eq!(header(&r, "content-encoding"), ["br"]);
+        let r = e.respond("", true, &room);
+        assert_eq!(header(&r, "content-length"), [body.len().to_string().as_str()]);
+
         // A page's own Vary is kept and extended once.
         let e = Entry::new(200, vec![("Content-Type".into(), "text/html".into()), ("Vary".into(), "Cookie".into())], body.clone(), 1, Instant::now());
-        assert_eq!(header(&e.respond("br"), "vary"), ["Cookie, Accept-Encoding"]);
+        assert_eq!(header(&e.respond("br", false, &room), "vary"), ["Cookie, Accept-Encoding"]);
         let e = Entry::new(200, vec![("Content-Type".into(), "text/html".into()), ("Vary".into(), "accept-encoding".into())], body.clone(), 1, Instant::now());
-        assert_eq!(header(&e.respond("br"), "vary"), ["accept-encoding"]);
+        assert_eq!(header(&e.respond("br", false, &room), "vary"), ["accept-encoding"]);
     }
 
     #[test]
-    fn small_or_binary_pages_are_kept_as_they_are() {
+    fn a_copy_that_does_not_fit_is_not_kept() {
+        let body = page(20_000, 11);
+        let e = html(body.clone());
+        // No room for brotli: gzip is the next choice the visitor takes.
+        let r = e.respond("br, gzip;q=0.5", false, &|_, _| false);
+        assert!(header(&r, "content-encoding").is_empty(), "nothing fits: the page as it is");
+        assert!(matches!(e.br.get(), Some(None)) && matches!(e.gzip.get(), Some(None)));
+        assert_eq!((r.body, e.size()), (body.clone(), html(body.clone()).size()));
+        // No room for the brotli copy, room for gzip: the next choice the visitor takes.
+        let e = html(body.clone());
+        let asked = std::cell::Cell::new(0);
+        let r = e.respond("br, gzip;q=0.5", false, &|_, _| {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        });
+        assert_eq!(header(&r, "content-encoding"), ["gzip"]);
+        assert_eq!(ungzip(&r.body), body);
+        assert!(matches!(e.br.get(), Some(None)) && made(&e.gzip));
+    }
+
+    #[test]
+    fn small_big_binary_or_plain_cgi_pages_are_kept_as_they_are() {
         let e = html(page(800, 2));
-        assert!(e.gzip.is_none() && e.br.is_none());
-        let r = e.respond("br, gzip");
+        assert!(!e.compressible);
+        let r = e.respond("br, gzip", false, &room);
         assert!(header(&r, "content-encoding").is_empty() && header(&r, "vary").is_empty());
         assert_eq!(header(&r, "etag"), ["\"v1\""]);
-        let e = Entry::new(200, vec![("Content-Type".into(), "image/png".into())], page(20_000, 3), 1, Instant::now());
-        assert!(e.gzip.is_none() && e.br.is_none());
+        assert!(!Entry::new(200, vec![("Content-Type".into(), "image/png".into())], page(20_000, 3), 1, Instant::now()).compressible);
+        // Bigger than half a shard's share: no copies (the compression layer handles it per request).
+        let e = html(page(COMPRESS_MAX + 1, 8));
+        assert!(!e.compressible);
+        assert!(header(&e.respond("br", false, &room), "content-encoding").is_empty());
+        // Plain CGI: cgi.rs gzips the response itself.
+        let e = Entry::build(200, vec![("Content-Type".into(), "text/html".into())], page(20_000, 9), 1, Instant::now(), true);
+        assert!(!e.compressible && header(&e.respond("br", false, &room), "vary").is_empty());
         // XML (feeds, sitemaps) and JSON are text.
         for t in ["application/rss+xml", "application/json", "text/markdown", "application/javascript", "text/css"] {
-            assert!(Entry::new(200, vec![("Content-Type".into(), t.into())], page(20_000, 4), 1, Instant::now()).br.is_some(), "{t}");
+            assert!(Entry::new(200, vec![("Content-Type".into(), t.into())], page(20_000, 4), 1, Instant::now()).compressible, "{t}");
         }
     }
 
@@ -661,34 +812,82 @@ mod tests {
     fn size_cap_counts_every_copy() {
         let a = Arc::new(html(page(100_000, 5)));
         let b = Arc::new(html(page(100_000, 6)));
-        let copies = a.gzip.as_ref().unwrap().len() + a.br.as_ref().unwrap().len();
-        assert!(a.size() >= 100_000 + copies && copies > 100_000, "copies: {copies}");
-        // Room for both pages as rendered, but not for both with their compressed copies.
-        let cap = a.size() + 120_000;
+        // Room for both pages with a brotli copy each, not for a gzip copy as well.
+        let brotli_len = brotli(&a.body).unwrap().len();
+        let cap = a.size() + b.size() + 2 * brotli_len + 1_000;
         let mut s = Store::default();
         s.insert("a".into(), a.clone(), 10, cap);
         assert_eq!(s.bytes, a.size());
         s.insert("b".into(), b.clone(), 10, cap);
-        assert_eq!((s.map.len(), s.map.contains_key("b"), s.bytes), (1, true, b.size()));
-        // Replacing a page counts it once.
-        s.insert("b".into(), b.clone(), 10, cap);
-        assert_eq!((s.map.len(), s.bytes), (1, b.size()));
+        assert_eq!((s.map.len(), s.bytes), (2, a.size() + b.size()));
+        // Copies are counted when made, and refused once the limit would be passed.
+        let s = Mutex::new(s);
+        let shared = &s;
+        let account = |key: &'static str| move |e: &Entry, n: usize| shared.lock().add_copy(key, e, n, cap);
+        assert!(header(&a.respond("br", false, &account("a")), "content-encoding") == ["br"]);
+        let after_a = s.lock().bytes;
+        assert_eq!(after_a, a.size() + b.size());
+        assert!(a.size() > 100_000 + brotli_len - 100, "the brotli copy is counted in the page's size");
+        assert!(header(&b.respond("br", false, &account("b")), "content-encoding") == ["br"]);
+        assert!(header(&b.respond("gzip", false, &account("b")), "content-encoding").is_empty(), "no room for gzip");
+        let mut s = s.into_inner();
+        assert_eq!(s.bytes, a.size() + b.size());
+        assert!(s.bytes <= cap);
+        // Dropping a page gives back everything it held.
+        s.insert("c".into(), Arc::new(html(page(200_000, 10))), 10, cap);
+        assert!(!s.map.contains_key("a") && s.bytes <= cap);
+        // A copy of a page no longer kept is served but not counted.
+        let before = s.bytes;
+        assert!(s.add_copy("a", &a, 1_000, cap));
+        assert_eq!(s.bytes, before);
         // A page bigger than the whole limit isn't kept (and pushes nothing out).
-        s.insert("big".into(), Arc::new(html(page(300_000, 7))), 10, cap);
-        assert_eq!((s.map.len(), s.map.contains_key("big"), s.bytes), (1, false, b.size()));
+        let n = s.map.len();
+        s.insert("big".into(), Arc::new(html(page(cap + 1, 7))), 10, cap);
+        assert_eq!((s.map.len(), s.map.contains_key("big")), (n, false));
         s.clear();
         assert_eq!((s.map.len(), s.bytes), (0, 0));
+        // A 3.5 MB sitemap is still kept (as it is, no copies) in a shard's share.
+        let mut s = Store::default();
+        let map = Arc::new(Entry::new(200, vec![("Content-Type".into(), "application/xml".into())], page(3_500_000, 12), 1, Instant::now()));
+        assert!(!map.compressible);
+        s.insert("sitemap".into(), map, MAX_ENTRIES / SHARDS, MAX_BYTES / SHARDS);
+        assert!(s.map.contains_key("sitemap"));
     }
 
     #[test]
     fn cache_server_format_round_trips() {
         let h = vec![("Content-Type".to_string(), "text/html".to_string())];
         let b = encode(200, 1_700_000_000, &h, b"<p>x</p>");
-        assert_eq!(decode(&b), Some((200, 1_700_000_000, h, b"<p>x</p>".to_vec())));
-        assert_eq!(decode(&b[..9]), None);
+        assert_eq!(decode(b.clone()), Some((200, 1_700_000_000, h.clone(), b"<p>x</p>".to_vec())));
+        assert_eq!(decode(b[..9].to_vec()), None);
         let mut bad = b.clone();
         bad[10..14].copy_from_slice(&u32::MAX.to_be_bytes());
-        assert_eq!(decode(&bad), None);
+        assert_eq!(decode(bad), None);
+    }
+
+    #[test]
+    fn cache_server_pages_are_checked_again() {
+        let html = ("Content-Type".to_string(), "text/html".to_string());
+        let ok = |headers: &[(String, String)], status: u16, body: &[u8]| decode(encode(status, 0, headers, body)).is_some();
+        assert!(ok(&[html.clone()], 200, b"x"));
+        // Whatever else can write to the cache server can't hand visitors one of these.
+        for extra in [("Set-Cookie", "sid=1"), ("Content-Encoding", "gzip"), ("Cache-Control", "private"), ("Cache-Control", "no-store")] {
+            assert!(!ok(&[html.clone(), (extra.0.into(), extra.1.into())], 200, b"x"), "{extra:?}");
+        }
+        assert!(!ok(&[html.clone()], 404, b"x"));
+        assert!(!ok(&[("Content-Type".into(), "application/octet-stream".into())], 200, b"x"));
+        assert!(!ok(&[html.clone()], 200, &vec![b'a'; MAX_PAGE]));
+    }
+
+    #[test]
+    fn keys_tell_schemes_and_hosts_apart() {
+        let app = crate::testsite::site("pagecache-keys");
+        let k = |host: &str, h: &[(&str, &str)]| key(&app, &get(host, "/p?x=1", h));
+        let http = k("a.test", &[]);
+        assert_eq!(http, "http://a.test|/p?x=1");
+        assert_eq!(k("a.test", &[("x-forwarded-proto", "https")]), "https://a.test|/p?x=1");
+        assert_ne!(http, k("b.test", &[]));
+        assert_eq!(http, k("A.TEST", &[]));
     }
 
     fn shared(n: u8) -> Option<Arc<Entry>> {
@@ -883,12 +1082,15 @@ mod bench {
             std::hint::black_box(enc.finish().unwrap());
         }
         println!("BENCH per-request gzip 6: {} us", t.elapsed().as_micros() / 200);
+        let room = |_: &super::Entry, _: usize| true;
         let e = super::Entry::new(200, vec![("Content-Type".into(), "text/html".into())], page.clone().into_bytes(), 0, std::time::Instant::now());
-        println!("BENCH stored copies: page {} B, gzip {} B, br {} B, total {} B", e.body.len(), e.gzip.as_ref().map_or(0, Vec::len), e.br.as_ref().map_or(0, Vec::len), e.size());
+        let plain = e.size();
         let t = std::time::Instant::now();
-        for _ in 0..50 {
-            std::hint::black_box(super::Entry::new(200, vec![("Content-Type".into(), "text/html".into())], page.clone().into_bytes(), 0, std::time::Instant::now()));
-        }
-        println!("BENCH compress once on store (gzip 6 + brotli 5): {} us", t.elapsed().as_micros() / 50);
+        std::hint::black_box(e.respond("br", false, &room));
+        let br_us = t.elapsed().as_micros();
+        let t = std::time::Instant::now();
+        std::hint::black_box(e.respond("gzip", false, &room));
+        let gz_us = t.elapsed().as_micros();
+        println!("BENCH copies made once on first ask: brotli 5 {br_us} us, gzip 6 {gz_us} us; page {plain} B, with both copies {} B", e.size());
     }
 }
