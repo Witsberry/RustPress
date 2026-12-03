@@ -88,12 +88,12 @@ jobs:
             if [ "$target" = "aarch64-linux-android" ] && readelf -d "$bin" | grep NEEDED | grep -vq "libc.so\|libm.so\|libdl.so"; then
               echo "::error::android build needs libraries Termux may not have"; readelf -d "$bin" | grep NEEDED; exit 1
             fi
-            cp "$bin" README.md HOSTING.md "$out/"
+            cp "$bin" README.md HOSTING.md LICENSE LICENSE-EXCEPTION.md "$out/"
             # The Node.js app's files (the same for every architecture): written once, made into
             # the downloadable Node.js apps in the release job.
             if [ "$target" = "x86_64-unknown-linux-musl" ]; then
               "$bin" node-setup --portable --dir node-app
-              cp README.md HOSTING.md node-app/
+              cp README.md HOSTING.md LICENSE LICENSE-EXCEPTION.md node-app/
               tar czf dist/node-app-files.tar.gz node-app
             fi
             if [ "${{ runner.os }}" = "Windows" ]; then

@@ -3,7 +3,7 @@ name = "wp-plugin"
 version = "0.1.0"
 edition = "2021"
 description = "SDK for writing RustPress plugins in Rust, compiled to WebAssembly"
-license = "GPL-2.0-or-later"
+license = "AGPL-3.0-only"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

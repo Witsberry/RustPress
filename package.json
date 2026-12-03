@@ -7,5 +7,5 @@
     "build": "cargo build --release && ./target/release/rp demo dist",
     "test": "cargo test --release"
   },
-  "license": "GPL-2.0-or-later"
+  "license": "AGPL-3.0-only"
 }

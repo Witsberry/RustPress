@@ -6,7 +6,7 @@
 <a href="https://github.com/Witsberry/RustPress/actions/workflows/ci.yml"><img src="https://github.com/Witsberry/RustPress/actions/workflows/ci.yml/badge.svg" alt="CI: tests and dependency audit"></a>
 <a href="https://github.com/Witsberry/RustPress/releases/latest"><img src="https://img.shields.io/github/v/release/Witsberry/RustPress?label=release" alt="Latest release"></a>
 <a href="SECURITY.md"><img src="https://img.shields.io/badge/security-model%20%26%20reporting-informational" alt="Security model"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0--or--later-blue" alt="License: GPL-2.0-or-later"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="License: AGPL-3.0-only with a plugin and theme exception"></a>
 </p>
 
 A publishing core written in Rust: posts and pages, a template hierarchy, hooks (actions and
@@ -674,3 +674,12 @@ writes `SHA256SUMS.txt` and signs it with the Ed25519 release key from the `UPDA
 repository secret (the PEM private key). `rp update` only installs releases with a valid
 signature from the public key in `src/update.rs`; without the secret the release fails rather
 than publish unsigned files. Keep the private key out of the repository.
+
+## License
+
+RustPress is licensed under the [GNU AGPL, version 3 only](LICENSE), with the
+[RustPress Plugin and Theme Exception](LICENSE-EXCEPTION.md). If you change RustPress and run it
+for others over a network, you share your changes under the same license. Plugins and themes
+that work through RustPress's plugin protocol, hooks, REST/MCP, templates and SDKs can use any
+license, including proprietary, and may include the SDKs and starter files. Releases up to
+0.1.18 were published under GPL-2.0-or-later and stay available under that license.
