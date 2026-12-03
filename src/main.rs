@@ -23,6 +23,8 @@
 //!   rp node-setup --dir DIR [--portable]       a Node.js (Express) app that runs `rp serve` (hosts with Node apps)
 //!   rp cgi-setup --public DIR [--php]          write .htaccess and the start script for shared hosting
 //!                                              (--php: through PHP, where the host doesn't run CGI)
+//!   rp bench    [--posts 10000] [--comments 50000] [--requests 2000] [--concurrency 8] [--json] [--root DIR]
+//!                                            benchmark a seeded throwaway site (or, with --root, an existing one, read-only)
 //!   rp doctor                                what this host allows (threads, memory, local connections…)
 //!   rp setup-key                             print the setup wizard's key (until the site is set up)
 //!   rp cleanup  [--dry-run]                  clear stale AI workspace files, old backups, trash (runs daily by itself)
@@ -50,6 +52,7 @@ mod proptests;
 mod hostcheck;
 mod archive;
 mod auth;
+mod bench;
 mod blocks;
 mod comments;
 mod convert;
@@ -141,7 +144,7 @@ fn positional(args: &[String]) -> Vec<String> {
             continue;
         }
         if a.starts_with("--") {
-            skip = !matches!(a.as_str(), "--no-sample" | "--private" | "--help" | "--check" | "--version" | "--dry-run" | "--allow-local-attachments" | "--replace" | "--activate" | "--safe-mode" | "--read-only" | "--convert" | "--no-attachments" | "--create-users");
+            skip = !matches!(a.as_str(), "--no-sample" | "--private" | "--help" | "--check" | "--version" | "--dry-run" | "--allow-local-attachments" | "--replace" | "--activate" | "--safe-mode" | "--read-only" | "--convert" | "--no-attachments" | "--create-users" | "--json");
             continue;
         }
         out.push(a.clone());
@@ -182,6 +185,17 @@ fn main() {
         for c in hostcheck::run(&root, true, None) {
             let mark = match c.ok { Some(true) => "ok  ", Some(false) => "FAIL", None => "    " };
             println!("{mark} {}: {}", c.name, c.detail);
+        }
+        return;
+    }
+    if cmd == "bench" {
+        // Its own throwaway site: never the one in the current folder or $RP_ROOT. Only an
+        // explicit --root measures an existing site, and then read-only.
+        let opts = bench::options(&args).unwrap_or_else(|e| fail(&e));
+        match bench::run(&opts) {
+            Ok(r) if has(&args, "--json") => println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()),
+            Ok(r) => bench::print_text(&r),
+            Err(e) => fail(&e),
         }
         return;
     }

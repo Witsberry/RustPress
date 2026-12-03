@@ -814,6 +814,42 @@ edited files are picked up within 2 seconds); in per-call mode compiled code is 
 and it conflicts with debugging extensions); turn it on, or set any other php.ini value, with
 `php_options = ["opcache.jit=tracing", "opcache.jit_buffer_size=32M"]`.
 
+### Benchmarks
+
+`rp bench` measures how fast this build of RustPress serves pages on this machine. We don't
+publish numbers: they depend on the CPU, the disk and the build. Run it yourself:
+
+```sh
+rp bench                       # a table
+rp bench --json                # the same, for scripts
+rp bench --requests 5000 --concurrency 16
+```
+
+What it does:
+
+- Builds a throwaway site in a temporary folder (SQLite) with 10,000 posts, 50,000 comments,
+  10 categories, 40 tags and 5 pages. The content is the same on every run (`--posts` and
+  `--comments` change the sizes). The folder is deleted afterwards. It never touches the site in
+  the current folder or `$RP_ROOT`.
+- Sends the requests through RustPress's request handler on several threads, inside the one
+  process (no network or HTTP layer, so the numbers are what RustPress itself can do; a real
+  server adds the proxy and the connection on top). Each test sends `--requests` requests
+  (default 2,000) at `--concurrency` (default 8), after a short warm-up:
+  - `cached_home`: the front page, served from the page cache;
+  - `uncached_single`: a different post each time, rendered (no page cache);
+  - `archive_page_50`: page 50 of the biggest category, rendered (it exists from about 5,000
+    posts; with fewer it answers "not found", counted as errors);
+  - `search`: a search, rendered;
+  - `rest_posts`: `/wp-json/wp/v2/posts`;
+  - `admin_dashboard`: the Dashboard, signed in as the administrator.
+- Reports requests per second, the 50th, 95th and 99th percentile response times, any answer
+  other than 200 as an error, and the process's peak memory (Linux: `VmHWM`; it includes building
+  the site).
+
+`rp bench --root /path/to/site` measures an existing site instead, opened read-only: nothing is
+written, so the signed-in test is skipped. Compare numbers only between runs on the same machine,
+and use a release build (the downloaded `rp` is one).
+
 ### Optional programs
 
 None of these are needed for a normal site. Install them only for what you use:
@@ -1052,6 +1088,7 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 | `rp export DIR` | the public site as static HTML |
 | `rp media regenerate` | rebuild image sizes |
 | `rp cron list \| run` | scheduled events and background job counts |
+| `rp bench [--json] [--requests N] [--concurrency N] [--root DIR]` | benchmark a throwaway site (or a site, read-only): requests per second, latency, memory (see Benchmarks in section 8) |
 | `rp help` | all commands |
 
 ### Signals

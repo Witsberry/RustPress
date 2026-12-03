@@ -18,6 +18,8 @@
 
 **Links.** The toolbar logo opens a small menu: About RustPress, Documentation and Witsberry. The footer links the documentation and shows the version.
 
+**`rp bench`.** A benchmark you can reproduce: it builds a throwaway site (10,000 posts, 50,000 comments) and reports requests per second, p50/p95/p99 latency and peak memory for the cached front page, a rendered post, a deep archive page, search, the REST API and the signed-in Dashboard. `--json` for scripts, `--root` for an existing site (read-only). See HOSTING.md › Benchmarks.
+
 ## What's new in 0.1.19
 
 **New license: AGPL-3.0-only with a plugin and theme exception.** RustPress itself, and changed versions of it offered over a network, stay open under the GNU AGPL v3. Plugins and themes that use RustPress's plugin protocol, hooks, REST/MCP, templates and SDKs may use any license, including proprietary (see `LICENSE-EXCEPTION.md`). A commercial license from Witsberry is available for modifying RustPress and offering it as a service without publishing the changes. Earlier releases remain available under GPL-2.0-or-later.

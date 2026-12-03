@@ -384,15 +384,23 @@ pub fn terms(object_id: i64, taxonomy: &str, load: impl FnOnce() -> Vec<Term>) -
 mod tests {
     #[test]
     fn meta_cached_until_any_write() {
-        super::begin();
-        let mut loads = 0;
-        let mut get = || super::meta(1, 7, || {
-            loads += 1;
-            vec![("k".into(), "v".into())]
-        });
-        assert_eq!(get().unwrap()[0].1, "v");
-        get();
-        assert_eq!(loads, 1);
+        // Writes by tests running at the same time empty the cache too (the generation is
+        // process-wide): try again until two reads ran with no write between them.
+        for attempt in 0.. {
+            super::begin();
+            let before = super::GENERATION.load(std::sync::atomic::Ordering::SeqCst);
+            let mut loads = 0;
+            let mut get = || super::meta(1, 7, || {
+                loads += 1;
+                vec![("k".into(), "v".into())]
+            });
+            assert_eq!(get().unwrap()[0].1, "v");
+            get();
+            if super::GENERATION.load(std::sync::atomic::Ordering::SeqCst) == before || attempt == 200 {
+                assert_eq!(loads, 1);
+                break;
+            }
+        }
         // A write on another thread (a plugin process's host call) empties this request's cache.
         std::thread::spawn(super::invalidate).join().unwrap();
         assert_eq!(super::meta_missing(1, &[7]), vec![7]);
