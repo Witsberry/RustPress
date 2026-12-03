@@ -690,9 +690,18 @@ than publish unsigned files. Keep the private key out of the repository.
 
 ## License
 
-RustPress is licensed under the [GNU AGPL, version 3 only](LICENSE), with the
-[RustPress Plugin and Theme Exception](LICENSE-EXCEPTION.md). If you change RustPress and run it
-for others over a network, you share your changes under the same license. Plugins and themes
-that work through RustPress's plugin protocol, hooks, REST/MCP, templates and SDKs can use any
-license, including proprietary, and may include the SDKs and starter files. Releases up to
-0.1.18 were published under GPL-2.0-or-later and stay available under that license.
+RustPress is dual-licensed:
+
+* **Open source: [GNU AGPL, version 3 only](LICENSE)**, with the
+  [RustPress Plugin and Theme Exception](LICENSE-EXCEPTION.md). If you modify RustPress and let
+  people use it over a network (a SaaS, a hosting platform, a managed service), you must offer
+  those users the complete source code of your modified version under the same license.
+* **Commercial license from Witsberry**: for modifying RustPress and offering it as a service or
+  in a product without publishing your changes. Contact
+  [Witsberry](https://github.com/Witsberry) for terms.
+
+Plugins and themes that work through RustPress's plugin protocol, hooks, REST/MCP, templates and
+SDKs need neither: they can use any license, including proprietary, and may include the SDKs and
+starter files. Running unmodified RustPress, for your own sites or your clients', needs no
+commercial license either. Releases up to 0.1.18 were published under GPL-2.0-or-later and stay
+available under that license.

@@ -39,3 +39,9 @@ taken from a WordPress plugin or theme, which keeps its own license).
 
 If you modify RustPress, you may extend this exception to your version, but you are not obliged
 to. If you do not, delete this exception from your version.
+
+## 5. Commercial license
+
+Witsberry also offers RustPress under a separate commercial license, for those who want to
+modify RustPress and offer it over a network or in a product without the obligations of the
+AGPL. This exception is not needed for, and does not replace, that license.
