@@ -655,8 +655,10 @@ programs while compiling. Without the sandbox, nothing is built.
 
 ## Not in this version
 
-* Planned next: **translations** (the admin and themes in other languages) and the **full block
-  editor** (this one edits flat blocks and opens nested layouts in the code editor).
+* Planned next: the **full block editor** (this one edits flat blocks and opens nested layouts in
+  the code editor). Translations are in: language packs (`languages/<domain>-<locale>.json` in a
+  plugin, theme or `rp-content/languages/`), a language per user for the admin, and right-to-left
+  layout; WordPress `.mo` files aren't read.
 * Later: **apps from plugins** (a plugin's own pages as a separate installable app with offline
   pages, through the core's service worker). Today the whole site is one app (Settings › General
   › App), and plugins can't register service workers.
