@@ -19,6 +19,15 @@ pub struct Installed {
     pub replaced: bool,
     /// A reason the plugin may not work here (e.g. a big WordPress plugin like WooCommerce).
     pub warning: Option<String>,
+    /// The fingerprint of the key it is signed with (signing.rs), or None when unsigned.
+    pub signer: Option<String>,
+}
+
+impl Installed {
+    /// "Signed by key …" or "Unsigned".
+    pub fn signed_label(&self) -> String {
+        super::signing::label(&self.signer)
+    }
 }
 
 /// Whether every file of the upload is already installed with the same contents (the same upload
@@ -131,6 +140,15 @@ impl PluginManager {
             if let Some(s) = slugs.iter().find(|s| plugins_dir.join(format!("{s}.php")).is_file()) {
                 return Err(format!("“{s}” is installed as a single PHP file; remove it before installing the package's “{s}” folder. Nothing was installed."));
             }
+            // Signatures: checked on the unpacked files (what is moved into place), and a plugin
+            // installed signed is only replaced by one signed with the same key.
+            let mut keys: std::collections::HashMap<String, (Option<String>, bool)> = std::collections::HashMap::new();
+            for (slug, dir, _) in &found {
+                let key = super::signing::verify_dir(dir).map_err(|e| format!("“{slug}”: {e}"))?;
+                let existed = plugins_dir.join(slug).exists();
+                super::signing::check_update(app, slug, existed, key.as_deref()).map_err(|e| format!("{e} Nothing was installed."))?;
+                keys.insert(slug.clone(), (key, existed));
+            }
             // Active plugins are updated in place: their code stops for the swap and loads again
             // after, without their deactivation or activation routines (their data stays).
             let was_active: Vec<String> = slugs.iter().filter(|s| self.is_active(s)).cloned().collect();
@@ -165,7 +183,8 @@ impl PluginManager {
                 match step {
                     Ok(()) => {
                         done.push((slug.clone(), existed));
-                        installed.push(Installed { slug: slug.clone(), name: m.name.clone(), replaced: existed, warning: compatibility_warning(&target, &m.runtime) });
+                        let signer = keys.get(slug).and_then(|(k, _)| k.as_deref()).map(super::signing::fingerprint);
+                        installed.push(Installed { slug: slug.clone(), name: m.name.clone(), replaced: existed, warning: compatibility_warning(&target, &m.runtime), signer });
                     }
                     Err(e) => {
                         failure = Some(e);
@@ -195,6 +214,10 @@ impl PluginManager {
                 return Err(format!("The package couldn't be installed ({e}); every plugin was put back as it was."));
             }
             self.rediscover();
+            for (slug, (key, existed)) in &keys {
+                super::signing::record(app, slug, key.as_deref(), *existed);
+                super::health::clear(app, slug);
+            }
             Ok((installed, was_active))
         })();
         let _ = std::fs::remove_dir_all(&staging);
@@ -252,10 +275,17 @@ impl PluginManager {
                 return Err(super::permissions::clash_message(&slug, &other));
             }
             let target = plugins_dir.join(&slug);
+            // The signature is checked on the unpacked files, the exact ones moved into place; a
+            // plugin installed signed is only replaced by one signed with the same key.
+            let key = super::signing::verify_dir(&root)?;
+            let existed = target.exists() || plugins_dir.join(format!("{slug}.php")).exists();
+            super::signing::check_update(app, &slug, existed, key.as_deref())?;
+            let signer = key.as_deref().map(super::signing::fingerprint);
             let mut replaced = false;
             if target.exists() && same_files(&root, &target) {
                 let warning = compatibility_warning(&target, &manifest.runtime);
-                return Ok(Installed { slug, name: manifest.name, replaced: false, warning });
+                super::signing::record(app, &slug, key.as_deref(), true);
+                return Ok(Installed { slug, name: manifest.name, replaced: false, warning, signer });
             }
             if target.exists() || plugins_dir.join(format!("{slug}.php")).exists() {
                 if !replace {
@@ -270,8 +300,10 @@ impl PluginManager {
                 replaced = true;
             }
             std::fs::rename(&root, &target).map_err(|e| format!("Could not move the plugin into place: {e}"))?;
+            super::signing::record(app, &slug, key.as_deref(), existed);
+            super::health::clear(app, &slug);
             let warning = compatibility_warning(&target, &manifest.runtime);
-            Ok(Installed { slug, name: manifest.name, replaced, warning })
+            Ok(Installed { slug, name: manifest.name, replaced, warning, signer })
         })();
         let _ = std::fs::remove_dir_all(&staging);
         if let Ok(i) = &result {
@@ -284,14 +316,20 @@ impl PluginManager {
 
 /// Unpack an uploaded zip into `dest` (safe paths only, size and file limits): its top-level
 /// names, and whether any file sits at the top level.
-fn unpack_zip(data: &[u8], dest: &Path) -> Result<(std::collections::BTreeSet<String>, bool), String> {
+pub(crate) fn unpack_zip(data: &[u8], dest: &Path) -> Result<(std::collections::BTreeSet<String>, bool), String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|e| format!("The file is not a valid zip archive: {e}"))?;
     if zip.len() > MAX_FILES {
         return Err(format!("The archive has too many files ({}).", zip.len()));
     }
+    // The zip reader keeps one entry per name (the last), so a name listed twice is found by
+    // comparing with the count in the archive's end record.
+    if central_entries(data).is_some_and(|n| n != zip.len() as u64) {
+        return Err("The archive holds the same file twice.".into());
+    }
     let mut total = 0u64;
     let mut tops = std::collections::BTreeSet::new();
     let mut top_level_files = false;
+    let mut seen = std::collections::HashSet::new();
     for i in 0..zip.len() {
         let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
         let Some(rel) = f.enclosed_name().and_then(|p| clean_path(&p)) else {
@@ -312,6 +350,11 @@ fn unpack_zip(data: &[u8], dest: &Path) -> Result<(std::collections::BTreeSet<St
             std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
             continue;
         }
+        // The same file twice: which copy wins would depend on the order (and what was checked
+        // might not be what runs).
+        if !seen.insert(name.clone()) {
+            return Err(format!("The archive holds “{name}” twice."));
+        }
         if total + f.size() > MAX_UNPACKED {
             return Err("The archive unpacks to more than 512 MB.".into());
         }
@@ -329,6 +372,14 @@ fn unpack_zip(data: &[u8], dest: &Path) -> Result<(std::collections::BTreeSet<St
         std::fs::write(&to, &buf).map_err(|e| e.to_string())?;
     }
     Ok((tops, top_level_files))
+}
+
+/// How many entries the zip's end-of-central-directory record lists (None for zip64 archives,
+/// whose count lives elsewhere, or when there is no record).
+fn central_entries(data: &[u8]) -> Option<u64> {
+    let at = data.windows(4).rposition(|w| w == [0x50, 0x4b, 0x05, 0x06])?;
+    let n = u16::from_le_bytes([*data.get(at + 10)?, *data.get(at + 11)?]);
+    (n != 0xFFFF).then_some(n as u64)
 }
 
 /// A package of several plugins: a `.package.zip`, or a zip with a `package.json` of type

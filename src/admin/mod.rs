@@ -21,7 +21,7 @@ pub mod theme_options_screen;
 pub mod redirects_screen;
 pub mod privacy_screen;
 pub mod realtime_screen;
-mod screens;
+pub(crate) mod screens;
 
 pub use icons::svg;
 

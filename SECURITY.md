@@ -119,6 +119,33 @@ output) runs them in the visitor's browser, so for a signed-in visitor, includin
 administrator, they act with that person's rights on the site. Only install plugins whose
 front-end scripts you trust; the `admin` permission covers admin and login screens only.
 
+**Security checks fail closed.** When a plugin's callback on a hook that decides who gets in or
+what they may do (`authenticate`, `user_has_cap`, `rest_authentication_errors`,
+`registration_errors`, `wp_handle_upload_prefilter`, `realtime_authorize`) errors, times out or
+its service isn't running, the answer is no: sign-in, sign-up and the upload are refused, the
+capability is denied, the API request gets a 503. It is never skipped (test
+`security_hooks_fail_closed`). If a broken security plugin locks you out, turn it off with
+`rp plugin deactivate SLUG` or start in safe mode.
+
+**Crash loops.** A plugin whose program or module fails to start 3 times within 10 minutes is
+turned off; the Plugins screen says why and it can be turned on again. Starts that failed for
+want of memory, processes or time don't count (a flood could cause them), hooks failing for
+visitors never count (a visitor could make a security plugin fail on purpose), and a plugin on
+one of the hooks above is never turned off this way (its checks keep refusing instead). Counted
+in memory by long-running servers only, not under plain CGI. Background jobs that keep failing
+rest 1, 5, 30, then 60 minutes, with a notice on the Plugins screen; hooks run for visitors
+never rest.
+
+**Signed plugins (optional).** A plugin can carry `rp-signature.json`: an Ed25519 signature over
+the SHA-256 and path of every other file of the plugin (sorted, so file order doesn't matter).
+The signature is checked on the unpacked files, the ones that are then moved into place; a
+changed, added or missing file fails it. The first signed install pins the publisher's key;
+updates must be signed by the same key, and a signed plugin can't be replaced by an unsigned or
+differently signed copy (remove it first, which forgets the key). Unsigned plugins install and
+update as before; this is trust on first use, not a list of trusted publishers. A zip that holds
+the same file twice is refused. Signatures are checked at install only: editing installed files
+(plugin editor, agents) isn't detected.
+
 When the owner turns sandboxing off (`rp_plugins_unsandboxed`), a plugin program can read
 `rp-config.toml`, which holds the secret key and database password: that is full control of
 the site.

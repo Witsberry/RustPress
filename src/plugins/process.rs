@@ -924,7 +924,7 @@ impl HttpPlugin {
         if let Some(link) = &self.pipe {
             let dead = self.child.lock().as_mut().map(|c| matches!(c.try_wait(), Ok(Some(_)))).unwrap_or(true);
             if dead {
-                self.launch()?;
+                self.relaunch()?;
             }
             let app = crate::ai::app_ref().ok_or("RustPress isn't running")?;
             let slug = self.info.as_ref().map(|(i, _)| i.slug.clone()).unwrap_or_default();
@@ -936,13 +936,19 @@ impl HttpPlugin {
                 // The service may have died: restart it once and retry.
                 let dead = self.child.lock().as_mut().map(|c| matches!(c.try_wait(), Ok(Some(_)))).unwrap_or(true);
                 if dead {
-                    self.launch()?;
+                    self.relaunch()?;
                     return self.post(request, token).map_err(|e| format!("request to {} failed after restart: {e}", self.url.lock()));
                 }
                 Err(format!("request to {} failed: {t}", self.url.lock()))
             }
             Err(e) => Err(format!("request to {} failed: {e}", self.url.lock())),
         }
+    }
+
+    /// Start a service that stopped again. A start that fails counts toward turning the plugin off
+    /// (health.rs: 3 within 10 minutes, never for a visitor's request failing).
+    fn relaunch(&self) -> Result<(), String> {
+        self.launch().inspect_err(|e| super::health::start_failed_in_call(self.info.as_ref().map(|(i, _)| i.slug.as_str()).unwrap_or(""), e))
     }
 
     /// Memory used by the service and its workers, in MB (Linux; None elsewhere or when not running).

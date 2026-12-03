@@ -997,6 +997,26 @@ pub fn plugins(s: &Screen) -> Resp {
                 mem["limit_mb"]
             ));
         }
+        if !active {
+            if let Some((reason, error, _)) = crate::plugins::health::auto_off(app, &p.slug) {
+                err.push_str(&format!(
+                    "<div class=\"notice notice-error\" style=\"margin:6px 0 0\"><p>{} Last error: <code>{}</code>. Fix the cause, then activate it again.</p></div>",
+                    esc_html(&reason),
+                    esc_html(&error)
+                ));
+            }
+        }
+        for (hook, error, _, until, trips) in crate::plugins::health::notices(app, &p.slug) {
+            let rest = if until > chrono::Utc::now().timestamp() { format!("resting, tries again {}", crate::cron::relative(until)) } else { "running again".to_string() };
+            err.push_str(&format!(
+                "<div class=\"notice notice-warning\" style=\"margin:6px 0 0\"><p>Background job <code>{}</code> failed 5 times in a row ({} time{} lately; {}). Last error: <code>{}</code></p></div>",
+                esc_html(&hook),
+                trips,
+                if trips == 1 { "" } else { "s" },
+                esc_html(&rest),
+                esc_html(if error.is_empty() { "(none given)" } else { &error })
+            ));
+        }
         if crate::plugins::process::runs_per_call(&p) {
             err.push_str("<div class=\"notice notice-warning\" style=\"margin:6px 0 0\"><p>Starts a new program on every call (often 10–50 ms each, on every page it hooks into). Faster: the sandboxed JavaScript or WebAssembly runtime, a PHP or Python plugin (kept running) or an HTTP service. Or limit it to the pages that need it (Where it runs).</p></div>");
         }
@@ -1073,7 +1093,7 @@ pub fn plugin_install(s: &Screen) -> Resp {
             Some(f) if crate::plugins::installer::is_package(&f.filename, &f.data) => match app.plugins.install_package(app, &f.data, s.req.post.has("replace")) {
                 Err(e) => msg = notice("error", &format!("<strong>Installation failed:</strong> {}", esc_html(&e))),
                 Ok((list, was_active)) => {
-                    let names: Vec<String> = list.iter().map(|i| i.name.clone()).collect();
+                    let names: Vec<String> = list.iter().map(|i| format!("{} ({})", i.name, i.signed_label())).collect();
                     msg.push_str(&notice("success", &format!("Package installed: {}.", esc_html(&names.join(", ")))));
                     for w in list.iter().filter_map(|i| i.warning.as_ref()) {
                         msg.push_str(&notice("warning", &esc_html(w)));
@@ -1090,7 +1110,7 @@ pub fn plugin_install(s: &Screen) -> Resp {
             Some(f) => match app.plugins.install_upload(app, &f.filename, &f.data, s.req.post.has("replace")) {
                 Err(e) => msg = notice("error", &format!("<strong>Installation failed:</strong> {}", esc_html(&e))),
                 Ok(done) => {
-                    msg.push_str(&notice("success", &format!("Plugin “{}” {} successfully.", esc_html(&done.name), if done.replaced { "updated" } else { "installed" })));
+                    msg.push_str(&notice("success", &format!("Plugin “{}” {} successfully. {}.", esc_html(&done.name), if done.replaced { "updated" } else { "installed" }, esc_html(&done.signed_label()))));
                     if let Some(w) = &done.warning {
                         msg.push_str(&notice("warning", &esc_html(w)));
                     }

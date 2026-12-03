@@ -84,12 +84,16 @@ static CHANGING: parking_lot::ReentrantMutex<()> = parking_lot::ReentrantMutex::
 
 pub mod deps;
 pub mod files;
+pub mod health;
 pub mod installer;
 pub mod permissions;
 pub mod sandbox;
 pub mod scope;
+pub mod signing;
 #[cfg(test)]
 mod runtime_tests;
+#[cfg(test)]
+mod guard_tests;
 pub mod process;
 pub mod wasm;
 
@@ -636,7 +640,8 @@ impl PluginManager {
                     }
                     if let Err(e) = self.load(app, info.clone()) {
                         app.log(&format!("plugin {slug} could not load: {e}"));
-                        self.errors.write().insert(slug.clone(), e);
+                        self.errors.write().insert(slug.clone(), e.clone());
+                        health::start_failed(app, &slug, &e);
                     }
                 }
                 None => app.log(&format!("active plugin {slug} is missing from rp-content/plugins")),
@@ -729,6 +734,8 @@ impl PluginManager {
         list.sort();
         list.dedup();
         app.update_option_json("active_plugins", &json!(list));
+        // Turned on again by the owner: earlier notices and "turned off because…" are done with.
+        health::clear(app, slug);
         crate::dbtools::note_plugin(app, slug);
         crate::cgi::bump_state(app);
         hooks::do_action(app, "activated_plugin", &[json!(slug)]);
@@ -753,9 +760,35 @@ impl PluginManager {
         let r = self.load(app, info);
         if let Err(e) = &r {
             self.errors.write().insert(slug.to_string(), e.clone());
+            health::start_failed(app, slug, e);
         }
         crate::cgi::bump_state(app);
         r
+    }
+
+    /// Turn off a plugin that keeps failing to start (health.rs decides when). Its deactivation
+    /// routine isn't run (it can't start). A plugin listening on a security hook stays on: while
+    /// it can't run those checks refuse, and turning it off would let everyone through.
+    pub fn auto_deactivate(&self, app: &App, slug: &str, error: &str) {
+        let _turn = CHANGING.lock();
+        if !active_slugs(app).iter().any(|s| s == slug) {
+            return;
+        }
+        if health::guards_security(app, slug) {
+            app.log(&format!("plugin {slug} keeps failing to start ({error}); it guards sign-in or permissions, so it stays on and those checks refuse until it is fixed"));
+            crate::notify::push_admins(app, "error", &format!("The plugin {slug} keeps failing to start"), "It guards sign-in or permissions, so it was left on: those checks refuse until it is fixed or turned off.", &app.admin_url("plugins.php"), &format!("plugin-start-{slug}"));
+            return;
+        }
+        self.unload(app, slug);
+        let mut list = active_slugs(app);
+        list.retain(|s| s != slug);
+        app.update_option_json("active_plugins", &json!(list));
+        health::record_auto_off(app, slug, error);
+        self.rediscover();
+        crate::logs::error(&format!("plugin:{slug}"), &format!("turned off: it failed to start {} times within {} minutes ({})", health::START_FAILURES, health::START_WINDOW / 60, health::clean_error(error)));
+        crate::notify::push_admins(app, "error", &format!("The plugin {slug} was turned off"), "It failed to start several times in a row. See Plugins for the error; turn it on again once it is fixed.", &app.admin_url("plugins.php"), &format!("plugin-start-{slug}"));
+        hooks::do_action(app, "deactivated_plugin", &[json!(slug)]);
+        crate::cgi::bump_state(app);
     }
 
     /// deactivate_plugins()
@@ -795,10 +828,14 @@ impl PluginManager {
         let info = self.find(app, slug).ok_or("Plugin not found.")?;
         crate::cgi::bump_state(app);
         if info.dir == self.plugins_dir {
-            std::fs::remove_file(self.plugins_dir.join(format!("{slug}.php"))).map_err(|e| e.to_string())
+            std::fs::remove_file(self.plugins_dir.join(format!("{slug}.php"))).map_err(|e| e.to_string())?;
         } else {
-            std::fs::remove_dir_all(&info.dir).map_err(|e| e.to_string())
+            std::fs::remove_dir_all(&info.dir).map_err(|e| e.to_string())?;
         }
+        // Removed: its publisher key is no longer pinned, its notices go.
+        signing::unpin(app, slug);
+        health::clear(app, slug);
+        Ok(())
     }
 
     pub fn call_hook(&self, app: &App, slug: &str, kind: HookKind, hook: &str, args: &[Value]) -> Result<Reply, String> {
@@ -955,6 +992,9 @@ impl PluginManager {
                 _ => Ok(()),
             });
             app.log(&format!("Plugin {slug} used {mb} MB (limit {limit} MB): restarted it. It may leak memory."));
+            if let Some(Err(e)) = &restarted {
+                health::start_failed(app, &slug, e);
+            }
             let mut rec = app.opt_json("rp_plugin_memory");
             if !rec.is_object() {
                 rec = serde_json::json!({});

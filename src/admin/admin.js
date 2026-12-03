@@ -74,7 +74,7 @@ document.addEventListener('alpine:init', () => {
         this.result = data;
         this.state = 'done';
         this.warning = data.warning || '';
-        this.message = (data.package ? `Package installed: ${data.name}.` : `Plugin “${data.name}” ${data.replaced ? 'updated' : 'installed'} successfully.`) +
+        this.message = (data.package ? `Package installed: ${data.name}.` : `Plugin “${data.name}” ${data.replaced ? 'updated' : 'installed'} successfully.${data.signed ? ' ' + data.signed + '.' : ''}`) +
           (data.activated ? ' It is now active.' : data.activation_error ? ` It could not be activated: ${data.activation_error}` : '');
       } catch (err) {
         this.state = 'error';

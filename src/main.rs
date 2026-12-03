@@ -6,6 +6,8 @@
 //!   rp export   OUT_DIR                     static HTML copy of the public site
 //!   rp plugin   list | activate SLUG | deactivate SLUG | export SLUG [FILE] | install FILE [--replace] [--activate]
 //!               build DIR|SLUG               compile a Rust plugin to plugin.wasm (needs Rust + the wasm32 target)
+//!               keygen OUT_FILE              make a publisher signing key (Ed25519, PKCS#8, owner-only file)
+//!               sign KEY_FILE DIR|ZIP        sign a plugin folder or zip (adds rp-signature.json)
 //!   rp theme    list | activate SLUG | build SLUG (Tailwind) | export SLUG [FILE] | install FILE [--replace] [--activate] [--convert]
 //!   rp backup   [FILE]                       every theme and plugin in one zip
 //!   rp import   FILE.xml [--author LOGIN] [--no-attachments]   WordPress export file (WXR)
@@ -176,6 +178,35 @@ fn main() {
     }
     if cmd == "update" {
         update::cli(&root, has(&args, "--check"), has(&args, "--now"));
+        return;
+    }
+    // Plugin signing keys: no site needed.
+    if cmd == "plugin" && matches!(pos.get(1).map(|s| s.as_str()), Some("keygen" | "sign")) {
+        match (pos.get(1).map(|s| s.as_str()), pos.get(2), pos.get(3)) {
+            (Some("keygen"), Some(out), _) => match plugins::signing::keygen(std::path::Path::new(out)) {
+                Ok(public) => {
+                    println!("Wrote the signing key to {out} (keep it private; readable by you only).");
+                    println!("Public key: {public}");
+                    println!("Fingerprint: {}", plugins::signing::fingerprint(&public));
+                }
+                Err(e) => fail(&e),
+            },
+            (Some("sign"), Some(keyfile), Some(target)) => {
+                let key = plugins::signing::load_key(std::path::Path::new(keyfile)).unwrap_or_else(|e| fail(&e));
+                match plugins::signing::sign_package(&key, std::path::Path::new(target)) {
+                    Ok(list) => {
+                        for (name, fp) in list {
+                            println!("Signed {name} with key {fp}.");
+                        }
+                        if std::path::Path::new(target).is_dir() {
+                            println!("Zip the folder exactly as it is now: a file added, changed or left out breaks the signature. (Or sign the zip itself.)");
+                        }
+                    }
+                    Err(e) => fail(&e),
+                }
+            }
+            _ => fail("usage: rp plugin keygen OUT_FILE | rp plugin sign KEY_FILE PLUGIN_DIR_OR_ZIP"),
+        }
         return;
     }
     if cmd == "node-setup" && has(&args, "--portable") {
@@ -567,7 +598,7 @@ fn main() {
                 let data = std::fs::read(file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
                 match app.plugins.install_upload(&app, file, &data, has(&args, "--replace")) {
                     Ok(i) => {
-                        println!("Plugin “{}” {} as {}.", i.name, if i.replaced { "updated" } else { "installed" }, i.slug);
+                        println!("Plugin “{}” {} as {}. {}.", i.name, if i.replaced { "updated" } else { "installed" }, i.slug, i.signed_label());
                         if let Some(w) = i.warning {
                             eprintln!("Warning: {w}");
                         }

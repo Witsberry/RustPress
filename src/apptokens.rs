@@ -227,7 +227,8 @@ pub fn rest(app: &App, method: &str, rest_of_route: &str, params: &serde_json::M
                     return Ok(user);
                 }
                 let fields: serde_json::Map<String, Value> = params.iter().filter(|(k, _)| k.as_str() != "password").map(|(k, v)| (k.clone(), v.clone())).collect();
-                let v = crate::hooks::apply_filters(app, "authenticate", json!({"user": user.id, "login": user.login}), &[Value::Object(fields)]);
+                // A plugin that fails here refuses the sign-in (see login.rs).
+                let v = crate::hooks::apply_filters_strict(app, "authenticate", json!({"user": user.id, "login": user.login}), &[Value::Object(fields)]).map_err(|_| Some(crate::hooks::SECURITY_CHECK_FAILED.to_string()))?;
                 match v["error"].as_str().filter(|e| !e.is_empty()) {
                     Some(msg) => Err(Some(msg.to_string())),
                     None => Ok(user),

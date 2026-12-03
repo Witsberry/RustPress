@@ -171,7 +171,9 @@ fn login(app: &App, req: &Req) -> Resp {
             if !app.hooks.has("authenticate") {
                 return Ok(user);
             }
-            let v = hooks::apply_filters(app, "authenticate", json!({"user": user.id, "login": user.login}), &[form_fields(req, &["pwd"])]);
+            // A plugin that fails here (an error, a time-out, not running) refuses the sign-in:
+            // a second factor that didn't answer is not a second factor that passed.
+            let v = hooks::apply_filters_strict(app, "authenticate", json!({"user": user.id, "login": user.login}), &[form_fields(req, &["pwd"])]).map_err(|_| format!("<strong>Error:</strong> {}", hooks::SECURITY_CHECK_FAILED))?;
             match v["error"].as_str().filter(|e| !e.is_empty()) {
                 Some(e) => Err(format!("<strong>Error:</strong> {}", util::esc_html(e))),
                 None => Ok(user),
@@ -263,7 +265,11 @@ fn register(app: &App, req: &Req) -> Resp {
         let pass = req.post.str("user_pass");
         // registration_errors: plugins may refuse a sign-up (captcha, domains, invitations…).
         let plugin_errors: Vec<String> = if app.hooks.has("registration_errors") {
-            hooks::apply_filters(app, "registration_errors", json!([]), &[json!(login), json!(email), form_fields(req, &["user_pass"])]).as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect()).unwrap_or_default()
+            // A captcha or policy plugin that fails refuses the sign-up.
+            match hooks::apply_filters_strict(app, "registration_errors", json!([]), &[json!(login), json!(email), form_fields(req, &["user_pass"])]) {
+                Ok(v) => v.as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect()).unwrap_or_default(),
+                Err(_) => vec![hooks::SECURITY_CHECK_FAILED.to_string()],
+            }
         } else {
             vec![]
         };

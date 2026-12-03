@@ -572,7 +572,8 @@ pub fn authorize(app: &App, key: &str, socket_id: &str, channel: &str) -> Result
         own || (channel == "private-rp-admins" && app.current_user_can("manage_options"))
     } else {
         // Plugins decide who may join their apps' channels.
-        crate::hooks::apply_filters(app, "realtime_authorize", json!(false), &[json!(a.id), json!(channel), json!(uid)]) == json!(true)
+        // Any plugin failing here refuses (even after another said yes).
+        crate::hooks::apply_filters_strict(app, "realtime_authorize", json!(false), &[json!(a.id), json!(channel), json!(uid)]).is_ok_and(|v| v == json!(true))
     };
     if !allowed {
         return Err("Not allowed on that channel.".into());

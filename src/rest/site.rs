@@ -255,6 +255,8 @@ fn install_plugin(app: &App, r: &RestReq) -> Result {
     let p = app.plugins.find(app, &done.slug).ok_or_else(|| err(500, "rest_plugin_not_found", "Installed plugin not found."))?;
     let mut v = plugin_json(app, &p);
     v["warning"] = json!(done.warning);
+    v["signed"] = json!(done.signed_label());
+    v["signer"] = json!(done.signer);
     v["activation_error"] = json!(activation_error);
     Ok(super::Out { status: 201, data: v, headers: vec![] })
 }

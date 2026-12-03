@@ -9,8 +9,11 @@
 //!   kept as failed with the error, for the owner to retry or delete (Tools › Scheduled Tasks),
 //!   and `rp_job_failed` fires.
 //! * **No stampedes.** A few workers per site (`queue_workers`, default 2), at most 50 jobs per
-//!   pass, and a circuit breaker: after 5 failures in a row the plugin's hook rests (1 minute,
-//!   doubling up to an hour) instead of hammering a service that is down, then tries again.
+//!   pass, and a circuit breaker: after 5 failures in a row the plugin's hook rests instead of
+//!   hammering a service that is down, then tries again. Rests grow with each trip (1 minute,
+//!   5, 30, then an hour) and start over after an hour without failures. Each trip leaves a
+//!   notice on the Plugins screen. Jobs only: hooks run for visitors are never put to rest (a
+//!   visitor could make a plugin fail on purpose to switch its checks off for everyone).
 //! * **Safe with many processes and servers.** A job is claimed with one conditional UPDATE in
 //!   the database, so it runs once even with several servers on one database. A worker that
 //!   dies mid-job leaves it claimed; it is released once its timeout has passed.
@@ -130,10 +133,21 @@ pub fn cancel(app: &App, source: &str, id: i64, unique: &str) -> u64 {
 
 // ------------------------------------------------------------------ circuit breaker
 
+/// Failures in a row that trip the breaker.
+const TRIP_AFTER: u32 = 5;
+/// How long a tripped hook rests, by how many times it tripped since it last went an hour
+/// without failing: 1 minute, 5, 30, then an hour each time.
+const RESTS: [i64; 4] = [60, 300, 1800, 3600];
+/// An hour without a failure forgets earlier trips (the next rest is 1 minute again).
+const FORGET_AFTER: i64 = 3600;
+
+/// In memory only: a few integers per (plugin, hook), O(1) per job. Only a trip is written to
+/// the database (a notice for the Plugins screen, `plugins::health::record_trip`).
 struct Breaker {
     failures: u32,
     trips: u32,
     open_until: i64,
+    last_failure: i64,
 }
 
 static BREAKERS: LazyLock<Mutex<HashMap<String, Breaker>>> = LazyLock::new(Default::default);
@@ -143,31 +157,46 @@ fn breaker_key(source: &str, hook: &str) -> String {
 }
 
 fn resting(source: &str, hook: &str) -> bool {
-    BREAKERS.lock().get(&breaker_key(source, hook)).is_some_and(|b| b.open_until > now())
+    resting_at(source, hook, now())
 }
 
-/// Record a result; returns until when the hook now rests, if this failure tripped the breaker.
-fn note(source: &str, hook: &str, ok: bool) -> Option<i64> {
+fn resting_at(source: &str, hook: &str, t: i64) -> bool {
+    BREAKERS.lock().get(&breaker_key(source, hook)).is_some_and(|b| b.open_until > t)
+}
+
+/// A trip of the breaker: the hook rests until `until`; `trips` counts them (1 = first).
+#[derive(Debug, PartialEq)]
+struct Trip {
+    until: i64,
+    trips: u32,
+}
+
+/// Record a result at time `t`; returns the trip if this failure tripped the breaker.
+fn note_at(source: &str, hook: &str, ok: bool, t: i64) -> Option<Trip> {
     let mut m = BREAKERS.lock();
     if m.len() > 5_000 {
-        m.retain(|_, b| b.open_until > now() || b.failures > 0);
+        m.retain(|_, b| b.open_until > t || b.failures > 0 || t - b.last_failure.max(b.open_until) < FORGET_AFTER);
     }
-    let b = m.entry(breaker_key(source, hook)).or_insert(Breaker { failures: 0, trips: 0, open_until: 0 });
+    let b = m.entry(breaker_key(source, hook)).or_insert(Breaker { failures: 0, trips: 0, open_until: 0, last_failure: 0 });
     if ok {
+        // A success ends the run of failures; earlier trips are forgotten only after a quiet hour,
+        // so a hook that fails, recovers briefly and fails again rests longer each time.
         b.failures = 0;
-        b.trips = 0;
         return None;
     }
-    b.failures += 1;
-    if b.failures >= 5 {
-        b.failures = 0;
-        b.trips = (b.trips + 1).min(7);
-        let rest = (60i64 << (b.trips - 1)).min(3600);
-        b.open_until = now() + rest;
-        crate::logs::warning(&format!("plugin:{source}"), &format!("job {hook} failed 5 times in a row; resting {} before trying again", crate::cron::relative(now() + rest).trim_start_matches("in ")));
-        return Some(b.open_until);
+    // Resting isn't "going without failures" (nothing ran): the quiet hour starts after the rest.
+    if b.last_failure > 0 && t - b.last_failure.max(b.open_until) >= FORGET_AFTER {
+        b.trips = 0;
     }
-    None
+    b.last_failure = t;
+    b.failures += 1;
+    if b.failures < TRIP_AFTER {
+        return None;
+    }
+    b.failures = 0;
+    b.trips = b.trips.saturating_add(1).min(100);
+    b.open_until = t + RESTS[(b.trips as usize - 1).min(RESTS.len() - 1)];
+    Some(Trip { until: b.open_until, trips: b.trips })
 }
 
 /// Hooks resting after repeated failures: (plugin, hook, until).
@@ -332,7 +361,12 @@ fn run_one(app: &App, job: &Job, me: &str) {
         }
     };
     let t = now();
-    if let Some(until) = note(&job.source, &job.hook, result.is_ok()) {
+    if let Some(trip) = note_at(&job.source, &job.hook, result.is_ok(), t) {
+        let until = trip.until;
+        let error = result.as_ref().err().map(String::as_str).unwrap_or("");
+        crate::logs::warning(&format!("plugin:{}", job.source), &format!("job {} failed {TRIP_AFTER} times in a row; resting {} before trying again", job.hook, crate::cron::relative(until).trim_start_matches("in ")));
+        // The owner sees it on the Plugins screen (one write per trip, never per job).
+        crate::plugins::health::record_trip(app, &job.source, &job.hook, error, until, trip.trips);
         // The hook rests: its waiting jobs step aside instead of filling every worker's view.
         let _ = app.db.execute("UPDATE {job_queue} SET available_at = ? WHERE source = ? AND hook = ? AND status = 'pending' AND available_at < ?", &[Val::Int(until), Val::Text(job.source.clone()), Val::Text(job.hook.clone()), Val::Int(until)]);
     }
@@ -444,13 +478,61 @@ mod tests {
     }
     #[test]
     fn breaker_rests_after_five_failures() {
+        let t = now();
         for _ in 0..4 {
-            note("p", "h", false);
+            assert_eq!(note_at("p", "h", false, t), None);
         }
-        assert!(!resting("p", "h"));
-        note("p", "h", false);
-        assert!(resting("p", "h"));
-        note("p", "h", true);
-        assert!(resting("p", "h"), "a success elsewhere doesn't reopen early, the rest runs out");
+        assert!(!resting_at("p", "h", t));
+        assert_eq!(note_at("p", "h", false, t), Some(Trip { until: t + 60, trips: 1 }));
+        assert!(resting_at("p", "h", t));
+        note_at("p", "h", true, t);
+        assert!(resting_at("p", "h", t), "a success elsewhere doesn't reopen early, the rest runs out");
+    }
+
+    /// Trips escalate (1 min, 5, 30, then an hour, capped), a success between them doesn't reset
+    /// that, and an hour without failures (after the rest) does.
+    #[test]
+    fn breaker_rests_escalate_and_reset_after_a_quiet_hour() {
+        let (s, h) = ("esc-plugin", "esc_hook");
+        let mut t = 1_000_000;
+        let trip = |t: i64| {
+            for _ in 0..TRIP_AFTER - 1 {
+                assert_eq!(note_at(s, h, false, t), None);
+            }
+            note_at(s, h, false, t).expect("fifth failure trips")
+        };
+        let mut rests = Vec::new();
+        for _ in 0..6 {
+            let tr = trip(t);
+            rests.push(tr.until - t);
+            assert!(resting_at(s, h, t) && !resting_at(s, h, tr.until));
+            // It runs again after the rest; one success doesn't forget the trips.
+            t = tr.until;
+            note_at(s, h, true, t);
+            t += 10;
+        }
+        assert_eq!(rests, vec![60, 300, 1800, 3600, 3600, 3600]);
+        // The last rest ended; an hour later with no failure, the next trip rests 1 minute again.
+        t += FORGET_AFTER;
+        assert_eq!(trip(t).until - t, 60);
+        // Resting doesn't count as quiet: right after an hour-long rest the next trip is longer.
+        let (s2, h2) = ("esc-plugin", "esc_hook_2");
+        let mut t2 = 2_000_000;
+        let mut last = 0;
+        for _ in 0..4 {
+            for _ in 0..TRIP_AFTER {
+                if let Some(tr) = note_at(s2, h2, false, t2) {
+                    last = tr.until - t2;
+                    t2 = tr.until;
+                }
+            }
+        }
+        assert_eq!(last, 3600);
+        for _ in 0..TRIP_AFTER {
+            if let Some(tr) = note_at(s2, h2, false, t2 + 5) {
+                last = tr.until - (t2 + 5);
+            }
+        }
+        assert_eq!(last, 3600, "an hour of rest isn't an hour without failures");
     }
 }

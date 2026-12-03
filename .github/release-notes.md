@@ -14,6 +14,12 @@
 
 **Personal data requests.** Tools › Export Personal Data and Tools › Erase Personal Data work as in WordPress: add a request by email, optionally ask the person to confirm by a link that works for 24 hours, then download their data as a .zip or erase it (comments made anonymous, profile details removed, the account kept; an administrator's data is never erased). Unlike WordPress, the export is never stored as a public file. Plugins add their own data with `wp_privacy_personal_data_exporters` and `wp_privacy_personal_data_erasers` (permissions `users` and `content:read`).
 
+**Security fix: plugin checks fail closed.** When a security plugin's check errored or timed out (a second factor on sign-in, a capability filter, a REST gate, a sign-up captcha, an upload scanner), the check was skipped and the request went through. Now it is refused.
+
+**Plugins that keep failing.** Background jobs that keep failing rest longer each time (1, 5, 30, then 60 minutes), and the Plugins screen shows which hook and the last error. A plugin that fails to start 3 times within 10 minutes is turned off, with the reason on the Plugins screen; turn it on again once fixed. Visitors can't cause this: hook errors never count, and security plugins are never turned off this way.
+
+**Signed plugins.** `rp plugin keygen` and `rp plugin sign` add an optional signature to a plugin. Installs say "Signed by key …" or "Unsigned". Once a plugin is installed signed, updates must be signed by the same key; unsigned plugins work as before. See PROTOCOL.md.
+
 **Android (Termux).** `install.sh` detects Termux and installs into `$PREFIX/bin`. See HOSTING.md.
 
 **CLI.** `rp user create LOGIN EMAIL -` and `rp user password LOGIN -` read the password from standard input (or `env` for `RP_USER_PASSWORD`). Exports and backups are written readable only by the owner.

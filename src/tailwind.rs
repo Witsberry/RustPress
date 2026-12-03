@@ -595,12 +595,14 @@ mod build_tests {
         std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let reasons = crate::pagecache::recent_reasons().len();
+        // Other tests running at the same time empty the cache for their own reasons: count ours.
+        let ours = || crate::pagecache::recent_reasons().iter().filter(|(_, r)| r == "theme CSS rebuilt").count();
+        let reasons = ours();
         let msg = super::build_with(&cli, &d, &d.join("tailwind.css")).unwrap();
         assert!(msg.contains("up to date"), "{msg}");
         let built = std::fs::metadata(d.join(super::OUTPUT)).unwrap().modified().unwrap();
         assert!(built >= super::newest_source(&d, &d.join("tailwind.css")).0, "output still older than its sources");
-        assert_eq!(crate::pagecache::recent_reasons().len(), reasons, "page cache emptied for identical CSS");
+        assert!(ours() <= reasons, "page cache emptied for identical CSS");
 
         // A real change still empties it.
         std::fs::write(&cli, "#!/bin/sh\necho 'p{padding:2rem}' > assets/build.css\n").unwrap();

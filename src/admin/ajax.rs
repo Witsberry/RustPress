@@ -77,7 +77,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
                     Err(e) => failure(400, &e),
                     Ok((list, was_active)) => {
                         let (on, errors) = crate::plugins::installer::activate_package(app, &list, &was_active, req.post.has("activate"));
-                        let names: Vec<String> = list.iter().map(|i| i.name.clone()).collect();
+                        let names: Vec<String> = list.iter().map(|i| format!("{} ({})", i.name, i.signed_label())).collect();
                         let warnings: Vec<String> = list.iter().filter_map(|i| i.warning.clone()).collect();
                         success(json!({"package": true, "name": names.join(", "), "count": list.len(), "replaced": list.iter().any(|i| i.replaced), "activated": !on.is_empty() && errors.is_empty(), "activation_error": if errors.is_empty() { Value::Null } else { json!(errors.join("; ")) }, "warning": if warnings.is_empty() { Value::Null } else { json!(warnings.join(" ")) }, "plugins_url": s.url("plugins.php")}))
                     }
@@ -94,7 +94,8 @@ pub fn handle(app: &App, req: &Req) -> Resp {
                             Err(e) => activation_error = json!(e),
                         }
                     }
-                    success(json!({"slug": done.slug, "name": done.name, "replaced": done.replaced, "warning": done.warning, "activated": activated, "activation_error": activation_error, "plugins_url": s.url("plugins.php")}))
+                    let signed = done.signed_label();
+                    success(json!({"slug": done.slug, "name": done.name, "replaced": done.replaced, "warning": done.warning, "signed": signed, "signer": done.signer, "activated": activated, "activation_error": activation_error, "plugins_url": s.url("plugins.php")}))
                 }
             }
         }

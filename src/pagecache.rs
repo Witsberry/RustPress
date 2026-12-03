@@ -96,7 +96,7 @@ pub fn clear_all(app: &App, who: &str) -> String {
 /// Option writes that never change what visitors see (bookkeeping) don't empty the cache.
 pub fn option_is_internal(name: &str) -> bool {
     name.starts_with("_transient") || name.starts_with("_site_transient") || name == "cron" || name == "rewrite_rules"
-        || ["rp_cron", "rp_mail", "rp_update", "rp_housekeeping", "rp_plugin_memory", "rp_ai", "rp_import", "rp_browser_logs", "rp_page_cache", "rp_cdn"].iter().any(|p| name.starts_with(p))
+        || ["rp_cron", "rp_mail", "rp_update", "rp_housekeeping", "rp_plugin_memory", "rp_plugin_notices", "rp_plugin_auto_off", "rp_plugin_signers", "rp_ai", "rp_import", "rp_browser_logs", "rp_page_cache", "rp_cdn"].iter().any(|p| name.starts_with(p))
 }
 
 thread_local! {

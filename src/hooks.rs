@@ -142,12 +142,40 @@ pub fn apply_filters(app: &App, hook: &str, value: Value, extra: &[Value]) -> Va
 /// apply_filters() without one plugin's callbacks: a plugin firing a hook other packages listen to
 /// runs its own callbacks itself and asks the site for everyone else's.
 pub fn apply_filters_except(app: &App, hook: &str, value: Value, extra: &[Value], skip: Option<&str>) -> Value {
+    filters_inner(app, hook, value, extra, skip, false).unwrap_or_else(|(_, _, v)| v)
+}
+
+/// Hooks whose answer decides who gets in or what they may do. A plugin callback on one of them
+/// that fails (an error, a time-out, a plugin that isn't running) must refuse: callers use
+/// `apply_filters_strict` and turn a failure into "no", never into "the check was skipped".
+pub fn security_hook(hook: &str) -> bool {
+    matches!(
+        hook,
+        "authenticate" | "wp_authenticate_user" | "user_has_cap" | "map_meta_cap" | "rest_authentication_errors" | "check_password" | "determine_current_user" | "realtime_authorize" | "registration_errors" | "wp_handle_upload_prefilter"
+    )
+}
+
+/// What a visitor is told when a security check failed (the details are in the site log).
+pub const SECURITY_CHECK_FAILED: &str = "A security check of this site didn't answer, so this was refused. Try again in a minute; if it keeps happening, tell the site's owner.";
+
+/// apply_filters() that stops at the first plugin callback that fails: Err((plugin, error)).
+/// For `security_hook`s, so a broken, stopped or overloaded security plugin refuses instead of
+/// being skipped.
+pub fn apply_filters_strict(app: &App, hook: &str, value: Value, extra: &[Value]) -> Result<Value, (String, String)> {
+    filters_inner(app, hook, value, extra, None, true).map_err(|(slug, e, _)| {
+        app.log(&format!("plugin {slug} failed on {hook}, a security check: refused ({e})"));
+        (slug, e)
+    })
+}
+
+/// Err((plugin, error, value so far)): with `strict`, the first plugin callback that failed.
+fn filters_inner(app: &App, hook: &str, value: Value, extra: &[Value], skip: Option<&str>, strict: bool) -> Result<Value, (String, String, Value)> {
     let mut handlers = app.hooks.handlers(hook);
     if let Some(skip) = skip {
         handlers.retain(|h| !matches!(&h.callback, Callback::Plugin(s) if s == skip));
     }
     if handlers.is_empty() {
-        return value;
+        return Ok(value);
     }
     let mut value = value;
     let safe = crate::safe_mode::active();
@@ -174,6 +202,7 @@ pub fn apply_filters_except(app: &App, hook: &str, value: Value, extra: &[Value]
             Callback::Native(f) => f(app, &args),
             Callback::Plugin(slug) => match app.plugins.call_hook_at(app, slug, HookKind::Filter, hook, h.priority, &args) {
                 Ok(reply) => reply.result.unwrap_or(Value::Null),
+                Err(e) if strict => return Err((slug.clone(), e, value)),
                 Err(e) => {
                     app.log(&format!("plugin {slug} failed on filter {hook}: {e}"));
                     value.clone()
@@ -185,7 +214,7 @@ pub fn apply_filters_except(app: &App, hook: &str, value: Value, extra: &[Value]
             value = out;
         }
     }
-    value
+    Ok(value)
 }
 
 fn same_kind(a: &Value, b: &Value) -> bool {
@@ -269,7 +298,16 @@ pub fn filter_str(app: &App, hook: &str, value: &str, extra: &[Value]) -> String
 }
 
 pub fn filter_bool(app: &App, hook: &str, value: bool, extra: &[Value]) -> bool {
-    match apply_filters(app, hook, Value::Bool(value), extra) {
+    let v = if security_hook(hook) {
+        // A security check that failed answers "no" (user_has_cap: the capability is denied).
+        match apply_filters_strict(app, hook, Value::Bool(value), extra) {
+            Ok(v) => v,
+            Err(_) => return false,
+        }
+    } else {
+        apply_filters(app, hook, Value::Bool(value), extra)
+    };
+    match v {
         Value::Bool(b) => b,
         Value::Number(n) => n.as_i64().unwrap_or(0) != 0,
         Value::String(s) => !s.is_empty() && s != "0",

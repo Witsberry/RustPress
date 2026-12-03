@@ -83,6 +83,47 @@ Declare only hard needs. Anything optional is an integration you check for: `isP
 / `is_plugin_active()` and listen to the other plugin's hooks. Packages talk through hooks and
 REST routes, never by reading each other's tables, options or files.
 
+### Packaging and signing
+
+A plugin installs from a `.zip`: one folder (its slug) with the plugin's files, or the files at
+the top level. A `.package.zip` (or a zip with `package.json` `{"type": "rustpress-package"}`)
+holds several plugin folders installed together. Paths with `..` or a root, links and the same
+file twice are refused; at most 20,000 files and 512 MB unpacked.
+
+Signing is optional. Make a key once and keep it private, then sign each release:
+
+```sh
+rp plugin keygen publisher.key            # Ed25519, PKCS#8 PEM, readable by you only
+rp plugin sign publisher.key my-plugin.zip   # or a plugin folder, or a package zip
+```
+
+This writes `rp-signature.json` into the plugin's folder:
+`{"format": "rustpress-plugin-signature-v1", "key": "<base64 public key>", "sig": "<base64>", "files": {...}}`.
+The signature covers the text `rustpress-plugin-signature-v1\n` followed by one line
+`<sha-256 hex> <path>\n` per file, sorted by path (`/` between folders), every file of the plugin
+folder except `rp-signature.json` itself (hidden files included; `__MACOSX/` and `.DS_Store` are
+left out, as installs drop them). `files` lists the same for error messages and isn't trusted.
+Signing a zip signs what an install will unpack and writes the zip back; signing a folder means
+the zip must hold exactly those files.
+
+Installs show "Signed by key `xxxx xxxx xxxx xxxx`" (the first 8 bytes of the key's SHA-256) or
+"Unsigned". The first signed install pins the key. After that an update must be signed by the
+same key: another key, or no signature, is refused. Unsigned plugins update unsigned; an
+unsigned plugin that gets a signed update is pinned from then on. Removing the plugin forgets
+the key. To move to a new key, publish a release that the owner installs after removing the old
+one.
+
+### When a plugin fails
+
+A failing filter leaves the value as it was, except on hooks that decide who gets in or what
+they may do (`authenticate`, `user_has_cap`, `rest_authentication_errors`,
+`registration_errors`, `wp_handle_upload_prefilter`, `realtime_authorize`): there an error or
+time-out refuses. Background jobs that fail 5 times in a row rest (1, 5, 30, then 60 minutes)
+and the Plugins screen shows the hook and last error. A plugin whose program or module fails to
+start 3 times within 10 minutes is turned off, with the reason on the Plugins screen (not one on
+those security hooks: its checks keep refusing). Errors your hooks return to visitors never turn
+a plugin off.
+
 ## Request
 
 ```json

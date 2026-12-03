@@ -4,8 +4,8 @@
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-const MAX_FILES: usize = 20_000;
-const MAX_UNPACKED: u64 = 512 << 20;
+pub const MAX_FILES: usize = 20_000;
+pub const MAX_UNPACKED: u64 = 512 << 20;
 
 /// Files under `dir` (relative, sorted), skipping hidden files, links, and folders that are
 /// build leftovers rather than part of the package.
