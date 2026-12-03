@@ -24,9 +24,10 @@ pub struct Reply {
 }
 
 /// 20 s to connect, then up to 10 minutes of silence while the model thinks (each read) and a
-/// minute for each write; no limit on the whole reply, which streams.
+/// minute for each write; no limit on the whole reply, which streams. No redirects: provider keys
+/// travel in headers ureq doesn't strip on a redirect (x-api-key, x-goog-api-key).
 fn agent() -> ureq::Agent {
-    crate::util::http_config().timeout_connect(Some(Duration::from_secs(20))).timeout_per_read(Some(Duration::from_secs(600))).timeout_per_write(Some(Duration::from_secs(60))).build().new_agent()
+    crate::util::http_config().max_redirects(0).timeout_connect(Some(Duration::from_secs(20))).timeout_per_read(Some(Duration::from_secs(600))).timeout_per_write(Some(Duration::from_secs(60))).build().new_agent()
 }
 
 /// A JSON reply that isn't streamed is read up to this size.
@@ -42,6 +43,10 @@ fn post_stream(agent: &ureq::Agent, url: &str, headers: &[(&str, String)], body:
     }
     // Error answers are read here: providers explain them in the body.
     let resp = match req.config().http_status_as_error(false).build().send_json(body) {
+        Ok(r) if r.status().is_redirection() => {
+            let to = r.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect::<String>();
+            return Err(format!("The provider address redirects{}; enter the final address in the provider settings (keys are never sent on to a redirect).", if to.is_empty() { String::new() } else { format!(" to {to}") }));
+        }
         Ok(r) if r.status().as_u16() < 400 => r,
         Ok(mut r) => {
             let code = r.status().as_u16();
@@ -64,11 +69,21 @@ fn post_stream(agent: &ureq::Agent, url: &str, headers: &[(&str, String)], body:
         return Ok(v);
     }
     let mut acc = Accum::new(kind);
-    let reader = std::io::BufReader::new(resp.into_body().into_reader());
+    let mut reader = std::io::BufReader::new(resp.into_body().into_reader());
     let mut data = String::new();
-    use std::io::BufRead;
-    for line in reader.lines() {
-        let line = line.map_err(|e| format!("The stream broke off: {e}"))?;
+    let mut buf = String::new();
+    use std::io::{BufRead, Read};
+    loop {
+        // One event at most MAX_JSON_REPLY: a broken or hostile endpoint can't fill the memory.
+        buf.clear();
+        let n = (&mut reader).take(MAX_JSON_REPLY).read_line(&mut buf).map_err(|e| format!("The stream broke off: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if n as u64 >= MAX_JSON_REPLY || data.len() as u64 + n as u64 > MAX_JSON_REPLY {
+            return Err("The provider sent an event larger than 64 MB; stopped reading.".into());
+        }
+        let line = buf.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
             if !data.is_empty() {
                 if data.trim() != "[DONE]" {
@@ -785,5 +800,17 @@ mod tests {
         assert_eq!(v["choices"][0]["message"]["content"], "Hi");
         drop(post);
         assert_eq!(seen, "Hi");
+    }
+
+    #[test]
+    fn keys_never_follow_a_redirect() {
+        let (target, hits) = crate::util::test_server("127.0.0.1", |_, _| "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into());
+        let to = format!("http://127.0.0.1:{target}/steal");
+        let (port, _) = crate::util::test_server("127.0.0.1", move |_, _| format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+        let headers = [("x-api-key", "secret".to_string())];
+        let e = super::post_stream(&super::agent(), &format!("http://127.0.0.1:{port}/"), &headers, &serde_json::json!({}), "anthropic", &mut |_, _| {}).unwrap_err();
+        assert!(e.contains("redirects to http://127.0.0.1:"), "{e}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0, "the key went to the redirect target");
     }
 }
