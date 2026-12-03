@@ -108,6 +108,8 @@ thread_local! {
     static POST_LISTS: RefCell<Vec<Vec<i64>>> = const { RefCell::new(Vec::new()) };
     static TERM_LISTS: RefCell<Vec<Vec<(i64, String)>>> = const { RefCell::new(Vec::new()) };
     static LINKS: RefCell<HashMap<(char, i64), (String, String)>> = RefCell::new(HashMap::new());
+    /// Counts per object (a post's revisions), by (what, id).
+    static COUNTS: RefCell<HashMap<(&'static str, i64), i64>> = RefCell::new(HashMap::new());
 }
 
 pub fn begin() {
@@ -152,6 +154,7 @@ fn clear_local() {
     POST_LISTS.with(|c| c.borrow_mut().clear());
     TERM_LISTS.with(|c| c.borrow_mut().clear());
     LINKS.with(|c| c.borrow_mut().clear());
+    COUNTS.with(|c| c.borrow_mut().clear());
 }
 
 pub fn remember_post_list(ids: Vec<i64>) {
@@ -378,6 +381,35 @@ pub fn terms(object_id: i64, taxonomy: &str, load: impl FnOnce() -> Vec<Term>) -
     let v = load();
     TERMS.with(|c| c.borrow_mut().insert(key, v.clone()));
     v
+}
+
+/// A count about one object, worked out once per request (outside a request: no cache).
+pub fn count(what: &'static str, id: i64, load: impl FnOnce() -> i64) -> i64 {
+    if !active() {
+        return load();
+    }
+    if let Some(n) = COUNTS.with(|c| c.borrow().get(&(what, id)).copied()) {
+        return n;
+    }
+    let n = load();
+    put_count(what, id, n);
+    n
+}
+
+/// Whether a count isn't cached yet (outside a request: never cached, so nothing to load ahead).
+pub fn count_missing(what: &'static str, id: i64) -> bool {
+    active() && !COUNTS.with(|c| c.borrow().contains_key(&(what, id)))
+}
+
+pub fn put_count(what: &'static str, id: i64, n: i64) {
+    if active() {
+        COUNTS.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() < 20_000 {
+                c.insert((what, id), n);
+            }
+        });
+    }
 }
 
 #[cfg(test)]

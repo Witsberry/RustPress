@@ -162,7 +162,7 @@ pub fn post_json(app: &App, p: &Post, edit: bool, embed: bool) -> Value {
         "collection": [{"href": app.rest_url(&format!("wp/v2/{rest_base}"))}],
         "author": [{"embeddable": true, "href": app.rest_url(&format!("wp/v2/users/{}", p.author))}],
         "replies": [{"embeddable": true, "href": app.rest_url(&format!("wp/v2/comments?post={}", p.id))}],
-        "version-history": [{"count": app.revisions(p.id).len(), "href": format!("{self_link}/revisions")}],
+        "version-history": [{"count": app.revision_count(p.id), "href": format!("{self_link}/revisions")}],
     });
     if embed {
         let mut emb = Map::new();
@@ -228,6 +228,8 @@ fn list_posts(app: &App, r: &RestReq, post_type: &str) -> Result {
     let (posts, total) = app.query_posts(&q);
     let edit = r.edit_context();
     let embed = r.params.contains_key("_embed");
+    // Each item links its revisions with their count: one query for the page, not one per post.
+    app.prime_revision_counts(&posts.iter().map(|p| p.id).collect::<Vec<_>>());
     let data: Vec<Value> = posts.iter().filter(|p| can_read(app, p)).map(|p| post_json(app, p, edit && app.current_user_can_for("edit_post", p.id), embed)).collect();
     paged(json!(data), total, per)
 }

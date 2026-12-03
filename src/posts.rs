@@ -120,6 +120,9 @@ pub struct PostQuery {
     /// Titles and links only (sitemaps, sidebars, dropdowns): their terms aren't loaded ahead.
     #[serde(skip)]
     pub light: bool,
+    /// The caller doesn't use the total (menus, widgets): it isn't counted (0 is returned).
+    #[serde(skip)]
+    pub no_total: bool,
 }
 
 impl Default for PostQuery {
@@ -149,7 +152,37 @@ impl Default for PostQuery {
             order_meta: None,
             offset: None,
             light: false,
+            no_total: false,
         }
+    }
+}
+
+/// How often page views look for scheduled posts that are due (seconds): they go live at most
+/// this late.
+pub const DUE_CHECK_SECS: i64 = 10;
+
+/// Whether this view should look for due scheduled posts: the first one in each
+/// `DUE_CHECK_SECS` window, across processes when the cache is shared. `site` keeps sites apart.
+pub(crate) fn due_check_turn(site: &str, now: i64) -> bool {
+    static DONE: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, i64>>> = std::sync::LazyLock::new(Default::default);
+    let slot = now.div_euclid(DUE_CHECK_SECS);
+    {
+        let mut done = DONE.lock();
+        if done.get(site) == Some(&slot) {
+            return false; // this process already checked (or saw it checked) in this window
+        }
+        if done.len() > 1000 {
+            done.clear();
+        }
+        done.insert(site.to_string(), slot);
+    }
+    let key = format!("publish-due:{}:{slot}", &crate::util::sha256_hex(site.as_bytes())[..16]);
+    let c = crate::cache::get();
+    // Looked at first (reading writes nothing), so only the first view of a window writes the
+    // counter. A cache that can't be reached: check anyway (posts must go live).
+    match c.incr_ttl(&key, 0, (DUE_CHECK_SECS * 2) as u64) {
+        Some(n) if n > 0 => false,
+        _ => c.incr_ttl(&key, 1, (DUE_CHECK_SECS * 2) as u64).is_none_or(|n| n == 1),
     }
 }
 
@@ -401,7 +434,7 @@ impl App {
                 order_sql = format!("(p.ID IN ({})) DESC, {order_sql}", sticky.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","));
             }
         }
-        let total: i64 = self.db.query_i64(&format!("SELECT COUNT(*) FROM {} p WHERE {where_sql}", self.db.t("posts")), &args);
+        let total: i64 = if q.no_total { 0 } else { self.db.query_i64(&format!("SELECT COUNT(*) FROM {} p WHERE {where_sql}", self.db.t("posts")), &args) };
         // A huge `page` (`?paged=9223372036854775807`) must not overflow: clamp it, multiply saturating.
         let limit = if q.per_page < 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.per_page, q.offset.unwrap_or_else(|| (q.page.clamp(1, MAX_PAGE) - 1).saturating_mul(q.per_page)).max(0)) };
         let sql = format!("SELECT {} FROM {} p WHERE {where_sql} ORDER BY {order_sql}{limit}", COLS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>().join(", "), self.db.t("posts"));
@@ -710,8 +743,33 @@ impl App {
     }
 
     pub fn revisions(&self, id: i64) -> Vec<Post> {
-        let q = PostQuery { post_type: vec!["revision".into()], status: vec!["inherit".into()], parent: Some(id), per_page: -1, orderby: "id".into(), ..Default::default() };
+        let q = PostQuery { post_type: vec!["revision".into()], status: vec!["inherit".into()], parent: Some(id), per_page: -1, orderby: "id".into(), no_total: true, ..Default::default() };
         self.query_posts(&q).0
+    }
+
+    /// How many revisions a post has (`revisions(id).len()` without loading them). Counted for a
+    /// whole list at once by `prime_revision_counts`.
+    pub fn revision_count(&self, id: i64) -> i64 {
+        crate::reqcache::count("revisions", id, || self.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_type='revision' AND post_status='inherit' AND post_parent=?1", &params![id]))
+    }
+
+    /// The revision counts of many posts in one query (a REST list's `version-history` links).
+    pub fn prime_revision_counts(&self, ids: &[i64]) {
+        let ids: Vec<i64> = ids.iter().copied().filter(|id| crate::reqcache::count_missing("revisions", *id)).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let ph = (1..=ids.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+        let args: Vec<Val> = ids.iter().map(|i| Val::Int(*i)).collect();
+        let mut found: std::collections::HashMap<i64, i64> = self
+            .db
+            .rows(&format!("SELECT post_parent, COUNT(*) FROM {{posts}} WHERE post_type='revision' AND post_status='inherit' AND post_parent IN ({ph}) GROUP BY post_parent"), &args)
+            .iter()
+            .map(|r| (r.i64(0), r.i64(1)))
+            .collect();
+        for id in ids {
+            crate::reqcache::put_count("revisions", id, found.remove(&id).unwrap_or(0));
+        }
     }
 
     /// wp_trash_post()
@@ -763,6 +821,19 @@ impl App {
         self.set_sticky(id, false);
         hooks::do_action(self, "deleted_post", &[json!(id)]);
         true
+    }
+
+    /// `publish_due_posts` for page views: at most once every `DUE_CHECK_SECS` seconds per site
+    /// (the check reads the whole posts table). Shared between processes through the cache (files
+    /// under CGI/FastCGI, the cache server with `cache_url`), so CGI processes don't each run it.
+    /// Cron runs the check every time.
+    pub fn publish_due_posts_throttled(&self) {
+        if self.read_only() {
+            return;
+        }
+        if due_check_turn(&self.cfg.content_path().to_string_lossy(), chrono::Utc::now().timestamp()) {
+            self.publish_due_posts();
+        }
     }
 
     /// Publish scheduled posts whose time has come (wp-cron's publish_future_post).

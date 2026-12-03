@@ -70,6 +70,7 @@ fn list_comments(app: &App, r: &RestReq) -> Result {
         offset: (page - 1) * per,
         order: r.s("order").unwrap_or_else(|| "desc".into()),
         public_only: !moderator,
+        no_total: false,
     };
     let (list, total) = app.query_comments(&q);
     let visible: Vec<Value> = list

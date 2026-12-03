@@ -28,6 +28,8 @@
 
 ### Faster
 
+**Faster pages that skip the page cache** (signed-in users, previews, the REST API). The sidebar's recent comments and the page menu no longer count rows they never show, the recent-comments list reads only the comments it shows instead of every published post, and the REST posts list counts revisions for the whole page in one query instead of loading every revision of every post. Page views look for scheduled posts that are due at most once every 10 seconds per site (shared between processes through the cache), instead of on every view, so a scheduled post can go live up to 10 seconds late; cron still checks every time.
+
 **Cached pages.** The page cache keeps a gzip and a brotli copy of each text page from 1 KB to 2 MB, made the first time a visitor asks for it, so a cached page is no longer compressed again for every visitor. Visitors get the copy their browser asks for, with `Vary: Accept-Encoding`. The copies count toward the 64 MB limit; bigger pages, such as large sitemaps, are kept as they are. On plain CGI responses are gzipped as before. When many visitors ask for the same page while it isn't cached yet, it is rendered once and the others wait for it (up to 4 seconds). Cached pages are now kept apart by http and https, and HTTP/2 requests use the right host.
 
 **Monthly archives.** The archives list in the sidebar and the Archives block is counted once per content change instead of on every page (about 4 ms a page at 10,000 posts on SQLite, more on bigger sites).

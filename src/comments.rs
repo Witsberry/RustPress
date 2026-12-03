@@ -61,6 +61,8 @@ pub struct CommentQuery {
     /// Only comments on published posts without a password, and search not by email: what a
     /// visitor may see (lists, counts and searches alike).
     pub public_only: bool,
+    /// The caller doesn't use the total (widgets, feeds): it isn't counted (0 is returned).
+    pub no_total: bool,
 }
 
 #[derive(Default)]
@@ -105,7 +107,11 @@ impl App {
             args.push(Val::Int(p));
         }
         if q.public_only {
-            wh.push(format!("comment_post_ID IN (SELECT ID FROM {} WHERE post_status='publish' AND post_password='')", self.db.t("posts")));
+            // EXISTS on the post's primary key, not `IN (SELECT …)`: a short list newest first walks
+            // the (comment_approved, comment_date_gmt) index and looks up each comment's post,
+            // instead of first reading every published post.
+            let posts = self.db.t("posts");
+            wh.push(format!("EXISTS (SELECT 1 FROM {posts} cp WHERE cp.ID=comment_post_ID AND cp.post_status='publish' AND cp.post_password='')"));
         }
         if let Some(s) = q.search.as_ref().filter(|s| !s.is_empty()) {
             let like = format!("%{}%", s.to_lowercase().replace('!', "!!").replace('%', "!%").replace('_', "!_"));
@@ -127,7 +133,7 @@ impl App {
         }
         let w = if wh.is_empty() { "1=1".into() } else { wh.join(" AND ") };
         let order = if q.order.eq_ignore_ascii_case("asc") { "ASC" } else { "DESC" };
-        let total: i64 = self.db.query_i64(&format!("SELECT COUNT(*) FROM {} WHERE {w}", self.db.t("comments")), &args);
+        let total: i64 = if q.no_total { 0 } else { self.db.query_i64(&format!("SELECT COUNT(*) FROM {} WHERE {w}", self.db.t("comments")), &args) };
         let limit = if q.limit <= 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.limit, q.offset.max(0)) };
         let sql = format!("SELECT {COLS} FROM {} WHERE {w} ORDER BY comment_date_gmt {order}, comment_ID {order}{limit}", self.db.t("comments"));
         let list = self.db.rows(&sql, &args).iter().map(row).collect();

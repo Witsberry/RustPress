@@ -358,7 +358,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
 
 fn handle_page(app: &App, req: &Req) -> Resp {
     set_query(Value::Null);
-    app.publish_due_posts();
+    app.publish_due_posts_throttled();
     match req.path.as_str() {
         "/robots.txt" => return robots(app),
         // The same gates as pages: a maintenance-mode or members-only plugin redirects here too.
@@ -672,9 +672,9 @@ pub fn monthly_archives(app: &App) -> Vec<(String, i64)> {
 }
 
 fn sidebar(app: &App) -> Value {
-    let (recent, _) = app.query_posts(&PostQuery { per_page: 5, light: true, ..Default::default() });
+    let (recent, _) = app.query_posts(&PostQuery { per_page: 5, light: true, no_total: true, ..Default::default() });
     let (cats, _) = app.get_terms("category", &TermQuery { hide_empty: true, ..Default::default() });
-    let (comments, _) = app.query_comments(&CommentQuery { status: "approve".into(), limit: 5, public_only: true, ..Default::default() });
+    let (comments, _) = app.query_comments(&CommentQuery { status: "approve".into(), limit: 5, public_only: true, no_total: true, ..Default::default() });
     let months: Vec<(String, i64)> = monthly_archives(app).into_iter().take(12).collect();
     let pretty = !app.opt("permalink_structure").is_empty();
     json!({
@@ -695,7 +695,7 @@ fn nav(app: &App, current_url: &str) -> Value {
     if let Some(tree) = crate::menus::tree_for_location(app, "primary", current_url) {
         return hooks::apply_filters(app, "wp_nav_menu_objects", tree, &[]);
     }
-    let (pages, _) = app.query_posts(&PostQuery { post_type: vec!["page".into()], parent: Some(0), per_page: 8, orderby: "menu_order".into(), order: "ASC".into(), ..Default::default() });
+    let (pages, _) = app.query_posts(&PostQuery { post_type: vec!["page".into()], parent: Some(0), per_page: 8, orderby: "menu_order".into(), order: "ASC".into(), no_total: true, ..Default::default() });
     let mut items = vec![json!({"title": "Home", "url": app.home_url("/"), "current": current_url == app.home_url("/")})];
     for p in pages {
         if app.opt("show_on_front") == "page" && app.opt_i64("page_on_front", 0) == p.id {
@@ -1374,5 +1374,139 @@ mod tests {
         // The cookie keeps a browser's earlier comments.
         let both = send("x@example.com", "second", "203.0.113.3", &format!("{HELD_COOKIE}={victim}"));
         assert_eq!(pending(&format!("{HELD_COOKIE}={both}")).len(), 2);
+    }
+
+    /// The sidebar's lists, the page menu and the feeds skip totals they don't show; the recent
+    /// comments list is the same: approved comments on published posts without a password only.
+    #[test]
+    fn widget_lists_unchanged_without_totals() {
+        use crate::comments::CommentQuery;
+        use crate::db::params;
+        let app = crate::testsite::site("fe-nototal");
+        crate::app::set_current_user(0);
+        let post = |status: &str, password: &str| app.save_post(PostInput { title: Some(format!("P {status}{password}")), status: Some(status.into()), password: Some(password.into()), ..Default::default() }).unwrap();
+        let (public, protected, draft) = (post("publish", ""), post("publish", "secret"), post("draft", ""));
+        let mut expected = Vec::new();
+        for (i, (pid, approved)) in [(public, "1"), (protected, "1"), (draft, "1"), (public, "0"), (public, "1"), (protected, "1"), (public, "1")].into_iter().enumerate() {
+            let d = format!("2025-01-01 10:00:{i:02}");
+            let id = app.db.insert("INSERT INTO {comments} (comment_post_ID, comment_author, comment_date, comment_date_gmt, comment_content, comment_approved) VALUES (?1,'A',?2,?2,'c',?3)", &params![pid, d, approved]).unwrap();
+            if pid == public && approved == "1" {
+                expected.push(id);
+            }
+        }
+        expected.reverse(); // newest first
+        let q = CommentQuery { status: "approve".into(), limit: 5, public_only: true, ..Default::default() };
+        let (list, total) = app.query_comments(&q);
+        assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), expected);
+        assert_eq!(total, 3);
+        let (list2, total2) = app.query_comments(&CommentQuery { no_total: true, ..q });
+        assert_eq!(list2.iter().map(|c| c.id).collect::<Vec<_>>(), expected);
+        assert_eq!(total2, 0);
+        // A visitor's search keeps the same rule.
+        let (found, n) = app.query_comments(&CommentQuery { status: "approve".into(), search: Some("c".into()), public_only: true, ..Default::default() });
+        assert_eq!((found.len(), n), (3, 3));
+        // Moderators (not public_only) see every approved comment.
+        let (_, all) = app.query_comments(&CommentQuery { status: "approve".into(), ..Default::default() });
+        assert_eq!(all, 6);
+
+        // Posts: the same list with or without the total.
+        for i in 0..3 {
+            app.save_post(PostInput { post_type: Some("page".into()), title: Some(format!("Page {i}")), status: Some("publish".into()), menu_order: Some(3 - i), ..Default::default() }).unwrap();
+        }
+        let pq = PostQuery { post_type: vec!["page".into()], parent: Some(0), per_page: 8, orderby: "menu_order".into(), order: "ASC".into(), ..Default::default() };
+        let (a, total) = app.query_posts(&pq);
+        let (b, zero) = app.query_posts(&PostQuery { no_total: true, ..pq });
+        assert_eq!(a.iter().map(|p| p.id).collect::<Vec<_>>(), b.iter().map(|p| p.id).collect::<Vec<_>>());
+        assert_eq!((total, zero), (3, 0));
+        let titles: Vec<String> = nav(&app, "").as_array().unwrap().iter().map(|i| i["title"].as_str().unwrap().to_string()).collect();
+        assert_eq!(titles, ["Home", "Page 2", "Page 1", "Page 0"]);
+        // The sidebar shows the same recent comments.
+        crate::reqcache::begin();
+        let side = sidebar(&app);
+        crate::reqcache::end();
+        assert_eq!(side["recent_comments"].as_array().unwrap().len(), 3);
+    }
+
+    /// Page views look for due scheduled posts at most once per window, across processes sharing
+    /// the cache; cron always does.
+    #[test]
+    fn scheduled_posts_checked_once_per_window() {
+        let app = crate::testsite::site("fe-due");
+        crate::app::set_current_user(0);
+        let due = |title: &str| {
+            let id = app.save_post(PostInput { title: Some(title.into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+            // Scheduled for a time that has passed.
+            app.db.execute("UPDATE {posts} SET post_status='future', post_date_gmt='2000-01-01 00:00:00' WHERE ID=?1", &crate::db::params![id]).unwrap();
+            id
+        };
+        let a = due("A");
+        // The first page view of a window publishes it (a fresh site: its first window).
+        let window = chrono::Utc::now().timestamp().div_euclid(crate::posts::DUE_CHECK_SECS);
+        get(&app, "/", "");
+        assert_eq!(app.get_post(a).unwrap().status, "publish");
+        let b = due("B");
+        // Within the same window (unless it just ended), no second check.
+        get(&app, "/", "");
+        if chrono::Utc::now().timestamp().div_euclid(crate::posts::DUE_CHECK_SECS) == window {
+            assert_eq!(app.get_post(b).unwrap().status, "future");
+        }
+        // Cron publishes whatever is due.
+        crate::cron::run_due(&app);
+        assert_eq!(app.get_post(b).unwrap().status, "publish");
+        // The window logic itself, with fixed times.
+        let w = crate::posts::DUE_CHECK_SECS;
+        let site = format!("due-test-{}", crate::util::random_token(8));
+        let t = 1_700_000_000 - 1_700_000_000 % w;
+        assert!(crate::posts::due_check_turn(&site, t));
+        assert!(!crate::posts::due_check_turn(&site, t + 1));
+        assert!(crate::posts::due_check_turn(&site, t + w));
+        // Another process already checked this window (its counter is set in the shared cache).
+        let other = format!("due-test-{}", crate::util::random_token(8));
+        let key = format!("publish-due:{}:{}", &crate::util::sha256_hex(other.as_bytes())[..16], (t + 2 * w).div_euclid(w));
+        crate::cache::get().incr_ttl(&key, 1, 60);
+        assert!(!crate::posts::due_check_turn(&other, t + 2 * w));
+        assert!(crate::posts::due_check_turn(&other, t + 3 * w));
+    }
+
+    /// The REST posts list counts revisions for the whole page in one query; every item is the
+    /// same as when each post counts its own (before: by loading all its revisions).
+    #[test]
+    fn rest_list_revision_counts_batched() {
+        let app = crate::testsite::site("fe-revcount");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        crate::app::set_current_user(admin);
+        let mut ids = Vec::new();
+        for i in 0..4 {
+            let id = app.save_post(PostInput { title: Some(format!("R {i}")), content: Some("v0".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+            for v in 0..i {
+                app.save_post(PostInput { id, content: Some(format!("v{}", v + 1)), ..Default::default() }).unwrap();
+            }
+            ids.push(id);
+        }
+        crate::app::set_current_user(0);
+        let counts: Vec<usize> = ids.iter().map(|id| app.revisions(*id).len()).collect();
+        assert!(counts.iter().any(|n| *n > 0), "{counts:?}");
+        let list_req = |n: usize| Req::new("GET", &format!("/wp-json/wp/v2/posts?per_page={n}"), HashMap::new(), Vec::new(), "198.51.100.7");
+        crate::server::dispatch(&app, list_req(1)); // warm (first-request setup isn't counted)
+        let _ = crate::db::take_stats();
+        crate::server::dispatch(&app, list_req(1));
+        let (one, _) = crate::db::take_stats();
+        let resp = crate::server::dispatch(&app, list_req(10));
+        let (four, _) = crate::db::take_stats();
+        assert_eq!(resp.status, 200);
+        let list: Value = serde_json::from_slice(&resp.body).unwrap();
+        let list = list.as_array().unwrap();
+        assert_eq!(list.len(), 4);
+        for item in list {
+            let id = item["id"].as_i64().unwrap();
+            let i = ids.iter().position(|x| *x == id).unwrap();
+            assert_eq!(item["_links"]["version-history"][0]["count"], serde_json::json!(counts[i]));
+            // Each post on its own, outside a request (no batch, no cache): the same JSON.
+            let alone = crate::rest::content::post_json(&app, &app.get_post(id).unwrap(), false, false);
+            assert_eq!(item, &alone);
+        }
+        // Not a count per post: four posts cost about what one does (before: two more queries each).
+        assert!(four <= one + 2, "{one} queries for one post, {four} for four");
+        assert_eq!(app.revision_count(ids[3]), counts[3] as i64);
     }
 }

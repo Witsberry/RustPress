@@ -285,7 +285,7 @@ fn archives_block(app: &App, a: &[Value]) -> Value {
 /// core/latest-comments: "Author on Post" links.
 fn latest_comments_block(app: &App, a: &[Value]) -> Value {
     let n = a[0].get("commentsToShow").and_then(|v| v.as_i64()).unwrap_or(5);
-    let (comments, _) = app.query_comments(&crate::comments::CommentQuery { status: "approve".into(), limit: n, public_only: true, ..Default::default() });
+    let (comments, _) = app.query_comments(&crate::comments::CommentQuery { status: "approve".into(), limit: n, public_only: true, no_total: true, ..Default::default() });
     let items: String = comments
         .iter()
         .filter_map(|c| {
