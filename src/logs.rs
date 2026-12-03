@@ -119,7 +119,9 @@ pub fn secret_name(name: &str) -> bool {
         return false;
     }
     let auth = n.match_indices("auth").any(|(i, _)| !n[i + 4..].starts_with("or"));
-    auth || ["password", "passwd", "pwd", "passphrase", "secret", "apikey", "accesskey", "privatekey", "token", "credential", "signingkey", "sessid", "session", "salt", "hmac", "signature", "cookie"].iter().any(|w| n.contains(w))
+    auth || ["password", "passwd", "pwd", "passphrase", "secret", "apikey", "accesskey", "privatekey", "token", "credential", "signingkey", "sessid", "session", "salt", "hmac", "signature", "cookie", "loggedin"].iter().any(|w| n.contains(w))
+        // Session cookie names: `PHPSESSID`, `sid`, `sess_…`, `connect.sid`.
+        || words.iter().any(|w| ["sid", "sess"].contains(&w.as_str()))
         || words.iter().enumerate().any(|(i, _)| secret_key_word(&words, i))
 }
 
@@ -177,7 +179,14 @@ fn mask_named_values(s: &str, keep: &[&str]) -> String {
         }
         out.push_str(&s[pos..whole.end()]);
         let rest = &s[whole.end()..];
-        let len = rest.find(|ch: char| ch.is_whitespace() || "\"'&,;".contains(ch)).unwrap_or(rest.len());
+        // A Cookie or Set-Cookie header: every cookie in it (a session cookie can come after
+        // `; `), so to the end of the line.
+        let cookie_header = name_words(n.as_str()).last().is_some_and(|w| w == "cookie" || w == "cookies");
+        let len = if cookie_header {
+            rest.find(['\n', '\r']).or_else(|| rest.find(" ⏎ ")).unwrap_or(rest.len())
+        } else {
+            rest.find(|ch: char| ch.is_whitespace() || "\"'&,;".contains(ch)).unwrap_or(rest.len())
+        };
         let v = &rest[..len];
         out.push_str(if v.is_empty() || v == "***" || keep.iter().any(|k| v.starts_with(k)) { v } else { "***" });
         pos = whole.end() + len;
@@ -418,6 +427,15 @@ mod tests {
             assert!(!out.contains(secret), "{input} → {out}");
         }
         // Ordinary text and public values stay readable.
+        // Every cookie of a Cookie header, session cookies by name.
+        for input in ["Cookie: theme=dark; rustpress_logged_in_9f3c=admin%7C1765%7Csecretpart; lang=en", "set-cookie: a=1; Path=/; sid=s3ss10n", "GET / cookies=a=1;PHPSESSID=abc123"] {
+            let out = super::redact(input);
+            assert!(!out.contains("secretpart") && !out.contains("s3ss10n") && !out.contains("abc123"), "{input} → {out}");
+        }
+        for (input, secret) in [("wordpress_logged_in_abc=val1", "val1"), ("PHPSESSID=p2", "p2"), ("sid: s9", "s9"), ("sess_main=m7", "m7"), ("connect.sid=c4", "c4")] {
+            assert!(!super::redact(input).contains(secret), "{input}");
+        }
+        assert_eq!(super::redact("line one\nCookie: a=1; b=2\nline three"), "line one\nCookie: ***\nline three");
         // Names ending in "key", salts, signatures, cookies and sessions.
         for (input, secret) in [("license_key=LK-1234-5678", "LK-1234"), ("APP_KEY=base64:abcd", "base64:abcd"), ("encryption_key: e9k2", "e9k2"), ("mailgun_key=mg1x", "mg1x"), ("AUTH_SALT=s4lt", "s4lt"), ("hmac=ab12", "ab12"), ("X-Signature: sig99", "sig99"), ("Set-Cookie: wordpress_logged_in=c00k", "c00k"), ("session_id=s355", "s355")] {
             let out = super::redact(input);

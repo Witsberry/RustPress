@@ -450,7 +450,10 @@ fn build_with(cli: &Path, dir: &Path, input: &Path) -> Result<String, String> {
     // the CLI unsandboxed after it ran (or failed) in the sandbox, which code inside could force.
     let output = match sandbox(cli, dir, &out) {
         Some(c) => run_cli(c, dir, input, &out)?,
-        None => run_cli(std::process::Command::new(cli), dir, input, &out)?,
+        None => {
+            crate::logs::warning("tailwind", &format!("Building {} without the bubblewrap sandbox (not installed in a system folder, or not allowed on this host): only RustPress's CSS check protects this build.", dir.display()));
+            run_cli(std::process::Command::new(cli), dir, input, &out)?
+        }
     };
     finish(output, dir, input, &out, before)
 }
