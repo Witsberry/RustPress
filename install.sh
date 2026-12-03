@@ -177,6 +177,19 @@ case ":$PATH:" in
   *":$dir:"*) cmd=rp ;;
   *) cmd="$dir/rp"; say "($dir isn't on your PATH. To add it: echo 'export PATH=\"$dir:\$PATH\"' >> ~/.profile  then log in again)" ;;
 esac
+# Another rp earlier on PATH (an older install elsewhere) would run instead of this one.
+first=""
+old_ifs=$IFS; IFS=:
+for p in $PATH; do
+  if [ -x "$p/rp" ] && [ ! -d "$p/rp" ]; then first="$p/rp"; break; fi
+done
+IFS=$old_ifs
+if [ -n "$first" ] && [ "$first" != "$dir/rp" ]; then
+  say "Another rp at $first comes first on your PATH and would run instead. Remove it:  rm $first"
+fi
+# Shells remember where a command was found: after moving rp, "No such file or directory" means
+# the shell still looks in the old place.
+say "If your shell can't find rp or runs an old one, run:  hash -r   (or open a new terminal)"
 user_note=""
 [ "$(id -u)" = 0 ] || [ "$dir" != "$HOME/.local/bin" ] || user_note="
 Without root (CyberPanel, cPanel, Plesk and other hosting panels): your panel's web server runs the site
