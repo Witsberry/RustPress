@@ -282,8 +282,100 @@ fn restore_in(dir: &Path, trash_dir: &Path, rel: &str) -> Result<String, String>
 /// Moves or renames a file, byte for byte (no retyping, so nothing is lost on the way).
 pub fn move_file(app: &App, project: &str, from: &str, to: &str) -> Result<String, String> {
     crate::themes::flush_templates();
-    move_in(&project_dir(app, project)?, from, to)?;
-    Ok(format!("Moved {project}/{from} to {to}. Update whatever loads it (require/import/include paths)."))
+    let dir = project_dir(app, project)?;
+    move_in(&dir, from, to)?;
+    let stale = stale_paths(&dir, &norm_rel(from).unwrap_or_default(), &norm_rel(to).unwrap_or_default());
+    Ok(if stale.is_empty() {
+        format!("Moved {project}/{from} to {to}. No file in the project names the old path.")
+    } else {
+        format!("Moved {project}/{from} to {to}. These paths still point at the old place; fix them now (edit_file):\n{}", stale.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n"))
+    })
+}
+
+/// A project-relative path with `.` and `..` worked out; None if it leaves the project.
+fn norm_rel(p: &str) -> Option<String> {
+    let mut out: Vec<&str> = Vec::new();
+    for part in p.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                out.pop()?;
+            }
+            x => out.push(x),
+        }
+    }
+    Some(out.join("/"))
+}
+
+/// `target` as a path relative to the folder `from_dir` ("./x" or "../x").
+fn rel_from(from_dir: &str, target: &str) -> String {
+    let a: Vec<&str> = from_dir.split('/').filter(|x| !x.is_empty()).collect();
+    let b: Vec<&str> = target.split('/').filter(|x| !x.is_empty()).collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let ups = a.len() - common;
+    let rest = b[common..].join("/");
+    if ups == 0 { format!("./{rest}") } else { format!("{}{rest}", "../".repeat(ups)) }
+}
+
+fn parent_of(rel: &str) -> &str {
+    rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
+}
+
+fn strip_ext(p: &str) -> &str {
+    match p.rsplit_once('.') {
+        Some((stem, ext)) if !ext.contains('/') && !stem.is_empty() && !stem.ends_with('/') => stem,
+        _ => p,
+    }
+}
+
+static QUOTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"['"`]([^'"`\s]{1,200})['"`]"#).unwrap());
+
+/// After a move from `old` to `new` (project-relative): every quoted path in the project's text
+/// files that named the old place, and every relative path in the moved file that no longer
+/// reaches its target, as "file:line: "path" → "fix"".
+fn stale_paths(dir: &Path, old: &str, new: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let has_ext = |s: &str| strip_ext(s.rsplit('/').next().unwrap_or(s)) != s.rsplit('/').next().unwrap_or(s);
+    let relative = |s: &str| s.starts_with("./") || s.starts_with("../");
+    let exists = |rel: &str| ["", ".js", ".mjs", ".cjs", ".ts", ".json", ".php", ".py"].iter().any(|e| dir.join(format!("{rel}{e}")).is_file());
+    for (f, size) in walk(dir, 2000) {
+        if size > 1_000_000 || !is_text_path(Path::new(&f)) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(dir.join(&f)) else { continue };
+        let fdir = parent_of(&f);
+        let moved = f == new;
+        for (n, line) in text.lines().enumerate() {
+            for c in QUOTED.captures_iter(line) {
+                let s = &c[1];
+                if s.contains("://") || s.starts_with('/') || !s.contains(['/', '.']) {
+                    continue;
+                }
+                if moved {
+                    // The moved file's own relative paths start from its new folder now.
+                    if !relative(s) {
+                        continue;
+                    }
+                    let (Some(was), Some(now)) = (norm_rel(&format!("{}/{s}", parent_of(old))), norm_rel(&format!("{fdir}/{s}"))) else { continue };
+                    if was != now && exists(&was) && !exists(&now) && was != old {
+                        out.push(format!("{f}:{}: \"{s}\" → \"{}\"", n + 1, rel_from(fdir, &was)));
+                    }
+                    continue;
+                }
+                let tries = if relative(s) { vec![norm_rel(&format!("{fdir}/{s}"))] } else { vec![norm_rel(s), norm_rel(&format!("{fdir}/{s}"))] };
+                let hit = tries.into_iter().flatten().any(|r| r == old || (!has_ext(s) && r == strip_ext(old)));
+                if hit {
+                    let target = if has_ext(s) { new.to_string() } else { strip_ext(new).to_string() };
+                    let fix = if relative(s) { rel_from(fdir, &target) } else { target };
+                    out.push(format!("{f}:{}: \"{s}\" → \"{fix}\"", n + 1));
+                }
+            }
+            if out.len() >= 40 {
+                return out;
+            }
+        }
+    }
+    out
 }
 
 fn move_in(dir: &Path, from: &str, to: &str) -> Result<(), String> {
@@ -596,6 +688,27 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("assets/client/core.js")).unwrap(), "one");
         assert!(restore_in(&dir, &trash, "nothing.js").is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_move_lists_paths_left_pointing_at_the_old_place() {
+        let dir = std::env::temp_dir().join(format!("rp-mv-{}", crate::util::random_token(8)));
+        std::fs::create_dir_all(dir.join("lib/client")).unwrap();
+        std::fs::write(dir.join("lib/client/index.js"), "const core = require('./core');\n").unwrap();
+        std::fs::write(dir.join("lib/client/core.js"), "module.exports = 1;\n").unwrap();
+        std::fs::write(dir.join("lib/view.js"), "const a = require('./client/index.js');\nconst b = require('lodash');\n").unwrap();
+        std::fs::write(dir.join("plugin.json"), r#"{"entry": "lib/client/index.js"}"#).unwrap();
+        move_in(&dir, "lib/client/index.js", "assets/client/index.js").unwrap();
+        let mut got = stale_paths(&dir, "lib/client/index.js", "assets/client/index.js");
+        got.sort();
+        assert_eq!(got, vec![
+            "assets/client/index.js:1: \"./core\" → \"../../lib/client/core\"".to_string(),
+            "lib/view.js:1: \"./client/index.js\" → \"../assets/client/index.js\"".to_string(),
+            "plugin.json:1: \"lib/client/index.js\" → \"assets/client/index.js\"".to_string(),
+        ]);
+        assert_eq!(rel_from("", "a/b.js"), "./a/b.js");
+        assert_eq!(norm_rel("a/../../x"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

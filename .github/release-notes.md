@@ -6,6 +6,11 @@ writing goes on, and one going round in circles still pauses. It pauses after 30
 row, and after 120 steps in all for one message. A pause shows a **Keep going** button. The
 per-agent "Max steps" setting is gone.
 
+**Moving a file lists what still points at the old place.** After `move_file`, the agent gets
+every `require`/`import`/include path and manifest entry that named the old location, and
+the moved file's own relative paths that no longer reach their targets, each with the
+corrected path, so it fixes them in the same step.
+
 ## What's new in 0.1.16
 
 **A chat can't get stuck on "tool_use ids were found without tool_result blocks".** When a run
