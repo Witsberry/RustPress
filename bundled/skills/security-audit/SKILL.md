@@ -7,6 +7,7 @@ Target: a workspace project, an installed theme or plugin (active or not: list_i
 Goal: real weaknesses an attacker can use, proven. Ten confirmed beat a hundred guesses. Never "secure" because nothing was found: say what was checked.
 
 ## Method
+Builders on their own project: steps 1 to 3, then fix each finding before proposing (no report or verdict).
 1. Map the attack surface from list_files and AGENTS.md: every input (routes, forms, admin-ajax, shortcodes, blocks, hooks other plugins fire, uploads, webhooks, imports, realtime, AI tools) and every sink (database, files, outside requests, HTML, emails, processes). Who reaches each: visitor, signed-in role, admin, another plugin, an agent.
 2. Pick the classes below whose trigger matches. Load only those files (load_skill name security-audit, file …), one at a time.
 3. For each candidate: trace input to sink in the code; check what already stops it (core defences listed in each file); prove it (call_route as visitor / role / admin, browse, check_project, read_logs). Unproven: label it.

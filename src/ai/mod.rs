@@ -296,13 +296,13 @@ pub fn preset_skills(name: &str) -> Vec<&'static str> {
     match name {
         // Short skills come first and sit in the prompt in full; long ones are listed as core skills
         // and loaded at the step that needs them (skills::prompt_section).
-        "Site Builder" => vec!["design-taste", "theme-builder", "plugin-builder", "data-access", "secure-plugins", "memory-safety"],
-        "Theme Designer" => vec!["design-taste", "responsive-layout", "theme-builder", "accessibility", "data-access", "secure-plugins", "memory-safety"],
-        "Plugin Developer" => vec!["web-performance", "plugin-builder", "api-builder", "data-access", "secure-plugins", "memory-safety"],
+        "Site Builder" => vec!["design-taste", "theme-builder", "plugin-builder", "data-access", "secure-plugins", "memory-safety", "security-audit"],
+        "Theme Designer" => vec!["design-taste", "responsive-layout", "theme-builder", "accessibility", "data-access", "secure-plugins", "memory-safety", "security-audit"],
+        "Plugin Developer" => vec!["web-performance", "plugin-builder", "api-builder", "data-access", "secure-plugins", "memory-safety", "security-audit"],
         "Content Writer" => vec!["copywriting", "seo"],
         "Security Reviewer" => vec!["security-audit", "secure-plugins", "memory-safety", "data-access"],
         "QA Tester" => vec!["accessibility", "web-performance", "memory-safety", "secure-plugins", "security-audit", "data-access"],
-        "WordPress Migrator" => vec!["wordpress-migration", "theme-builder", "plugin-builder", "data-access", "secure-plugins", "memory-safety"],
+        "WordPress Migrator" => vec!["wordpress-migration", "theme-builder", "plugin-builder", "data-access", "secure-plugins", "memory-safety", "security-audit"],
         _ => vec![],
     }
 }

@@ -49,4 +49,4 @@ Writing rules. Auditing finished code for exploitable weaknesses: the security-a
 - **A10 SSRF:** never fetch addresses from input; allow-list https and hosts, block private/loopback addresses, timeouts and size limits.
 
 ## Review
-check_project misses some patterns: read every file against the list (RCE first). Confirm escaping, validation, capability (+ nonce) on changes, deliberate REST permissions, minimal permissions with network/file access justified, no secrets, dynamic code or leaks (memory-safety).
+check_project misses some patterns: after it, review with the security-audit skill (its attack files say what to look for and how to prove it).
