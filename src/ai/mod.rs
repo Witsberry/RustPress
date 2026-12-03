@@ -211,7 +211,6 @@ pub struct Agent {
     pub instructions: String,
     pub abilities: Vec<String>,
     pub effort: String,
-    pub max_steps: u32,
     /// Skills always loaded into this agent's instructions.
     pub skills: Vec<String>,
 }
@@ -278,7 +277,6 @@ pub fn agents(app: &App) -> Vec<Agent> {
                     },
                     abilities: strs(x, "abilities"),
                     effort: s(x, "effort"),
-                    max_steps: x.get("max_steps").and_then(|m| m.as_u64()).unwrap_or(30).clamp(1, 100) as u32,
                     skills: strs(x, "skills"),
                 })
                 .collect()

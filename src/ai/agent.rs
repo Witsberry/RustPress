@@ -1189,6 +1189,10 @@ fn root_chat(app: &App, id: &str) -> String {
 }
 
 const STOPPED: &str = "\u{0}stopped";
+/// A run pauses after this many steps in a row that changed nothing…
+const IDLE_STEPS: u32 = 30;
+/// …and after this many steps in all for one message.
+const MAX_STEPS: u32 = 120;
 
 /// A model call that Stop can interrupt: the request runs on its own thread and this one watches
 /// the stop flag, so Stop takes effect at once instead of after the reply (which can take
@@ -1266,9 +1270,8 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
     // The limit counts steps that changed nothing (reading, searching, checking): a run that
     // keeps writing or proposing goes on, one going round in circles pauses. A hard cap on all
     // steps bounds the cost of one message either way.
-    let cap = (agent.max_steps * 4).clamp(60, 300);
     let mut idle: u32 = 0;
-    for step in 0..cap {
+    for step in 0..MAX_STEPS {
         if stop.load(Ordering::SeqCst) {
             event(app, id, "status", "Stopped.", json!({}));
             return Ok(());
@@ -1433,12 +1436,12 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
         }
         let changed = results.iter().any(|r| r["is_error"] != json!(true) && tools::risk_of(app, r["name"].as_str().unwrap_or("")).as_deref() != Some("read"));
         idle = if changed { 0 } else { idle + 1 };
-        if idle >= agent.max_steps {
+        if idle >= IDLE_STEPS {
             event(app, id, "status", &format!("Paused: {idle} steps in a row without a change (reading and checking only)."), json!({"resume": true}));
             return Ok(());
         }
-        if step + 1 == cap {
-            event(app, id, "status", &format!("Paused after {cap} steps, the most for one message."), json!({"resume": true}));
+        if step + 1 == MAX_STEPS {
+            event(app, id, "status", &format!("Paused after {MAX_STEPS} steps, the most for one message."), json!({"resume": true}));
         }
     }
     Ok(())

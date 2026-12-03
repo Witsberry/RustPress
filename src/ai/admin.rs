@@ -475,7 +475,6 @@ pub fn agents_screen(s: &Screen) -> Resp {
                         "id": id, "name": name, "description": p.str("description").trim(), "provider": p.str("provider"),
                         "model": p.str("model").trim(), "fallback_provider": p.str("fallback_provider"), "fallback_model": p.str("fallback_model").trim(),
                         "instructions": p.str("instructions"), "abilities": abilities, "effort": p.str("effort"),
-                        "max_steps": p.str("max_steps").parse::<u64>().unwrap_or(30).clamp(1, 100),
                         "skills": pinned,
                     });
                     let list = cfg["agents"].as_array_mut().unwrap();
@@ -502,7 +501,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
                     (Some((name, desc, instr, abilities)), Some(pr)) => {
                         cfg["agents"].as_array_mut().unwrap().push(json!({
                             "id": ai::new_id("a"), "name": name, "description": desc, "provider": pr.id,
-                            "model": if pr.models.len() > 1 { ai::models::AUTO.to_string() } else { pr.models.first().cloned().unwrap_or_default() }, "instructions": instr, "abilities": abilities, "effort": "", "max_steps": 30, "skills": crate::ai::preset_skills(name),
+                            "model": if pr.models.len() > 1 { ai::models::AUTO.to_string() } else { pr.models.first().cloned().unwrap_or_default() }, "instructions": instr, "abilities": abilities, "effort": "", "skills": crate::ai::preset_skills(name),
                         }));
                         ai::save_config(app, &cfg);
                         msg = notice("success", &format!("Added “{}” using {}. <a href=\"{}\">Start a chat</a>", esc_html(name), esc_html(&pr.name), esc_attr(&s.url("ai"))));
@@ -653,7 +652,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
         body.push_str("</div>");
     }
     if !providers.is_empty() {
-        let a = agents.iter().find(|a| a.id == editing).cloned().unwrap_or_else(|| ai::Agent { abilities: vec!["site".into(), "content".into(), "code".into(), "deploy".into()], max_steps: 30, provider: providers[0].id.clone(), ..Default::default() });
+        let a = agents.iter().find(|a| a.id == editing).cloned().unwrap_or_else(|| ai::Agent { abilities: vec!["site".into(), "content".into(), "code".into(), "deploy".into()], provider: providers[0].id.clone(), ..Default::default() });
         let models: String = std::iter::once(ai::models::AUTO.to_string()).chain(providers.iter().flat_map(|p| p.models.clone())).map(|m| format!("<option value=\"{}\">", esc_attr(&m))).collect();
         let abilities: String = ABILITIES
             .iter()
@@ -665,7 +664,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
 <div class="grid2"><label class="f"><span>Name</span><input type="text" name="name" value="{name}" required></label><label class="f"><span>Short description</span><input type="text" name="description" value="{desc}"></label>
 <label class="f"><span>Provider</span><select name="provider">{prov}</select></label><label class="f"><span>Model</span><input type="text" name="model" value="{model}" list="rp-models-list" placeholder="provider default"><small style="color:#646970"><code>auto</code>: a light, standard or heavy model per message (set on the provider), stepping up when the work needs it.</small></label>
 <label class="f"><span>Fallback provider <small>(if the main one fails)</small></span><select name="fallback_provider">{fprov}</select></label><label class="f"><span>Fallback model</span><input type="text" name="fallback_model" value="{fmodel}" list="rp-models-list"></label>
-<label class="f"><span>Effort <small>(Claude; on auto, the most a message may use)</small></span><select name="effort">{effort}</select></label><label class="f"><span>Steps without a change before pausing</span><input type="number" name="max_steps" min="1" max="100" value="{steps}"></label></div>
+<label class="f"><span>Effort <small>(Claude; on auto, the most a message may use)</small></span><select name="effort">{effort}</select></label></div>
 <datalist id="rp-models-list">{models}</datalist>
 <div class="f" style="margin-bottom:12px"><b style="display:block;margin-bottom:6px">What it may do</b><div class="abilities">{abilities}</div><p style="color:#646970;margin:8px 0 0">Live changes always wait for your approval. Agents never touch core files, configuration, users or other plugins.</p></div>
 <div class="f" style="margin-bottom:12px"><b style="display:block;margin-bottom:6px">Always load these skills <small style="font-weight:400;color:#646970">(others it loads when needed)</small></b><div class="abilities">{skills}</div></div>
@@ -680,7 +679,6 @@ pub fn agents_screen(s: &Screen) -> Resp {
             fprov = provider_options(app, &a.fallback_provider, true),
             model = esc_attr(&a.model),
             fmodel = esc_attr(&a.fallback_model),
-            steps = a.max_steps,
             instr = esc_html(&a.instructions),
             skills = crate::ai::skills::list(app).iter().map(|k| format!("<label><input type=\"checkbox\" name=\"sk_{n}\" value=\"1\"{c}><span><b>{n}</b><small>{d}</small></span></label>", n = esc_attr(&k.name), c = if a.skills.contains(&k.name) { " checked" } else { "" }, d = esc_html(&k.description))).collect::<String>(),
         ));
