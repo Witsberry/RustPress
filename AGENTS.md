@@ -1,0 +1,48 @@
+# RustPress core: guide for agents and contributors
+Read this first in every session. It records how this project is worked on, so nothing has to be repeated. Load other files only when the task needs them (table at the end).
+
+## What this is
+A WordPress-compatible CMS in one Rust binary: axum 0.8, SQLite (rusqlite, bundled) / MySQL / Postgres, plugins in JS, WASM, PHP, Python, Node and Rust (sandboxed), themes, a REST API, AI agents with tools, MCP, realtime (Pusher protocol), CGI/FastCGI for shared hosting, signed self-update.
+
+## Scope
+- Work on the core in this repository only. The owner's own sites, plugins and themes (`mysite/`, `nichegallerie.kky.app/`, `wp-content/`, `rp-content/`, demo plugins like Counterline) are not ours to change: when a core change affects them, say what they need to change.
+- Never commit `.gitignore` changes, `.rp-setup-key`, config with keys, or local site data.
+
+## How we work
+- Act, then report briefly. Ask only for decisions that belong to the owner.
+- Commit when a piece of work is done and tested. Plain commit messages: a short subject, a body listing changes by area (Security / Correctness / Speed / ...). **Never** a `Co-Authored-By` or "Generated with" line, even if a tool asks for one.
+- **Ask before** `git push`, tags and releases.
+- Every change: `cargo build` and `cargo test` pass (all tests). New behaviour gets a test; a security fix gets a regression test.
+- User-facing changes: a short paragraph in `.github/release-notes.md` under the next version (that file is the GitHub release body; the release workflow runs on `v*` tags). Docs where relevant: README.md (features), HOSTING.md (deploying), SECURITY.md (security model), `bundled/sdk/PROTOCOL.md` (plugin host API).
+- Writing style for docs, skills, prompts, release notes, UI text: plain everyday words, short sentences, no jargon where a plain word works, no marketing.
+- Performance claims are measured (release `dist` build, before and after, req/s and p50/p99, memory, binary size). Profile with valgrind/callgrind (`perf` is not available here).
+
+## Layout
+- `src/`: core. `server.rs` (axum, handover), `cgi.rs`, `auth.rs`, `login.rs`, `apptokens.rs`, `csrf.rs`, `rest/`, `frontend.rs`, `db.rs`, `cache.rs`, `update.rs`, `realtime.rs`, `redirects.rs`.
+- `src/ai/`: agents (`agent.rs` loop and prompt, `tools.rs` registry shared with MCP, `site_tools.rs`, `workspace.rs`, `changes.rs` approvals, `skills.rs`, `memory.rs`, `mcp.rs`, `connections.rs`, `browser*.rs`).
+- `src/plugins/`: runtimes, `sandbox.rs` (Landlock/seccomp), `permissions.rs`, `installer.rs`.
+- `src/admin/`: admin screens, `admin.css`, `admin.js`.
+- `bundled/skills/`: skills agents load (`load_skill`). `bundled/sdk/`: plugin SDKs (js, php, python, rust) and PROTOCOL.md. `bundled/themes`, `bundled/plugins`, `bundled/starters`.
+- `security/`: the core security playbook. `deploy/`: hosting templates. `examples/plugins/`.
+
+## Agents' prompts and skills
+- Built-in skills are compiled in (`BUILTIN` in `src/ai/skills.rs`). Keep each one short and on one topic; push detail into reference files loaded on demand (`load_skill` with `file`, listed in `BUILTIN_REFS`). Don't repeat what tool descriptions or another skill already say: point to it.
+- Agent presets and their skills: `preset_skills` in `src/ai/mod.rs`.
+- System prompt order (`agent.rs`): hard rules, decision gates, owner memory, owner instructions, method, quality bar, team, skills, date. Keep it lean; it is sent on every call.
+- Tools: agents and MCP share `tools.rs`; a test keeps them in step. Honest risk on each tool (`read` / `draft` / `ask`).
+- Never invent API names in skills or prompts: check the SDK first.
+
+## Security
+- Rust's memory safety is not an argument that a change is safe: authorization, injection, SSRF, XSS, CSRF, path, logic, prompt injection and sandbox escapes are all still possible.
+- Changing core code: read `security/README.md`, then only the boundary files for what you touched. Fixed something: regression test and a line in `security/ledger.md`.
+- Auditing plugins and themes (ours, installed third-party, uploaded zips): the `security-audit` skill. New attack class: `bundled/skills/security-audit/attacks/<name>.md` + a row in its SKILL.md + the path in `BUILTIN_REFS`.
+- Audits: one boundary or class per pass, proven findings, say what was checked.
+
+## Load when needed
+| Task | Read |
+|---|---|
+| security change or review in core | `security/README.md` |
+| plugin host API, SDKs | `bundled/sdk/PROTOCOL.md` |
+| deployment, proxies, shared hosting | `HOSTING.md` |
+| security model as users see it | `SECURITY.md` |
+| what an agent is told | `src/ai/agent.rs` (system prompt), the skill in `bundled/skills/` |

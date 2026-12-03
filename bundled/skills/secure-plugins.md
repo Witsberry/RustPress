@@ -3,6 +3,7 @@ name: secure-plugins
 description: Security detail for plugin and theme code: OWASP Top 10, RCE, escaping, input, CSRF, REST, permissions, files. Load before writing or reviewing it.
 ---
 # Secure plugins
+Writing rules. Auditing finished code for exploitable weaknesses: the security-audit skill.
 
 ## Permissions and runtime
 - `Permissions:` header or `"permissions"` in plugin.json: `site` or `users` only for a concrete need, explained in AGENTS.md.

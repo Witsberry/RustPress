@@ -297,8 +297,8 @@ pub fn preset_skills(name: &str) -> Vec<&'static str> {
         "Theme Designer" => vec!["design-taste", "responsive-layout", "theme-builder", "accessibility", "data-access", "secure-plugins", "memory-safety"],
         "Plugin Developer" => vec!["web-performance", "plugin-builder", "api-builder", "data-access", "secure-plugins", "memory-safety"],
         "Content Writer" => vec!["copywriting", "seo"],
-        "Security Reviewer" => vec!["secure-plugins", "memory-safety", "data-access"],
-        "QA Tester" => vec!["accessibility", "web-performance", "memory-safety", "secure-plugins", "data-access"],
+        "Security Reviewer" => vec!["security-audit", "secure-plugins", "memory-safety", "data-access"],
+        "QA Tester" => vec!["accessibility", "web-performance", "memory-safety", "secure-plugins", "security-audit", "data-access"],
         "WordPress Migrator" => vec!["wordpress-migration", "theme-builder", "plugin-builder", "data-access", "secure-plugins", "memory-safety"],
         _ => vec![],
     }

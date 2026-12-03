@@ -15,6 +15,10 @@ tokens, rotating refresh tokens with reuse detection, the login form's guessing 
 password change signs every app out, and each user sees and ends their app sessions under
 Profile › Signed-in apps.
 
+**Security audits by agents.** Ask an agent (the Security Reviewer preset) to audit any plugin or theme: one you built, one installed (active or not), or a zip you uploaded. It reads the code without running it, checks only the kinds of attack the code could have (access control, injection, SSRF, uploads, backdoors and malware, and more), proves what it finds, and answers with a verdict: safe to use, use after fixes, or don't use. Then you choose: keep the report, or let it fix a copy for your approval.
+
+**Security fix for CGI hosting.** Under plain CGI, a request header could set the proxy used by agent command-line tools (httpoxy). It is no longer passed on.
+
 **Rate limits for plugins.** `rp.rateLimit(key, max, window)` (`rp_rate_limit`, `rate_limit`)
 counts atomically on every cache backend, Redis, Valkey and Memcached included, so OTP, checkout
 and other costly routes can answer 429.

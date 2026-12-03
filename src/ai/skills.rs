@@ -20,8 +20,31 @@ const BUILTIN: &[&str] = &[
     include_str!("../../bundled/skills/data-access.md"),
     include_str!("../../bundled/skills/plugin-builder.md"),
     include_str!("../../bundled/skills/api-builder.md"),
+    include_str!("../../bundled/skills/security-audit/SKILL.md"),
     include_str!("../../bundled/skills/ai-tools.md"),
 ];
+
+/// Reference files of built-in skills (skill, path, text): loaded one at a time with load_skill
+/// `file`, so a skill stays a short index and only the part a task needs enters the context.
+/// A new attack class or method is one file here and one row in its skill's index.
+macro_rules! refs {
+    ($skill:literal: $($path:literal),* $(,)?) => { &[$(($skill, $path, include_str!(concat!("../../bundled/skills/", $skill, "/", $path)))),*] };
+}
+const BUILTIN_REFS: &[(&str, &str, &str)] = refs!("security-audit":
+    "attacks/access-control.md",
+    "attacks/injection.md",
+    "attacks/xss-output.md",
+    "attacks/csrf-cors.md",
+    "attacks/ssrf-outbound.md",
+    "attacks/files-paths.md",
+    "attacks/auth-tokens.md",
+    "attacks/abuse-dos.md",
+    "attacks/disclosure.md",
+    "attacks/logic-races.md",
+    "attacks/ai-agents.md",
+    "attacks/realtime.md",
+    "attacks/supply-chain.md","attacks/malware-backdoors.md",
+);
 
 #[derive(Clone, Debug)]
 pub struct Skill {
@@ -134,7 +157,13 @@ fn is_ref(p: &str) -> bool {
 /// A skill's reference files (relative paths), for listing and load_skill.
 pub fn ref_files(app: &App, name: &str) -> Vec<String> {
     let base = dir(app).join(slug(name));
-    crate::ai::workspace::walk(&base, 500).into_iter().map(|(f, _)| f).filter(|f| f != "SKILL.md" && is_ref(f)).collect()
+    let mut out: Vec<String> = crate::ai::workspace::walk(&base, 500).into_iter().map(|(f, _)| f).filter(|f| f != "SKILL.md" && is_ref(f)).collect();
+    for (s, path, _) in BUILTIN_REFS {
+        if *s == slug(name) && !out.iter().any(|f| f == path) {
+            out.push(path.to_string());
+        }
+    }
+    out
 }
 
 pub fn read_ref(app: &App, name: &str, file: &str) -> Result<String, String> {
@@ -143,7 +172,11 @@ pub fn read_ref(app: &App, name: &str, file: &str) -> Result<String, String> {
     if !is_ref(&rel.to_string_lossy()) {
         return Err("That isn't one of the skill's reference files.".into());
     }
-    std::fs::read_to_string(base.join(rel)).map_err(|_| format!("The skill has no file “{file}”. Its files: {}", ref_files(app, name).join(", ")))
+    // A custom copy of the skill may replace a built-in file.
+    std::fs::read_to_string(base.join(&rel))
+        .ok()
+        .or_else(|| BUILTIN_REFS.iter().find(|(s, p, _)| *s == slug(name) && rel.to_string_lossy() == *p).map(|(_, _, t)| t.to_string()))
+        .ok_or_else(|| format!("The skill has no file “{file}”. Its files: {}", ref_files(app, name).join(", ")))
 }
 
 /// Fetched reference files wait here between "review" and "install" (the form carries a token).
@@ -400,6 +433,20 @@ mod tests {
         for t in super::BUILTIN {
             let (n, d, b) = super::parse(t).expect("frontmatter");
             assert!(!n.is_empty() && !d.is_empty() && b.len() > 100, "{n}");
+        }
+    }
+
+    /// Every file a built-in skill points to is bundled, and every bundled file is pointed to.
+    #[test]
+    fn builtin_refs_match_their_skill() {
+        for (skill, path, text) in super::BUILTIN_REFS {
+            assert!(text.len() > 200, "{skill}/{path} too short");
+            let body = super::BUILTIN.iter().find_map(|t| super::parse(t).filter(|p| p.0 == *skill)).expect("skill").2;
+            assert!(body.contains(path), "{skill} SKILL.md doesn't name {path}");
+        }
+        let audit = super::BUILTIN.iter().find_map(|t| super::parse(t).filter(|p| p.0 == "security-audit")).unwrap().2;
+        for path in audit.split('|').map(str::trim).filter(|c| c.starts_with("attacks/")) {
+            assert!(super::BUILTIN_REFS.iter().any(|r| r.1 == path), "{path} not in BUILTIN_REFS");
         }
     }
 }

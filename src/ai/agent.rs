@@ -1963,8 +1963,13 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
     }
     // The CLI gets only what it needs to run and sign in, none of the server's settings.
     cmd.env_clear();
+    // Under CGI a request's `Proxy:` header arrives as HTTP_PROXY (httpoxy): never pass it on.
+    let cgi = std::env::var_os("GATEWAY_INTERFACE").is_some();
     for (k, v) in std::env::vars_os() {
         let name = k.to_string_lossy().to_string();
+        if cgi && name == "HTTP_PROXY" {
+            continue;
+        }
         let keep = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "CODEX_HOME", "GEMINI_CLI_SYSTEM_SETTINGS_PATH"].contains(&name.as_str())
             || name.starts_with("LC_")
             || name.starts_with("XDG_")
