@@ -16,6 +16,22 @@ and **AI agents built into the admin** that build themes, plugins and content be
 
 The database layout is WordPress's own, so an existing WordPress database can be used as-is.
 
+<p align="center"><img src="docs/screenshots/dashboard.webp" width="900" alt="The RustPress admin dashboard: the familiar left menu, At a Glance with post, page and comment counts, Activity with scheduled and recent posts, Quick Draft and the RustPress Engine box, in a calm light theme"></p>
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/ai-approvals.webp" alt="AI › Changes: an agent's proposed edit to a post shown as a diff, with Approve and Reject buttons"><br><sub>Agents propose; you see the exact change and approve or reject it.</sub></td>
+<td width="50%"><img src="docs/screenshots/posts.webp" alt="The Posts list with status pills for Draft, Pending and Scheduled, row actions, bulk actions and search"><br><sub>Posts, pages and comments work the way WordPress users expect.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/plugins-permissions.webp" alt="The Plugins screen listing each plugin's runtime (WebAssembly, a PHP process, a Node.js service) and how much access it has"><br><sub>Each plugin shows how it runs and what it may touch.</sub></td>
+<td width="50%"><img src="docs/screenshots/dark-mode.webp" alt="The post editor in dark mode, with the Publish box on the right"><br><sub>Dark mode follows your system; five colour schemes per user.</sub></td>
+</tr>
+<tr>
+<td colspan="2" align="center"><img src="docs/screenshots/mobile.webp" width="720" alt="Three phone screens side by side: the dashboard, the posts list stacked into rows, and an AI change waiting for approval"><br><sub>Every admin screen works on a phone.</sub></td>
+</tr>
+</table>
+
 ## Quick start
 
 On Linux (any distribution) or macOS, one command installs `rp`; it checks the download's
@@ -497,7 +513,9 @@ AI agents and connected apps never see your secret keys, passwords or tokens: th
 
 A plugin is a folder in `rp-content/plugins/`. Every runtime speaks the same JSON protocol
 (`sdk/PROTOCOL.md`): the core sends `{"kind","hook","args","context"}` and the plugin answers
-`{"result","output","error"}`.
+`{"result","output","error"}`. Plugin admin screens use the admin design system
+([`bundled/sdk/DESIGN.md`](bundled/sdk/DESIGN.md)): WordPress class names and `--rp-` tokens, so
+they follow each user's colour scheme, dark mode and phone layout.
 
 | runtime | how it runs | good for |
 |---------|-------------|----------|
