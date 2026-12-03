@@ -597,6 +597,7 @@ impl Db {
             e.to_string()
         })?;
         c.busy_timeout(std::time::Duration::from_secs(10)).ok();
+        c.set_prepared_statement_cache_capacity(128);
         Ok(c)
     }
 
@@ -642,10 +643,25 @@ impl Db {
 
     /// Replace `{posts}`-style placeholders with prefixed table names.
     pub fn sql(&self, q: &str) -> String {
-        let mut out = q.to_string();
-        for t in TABLES {
-            out = out.replace(&format!("{{{t}}}"), &self.t(t));
+        // One pass (this runs for every query): `{name}` of a known table gets the prefix.
+        let mut out = String::with_capacity(q.len() + 32);
+        let mut rest = q;
+        while let Some(open) = rest.find('{') {
+            out.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            match after.find('}').map(|close| &after[..close]).filter(|name| TABLES.contains(name)) {
+                Some(name) => {
+                    out.push_str(&self.prefix);
+                    out.push_str(name);
+                    rest = &after[name.len() + 1..];
+                }
+                None => {
+                    out.push('{');
+                    rest = after;
+                }
+            }
         }
+        out.push_str(rest);
         out
     }
 
@@ -656,45 +672,50 @@ impl Db {
             Dialect::Mysql => q.replace("RANDOM()", "RAND()"),
             _ => q,
         };
-        let chars: Vec<char> = q.chars().collect();
+        // Bytes, not chars: `'` and `?` are ASCII, so UTF-8 text between them is copied whole.
+        let b = q.as_bytes();
         let mut out = String::with_capacity(q.len() + 16);
         let mut ordered = Vec::new();
         let mut seq = 0usize;
         let mut in_str = false;
-        let mut i = 0;
-        while i < chars.len() {
-            let c = chars[i];
-            if c == '\'' {
-                in_str = !in_str;
-                out.push(c);
-                i += 1;
-                continue;
-            }
-            if c == '?' && !in_str {
-                let mut j = i + 1;
-                while j < chars.len() && chars[j].is_ascii_digit() {
-                    j += 1;
-                }
-                let idx = if j > i + 1 {
-                    chars[i + 1..j].iter().collect::<String>().parse::<usize>().unwrap_or(1) - 1
-                } else {
-                    seq += 1;
-                    seq - 1
-                };
-                match self.dialect {
-                    Dialect::Sqlite => out.push_str(&format!("?{}", idx + 1)),
-                    Dialect::Postgres => out.push_str(&format!("${}", idx + 1)),
-                    Dialect::Mysql => {
-                        out.push('?');
-                        ordered.push(params.get(idx).cloned().unwrap_or(Val::Null));
+        let (mut i, mut from) = (0, 0);
+        while i < b.len() {
+            match b[i] {
+                b'\'' => in_str = !in_str,
+                b'?' if !in_str => {
+                    out.push_str(&q[from..i]);
+                    let mut j = i + 1;
+                    while j < b.len() && b[j].is_ascii_digit() {
+                        j += 1;
                     }
+                    let idx = if j > i + 1 {
+                        q[i + 1..j].parse::<usize>().unwrap_or(1).max(1) - 1
+                    } else {
+                        seq += 1;
+                        seq - 1
+                    };
+                    use std::fmt::Write;
+                    match self.dialect {
+                        Dialect::Sqlite => {
+                            let _ = write!(out, "?{}", idx + 1);
+                        }
+                        Dialect::Postgres => {
+                            let _ = write!(out, "${}", idx + 1);
+                        }
+                        Dialect::Mysql => {
+                            out.push('?');
+                            ordered.push(params.get(idx).cloned().unwrap_or(Val::Null));
+                        }
+                    }
+                    i = j;
+                    from = j;
+                    continue;
                 }
-                i = j;
-                continue;
+                _ => {}
             }
-            out.push(c);
             i += 1;
         }
+        out.push_str(&q[from..]);
         let params = if self.dialect == Dialect::Mysql { ordered } else { params.to_vec() };
         (out, params)
     }
@@ -704,10 +725,13 @@ impl Db {
         let (sql, params) = self.translate(q, params);
         match &self.backend {
             Backend::Sqlite { .. } => self.with_sqlite(|c| {
-                let mut st = c.prepare(&sql).map_err(|e| format!("{e} in {sql}"))?;
-                let n = st.column_count();
+                // Cached per connection: SQLite parses each distinct query once, not every call.
+                let mut st = c.prepare_cached(&sql).map_err(|e| format!("{e} in {sql}"))?;
                 let rows = st
                     .query_map(rusqlite::params_from_iter(params.iter()), |r| {
+                        // From the row, not the statement: a cached statement SQLite re-prepared after
+                        // a schema change (a plugin added a column) has the new columns only here.
+                        let n = r.as_ref().column_count();
                         let mut v = Vec::with_capacity(n);
                         for i in 0..n {
                             v.push(match r.get_ref(i)? {
@@ -763,7 +787,7 @@ impl Db {
         }
         let (sql, params) = self.translate(q, params);
         let r = match &self.backend {
-            Backend::Sqlite { .. } => self.with_sqlite(|c| c.execute(&sql, rusqlite::params_from_iter(params.iter())).map(|n| n as u64).map_err(|e| format!("{e} in {sql}"))),
+            Backend::Sqlite { .. } => self.with_sqlite(|c| c.prepare_cached(&sql).and_then(|mut st| st.execute(rusqlite::params_from_iter(params.iter()))).map(|n| n as u64).map_err(|e| format!("{e} in {sql}"))),
             Backend::Mysql(pool) => {
                 use mysql::prelude::Queryable;
                 let mut c = Self::my_conn(pool)?;
@@ -800,7 +824,7 @@ impl Db {
             Backend::Sqlite { .. } => {
                 let (sql, params) = self.translate(q, params);
                 self.with_sqlite(|c| {
-                    c.execute(&sql, rusqlite::params_from_iter(params.iter())).map_err(|e| format!("{e} in {sql}"))?;
+                    c.prepare_cached(&sql).and_then(|mut st| st.execute(rusqlite::params_from_iter(params.iter()))).map_err(|e| format!("{e} in {sql}"))?;
                     Ok(c.last_insert_rowid())
                 })
             }
@@ -1184,6 +1208,11 @@ mod tests {
         let db = Db { dialect: Dialect::Postgres, ..db };
         let (sql, _) = db.translate("x=? AND y=?", &params![1i64, 2i64]);
         assert_eq!(sql, "x=$1 AND y=$2");
+        // Unknown braces stay, text between placeholders is copied whole (UTF-8 too).
+        let db = Db { dialect: Dialect::Sqlite, ..db };
+        let (sql, _) = db.translate("SELECT '{x} é?' , {postmeta}.a FROM {posts} WHERE t='ünï' AND a=? AND b=?", &params![1i64, 2i64]);
+        assert_eq!(sql, "SELECT '{x} é?' , wp_postmeta.a FROM wp_posts WHERE t='ünï' AND a=?1 AND b=?2");
+        assert_eq!(db.sql("{nope} {users}{"), "{nope} wp_users{");
     }
 }
 

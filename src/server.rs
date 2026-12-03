@@ -280,6 +280,8 @@ async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<Socke
     let forwarded = trusted.then(|| headers.get("x-forwarded-for").and_then(|v| v.rsplit(',').next()).map(|v| v.trim().to_string())).flatten();
     let remote = forwarded.filter(|v| v.parse::<std::net::IpAddr>().is_ok()).unwrap_or_else(|| addr.ip().to_string());
     let resp = tokio::task::spawn_blocking(move || {
+        // Set only around an agent's in-process call; never carried into a request from outside.
+        crate::rest::AS_USER.with(|a| a.set(None));
         let req = Req::new(&method, &pq, headers, bytes, &remote);
         let head = req.method == "HEAD";
         let mut r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch(&app, req))).unwrap_or_else(|_| Resp::text(500, "Internal error"));

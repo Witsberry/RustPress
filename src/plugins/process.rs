@@ -699,8 +699,14 @@ fn why_denied(program: &str, dir: &Path, sandboxed: bool) -> String {
     if !outside {
         return "The plugin sandbox may have refused it (see Tools › Site Health › This host).".into();
     }
-    match Command::new(prog).arg("--version").current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status() {
-        Ok(_) => format!("{program} starts outside the plugin sandbox, so the sandbox (Landlock file rules or the plugin's cgroup) refused it on this host. Please report it with Tools › Site Health › This host."),
+    // Only whether the system lets it start matters: from `/`, with an empty environment (no
+    // config the plugin's folder or the site could feed it), stopped at once.
+    match Command::new(prog).arg("--version").current_dir("/").env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        Ok(mut child) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            format!("{program} starts outside the plugin sandbox, so the sandbox (Landlock file rules or the plugin's cgroup) refused it on this host. Please report it with Tools › Site Health › This host.")
+        }
         Err(e) => format!("The host refuses to start {program} at all ({e}), so plugin services using it can't run here."),
     }
 }

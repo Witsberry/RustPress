@@ -119,21 +119,46 @@ impl App {
         let user = self.get_user_by("login", login).or_else(|| self.get_user_by("email", login))?;
         let plain: String = password.chars().filter(|c| !c.is_whitespace()).collect();
         let mut list = self.app_passwords(user.id);
-        let mut ok = false;
+        let now = chrono::Utc::now().timestamp();
         for p in list.iter_mut() {
-            if crate::users::check_password(&plain, p["password"].as_str().unwrap_or("")) {
-                p["last_used"] = json!(chrono::Utc::now().timestamp());
-                ok = true;
-                break;
+            let hash = p["password"].as_str().unwrap_or("");
+            // bcrypt takes ~50 ms by design; an API client sends the same password on every
+            // request, so a match is remembered for a few minutes, keyed by the password and the
+            // stored hash together (revoking removes the hash, so the memory stops matching).
+            let key = util::sha256_hex(format!("{}\0{plain}\0{hash}", user.id).as_bytes());
+            if !verified_recently(&key) {
+                if !crate::users::check_password(&plain, hash) {
+                    continue;
+                }
+                remember_verified(key);
             }
+            // last_used to the nearest 5 minutes: no database write on every API call.
+            if p["last_used"].as_i64().is_none_or(|t| now - t >= 300) {
+                p["last_used"] = json!(now);
+                self.db.update_meta(MetaType::User, user.id, "_application_passwords", &util::php_serialize(&Value::Array(list)));
+            }
+            return Some(user.id);
         }
-        if ok {
-            self.db.update_meta(MetaType::User, user.id, "_application_passwords", &util::php_serialize(&Value::Array(list)));
-            Some(user.id)
-        } else {
-            None
+        None
+    }
+}
+
+static VERIFIED: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
+const VERIFIED_FOR: std::time::Duration = std::time::Duration::from_secs(300);
+
+fn verified_recently(key: &str) -> bool {
+    VERIFIED.lock().get(key).is_some_and(|t| t.elapsed() < VERIFIED_FOR)
+}
+
+fn remember_verified(key: String) {
+    let mut m = VERIFIED.lock();
+    if m.len() >= 1000 {
+        m.retain(|_, t| t.elapsed() < VERIFIED_FOR);
+        if m.len() >= 1000 {
+            m.clear();
         }
     }
+    m.insert(key, std::time::Instant::now());
 }
 
 fn nonce_tick() -> i64 {

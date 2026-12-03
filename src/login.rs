@@ -394,13 +394,20 @@ pub fn post_password_ok(app: &App, p: &Post) -> bool {
         return false;
     }
     let cookie = crate::app::REQUEST_COOKIES.with(|c| c.borrow().get(&postpass_cookie(app)).cloned());
-    cookie.map(|v| util::ct_eq(v.as_bytes(), util::hmac_hex(&app.cfg.secret_key, &p.password).as_bytes())).unwrap_or(false)
+    cookie.map(|v| util::ct_eq(v.as_bytes(), postpass_sig(app, &p.password).as_bytes())).unwrap_or(false)
+}
+
+/// The visitor chooses the password text, so it is signed under its own `postpass|` label: the
+/// cookie can never be a signature another part of RustPress accepts (plugin host tokens,
+/// previews, CSRF tokens all sign their own labels).
+fn postpass_sig(app: &App, pass: &str) -> String {
+    util::hmac_hex(&app.cfg.secret_key, &format!("postpass|{pass}"))
 }
 
 fn post_pass(app: &App, req: &Req) -> Resp {
     let pass = req.post.str("post_password");
     let to = safe_redirect(app, &req.post.str("redirect_to"));
-    let cookie = format!("{}={}; Path=/; Max-Age=864000; HttpOnly; SameSite=Lax", postpass_cookie(app), util::hmac_hex(&app.cfg.secret_key, &pass));
+    let cookie = format!("{}={}; Path=/; Max-Age=864000; HttpOnly; SameSite=Lax", postpass_cookie(app), postpass_sig(app, &pass));
     Resp::redirect(&to).cookie(&cookie)
 }
 

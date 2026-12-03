@@ -15,8 +15,8 @@ description: Storage, portable fast queries, no per-item calls, transactions, ti
 ## Queries
 - Index filtered/sorted columns (`indexes` in `db_create_table`; `id` already). Always `limit` (default 100, max 1000) with offset/cursor paging; count with `db_count` and filter with `where`, never in code over a whole table.
 - Only needed fields (`_fields=id,title,link`), not post content for titles.
-- Object cache for expensive results (`wp_cache_set` / `wp.cache.set` with `ttl`; shared via Redis/Valkey/Memcached when present) flushed when data changes. In-process caches bounded (memory-safety). Never per-visitor data under a shared key.
-- Writes visitors never see (counters, logs, analytics): `affects_pages: false` (keeps the page cache).
+- Object cache for expensive results (`wp_cache_set` / `rp.cache.set` with `ttl`; shared via Redis/Valkey/Memcached when present) flushed when data changes. In-process caches bounded (memory-safety). Never per-visitor data under a shared key.
+- Writes visitors never see (counters, logs, analytics): `{affectsPages: false}` (JS) / `$affects_pages = false` (PHP) keeps the page cache.
 - Bulk or expensive work (imports, recalculations, emails): `wp_schedule_single_event`, not a visitor's request.
 
 ## No call per item (the most common slowdown)
@@ -44,12 +44,12 @@ Writes that must agree (order + items + stock; transfer; booking + slot; refund 
 `time_request` (uncached, as visitor) every added or changed page and REST route plus one normal page:
 - under **200 ms**, under **30 queries**, the plugin's own calls in single digits per page (`scope` if only some pages need it);
 - over: find the cause (query per item, missing index, work on every request, outside call without timeout or cache), fix, propose, re-time; report before/after;
-- POST/AJAX (add to cart, forms) can't be timed by `time_request`: the core sends administrators a `Server-Timing` header (queries, total; DevTools › Network › Timing); ask the owner for it or log your own timings, else say it wasn't measured.
+- POST REST routes of your workspace plugin: `call_route` reports ms, queries and plugin calls. Other POST/AJAX: administrators get a `Server-Timing` header (DevTools › Network › Timing); ask the owner, or say it wasn't measured.
 
 ## No leaks
 - Map rows to an explicit list of public fields; never echo a whole row, object or option.
 - Private data (system rules, plus password hashes, `_`-prefixed meta) stays out of HTML attributes, page JSON and errors too.
 - Every route and public address checks permission and ownership for what it returns (secure-plugins A01; never trust a request id alone).
-- Visitor errors: what went wrong, no query, table or stack trace; details to `rp_log` / `wp.log` (masks secrets).
+- Visitor errors: what went wrong, no query, table or stack trace; details to `rp_log` / `rp.log` (masks secrets).
 - Pages varying per cookie or header: vary the page cache (`rp_page_cache_key`); per-visitor pages opt out (`rp_page_cacheable` false, or `Cache-Control: private`).
 - Keep data only as long as needed (scheduled cleanup); readme says what's stored.

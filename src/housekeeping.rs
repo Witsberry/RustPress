@@ -124,6 +124,18 @@ pub fn run(app: &App, dry: bool) -> Report {
     if size(&cache) > 1 << 30 {
         r.add("the Rust build cache (over 1 GB; rebuilt when needed)".into(), remove(&cache, dry));
     }
+    // Files agents deleted (restore_file brings them back): kept 30 days, per project.
+    let mut t = (0, 0);
+    for project in entries(&ai.join("trash")) {
+        let (n, b) = sweep(&project, 30, dry);
+        t = (t.0 + n, t.1 + b);
+        if !dry && entries(&project).is_empty() {
+            let _ = std::fs::remove_dir(&project);
+        }
+    }
+    if t.0 > 0 {
+        r.add(format!("{} file(s) agents deleted over 30 days ago", t.0), t.1);
+    }
     let (n, b) = sweep(&crate::ai::workspace::imports_root(app), 30, dry);
     if n > 0 {
         r.add(format!("{n} uploaded WordPress zip(s) older than 30 days"), b);

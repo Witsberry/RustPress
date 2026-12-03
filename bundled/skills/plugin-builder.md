@@ -31,7 +31,7 @@ Each hook call is a round trip; aim for a handful per page per plugin (`time_req
 Every option, query, cache or REST call is a round trip: count them on the busiest actions (add to cart, list pages) and cut (patterns: data-access).
 - Top-level variables persist between calls and visitors (sandbox, Node): caches keyed by something safe, never one visitor's data.
 - Per-request memo keyed by `rp.request().id`, replaced when the id changes (never grows).
-- Rarely changing values (page links, image addresses, settings-derived): object cache (`wp.cache.set(key, value, {group, ttl})`, `wp_cache_set`), empty answers too; empty the group when the source changes (`rp_settings_saved`, save hooks).
+- Rarely changing values (page links, image addresses, settings-derived): object cache (`rp.cache.set(key, value, {group, ttl})`, `wp_cache_set`), empty answers too; empty the group when the source changes (`rp_settings_saved`, save hooks).
 - Slow or failure-prone work (other services, bulk sends, rebuilds): `rp.queue.push` / `wp_rs_queue_push` (retried with backoff; `unique` for repeats); recurring: scheduled event.
 - Scripts only where used (`where`), `defer`, no frameworks for small widgets.
 - Measure per data-access › Definition of done.
@@ -46,10 +46,10 @@ Every option, query, cache or REST call is a round trip: count them on the busie
 - **Programs:** `command` = interpreter name + own file; signals only to own child processes.
 - **Data:** content in post types, taxonomies, meta; settings in options; growing records in own tables; no SQL. Files only the plugin hands out (invoices, paid downloads, exports): private files (`rp.files.put` / `rp_file_put`) served with `{file: …}` after checking who asks, never the media library.
 - **Accessibility:** the accessibility skill (labels, keyboard, focus, contrast).
-- **Languages:** shown text via `__()` / `esc_html__()` (PHP), `__()` (Python), `rp.__()` (JS; Node: `await rp.loadTextdomain()` first), `{{ __("…") }}` (templates); text domain = slug; `%s`/`%d` for variable parts (`wp.sprintf`). RTL works (`is_rtl()`, `wp.isRtl()`, logical CSS like `margin-inline-start`). Translations in `languages/<slug>-<locale>.json` or a language pack plugin (`"runtime": "none"`, only `languages/`; `rustpress-ar.json` translates the admin). `translation_strings` lists strings; `list_languages` shows installed ones.
+- **Languages:** shown text via `__()` / `esc_html__()` (PHP), `__()` (Python), `rp.__()` (JS; Node: `await rp.loadTextdomain()` first), `{{ __("…") }}` (templates); text domain = slug; `%s`/`%d` for variable parts (`rp.sprintf`). RTL works (`is_rtl()`, `rp.isRtl()`, logical CSS like `margin-inline-start`). Translations in `languages/<slug>-<locale>.json` or a language pack plugin (`"runtime": "none"`, only `languages/`; `rustpress-ar.json` translates the admin). `translation_strings` lists strings; `list_languages` shows installed ones.
 - **AI tools:** agents can do what the owner can. `addSettingsPage` settings are covered (`get_settings` / `propose_settings`); the rest (create products, log leads, run a report, test email, bookings, forms) gets AI tools with honest risk (`read`, `draft`, `ask`). Load ai-tools first.
 - **APIs for apps** (mobile, desktop, another frontend): load api-builder; sign-in is built in.
-- **Live updates** (chat, boards, orders, progress): the site's own realtime server, never polling or an outside service while `realtime_status` says it works: `rp.realtime.publish` on the server, `/rp-ws/client.js` (`RPRealtime`) in the page, slow polling only as fallback.
+- **Live updates** (chat, boards, orders, progress): `realtime_status` shows how; no polling or outside service while it works.
 - **Lifecycle:** tables and defaults on activation; scheduled tasks removed on deactivation; readme lists what it stores (removable in Tools › Database).
 - **Files** ~300 lines, one concern: `plugin.js` wires hooks, work in `lib/` (`require('./lib/orders.js')` works in the sandbox; PHP `require_once __DIR__ . '/inc/…'`, Python packages, Rust modules). Files load once (no speed cost); small files are cheap to find (list_files map, search_files) and change (edit_file), a 50 KB one isn't.
 - **AGENTS.md** maps every code file (role, exports, requires) and lists settings, addresses, tables, hooks, AI tools; update with each change.

@@ -638,23 +638,33 @@ impl Cache {
             if self.remote.is_some() {
                 return None;
             }
-            static LOCAL: Mutex<()> = Mutex::new(());
-            let _g = LOCAL.lock();
-            let cur = self.get(key).and_then(|v| String::from_utf8(v).ok()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0) + by;
-            self.set(key, cur.to_string().as_bytes(), ttl);
-            return Some(cur);
+            // Counters live apart from cached values: filling the cache with junk (which empties
+            // it when full) must not reset anyone's limits.
+            static COUNTERS: LazyLock<Mutex<HashMap<String, (i64, Instant)>>> = LazyLock::new(Default::default);
+            const MAX_COUNTERS: usize = 100_000;
+            let mut m = COUNTERS.lock();
+            let now = Instant::now();
+            if m.len() >= MAX_COUNTERS && !m.contains_key(&k) {
+                m.retain(|_, (_, until)| *until > now);
+                if m.len() >= MAX_COUNTERS {
+                    return None; // full of live counters: like a cache that can't be reached
+                }
+            }
+            let e = m.entry(k).or_insert((0, now + Duration::from_secs(ttl)));
+            if e.1 <= now {
+                *e = (0, now + Duration::from_secs(ttl));
+            }
+            e.0 += by;
+            return Some(e.0);
         };
         let res = r.with(|c| match r.kind {
             Kind::Redis => {
-                let n = match redis_cmd(c, &[b"INCRBY", k.as_bytes(), by.to_string().as_bytes()])? {
-                    Reply::Int(n) => n,
-                    other => return Err(format!("unexpected reply {other:?}")),
-                };
-                // The first increment created it: give it its lifetime.
-                if n == by {
-                    redis_cmd(c, &[b"EXPIRE", k.as_bytes(), ttl.to_string().as_bytes()])?;
+                // Created with its lifetime first, so no counter is ever left without one.
+                redis_cmd(c, &[b"SET", k.as_bytes(), b"0", b"EX", ttl.to_string().as_bytes(), b"NX"])?;
+                match redis_cmd(c, &[b"INCRBY", k.as_bytes(), by.to_string().as_bytes()])? {
+                    Reply::Int(n) => Ok(n),
+                    other => Err(format!("unexpected reply {other:?}")),
                 }
-                Ok(n)
             }
             _ => {
                 let key = mc_key(&k);
@@ -879,7 +889,8 @@ fn rate_limit(slug: &str, key: &str, op: &serde_json::Value) -> serde_json::Valu
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let slot = now / window;
-    let k = format!("{}:{key}:{window}:{slot}", group_key(slug, "_rate"));
+    // Not under the object-cache generation: "Clear cache" must not reset limits.
+    let k = format!("rate:{slug}:{key}:{window}:{slot}");
     let retry_after = (slot + 1) * window - now;
     match get().incr_ttl(&k, 1, window + 5) {
         Some(n) => json!({"allowed": n <= max, "count": n, "remaining": (max - n).max(0), "retry_after": if n > max { retry_after } else { 0 }}),

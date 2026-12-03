@@ -281,6 +281,12 @@ pub fn pair_tool_results(msgs: &[Value]) -> Vec<Value> {
         }
         let ids = call_ids(m);
         if ids.is_empty() {
+            // Calls saved without ids (some OpenAI-compatible servers): their results stay as
+            // they are, matched by position.
+            if m["calls"].as_array().is_some_and(|c| !c.is_empty()) && msgs.get(i).is_some_and(|n| n["role"] == "tool") {
+                out.push(msgs[i].clone());
+                i += 1;
+            }
             continue;
         }
         let given: Vec<Value> = if msgs.get(i).is_some_and(|n| n["role"] == "tool") {
@@ -557,7 +563,7 @@ fn openai(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
     for c in msg["tool_calls"].as_array().into_iter().flatten() {
         let args_s = c["function"]["arguments"].as_str().unwrap_or("{}");
         let args = serde_json::from_str::<Value>(args_s).unwrap_or_else(|_| json!({"_invalid_json": args_s}));
-        let id = c["id"].as_str().map(String::from).unwrap_or_else(call_id);
+        let id = c["id"].as_str().filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(call_id);
         calls.push(json!({"id": id, "name": c["function"]["name"], "args": args}));
     }
     Ok(Reply {
@@ -670,7 +676,7 @@ fn gemini(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
             }
         }
         if let Some(fc) = part.get("functionCall") {
-            calls.push(json!({"id": fc.get("id").and_then(|i| i.as_str()).map(String::from).unwrap_or_else(call_id), "name": fc["name"], "args": fc.get("args").cloned().unwrap_or(json!({}))}));
+            calls.push(json!({"id": fc.get("id").and_then(|i| i.as_str()).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(call_id), "name": fc["name"], "args": fc.get("args").cloned().unwrap_or(json!({}))}));
         }
     }
     if parts.is_empty() {

@@ -1,27 +1,24 @@
 ---
 name: api-builder
-description: REST APIs for mobile and outside apps: app sign-in, routes, ownership, validation, rate limits, caching, testing. Load before building an API.
+description: REST APIs for mobile and outside apps: app sign-in, routes, ownership, errors, rate limits, testing. Load before building an API.
 ---
 # API builder
+Security rules (permissions, validation, nonces): secure-plugins. Storage, caching, transactions: data-access. This adds what apps need.
 
 ## Sign-in: built in, never your own
-- Apps sign in at `POST /rp-json/rp/v1/token` (`{username, password}`; email works) and get `access_token` (1 hour), `refresh_token` (60 days, rotates on every use), `user`.
-- Every call: `Authorization: Bearer <access_token>`. 401 `rest_token_expired`: `POST /token/refresh` with `{refresh_token}`, keep the new pair. Sign out: `POST /token/revoke`. `GET /token/sessions`, `DELETE /token/sessions/<id>`: the user's devices.
-- HTTPS only. A password change signs out every app; a reused refresh token ends that session. Users see and end sessions on their profile (Signed-in apps).
-- Bearer requests run as that user: `currentUserCan`, `get_current_user_id` work as with cookies, and no nonce is needed. Never a login route, password check, token table or JWT library in a plugin. Sign-up, password reset: core routes or a plugin route that creates the user, then the app signs in.
-- Server-to-server (another backend, not a person): application passwords.
+- `POST /rp-json/rp/v1/token` `{username, password}` (email works; plus any field a second-factor plugin asks for, e.g. `code`) → `access_token` (1 h), `refresh_token` (60 days, new one on every use), `user`.
+- Calls: `Authorization: Bearer <access_token>`; runs as that user (`currentUserCan`, `get_current_user_id`), no nonce. 401 `rest_token_expired`: `POST /token/refresh` `{refresh_token}`, keep the new pair. Sign out: `POST /token/revoke`. Devices: `GET /token/sessions`, `DELETE /token/sessions/<id>`.
+- A second factor or sign-in policy: the `authenticate` filter (same as the login form); a refusal comes back as 401 `rest_authenticate_refused` with the plugin's message.
+- Never a login route, password check, token table or JWT library in a plugin. Server-to-server: application passwords.
 
 ## Routes
-- `<slug>/v1` namespace, nouns (`/orders`, `/orders/{id}`), GET reads, POST creates, PUT/PATCH changes, DELETE removes. New fields: add, never rename or remove; breaking change: `v2` beside `v1`.
-- `permission_callback` on every route: signed in, capability, then **ownership in the handler** (order 42 belongs to this user, else 404, not 403). Never trust a user id, role, price or total sent by the app: read the user from the session, prices and totals from your records.
-- Validate every argument (type, range, length, allowed values); unknown fields ignored. One error shape: `{code, message, data: {status}}` (`WP_Error`, `rp.response({code, message}, 400)`); 400 bad input, 401 signed out, 403 not allowed, 404 not found or not theirs, 409 conflict, 429 too many.
-- Lists: `page`/`per_page` (max 100) or a cursor, `X-WP-Total`; only the fields the app shows (no post content in lists).
-- Money and stock changes in a transaction; an `Idempotency-Key` header (stored per user, 24 h) on payments and orders so a retried request doesn't charge twice.
-
-## Fast and safe under load
-- Rate limit sensitive and costly routes per user or address before the work: `rp.rateLimit('otp:' + user, 5, 600)` (`rp_rate_limit`, `rate_limit`); not allowed: 429 with `Retry-After`.
-- Public reads: `rp.cache` with a TTL, flushed when the data changes; never per-user data under a shared key. Bulk work: scheduled jobs, not the request.
-- Live data (order status, chat, driver position): `realtime_status`, then `rp.realtime.publish` to a `private-` channel the app subscribes to; no polling loops.
+- `<slug>/v1` namespace, nouns (`/orders`, `/orders/{id}`); add fields, never rename or remove; breaking change: `v2` beside `v1`.
+- Ownership in the handler: another user's item answers 404. User, prices and totals from the session and your records, never from the request.
+- Errors: `{code, message, data: {status}}`; 400 input, 401 signed out, 403 not allowed, 404 missing or not theirs, 409 conflict, 429 limited.
+- Lists: `page`/`per_page` (max 100) or a cursor, a total; only fields the app shows.
+- Payments and orders: an `Idempotency-Key` header the plugin stores per user for 24 h, so a retried request doesn't charge twice.
+- Sensitive or costly routes (codes, sign-up, checkout): `rp.rateLimit('otp:' + user, 5, 600)` (`rp_rate_limit`, `rate_limit`) before the work; not allowed: 429 with `Retry-After`.
+- Live data (order status, chat, positions): `realtime_status`, then a `private-` channel; no polling loops.
 
 ## Test every route
-`call_route` each route as visitor, the target role and admin: signed-out 401, another user's item 404, bad input 400, limit 429, success shape. Fix, re-test, then document the routes (method, path, fields, errors) in AGENTS.md for the app developer.
+`call_route`: GET as visitor, the target role and admin (401 signed out, another user's item 404, success shape); writes to your plugin's routes as a visitor (400 bad input, 429 limit). Signed-in writes: list them for the owner to test. Document routes (method, path, fields, errors) in AGENTS.md.

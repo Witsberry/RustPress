@@ -79,7 +79,8 @@ pub fn handle(app: &App, rc: &RunCtx, req: &Value) -> Option<Value> {
             "protocolVersion": req.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "rustpress", "version": crate::app::VERSION},
-            "instructions": instructions(app, &rc.abilities)
+            // A RustPress chat's own CLI agent already has the rules in its system prompt.
+            "instructions": if rc.conversation.is_empty() { instructions(app, &rc.abilities) } else { format!("Tools for the RustPress site {}; your rules are in your system prompt.", app.home_url("/")) }
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools::definitions(app, &rc.abilities).into_iter().map(|t| json!({"name": t["name"], "description": t["description"], "inputSchema": t["schema"]})).collect::<Vec<_>>()})),

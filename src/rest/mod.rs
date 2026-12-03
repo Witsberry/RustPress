@@ -230,8 +230,11 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
         if !secure_enough(app, req) {
             return to_resp(err(401, "rest_https_required", "Access tokens need https. Serve the site over https (or use it from this computer)."));
         }
+        // Sign-in, refresh and sign-out work whatever access token an app still attaches.
+        let token_route = route.starts_with("/rp/v1/token") && !route.starts_with("/rp/v1/token/sessions");
         match crate::apptokens::verify(app, token) {
             Ok(uid) => c.user_id = uid,
+            Err(_) if token_route => {}
             Err("expired") => return to_resp(err(401, "rest_token_expired", "The access token has expired. Get a new one with the refresh token (POST /rp-json/rp/v1/token/refresh).")),
             Err(_) => return to_resp(err(401, "rest_invalid_token", "The access token is not valid. Sign in again.")),
         }

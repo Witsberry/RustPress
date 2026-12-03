@@ -27,6 +27,17 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
+/// One user's sessions are read, changed and saved under this lock, so a refresh, a sign-out and
+/// a last-used update never undo each other (striped by user id).
+fn lock(uid: i64) -> parking_lot::MutexGuard<'static, ()> {
+    static LOCKS: [parking_lot::Mutex<()>; 32] = [const { parking_lot::Mutex::new(()) }; 32];
+    LOCKS[uid.rem_euclid(32) as usize].lock()
+}
+
+fn valid_sid(sid: &str) -> bool {
+    sid.len() == 16 && sid.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 fn sessions(app: &App, uid: i64) -> Vec<Value> {
     serde_json::from_str::<Value>(&app.user_meta(uid, META)).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default()
 }
@@ -71,6 +82,7 @@ fn issue(app: &App, uid: i64, pass_hash: &str, device: &str, ip: &str) -> Value 
     let sid = util::random_token(16);
     let refresh = new_refresh(uid, &sid);
     let t = now();
+    let _g = lock(uid);
     let mut list = sessions(app, uid);
     list.retain(|s| s["expires"].as_i64().unwrap_or(0) > t);
     let device: String = device.trim().chars().take(80).collect();
@@ -95,17 +107,25 @@ pub fn verify(app: &App, token: &str) -> Result<i64, &'static str> {
     }
     let mut parts = payload.split('.');
     let (Some(uid), Some(sid), Some(exp)) = (parts.next().and_then(|v| v.parse::<i64>().ok()), parts.next(), parts.next().and_then(|v| v.parse::<i64>().ok())) else { return Err("malformed") };
+    if !valid_sid(sid) {
+        return Err("malformed");
+    }
     if exp <= now() {
         return Err("expired");
     }
     let user = app.get_user(uid).ok_or("invalid")?;
-    let mut list = sessions(app, uid);
     let mark = pw_mark(app, &user.pass);
-    let s = list.iter_mut().find(|s| s["id"] == sid && s["pw"] == mark.as_str()).ok_or("signed out")?;
-    // Remember use, at most every five minutes (not a write on every request).
-    if now() - s["last_used"].as_i64().unwrap_or(0) > 300 {
-        s["last_used"] = json!(now());
-        save(app, uid, &list);
+    let live = |s: &Value| s["id"] == sid && s["pw"] == mark.as_str();
+    let last = sessions(app, uid).iter().find(|s| live(s)).map(|s| s["last_used"].as_i64().unwrap_or(0)).ok_or("signed out")?;
+    // Remember use, at most every five minutes (not a write on every request); only last_used
+    // changes, on a fresh read under the lock.
+    if now() - last > 300 {
+        let _g = lock(uid);
+        let mut list = sessions(app, uid);
+        if let Some(s) = list.iter_mut().find(|s| live(s)) {
+            s["last_used"] = json!(now());
+            save(app, uid, &list);
+        }
     }
     Ok(uid)
 }
@@ -117,8 +137,9 @@ fn session_of(token: &str, prefix: &str) -> Option<(i64, String)> {
 
 fn refresh(app: &App, token: &str) -> Result<Value, (u16, &'static str, &'static str)> {
     let bad = (401, "rest_invalid_token", "The refresh token is not valid or has expired. Sign in again.");
-    let (uid, sid) = session_of(token, "rprt_").ok_or(bad)?;
+    let (uid, sid) = session_of(token, "rprt_").filter(|(_, sid)| valid_sid(sid)).ok_or(bad)?;
     let user = app.get_user(uid).ok_or(bad)?;
+    let _g = lock(uid);
     let mut list = sessions(app, uid);
     let i = list.iter().position(|s| s["id"] == sid.as_str()).ok_or(bad)?;
     let s = &list[i];
@@ -153,11 +174,15 @@ fn refresh(app: &App, token: &str) -> Result<Value, (u16, &'static str, &'static
 }
 
 fn revoke(app: &App, uid: i64, sid: &str) -> bool {
+    let _g = lock(uid);
     let mut list = sessions(app, uid);
     let before = list.len();
     list.retain(|s| s["id"] != sid);
+    if list.len() == before {
+        return false;
+    }
     save(app, uid, &list);
-    list.len() != before
+    true
 }
 
 /// The signed-in apps of a user, for the profile screen and the sessions route.
@@ -194,16 +219,34 @@ pub fn rest(app: &App, method: &str, rest_of_route: &str, params: &serde_json::M
             if let Some(wait) = crate::throttle::blocked("login", ip, login) {
                 return e(429, "too_many_attempts", &crate::throttle::wait_message(wait));
             }
-            match app.authenticate(login, &p("password")) {
+            // Second factors and sign-in policies (the login form's `authenticate` filter) apply
+            // here too; plugins get the other fields (a code), never the password.
+            // Err(None): wrong sign-in; Err(Some(message)): a plugin refused it.
+            let result = app.authenticate(login, &p("password")).map_err(|_| None).and_then(|user| {
+                if !app.hooks.has("authenticate") {
+                    return Ok(user);
+                }
+                let fields: serde_json::Map<String, Value> = params.iter().filter(|(k, _)| k.as_str() != "password").map(|(k, v)| (k.clone(), v.clone())).collect();
+                let v = crate::hooks::apply_filters(app, "authenticate", json!({"user": user.id, "login": user.login}), &[Value::Object(fields)]);
+                match v["error"].as_str().filter(|e| !e.is_empty()) {
+                    Some(msg) => Err(Some(msg.to_string())),
+                    None => Ok(user),
+                }
+            });
+            match result {
                 Ok(user) => {
                     crate::throttle::succeeded("login", ip, login);
                     let out = issue(app, user.id, &app.get_user(user.id).map(|u| u.pass).unwrap_or(user.pass), &p("device"), ip);
                     crate::hooks::do_action(app, "rp_app_signed_in", &[json!(user.id), json!(p("device"))]);
                     (200, out)
                 }
-                Err(_) => {
+                Err(refused) => {
                     crate::throttle::failed("login", ip, login);
-                    e(401, "invalid_credentials", "The username, email address or password is incorrect.")
+                    match refused {
+                        // Second factor needed, policy: the plugin's words, so the app can ask.
+                        Some(msg) => e(401, "rest_authenticate_refused", &msg),
+                        None => e(401, "invalid_credentials", "The username, email address or password is incorrect."),
+                    }
                 }
             }
         }

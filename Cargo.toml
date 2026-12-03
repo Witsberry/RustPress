@@ -78,5 +78,63 @@ lto = "fat"
 codegen-units = 1
 strip = true
 
+# Libraries off the request path (compiling plugins to machine code, drawing SVG icons,
+# checking plugin SQL, mail, imports, zips) built for size: a smaller download and less
+# memory, with pages, the REST API, the database and running plugins still built for speed.
+[profile.dist.package.cranelift-assembler-x64]
+opt-level = "s"
+[profile.dist.package.cranelift-bforest]
+opt-level = "s"
+[profile.dist.package.cranelift-codegen]
+opt-level = "s"
+[profile.dist.package.cranelift-frontend]
+opt-level = "s"
+[profile.dist.package.cranelift-entity]
+opt-level = "s"
+[profile.dist.package.regalloc2]
+opt-level = "s"
+[profile.dist.package.wasmparser]
+opt-level = "s"
+[profile.dist.package.wast]
+opt-level = "s"
+[profile.dist.package.wat]
+opt-level = "s"
+[profile.dist.package.wasmtime-internal-cranelift]
+opt-level = "s"
+[profile.dist.package.wasmtime-environ]
+opt-level = "s"
+[profile.dist.package.resvg]
+opt-level = "s"
+[profile.dist.package.usvg]
+opt-level = "s"
+[profile.dist.package.tiny-skia]
+opt-level = "s"
+[profile.dist.package.tiny-skia-path]
+opt-level = "s"
+[profile.dist.package.rustybuzz]
+opt-level = "s"
+[profile.dist.package.ttf-parser]
+opt-level = "s"
+[profile.dist.package.fontdb]
+opt-level = "s"
+[profile.dist.package.kurbo]
+opt-level = "s"
+[profile.dist.package.svgtypes]
+opt-level = "s"
+[profile.dist.package.simplecss]
+opt-level = "s"
+[profile.dist.package.roxmltree]
+opt-level = "s"
+[profile.dist.package.sqlparser]
+opt-level = "s"
+[profile.dist.package.lettre]
+opt-level = "s"
+[profile.dist.package.htmd]
+opt-level = "s"
+[profile.dist.package.quick-xml]
+opt-level = "s"
+[profile.dist.package.zip]
+opt-level = "s"
+
 [dev-dependencies]
 proptest = "1"

@@ -1,5 +1,14 @@
 ## What's new in 0.1.18
 
+**Security fix: update soon.** The password form of protected posts could be misused to
+create signatures the site trusts elsewhere. Signatures are now separated by purpose. Visitors
+re-enter post passwords once.
+
+**Faster APIs.** API clients signed in with an application password were held back by a
+deliberately slow password check on every request: 75 → 4,800 requests a second. SQLite
+queries are parsed once per connection instead of every time, and no longer share one global
+lock: REST reads about 40% faster under load.
+
 **Backends for mobile apps, no middleware server.** Apps sign in at `/rp-json/rp/v1/token` and
 call the REST API, including plugin routes, with `Authorization: Bearer`. Short-lived access
 tokens, rotating refresh tokens with reuse detection, the login form's guessing limits; a
