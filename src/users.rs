@@ -387,6 +387,9 @@ impl App {
                 v
             }
             ("upload_files", _) => vec!["upload_files".into()],
+            // As in WordPress: the config switches win over every role.
+            ("unfiltered_html", _) if self.cfg.disallow_unfiltered_html => vec!["do_not_allow".into()],
+            ("edit_files" | "edit_plugins" | "edit_themes", _) if self.cfg.disallow_file_edit || self.cfg.disallow_file_mods => vec!["do_not_allow".into()],
             ("manage_terms" | "edit_terms" | "delete_terms" | "assign_terms", _) => vec![if cap == "assign_terms" { "edit_posts" } else { "manage_categories" }.into()],
             _ => vec![cap.to_string()],
         }
@@ -533,6 +536,22 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn config_switches_beat_every_role() {
+        let app = crate::testsite::site_with("caps-switches", |c| {
+            c.disallow_unfiltered_html = true;
+            c.disallow_file_edit = true;
+        });
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        assert!(app.user_can(admin, "manage_options", None));
+        for cap in ["unfiltered_html", "edit_files", "edit_plugins", "edit_themes"] {
+            assert!(!app.user_can(admin, cap, None), "{cap}");
+        }
+        let plain = crate::testsite::site("caps-plain");
+        let admin = plain.get_user_by("login", "admin").unwrap().id;
+        assert!(plain.user_can(admin, "unfiltered_html", None) && plain.user_can(admin, "edit_plugins", None));
+    }
+
     #[test]
     fn password_roundtrip() {
         let h = hash_password("correct horse");

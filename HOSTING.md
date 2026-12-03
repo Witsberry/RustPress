@@ -820,7 +820,10 @@ PostgreSQL database with different `table_prefix` values.
   user, run RustPress as that user (suEXEC, PHP-FPM pool user, the Node.js app's account).
 * On production, consider `disallow_file_edit = true` (no code editing from the admin) and, once
   the site is set up, `disallow_file_mods = true` (no installing plugins, themes or updates from
-  the admin; `rp update` still works).
+  the admin; `rp update` still works). If nobody needs to paste scripts or embeds into posts,
+  `disallow_unfiltered_html = true` limits what a stolen admin or editor session can plant.
+* Releases come with a software bill of materials (`rustpress-sbom.cdx.json`, every crate and
+  licence) and signed build provenance: `gh attestation verify FILE -R Witsberry/RustPress`.
 * Plugins: `js` and `wasm` plugins run sandboxed inside RustPress everywhere. PHP, Python and Node
   plugins run as programs, contained by the OS sandbox on Linux 5.13+: only their own folders
   (no `rp-config.toml`, other plugins or home folders), no network except RustPress's API (Linux
@@ -849,6 +852,7 @@ PostgreSQL database with different `table_prefix` values.
 | `secret_key` | random | signs logins and encrypts stored keys. Changing it logs everyone out |
 | `disallow_file_mods` | `false` | turn off installing and removing themes and plugins |
 | `disallow_file_edit` | `false` | turn off the theme and plugin file editors |
+| `disallow_unfiltered_html` | `false` | nobody may post raw HTML (scripts, iframes, forms), administrators included: everyone's content is filtered like an author's |
 | `safe_mode` | `false` | run without plugins, on the default theme |
 | `plugin_timeout_secs` | `10` | how long a plugin call may take |
 | `php_binary` | found on PATH | PHP program for PHP plugins |

@@ -4,11 +4,17 @@
 use crate::app::AppRef;
 
 pub fn site(tag: &str) -> AppRef {
+    site_with(tag, |_| {})
+}
+
+/// The same, with config switches changed before the site starts.
+pub fn site_with(tag: &str, change: impl FnOnce(&mut crate::config::Config)) -> AppRef {
     let root = std::env::temp_dir().join(format!("rp-test-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let mut cfg = crate::config::Config::load_or_create(&root).unwrap();
     cfg.database_url = "sqlite://rp-content/database.sqlite".into();
+    change(&mut cfg);
     let app = crate::app::App::new(cfg).unwrap();
     crate::install::install(
         &app,

@@ -32,6 +32,11 @@ pub struct Config {
     /// Turn off the theme and plugin file editors in the admin (DISALLOW_FILE_EDIT).
     #[serde(default)]
     pub disallow_file_edit: bool,
+    /// Nobody may post raw HTML (scripts, iframes, forms): administrators' and editors' content
+    /// is filtered like an author's (DISALLOW_UNFILTERED_HTML). Limits what a stolen admin or
+    /// editor session can plant in the site.
+    #[serde(default)]
+    pub disallow_unfiltered_html: bool,
     /// Run without plugins and with the default theme (recovering from a broken plugin or theme).
     #[serde(default)]
     pub safe_mode: bool,
@@ -150,6 +155,7 @@ impl Config {
                 disallow_file_mods: false,
                 safe_mode: false,
                 disallow_file_edit: false,
+                disallow_unfiltered_html: false,
                 plugin_timeout_secs: default_plugin_timeout(),
                 queue_workers: default_queue_workers(),
                 background_cron: true,

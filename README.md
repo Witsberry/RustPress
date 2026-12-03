@@ -649,6 +649,9 @@ programs while compiling. Without the sandbox, nothing is built.
   › App), and plugins can't register service workers.
 * Not planned for now: multisite, XML-RPC, pingbacks/trackbacks, and running unmodified PHP
   plugins that rely on WordPress internals beyond the SDK's functions (WooCommerce, Elementor…).
+* Refused by design, unlike WordPress: uploaded files running as scripts on the site's address
+  (they're served sandboxed), plugins reading other plugins' settings or hooks that decide
+  capabilities without declaring the permission, and agents changing the site without approval.
 
 ## Layout
 
