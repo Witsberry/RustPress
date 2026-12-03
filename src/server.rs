@@ -579,6 +579,7 @@ async fn serve_unix(app: AppRef, router: axum::Router, path: &std::path::Path) -
                     return;
                 }
             }
+            crate::realtime::close_all();
             eprintln!("Stopping…");
             shutdown_app.plugins.stop_all();
         })
@@ -632,6 +633,7 @@ async fn prepare_handover(app: &AppRef, raw_fd: i32) -> Option<i32> {
         return None;
     }
     crate::update::set_switch_wait(&app.cfg.root, "switching now");
+    crate::realtime::close_all();
     eprintln!("Handing over to the new version…");
     let a = app.clone();
     std::thread::spawn(move || {
@@ -766,6 +768,7 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
                 }
             }
             let _ = handover;
+            crate::realtime::close_all();
             eprintln!("Stopping…");
             shutdown_app.plugins.stop_all();
         })

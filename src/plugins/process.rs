@@ -472,7 +472,7 @@ impl StdioPlugin {
 
     /// One call as a new PHP, talking over its pipes (host calls included).
     fn call_php_once(&self, app: &crate::app::App, request: &str, token: &str, api_base: &str) -> Result<String, String> {
-        let mut child = self.php_command(&self.command, false, token, api_base).spawn().map_err(|e| format!("could not start `{}`: {e}", self.command.join(" ")))?;
+        let mut child = self.php_command(&self.command, false, token, api_base).spawn().map_err(|e| start_error(&self.command, &self.info.dir, self.sandbox.is_some(), e))?;
         let mut stdin = child.stdin.take().ok_or("no stdin")?;
         let lines = line_reader(child.stdout.take().ok_or("no stdout")?);
         let tail = std::sync::Arc::new(Mutex::new(String::new()));
@@ -513,7 +513,7 @@ impl StdioPlugin {
             super::sandbox::attach(&mut cmd, p);
         }
         cmd.env("WP_RS_TOKEN", token).env("WP_RS_API", api_base).env("WP_RS_MODE", "stdio").env("RP_TOKEN", token).env("RP_API", api_base).env("RP_MODE", "stdio");
-        let mut child = cmd.spawn().map_err(|e| format!("could not start `{}`: {e}", self.command.join(" ")))?;
+        let mut child = cmd.spawn().map_err(|e| start_error(&self.command, &self.info.dir, self.sandbox.is_some(), e))?;
         let mut stdin = child.stdin.take().unwrap();
         let req = request.as_bytes().to_vec();
         let writer = std::thread::spawn(move || {
@@ -665,6 +665,51 @@ fn node_service(args: &[String]) -> bool {
     args.first().is_some_and(|a| a == "node" || a.ends_with("/node") || a.ends_with("node.exe"))
 }
 
+/// Why a plugin program couldn't start. "Permission denied" alone could be the plugin's folder,
+/// the program file, the host's rules or the plugin sandbox: find out which.
+fn start_error(args: &[String], dir: &Path, sandboxed: bool, e: std::io::Error) -> String {
+    let base = format!("could not start `{}`: {e}", args.join(" "));
+    if e.kind() != std::io::ErrorKind::PermissionDenied {
+        return base;
+    }
+    let why = why_denied(args.first().map(String::as_str).unwrap_or(""), dir, sandboxed);
+    crate::logs::error("plugins", &format!("{base}. {why}"));
+    format!("{base}. {why}")
+}
+
+#[cfg(unix)]
+fn why_denied(program: &str, dir: &Path, sandboxed: bool) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let runnable = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::X_OK) } == 0);
+    if !runnable(dir) {
+        return format!("This account can't open the plugin's folder {} (check its permissions).", dir.display());
+    }
+    let prog = Path::new(program);
+    if prog.is_absolute() && !runnable(prog) {
+        return format!("This account may not run {program} (its file permissions or the host's rules).");
+    }
+    if !sandboxed {
+        return "The host refused to start it (a hosting restriction on running programs).".into();
+    }
+    // Start the system program alone, outside the sandbox, to tell the two apart: never a file
+    // of the plugin's or anything else inside the site (that would run plugin code unsandboxed).
+    let site: Vec<PathBuf> = crate::ai::app_ref().map(|a| vec![a.cfg.root.clone(), a.cfg.content_path()]).unwrap_or_default();
+    let real = std::fs::canonicalize(prog).unwrap_or(prog.to_path_buf());
+    let outside = prog.is_absolute() && !real.starts_with(dir) && !site.iter().any(|s| real.starts_with(std::fs::canonicalize(s).unwrap_or(s.clone())));
+    if !outside {
+        return "The plugin sandbox may have refused it (see Tools › Site Health › This host).".into();
+    }
+    match Command::new(prog).arg("--version").current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+        Ok(_) => format!("{program} starts outside the plugin sandbox, so the sandbox (Landlock file rules or the plugin's cgroup) refused it on this host. Please report it with Tools › Site Health › This host."),
+        Err(e) => format!("The host refuses to start {program} at all ({e}), so plugin services using it can't run here."),
+    }
+}
+
+#[cfg(not(unix))]
+fn why_denied(_program: &str, _dir: &Path, _sandboxed: bool) -> String {
+    "Check that the program exists and this account may run it.".into()
+}
+
 impl HttpPlugin {
     pub fn start(info: &PluginInfo, sdk: &Path, timeout: u64) -> Result<HttpPlugin, String> {
         let timeout = Duration::from_secs(timeout.max(1));
@@ -764,8 +809,9 @@ impl HttpPlugin {
         if let Some(p) = &sandbox {
             super::sandbox::attach(&mut cmd, p);
         }
+        let boxed = sandbox.is_some();
         *self.sandbox.lock() = sandbox;
-        let mut child = cmd.spawn().map_err(|e| format!("could not start `{}`: {e}", args.join(" ")))?;
+        let mut child = cmd.spawn().map_err(|e| start_error(&args, dir, boxed, e))?;
         *link.stdin.lock() = child.stdin.take();
         link.read(child.stdout.take().ok_or("no stdout")?, slug.clone());
         if let Some(err) = child.stderr.take() {
@@ -807,8 +853,9 @@ impl HttpPlugin {
         if let Some(p) = &sandbox {
             super::sandbox::attach(&mut cmd, p);
         }
+        let boxed = sandbox.is_some();
         *self.sandbox.lock() = sandbox;
-        let mut child = cmd.spawn().map_err(|e| format!("could not start `{}`: {e}", args.join(" ")))?;
+        let mut child = cmd.spawn().map_err(|e| start_error(&args, dir, boxed, e))?;
         // Keep the last lines the service printed, to explain a failed start.
         let tail = std::sync::Arc::new(Mutex::new(String::new()));
         if let Some(mut err) = child.stderr.take() {

@@ -55,6 +55,15 @@ struct Hub {
 
 static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Default::default);
 static NEXT: AtomicU64 = AtomicU64::new(1);
+/// Set when the server stops or hands over to a new version: open sockets close (graceful
+/// shutdown waits for every connection, and a socket never ends by itself).
+static CLOSING: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tokio::sync::watch::channel(false).0);
+
+/// Close every open socket with Pusher's "reconnect" code (4200): clients come back to the
+/// new process once it listens.
+pub fn close_all() {
+    CLOSING.send_replace(true);
+}
 
 fn key_of(app_key: &str, channel: &str) -> String {
     format!("{app_key}\u{0}{channel}")
@@ -364,8 +373,14 @@ async fn run(app: AppRef, a: RtApp, mut socket: WebSocket) {
     let idle = std::time::Duration::from_secs(ACTIVITY_TIMEOUT + 30);
     let mut window = std::time::Instant::now();
     let mut subscribes: u32 = 0;
+    let mut closing = CLOSING.subscribe();
     loop {
+        if *closing.borrow_and_update() {
+            let _ = socket.send(Message::Close(Some(axum::extract::ws::CloseFrame { code: 4200, reason: "Server restarting".into() }))).await;
+            break;
+        }
         tokio::select! {
+            _ = closing.changed() => continue,
             m = tokio::time::timeout(idle, socket.recv()) => {
                 let Ok(Some(Ok(m))) = m else { break };
                 match m {

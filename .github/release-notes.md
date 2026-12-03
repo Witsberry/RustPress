@@ -13,6 +13,14 @@ videos seek and big downloads resume.
 - **Files can't be lost in a reorganization.** New `move_file` moves or renames a file with its
   exact content, and deleted files are kept so `restore_file` can bring them back.
 
+**Updates and plugins**
+- **Updating from the admin no longer hangs.** An open admin tab kept the old version waiting
+  for up to 30 seconds while new requests queued, so the page looked stuck until a reload.
+  Live connections now close at once and reconnect to the new version.
+- **A plugin that can't start says why.** "Permission denied" now names the cause: the plugin's
+  folder, the program file, the host's rules, or the plugin sandbox.
+- Dependencies updated: wasmtime 51, tower-http 0.7, tokio-postgres-rustls 0.14.
+
 **Signing in, tightened**
 - **Another site can't sign you in.** The login form refuses posts from other sites, which
   blocks login CSRF (being signed into an attacker's account without noticing).
