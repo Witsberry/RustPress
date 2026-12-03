@@ -17,6 +17,13 @@ A WordPress-compatible CMS in one Rust binary: axum 0.8, SQLite (rusqlite, bundl
 - Writing style for docs, skills, prompts, release notes, UI text: plain everyday words, short sentences, no jargon where a plain word works, no marketing.
 - Performance claims are measured (release `dist` build, before and after, req/s and p50/p99, memory, binary size). Profile with valgrind/callgrind (`perf` is not available here).
 
+## Team (`.claude/agents/`; other tools: read the file as the role's instructions)
+- `core-product-owner`: before a feature. Worth it? Smallest version, acceptance criteria.
+- Build it (main session), with tests.
+- Then in parallel: `core-qa` (bugs, tests, WordPress and database compatibility), `core-security-reviewer` (only the boundaries touched), `core-performance` (hot paths, measured).
+- Fix what they confirm, then `core-docs-keeper` (release notes, docs, skills, ledger), then commit.
+- Small fixes: skip the product owner; run the reviewers that match what changed.
+
 ## Layout
 - `src/`: core. `server.rs` (axum, handover), `cgi.rs`, `auth.rs`, `login.rs`, `apptokens.rs`, `csrf.rs`, `rest/`, `frontend.rs`, `db.rs`, `cache.rs`, `update.rs`, `realtime.rs`, `redirects.rs`.
 - `src/ai/`: agents (`agent.rs` loop and prompt, `tools.rs` registry shared with MCP, `site_tools.rs`, `workspace.rs`, `changes.rs` approvals, `skills.rs`, `memory.rs`, `mcp.rs`, `connections.rs`, `browser*.rs`).
