@@ -371,6 +371,25 @@ pub fn filter_content_images(app: &App, html: &str) -> String {
 }
 
 /// Serve a file from rp-content/uploads or a theme folder (what the web server does ).
+/// A regular file under `root` with its metadata, opened without following a link anywhere on
+/// the way (and without blocking on a FIFO).
+fn open_static(root: &std::path::Path, rel: &str) -> Option<(std::fs::Metadata, Vec<u8>)> {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut f = crate::plugins::files::at::open_file_under(root, rel).ok()?;
+        let meta = f.metadata().ok()?;
+        let mut data = Vec::with_capacity(meta.len() as usize);
+        f.read_to_end(&mut data).ok()?;
+        Some((meta, data))
+    }
+    #[cfg(not(unix))]
+    {
+        let data = crate::archive::read_listed(root, rel).ok()?;
+        Some((std::fs::metadata(root.join(rel)).ok()?, data))
+    }
+}
+
 pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     let rel = path.strip_prefix("/rp-content/").or_else(|| path.strip_prefix("/wp-content/"))?;
     if rel.contains("..") || rel.contains('\0') {
@@ -443,11 +462,9 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     if ["php", "toml", "sqlite", "db", "json", "wat", "wasm", "py", "rb", "sh", "js"].contains(&ext.as_str()) && !rel.starts_with("uploads/") && !(ext == "js" && (rel.starts_with("themes/") || workspace || plugin_file)) {
         return None;
     }
-    if !file.is_file() {
-        return None;
-    }
-    let meta = std::fs::metadata(&file).ok()?;
-    let data = std::fs::read(&file).ok()?;
+    // Never through a link: a link planted in uploads or a theme could point at any file the
+    // server can read. Each folder is opened from the content folder down.
+    let (meta, data) = open_static(&std::fs::canonicalize(app.cfg.content_path()).ok()?, rel)?;
     // Theme and plugin stylesheets go out minified (uploads are served as they are).
     let data = if ext == "css" && !rel.starts_with("uploads/") && app.opt("rp_minify") != "0" { crate::minify::css_file(&file, data) } else { data };
     let mime = mime_guess::from_path(&file).first_or_octet_stream().to_string();
@@ -546,4 +563,30 @@ pub fn unattached_public(app: &App, p: &crate::posts::Post) -> bool {
         return true;
     }
     !app.db.col_i64("SELECT p.ID FROM {postmeta} m JOIN {posts} p ON p.ID = m.post_id WHERE m.meta_key = '_thumbnail_id' AND m.meta_value = ? AND p.post_status = 'publish' LIMIT 1", &[p.id.to_string().into()]).is_empty()
+}
+
+#[cfg(all(test, unix))]
+mod link_tests {
+    /// A link planted in uploads or a theme never serves what it points at.
+    #[test]
+    fn static_files_never_follow_links() {
+        let app = crate::testsite::site("static-links");
+        let content = app.cfg.content_path();
+        let outside = std::env::temp_dir().join(format!("rp-static-outside-{}", std::process::id()));
+        std::fs::create_dir_all(outside.join("dir")).unwrap();
+        std::fs::write(outside.join("secret.png"), "private").unwrap();
+        std::fs::write(outside.join("dir/secret.png"), "private").unwrap();
+        std::fs::create_dir_all(content.join("uploads/2024")).unwrap();
+        std::fs::write(content.join("uploads/2024/real.png"), "real").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.png"), content.join("uploads/2024/link.png")).unwrap();
+        std::os::unix::fs::symlink(outside.join("dir"), content.join("uploads/linked")).unwrap();
+        let theme = content.join("themes").join(crate::themes::DEFAULT_THEME);
+        std::fs::create_dir_all(&theme).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.png"), theme.join("logo-link.png")).unwrap();
+        assert_eq!(super::serve_static(&app, "/rp-content/uploads/2024/real.png").expect("a real file").body, b"real".to_vec());
+        assert!(super::serve_static(&app, "/rp-content/uploads/2024/link.png").is_none());
+        assert!(super::serve_static(&app, "/wp-content/uploads/linked/secret.png").is_none());
+        assert!(super::serve_static(&app, &format!("/rp-content/themes/{}/logo-link.png", crate::themes::DEFAULT_THEME)).is_none());
+        let _ = std::fs::remove_dir_all(&outside);
+    }
 }
