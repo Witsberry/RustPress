@@ -43,9 +43,11 @@ fn wordpress_site(tag: &str) -> crate::app::AppRef {
     app.set_post_meta(landing, "_elementor_data", r##"[{"id":"a1","elType":"section","settings":{"background_color":"#123456"},"elements":[{"id":"b1","elType":"widget","widgetType":"html","settings":{"html":"<script>steal()</script>"}},{"id":"b2","elType":"widget","widgetType":"heading","settings":{"title":"Welcome home"}}]}]"##);
     app.save_post(PostInput { post_type: Some("page".into()), title: Some("Contact".into()), status: Some("publish".into()), content: Some("Write to us: [my_form id=\"3\"] and [gallery ids=\"1,2\"]".into()), ..Default::default() }).unwrap();
     let table = format!("{}my_forms_entries", app.db.prefix);
-    app.db.batch(&format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY, body TEXT)")).unwrap();
+    app.db.batch(&format!("CREATE TABLE {table} (id BIGINT PRIMARY KEY, body TEXT)")).unwrap();
     for i in 0..3 {
-        app.db.execute(&format!("INSERT INTO {table} (body) VALUES (?)"), &params![format!("entry {i}")]).unwrap();
+        // BIGINT and the id given: the same on every database (only SQLite numbers rows by itself,
+        // and PostgreSQL binds integers as BIGINT).
+        app.db.execute(&format!("INSERT INTO {table} (id, body) VALUES (?, ?)"), &params![i as i64 + 1, format!("entry {i}")]).unwrap();
     }
     crate::themes::forget_list();
     app
