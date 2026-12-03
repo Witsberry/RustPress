@@ -4,6 +4,8 @@
 
 **Faster cached pages.** The page cache keeps a gzip and a brotli copy of each text page from 1 KB to 2 MB, each made the first time a visitor asks for it, so a cached page is no longer compressed again for every visitor. Visitors get the copy their browser asks for (`Accept-Encoding`, with q-values), with `Vary: Accept-Encoding`. The copies count toward the 64 MB limit; bigger pages, such as large sitemaps, are kept as they are. On plain CGI, where nothing stays in memory, responses are gzipped as before. When many visitors ask for the same page while it isn't cached yet, it is rendered once and the others wait for it (up to 4 seconds); a page that can't be shared, or a render that fails, lets each of them render their own. Cached pages are now kept apart by http and https, and HTTP/2 requests use the right host.
 
+**A hardened systemd service.** HOSTING.md has a second service file with systemd's protections (read-only system, private /tmp, no new privileges, limited address families, no capabilities) that keeps self-update, uploads, the bubblewrap sandboxes and per-plugin cgroup limits working, and says which settings would break them.
+
 ## What's new in 0.1.19
 
 **New license: AGPL-3.0-only with a plugin and theme exception.** RustPress itself, and changed versions of it offered over a network, stay open under the GNU AGPL v3. Plugins and themes that use RustPress's plugin protocol, hooks, REST/MCP, templates and SDKs may use any license, including proprietary (see `LICENSE-EXCEPTION.md`). A commercial license from Witsberry is available for modifying RustPress and offering it as a service without publishing the changes. Earlier releases remain available under GPL-2.0-or-later.

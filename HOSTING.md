@@ -187,6 +187,67 @@ sudo systemctl reload rustpress        # restart without downtime, e.g. after ed
 Scheduled posts, email, cron events and plugins' background jobs (with retries) run inside the
 server; you don't need a cron job. See README › "Scheduled tasks and background jobs".
 
+### A hardened service (optional)
+
+The same service with systemd's own protections: the program can write only the site folder and
+its own folder, sees no other home folders, and can't gain privileges. Use it instead of the unit
+above when the paths match yours (`/srv/mysite`, `/opt/rustpress`).
+
+```ini
+[Unit]
+Description=RustPress (hardened)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=rustpress
+WorkingDirectory=/srv/mysite
+ExecStart=/opt/rustpress/rp serve --root /srv/mysite --listen 127.0.0.1:8080
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=on-failure
+Delegate=yes
+
+# The whole system read-only, except these two folders.
+ProtectSystem=strict
+# The site: database, uploads, plugins, themes, logs, cache.
+ReadWritePaths=/srv/mysite
+# The program's folder: `rp update` puts the new program and rp.previous here.
+ReadWritePaths=/opt/rustpress
+PrivateTmp=yes
+# A site under /home: use `ProtectHome=tmpfs` and `BindPaths=/home/you/mysite` instead.
+ProtectHome=yes
+NoNewPrivileges=yes
+ProtectKernelModules=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+# AF_NETLINK: bubblewrap sets up the sandbox's own network with it.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# No capabilities: a port under 1024 needs CAP_NET_BIND_SERVICE here and in AmbientCapabilities=.
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
+```
+
+What breaks if you change it:
+
+- **Self-update**: without `ReadWritePaths=` for the program's folder, `rp update` and
+  Dashboard › Updates fail with "read-only file system" (`sudo rp update` from the shell still works).
+- **Plugin and Tailwind sandboxes**: bubblewrap (the Tailwind CLI, building Rust plugins) needs
+  unprivileged user namespaces and an untouched `/proc`. Don't add `RestrictNamespaces=`,
+  `PrivateUsers=`, `ProtectKernelTunables=` or `ProtectKernelLogs=` (the last two cover parts
+  of `/proc`, and bubblewrap then can't mount its own: Tailwind runs with only RustPress's
+  check, and plugin builds are refused), and don't remove `AF_NETLINK`. Plugin
+  programs themselves are sandboxed with Landlock and seccomp, which none of these affect.
+- **Uploads**: the media library, plugin and theme installs, backups and the database all live
+  in the site folder; without `ReadWritePaths=/srv/mysite` every save fails.
+- **cgroup limits**: `Delegate=yes` gives each plugin program hard CPU, memory and process
+  limits. `ProtectControlGroups=yes` makes `/sys/fs/cgroup` read-only and turns them off (Site
+  Health says so); on systemd 257 or later, `ProtectControlGroups=private` keeps them.
+
+Check the file with `sudo systemd-analyze verify /etc/systemd/system/rustpress.service`, and see
+what is still open with `systemd-analyze security rustpress`.
+
 ### HTTPS with Caddy (easiest)
 
 [Caddy](https://caddyserver.com/docs/install) gets and renews certificates by itself. Point your
@@ -883,6 +944,8 @@ PostgreSQL database with different `table_prefix` values.
 
 * Serve the site over HTTPS (Caddy or certbot) and keep RustPress on `127.0.0.1`.
 * Run it as its own user (`rustpress`), never as root.
+* On a server with systemd, the hardened service in section 4 limits what the process can
+  touch even if something in it goes wrong.
 * RustPress keeps its secrets to its own account: `rp-config.toml`, the SQLite database and
   backups are created readable by the owner only (600), and `rp-content/logs`, `ai`,
   `ai-workspace` and `cache` folders likewise (700); it resets these on start. If your web server
