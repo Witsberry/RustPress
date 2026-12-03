@@ -552,6 +552,14 @@ pub fn check_project(app: &App, project: &str) -> Result<Report, String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn unclosed_template_tags_are_linear() {
+        let text = "{{ x ".repeat(80_000);
+        let t = std::time::Instant::now();
+        let _ = super::entities("templates/index.html", "html", &text);
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+
+    #[test]
     fn ui_rules() {
         assert_eq!(super::ui_rules("a.js", "js", "wp.addMenuPage('s','S',cb,{topLevel:true, icon:'nope-nope'})").len(), 1);
         assert!(super::ui_rules("a.js", "js", "wp.addMenuPage('s','S',cb,{topLevel:true, icon:'shopping-cart'})").is_empty());
