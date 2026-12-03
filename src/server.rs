@@ -324,6 +324,12 @@ fn client_ip(app: &AppRef, headers: &axum::http::HeaderMap, addr: SocketAddr) ->
     peer
 }
 
+/// `GET /rp-ws/client.js`: the browser client for the realtime server (no outside script).
+async fn rt_client() -> Response {
+    use axum::response::IntoResponse;
+    ([(axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8"), (axum::http::header::CACHE_CONTROL, "public, max-age=3600")], include_str!("realtime-client.js")).into_response()
+}
+
 /// `GET /rp-ws/app/<key>`: a realtime WebSocket (realtime.rs).
 async fn ws_route(State(app): State<AppRef>, axum::extract::Path(key): axum::extract::Path<String>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: axum::http::HeaderMap, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
     let origin = headers.get("origin").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
@@ -703,6 +709,7 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
     // images or archives).
     let router = axum::Router::new()
         .route("/rp-ws/app/{key}", axum::routing::get(ws_route))
+        .route("/rp-ws/client.js", axum::routing::get(rt_client))
         .route("/rp-ws/apps/{id}/events", axum::routing::post(rt_publish_route))
         // Pusher server libraries without a path option post here; only for a realtime app's id,
         // anything else is the site as usual.

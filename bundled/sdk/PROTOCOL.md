@@ -483,7 +483,8 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   `{"op": "realtime_publish", "app": "<app id or empty for the first>", "channel": "<slug>-orders",
   "event": "created", "data": {…}}` → `{"ok": true, "app", "key"}`. Only the plugin's own channels:
   `<slug>-…`, `private-<slug>-…`, `presence-<slug>-…`. 10 KB a message. Browsers subscribe with
-  `pusher-js` (`wsPath: '/rp-ws'`, the app's key). Private and presence channels need a signature
+  the site's own client, `/rp-ws/client.js` (`RPRealtime(key).subscribe(channel, (event, data) => …)`,
+  reconnects by itself), or with `pusher-js` (`wsPath: '/rp-ws'`, the app's key). Private and presence channels need a signature
   from the app secret; signed-in users can get one from
   `POST /rp-json/rp/v1/realtime/auth?app=<key>` (`socket_id`, `channel_name`) when the
   `realtime_authorize` filter `(false, app_id, channel, user_id)` returns true. SDKs:
