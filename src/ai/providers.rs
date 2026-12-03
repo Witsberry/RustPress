@@ -227,6 +227,8 @@ impl Accum {
 /// One model turn: system prompt, history, tool definitions (`{name, description, schema}`).
 /// `on_text` receives the reply text as it streams in.
 pub fn chat(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Value], tools: &[Value], on_text: &mut dyn FnMut(&str, bool)) -> Result<Reply, String> {
+    let paired = pair_tool_results(msgs);
+    let msgs = &paired[..];
     // Providers without their own web search keep only the web tools the core can run.
     let core_web: Vec<Value> = tools.iter().filter(|t| t["web"] != true || t["available_without_native"] == true).map(|t| {
         let mut t = t.clone();
@@ -243,6 +245,61 @@ pub fn chat(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Value
         k if crate::ai::is_cli(k) => Err("Command-line agents run through their own loop.".into()),
         other => Err(format!("Unknown provider kind “{other}”.")),
     }
+}
+
+/// The tool calls an assistant message made (its own list, plus Claude's raw blocks).
+fn call_ids(m: &Value) -> Vec<(String, String)> {
+    let mut ids: Vec<(String, String)> = Vec::new();
+    let blocks = if m["raw"]["kind"] == "anthropic" { m["raw"]["content"].as_array().cloned().unwrap_or_default().into_iter().filter(|b| b["type"] == "tool_use").collect() } else { Vec::new() };
+    for c in m["calls"].as_array().into_iter().flatten().chain(blocks.iter()) {
+        if let Some(id) = c["id"].as_str().filter(|i| !i.is_empty()) {
+            if !ids.iter().any(|(i, _)| i == id) {
+                ids.push((id.to_string(), c["name"].as_str().unwrap_or("").to_string()));
+            }
+        }
+    }
+    ids
+}
+
+/// Every provider wants each tool call answered in the very next message. A run cut off
+/// between the two (the server restarted, a tool crashed) leaves a call without its result,
+/// and every later request is refused: answer such calls as interrupted, and drop results
+/// whose call isn't right before them.
+pub fn pair_tool_results(msgs: &[Value]) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(msgs.len());
+    let mut i = 0;
+    while i < msgs.len() {
+        let m = &msgs[i];
+        if m["role"] == "tool" {
+            i += 1; // not right after its calls (those are handled below): nothing to answer
+            continue;
+        }
+        out.push(m.clone());
+        i += 1;
+        if m["role"] != "assistant" {
+            continue;
+        }
+        let ids = call_ids(m);
+        if ids.is_empty() {
+            continue;
+        }
+        let given: Vec<Value> = if msgs.get(i).is_some_and(|n| n["role"] == "tool") {
+            i += 1;
+            msgs[i - 1]["results"].as_array().cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let results: Vec<Value> = ids
+            .iter()
+            .map(|(id, name)| {
+                given.iter().find(|r| r["id"].as_str() == Some(id)).cloned().unwrap_or_else(|| {
+                    json!({"id": id, "name": name, "content": "No result: this step was interrupted (the run stopped or the server restarted) before the tool finished. Check its effect before repeating it.", "is_error": true})
+                })
+            })
+            .collect();
+        out.push(json!({"role": "tool", "results": results}));
+    }
+    out
 }
 
 fn base(p: &Provider) -> String {
@@ -636,4 +693,28 @@ pub fn test(p: &Provider, model: &str) -> Result<String, String> {
     }
     let r = chat(p, model, "", "Reply with the single word: ready", &[json!({"role": "user", "text": "Are you there?"})], &[], &mut |_, _| {})?;
     Ok(format!("{model} answered: {}", r.text.chars().take(80).collect::<String>()))
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_calls_get_a_result_and_stray_results_go() {
+        let msgs = vec![
+            json!({"role": "user", "text": "go"}),
+            json!({"role": "assistant", "text": "", "calls": [{"id": "a", "name": "read_file", "args": {}}, {"id": "b", "name": "write_file", "args": {}}]}),
+            json!({"role": "tool", "results": [{"id": "a", "name": "read_file", "content": "x", "is_error": false}]}),
+            json!({"role": "assistant", "text": "", "calls": [{"id": "c", "name": "check_project", "args": {}}]}),
+            json!({"role": "user", "text": "continue"}),
+            json!({"role": "tool", "results": [{"id": "zz", "name": "old", "content": "?", "is_error": false}]}),
+        ];
+        let out = pair_tool_results(&msgs);
+        let roles: Vec<&str> = out.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "assistant", "tool", "user"]);
+        assert_eq!(out[2]["results"][0]["content"], "x");
+        assert_eq!(out[2]["results"][1]["id"], "b");
+        assert_eq!(out[2]["results"][1]["is_error"], true);
+        assert_eq!(out[4]["results"][0]["id"], "c");
+    }
 }

@@ -1376,7 +1376,12 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
         for call in &calls {
             let name = call["name"].as_str().unwrap_or("");
             set_activity(app, id, &describe_call(name, &call["args"]));
-            let res = if stop.load(Ordering::SeqCst) { Err("Stopped by the owner.".to_string()) } else { tools::execute(app, &ctx, name, &call["args"]) };
+            // A tool that crashes answers with an error: the run goes on and the call keeps its result.
+            let res = if stop.load(Ordering::SeqCst) {
+                Err("Stopped by the owner.".to_string())
+            } else {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::execute(app, &ctx, name, &call["args"]))).unwrap_or_else(|_| Err(format!("The tool {name} failed unexpectedly (an internal error, logged). Try another way.")))
+            };
             let (content, is_error, image) = match res {
                 Ok(o) => (o.text, false, o.image),
                 Err(e) => (e, true, None),

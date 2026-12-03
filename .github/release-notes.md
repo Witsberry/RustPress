@@ -1,3 +1,11 @@
+## What's new in 0.1.16
+
+**A chat can't get stuck on "tool_use ids were found without tool_result blocks".** When a run
+was cut off between a tool call and its result (the server restarted, or a tool crashed), every
+later message in that chat was refused by the provider. Such calls are now answered as
+interrupted before each request, and a tool that crashes returns an error instead of ending the
+run.
+
 ## What's new in 0.1.15
 
 **Images and files load faster on repeat visits.** Uploads and theme files are served with
