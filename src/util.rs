@@ -898,33 +898,118 @@ pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// The settings every outgoing HTTP client starts from:
+/// - never a proxy from the environment (under CGI a request's `Proxy:` header arrives as
+///   HTTP_PROXY: "httpoxy");
+/// - 4 redirects followed, 30 s to connect, and idle connections kept (100, 1 per host), as
+///   RustPress always had.
+pub fn http_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(4)
+        .timeout_connect(Some(std::time::Duration::from_secs(30)))
+        .max_idle_connections(100)
+        .max_idle_connections_per_host(1)
+}
+
+/// An HTTP client for addresses RustPress itself chose (GitHub releases, a service it
+/// started): `timeout_secs` for the whole request, the body included.
+pub fn http_agent(timeout_secs: u64) -> ureq::Agent {
+    http_config().timeout_global(Some(std::time::Duration::from_secs(timeout_secs))).build().new_agent()
+}
+
 /// An HTTP client that only connects to public addresses: the check happens when each
 /// connection (redirects included) resolves its host, so DNS tricks can't reach the server's
 /// own network.
 pub fn public_http(timeout_secs: u64) -> ureq::Agent {
-    public_http_with(timeout_secs, 5)
+    public_http_with(timeout_secs, 4)
 }
 
 /// The same, following at most `redirects` redirects (0 for calls that carry credentials, so a
-/// redirect can't hand them to another host).
+/// redirect can't hand them to another host: the 3xx answer comes back as it is).
 pub fn public_http_with(timeout_secs: u64, redirects: u32) -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .redirects(redirects)
-        .resolver(|addr: &str| -> std::io::Result<Vec<std::net::SocketAddr>> {
-            use std::net::ToSocketAddrs;
-            let all: Vec<std::net::SocketAddr> = addr.to_socket_addrs()?.collect();
-            let public: Vec<std::net::SocketAddr> = all.into_iter().filter(|a| is_public_ip(a.ip())).collect();
-            if public.is_empty() {
-                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "that address is on a private or local network"));
+    guarded_http(http_config().timeout_global(Some(std::time::Duration::from_secs(timeout_secs))).max_redirects(redirects).build(), is_public_ip)
+}
+
+fn guarded_http(config: ureq::config::Config, allow: fn(std::net::IpAddr) -> bool) -> ureq::Agent {
+    ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::default(), GuardedResolver { inner: Default::default(), allow })
+}
+
+/// Resolves as usual, then keeps only the addresses `allow` accepts. ureq resolves through this
+/// for every connection it opens (each redirect hop too) and connects only to what it returns.
+#[derive(Debug)]
+struct GuardedResolver {
+    inner: ureq::unversioned::resolver::DefaultResolver,
+    allow: fn(std::net::IpAddr) -> bool,
+}
+
+impl ureq::unversioned::resolver::Resolver for GuardedResolver {
+    fn resolve(&self, uri: &ureq::http::Uri, config: &ureq::config::Config, timeout: ureq::unversioned::transport::NextTimeout) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let all = self.inner.resolve(uri, config, timeout)?;
+        let mut kept = self.empty();
+        for a in all.iter().filter(|a| (self.allow)(a.ip())) {
+            kept.push(*a);
+        }
+        if kept.is_empty() {
+            return Err(ureq::Error::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "that address is on a private or local network")));
+        }
+        Ok(kept)
+    }
+}
+
+/// A response's media type without parameters, `text/plain` when it names none.
+pub fn content_type(resp: &ureq::http::Response<ureq::Body>) -> String {
+    header(resp, "content-type").map(|h| h.split(';').next().unwrap_or("").trim().to_string()).unwrap_or_else(|| "text/plain".into())
+}
+
+/// A response header's first value, when it is plain text.
+pub fn header<'a>(resp: &'a ureq::http::Response<ureq::Body>, name: &str) -> Option<&'a str> {
+    resp.headers().get(name).and_then(|v| v.to_str().ok())
+}
+
+/// What went wrong with a request, without the address (addresses can hold keys).
+pub fn http_error(e: &ureq::Error) -> String {
+    match e {
+        ureq::Error::StatusCode(code) => format!("it answered {code}"),
+        ureq::Error::BadUri(_) => "the address isn't valid".into(),
+        ureq::Error::RequireHttpsOnly(_) => "the address must use https".into(),
+        e => e.to_string(),
+    }
+}
+
+/// For tests: an HTTP server on `ip` answering request number n (with its head, the request
+/// line and headers) with `reply(n, head)`. Returns its port and how many requests it got.
+#[cfg(test)]
+pub(crate) fn test_server(ip: &str, reply: impl Fn(usize, &str) -> String + Send + 'static) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind((ip, 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let h = hits.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { break };
+            let n = h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let mut got = Vec::new();
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(k) => got.extend_from_slice(&buf[..k]),
+                }
             }
-            Ok(public)
-        })
-        .build()
+            let _ = s.write_all(reply(n, &String::from_utf8_lossy(&got)).as_bytes());
+        }
+    });
+    (port, hits)
 }
 
 #[cfg(test)]
 mod net_tests {
+    use super::test_server as serve;
+    use std::net::{IpAddr, TcpListener};
+    use std::sync::atomic::Ordering;
+
     #[test]
     fn private_addresses_are_not_public() {
         for ip in ["127.0.0.1", "10.0.0.5", "192.168.1.1", "172.16.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"] {
@@ -934,6 +1019,86 @@ mod net_tests {
             assert!(super::is_public_ip(ip.parse().unwrap()), "{ip}");
         }
         assert!(super::public_http(5).get("http://127.0.0.1:9/").call().is_err());
+    }
+
+    /// Refused by the resolver check itself (not a failed connection).
+    fn refused(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> bool {
+        matches!(r, Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::PermissionDenied)
+    }
+
+    #[test]
+    fn public_http_refuses_local_and_private_hosts() {
+        let agent = super::public_http(5);
+        // 2130706433 and 0x7f.1 are 127.0.0.1 written as one number and in hex.
+        for url in ["http://127.0.0.1/", "http://localhost/", "http://10.1.2.3/", "http://192.168.0.1/", "http://169.254.169.254/latest/meta-data/", "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://0.0.0.0/", "http://2130706433/", "http://0x7f.1/", "https://127.0.0.1/"] {
+            assert!(refused(agent.get(url).call()), "{url}");
+        }
+        assert!(refused(super::public_http_with(5, 0).post("http://172.16.0.1/").send("x")));
+    }
+
+    #[test]
+    fn clients_ignore_proxies_from_the_environment() {
+        for agent in [super::public_http(5), super::public_http_with(5, 0), super::http_agent(5)] {
+            assert!(agent.config().proxy().is_none());
+            assert!(agent.config().http_status_as_error());
+            assert_eq!(agent.config().timeouts().global, Some(std::time::Duration::from_secs(5)));
+        }
+        assert_eq!(super::public_http(5).config().max_redirects(), 4);
+        assert_eq!(super::public_http_with(5, 0).config().max_redirects(), 0);
+        assert_eq!(super::http_agent(5).config().max_redirects(), 4);
+    }
+
+    fn redirect_to(to: String) -> impl Fn(usize, &str) -> String + Send + 'static {
+        move |_, _| format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    }
+
+    /// Only 127.0.0.1 passes here, so a server on it stands in for a public site and 127.0.0.2
+    /// for the private network behind it.
+    fn only_127_0_0_1(ip: IpAddr) -> bool {
+        ip == IpAddr::from([127, 0, 0, 1])
+    }
+
+    fn test_agent(redirects: u32) -> ureq::Agent {
+        super::guarded_http(super::http_config().timeout_global(Some(std::time::Duration::from_secs(5))).max_redirects(redirects).build(), only_127_0_0_1)
+    }
+
+    #[test]
+    fn redirect_to_a_private_address_is_refused() {
+        // The private target exists and would answer, so only the resolver check stops the hop.
+        let Ok(probe) = TcpListener::bind(("127.0.0.2", 0)) else { return }; // no 127.0.0.2 on this system
+        drop(probe);
+        let (inner, inner_hits) = serve("127.0.0.2", |_, _| "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret".into());
+        let (outer, outer_hits) = serve("127.0.0.1", redirect_to(format!("http://127.0.0.2:{inner}/")));
+        assert!(refused(test_agent(4).get(&format!("http://127.0.0.1:{outer}/")).call()));
+        assert_eq!(outer_hits.load(Ordering::SeqCst), 1, "the first hop was made");
+        assert_eq!(inner_hits.load(Ordering::SeqCst), 0, "the private address was never reached");
+    }
+
+    #[test]
+    fn redirects_are_followed_up_to_the_limit() {
+        let (ok, _) = serve("127.0.0.1", |_, _| "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi".into());
+        let (hop, _) = serve("127.0.0.1", redirect_to(format!("http://127.0.0.1:{ok}/")));
+        let mut resp = test_agent(4).get(&format!("http://127.0.0.1:{hop}/")).call().unwrap();
+        assert_eq!(resp.body_mut().read_to_string().unwrap(), "hi");
+        // With no redirects allowed, the 3xx answer itself comes back.
+        let resp = test_agent(0).get(&format!("http://127.0.0.1:{hop}/")).call().unwrap();
+        assert_eq!(resp.status(), 302);
+        assert_eq!(super::header(&resp, "location"), Some(format!("http://127.0.0.1:{ok}/").as_str()));
+        // A redirect loop stops with an error after 4 redirects (5 requests).
+        let (looped, hits) = serve("127.0.0.1", redirect_to("/again".into()));
+        assert!(matches!(test_agent(4).get(&format!("http://127.0.0.1:{looped}/")).call(), Err(ureq::Error::TooManyRedirects)));
+        assert_eq!(hits.load(Ordering::SeqCst), 5);
+    }
+
+    #[test]
+    fn error_statuses_are_errors_and_bodies_are_capped() {
+        let big = (10 << 20) + 1;
+        let (p, _) = serve("127.0.0.1", move |n, _| if n == 0 { "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope".into() } else { format!("HTTP/1.1 200 OK\r\nContent-Length: {big}\r\nConnection: close\r\n\r\n{}", "a".repeat(big)) });
+        let agent = test_agent(4);
+        assert!(matches!(agent.get(&format!("http://127.0.0.1:{p}/")).call(), Err(ureq::Error::StatusCode(404))));
+        let mut resp = agent.get(&format!("http://127.0.0.1:{p}/")).call().unwrap();
+        assert_eq!(super::content_type(&resp), "text/plain");
+        assert!(resp.body_mut().read_to_string().is_err(), "more than 10 MB is refused");
     }
 }
 

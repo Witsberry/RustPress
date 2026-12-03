@@ -711,10 +711,22 @@ fn why_denied(_program: &str, _dir: &Path, _sandboxed: bool) -> String {
     "Check that the program exists and this account may run it.".into()
 }
 
+/// The client for a plugin's own service: `timeout` for each call, and up to 8 idle
+/// connections kept for reuse (calls come in parallel).
+fn service_agent(timeout: Duration) -> ureq::Agent {
+    crate::util::http_config().timeout_global(Some(timeout)).max_idle_connections_per_host(8).build().new_agent()
+}
+
+/// Whether a call failed because the service couldn't be reached (it may have died), as opposed
+/// to the service answering with an error status.
+fn unreachable(e: &ureq::Error) -> bool {
+    !matches!(e, ureq::Error::StatusCode(_))
+}
+
 impl HttpPlugin {
     pub fn start(info: &PluginInfo, sdk: &Path, timeout: u64) -> Result<HttpPlugin, String> {
         let timeout = Duration::from_secs(timeout.max(1));
-        let agent = ureq::AgentBuilder::new().timeout(timeout).max_idle_connections_per_host(8).build();
+        let agent = service_agent(timeout);
         if let Some(url) = info.manifest.url.clone().filter(|u| !u.is_empty()) {
             // A service elsewhere: it gets every call (with the plugin's token and visitor
             // data), so it needs "network", and only public addresses are reached (no SSRF into
@@ -916,8 +928,9 @@ impl HttpPlugin {
 
     fn post(&self, request: &str, token: &str) -> Result<String, ureq::Error> {
         let url = self.url.lock().clone();
-        let resp = self.agent.post(&url).set("Content-Type", "application/json").set("X-WP-RS-Token", token).send_string(request)?;
-        Ok(resp.into_string().unwrap_or_default())
+        let mut resp = self.agent.post(&url).header("Content-Type", "application/json").header("X-WP-RS-Token", token).send(request)?;
+        // At most 10 MB (more reads as an empty answer).
+        Ok(resp.body_mut().read_to_string().unwrap_or_default())
     }
 
     pub fn call(&self, request: &str, token: &str) -> Result<String, String> {
@@ -932,7 +945,7 @@ impl HttpPlugin {
         }
         match self.post(request, token) {
             Ok(body) => Ok(body),
-            Err(ureq::Error::Transport(t)) if self.spawn.is_some() => {
+            Err(t) if self.spawn.is_some() && unreachable(&t) => {
                 // The service may have died: restart it once and retry.
                 let dead = self.child.lock().as_mut().map(|c| matches!(c.try_wait(), Ok(Some(_)))).unwrap_or(true);
                 if dead {
@@ -1145,6 +1158,29 @@ pub fn runtimes_report() -> String {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn service_calls() {
+        let agent = super::service_agent(std::time::Duration::from_secs(5));
+        assert_eq!(agent.config().max_idle_connections_per_host(), 8);
+        assert!(agent.config().proxy().is_none());
+        assert_eq!(agent.config().timeouts().global, Some(std::time::Duration::from_secs(5)));
+        let (port, _) = crate::util::test_server("127.0.0.1", |n, head| match n {
+            0 if head.to_ascii_lowercase().contains("x-wp-rs-token: tok") && head.to_ascii_lowercase().contains("content-type: application/json") => "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}".into(),
+            1 => "HTTP/1.1 500 Oops\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope".into(),
+            _ => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", (10 << 20) + 1, "a".repeat((10 << 20) + 1)),
+        });
+        let p = super::HttpPlugin { url: parking_lot::Mutex::new(format!("http://127.0.0.1:{port}/")), child: parking_lot::Mutex::new(None), agent, spawn: None, sandbox: parking_lot::Mutex::new(None), info: None, pipe: None };
+        assert_eq!(p.post("{}", "tok").unwrap(), "{\"ok\":true}");
+        // An error status is the service answering: no restart.
+        let e = p.post("{}", "tok").unwrap_err();
+        assert!(matches!(e, ureq::Error::StatusCode(500)) && !super::unreachable(&e));
+        // More than 10 MB reads as an empty answer.
+        assert_eq!(p.post("{}", "tok").unwrap(), "");
+        // Nothing listening: the service is gone, so a managed one is restarted.
+        *p.url.lock() = "http://127.0.0.1:9/".into();
+        assert!(super::unreachable(&p.post("{}", "tok").unwrap_err()));
+    }
+
     /// The opcache folder in a plugin's temp folder: a link the plugin put there is refused, not
     /// followed to chmod whatever it points at (audit 2026-12).
     #[test]

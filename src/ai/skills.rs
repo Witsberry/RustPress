@@ -155,7 +155,7 @@ pub fn fetch(url: &str) -> Result<(String, String, String), String> {
     let resp = crate::util::public_http(30).get(&url).call().map_err(|e| format!("Could not download it: {e}"))?;
     let mut data = Vec::new();
     use std::io::Read;
-    resp.into_reader().take(5 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    resp.into_body().into_reader().take(5 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
     from_bytes(&url, &data)
 }
 
@@ -289,15 +289,19 @@ pub fn parse_source(input: &str, skill: &str) -> Option<(String, String, String,
     Some((format!("{owner}/{repo}"), branch, folder, skill))
 }
 
-fn get_text(url: &str, limit: u64) -> Result<String, String> {
-    let resp = crate::util::public_http(30).get(url).set("Accept", "application/vnd.github+json").set("User-Agent", "RustPress-skills").call().map_err(|e| match e {
-        ureq::Error::Status(404, _) => "Not found on GitHub (a private repository, or a typo?).".to_string(),
-        ureq::Error::Status(403, _) => "GitHub refused the request (its rate limit for anonymous requests is 60 an hour). Try again later.".to_string(),
+fn github_error(e: ureq::Error) -> String {
+    match e {
+        ureq::Error::StatusCode(404) => "Not found on GitHub (a private repository, or a typo?).".to_string(),
+        ureq::Error::StatusCode(403) => "GitHub refused the request (its rate limit for anonymous requests is 60 an hour). Try again later.".to_string(),
         e => format!("Could not download it: {e}"),
-    })?;
+    }
+}
+
+fn get_text(url: &str, limit: u64) -> Result<String, String> {
+    let resp = crate::util::public_http(30).get(url).header("Accept", "application/vnd.github+json").header("User-Agent", "RustPress-skills").call().map_err(github_error)?;
     let mut s = String::new();
     use std::io::Read;
-    resp.into_reader().take(limit).read_to_string(&mut s).map_err(|e| e.to_string())?;
+    resp.into_body().into_reader().take(limit).read_to_string(&mut s).map_err(|e| e.to_string())?;
     Ok(s)
 }
 
@@ -442,6 +446,15 @@ pub fn prompt_section(app: &App, pinned: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn github_errors_are_explained() {
+        let (port, _) = crate::util::test_server("127.0.0.1", |n, _| format!("HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", if n == 0 { "404 Not Found" } else { "403 Forbidden" }));
+        let get = || crate::util::http_agent(5).get(&format!("http://127.0.0.1:{port}/")).call().map_err(super::github_error).map(|_| ());
+        assert!(get().unwrap_err().starts_with("Not found on GitHub"));
+        assert!(get().unwrap_err().starts_with("GitHub refused the request"));
+        assert!(super::github_error(ureq::Error::ConnectionFailed).starts_with("Could not download it: "));
+    }
+
     #[test]
     fn builtins_parse() {
         for t in super::BUILTIN {

@@ -240,13 +240,7 @@ impl From<Fail> for String {
 
 /// What went wrong reaching a server, without its address (addresses can hold keys).
 fn transport_error(e: &ureq::Error) -> String {
-    match e {
-        ureq::Error::Transport(t) => {
-            let msg = t.message().map(|m| format!(": {m}")).unwrap_or_default();
-            format!("{}{msg}", t.kind())
-        }
-        ureq::Error::Status(code, _) => format!("it answered {code}"),
-    }
+    crate::util::http_error(e)
 }
 
 /// The address to show: scheme and host, never the path or query (some services put a key there).
@@ -270,9 +264,9 @@ fn auth_header(app: &App, s: &Value) -> Result<Option<(String, String)>, String>
 }
 
 /// Read a JSON-RPC reply (plain JSON or an SSE stream) and pick the answer to `id`.
-fn read_reply(resp: ureq::Response, id: i64) -> Result<Option<Value>, Fail> {
-    let ctype = resp.content_type().to_ascii_lowercase();
-    let reader = resp.into_reader().take(MAX_REPLY);
+fn read_reply(resp: ureq::http::Response<ureq::Body>, id: i64) -> Result<Option<Value>, Fail> {
+    let ctype = crate::util::content_type(&resp).to_ascii_lowercase();
+    let reader = resp.into_body().into_reader().take(MAX_REPLY);
     let answer = |v: &Value| -> Option<Value> {
         let pick = |m: &Value| (m["id"].as_i64() == Some(id) && (m.get("result").is_some() || m.get("error").is_some())).then(|| m.clone());
         match v {
@@ -316,27 +310,35 @@ fn read_reply(resp: ureq::Response, id: i64) -> Result<Option<Value>, Fail> {
 fn post(app: &App, s: &Value, msg: &Value, session: &str, protocol: bool, timeout: u64) -> Result<(Option<Value>, Option<String>), Fail> {
     let url = s["url"].as_str().unwrap_or("");
     check_url(url).map_err(Fail::Other)?;
-    let mut req = http(timeout).post(url).set("Content-Type", "application/json").set("Accept", "application/json, text/event-stream").set("User-Agent", &format!("RustPress/{}", crate::app::VERSION));
+    let mut req = http(timeout).post(url).header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream").header("User-Agent", &format!("RustPress/{}", crate::app::VERSION));
     if protocol {
-        req = req.set("MCP-Protocol-Version", PROTOCOL);
+        req = req.header("MCP-Protocol-Version", PROTOCOL);
     }
     if !session.is_empty() {
-        req = req.set("Mcp-Session-Id", session);
+        req = req.header("Mcp-Session-Id", session);
     }
     if let Some((k, v)) = auth_header(app, s).map_err(Fail::Other)? {
-        req = req.set(&k, &v);
+        req = req.header(&k, &v);
     }
-    let resp = match req.send_string(&msg.to_string()) {
+    answer(req.config().http_status_as_error(false).build().send(&msg.to_string()), msg, session)
+}
+
+/// Read the answer to a posted message: error statuses explained, the session id kept.
+fn answer(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>, msg: &Value, session: &str) -> Result<(Option<Value>, Option<String>), Fail> {
+    let mut resp = match resp {
         Ok(r) => r,
-        Err(ureq::Error::Status(401, r)) => return Err(Fail::Unauthorized(r.header("WWW-Authenticate").unwrap_or("").to_string())),
-        Err(ureq::Error::Status(404, _)) if !session.is_empty() => return Err(Fail::SessionGone),
-        Err(ureq::Error::Status(code, r)) => {
-            let text: String = r.into_string().unwrap_or_default().chars().take(300).collect();
-            return Err(Fail::Other(format!("The server answered {code}: {}", crate::util::strip_tags(&text))));
-        }
         Err(e) => return Err(Fail::Other(format!("Couldn't reach the server: {}", transport_error(&e)))),
     };
-    let sid = resp.header("Mcp-Session-Id").filter(|v| v.len() <= 200 && v.bytes().all(|b| (0x21..=0x7e).contains(&b))).map(String::from);
+    match resp.status().as_u16() {
+        401 => return Err(Fail::Unauthorized(crate::util::header(&resp, "WWW-Authenticate").unwrap_or("").to_string())),
+        404 if !session.is_empty() => return Err(Fail::SessionGone),
+        code @ 400.. => {
+            let text: String = resp.body_mut().read_to_string().unwrap_or_default().chars().take(300).collect();
+            return Err(Fail::Other(format!("The server answered {code}: {}", crate::util::strip_tags(&text))));
+        }
+        _ => {}
+    }
+    let sid = crate::util::header(&resp, "Mcp-Session-Id").filter(|v| v.len() <= 200 && v.bytes().all(|b| (0x21..=0x7e).contains(&b))).map(String::from);
     if resp.status() == 202 || msg.get("id").is_none() {
         return Ok((None, sid));
     }
@@ -584,9 +586,9 @@ pub fn link_returned(app: &App, conversation: &str, url: &str) -> bool {
 
 fn get_json(url: &str) -> Option<Value> {
     check_url(url).ok()?;
-    let r = http(8).get(url).set("Accept", "application/json").call().ok()?;
+    let r = http(8).get(url).header("Accept", "application/json").call().ok()?;
     let mut body = String::new();
-    r.into_reader().take(1 << 20).read_to_string(&mut body).ok()?;
+    r.into_body().into_reader().take(1 << 20).read_to_string(&mut body).ok()?;
     serde_json::from_str(&body).ok()
 }
 
@@ -675,11 +677,14 @@ fn pkce_challenge(verifier: &str) -> String {
 
 fn form_post(url: &str, form: &[(&str, &str)]) -> Result<Value, String> {
     check_url(url)?;
-    let resp = match http(20).post(url).set("Accept", "application/json").send_form(form) {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, r)) => {
+    let encoded = form_urlencoded::Serializer::new(String::new()).extend_pairs(form).finish();
+    // Error answers are read here: OAuth explains them in the body.
+    let resp = match http(20).post(url).header("Accept", "application/json").header("Content-Type", "application/x-www-form-urlencoded").config().http_status_as_error(false).build().send(&encoded) {
+        Ok(r) if r.status().as_u16() < 400 => r,
+        Ok(r) => {
+            let code = r.status().as_u16();
             let mut body = String::new();
-            let _ = r.into_reader().take(1 << 20).read_to_string(&mut body);
+            let _ = r.into_body().into_reader().take(1 << 20).read_to_string(&mut body);
             let v: Value = serde_json::from_str(&body).unwrap_or(json!({}));
             let why = v["error_description"].as_str().unwrap_or("");
             let code_word = v["error"].as_str().unwrap_or("");
@@ -688,7 +693,7 @@ fn form_post(url: &str, form: &[(&str, &str)]) -> Result<Value, String> {
         Err(e) => return Err(format!("Couldn't reach the sign-in service: {}", transport_error(&e))),
     };
     let mut body = String::new();
-    resp.into_reader().take(1 << 20).read_to_string(&mut body).map_err(|e| e.to_string())?;
+    resp.into_body().into_reader().take(1 << 20).read_to_string(&mut body).map_err(|e| e.to_string())?;
     serde_json::from_str(&body).map_err(|_| "The sign-in service didn't answer in JSON.".to_string())
 }
 
@@ -706,13 +711,13 @@ pub fn start_oauth(app: &App, id: &str, uid: i64, redirect_uri: &str) -> Result<
         let reg = meta["registration_endpoint"].as_str().ok_or("The server doesn't let apps register themselves. Create an OAuth app with the service and enter its client ID (and secret) when adding the server.")?;
         check_url(reg)?;
         let body = json!({"client_name": format!("RustPress ({})", url::Url::parse(&app.home_url("/")).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default()), "redirect_uris": [redirect_uri], "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "token_endpoint_auth_method": "none"});
-        let r: Value = match http(20).post(reg).set("Content-Type", "application/json").set("Accept", "application/json").send_string(&body.to_string()) {
+        let r: Value = match http(20).post(reg).header("Content-Type", "application/json").header("Accept", "application/json").send(&body.to_string()) {
             Ok(r) => {
                 let mut text = String::new();
-                r.into_reader().take(1 << 20).read_to_string(&mut text).map_err(|e| e.to_string())?;
+                r.into_body().into_reader().take(1 << 20).read_to_string(&mut text).map_err(|e| e.to_string())?;
                 serde_json::from_str(&text).map_err(|_| "The registration answer wasn't JSON.".to_string())?
             }
-            Err(ureq::Error::Status(code, _)) => return Err(format!("Registering with the server failed ({code}).")),
+            Err(ureq::Error::StatusCode(code)) => return Err(format!("Registering with the server failed ({code}).")),
             Err(e) => return Err(format!("Couldn't register with the server: {}", transport_error(&e))),
         };
         client_id = r["client_id"].as_str().filter(|c| !c.is_empty() && c.len() <= 500).ok_or("The server registered no client ID.")?.to_string();
@@ -864,6 +869,43 @@ fn access_token(app: &App, id: &str, force: bool) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::Fail;
+    use serde_json::json;
+
+    fn reply(status: &str, headers: &str, body: &str) -> String {
+        format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    }
+
+    #[test]
+    fn answers_and_error_statuses() {
+        let long = format!("<b>{}</b>", "x".repeat(400));
+        let replies = vec![
+            reply("401 Unauthorized", "WWW-Authenticate: Bearer resource_metadata=\"https://a.example/m\"\r\n", "no"),
+            reply("404 Not Found", "", "gone"),
+            reply("404 Not Found", "", "gone"),
+            reply("500 Oops", "", &long),
+            reply("202 Accepted", "Mcp-Session-Id: s1\r\n", ""),
+            reply("200 OK", "Content-Type: application/json\r\nMcp-Session-Id: s2\r\n", r#"{"jsonrpc":"2.0","id":7,"result":{"ok":1}}"#),
+            reply("200 OK", "Content-Type: text/event-stream\r\n", "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":2}}\n\n"),
+            reply("302 Found", "Location: http://elsewhere.example/\r\n", ""),
+        ];
+        let (port, _) = crate::util::test_server("127.0.0.1", move |n, _| replies[n.min(7)].clone());
+        let msg = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list"});
+        let send = || crate::util::http_agent(5).post(&format!("http://127.0.0.1:{port}/")).config().http_status_as_error(false).max_redirects(0).build().send(&msg.to_string());
+        assert!(matches!(super::answer(send(), &msg, ""), Err(Fail::Unauthorized(w)) if w == "Bearer resource_metadata=\"https://a.example/m\""));
+        assert!(matches!(super::answer(send(), &msg, "s0"), Err(Fail::SessionGone)));
+        assert!(matches!(super::answer(send(), &msg, ""), Err(Fail::Other(e)) if e == "The server answered 404: gone"));
+        assert!(matches!(super::answer(send(), &msg, ""), Err(Fail::Other(e)) if e.starts_with("The server answered 500: xxx") && e.len() < 340));
+        assert!(matches!(super::answer(send(), &msg, ""), Ok((None, Some(s))) if s == "s1"));
+        assert!(matches!(super::answer(send(), &msg, ""), Ok((Some(v), Some(s))) if s == "s2" && v["result"]["ok"] == 1));
+        assert!(matches!(super::answer(send(), &msg, ""), Ok((Some(v), None)) if v["result"]["ok"] == 2));
+        // A redirect isn't followed (it could carry the key elsewhere): an empty answer.
+        assert!(matches!(super::answer(send(), &msg, ""), Ok((None, None))));
+        assert!(matches!(super::answer(crate::util::http_agent(5).post("http://127.0.0.1:9/").send("{}"), &msg, ""), Err(Fail::Other(e)) if e.starts_with("Couldn't reach the server: ") && !e.contains("127.0.0.1")));
+        assert_eq!(super::transport_error(&ureq::Error::BadUri("https://x/?key=secret".into())), "the address isn't valid");
+        assert_eq!(super::transport_error(&ureq::Error::StatusCode(502)), "it answered 502");
+    }
+
     #[test]
     fn urls_and_headers() {
         assert!(super::check_url("https://mcp.example.com/mcp").is_ok());

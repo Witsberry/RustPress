@@ -46,7 +46,7 @@ pub struct Release {
 }
 
 fn agent(secs: u64) -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(Duration::from_secs(secs)).user_agent(&format!("rustpress/{VERSION}")).build()
+    crate::util::http_config().timeout_global(Some(Duration::from_secs(secs))).user_agent(format!("rustpress/{VERSION}")).build().new_agent()
 }
 
 /// The newest published release.
@@ -55,7 +55,8 @@ pub fn latest() -> Result<Release, String> {
         .get(&format!("{}/repos/{}/releases/latest", crate::config::env("RP_UPDATE_API", "RP_UPDATE_API").unwrap_or_else(|| "https://api.github.com".into()).trim_end_matches('/'), repo()))
         .call()
         .map_err(|e| format!("Could not reach GitHub to check for updates: {e}"))?
-        .into_json()
+        .body_mut()
+        .read_json()
         .map_err(|e| e.to_string())?;
     let tag = v["tag_name"].as_str().ok_or("The latest release has no version tag.")?;
     let assets = v["assets"].as_array().cloned().unwrap_or_default();
@@ -131,11 +132,11 @@ fn download(r: &Release) -> Result<Vec<u8>, String> {
     }
     let sums_url = r.sums.clone().ok_or("The release has no SHA256SUMS.txt; refusing to install an unverified download.")?;
     let ag = agent(300);
-    let sums = ag.get(&sums_url).call().map_err(|e| format!("Could not download the checksums: {e}"))?.into_string().map_err(|e| e.to_string())?;
+    let sums = ag.get(&sums_url).call().map_err(|e| format!("Could not download the checksums: {e}"))?.body_mut().read_to_string().map_err(|e| e.to_string())?;
     // The checksums must be signed by the release key; otherwise nothing is installed.
     let sig_url = r.sig.clone().ok_or("The release isn't signed (no SHA256SUMS.txt.sig); refusing to install it.")?;
     let mut sig = Vec::new();
-    ag.get(&sig_url).call().map_err(|e| format!("Could not download the signature: {e}"))?.into_reader().take(4096).read_to_end(&mut sig).map_err(|e| e.to_string())?;
+    ag.get(&sig_url).call().map_err(|e| format!("Could not download the signature: {e}"))?.into_body().into_reader().take(4096).read_to_end(&mut sig).map_err(|e| e.to_string())?;
     verify_signature(sums.as_bytes(), &sig)?;
     let expected = sums
         .lines()
@@ -146,7 +147,7 @@ fn download(r: &Release) -> Result<Vec<u8>, String> {
         })
         .ok_or("The checksums file doesn't list this download.")?;
     let mut data = Vec::new();
-    ag.get(&url).call().map_err(|e| format!("Could not download {name}: {e}"))?.into_reader().take(300 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    ag.get(&url).call().map_err(|e| format!("Could not download {name}: {e}"))?.into_body().into_reader().take(300 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
     if crate::util::sha256_hex(&data) != expected {
         return Err("The download failed its checksum and was discarded.".into());
     }

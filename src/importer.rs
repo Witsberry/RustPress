@@ -207,11 +207,11 @@ fn download(url: &str, allow_local: bool) -> Result<Vec<u8>, String> {
         return Err("not a web address".into());
     }
     // Only public addresses: an export file can name any URL, including the server's own network.
-    let agent = if allow_local { ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(60)).build() } else { crate::util::public_http(60) };
+    let agent = if allow_local { crate::util::http_agent(60) } else { crate::util::public_http(60) };
     let resp = agent.get(url).call().map_err(|e| if allow_local { e.to_string() } else { format!("{e} (for a site on this machine or network: rp import --allow-local-attachments)") })?;
     let mut data = Vec::new();
     use std::io::Read;
-    resp.into_reader().take(64 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    resp.into_body().into_reader().take(64 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
     Ok(data)
 }
 

@@ -80,18 +80,18 @@ pub fn cli(app: &App) -> Result<PathBuf, String> {
 
 fn download(app: &App) -> Result<PathBuf, String> {
     let asset = asset_name().ok_or("Tailwind has no standalone build for this system; install `tailwindcss` and put it on PATH.")?;
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(120)).user_agent("rustpress").build();
+    let agent = crate::util::http_config().timeout_global(Some(Duration::from_secs(120))).user_agent("rustpress").build().new_agent();
     // The latest release, or the version this build was tested with.
     let tag = agent
         .get("https://api.github.com/repos/tailwindlabs/tailwindcss/releases/latest")
         .call()
         .ok()
-        .and_then(|r| r.into_json::<serde_json::Value>().ok())
+        .and_then(|mut r| r.body_mut().read_json::<serde_json::Value>().ok())
         .and_then(|v| v["tag_name"].as_str().map(String::from))
         .filter(|t| t.starts_with("v4"))
         .unwrap_or_else(|| FALLBACK_VERSION.to_string());
     let base = format!("https://github.com/tailwindlabs/tailwindcss/releases/download/{tag}");
-    let sums = agent.get(&format!("{base}/sha256sums.txt")).call().map_err(|e| format!("Could not download the Tailwind checksums: {e}"))?.into_string().map_err(|e| e.to_string())?;
+    let sums = agent.get(&format!("{base}/sha256sums.txt")).call().map_err(|e| format!("Could not download the Tailwind checksums: {e}"))?.body_mut().read_to_string().map_err(|e| e.to_string())?;
     let expected = sums.lines().find_map(|l| {
         let mut parts = l.split_whitespace();
         let (h, n) = (parts.next()?, parts.next()?);
@@ -100,7 +100,7 @@ fn download(app: &App) -> Result<PathBuf, String> {
     let expected = expected.ok_or("The Tailwind release has no checksum for this system.")?;
     let mut data = Vec::new();
     use std::io::Read;
-    agent.get(&format!("{base}/{asset}")).call().map_err(|e| format!("Could not download Tailwind: {e}"))?.into_reader().take(300 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    agent.get(&format!("{base}/{asset}")).call().map_err(|e| format!("Could not download Tailwind: {e}"))?.into_body().into_reader().take(300 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
     if crate::util::sha256_hex(&data) != expected {
         return Err("The downloaded Tailwind CLI failed its checksum and was discarded.".into());
     }

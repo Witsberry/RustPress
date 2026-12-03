@@ -1437,6 +1437,47 @@ fn post_meta_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) 
     }
 }
 
+/// One request of a plugin's `http` call: its headers (each set once, so its own User-Agent or
+/// Content-Type replaces the default) and body. Error statuses come back as answers.
+fn plugin_request(agent: &ureq::Agent, method: &str, url: &str, slug: &str, op: &Value, drop_body: bool) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    let mut headers = ureq::http::HeaderMap::new();
+    let mut set = |k: &str, v: &str| -> Result<(), ureq::Error> {
+        headers.insert(ureq::http::HeaderName::try_from(k).map_err(ureq::http::Error::from)?, ureq::http::HeaderValue::try_from(v).map_err(ureq::http::Error::from)?);
+        Ok(())
+    };
+    let mut bad = set("User-Agent", &format!("RustPress/{} ({slug})", crate::app::VERSION)).err();
+    for (k, v) in op["headers"].as_object().into_iter().flatten() {
+        let v = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+        if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !k.eq_ignore_ascii_case("host") && !v.contains(['\r', '\n']) {
+            bad = bad.or(set(k, &v).err());
+        }
+    }
+    let body = match &op["body"] {
+        _ if drop_body => None,
+        // A HEAD request can't carry a body.
+        _ if method == "HEAD" => None,
+        Value::Null => None,
+        Value::String(s) => Some(s.clone().into_bytes()),
+        other => {
+            bad = bad.or(set("Content-Type", "application/json").err());
+            Some(other.to_string().into_bytes())
+        }
+    };
+    match bad {
+        Some(e) => Err(e),
+        None => {
+            let mut req = ureq::http::Request::builder().method(method).uri(url);
+            if let Some(h) = req.headers_mut() {
+                *h = headers;
+            }
+            match body {
+                Some(b) => req.body(b).map_err(ureq::Error::from).and_then(|r| agent.run(agent.configure_request(r).http_status_as_error(false).build())),
+                None => req.body(()).map_err(ureq::Error::from).and_then(|r| agent.run(agent.configure_request(r).http_status_as_error(false).build())),
+            }
+        }
+    }
+}
+
 /// An HTTP request to another site for a plugin (payments, shipping, external APIs). Needs the
 /// "network" permission (and, when the plugin lists hosts, one of them); only public addresses
 /// (no local or private networks, also after redirects); 15 s and 5 MB at most.
@@ -1472,36 +1513,16 @@ fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Va
     let mut hops = 0;
     let mut drop_body = false;
     let resp = loop {
-        let mut req = agent.request(&method, &url).set("User-Agent", &format!("RustPress/{} ({slug})", crate::app::VERSION));
-        for (k, v) in op["headers"].as_object().into_iter().flatten() {
-            let v = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
-            if k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !k.eq_ignore_ascii_case("host") && !v.contains(['\r', '\n']) {
-                req = req.set(k, &v);
-            }
-        }
-        let body = match &op["body"] {
-            _ if drop_body => None,
-            Value::Null => None,
-            Value::String(s) => Some(s.clone().into_bytes()),
-            other => {
-                req = req.set("Content-Type", "application/json");
-                Some(other.to_string().into_bytes())
-            }
-        };
-        let resp = match body {
-            Some(b) => req.send_bytes(&b),
-            None => req.call(),
-        };
+        let resp = plugin_request(&agent, &method, &url, slug, op, drop_body);
         let resp = match resp {
             Ok(r) => r,
-            Err(ureq::Error::Status(_, r)) => r,
             Err(e) => {
                 crate::logs::warning(&format!("plugin:{slug}"), &format!("request to {host} failed: {e}"));
                 return json!({"error": format!("The request to {host} failed: {e}")});
             }
         };
-        if !allowed.is_empty() && (300..400).contains(&resp.status()) && resp.status() != 304 {
-            let Some(next) = resp.header("location").and_then(|l| url::Url::parse(&url).ok()?.join(l).ok()) else { break resp };
+        if !allowed.is_empty() && (300..400).contains(&resp.status().as_u16()) && resp.status() != 304 {
+            let Some(next) = crate::util::header(&resp, "location").and_then(|l| url::Url::parse(&url).ok()?.join(l).ok()) else { break resp };
             let next_host = next.host_str().unwrap_or("").to_ascii_lowercase();
             if !matches!(next.scheme(), "http" | "https") || !host_ok(&next_host) {
                 return json!({"error": format!("{host} redirected to {next_host}, which isn't on the plugin's network list.")});
@@ -1510,7 +1531,7 @@ fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Va
             if hops > 5 {
                 return json!({"error": format!("Too many redirects from {host}.")});
             }
-            if !matches!(resp.status(), 307 | 308) {
+            if !matches!(resp.status().as_u16(), 307 | 308) {
                 method = "GET".into();
                 drop_body = true;
             }
@@ -1519,11 +1540,11 @@ fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Va
         }
         break resp;
     };
-    let status = resp.status();
-    let headers: serde_json::Map<String, Value> = resp.headers_names().into_iter().filter_map(|n| resp.header(&n).map(|v| (n.to_ascii_lowercase(), json!(v)))).collect();
+    let status = resp.status().as_u16();
+    let headers: serde_json::Map<String, Value> = resp.headers().keys().filter_map(|n| crate::util::header(&resp, n.as_str()).map(|v| (n.as_str().to_string(), json!(v)))).collect();
     let mut data = Vec::new();
     use std::io::Read as _;
-    if resp.into_reader().take(5 << 20).read_to_end(&mut data).is_err() {
+    if resp.into_body().into_reader().take(5 << 20).read_to_end(&mut data).is_err() {
         return json!({"error": format!("Reading the answer from {host} failed.")});
     }
     let text = String::from_utf8_lossy(&data).to_string();
@@ -2223,6 +2244,39 @@ pub fn serve_page(app: &App, req: &crate::http::Req) -> Option<crate::http::Resp
 
 #[cfg(test)]
 mod page_tests {
+    /// A plugin's `http` call: its own headers replace the defaults (sent once), error statuses
+    /// come back as answers, HEAD goes without a body, and local addresses are refused.
+    #[test]
+    fn plugin_http_requests() {
+        use serde_json::json;
+        let (port, _) = crate::util::test_server("127.0.0.1", |n, head| {
+            let h = head.to_ascii_lowercase();
+            let once = |name: &str| h.matches(&format!("\r\n{name}:")).count() == 1;
+            let body = match n {
+                0 => format!("{}", once("user-agent") && h.contains("user-agent: mine") && once("content-type") && h.contains("content-type: application/json") && h.contains("x-a: 1")),
+                1 => format!("{}", h.starts_with("head ") && !h.contains("content-length") && h.contains("user-agent: rustpress/")),
+                _ => "missing".into(),
+            };
+            format!("HTTP/1.1 {}\r\nX-B: 2\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", if n == 2 { "404 Not Found" } else { "200 OK" }, body.len())
+        });
+        let agent = crate::util::http_agent(5);
+        let url = format!("http://127.0.0.1:{port}/");
+        let mut r = super::plugin_request(&agent, "POST", &url, "p", &json!({"headers": {"user-agent": "mine", "Content-Type": "text/plain", "X-A": 1, "Host": "evil"}, "body": {"a": 1}}), false).unwrap();
+        assert_eq!(r.body_mut().read_to_string().unwrap(), "true");
+        let r = super::plugin_request(&agent, "HEAD", &url, "p", &json!({"body": "x"}), false).unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(crate::util::header(&r, "x-b"), Some("2"));
+        let mut r = super::plugin_request(&agent, "GET", &url, "p", &json!({}), false).unwrap();
+        assert_eq!((r.status().as_u16(), r.body_mut().read_to_string().unwrap()), (404, "missing".to_string()));
+
+        let app = crate::testsite::site("plugin-http");
+        let net = Some(vec!["network".to_string()]);
+        for url in [url.as_str(), "http://localhost/", "http://169.254.169.254/latest/meta-data/", "http://[::1]/"] {
+            let r = super::http_op(&app, "p", &net, &json!({"url": url}));
+            assert!(r["error"].as_str().unwrap_or("").contains("private or local network"), "{url}: {r}");
+        }
+    }
+
     #[test]
     fn matches_page_patterns() {
         assert!(super::page_matches("/sitemap.xml", "/sitemap.xml"));

@@ -23,18 +23,29 @@ pub struct Reply {
     pub stop: String,
 }
 
+/// 20 s to connect, then up to 10 minutes of silence while the model thinks (each read) and a
+/// minute for each write; no limit on the whole reply, which streams.
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout_read(Duration::from_secs(600)).timeout_write(Duration::from_secs(60)).build()
+    crate::util::http_config().timeout_connect(Some(Duration::from_secs(20))).timeout_per_read(Some(Duration::from_secs(600))).timeout_per_write(Some(Duration::from_secs(60))).build().new_agent()
 }
+
+/// A JSON reply that isn't streamed is read up to this size.
+const MAX_JSON_REPLY: u64 = 64 << 20;
 
 /// Send a streaming request and rebuild the provider's ordinary (non-streaming) response from
 /// the server-sent events, calling `on_text` with each piece of reply text as it arrives.
 /// A server that answers with plain JSON instead (no streaming support) works too.
-fn post_stream(req: ureq::Request, body: &Value, kind: &str, on_text: &mut dyn FnMut(&str, bool)) -> Result<Value, String> {
-    let resp = match req.send_json(body.clone()) {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, r)) => {
-            let text = r.into_string().unwrap_or_default();
+fn post_stream(agent: &ureq::Agent, url: &str, headers: &[(&str, String)], body: &Value, kind: &str, on_text: &mut dyn FnMut(&str, bool)) -> Result<Value, String> {
+    let mut req = agent.post(url);
+    for (k, v) in headers {
+        req = req.header(*k, v);
+    }
+    // Error answers are read here: providers explain them in the body.
+    let resp = match req.config().http_status_as_error(false).build().send_json(body) {
+        Ok(r) if r.status().as_u16() < 400 => r,
+        Ok(mut r) => {
+            let code = r.status().as_u16();
+            let text = r.body_mut().read_to_string().unwrap_or_default();
             let msg = serde_json::from_str::<Value>(&text)
                 .ok()
                 .and_then(|v| v.pointer("/error/message").and_then(|m| m.as_str()).map(String::from).or_else(|| v.get("message").and_then(|m| m.as_str()).map(String::from)))
@@ -43,8 +54,8 @@ fn post_stream(req: ureq::Request, body: &Value, kind: &str, on_text: &mut dyn F
         }
         Err(e) => return Err(format!("Could not reach the provider: {e}")),
     };
-    if !resp.content_type().contains("event-stream") {
-        let v: Value = resp.into_json().map_err(|e| format!("Unreadable reply from the provider: {e}"))?;
+    if !crate::util::content_type(&resp).contains("event-stream") {
+        let v: Value = resp.into_body().into_with_config().limit(MAX_JSON_REPLY).read_json().map_err(|e| format!("Unreadable reply from the provider: {e}"))?;
         if kind == "gemini" {
             if let Some(a) = v.as_array() {
                 return Ok(a.last().cloned().unwrap_or(Value::Null));
@@ -53,7 +64,7 @@ fn post_stream(req: ureq::Request, body: &Value, kind: &str, on_text: &mut dyn F
         return Ok(v);
     }
     let mut acc = Accum::new(kind);
-    let reader = std::io::BufReader::new(resp.into_reader());
+    let reader = std::io::BufReader::new(resp.into_body().into_reader());
     let mut data = String::new();
     use std::io::BufRead;
     for line in reader.lines() {
@@ -411,7 +422,8 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
     if ["-5", "-4-6", "-4-7", "-4-8"].iter().any(|v| model.contains(v)) && !model.contains("haiku-4") {
         body["thinking"] = json!({"type": "adaptive", "display": "summarized"});
     }
-    let mut req = agent().post(&format!("{}/v1/messages", base(p))).set("x-api-key", &p.api_key).set("anthropic-version", "2023-06-01").set("content-type", "application/json");
+    let (ag, url) = (agent(), format!("{}/v1/messages", base(p)));
+    let mut req = vec![("x-api-key", p.api_key.clone()), ("anthropic-version", "2023-06-01".to_string()), ("content-type", "application/json".to_string())];
     let mut betas: Vec<&str> = Vec::new();
     // Refusal fallbacks: if the model declines, the API retries on a fallback model.
     if ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5"].contains(&model) {
@@ -426,15 +438,15 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
         betas.push("thinking-binding-controls-2026-08-01");
     }
     if !betas.is_empty() {
-        req = req.set("anthropic-beta", &betas.join(","));
+        req.push(("anthropic-beta", betas.join(",")));
     }
     // Auto mode sets effort on any tier's model; one that doesn't take it answers without.
-    let mut v = match post_stream(req.clone(), &body, "anthropic", on_text) {
+    let mut v = match post_stream(&ag, &url, &req, &body, "anthropic", on_text) {
         Err(e) if body.get("output_config").is_some() && e.to_ascii_lowercase().contains("effort") => {
             if let Some(o) = body.as_object_mut() {
                 o.remove("output_config");
             }
-            post_stream(req.clone(), &body, "anthropic", on_text)?
+            post_stream(&ag, &url, &req, &body, "anthropic", on_text)?
         }
         r => r?,
     };
@@ -452,7 +464,7 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
         let mut msgs = body["messages"].as_array().cloned().unwrap_or_default();
         msgs.push(json!({"role": "assistant", "content": content.clone()}));
         body["messages"] = json!(msgs);
-        v = post_stream(req.clone(), &body, "anthropic", on_text)?;
+        v = post_stream(&ag, &url, &req, &body, "anthropic", on_text)?;
         content.extend(v["content"].as_array().cloned().unwrap_or_default());
     }
     let mut text = String::new();
@@ -553,11 +565,11 @@ fn openai(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
-    let mut req = agent().post(&format!("{}/chat/completions", base(p))).set("content-type", "application/json");
+    let mut req = vec![("content-type", "application/json".to_string())];
     if !p.api_key.is_empty() {
-        req = req.set("authorization", &format!("Bearer {}", p.api_key));
+        req.push(("authorization", format!("Bearer {}", p.api_key)));
     }
-    let v = post_stream(req, &body, "openai", on_text)?;
+    let v = post_stream(&agent(), &format!("{}/chat/completions", base(p)), &req, &body, "openai", on_text)?;
     let msg = &v["choices"][0]["message"];
     let mut calls = Vec::new();
     for c in msg["tool_calls"].as_array().into_iter().flatten() {
@@ -664,8 +676,8 @@ fn gemini(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
     if !decls.is_empty() {
         body["tools"] = json!([{"functionDeclarations": decls}]);
     }
-    let req = agent().post(&format!("{}/models/{}:streamGenerateContent?alt=sse", base(p), model)).set("x-goog-api-key", &p.api_key).set("content-type", "application/json");
-    let v = post_stream(req, &body, "gemini", on_text)?;
+    let req = [("x-goog-api-key", p.api_key.clone()), ("content-type", "application/json".to_string())];
+    let v = post_stream(&agent(), &format!("{}/models/{}:streamGenerateContent?alt=sse", base(p), model), &req, &body, "gemini", on_text)?;
     let parts = v.pointer("/candidates/0/content/parts").and_then(|x| x.as_array()).cloned().unwrap_or_default();
     let mut text = String::new();
     let mut calls = Vec::new();
@@ -736,5 +748,42 @@ mod pairing_tests {
         assert_eq!(out[2]["results"][1]["id"], "b");
         assert_eq!(out[2]["results"][1]["is_error"], true);
         assert_eq!(out[4]["results"][0]["id"], "c");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn provider_timeouts() {
+        let a = super::agent();
+        let c = a.config();
+        assert_eq!(c.timeouts().connect, Some(std::time::Duration::from_secs(20)));
+        assert_eq!(c.timeout_per_read(), Some(std::time::Duration::from_secs(600)));
+        assert_eq!(c.timeout_per_write(), Some(std::time::Duration::from_secs(60)));
+        assert_eq!(c.timeouts().global, None);
+        assert!(c.proxy().is_none());
+    }
+
+    #[test]
+    fn replies_errors_and_streams() {
+        let reply = |status: &str, ctype: &str, body: &str| format!("HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let replies = vec![
+            reply("400 Bad Request", "application/json", r#"{"error":{"message":"effort isn't supported"}}"#),
+            reply("529 Overloaded", "text/plain", "busy"),
+            reply("200 OK", "application/json", r#"{"id":"x"}"#),
+            reply("200 OK", "text/event-stream", "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: [DONE]\n\n"),
+        ];
+        let (port, _) = crate::util::test_server("127.0.0.1", move |n, head| if head.to_ascii_lowercase().contains("x-key: k") { replies[n.min(3)].clone() } else { "HTTP/1.1 500 x\r\n\r\n".into() });
+        let (ag, url) = (super::agent(), format!("http://127.0.0.1:{port}/"));
+        let headers = [("x-key", "k".to_string())];
+        let mut seen = String::new();
+        let mut post = || super::post_stream(&ag, &url, &headers, &serde_json::json!({"a": 1}), "openai", &mut |t, _| seen.push_str(t));
+        assert_eq!(post().unwrap_err(), "Provider error 400: effort isn't supported");
+        assert_eq!(post().unwrap_err(), "Provider error 529: busy");
+        assert_eq!(post().unwrap()["id"], "x");
+        let v = post().unwrap();
+        assert_eq!(v["choices"][0]["message"]["content"], "Hi");
+        drop(post);
+        assert_eq!(seen, "Hi");
     }
 }

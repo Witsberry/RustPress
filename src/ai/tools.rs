@@ -285,16 +285,16 @@ fn save_media_from_url(app: &App, rc: &RunCtx, args: &Value) -> Result<String, S
         return Err("Only files an external tool returned as links in this chat, or addresses the owner gave, can be saved.".into());
     }
     let max = app.opt_i64("upload_max_bytes", 64 << 20).max(1) as u64;
-    let resp = crate::util::public_http(300).get(url).set("User-Agent", "RustPress-agent").call().map_err(|e| format!("Couldn't download it: {e}"))?;
-    let ctype = resp.content_type().to_ascii_lowercase();
+    let resp = crate::util::public_http(300).get(url).header("User-Agent", "RustPress-agent").call().map_err(|e| format!("Couldn't download it: {e}"))?;
+    let ctype = crate::util::content_type(&resp).to_ascii_lowercase();
     if ctype.contains("html") || ctype.contains("svg") || ctype.contains("javascript") || ctype.contains("xml") {
         return Err(format!("That address is {ctype}, not a media file."));
     }
-    if resp.header("Content-Length").and_then(|l| l.parse::<u64>().ok()).is_some_and(|l| l > max) {
+    if crate::util::header(&resp, "Content-Length").and_then(|l| l.parse::<u64>().ok()).is_some_and(|l| l > max) {
         return Err(format!("The file is larger than the upload limit ({}).", crate::util::size_format(max)));
     }
     let mut data = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_reader(), max + 1), &mut data).map_err(|e| format!("The download broke off: {e}"))?;
+    std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_body().into_reader(), max + 1), &mut data).map_err(|e| format!("The download broke off: {e}"))?;
     if data.len() as u64 > max {
         return Err(format!("The file is larger than the upload limit ({}).", crate::util::size_format(max)));
     }
@@ -556,13 +556,13 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                 return Err("Only addresses from the owner's messages, search results or pages you already read can be fetched. Ask the owner for the address, or search for it.".into());
             }
             // Public addresses only (the same guard as plugins' network calls): no local or cloud-metadata hosts.
-            let resp = crate::util::public_http(15).get(url).set("User-Agent", "RustPress-agent").call().map_err(|e| format!("Couldn't fetch it: {e}"))?;
-            let ctype = resp.content_type().to_string();
+            let resp = crate::util::public_http(15).get(url).header("User-Agent", "RustPress-agent").call().map_err(|e| format!("Couldn't fetch it: {e}"))?;
+            let ctype = crate::util::content_type(&resp);
             if !(ctype.contains("html") || ctype.starts_with("text/") || ctype.contains("json") || ctype.contains("xml")) {
                 return Err(format!("That address is {ctype}, not a page to read."));
             }
             let mut body = Vec::new();
-            std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_reader(), 3 * 1024 * 1024), &mut body).map_err(|e| e.to_string())?;
+            std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_body().into_reader(), 3 * 1024 * 1024), &mut body).map_err(|e| e.to_string())?;
             let text = String::from_utf8_lossy(&body).to_string();
             let readable = if ctype.contains("html") { htmd::convert(&crate::util::kses(&text)).unwrap_or_else(|_| crate::util::strip_tags(&text)) } else { text };
             let readable: String = readable.chars().take(40_000).collect();
@@ -579,11 +579,12 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                 .get("https://api.search.brave.com/res/v1/web/search")
                 .query("q", q)
                 .query("count", "8")
-                .set("Accept", "application/json")
-                .set("X-Subscription-Token", &key)
+                .header("Accept", "application/json")
+                .header("X-Subscription-Token", &key)
                 .call()
                 .map_err(|e| format!("The search failed: {e}"))?
-                .into_json()
+                .body_mut()
+                .read_json()
                 .map_err(|e| e.to_string())?;
             let items: Vec<String> = r["web"]["results"]
                 .as_array()

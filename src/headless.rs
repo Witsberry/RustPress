@@ -272,13 +272,13 @@ fn deliver(app: &App, events: Vec<Value>) {
             }
             match agent
                 .post(hook.url.trim())
-                .set("Content-Type", "application/json")
-                .set("User-Agent", &format!("RustPress/{}", crate::app::VERSION))
-                .set("X-RP-Event", "batch")
-                .set("X-RP-Delivery", &delivery)
-                .set("X-RP-Timestamp", &ts)
-                .set("X-RP-Signature", &format!("sha256={sig}"))
-                .send_string(&body)
+                .header("Content-Type", "application/json")
+                .header("User-Agent", &format!("RustPress/{}", crate::app::VERSION))
+                .header("X-RP-Event", "batch")
+                .header("X-RP-Delivery", &delivery)
+                .header("X-RP-Timestamp", &ts)
+                .header("X-RP-Signature", &format!("sha256={sig}"))
+                .send(&body)
             {
                 Ok(_) => {
                     ok = true;

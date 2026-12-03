@@ -39,7 +39,7 @@ fn source_bytes(app: &App, id: i64) -> Result<(Vec<u8>, String), String> {
     let url = crate::media::attachment_url(app, &p);
     let resp = crate::util::public_http(15).get(&url).call().map_err(|e| format!("couldn't fetch the icon: {e}"))?;
     let mut data = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_reader(), 20 * 1024 * 1024), &mut data).map_err(|e| e.to_string())?;
+    std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_body().into_reader(), 20 * 1024 * 1024), &mut data).map_err(|e| e.to_string())?;
     Ok((data, p.mime_type))
 }
 

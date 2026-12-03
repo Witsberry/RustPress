@@ -59,18 +59,25 @@ pub fn purge_now(app: &App) -> Result<(), String> {
         return Err("The zone ID looks wrong (32 letters and digits, from the zone's Overview page).".into());
     }
     let url = format!("https://api.cloudflare.com/client/v4/zones/{zone}/purge_cache");
-    let resp = crate::util::public_http(15).post(&url).set("Authorization", &format!("Bearer {token}")).send_json(json!({"purge_everything": true}));
-    let result = match resp {
-        Ok(_) => Ok(()),
-        Err(ureq::Error::Status(code, r)) => {
-            let body: Value = r.into_json().unwrap_or(Value::Null);
+    // Error answers are read here (Cloudflare explains them in the body).
+    let resp = crate::util::public_http(15).post(&url).header("Authorization", &format!("Bearer {token}")).config().http_status_as_error(false).build().send_json(json!({"purge_everything": true}));
+    let result = purge_answer(resp);
+    app.update_option_json("rp_cdn_last", &json!({"at": chrono::Utc::now().timestamp(), "error": result.as_ref().err()}));
+    result
+}
+
+/// Cloudflare's answer to a purge: its own message when it refuses.
+fn purge_answer(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(), String> {
+    match resp {
+        Ok(r) if r.status().as_u16() < 400 => Ok(()),
+        Ok(mut r) => {
+            let code = r.status().as_u16();
+            let body: Value = r.body_mut().read_json().unwrap_or(Value::Null);
             let msg = body["errors"][0]["message"].as_str().unwrap_or("").to_string();
             Err(format!("Cloudflare said {code}{}", if msg.is_empty() { String::new() } else { format!(": {msg}") }))
         }
         Err(e) => Err(format!("couldn't reach Cloudflare: {e}")),
-    };
-    app.update_option_json("rp_cdn_last", &json!({"at": chrono::Utc::now().timestamp(), "error": result.as_ref().err()}));
-    result
+    }
 }
 
 static PENDING: AtomicBool = AtomicBool::new(false);
@@ -109,4 +116,21 @@ pub fn cloudflare_rule() -> String {
         "(http.request.method eq \"GET\" and not starts_with(http.request.uri.path, \"/rp-admin\") and not starts_with(http.request.uri.path, \"/rp-json\") and not starts_with(http.request.uri.path, \"/rp-login\") and not starts_with(http.request.uri.path, \"/rp-cron\") and not http.cookie contains \"{}\" and not http.cookie contains \"rp_\" and not http.cookie contains \"rp-\")",
         crate::auth::LOGGED_IN_COOKIE
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn purge_errors_carry_cloudflares_message() {
+        let (p, _) = crate::util::test_server("127.0.0.1", |n, _| match n {
+            0 => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into(),
+            1 => { let b = r#"{"errors":[{"message":"Authentication error"}]}"#; format!("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()) }
+            _ => "HTTP/1.1 500 Oops\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope".into(),
+        });
+        let send = || crate::util::http_agent(5).post(&format!("http://127.0.0.1:{p}/")).config().http_status_as_error(false).build().send_json(serde_json::json!({"purge_everything": true}));
+        assert_eq!(super::purge_answer(send()), Ok(()));
+        assert_eq!(super::purge_answer(send()), Err("Cloudflare said 403: Authentication error".into()));
+        assert_eq!(super::purge_answer(send()), Err("Cloudflare said 500".into()));
+        assert!(super::purge_answer(crate::util::http_agent(5).post("http://127.0.0.1:9/").send_json(1)).unwrap_err().starts_with("couldn't reach Cloudflare: "));
+    }
 }
