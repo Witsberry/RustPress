@@ -122,7 +122,7 @@ pub fn screen(s: &Screen) -> Resp {
 <p><label>Allowed origins (one per line; empty allows any site)<br><textarea name="origins" rows="2" class="large-text code" placeholder="https://app.example.com">{origins}</textarea></label></p>
 <p><label><input type="checkbox" name="client_events" value="1"{ce}> Allow client events (client-… on private and presence channels)</label> &nbsp; <label><input type="checkbox" name="new_secret" value="1"> Make a new secret</label></p>
 <p><button class="button button-primary" name="do" value="update">Save</button> <button class="button button-link-delete" name="do" value="delete" onclick="return confirm('Delete this app? Clients using its key stop connecting.')">Delete</button></p>
-<details><summary>Connect</summary><pre style="white-space:pre-wrap;background:#f6f7f7;padding:10px;border-radius:6px">// Browser (pusher-js 8)
+<details><summary>Connect</summary><pre style="white-space:pre-wrap;background:var(--rp-surface-2);padding:10px;border-radius:6px">// Browser (pusher-js 8)
 const pusher = new Pusher('{key}', {{
   wsHost: '{host_only}', wsPort: {port}, wssPort: {port}, forceTLS: {tls},
   wsPath: '/rp-ws', enabledTransports: ['ws', 'wss'], cluster: 'rp',
@@ -178,7 +178,7 @@ fn setup_html(s: &Screen) -> String {
     let detected: String = if found.is_empty() {
         "We couldn't tell which web server is in front of RustPress.".into()
     } else {
-        format!("Detected: {}", found.iter().map(|(_, l, why)| format!("<b>{}</b> <span style=\"color:#646970\">({})</span>", esc_html(l), esc_html(why))).collect::<Vec<_>>().join(", "))
+        format!("Detected: {}", found.iter().map(|(_, l, why)| format!("<b>{}</b> <span style=\"color:var(--rp-text-muted)\">({})</span>", esc_html(l), esc_html(why))).collect::<Vec<_>>().join(", "))
     };
     let guides: String = guides(&up, &host)
         .iter()

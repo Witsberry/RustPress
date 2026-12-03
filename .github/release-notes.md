@@ -8,6 +8,16 @@
 
 **A hardened systemd service.** HOSTING.md has a second service file with systemd's protections (read-only system, private /tmp, no new privileges, limited address families, no capabilities) that keeps self-update, uploads, the bubblewrap sandboxes and per-plugin cgroup limits working, and says which settings would break them.
 
+**A calmer admin.** The admin has a new look with the same places and words as before: the left menu with its flyouts, the toolbar, list tables with row actions, bulk actions and filters, boxes, notices, settings forms and the editor with the Publish box on the right. Quiet warm neutrals, hairline borders instead of heavy boxes, one accent for actions and the current item, status pills (Draft, Pending, Scheduled), notices with an icon and plain words, and visible focus everywhere. Delete and trash stay red text links, away from the main button. It follows the system's dark mode, works right to left, and respects reduced motion.
+
+**Your colour.** Users › Profile › Admin Color Scheme: Rust (default), Teal, Ocean, Plum or Graphite. Only the accent changes, and every scheme keeps readable contrast in light and dark mode.
+
+**Phones and tablets.** Every admin screen works from 320 px wide with no sideways scrolling: list tables stack into rows (the Plugins screen no longer squeezes its text), settings put labels above fields, fields use 16 px text so phones don't zoom, and on touch screens buttons and links are 44 px and nothing needs hover.
+
+**A design system for plugins.** `bundled/sdk/DESIGN.md` lists the admin's `--rp-` tokens (colours, type, spacing, radius, motion) and the WordPress class names to use, with responsive and touch rules. Plugin screens built on them follow each user's scheme and dark mode. `check_project` warns when a plugin's admin styles use raw colours, their own fonts, radii or shadows, outside stylesheets, fixed widths over 320 px or `nowrap` text.
+
+**Links.** The toolbar logo opens a small menu: About RustPress, Documentation and Witsberry. The footer links the documentation and shows the version.
+
 ## What's new in 0.1.19
 
 **New license: AGPL-3.0-only with a plugin and theme exception.** RustPress itself, and changed versions of it offered over a network, stay open under the GNU AGPL v3. Plugins and themes that use RustPress's plugin protocol, hooks, REST/MCP, templates and SDKs may use any license, including proprietary (see `LICENSE-EXCEPTION.md`). A commercial license from Witsberry is available for modifying RustPress and offering it as a service without publishing the changes. Earlier releases remain available under GPL-2.0-or-later.

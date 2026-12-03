@@ -182,10 +182,10 @@ pub fn screen(s: &Screen, action: &str) -> Resp {
 <form method="post" class="postbox" style="padding:12px 16px;max-width:760px">{nonce}<input type="hidden" name="do" value="add">
 <h2 style="margin-top:0">Add Data {kind} Request</h2>
 <p><label>Email address<br><input type="email" name="email" class="regular-text" required maxlength="100"></label></p>
-<p><label><input type="checkbox" name="send_confirmation" value="1" checked> Send personal data {kind_lower} confirmation email</label><br><small style="color:#646970">The person confirms with a link that works for 24 hours. Without it, the request is ready at once.</small></p>
+<p><label><input type="checkbox" name="send_confirmation" value="1" checked> Send personal data {kind_lower} confirmation email</label><br><small style="color:var(--rp-text-muted)">The person confirms with a link that works for 24 hours. Without it, the request is ready at once.</small></p>
 <p><button class="button button-primary">Send Request</button></p></form>
 <ul class="subsubsub">{tabs}</ul>
-<div style="overflow-x:auto;max-width:100%;clear:both"><table class="widefat striped" style="min-width:640px;background:#fff;border-collapse:collapse"><thead><tr><th>Requester</th><th>Status</th><th>Requested</th><th>Next steps</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>
+<div style="overflow-x:auto;max-width:100%;clear:both"><table class="widefat striped" style="min-width:640px;background:var(--rp-surface);border-collapse:collapse"><thead><tr><th>Requester</th><th>Status</th><th>Requested</th><th>Next steps</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>
 <p>{total} request(s). {pager}</p></div>"#,
         kind = if export { "Export" } else { "Erasure" },
         kind_lower = if export { "export" } else { "erasure" },

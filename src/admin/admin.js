@@ -808,3 +808,7 @@ document.addEventListener('alpine:init', () => {
   }
   poll(); connect();
 })();
+
+// Toolbar logo menu (a <details>): closes on Escape (focus back on the logo) and on a click elsewhere.
+document.addEventListener('keydown', function (e) { var d = document.querySelector('#wpadminbar .ab-about[open]'); if (e.key === 'Escape' && d) { d.open = false; d.querySelector('summary').focus(); } });
+document.addEventListener('click', function (e) { var d = document.querySelector('#wpadminbar .ab-about[open]'); if (d && !d.contains(e.target)) d.open = false; });

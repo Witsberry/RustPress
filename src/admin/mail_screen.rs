@@ -66,7 +66,7 @@ pub fn screen(s: &Screen) -> Resp {
     };
     let log_html: String = log
         .iter()
-        .map(|m| format!("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>", esc_html(m["time"].as_str().unwrap_or("")), esc_html(m["to"].as_str().unwrap_or("")), esc_html(m["subject"].as_str().unwrap_or("")), m["error"].as_str().map(|e| format!("<span style=\"color:#b32d2e\">{}</span>", esc_html(e))).unwrap_or_else(|| "sent".into())))
+        .map(|m| format!("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>", esc_html(m["time"].as_str().unwrap_or("")), esc_html(m["to"].as_str().unwrap_or("")), esc_html(m["subject"].as_str().unwrap_or("")), m["error"].as_str().map(|e| format!("<span style=\"color:var(--rp-error)\">{}</span>", esc_html(e))).unwrap_or_else(|| "sent".into())))
         .collect();
     let body = format!(
         r#"<div class="wrap"><h1>Email</h1><hr class="wp-header-end">{msg}

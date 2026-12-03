@@ -88,8 +88,8 @@ pub fn import(s: &Screen) -> Resp {
 <label><input type="radio" name="authors" value="create" checked> Match existing users by username, create the missing ones (as Authors)</label><br>
 <label><input type="radio" name="authors" value="match"> Match existing users; assign the rest to me</label><br>
 <label><input type="radio" name="authors" value="me"> Assign everything to me</label></p>
-<p><label><input type="checkbox" name="attachments" value="1" checked> Download and import file attachments</label><br><small style="color:#646970">Media is copied from the old site into the Media Library (thumbnails are made), and links in your content are updated. Big sites take a while; the import runs in the background.</small></p>
-<p><label><input type="checkbox" name="allow_local" value="1"> The old site is on this computer or my local network</label><br><small style="color:#646970">Only for an export you made from your own site: it lets the import download from private addresses (localhost, 192.168.…).</small></p>
+<p><label><input type="checkbox" name="attachments" value="1" checked> Download and import file attachments</label><br><small style="color:var(--rp-text-muted)">Media is copied from the old site into the Media Library (thumbnails are made), and links in your content are updated. Big sites take a while; the import runs in the background.</small></p>
+<p><label><input type="checkbox" name="allow_local" value="1"> The old site is on this computer or my local network</label><br><small style="color:var(--rp-text-muted)">Only for an export you made from your own site: it lets the import download from private addresses (localhost, 192.168.…).</small></p>
 <p><button class="button button-primary"{disabled}>Upload file and import</button></p></form></div></div>
 <p>Moving a whole WordPress site, including users, settings and plugin data? You can also point RustPress at the WordPress MySQL database directly (<code>database_url</code> in <code>rp-config.toml</code>).</p></div>"#,
         nonce = s.nonce_field("rp-import"),

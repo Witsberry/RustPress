@@ -78,7 +78,7 @@ pub fn media_new(s: &Screen) -> Resp {
 <div class="upload-ui dropzone" :class="dragging && 'is-dragging'" @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false" @drop.prevent="drop($event)">
 <h2 style="font-weight:400;margin-top:0">Drop files to upload</h2><p>or</p>
 <label class="button button-primary">Select Files<input type="file" multiple class="screen-reader-text" @change="pick($event)"></label>
-<p style="color:#646970">Maximum upload file size: 64 MB.</p></div>
+<p style="color:var(--rp-text-muted)">Maximum upload file size: 64 MB.</p></div>
 <ul class="upload-list" x-show="items.length">
 <template x-for="(it, n) in items" :key="n"><li class="upload-item" :class="'is-' + it.state">
 <div class="upload-thumb"><template x-if="it.result && it.result.is_image"><img :src="it.result.url" alt=""></template></div>
@@ -114,7 +114,7 @@ pub fn media_edit(s: &Screen, a: &Post) -> Resp {
     let a = app.get_post(a.id).unwrap_or_else(|| a.clone());
     let url = crate::media::attachment_url(app, &a);
     let meta = crate::media::metadata(app, a.id);
-    let preview = if a.mime_type.starts_with("image/") { format!("<img src=\"{}\" alt=\"\" style=\"max-width:100%;border:1px solid #dcdcde\">", esc_attr(&url)) } else { format!("<p><a href=\"{}\">{}</a></p>", esc_attr(&url), esc_html(&url)) };
+    let preview = if a.mime_type.starts_with("image/") { format!("<img src=\"{}\" alt=\"\" style=\"max-width:100%;border:1px solid var(--rp-border)\">", esc_attr(&url)) } else { format!("<p><a href=\"{}\">{}</a></p>", esc_attr(&url), esc_html(&url)) };
     let body = format!(
         r#"<div class="wrap"><h1>Edit Media</h1><hr class="wp-header-end">{msg}<form method="post">{nonce}<input type="hidden" name="action" value="edit"><input type="hidden" name="post" value="{id}">
 <div id="poststuff"><div class="main"><div id="titlediv"><input type="text" name="post_title" id="title" value="{title}" aria-label="Title"></div>{preview}
@@ -206,7 +206,7 @@ pub fn comments(s: &Screen) -> Resp {
         ]
         .join(" ");
         rows.push_str(&format!(
-            "<tr x-data=\"commentRow({id}, '{status}', '{nonce}')\" x-show=\"!gone\" x-transition.opacity :class=\"status === '0' && 'unapproved'\" :aria-busy=\"busy\"><th class=\"check-column\"><input type=\"checkbox\" name=\"selected_comments[]\" value=\"{id}\" aria-label=\"Select comment\"></th><td class=\"column-author\"><b>{author}</b><br><a href=\"mailto:{email_attr}\">{email}</a><br><span style=\"color:#646970\">{ip}</span></td><td class=\"column-primary\"><div>{text}</div><div class=\"row-actions\">{acts}</div><div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td class=\"column-response\">{resp}</td><td class=\"column-date\">{date}</td></tr>",
+            "<tr x-data=\"commentRow({id}, '{status}', '{nonce}')\" x-show=\"!gone\" x-transition.opacity :class=\"status === '0' && 'unapproved'\" :aria-busy=\"busy\"><th class=\"check-column\"><input type=\"checkbox\" name=\"selected_comments[]\" value=\"{id}\" aria-label=\"Select comment\"></th><td class=\"column-author\"><b>{author}</b><br><a href=\"mailto:{email_attr}\">{email}</a><br><span style=\"color:var(--rp-text-muted)\">{ip}</span></td><td class=\"column-primary\"><div>{text}</div><div class=\"row-actions\">{acts}</div><div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td class=\"column-response\">{resp}</td><td class=\"column-date\">{date}</td></tr>",
             id = c.id,
             status = esc_attr(&c.approved),
             nonce = mod_nonce,
@@ -643,6 +643,10 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
                     app.set_user_meta(user_id, k, &f.str(k));
                 }
                 app.set_user_meta(user_id, "show_admin_bar_front", if f.has("admin_bar_front") { "true" } else { "false" });
+                // Only a name from the fixed list is stored (it becomes a class on every page).
+                if let Some((k, _)) = super::SCHEMES.iter().find(|(k, _)| *k == f.str("admin_color")) {
+                    app.set_user_meta(user_id, "admin_color", k);
+                }
                 let locale = crate::i18n::clean(&f.str("locale")).filter(|l| crate::i18n::available(app).iter().any(|(x, _)| x == l)).unwrap_or_default();
                 app.set_user_meta(user_id, "locale", &locale);
                 match app.update_user_fields(user_id, Some(&f.str("email")), Some(&f.str("url")), Some(&f.str("display_name")), if p1.is_empty() { None } else { Some(&p1) }) {
@@ -721,7 +725,7 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
     let sessions = app.session_count(u.id);
     let body = format!(
         r#"<div class="wrap"><h1>{title}</h1><hr class="wp-header-end">{msg}<form method="post">{nonce}
-<h2>Personal Options</h2><table class="form-table"><tr><th>Toolbar</th><td><label><input type="checkbox" name="admin_bar_front" value="1"{bar}> Show Toolbar when viewing site</label></td></tr>{lang_row}</table>
+<h2>Personal Options</h2><table class="form-table"><tr><th>Toolbar</th><td><label><input type="checkbox" name="admin_bar_front" value="1"{bar}> Show Toolbar when viewing site</label></td></tr><tr><th scope="row">Admin Color Scheme</th><td><fieldset class="rp-schemes"><legend class="screen-reader-text">Admin Color Scheme</legend>{schemes}</fieldset></td></tr>{lang_row}</table>
 <h2>Name</h2><table class="form-table">
 <tr><th><label for="user_login">Username</label></th><td><input type="text" id="user_login" value="{login}" disabled class="regular-text"><p class="description">Usernames cannot be changed.</p></td></tr>{role_row}
 <tr><th><label for="first_name">First Name</label></th><td><input type="text" name="first_name" id="first_name" value="{first}" class="regular-text"></td></tr>
@@ -743,6 +747,10 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
 {app_table}{signed_in_apps}</div>"#,
         nonce = s.nonce_field(&format!("update-user_{}", u.id)),
         bar = if app.user_meta(u.id, "show_admin_bar_front") != "false" { " checked" } else { "" },
+        schemes = {
+            let cur = super::scheme_of(app, u.id);
+            super::SCHEMES.iter().map(|(k, name)| format!("<label class=\"rp-scheme\"><input type=\"radio\" name=\"admin_color\" value=\"{k}\"{}><span class=\"rp-swatch admin-color-{k}\" aria-hidden=\"true\"></span>{name}</label>", if *k == cur { " checked" } else { "" })).collect::<String>()
+        },
         lang_row = language_row("locale", "Language", &app.user_meta(u.id, "locale"), Some(&crate::i18n::site_locale(app)), &crate::i18n::available(app), "The admin's language for this user."),
         login = esc_attr(&u.login),
         first = esc_attr(&first),
@@ -813,7 +821,7 @@ pub fn themes(s: &Screen) -> Resp {
         };
         let badge = if wordpress { format!(" <a class=\"chip\" href=\"{}\" style=\"font-size:11px;padding:1px 6px;border-radius:8px;background:#fcf9e8;color:#8a6100;text-decoration:none\">WordPress theme</a>", esc_attr(&s.url("wp-migrate.php"))) } else { String::new() };
         cards.push_str(&format!(
-            "<div class=\"theme{}\"><div class=\"shot\" style=\"background:{bg}\" aria-hidden=\"true\"><i style=\"background:{surface};height:28px;border:1px solid rgba(127,127,127,.25)\"></i><i style=\"background:{text};width:55%;height:14px\"></i><i style=\"background:{text};width:85%;opacity:.35\"></i><i style=\"background:{text};width:75%;opacity:.35\"></i><i style=\"background:{accent};width:30%\"></i><i style=\"background:{surface};flex:1;border:1px solid rgba(127,127,127,.25)\"></i></div><div class=\"theme-name\"><span>{}{}</span>{}</div><p style=\"padding:0 15px 12px;margin:0;color:#646970\">{}{}</p></div>",
+            "<div class=\"theme{}\"><div class=\"shot\" style=\"background:{bg}\" aria-hidden=\"true\"><i style=\"background:{surface};height:28px;border:1px solid rgba(127,127,127,.25)\"></i><i style=\"background:{text};width:55%;height:14px\"></i><i style=\"background:{text};width:85%;opacity:.35\"></i><i style=\"background:{text};width:75%;opacity:.35\"></i><i style=\"background:{accent};width:30%\"></i><i style=\"background:{surface};flex:1;border:1px solid rgba(127,127,127,.25)\"></i></div><div class=\"theme-name\"><span>{}{}</span>{}</div><p style=\"padding:0 15px 12px;margin:0;color:var(--rp-text-muted)\">{}{}</p></div>",
             if is_active { " active" } else { "" },
             if is_active { "Active: " } else { "" },
             format!("{}{badge}", esc_html(&t.name)),
@@ -826,7 +834,7 @@ pub fn themes(s: &Screen) -> Resp {
                     let needs: Vec<String> = t.requires.iter().cloned().chain((!t.requires_rustpress.is_empty()).then(|| format!("RustPress {}+", t.requires_rustpress))).collect();
                     note.push_str(&format!("<br><span style=\"font-size:12px\">Requires: {}</span>", esc_html(&needs.join(", "))));
                     if !missing.is_empty() {
-                        note.push_str(&format!("<br><span style=\"font-size:12px;color:#b32d2e\">Missing: {}</span>", esc_html(&missing.join(", "))));
+                        note.push_str(&format!("<br><span style=\"font-size:12px;color:var(--rp-error)\">Missing: {}</span>", esc_html(&missing.join(", "))));
                     }
                 }
                 note
@@ -834,7 +842,7 @@ pub fn themes(s: &Screen) -> Resp {
         ));
     }
     let body = format!(
-        "<div class=\"wrap\"><h1>Themes <span class=\"count\" style=\"font-size:14px;color:#646970\">({})</span></h1> <a class=\"page-title-action\" href=\"{}\">Add New Theme</a> <a class=\"page-title-action\" href=\"{}\">Export all</a><hr class=\"wp-header-end\">{msg}<p>Themes live in <code>rp-content/themes/</code>: a <code>style.css</code> with a header comment plus HTML templates (<code>templates/index.html</code>, <code>singular.html</code>, <code>archive.html</code>…) chosen by the WordPress template hierarchy. Child themes override only what they contain.</p><div class=\"theme-browser\">{cards}</div></div>",
+        "<div class=\"wrap\"><h1>Themes <span class=\"count\" style=\"font-size:14px;color:var(--rp-text-muted)\">({})</span></h1> <a class=\"page-title-action\" href=\"{}\">Add New Theme</a> <a class=\"page-title-action\" href=\"{}\">Export all</a><hr class=\"wp-header-end\">{msg}<p>Themes live in <code>rp-content/themes/</code>: a <code>style.css</code> with a header comment plus HTML templates (<code>templates/index.html</code>, <code>singular.html</code>, <code>archive.html</code>…) chosen by the WordPress template hierarchy. Child themes override only what they contain.</p><div class=\"theme-browser\">{cards}</div></div>",
         themes.len(),
         esc_attr(&s.url("theme-install.php")),
         esc_attr(&super::packages::export_url(s, "themes", "")),
@@ -951,7 +959,7 @@ pub fn plugins(s: &Screen) -> Resp {
         let in_group = members.len() > 1;
         if in_group {
             rows.push_str(&format!(
-                "<tr class=\"plugin-group\"><th class=\"check-column\"><input type=\"checkbox\" class=\"rp-pick-group\" data-slugs=\"{}\" aria-label=\"Select all of {}\"></th><td colspan=\"2\"><strong>{}</strong> <span class=\"count\" style=\"color:#646970\">· {} plugins that work together</span></td></tr>",
+                "<tr class=\"plugin-group\"><th class=\"check-column\"><input type=\"checkbox\" class=\"rp-pick-group\" data-slugs=\"{}\" aria-label=\"Select all of {}\"></th><td colspan=\"2\"><strong>{}</strong> <span class=\"count\" style=\"color:var(--rp-text-muted)\">· {} plugins that work together</span></td></tr>",
                 esc_attr(&members.join(",")),
                 esc_attr(&label_of(key)),
                 esc_html(&label_of(key)),
@@ -976,16 +984,16 @@ pub fn plugins(s: &Screen) -> Resp {
         let mut dep_note = String::new();
         if !p.manifest.requires.is_empty() || !p.manifest.requires_rustpress.is_empty() {
             let needs: Vec<String> = p.manifest.requires.iter().cloned().chain((!p.manifest.requires_rustpress.is_empty()).then(|| format!("RustPress {}+", p.manifest.requires_rustpress))).collect();
-            dep_note.push_str(&format!("<div style=\"color:#646970;margin-top:4px\">Requires: {}</div>", esc_html(&needs.join(", "))));
+            dep_note.push_str(&format!("<div style=\"color:var(--rp-text-muted);margin-top:4px\">Requires: {}</div>", esc_html(&needs.join(", "))));
             if !p.active {
                 let missing = crate::plugins::deps::missing(app, &p.manifest.requires, &p.manifest.requires_rustpress);
                 if !missing.is_empty() {
-                    dep_note.push_str(&format!("<div style=\"color:#b32d2e;margin-top:2px\">Missing: {}</div>", esc_html(&missing.join(", "))));
+                    dep_note.push_str(&format!("<div style=\"color:var(--rp-error);margin-top:2px\">Missing: {}</div>", esc_html(&missing.join(", "))));
                 }
             }
         }
         if !deps.is_empty() {
-            dep_note.push_str(&format!("<div style=\"color:#646970;margin-top:4px\">Required by: {}</div>", esc_html(&deps.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>().join(", "))));
+            dep_note.push_str(&format!("<div style=\"color:var(--rp-text-muted);margin-top:4px\">Required by: {}</div>", esc_html(&deps.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>().join(", "))));
         }
         if s.can("manage_options") && !app.cfg.disallow_file_edit && !app.cfg.disallow_file_mods {
             acts.push(format!("<span class=\"edit\"><a href=\"{}\">Edit</a></span>", esc_attr(&s.url(&format!("plugin-editor.php?slug={}", p.slug)))));
@@ -1037,7 +1045,7 @@ pub fn plugins(s: &Screen) -> Resp {
             err.push_str(&format!("<div style=\"margin-top:4px\"><a href=\"{}\" style=\"font-size:11px;padding:1px 6px;border-radius:8px;background:#fcf9e8;color:#8a6100;text-decoration:none\">WordPress plugin</a> <span style=\"color:#646970;font-size:12px\">Runs through the PHP compatibility layer; Tools › Migrate from WordPress can rebuild what it does natively.</span></div>", esc_attr(&s.url("wp-migrate.php"))));
         }
         rows.push_str(&format!(
-            "<tr class=\"{}{grouped}\" x-data=\"pluginRow('{slug}', {active_js}, '{tnonce}')\" :class=\"active ? 'active' : 'inactive'\" :aria-busy=\"busy\"><th class=\"check-column\"><input type=\"checkbox\" class=\"rp-pick\" value=\"{slug}\" aria-label=\"Select {pick_name}\"></th><td class=\"column-primary\" style=\"width:28%{indent}\"><strong>{}</strong><span class=\"plugin-runtime {rt}\">{rt}</span> <span class=\"plugin-runtime\" title=\"What this plugin may do through the site\" style=\"{perm_style}\">{perm}</span><div class=\"row-actions\" style=\"visibility:visible\">{}</div>{dep_note}<div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td><p style=\"margin:0 0 6px\">{}</p><div style=\"color:#646970\">Version {} | By {}{}</div>{err}</td></tr>",
+            "<tr class=\"{}{grouped}\" x-data=\"pluginRow('{slug}', {active_js}, '{tnonce}')\" :class=\"active ? 'active' : 'inactive'\" :aria-busy=\"busy\"><th class=\"check-column\"><input type=\"checkbox\" class=\"rp-pick\" value=\"{slug}\" aria-label=\"Select {pick_name}\"></th><td class=\"column-primary\" style=\"width:28%{indent}\"><strong>{}</strong><span class=\"plugin-runtime {rt}\">{rt}</span> <span class=\"plugin-runtime\" title=\"What this plugin may do through the site\" style=\"{perm_style}\">{perm}</span><div class=\"row-actions\" style=\"visibility:visible\">{}</div>{dep_note}<div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td><p style=\"margin:0 0 6px\">{}</p><div style=\"color:var(--rp-text-muted)\">Version {} | By {}{}</div>{err}</td></tr>",
             if active { "active" } else { "inactive" },
             esc_html(&p.manifest.name),
             acts.join(" | "),
@@ -1047,7 +1055,7 @@ pub fn plugins(s: &Screen) -> Resp {
             if p.manifest.plugin_uri.is_empty() { String::new() } else { format!(" | <a href=\"{}\">Visit plugin site</a>", esc_attr(&crate::util::esc_url(&p.manifest.plugin_uri))) },
             rt = esc_html(&rt),
             perm = esc_html(&crate::plugins::permissions::label(&p.manifest.permissions)),
-            perm_style = if crate::plugins::permissions::has(&p.manifest.permissions, "full") || p.manifest.permissions.is_none() { "background:#fcf9e8;color:#6b5300" } else { "background:#edfaef;color:#00632b" },
+            perm_style = if crate::plugins::permissions::has(&p.manifest.permissions, "full") || p.manifest.permissions.is_none() { "background:var(--rp-warning-tint);color:var(--rp-warning)" } else { "background:var(--rp-success-tint);color:var(--rp-success)" },
             slug = esc_attr(&p.slug),
             active_js = active,
             tnonce = toggle_nonce,
@@ -1175,7 +1183,7 @@ pub fn plugin_install(s: &Screen) -> Resp {
 fn image_row(s: &Screen, key: &str, label: &str, desc: &str) -> String {
     let app = s.app;
     let id = app.opt_i64(key, 0);
-    let warn = if key == "site_icon" { crate::siteicon::error(app).map(|e| format!("<p class=\"description\" style=\"color:#b32d2e\">This image can't be used as the icon: {}</p>", esc_html(&e))).unwrap_or_default() } else { String::new() };
+    let warn = if key == "site_icon" { crate::siteicon::error(app).map(|e| format!("<p class=\"description\" style=\"color:var(--rp-error)\">This image can't be used as the icon: {}</p>", esc_html(&e))).unwrap_or_default() } else { String::new() };
     format!(
         r#"<tr><th><label for="{key}">{label}</label></th><td>{field}<p class="description">{desc}</p>{warn}</td></tr>"#,
         field = crate::media::field_html(app, key, key, id.max(0), "image", label),
@@ -1527,17 +1535,17 @@ pub fn tools(s: &Screen) -> Resp {
         .snapshot()
         .iter()
         .filter(|(_, hs)| !hs.is_empty())
-        .map(|(name, hs)| format!("<tr><td><code>{}</code></td><td>{}</td></tr>", esc_html(name), hs.iter().map(|h| format!("{} <span style=\"color:#646970\">({}, priority {})</span>", esc_html(&h.label), esc_html(&h.source), h.priority)).collect::<Vec<_>>().join("<br>")))
+        .map(|(name, hs)| format!("<tr><td><code>{}</code></td><td>{}</td></tr>", esc_html(name), hs.iter().map(|h| format!("{} <span style=\"color:var(--rp-text-muted)\">({}, priority {})</span>", esc_html(&h.label), esc_html(&h.source), h.priority)).collect::<Vec<_>>().join("<br>")))
         .collect();
     let (post_types, taxes, shortcodes, routes) = {
         let reg = app.registry.read();
         let mut sc: Vec<String> = reg.shortcodes.keys().map(|k| format!("[{}]", esc_html(k))).collect();
         sc.sort();
         (
-            reg.post_types.iter().map(|p| format!("{} <span style=\"color:#646970\">({})</span>", esc_html(&p.name), esc_html(&p.source))).collect::<Vec<_>>().join(", "),
-            reg.taxonomies.iter().map(|t| format!("{} <span style=\"color:#646970\">({})</span>", esc_html(&t.name), esc_html(&t.source))).collect::<Vec<_>>().join(", "),
+            reg.post_types.iter().map(|p| format!("{} <span style=\"color:var(--rp-text-muted)\">({})</span>", esc_html(&p.name), esc_html(&p.source))).collect::<Vec<_>>().join(", "),
+            reg.taxonomies.iter().map(|t| format!("{} <span style=\"color:var(--rp-text-muted)\">({})</span>", esc_html(&t.name), esc_html(&t.source))).collect::<Vec<_>>().join(", "),
             sc.join(" "),
-            reg.routes.iter().map(|r| format!("{} /rp-json/{}{} <span style=\"color:#646970\">({})</span>", r.methods.join(","), esc_html(&r.namespace), esc_html(&r.route), esc_html(&r.source))).collect::<Vec<_>>().join("<br>"),
+            reg.routes.iter().map(|r| format!("{} /rp-json/{}{} <span style=\"color:var(--rp-text-muted)\">({})</span>", r.methods.join(","), esc_html(&r.namespace), esc_html(&r.route), esc_html(&r.source))).collect::<Vec<_>>().join("<br>"),
         )
     };
     let counts = |t: &str| app.db.query_i64(&format!("SELECT COUNT(*) FROM {{{t}}}"), &[]);
@@ -1588,14 +1596,14 @@ pub fn tools(s: &Screen) -> Resp {
         String::new()
     } else {
         let on = if app.opt(crate::plugins::sandbox::UNSANDBOXED_OPTION) == "1" { " checked" } else { "" };
-        format!("<form method=\"post\">{}<input type=\"hidden\" name=\"do\" value=\"sandbox\"><p><label><input type=\"checkbox\" name=\"unsandboxed\" value=\"1\"{on}> Run plugin programs without the sandbox</label><br><small style=\"color:#646970\">Only for plugins whose code you trust: unsandboxed, a plugin program can read this site's settings and database password and anything this server's user can. Off, PHP, Python and Node plugins don't start here; js and wasm plugins always run (sandboxed inside RustPress).</small></p><button class=\"button\">Save</button></form>", s.nonce_field("rp-sandbox"))
+        format!("<form method=\"post\">{}<input type=\"hidden\" name=\"do\" value=\"sandbox\"><p><label><input type=\"checkbox\" name=\"unsandboxed\" value=\"1\"{on}> Run plugin programs without the sandbox</label><br><small style=\"color:var(--rp-text-muted)\">Only for plugins whose code you trust: unsandboxed, a plugin program can read this site's settings and database password and anything this server's user can. Off, PHP, Python and Node plugins don't start here; js and wasm plugins always run (sandboxed inside RustPress).</small></p><button class=\"button\">Save</button></form>", s.nonce_field("rp-sandbox"))
     };
     let sandbox = format!("<div class=\"postbox\"><h2 class=\"hndle\">Plugin sandbox</h2><div class=\"inside\"><p>PHP, Python and Node plugins run as separate programs. Here they are {}.</p><table class=\"form-table\">{rows}</table>{toggle}<p class=\"description\">js and wasm plugins run inside RustPress, sandboxed on every system.</p></div></div>", if !st.available() { "<b>not sandboxed</b>" } else if st.landlock < 4 { "contained by the operating system, <b>except outgoing network connections</b> (this Linux kernel can't limit TCP; 6.7+ can)" } else { "contained by the operating system" });
     let host: String = crate::hostcheck::run(&app.cfg.root, false, Some(app.home_url("/rp-cron")))
         .iter()
         .map(|c| {
             let mark = match c.ok {
-                Some(true) => "<span style=\"color:#00a32a\">✓</span> ",
+                Some(true) => "<span style=\"color:var(--rp-success)\">✓</span> ",
                 Some(false) => "<span style=\"color:#d63638\">✗</span> ",
                 None => "",
             };

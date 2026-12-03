@@ -189,6 +189,7 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
     let mut env = minijinja::Environment::new();
     env.add_filter("date", |v: String, _f: String| v);
     env.add_filter("excerpt", |v: String, _n: Option<usize>| v);
+    let admin_assets = if kind == "plugin" { admin_asset_files(dir, &files) } else { Vec::new() };
     for (rel, _) in &files {
         let path = dir.join(rel);
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -236,6 +237,9 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             findings.extend(entities(rel, &ext, &text));
         }
         findings.extend(ui_rules(rel, &ext, &text));
+        if kind == "plugin" && is_admin_asset(rel, &admin_assets) {
+            findings.extend(admin_design_rules(rel, &ext, &text));
+        }
         if kind == "plugin" || kind == "theme" {
             findings.extend(query_in_loop(rel, &ext, &text));
         }
@@ -419,6 +423,101 @@ fn entities(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
     out
 }
 
+/// A plugin's files that style admin screens: `assets` in plugin.json with `"where": ["admin"]`,
+/// and stylesheets named in a file that hooks `admin_enqueue_scripts`.
+fn admin_asset_files(dir: &Path, files: &[(String, u64)]) -> Vec<String> {
+    let mut out = Vec::new();
+    let manifest: serde_json::Value = std::fs::read_to_string(dir.join("plugin.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    for a in manifest["assets"].as_array().into_iter().flatten() {
+        if a["where"].as_array().is_some_and(|w| w.iter().any(|x| x == "admin")) {
+            if let Some(src) = a["src"].as_str() {
+                out.push(src.trim_start_matches("./").to_string());
+            }
+        }
+    }
+    static CSS_NAME: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"['"]([\w./-]+\.css)['"]"#).unwrap());
+    for (rel, size) in files {
+        if *size > 1 << 20 || ![".php", ".js", ".mjs", ".py"].iter().any(|e| rel.ends_with(e)) {
+            continue;
+        }
+        let text = std::fs::read_to_string(dir.join(rel)).unwrap_or_default();
+        if text.contains("admin_enqueue_scripts") {
+            out.extend(CSS_NAME.captures_iter(&text).map(|c| c[1].trim_start_matches("./").to_string()));
+        }
+    }
+    out
+}
+
+/// Admin screens' files: those above, and anything in an `admin/` folder or named `admin…`.
+fn is_admin_asset(rel: &str, listed: &[String]) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    rel.starts_with("admin/") || rel.contains("/admin/") || name.starts_with("admin") || listed.iter().any(|l| l == rel || rel.ends_with(&format!("/{l}")) || l.ends_with(&format!("/{name}")) || l == name)
+}
+
+/// The admin design system (bundled/sdk/DESIGN.md) in a plugin's admin CSS and inline styles:
+/// tokens instead of raw colours, fonts, radii and shadows; no outside stylesheets or fonts; no
+/// fixed widths a phone can't fit, no `nowrap` text. Warnings, one per rule and file.
+fn admin_design_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
+    static DECL: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?i)(?:^|[;{\s])([a-z-]+)\s*:\s*([^;{}]+)").unwrap());
+    static STYLE_ATTR: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"(?i)\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap());
+    static VAR: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"var\([^()]*(\([^()]*\))?[^()]*\)").unwrap());
+    static COLOUR: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?i)#[0-9a-f]{3,8}\b|\b(rgba?|hsla?|oklch|lab)\(|\b(white|black|red|green|blue|gray|grey|orange|purple|yellow|pink|navy|teal|silver|maroon|olive|lime|aqua|fuchsia|brown|gold|indigo|violet|crimson|tomato|coral|salmon)\b").unwrap());
+    static WIDE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(\d{3,})px").unwrap());
+    static EXTERNAL: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"(?i)<link[^>]+href=["']?(https?:)?//|@import\s+(url\()?["']?(https?:)?//|fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net"#).unwrap());
+    let mut out: Vec<Finding> = Vec::new();
+    let mut add = |line: usize, msg: &str| {
+        if !out.iter().any(|f| f.message == msg) {
+            out.push(Finding { severity: "low", file: rel.to_string(), line, message: msg.to_string() });
+        }
+    };
+    // Declarations: a stylesheet's, or the inside of style="…" attributes in templates and code.
+    let mut decls: Vec<(usize, String)> = Vec::new();
+    for (i, l) in text.lines().enumerate() {
+        if ext == "css" {
+            if !l.trim_start().starts_with("--") {
+                decls.push((i + 1, l.to_string()));
+            }
+        } else if ["html", "php", "js", "mjs", "py", "twig"].contains(&ext) {
+            for c in STYLE_ATTR.captures_iter(l) {
+                decls.push((i + 1, c.get(1).or(c.get(2)).map(|m| m.as_str()).unwrap_or("").to_string()));
+            }
+        }
+        if EXTERNAL.is_match(l) && ["css", "html", "php", "js", "mjs", "py", "twig"].contains(&ext) {
+            add(i + 1, "Admin screens load no outside stylesheets or fonts (CSS frameworks, Google Fonts): the admin's own classes and `var(--rp-…)` tokens already style them, offline and private (DESIGN.md).");
+        }
+    }
+    for (line, d) in &decls {
+        for c in DECL.captures_iter(d) {
+            let prop = c[1].to_ascii_lowercase();
+            if prop.starts_with("--") {
+                continue;
+            }
+            let raw = c[2].trim();
+            let val = VAR.replace_all(raw, "").to_string();
+            let colour_prop = prop.contains("color") || prop.starts_with("background") || prop.starts_with("border") || prop == "outline" || prop == "fill" || prop == "stroke";
+            if colour_prop && COLOUR.is_match(&val) {
+                add(*line, "Raw colour in admin styles: use the tokens (var(--rp-text), --rp-text-muted, --rp-surface, --rp-border, --rp-accent, --rp-success/-warning/-error…) so it follows the user's colour scheme and dark mode (DESIGN.md).");
+            }
+            if prop == "font-family" && !raw.contains("var(--rp-font") && !matches!(val.trim(), "inherit" | "") {
+                add(*line, "Own font in admin styles: use var(--rp-font) (or var(--rp-font-mono) for code), or inherit.");
+            }
+            if prop.ends_with("radius") && !raw.contains("var(--rp-radius") && !matches!(val.trim(), "0" | "50%" | "inherit") {
+                add(*line, "Own corner radius in admin styles: use var(--rp-radius) (var(--rp-radius-pill) for pills, 50% for circles).");
+            }
+            if prop == "box-shadow" && !raw.contains("var(--rp-shadow") && !raw.contains("var(--rp-focus") && !matches!(val.trim(), "none" | "") {
+                add(*line, "Own shadow in admin styles: the admin uses var(--rp-shadow), and only for popovers, menus and dialogs; boxes get a 1px border instead.");
+            }
+            if matches!(prop.as_str(), "width" | "min-width" | "flex-basis") && WIDE.captures_iter(&val).any(|w| w[1].parse::<u32>().is_ok_and(|n| n > 320)) && !val.contains("min(") && !val.contains("max(") {
+                add(*line, "Fixed width over 320px: phones can't fit it. Use max-width, %, min(100%, …) or a grid with minmax(min(20rem, 100%), 1fr).");
+            }
+            if prop == "white-space" && val.contains("nowrap") {
+                add(*line, "white-space: nowrap on admin text squeezes or overflows on phones; let it wrap (overflow-wrap: anywhere for long names and addresses).");
+            }
+        }
+    }
+    out
+}
+
 /// Menu icons that say nothing, and controls left to the browser's default look.
 fn ui_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
     static ICON_JS: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"addMenuPage\([^)]*?icon\s*:\s*['"]([^'"]*)['"]"#).unwrap());
@@ -568,6 +667,37 @@ mod tests {
         assert_eq!(super::ui_rules("a.php", "php", "add_menu_page( 'T', 'M', 'manage_options', 'shop', 'cb', 'dashicons-admin-generic', 56 );").len(), 1);
         assert_eq!(super::ui_rules("t.html", "html", r#"<form><button type="submit">Go</button></form>"#).len(), 1);
         assert!(super::ui_rules("t.html", "html", r#"<button type="submit" class="btn btn-primary">Go</button>"#).is_empty());
+    }
+
+    #[test]
+    fn admin_design_rules() {
+        let r = |rel: &str, ext: &str, t: &str| super::admin_design_rules(rel, ext, t).into_iter().map(|f| f.message).collect::<Vec<_>>();
+        // Tokens, 0/50% radii, small widths and var() fallbacks pass.
+        assert!(r("admin/a.css", "css", ".x{color:var(--rp-text);background:var(--rp-surface, #fff);border:1px solid var(--rp-border);border-radius:var(--rp-radius);width:240px}\n.y{border-radius:50%;font-family:var(--rp-font);box-shadow:var(--rp-shadow)}\n:root{--shop-gap:8px}").is_empty());
+        let bad = r("admin/a.css", "css", ".x{color:#333}\n.y{background:rgb(0,0,0)}\n.z{font-family:Inter,sans-serif;border-radius:12px;box-shadow:0 10px 30px black}\n.w{width:640px;white-space:nowrap}\n@import url(https://fonts.googleapis.com/css?family=Inter);");
+        assert_eq!(bad.len(), 7, "{bad:#?}"); // colour (once), font, radius, shadow, width, nowrap, outside font
+        assert_eq!(r("admin/page.php", "php", r#"<div style="color:red;padding:8px">"#).len(), 1);
+        assert_eq!(r("admin/page.html", "html", r#"<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap.css">"#).len(), 1);
+        assert!(r("admin/page.html", "html", r#"<div style="color:var(--rp-text-muted)">"#).is_empty());
+        // Which files count as admin files.
+        assert!(super::is_admin_asset("admin/style.css", &[]));
+        assert!(super::is_admin_asset("assets/admin.css", &[]));
+        assert!(super::is_admin_asset("css/screen.css", &["css/screen.css".into()]));
+        assert!(!super::is_admin_asset("assets/front.css", &[]));
+    }
+
+    #[test]
+    fn front_end_css_is_left_alone() {
+        let d = std::env::temp_dir().join(format!("rp-admincss-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("assets")).unwrap();
+        std::fs::write(d.join("plugin.json"), r#"{"name":"Shop","runtime":"js","assets":[{"handle":"a","src":"assets/screen.css","type":"style","where":["admin"]}]}"#).unwrap();
+        std::fs::write(d.join("assets/screen.css"), ".shop-box{color:#c00}").unwrap();
+        std::fs::write(d.join("assets/front.css"), ".shop-card{color:#c00;border-radius:12px}").unwrap();
+        let rep = super::check_dir(&d, "plugin");
+        let found: Vec<&str> = rep.findings.iter().filter(|f| f.message.contains("admin styles")).map(|f| f.file.as_str()).collect();
+        assert_eq!(found, vec!["assets/screen.css"]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

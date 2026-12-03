@@ -75,7 +75,7 @@ pub fn screen(s: &Screen) -> Resp {
         };
         let form = |act: &str, text: &str| format!("<form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"{act}\"><input type=\"hidden\" name=\"hook\" value=\"{}\"><input type=\"hidden\" name=\"args\" value=\"{}\"><input type=\"hidden\" name=\"timestamp\" value=\"{}\"><button class=\"button{}\">{text}</button></form>", esc_attr(&e.hook), esc_attr(&args), e.timestamp, if act == "delete" { " button-link-delete" } else { "" });
         rows.push_str(&format!(
-            "<tr><td><code>{}</code>{}</td><td>{}<br><small style=\"color:#646970\">{}</small></td><td>{}</td><td><code style=\"font-size:11px\">{}</code></td><td>{} {}</td></tr>",
+            "<tr><td><code>{}</code>{}</td><td>{}<br><small style=\"color:var(--rp-text-muted)\">{}</small></td><td>{}</td><td><code style=\"font-size:11px\">{}</code></td><td>{} {}</td></tr>",
             esc_html(&e.hook),
             if label.is_empty() { String::new() } else { format!("<br><small>{label}</small>") },
             esc_html(&crate::cron::relative(e.timestamp)),
@@ -97,7 +97,7 @@ pub fn screen(s: &Screen) -> Resp {
         let agent = agents.iter().find(|a| Some(a.id.as_str()) == t["agent"].as_str()).map(|a| a.name.clone()).unwrap_or_else(|| "deleted agent".into());
         let next = crate::cron::next_scheduled(app, crate::ai::schedule::HOOK, &json!([id]));
         task_rows.push_str(&format!(
-            "<tr><td><b>{}</b><br><small style=\"color:#646970\">{}</small></td><td>{}</td><td>{}</td><td>{}{}</td><td><form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"run_task\"><input type=\"hidden\" name=\"id\" value=\"{}\"><button class=\"button\">Run now</button></form> <form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"delete_task\"><input type=\"hidden\" name=\"id\" value=\"{}\"><button class=\"button-link-delete\">Delete</button></form></td></tr>",
+            "<tr><td><b>{}</b><br><small style=\"color:var(--rp-text-muted)\">{}</small></td><td>{}</td><td>{}</td><td>{}{}</td><td><form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"run_task\"><input type=\"hidden\" name=\"id\" value=\"{}\"><button class=\"button\">Run now</button></form> <form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"delete_task\"><input type=\"hidden\" name=\"id\" value=\"{}\"><button class=\"button-link-delete\">Delete</button></form></td></tr>",
             esc_html(t["name"].as_str().unwrap_or("")),
             esc_html(&t["prompt"].as_str().unwrap_or("").chars().take(120).collect::<String>()),
             esc_html(&agent),
@@ -120,7 +120,7 @@ pub fn screen(s: &Screen) -> Resp {
 <p><label>Name<br><input type="text" name="name" class="regular-text" placeholder="Weekly roundup"></label></p>
 <p><label>Agent<br><select name="agent">{agent_opts}</select></label> &nbsp; <label>Repeats<br><select name="recurrence">{schedules}</select></label> &nbsp; <label>First run<br><input type="datetime-local" name="first" value="{default_first}"></label></p>
 <p><label>What should it do?<br><textarea name="prompt" rows="3" style="width:100%" placeholder="Draft a post summarising this week's articles, as a draft for me to review."></textarea></label></p>
-<p><button class="button button-primary">Schedule</button> <span style="color:#646970">Each run opens a new chat; anything that changes the live site still waits for your approval.</span></p></form>"#,
+<p><button class="button button-primary">Schedule</button> <span style="color:var(--rp-text-muted)">Each run opens a new chat; anything that changes the live site still waits for your approval.</span></p></form>"#,
             if task_rows.is_empty() { "<tr><td colspan=\"5\">No AI tasks yet.</td></tr>".to_string() } else { task_rows }
         )
     };
@@ -137,7 +137,7 @@ pub fn screen(s: &Screen) -> Resp {
                 let id = j["id"].as_i64().unwrap_or(0);
                 let when = if status == "failed" { j["finished_at"].as_i64().unwrap_or(0) } else { j["available_at"].as_i64().unwrap_or(0) };
                 format!(
-                    "<tr><td><code>{}</code><br><small style=\"color:#646970\">{} · #{id}</small></td><td>{}<br><small style=\"color:#646970\">{}</small></td><td>{}/{}</td><td><small>{}</small></td><td>{}</td></tr>",
+                    "<tr><td><code>{}</code><br><small style=\"color:var(--rp-text-muted)\">{} · #{id}</small></td><td>{}<br><small style=\"color:var(--rp-text-muted)\">{}</small></td><td>{}/{}</td><td><small>{}</small></td><td>{}</td></tr>",
                     esc_html(j["hook"].as_str().unwrap_or("")),
                     esc_html(j["plugin"].as_str().unwrap_or("")),
                     esc_html(&crate::cron::relative(when)),
@@ -154,7 +154,7 @@ pub fn screen(s: &Screen) -> Resp {
     let failures: String = crate::cron::failures(app)
         .iter()
         .take(20)
-        .map(|f| format!("<tr><td><code>{}</code><br><small style=\"color:#646970\">{}</small></td><td>{}</td><td><small>{}</small></td><td>{}</td></tr>", esc_html(f["hook"].as_str().unwrap_or("")), esc_html(f["plugin"].as_str().unwrap_or("")), esc_html(&fmt(f["at"].as_i64().unwrap_or(0))), esc_html(f["error"].as_str().unwrap_or("")), if f["retried"] == true { "retried as a job" } else { "runs at its next time" }))
+        .map(|f| format!("<tr><td><code>{}</code><br><small style=\"color:var(--rp-text-muted)\">{}</small></td><td>{}</td><td><small>{}</small></td><td>{}</td></tr>", esc_html(f["hook"].as_str().unwrap_or("")), esc_html(f["plugin"].as_str().unwrap_or("")), esc_html(&fmt(f["at"].as_i64().unwrap_or(0))), esc_html(f["error"].as_str().unwrap_or("")), if f["retried"] == true { "retried as a job" } else { "runs at its next time" }))
         .collect();
     let failures_section = if failures.is_empty() {
         String::new()

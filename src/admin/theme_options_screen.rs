@@ -86,7 +86,7 @@ fn field(app: &crate::app::App, f: &Value, name: &str, value: &Value) -> String 
                 link_targets(app, &target),
                 esc_attr(&url),
                 if o.get("new_tab").map(crate::util::truthy).unwrap_or(false) { " checked" } else { "" },
-                if missing { format!("<p class=\"description\" style=\"color:#b32d2e\">What this linked to was deleted or unpublished; it links to its last address ({}). Choose another.</p>", esc_html(&url)) } else { String::new() },
+                if missing { format!("<p class=\"description\" style=\"color:var(--rp-error)\">What this linked to was deleted or unpublished; it links to its last address ({}). Choose another.</p>", esc_html(&url)) } else { String::new() },
                 t = esc_attr(&target),
             )
         }
@@ -157,17 +157,17 @@ pub fn screen(s: &Screen) -> Resp {
         ));
     }
     let body = format!(
-        r#"<style>.rp-img-prev img{{width:120px;height:120px;object-fit:cover;border-radius:6px;border:1px solid #dcdcde;display:block;margin-bottom:6px}}.rp-row{{border:1px solid #dcdcde;border-radius:6px;padding:8px 12px;margin:0 0 10px;background:#fbfbfc}}.rp-row .form-table th{{width:140px}}.rp-row-tools{{display:flex;gap:6px;justify-content:flex-end}}
+        r#"<style>.rp-img-prev img{{width:120px;height:120px;object-fit:cover;border-radius:6px;border:1px solid var(--rp-border);display:block;margin-bottom:6px}}.rp-row{{border:1px solid var(--rp-border);border-radius:6px;padding:8px 12px;margin:0 0 10px;background:var(--rp-surface-2)}}.rp-row .form-table th{{width:140px}}.rp-row-tools{{display:flex;gap:6px;justify-content:flex-end}}
 </style>
 <style>.rp-cust{{display:grid;grid-template-columns:minmax(320px,400px) 1fr;gap:16px;align-items:start}}.rp-cust>form{{max-height:calc(100vh - 150px);overflow:auto;padding-right:6px}}
 .rp-cust .form-table th{{width:auto;display:block;padding:10px 0 2px}}.rp-cust .form-table td{{display:block;padding:0 0 10px}}.rp-cust .regular-text,.rp-cust .large-text{{width:100%}}
-.rp-prev{{position:sticky;top:46px;border:1px solid #c3c4c7;border-radius:8px;overflow:hidden;background:#fff;display:flex;flex-direction:column;height:calc(100vh - 150px)}}
-.rp-prev header{{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:8px 10px;border-bottom:1px solid #dcdcde;background:#f6f7f7;font-size:12px;color:#646970}}
-#rp-stage{{flex:1;position:relative;overflow:hidden;background:#e5e5e5}}.rp-prev iframe{{position:absolute;top:0;left:50%;border:0;background:#fff;transform-origin:top left;box-shadow:0 0 0 1px #c3c4c7}}.rp-prev .dev button{{border:1px solid #c3c4c7;background:#fff;border-radius:4px;padding:2px 8px;cursor:pointer}}.rp-prev .dev button[aria-pressed=true]{{background:#2271b1;color:#fff;border-color:#2271b1}}
-.rp-savebar{{position:sticky;bottom:0;background:#f0f0f1;padding:10px 0;display:flex;gap:10px;align-items:center}}
+.rp-prev{{position:sticky;top:46px;border:1px solid var(--rp-border-strong);border-radius:8px;overflow:hidden;background:var(--rp-surface);display:flex;flex-direction:column;height:calc(100vh - 150px)}}
+.rp-prev header{{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:8px 10px;border-bottom:1px solid var(--rp-border);background:var(--rp-surface-2);font-size:12px;color:var(--rp-text-muted)}}
+#rp-stage{{flex:1;position:relative;overflow:hidden;background:#e5e5e5}}.rp-prev iframe{{position:absolute;top:0;left:50%;border:0;background:var(--rp-surface);transform-origin:top left;box-shadow:0 0 0 1px #c3c4c7}}.rp-prev .dev button{{border:1px solid var(--rp-border-strong);background:var(--rp-surface);border-radius:4px;padding:2px 8px;cursor:pointer}}.rp-prev .dev button[aria-pressed=true]{{background:var(--rp-accent);color:#fff;border-color:var(--rp-accent)}}
+.rp-savebar{{position:sticky;bottom:0;background:var(--rp-surface-2);padding:10px 0;display:flex;gap:10px;align-items:center}}
 @media(max-width:1100px){{.rp-cust{{grid-template-columns:1fr}}.rp-prev{{position:static;height:70vh}}}}</style>
-<div class="wrap"><h1>Theme Options <span style="font-size:14px;color:#646970">· {theme}</span></h1><hr class="wp-header-end">{msg}
-<div class="rp-cust"><form method="post" id="rp-opts" novalidate x-data="{{saving:false,note:'',bad:false}}" @rp-saving.window="saving=true;note=''" @rp-saved.window="saving=false;bad=!$event.detail.ok;note=$event.detail.message">{nonce}{sections}<div class="rp-savebar"><button class="button button-primary" :disabled="saving" x-text="saving?'Saving…':'Save'">Save</button><span class="description" id="rp-dirty"></span><span role="status" aria-live="polite" x-show="note" x-text="note" :style="bad?'color:#b32d2e':'color:#00632b;font-weight:600'"></span></div></form>
+<div class="wrap"><h1>Theme Options <span style="font-size:14px;color:var(--rp-text-muted)">· {theme}</span></h1><hr class="wp-header-end">{msg}
+<div class="rp-cust"><form method="post" id="rp-opts" novalidate x-data="{{saving:false,note:'',bad:false}}" @rp-saving.window="saving=true;note=''" @rp-saved.window="saving=false;bad=!$event.detail.ok;note=$event.detail.message">{nonce}{sections}<div class="rp-savebar"><button class="button button-primary" :disabled="saving" x-text="saving?'Saving…':'Save'">Save</button><span class="description" id="rp-dirty"></span><span role="status" aria-live="polite" x-show="note" x-text="note" :style="bad?'color:var(--rp-error)':'color:var(--rp-success);font-weight:600'"></span></div></form>
 <div class="rp-prev"><header><select id="rp-prev-url" aria-label="Preview page">{pages}</select><span id="rp-prev-state">Live preview · only you see unsaved changes</span><span class="dev"><button type="button" data-w="1280" aria-pressed="true">Desktop</button> <button type="button" data-w="820" aria-pressed="false">Tablet</button> <button type="button" data-w="390" aria-pressed="false">Phone</button> <span id="rp-prev-zoom"></span></span></header><div id="rp-stage"><iframe name="rp-preview" id="rp-preview" title="Live preview" src="{home_frame}"></iframe></div></div></div></div>
 <script>(function(){{
 document.getElementById('rp-opts').addEventListener('click',e=>{{const b=e.target.closest('[data-add],[data-remove],[data-up],[data-down]');if(!b)return;

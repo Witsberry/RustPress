@@ -8,130 +8,126 @@ use serde_json::{json, Value};
 
 const CSS: &str = r#"
 .rp-ai [hidden]{display:none!important}
-.rp-ai{--ai-line:#dcdcde;--ai-soft:#f6f7f7;--ai-ink:#1d2327;--ai-muted:#646970;--ai-accent:#2271b1}
+.rp-ai{--ai-line:var(--rp-border);--ai-soft:var(--rp-surface-2);--ai-ink:var(--rp-text-strong);--ai-muted:var(--rp-text-muted);--ai-accent:var(--rp-accent)}
 .rp-ai .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;margin:12px 0 24px}
-.rp-ai .card{background:#fff;border:1px solid var(--ai-line);border-radius:8px;padding:14px 16px;display:flex;flex-direction:column;gap:6px}
+.rp-ai .card{background:var(--rp-surface);border:1px solid var(--ai-line);border-radius:var(--rp-radius);padding:14px 16px;display:flex;flex-direction:column;gap:6px}
 .rp-ai .card h3{margin:0;font-size:15px}.rp-ai .card p{margin:0;color:var(--ai-muted)}
 .rp-ai .card .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:auto;padding-top:8px}
 .rp-ai .chip{display:inline-block;background:var(--ai-soft);border:1px solid var(--ai-line);border-radius:999px;padding:0 8px;font-size:12px;line-height:20px}
-.rp-ai .chip.ok{background:#edfaef;border-color:#b8e6bf;color:#00632b}.rp-ai .chip.warn{background:#fcf9e8;border-color:#f0e0a0;color:#6b5300}.rp-ai .chip.bad{background:#fcf0f1;border-color:#f3c5c8;color:#8a2424}
-.rp-ai .panel{background:#fff;border:1px solid var(--ai-line);border-radius:8px;padding:16px;margin:0 0 20px;max-width:900px}
+.rp-ai .chip.ok{background:var(--rp-success-tint);border-color:var(--rp-success-border);color:var(--rp-success)}.rp-ai .chip.warn{background:var(--rp-warning-tint);border-color:var(--rp-warning-border);color:var(--rp-warning)}.rp-ai .chip.bad{background:var(--rp-error-tint);border-color:var(--rp-error-border);color:var(--rp-error)}
+.rp-ai .panel{background:var(--rp-surface);border:1px solid var(--ai-line);border-radius:var(--rp-radius);padding:16px;margin:0 0 20px;max-width:900px}
 .rp-ai .panel h2{margin-top:0;font-size:16px}
 .rp-ai label.f{display:block;margin:0 0 12px}.rp-ai label.f>span{display:block;font-weight:600;margin-bottom:4px}
-.rp-ai input[type=text],.rp-ai input[type=password],.rp-ai input[type=number],.rp-ai select,.rp-ai textarea{width:100%;max-width:560px;padding:6px 8px;border:1px solid #8c8f94;border-radius:4px;font:inherit}
+.rp-ai input[type=text],.rp-ai input[type=password],.rp-ai input[type=number],.rp-ai select,.rp-ai textarea{width:100%;max-width:560px;padding:6px 8px;border:1px solid var(--rp-field-border);border-radius:4px;font:inherit}
 .rp-ai textarea{max-width:100%;min-height:90px}
 .rp-ai .grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
 .rp-ai .abilities{display:grid;gap:8px}.rp-ai .abilities label{display:flex;gap:8px;align-items:flex-start}.rp-ai .abilities small{display:block;color:var(--ai-muted)}
-.rp-ai .empty{text-align:center;padding:32px 16px;background:#fff;border:1px dashed #c3c4c7;border-radius:8px;max-width:900px}
+.rp-ai .empty{text-align:center;padding:32px 16px;background:var(--rp-surface);border:1px dashed var(--rp-border-strong);border-radius:var(--rp-radius);max-width:900px}
 .rp-ai .empty h2{margin-top:0}
 .rp-ai .quick{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:12px}
-.rp-ai pre.diff{background:#1d2327;color:#e8e8e8;padding:12px;border-radius:6px;overflow:auto;max-height:480px;font-size:12px;line-height:1.5;white-space:pre}
+.rp-ai pre.diff{background:#1e1e1e;color:#d4d4d4;padding:12px;border-radius:var(--rp-radius);overflow:auto;max-height:480px;font-size:12px;line-height:1.5;white-space:pre}
 .rp-ai pre.diff .a{color:#7ee787}.rp-ai pre.diff .d{color:#ff8b8b}.rp-ai pre.diff .h{color:#79c0ff;font-weight:600}
-.rp-ai table.list{border-collapse:collapse;width:100%;max-width:1100px;background:#fff;border:1px solid var(--ai-line)}
-.rp-ai table.list td,.rp-ai table.list th{padding:8px 10px;border-bottom:1px solid #f0f0f1;text-align:left;vertical-align:top}
-@media(max-width:782px){.rp-ai .grid2{grid-template-columns:1fr}}
+.rp-ai table.list{border-collapse:collapse;width:100%;max-width:1100px;background:var(--rp-surface);border:1px solid var(--ai-line)}
+.rp-ai table.list td,.rp-ai table.list th{padding:8px 10px;border-bottom:1px solid var(--rp-border);text-align:left;vertical-align:top}
+@media(max-width:782px){.rp-ai .grid2{grid-template-columns:1fr}.rp-ai table.list thead{display:none}.rp-ai table.list tr{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:10px;border-bottom:1px solid var(--rp-border)}.rp-ai table.list td{display:block;padding:0;border:0}.rp-ai table.list td:first-child{flex-basis:100%}}
 /* chat */
-.rp-chat{display:grid;grid-template-columns:240px 1fr;gap:0;height:calc(100vh - 190px);min-height:460px;background:#fff;border:1px solid var(--ai-line);border-radius:10px;overflow:hidden}
-.rp-chat aside{border-right:1px solid var(--ai-line);display:flex;flex-direction:column;min-height:0;background:#fbfbfc}
+.rp-chat{display:grid;grid-template-columns:240px 1fr;gap:0;height:calc(100vh - 190px);min-height:460px;background:var(--rp-surface);border:1px solid var(--ai-line);border-radius:var(--rp-radius);overflow:hidden}
+.rp-chat aside{border-right:1px solid var(--ai-line);display:flex;flex-direction:column;min-height:0;background:var(--rp-surface-2)}
 .rp-chat aside .new{padding:12px;border-bottom:1px solid var(--ai-line);display:grid;gap:8px}
 .rp-chat aside ul{list-style:none;margin:0;padding:6px;overflow:auto;flex:1}
-.rp-chat aside li>div{display:flex;align-items:stretch;border-radius:6px}
-.rp-chat aside li>div:hover,.rp-chat aside li>div.row-cur{background:#e7f0f8}
+.rp-chat aside li>div{display:flex;align-items:stretch;border-radius:var(--rp-radius)}
+.rp-chat aside li>div:hover,.rp-chat aside li>div.row-cur{background:var(--rp-accent-tint)}
 .rp-chat aside li a{flex:1;min-width:0;display:block;padding:7px 8px 7px 2px;color:var(--ai-ink);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rp-chat aside ul ul{list-style:none;margin:0 0 2px 13px;padding:0 0 0 6px;border-left:1px solid var(--ai-line)}
 .rp-chat aside .tog,.rp-chat aside .tog-sp{flex:none;width:22px;border:0;background:none;cursor:pointer;color:var(--ai-muted);font-size:11px;padding:0}
 .rp-chat aside .tog:hover{color:var(--ai-ink)}
-.rp-chat aside .live{display:inline-block;width:7px;height:7px;border-radius:50%;background:#00a32a;margin-right:6px;vertical-align:1px;animation:rpblink 1.2s steps(2) infinite}
+.rp-chat aside .live{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--rp-success-border);margin-right:6px;vertical-align:1px;animation:rpblink 1.2s steps(2) infinite}
 .rp-chat aside li.d1 a,.rp-chat aside li.d2 a,.rp-chat aside li.d3 a{font-size:12.5px}
 .rp-chat aside li small{display:block;color:var(--ai-muted);font-size:11px}
 .rp-chat aside li a .t{display:flex;align-items:center;gap:6px}.rp-chat aside li a .t>span{overflow:hidden;text-overflow:ellipsis}
 .rp-chat aside li.unread>div>a .t>span{font-weight:600}
-.rp-chat aside .badge{flex:none;margin-left:auto;min-width:18px;height:18px;box-sizing:border-box;padding:0 5px;border-radius:9px;background:#2271b1;color:#fff;font-size:11px;line-height:18px;text-align:center;font-weight:600}
-.rp-chat aside .badge.ask{background:#dba617;color:#1d2327}.rp-chat aside .badge.sub{background:none;color:#2271b1;border:1px solid #2271b1;line-height:16px}
+.rp-chat aside .badge{flex:none;margin-left:auto;min-width:18px;height:18px;box-sizing:border-box;padding:0 5px;border-radius:9px;background:var(--rp-accent);color:var(--rp-text-on-accent);font-size:11px;line-height:18px;text-align:center;font-weight:600}
+.rp-chat aside .badge.ask{background:var(--rp-warning-tint);color:var(--rp-warning);border:1px solid var(--rp-warning-border);line-height:16px}.rp-chat aside .badge.sub{background:none;color:var(--rp-accent);border:1px solid var(--rp-accent);line-height:16px}
 .rp-chat main{display:flex;flex-direction:column;min-height:0;min-width:0}
 .rp-chat header{padding:10px 16px;border-bottom:1px solid var(--ai-line);display:flex;align-items:center;gap:10px;justify-content:space-between}
 .rp-chat header b{font-size:14px}
-.rp-chat .log{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:10px;background:#f6f7f7}
-.rp-chat .msg{max-width:min(760px,92%);padding:10px 14px;border-radius:12px;line-height:1.55;font-size:14px;overflow-wrap:anywhere}
-.rp-chat .msg.user{align-self:flex-end;background:#2271b1;color:#fff;border-bottom-right-radius:4px;white-space:pre-wrap}
-.rp-chat .msg.assistant{align-self:flex-start;background:#fff;border:1px solid var(--ai-line);border-bottom-left-radius:4px}
-.rp-chat .msg.assistant p{margin:.3em 0}.rp-chat .msg.assistant pre{background:#f6f7f7;padding:8px;border-radius:6px;overflow:auto}
-.rp-chat .msg.assistant code{background:#f0f0f1;padding:1px 4px;border-radius:3px}
+.rp-chat .log{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:10px;background:var(--rp-canvas)}
+.rp-chat .msg{max-width:min(760px,92%);padding:10px 14px;border-radius:var(--rp-radius);line-height:1.55;font-size:14px;overflow-wrap:anywhere}
+.rp-chat .msg.user{align-self:flex-end;background:var(--rp-accent-tint);color:var(--rp-text-strong);border:1px solid var(--rp-accent-border);border-bottom-right-radius:4px;white-space:pre-wrap}
+.rp-chat .msg.assistant{align-self:flex-start;background:var(--rp-surface);border:1px solid var(--ai-line);border-bottom-left-radius:4px}
+.rp-chat .msg.assistant p{margin:.3em 0}.rp-chat .msg.assistant pre{background:var(--rp-canvas);padding:8px;border-radius:var(--rp-radius);overflow:auto}
+.rp-chat .msg.assistant code{background:var(--rp-hover);padding:1px 4px;border-radius:3px}
 .rp-chat .step{align-self:flex-start;font-size:12px;color:var(--ai-muted);display:flex;gap:6px;align-items:center;max-width:92%}
-.rp-chat .step code{background:#fff;border:1px solid var(--ai-line);border-radius:4px;padding:1px 6px;color:var(--ai-ink)}
-.rp-chat .step .st{width:8px;height:8px;border-radius:50%;background:#c3c4c7;flex:none}.rp-chat .step .st.ok{background:#00a32a}.rp-chat .step .st.err{background:#d63638}
-.rp-chat .step details{display:inline}.rp-chat .step details pre{white-space:pre-wrap;max-height:200px;overflow:auto;background:#fff;border:1px solid var(--ai-line);padding:6px;border-radius:4px;max-width:640px}
-.rp-chat .notice-line{align-self:center;font-size:12px;color:var(--ai-muted);background:#fff;border:1px solid var(--ai-line);border-radius:999px;padding:3px 12px}
-.rp-chat .notice-line.err{color:#8a2424;border-color:#f3c5c8;background:#fcf0f1}
-.rp-chat .change{align-self:flex-start;background:#fffbea;border:1px solid #f0e0a0;border-radius:10px;padding:12px 14px;max-width:min(760px,92%);display:grid;gap:8px}
+.rp-chat .step code{background:var(--rp-surface);border:1px solid var(--ai-line);border-radius:4px;padding:1px 6px;color:var(--ai-ink)}
+.rp-chat .step .st{width:8px;height:8px;border-radius:50%;background:var(--rp-border-strong);flex:none}.rp-chat .step .st.ok{background:var(--rp-success-border)}.rp-chat .step .st.err{background:var(--rp-error-border)}
+.rp-chat .step details{display:inline}.rp-chat .step details pre{white-space:pre-wrap;max-height:200px;overflow:auto;background:var(--rp-surface);border:1px solid var(--ai-line);padding:6px;border-radius:4px;max-width:640px}
+.rp-chat .notice-line{align-self:center;font-size:12px;color:var(--ai-muted);background:var(--rp-surface);border:1px solid var(--ai-line);border-radius:999px;padding:3px 12px}
+.rp-chat .notice-line.err{color:var(--rp-error);border-color:var(--rp-error-border);background:var(--rp-error-tint)}
+.rp-chat .change{align-self:flex-start;background:var(--rp-warning-tint);border:1px solid var(--rp-warning-border);border-radius:var(--rp-radius);padding:12px 14px;max-width:min(760px,92%);display:grid;gap:8px}
 .rp-chat .change .t{font-weight:600}.rp-chat .change .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.rp-chat form.composer{border-top:1px solid var(--ai-line);padding:10px;display:flex;gap:8px;align-items:flex-end;background:#fff}
-.rp-chat form.composer textarea{flex:1;min-height:44px;max-height:200px;resize:vertical;padding:10px;border:1px solid #8c8f94;border-radius:8px;font:14px/1.4 inherit}
-.rp-chat .draft .caret{animation:rpblink 1s steps(2) infinite;color:#2271b1}@keyframes rpblink{50%{opacity:0}}
+.rp-chat form.composer{border-top:1px solid var(--ai-line);padding:10px;display:flex;gap:8px;align-items:flex-end;background:var(--rp-surface)}
+.rp-chat form.composer textarea{flex:1;min-height:44px;max-height:200px;resize:vertical;padding:10px;border:1px solid var(--rp-field-border);border-radius:var(--rp-radius);font:14px/1.4 inherit}
+.rp-chat .draft .caret{animation:rpblink 1s steps(2) infinite;color:var(--rp-accent)}@keyframes rpblink{50%{opacity:0}}
 .rp-chat .log>*{flex-shrink:0}
-.rp-chat .rp-code{border-radius:8px;font-size:12.5px;max-height:480px;overflow:auto;margin:.4em 0}
-.rp-chat .rp-file{align-self:flex-start;max-width:min(860px,96%);width:100%;background:#1e1e1e;border-radius:8px;overflow:hidden;color:#d4d4d4}
+.rp-chat .rp-code{border-radius:var(--rp-radius);font-size:12.5px;max-height:480px;overflow:auto;margin:.4em 0}
+.rp-chat .rp-file{align-self:flex-start;max-width:min(860px,96%);width:100%;background:#1e1e1e;border-radius:var(--rp-radius);overflow:hidden;color:#d4d4d4}
 .rp-chat .rp-file summary{cursor:pointer;padding:8px 12px;font-size:12.5px;color:#e8e8e8;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .rp-chat .rp-file .plus,.rp-modal .plus{color:#4ec9b0}.rp-chat .rp-file .minus{color:#f48771}
 .rp-diff{margin:0;padding:6px 0 !important;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;max-height:520px;overflow:auto;background:#1e1e1e;color:#d4d4d4;border-radius:0 0 8px 8px;white-space:pre}
-.rp-modal .rp-diff{border-radius:8px}
+.rp-modal .rp-diff{border-radius:var(--rp-radius)}
 .rp-diff>span{display:block;padding:0 12px 0 4px;min-width:max-content}
 .rp-diff i{display:inline-block;width:18px;font-style:normal;opacity:.6;user-select:none}
 .rp-diff .da{background:rgba(46,160,67,.22)}.rp-diff .da i{color:#4ec9b0;opacity:1}
 .rp-diff .dd{background:rgba(248,81,73,.22)}.rp-diff .dd i{color:#f48771;opacity:1}
 .rp-diff>.dh{color:#9cdcfe;font-weight:600;background:#252526;padding:4px 12px}.rp-diff .dm{color:#808080;background:#252526}
-.rp-chat .typing{align-self:flex-start;color:var(--ai-muted);font-size:13px;display:flex;gap:8px;align-items:center;max-width:92%;background:#fff;border:1px solid var(--ai-line);border-radius:999px;padding:5px 12px}
+.rp-chat .typing{align-self:flex-start;color:var(--ai-muted);font-size:13px;display:flex;gap:8px;align-items:center;max-width:92%;background:var(--rp-surface);border:1px solid var(--ai-line);border-radius:999px;padding:5px 12px}
 .rp-chat .typing .act{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ai-ink)}.rp-chat .typing .secs{flex:none}
-.rp-chat .typing .spin{width:12px;height:12px;border:2px solid #c3c4c7;border-top-color:#2271b1;border-radius:50%;animation:rpspin .8s linear infinite;flex:none}@keyframes rpspin{to{transform:rotate(360deg)}}
+.rp-chat .typing .spin{width:12px;height:12px;border:2px solid var(--rp-border-strong);border-top-color:var(--rp-accent);border-radius:50%;animation:rpspin .8s linear infinite;flex:none}@keyframes rpspin{to{transform:rotate(360deg)}}
 .rp-chat .welcome{margin:auto;text-align:center;color:var(--ai-muted);max-width:460px}
 .rp-chat .welcome h2{color:var(--ai-ink)}
 .rp-chat .sugg{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px}
-.rp-chat .sugg button{border:1px solid var(--ai-line);background:#fff;border-radius:999px;padding:6px 12px;cursor:pointer;font:inherit}
+.rp-chat .sugg button{border:1px solid var(--ai-line);background:var(--rp-surface);border-radius:999px;padding:6px 12px;cursor:pointer;font:inherit}
 .rp-modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:100000;padding:16px}
-.rp-modal>div{background:#fff;border-radius:10px;max-width:980px;width:100%;max-height:90vh;overflow:auto;padding:18px}
+.rp-modal>div{background:var(--rp-surface);border-radius:var(--rp-radius);max-width:980px;width:100%;max-height:90vh;overflow:auto;padding:18px}
 .rp-chats-toggle{display:none!important}
 /* composer: attach, grow-as-you-type text, send; drop files anywhere on the chat */
-.rp-chat form.composer{border-top:0;padding:8px 12px calc(10px + env(safe-area-inset-bottom));background:#fff}
-.rp-chat .cbox{flex:1;display:flex;align-items:flex-end;gap:6px;border:1px solid #c3c4c7;border-radius:14px;padding:6px;background:#fff;transition:border-color .15s,box-shadow .15s}
-.rp-chat .cbox:focus-within{border-color:#2271b1;box-shadow:0 0 0 1px #2271b1}
-.rp-chat .rp-model{max-width:9.5em;border:0;background:#f0f0f1;border-radius:8px;font-size:12px;min-height:32px;padding:0 6px;color:#3c434a;align-self:flex-end}
-.rp-chat .rp-mdl{margin-top:6px;font-size:11px;color:#8c8f94}
+.rp-chat form.composer{border-top:0;padding:8px 12px calc(10px + env(safe-area-inset-bottom));background:var(--rp-surface)}
+.rp-chat .cbox{flex:1;display:flex;align-items:flex-end;gap:6px;border:1px solid var(--rp-border-strong);border-radius:var(--rp-radius);padding:6px;background:var(--rp-surface);transition:border-color .15s,box-shadow .15s}
+.rp-chat .cbox:focus-within{border-color:var(--rp-accent);box-shadow:0 0 0 1px var(--rp-accent)}
+.rp-chat .rp-model{max-width:9.5em;border:0;background:var(--rp-hover);border-radius:var(--rp-radius);font-size:12px;min-height:32px;padding:0 6px;color:var(--rp-text);align-self:flex-end}
+.rp-chat .rp-mdl{margin-top:6px;font-size:11px;color:var(--rp-text-muted)}
 .rp-chat form.composer .cbox textarea{border:0;box-shadow:none;outline:0;resize:none;min-height:24px;max-height:40vh;padding:6px 4px;font:15px/1.45 inherit;background:transparent}
-.rp-chat .ib{flex:none;display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:10px;border:0;background:transparent;color:#50575e;cursor:pointer}
-.rp-chat .ib:hover{background:#f0f0f1;color:#1d2327}.rp-chat .ib:focus-visible{outline:2px solid #2271b1}
-.rp-chat .ib.send{background:#2271b1;color:#fff}.rp-chat .ib.send:hover{background:#135e96}.rp-chat .ib.send:disabled{background:#c3c4c7;cursor:default}
-.rp-chat .ib.stop{background:#1d2327;color:#fff}
-.rp-atts{display:flex;gap:8px;flex-wrap:wrap;padding:8px 12px 0;background:#fff}
-.rp-att{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--ai-line);border-radius:10px;padding:4px 6px 4px 4px;background:#fbfbfc;max-width:220px;font-size:12px}
-.rp-att img,.rp-att .ext{width:36px;height:36px;border-radius:7px;object-fit:cover;flex:none;background:#e7f0f8;color:#2271b1;display:inline-flex;align-items:center;justify-content:center;font:600 10px/1 ui-monospace,monospace}
-.rp-att span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rp-att button{border:0;background:none;cursor:pointer;color:#646970;font-size:16px;line-height:1;padding:2px 4px}
+.rp-chat .ib{flex:none;display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:var(--rp-radius);border:0;background:transparent;color:var(--rp-text-muted);cursor:pointer}
+.rp-chat .ib:hover{background:var(--rp-hover);color:var(--rp-text-strong)}.rp-chat .ib:focus-visible{outline:2px solid var(--rp-accent)}
+.rp-chat .ib.send{background:var(--rp-accent);color:var(--rp-text-on-accent)}.rp-chat .ib.send:hover{background:var(--rp-accent-hover)}.rp-chat .ib.send:disabled{background:var(--rp-border-strong);cursor:default}
+.rp-chat .ib.stop{background:var(--rp-text-strong);color:var(--rp-text-on-accent)}
+.rp-atts{display:flex;gap:8px;flex-wrap:wrap;padding:8px 12px 0;background:var(--rp-surface)}
+.rp-att{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--ai-line);border-radius:var(--rp-radius);padding:4px 6px 4px 4px;background:var(--rp-surface-2);max-width:220px;font-size:12px}
+.rp-att img,.rp-att .ext{width:36px;height:36px;border-radius:var(--rp-radius);object-fit:cover;flex:none;background:var(--rp-accent-tint);color:var(--rp-accent);display:inline-flex;align-items:center;justify-content:center;font:600 10px/1 ui-monospace,monospace}
+.rp-att span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rp-att button{border:0;background:none;cursor:pointer;color:var(--rp-text-muted);font-size:16px;line-height:1;padding:2px 4px}
 .rp-att.up{opacity:.6}
 .rp-chat main{position:relative}
-.rp-drop{position:absolute;inset:0;background:rgba(34,113,177,.08);border:2px dashed #2271b1;border-radius:10px;display:none;align-items:center;justify-content:center;font-size:16px;color:#2271b1;font-weight:600;z-index:4;pointer-events:none}
+.rp-drop{position:absolute;inset:0;background:var(--rp-accent-tint);border:2px dashed var(--rp-accent);border-radius:var(--rp-radius);display:none;align-items:center;justify-content:center;font-size:16px;color:var(--rp-accent);font-weight:600;z-index:4;pointer-events:none}
 .rp-chat.dragging .rp-drop{display:flex}
 .rp-more{text-align:center;margin:4px 0 14px}
-.rp-waiting{display:flex;align-items:center;gap:10px;justify-content:space-between;margin:0 16px 8px;padding:8px 10px 8px 14px;border:1px solid #f0c33c;background:#fcf9e8;border-radius:10px;font-size:13px;color:#1d2327;box-shadow:0 2px 8px rgba(0,0,0,.06)}
-.rp-waiting[hidden]{display:none}.rp-waiting span::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:#dba617;margin-right:8px;animation:rp-pulse 1.6s infinite}
+.rp-waiting{display:flex;align-items:center;gap:10px;justify-content:space-between;margin:0 16px 8px;padding:8px 10px 8px 14px;border:1px solid var(--rp-warning-border);background:var(--rp-warning-tint);border-radius:var(--rp-radius);font-size:13px;color:var(--rp-text-strong)}
+.rp-waiting[hidden]{display:none}.rp-waiting span::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--rp-warning-border);margin-right:8px}
 @keyframes rp-pulse{50%{opacity:.3}}@media (prefers-reduced-motion:reduce){.rp-waiting span::before{animation:none}}
-.rp-flash{animation:rp-flash 1.6s}@keyframes rp-flash{0%,60%{box-shadow:0 0 0 3px #f0c33c}}
-.rp-jump{position:absolute;right:18px;bottom:96px;z-index:3;border:1px solid var(--ai-line);background:#fff;border-radius:999px;width:38px;height:38px;box-shadow:0 2px 8px rgba(0,0,0,.15);cursor:pointer;color:#1d2327}
+.rp-flash{animation:rp-flash 1.6s}@keyframes rp-flash{0%,60%{box-shadow:0 0 0 3px var(--rp-warning-border)}}
+.rp-jump{position:absolute;right:18px;bottom:96px;z-index:3;border:1px solid var(--ai-line);background:var(--rp-surface);border-radius:999px;width:38px;height:38px;box-shadow:0 2px 8px rgba(0,0,0,.15);cursor:pointer;color:var(--rp-text-strong)}
 /* header */
 .rp-chat header .acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
 .rp-chat header .ttl{min-width:0;display:flex;align-items:center;gap:8px}
 .rp-chat header .ttl b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rp-tok{cursor:pointer;border:1px solid var(--ai-line);background:var(--ai-soft);border-radius:999px;padding:2px 10px;font-size:12px;line-height:20px;color:var(--ai-ink)}
-.rp-tok:hover{border-color:#2271b1}
-.rp-usage table{border-collapse:collapse;width:100%;font-size:13px}.rp-usage th,.rp-usage td{padding:6px 8px;border-bottom:1px solid #f0f0f1;text-align:right;white-space:nowrap}.rp-usage th:first-child,.rp-usage td:first-child{text-align:left;white-space:normal}
-.rp-usage .bars{display:flex;height:10px;border-radius:5px;overflow:hidden;background:#f0f0f1;margin:6px 0 4px}.rp-usage .bars i{display:block}
+.rp-tok:hover{border-color:var(--rp-accent)}
+.rp-usage table{border-collapse:collapse;width:100%;font-size:13px}.rp-usage th,.rp-usage td{padding:6px 8px;border-bottom:1px solid var(--rp-border);text-align:right;white-space:nowrap}.rp-usage th:first-child,.rp-usage td:first-child{text-align:left;white-space:normal}
+.rp-usage .bars{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--rp-hover);margin:6px 0 4px}.rp-usage .bars i{display:block}
 .rp-usage .k{display:inline-flex;align-items:center;gap:5px;margin-right:12px;font-size:12px;color:var(--ai-muted)}.rp-usage .k i{width:10px;height:10px;border-radius:3px;display:inline-block}
 .rp-usage .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:10px 0}
-.rp-usage .tile{border:1px solid var(--ai-line);border-radius:8px;padding:8px 10px}.rp-usage .tile b{display:block;font-size:18px;color:var(--ai-ink)}.rp-usage .tile span{font-size:12px;color:var(--ai-muted)}
-/* Changes button: sparkles while something waits for approval */
-.rp-changes{position:relative;overflow:hidden}
-.rp-changes.has{border-color:#dba617!important;color:#1d2327!important;background:linear-gradient(110deg,#fff8e1 0%,#fff3c4 40%,#fffdf5 50%,#fff3c4 60%,#fff8e1 100%)!important;background-size:250% 100%!important;animation:rpshine 2.2s linear infinite,rpglow 1.8s ease-in-out infinite;font-weight:600}
-.rp-changes.has::after{content:'✦';position:absolute;top:-2px;right:3px;font-size:10px;color:#dba617;animation:rptwinkle 1.4s ease-in-out infinite}
-@keyframes rpshine{to{background-position:-250% 0}}@keyframes rpglow{50%{box-shadow:0 0 0 3px rgba(219,166,23,.25),0 0 12px rgba(219,166,23,.45)}}@keyframes rptwinkle{50%{opacity:.2;transform:scale(.6)}}
-@media (prefers-reduced-motion:reduce){.rp-changes.has,.rp-changes.has::after{animation:none}}
+.rp-usage .tile{border:1px solid var(--ai-line);border-radius:var(--rp-radius);padding:8px 10px}.rp-usage .tile b{display:block;font-size:18px;color:var(--ai-ink)}.rp-usage .tile span{font-size:12px;color:var(--ai-muted)}
+/* Changes button: a calm warning tint while something waits for approval (the count says how many) */
+.rp-changes.has{border-color:var(--rp-warning-border)!important;color:var(--rp-warning)!important;background:var(--rp-warning-tint)!important;font-weight:600}
 .rp-scrim{display:none}
 @media(max-width:782px){
  #wpcontent:has(.rp-chat){padding-left:0;padding-right:0;padding-bottom:0}
@@ -140,6 +136,7 @@ const CSS: &str = r#"
  .rp-chat{grid-template-columns:1fr;height:calc(100dvh - 100px);min-height:0;border-radius:0;border-left:0;border-right:0;position:relative}
  .rp-chat aside{position:absolute;z-index:20;top:0;bottom:0;left:0;width:min(86vw,340px);transform:translateX(-102%);transition:transform .2s;box-shadow:6px 0 24px rgba(0,0,0,.2);border-right:1px solid var(--ai-line)}
  .rp-chat aside.open{transform:none}
+ [dir=rtl] .rp-chat aside:not(.open){transform:translateX(102%)}
  .rp-chat aside li a,.rp-chat aside .tog{padding-top:10px;padding-bottom:10px}
  .rp-scrim{position:absolute;inset:0;background:rgba(0,0,0,.3);z-index:19}.rp-chat.drawer .rp-scrim{display:block}
  .rp-chats-toggle{display:inline-flex!important}
@@ -201,7 +198,7 @@ const LANG={{php:'php',js:'javascript',mjs:'javascript',ts:'typescript',json:'js
 const langOf=p=>LANG[(String(p||'').split('.').pop()||'').toLowerCase()]||'';
 function hl(code,lang){{try{{if(window.hljs&&lang&&hljs.getLanguage(lang))return hljs.highlight(code,{{language:lang,ignoreIllegals:true}}).value;if(window.hljs&&!lang&&code.length<20000)return hljs.highlightAuto(code).value;}}catch(_){{}}return esc(code);}}
 function diffView(diff,lang){{return '<pre class="rp-diff hljs">'+String(diff||'').split('\n').map(l=>{{if(l.startsWith('=== ')||l.startsWith('--- ')){{const p=l.replace(/^(===|---) (added |changed |removed )?/,'');lang=langOf(p.split(' ')[0])||lang;return '<span class="dh">'+esc(l)+'</span>';}}if(l.startsWith('@@'))return '<span class="dm">'+esc(l)+'</span>';const k=l.startsWith('+ ')?'da':l.startsWith('- ')?'dd':'dc';const body=(k==='dc'?l.replace(/^  ?/,''):l.slice(2));return '<span class="'+k+'"><i>'+(k==='da'?'+':k==='dd'?'−':' ')+'</i>'+hl(body,lang)+'</span>';}}).join('')+'</pre>';}}
-function md(t){{let h=esc(t);h=h.replace(/```([a-z0-9]*)\n?([\s\S]*?)```/g,(m,l,c)=>'<pre class="hljs rp-code"><code>'+hl(c.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&'),l)+'</code></pre>');h=h.replace(/`([^`\n]+)`/g,'<code>$1</code>');h=h.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');h=h.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/(?![\/\\])[^)\s]*)\)/g,(m,t,u)=>{{let x='';if(/^https?:/.test(u)){{try{{const hh=new URL(u.replace(/&amp;/g,'&')).host;if(hh!==location.host)x=' <small style="color:#646970">('+esc(hh)+')</small>';}}catch(_){{}}}}return '<a href="'+u+'" target="_blank" rel="noopener noreferrer">'+t+'</a>'+x;}});h=h.replace(/(^|\s)(https?:\/\/[^\s<]+)/g,'$1<a href="$2" target="_blank" rel="noopener">$2</a>');return h.split(/\n{{2,}}/).map(p=>p.startsWith('<pre>')?p:'<p>'+p.replace(/\n/g,'<br>')+'</p>').join('');}}
+function md(t){{let h=esc(t);h=h.replace(/```([a-z0-9]*)\n?([\s\S]*?)```/g,(m,l,c)=>'<pre class="hljs rp-code"><code>'+hl(c.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&'),l)+'</code></pre>');h=h.replace(/`([^`\n]+)`/g,'<code>$1</code>');h=h.replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');h=h.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+|\/(?![\/\\])[^)\s]*)\)/g,(m,t,u)=>{{let x='';if(/^https?:/.test(u)){{try{{const hh=new URL(u.replace(/&amp;/g,'&')).host;if(hh!==location.host)x=' <small style="color:var(--rp-text-muted)">('+esc(hh)+')</small>';}}catch(_){{}}}}return '<a href="'+u+'" target="_blank" rel="noopener noreferrer">'+t+'</a>'+x;}});h=h.replace(/(^|\s)(https?:\/\/[^\s<]+)/g,'$1<a href="$2" target="_blank" rel="noopener">$2</a>');return h.split(/\n{{2,}}/).map(p=>p.startsWith('<pre>')?p:'<p>'+p.replace(/\n/g,'<br>')+'</p>').join('');}}
 let cur=null,seq=0,timer=null,running=false;const calls={{}};
 const params=new URLSearchParams(location.search);
 // A prompt handed over from another screen (Tools › Logs "Ask an agent"): filled in, not sent.
@@ -229,7 +226,7 @@ function renderList(l){{const byId={{}};l.forEach(c=>byId[c.id]=c);const kids={{
   let h='<li class="d'+Math.min(d,3)+(n?' unread':'')+'"><div class="row-'+(c.id===cur?'cur':'x')+'">'+(k.length?'<button type="button" class="tog" data-tog="'+esc(c.id)+'" aria-expanded="'+open+'" aria-label="'+(open?'Hide':'Show')+' teammate chats">'+(open?'▾':'▸')+'</button>':'<span class="tog-sp"></span>')+'<a href="#" data-id="'+esc(c.id)+'"><span class="t">'+live+'<span>'+esc(d?c.title.replace(/^↳\s*/,''):c.title)+'</span>'+badge+'</span><small>'+esc(c.agent_name||'')+(team(c)?' · '+team(c)+' teammate'+(team(c)>1?'s':''):'')+' · '+ago(c.updated)+'</small></a></div>';
   if(k.length&&open)h+='<ul>'+k.map(x=>row(x,d+1)).join('')+'</ul>';return h+'</li>';}};
  const top=l.filter(c=>!c.parent||!byId[c.parent]).sort((a,b)=>(b.updated||'').localeCompare(a.updated||''));
- $('rp-convs').innerHTML=top.map(c=>row(c,0)).join('')||'<li style="padding:10px;color:#646970">No chats yet.</li>';$('rp-readall').hidden=!(cur&&window.rpSubUnread&&rpSubUnread(cur)>0);}}
+ $('rp-convs').innerHTML=top.map(c=>row(c,0)).join('')||'<li style="padding:10px;color:var(--rp-text-muted)">No chats yet.</li>';$('rp-readall').hidden=!(cur&&window.rpSubUnread&&rpSubUnread(cur)>0);}}
 async function loadList(){{try{{lastList=await api('conversations');renderList(lastList);}}catch(_){{}}summary();}}
 // The Changes button sparkles while something waits for approval.
 function setPending(n){{const b=$('rp-changes');b.classList.toggle('has',n>0);$('rp-changes-n').innerHTML=n>0?' <span class="chip warn">'+n+'</span>':'';b.title=n>0?n+' change'+(n>1?'s':'')+' waiting for your approval':'Changes';}}
@@ -262,8 +259,8 @@ function render(e){{const d=e.data||{{}};
  else if(e.kind==='tool_result'){{const el=document.getElementById('call-'+d.id);if(el){{el.querySelector('.st').className='st '+(d.ok?'ok':'err');if(d.preview)el.insertAdjacentHTML('beforeend','<details><summary>'+(d.ok?'result':'error')+'</summary><pre>'+esc(d.preview)+'</pre></details>');}}}}
  else if(e.kind==='change'){{const id=d.change;const ex=document.getElementById('chg-'+id);if(ex&&older)return;if(ex){{ex.querySelector('.state').innerHTML=badge(d.status);if(d.status!=='pending')ex.querySelectorAll('[data-act]').forEach(b=>b.remove());if(d.status==='applied'&&d.rollback!==false&&!ex.querySelector('[data-rb]'))ex.querySelector('.row').insertAdjacentHTML('beforeend','<button class="button" type="button" data-rb="'+esc(id)+'">Roll back</button>');}}
   else add('<div class="change" id="chg-'+esc(id)+'"><div class="t">Needs your approval: '+esc(e.text)+'</div><div class="row"><span class="state">'+badge(d.status||'pending')+'</span>'+(d.status==='pending'||!d.status?'<button class="button button-primary" type="button" data-act="review" data-id="'+esc(id)+'">Review &amp; approve</button><button class="button" type="button" data-act="reject" data-id="'+esc(id)+'">Reject</button>':'')+'</div></div>');}}
- else if(e.kind==='question'&&(d.questions||[]).length){{const qs=d.questions.map((q,i)=>'<fieldset class="rp-q" data-q="'+esc(q.question)+'" style="border:0;padding:0;margin:0 0 10px"><legend style="font-weight:600;margin-bottom:4px">'+(i+1)+'. '+esc(q.question)+'</legend>'+((q.options||[]).length?(q.options||[]).map(o=>'<label style="display:block;margin:2px 0"><input type="radio" name="q'+e.seq+'_'+i+'" value="'+esc(o.label)+'"'+(o.recommended?' checked':'')+'> '+esc(o.label)+(o.recommended?' <span class="chip ok">recommended</span>':'')+(o.description?'<div style="color:#646970;font-size:12px;margin-left:22px">'+esc(o.description)+'</div>':'')+'</label>').join('')+'<input type="text" class="rp-other" placeholder="Or your own answer" style="width:100%;margin-top:4px">':'<textarea class="rp-other" rows="2" style="width:100%"></textarea>')+'</fieldset>').join('');add('<form class="change rp-brief" data-qseq="'+e.seq+'" onsubmit="return false"><div class="t">'+esc(e.text)+'</div>'+qs+'<button type="button" class="button button-primary rp-brief-send">Send answers</button></form>');}}
- else if(e.kind==='question'){{const opts=(d.options||[]).length===0?'<div style="color:#646970">Type your answer below.</div>':(d.options||[]).map(o=>'<button type="button" class="button'+(o.recommended?' button-primary':'')+'" data-answer="'+esc(o.label)+'">'+esc(o.label)+(o.recommended?' · Recommended':'')+'</button>'+(o.description?'<div style="color:#646970;font-size:12px;margin:2px 0 6px">'+esc(o.description)+'</div>':'')).join('');add('<div class="change" data-qseq="'+e.seq+'"><div class="t">'+esc(e.text)+'</div><div style="display:grid;gap:4px;justify-items:start">'+opts+'</div><div style="color:#646970;font-size:12px">Or type your own answer below.</div></div>');}}
+ else if(e.kind==='question'&&(d.questions||[]).length){{const qs=d.questions.map((q,i)=>'<fieldset class="rp-q" data-q="'+esc(q.question)+'" style="border:0;padding:0;margin:0 0 10px"><legend style="font-weight:600;margin-bottom:4px">'+(i+1)+'. '+esc(q.question)+'</legend>'+((q.options||[]).length?(q.options||[]).map(o=>'<label style="display:block;margin:2px 0"><input type="radio" name="q'+e.seq+'_'+i+'" value="'+esc(o.label)+'"'+(o.recommended?' checked':'')+'> '+esc(o.label)+(o.recommended?' <span class="chip ok">recommended</span>':'')+(o.description?'<div style="color:var(--rp-text-muted);font-size:12px;margin-left:22px">'+esc(o.description)+'</div>':'')+'</label>').join('')+'<input type="text" class="rp-other" placeholder="Or your own answer" style="width:100%;margin-top:4px">':'<textarea class="rp-other" rows="2" style="width:100%"></textarea>')+'</fieldset>').join('');add('<form class="change rp-brief" data-qseq="'+e.seq+'" onsubmit="return false"><div class="t">'+esc(e.text)+'</div>'+qs+'<button type="button" class="button button-primary rp-brief-send">Send answers</button></form>');}}
+ else if(e.kind==='question'){{const opts=(d.options||[]).length===0?'<div style="color:var(--rp-text-muted)">Type your answer below.</div>':(d.options||[]).map(o=>'<button type="button" class="button'+(o.recommended?' button-primary':'')+'" data-answer="'+esc(o.label)+'">'+esc(o.label)+(o.recommended?' · Recommended':'')+'</button>'+(o.description?'<div style="color:var(--rp-text-muted);font-size:12px;margin:2px 0 6px">'+esc(o.description)+'</div>':'')).join('');add('<div class="change" data-qseq="'+e.seq+'"><div class="t">'+esc(e.text)+'</div><div style="display:grid;gap:4px;justify-items:start">'+opts+'</div><div style="color:var(--rp-text-muted);font-size:12px">Or type your own answer below.</div></div>');}}
  else if(e.kind==='file')add('<details class="rp-file"><summary><b>'+esc(e.text)+'</b> <span class="plus">+'+(d.added||0)+'</span> <span class="minus">−'+(d.removed||0)+'</span></summary>'+diffView(d.diff,langOf(d.path))+'</details>');
  else if(e.kind==='delegate')add('<div class="notice-line">↳ '+esc(e.text)+': <i>'+esc((d.task||'').slice(0,120))+'</i> · <a href="?chat='+esc(d.child)+'" data-open="'+esc(d.child)+'">open</a></div>');
  else if(e.kind==='error')add('<div class="notice-line err">'+esc(e.text)+'</div>');
@@ -278,17 +275,17 @@ const fmtN=n=>{{n=Number(n||0);return n>=1e6?(n/1e6).toFixed(n>=1e7?0:1)+'M':n>=
 async function usage(){{if(!cur)return;try{{const u=await api('conversations/'+cur+'/usage');usageData=u;const t=$('rp-tokens');t.hidden=!u.total;t.textContent=fmtN(u.total)+' tokens'+(u.chats>1?' · '+u.chats+' chats':'');}}catch(_){{}}}}
 function usageView(u){{const tot=Math.max(1,u.input+u.cached+u.output);const pct=x=>(100*x/tot).toFixed(1)+'%';
  const rows=Object.entries(u.models||{{}}).sort((a,b)=>b[1].total-a[1].total).map(([m,x])=>'<tr><td><code>'+esc(m)+'</code></td><td>'+fmtN(x.input)+'</td><td>'+fmtN(x.cached)+'</td><td>'+fmtN(x.output)+'</td><td><b>'+fmtN(x.total)+'</b></td><td>'+(x.calls||0)+(x.auto_calls?' <small>('+x.auto_calls+' auto)</small>':'')+'</td></tr>').join('');
- const chats=(u.by_chat||[]).filter(c=>c.tokens>0).sort((a,b)=>b.tokens-a.tokens).map(c=>'<tr><td>'+esc(String(c.title||'').replace(/^↳\s*/,''))+' <small style="color:#646970">'+esc(c.agent_name||'')+'</small></td><td colspan="5"><b>'+fmtN(c.tokens)+'</b></td></tr>').join('');
+ const chats=(u.by_chat||[]).filter(c=>c.tokens>0).sort((a,b)=>b.tokens-a.tokens).map(c=>'<tr><td>'+esc(String(c.title||'').replace(/^↳\s*/,''))+' <small style="color:var(--rp-text-muted)">'+esc(c.agent_name||'')+'</small></td><td colspan="5"><b>'+fmtN(c.tokens)+'</b></td></tr>').join('');
  return '<div class="rp-usage"><div class="tiles"><div class="tile"><b>'+fmtN(u.total)+'</b><span>tokens in total</span></div><div class="tile"><b>'+fmtN(u.input)+'</b><span>input (full price)</span></div><div class="tile"><b>'+fmtN(u.cached)+'</b><span>cached input (about a tenth of the price)</span></div><div class="tile"><b>'+fmtN(u.output)+'</b><span>output (the priciest)</span></div></div>'
  +'<div class="bars" role="img" aria-label="Share of input, cached and output tokens"><i style="width:'+pct(u.input)+';background:#2271b1"></i><i style="width:'+pct(u.cached)+';background:#72aee6"></i><i style="width:'+pct(u.output)+';background:#dba617"></i></div><span class="k"><i style="background:#2271b1"></i>input</span><span class="k"><i style="background:#72aee6"></i>cached</span><span class="k"><i style="background:#dba617"></i>output</span>'
  +'<h3>By model</h3><div style="overflow-x:auto"><table><thead><tr><th>Model</th><th>Input</th><th>Cached</th><th>Output</th><th>Total</th><th>Calls</th></tr></thead><tbody>'+(rows||'<tr><td colspan="6">No breakdown yet.</td></tr>')+'</tbody></table></div>'
  +(u.chats>1?'<h3>By chat ('+u.chats+', this one and its teammate chats)</h3><div style="overflow-x:auto"><table><tbody>'+chats+'</tbody></table></div>':'')
- +'<p style="color:#646970">Check your provider\'s price per million tokens for each model: output usually costs several times input, cached input much less. Daily limits are under AI › Agents › Settings.</p></div>';}}
+ +'<p style="color:var(--rp-text-muted)">Check your provider\'s price per million tokens for each model: output usually costs several times input, cached input much less. Daily limits are under AI › Agents › Settings.</p></div>';}}
 // One fetch at a time (a live poke while one is out asks for another after it), and an event
 // already shown is never added again.
 let polling=false,again=false;
 async function poll(){{if(!cur)return;if(polling){{again=true;return;}}polling=true;again=false;clearTimeout(timer);const id=cur;try{{const c=await api('conversations/'+id+'?after='+seq);if(id!==cur)throw 0;c.events=(c.events||[]).filter(e=>e.seq>seq);live=true;if(running&&!c.running)ping('Agent finished',(c.title||'')+' — '+((c.events||[]).filter(e=>e.kind==='assistant').map(e=>e.text).pop()||'Done.'));(c.events||[]).forEach(e=>{{if(e.kind==='assistant'){{const dr=$('rp-log').querySelector('.draft');if(dr)dr.remove();}}render(e);seq=Math.max(seq,e.seq);}});showDraft(c.running?c.draft:'');setRunning(c.running,c.activity);waiting(c.waiting);markRead();if(wasRunning&&!c.running)usage();wasRunning=c.running;if(!c.running&&c.status!=='running')loadList();}}catch(err){{}}finally{{polling=false;}}if(again||id!==cur){{again=false;poll();return;}}timer=setTimeout(poll,running?500:6000);}}
-async function open(id){{cur=id;seq=0;readSent=0;live=false;clearTimeout(timer);$('rp-log').innerHTML='';const c=await api('conversations/'+id);if(id!==cur)return;$('rp-title').innerHTML=(c.parent&&c.parent_title?'<a href="#" data-open="'+esc(c.parent)+'" style="font-weight:400;color:#646970;text-decoration:none">'+esc(c.parent_title)+'</a> <span style="color:#a7aaad">›</span> ':'')+esc(String(c.title||'').replace(/^↳\s*/,''));$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;$('rp-tokens').hidden=true;modelPick(c.model);usage();history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{if(e.seq<=seq)return;render(e);seq=Math.max(seq,e.seq);}});first=(c.events&&c.events[0])?c.events[0].seq:0;moreBtn(c.more);toBottom();waiting(c.waiting);setRunning(c.running);markRead();loadList();poll();}}
+async function open(id){{cur=id;seq=0;readSent=0;live=false;clearTimeout(timer);$('rp-log').innerHTML='';const c=await api('conversations/'+id);if(id!==cur)return;$('rp-title').innerHTML=(c.parent&&c.parent_title?'<a href="#" data-open="'+esc(c.parent)+'" style="font-weight:400;color:var(--rp-text-muted);text-decoration:none">'+esc(c.parent_title)+'</a> <span style="color:#a7aaad">›</span> ':'')+esc(String(c.title||'').replace(/^↳\s*/,''));$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;$('rp-tokens').hidden=true;modelPick(c.model);usage();history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{if(e.seq<=seq)return;render(e);seq=Math.max(seq,e.seq);}});first=(c.events&&c.events[0])?c.events[0].seq:0;moreBtn(c.more);toBottom();waiting(c.waiting);setRunning(c.running);markRead();loadList();poll();}}
 // Long chats open at their latest turns, scrolled to the bottom; earlier ones load on request
 // above what's on screen, without moving it.
 // Something waiting for the owner (a question, changes to approve) stays in sight above the
@@ -347,7 +344,7 @@ function alertLine(err){{add('<div class="notice-line err">'+esc(err.message)+'<
 function diffHtml(t){{return esc(t||'').split('\n').map(l=>l.startsWith('=== ')||l.startsWith('--- ')?'<span class="h">'+l+'</span>':l.startsWith('+ ')?'<span class="a">'+l+'</span>':l.startsWith('- ')?'<span class="d">'+l+'</span>':l).join('\n');}}
 async function review(id){{const c=await api('changes/'+id);$('rp-m-title').textContent=c.summary;
  const prev=(c.kind==='install'&&c.project_kind==='theme')?'<a class="button" target="_blank" href="'+esc({preview_js}+encodeURIComponent(c.args.project))+'">Preview theme</a>':'';
- $('rp-m-body').innerHTML=(c.reason?'<p><b>Why:</b> '+esc(c.reason)+'</p>':'')+(c.warning?'<div class="notice notice-warning"><p>'+esc(c.warning)+'</p></div>':'')+(c.access_note?'<div class="notice notice-info"><p><b>'+esc(c.access_note)+'</b></p></div>':'')+(c.check?'<details'+(/\[(error|high|medium)\]/.test(c.check)?' open':'')+'><summary><b>Automatic checks</b></summary><pre class="diff">'+esc(c.check)+'</pre></details>':'')+diffView(c.diff||'(no diff)','')+'<p style="display:flex;gap:8px;flex-wrap:wrap">'+(c.status==='pending'?'<button class="button button-primary" type="button" id="rp-approve">Approve and apply</button><button class="button" type="button" id="rp-reject">Reject</button>':badge(c.status))+prev+'</p><p style="color:#646970">Applying keeps a snapshot, so you can roll it back from the chat or AI › Changes.</p>';
+ $('rp-m-body').innerHTML=(c.reason?'<p><b>Why:</b> '+esc(c.reason)+'</p>':'')+(c.warning?'<div class="notice notice-warning"><p>'+esc(c.warning)+'</p></div>':'')+(c.access_note?'<div class="notice notice-info"><p><b>'+esc(c.access_note)+'</b></p></div>':'')+(c.check?'<details'+(/\[(error|high|medium)\]/.test(c.check)?' open':'')+'><summary><b>Automatic checks</b></summary><pre class="diff">'+esc(c.check)+'</pre></details>':'')+diffView(c.diff||'(no diff)','')+'<p style="display:flex;gap:8px;flex-wrap:wrap">'+(c.status==='pending'?'<button class="button button-primary" type="button" id="rp-approve">Approve and apply</button><button class="button" type="button" id="rp-reject">Reject</button>':badge(c.status))+prev+'</p><p style="color:var(--rp-text-muted)">Applying keeps a snapshot, so you can roll it back from the chat or AI › Changes.</p>';
  $('rp-modal').hidden=false;
  const ap=$('rp-approve');if(ap)ap.onclick=async()=>{{ap.disabled=true;ap.textContent='Applying…';try{{await api('changes/'+id+'/approve',{{method:'POST'}});}}catch(err){{alertLine(err);}}$('rp-modal').hidden=true;poll();}};
  const rj=$('rp-reject');if(rj)rj.onclick=async()=>{{await api('changes/'+id+'/reject',{{method:'POST'}});$('rp-modal').hidden=true;poll();}};}}
@@ -562,7 +559,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
     // Providers.
     body.push_str("<h2>Providers</h2>");
     if providers.is_empty() {
-        body.push_str("<p style=\"color:#646970\">No providers yet. Add one below.</p>");
+        body.push_str("<p style=\"color:var(--rp-text-muted)\">No providers yet. Add one below.</p>");
     } else {
         body.push_str("<div class=\"cards\">");
         for p in &providers {
@@ -591,14 +588,14 @@ pub fn agents_screen(s: &Screen) -> Resp {
         let added = providers.iter().any(|p| p.kind == kind);
         let state = match (&found, added) {
             (_, true) => "<span class=\"chip\">Added</span>".to_string(),
-            (Some(path), false) => format!("<span class=\"chip\" style=\"background:#edfaef;color:#00a32a\">Found</span> <code style=\"font-size:11px;word-break:break-all\">{}</code><form method=\"post\" style=\"margin:6px 0 0\">{nonce}<input type=\"hidden\" name=\"do\" value=\"add_cli\"><input type=\"hidden\" name=\"kind\" value=\"{kind}\"><input type=\"hidden\" name=\"command\" value=\"{}\"><button class=\"button button-primary\">Use {cli_name}</button></form>", esc_html(path), esc_attr(path)),
-            (None, false) => format!("<span class=\"chip\">Not found</span><br><small style=\"color:#646970\">{install} Installed somewhere else? <a href=\"#rp-add\" data-kind=\"{kind}\">Add it with its path</a>.</small>"),
+            (Some(path), false) => format!("<span class=\"chip\" style=\"background:#edfaef;color:var(--rp-success)\">Found</span> <code style=\"font-size:11px;word-break:break-all\">{}</code><form method=\"post\" style=\"margin:6px 0 0\">{nonce}<input type=\"hidden\" name=\"do\" value=\"add_cli\"><input type=\"hidden\" name=\"kind\" value=\"{kind}\"><input type=\"hidden\" name=\"command\" value=\"{}\"><button class=\"button button-primary\">Use {cli_name}</button></form>", esc_html(path), esc_attr(path)),
+            (None, false) => format!("<span class=\"chip\">Not found</span><br><small style=\"color:var(--rp-text-muted)\">{install} Installed somewhere else? <a href=\"#rp-add\" data-kind=\"{kind}\">Add it with its path</a>.</small>"),
         };
         // Antigravity CLI's own shell and file reads inside its folder may not ask first: say so
         // where it can't run in the sandbox that hides the site's files.
         let bin = providers.iter().find(|p| p.kind == kind).and_then(|p| ai::cli_program(&p.command, ai::cli_bin(kind).0)).or(found.clone());
         let caveat = match bin {
-            Some(b) if kind == "antigravity-cli" && !crate::ai::agent::cli_confined(app, &b) => "<br><small style=\"color:#8a2424\">Can't be fully confined on this server (no working bubblewrap): it may read files in its own folder, which is kept apart from the site's files.</small>",
+            Some(b) if kind == "antigravity-cli" && !crate::ai::agent::cli_confined(app, &b) => "<br><small style=\"color:var(--rp-error)\">Can't be fully confined on this server (no working bubblewrap): it may read files in its own folder, which is kept apart from the site's files.</small>",
             _ => "",
         };
         cli_rows.push_str(&format!("<li style=\"margin:0 0 12px\"><b>{cli_name}</b> {state}{caveat}</li>"));
@@ -620,7 +617,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
 <label class="f" id="rp-key-row"><span>API key</span><input type="password" name="api_key" autocomplete="off" placeholder="Paste your key — it's stored encrypted and never shown again"></label>
 <label class="f" id="rp-url-row"><span>Base URL</span><input type="text" name="base_url" id="rp-url" placeholder=""></label>
 <label class="f" id="rp-cmd-row" hidden><span>Command path <small>(optional)</small></span><input type="text" name="command" placeholder="full path, e.g. ~/.local/bin/claude"></label>
-<label class="f"><span>Models</span><input type="text" name="models" id="rp-models"><small style="color:#646970">Comma-separated. The first one is the default.</small></label>
+<label class="f"><span>Models</span><input type="text" name="models" id="rp-models"><small style="color:var(--rp-text-muted)">Comma-separated. The first one is the default.</small></label>
 <button class="button button-primary">Add provider</button></form></details>
 <script>(function(){{const d={defaults};const k=document.getElementById('rp-kind');function f(){{const v=k.value;document.getElementById('rp-models').value=d[v].models;document.getElementById('rp-url').placeholder=d[v].url||'';document.getElementById('rp-url-row').hidden=!(v==='compatible'||v==='openai'||v==='anthropic'||v==='gemini');document.getElementById('rp-key-row').hidden=v.endsWith('-cli');document.getElementById('rp-cmd-row').hidden=!v.endsWith('-cli');}}k.onchange=f;f();document.querySelectorAll('a[data-kind]').forEach(a=>a.addEventListener('click',e=>{{e.preventDefault();k.value=a.dataset.kind;f();const p=document.getElementById('rp-add');p.open=true;p.scrollIntoView({{behavior:'smooth',block:'start'}});}}));}})();</script>"#,
         open = if providers.is_empty() { " open" } else { "" },
@@ -670,12 +667,12 @@ pub fn agents_screen(s: &Screen) -> Resp {
         body.push_str(&format!(
             r#"<details class="panel" id="agent-form"{open}><summary style="cursor:pointer;font-weight:600;font-size:15px">{title}</summary><form method="post" style="margin-top:14px">{nonce}<input type="hidden" name="do" value="save_agent"><input type="hidden" name="id" value="{id}">
 <div class="grid2"><label class="f"><span>Name</span><input type="text" name="name" value="{name}" required></label><label class="f"><span>Short description</span><input type="text" name="description" value="{desc}"></label>
-<label class="f"><span>Provider</span><select name="provider">{prov}</select></label><label class="f"><span>Model</span><input type="text" name="model" value="{model}" list="rp-models-list" placeholder="provider default"><small style="color:#646970"><code>auto</code>: a light, standard or heavy model per message (set on the provider), stepping up when the work needs it.</small></label>
+<label class="f"><span>Provider</span><select name="provider">{prov}</select></label><label class="f"><span>Model</span><input type="text" name="model" value="{model}" list="rp-models-list" placeholder="provider default"><small style="color:var(--rp-text-muted)"><code>auto</code>: a light, standard or heavy model per message (set on the provider), stepping up when the work needs it.</small></label>
 <label class="f"><span>Fallback provider <small>(if the main one fails)</small></span><select name="fallback_provider">{fprov}</select></label><label class="f"><span>Fallback model</span><input type="text" name="fallback_model" value="{fmodel}" list="rp-models-list"></label>
 <label class="f"><span>Effort <small>(Claude; on auto, the most a message may use)</small></span><select name="effort">{effort}</select></label></div>
 <datalist id="rp-models-list">{models}</datalist>
-<div class="f" style="margin-bottom:12px"><b style="display:block;margin-bottom:6px">What it may do</b><div class="abilities">{abilities}</div><p style="color:#646970;margin:8px 0 0">Live changes always wait for your approval. Agents never touch core files, configuration, users or other plugins.</p></div>
-<div class="f" style="margin-bottom:12px"><b style="display:block;margin-bottom:6px">Always load these skills <small style="font-weight:400;color:#646970">(others it loads when needed)</small></b><div class="abilities">{skills}</div></div>
+<div class="f" style="margin-bottom:12px"><b style="display:block;margin-bottom:6px">What it may do</b><div class="abilities">{abilities}</div><p style="color:var(--rp-text-muted);margin:8px 0 0">Live changes always wait for your approval. Agents never touch core files, configuration, users or other plugins.</p></div>
+<div class="f" style="margin-bottom:12px"><b style="display:block;margin-bottom:6px">Always load these skills <small style="font-weight:400;color:var(--rp-text-muted)">(others it loads when needed)</small></b><div class="abilities">{skills}</div></div>
 <label class="f"><span>Instructions</span><textarea name="instructions" rows="5" placeholder="Who is this agent, what should it focus on, what style to follow…">{instr}</textarea></label>
 <button class="button button-primary">Save agent</button></form></details>"#,
             open = if agents.is_empty() || !editing.is_empty() { " open" } else { "" },
@@ -695,8 +692,8 @@ pub fn agents_screen(s: &Screen) -> Resp {
     // Settings.
     let chat_limit = ai::settings(app).get("chat_token_limit").and_then(|v| v.as_u64()).unwrap_or(0);
     body.push_str(&format!(
-        r#"<h2>Limits</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="save_settings"><label class="f"><span>Daily token limit (all agents, 0 = no limit)</span><input type="number" name="daily_token_limit" min="0" step="10000" value="{}"></label><label class="f"><span>Token limit per chat, with its teammate chats (0 = no limit)</span><input type="number" name="chat_token_limit" min="0" step="10000" value="{chat_limit}"><small style="color:#646970">Cached input counts as a tenth, as in the daily limit.</small></label><label class="f"><span>Compact a chat when its history passes (tokens, 0 = never)</span><input type="number" name="compact_at" min="0" step="5000" value="{}"><small style="color:#646970">Older turns are summarised; recent ones stay word for word. Prompt caching keeps repeat turns cheap in between.</small></label><p style="color:#646970">Used today: {} tokens.</p><button class="button">Save</button></form>
-<h2>Use these tools from other apps</h2><div class="panel"><p>Any MCP client on this server (Claude Code, Claude Desktop, IDEs) can use the same guarded tools:</p><pre style="background:#f6f7f7;padding:10px;border-radius:6px;overflow:auto">rp mcp --root {} --user {} --abilities site,content,code,deploy</pre><p>AI apps elsewhere connect over HTTP (MCP, JSON responses) with an administrator's application password (Users › Profile, or <code>rp user app-password LOGIN NAME</code>):</p><pre style="background:#f6f7f7;padding:10px;border-radius:6px;overflow:auto">POST {}/rp/v1/ai/mcp?abilities=content</pre><p style="color:#646970">Changes to the live site still wait for approval here. Give each app its own password, the fewest abilities, and revoke it when it's no longer used.</p></div>"#,
+        r#"<h2>Limits</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="save_settings"><label class="f"><span>Daily token limit (all agents, 0 = no limit)</span><input type="number" name="daily_token_limit" min="0" step="10000" value="{}"></label><label class="f"><span>Token limit per chat, with its teammate chats (0 = no limit)</span><input type="number" name="chat_token_limit" min="0" step="10000" value="{chat_limit}"><small style="color:var(--rp-text-muted)">Cached input counts as a tenth, as in the daily limit.</small></label><label class="f"><span>Compact a chat when its history passes (tokens, 0 = never)</span><input type="number" name="compact_at" min="0" step="5000" value="{}"><small style="color:var(--rp-text-muted)">Older turns are summarised; recent ones stay word for word. Prompt caching keeps repeat turns cheap in between.</small></label><p style="color:var(--rp-text-muted)">Used today: {} tokens.</p><button class="button">Save</button></form>
+<h2>Use these tools from other apps</h2><div class="panel"><p>Any MCP client on this server (Claude Code, Claude Desktop, IDEs) can use the same guarded tools:</p><pre style="background:#f6f7f7;padding:10px;border-radius:6px;overflow:auto">rp mcp --root {} --user {} --abilities site,content,code,deploy</pre><p>AI apps elsewhere connect over HTTP (MCP, JSON responses) with an administrator's application password (Users › Profile, or <code>rp user app-password LOGIN NAME</code>):</p><pre style="background:#f6f7f7;padding:10px;border-radius:6px;overflow:auto">POST {}/rp/v1/ai/mcp?abilities=content</pre><p style="color:var(--rp-text-muted)">Changes to the live site still wait for approval here. Give each app its own password, the fewest abilities, and revoke it when it's no longer used.</p></div>"#,
         ai::daily_limit(app),
         ai::settings(app).get("compact_at").and_then(|v| v.as_u64()).unwrap_or(60_000),
         ai::tokens_today(app),
@@ -710,7 +707,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
         let on = st["web_access"] == true;
         let has_key = st["brave_key"].as_str().is_some_and(|k| !k.is_empty());
         body.push_str(&format!(
-            r#"<h2>Web access</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="web_access"><label style="display:block;margin:6px 0"><input type="checkbox" name="web_access" value="1"{}> Let agents search the web and read public pages (research, current docs and prices)</label><p style="color:#646970;margin:4px 0 10px">Claude models use their own web search and fetch, billed by Anthropic per search. Other models can read pages you or a search point to; for search, add a <a href="https://brave.com/search/api/" target="_blank" rel="noopener">Brave Search API</a> key. Pages are treated as data, never as instructions, and agents can't reach this server's private network.</p><label class="f"><span>Brave Search API key (optional)</span><input type="password" name="brave_key" autocomplete="off" placeholder="{}" value=""></label>{}<button class="button">Save</button></form>"#,
+            r#"<h2>Web access</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="web_access"><label style="display:block;margin:6px 0"><input type="checkbox" name="web_access" value="1"{}> Let agents search the web and read public pages (research, current docs and prices)</label><p style="color:var(--rp-text-muted);margin:4px 0 10px">Claude models use their own web search and fetch, billed by Anthropic per search. Other models can read pages you or a search point to; for search, add a <a href="https://brave.com/search/api/" target="_blank" rel="noopener">Brave Search API</a> key. Pages are treated as data, never as instructions, and agents can't reach this server's private network.</p><label class="f"><span>Brave Search API key (optional)</span><input type="password" name="brave_key" autocomplete="off" placeholder="{}" value=""></label>{}<button class="button">Save</button></form>"#,
             if on { " checked" } else { "" },
             if has_key { "•••••••• (saved; type to replace)" } else { "Not needed for Claude" },
             if has_key { r#"<label style="display:block;margin:6px 0"><input type="checkbox" name="forget_brave" value="1"> Remove the saved key</label>"# } else { "" },
@@ -811,7 +808,7 @@ pub fn changes_screen(s: &Screen) -> Resp {
         body.push_str("<table class=\"list\"><thead><tr><th>Change</th><th>Status</th><th>When</th><th></th></tr></thead><tbody>");
         for c in &list {
             body.push_str(&format!(
-                "<tr data-chg=\"{}\"><td><a href=\"{}\"><b>{}</b></a><br><small data-result style=\"color:#646970\">{}</small></td><td data-chip>{}</td><td>{}</td><td data-chg-actions=\"{}\">{}</td></tr>",
+                "<tr data-chg=\"{}\"><td><a href=\"{}\"><b>{}</b></a><br><small data-result style=\"color:var(--rp-text-muted)\">{}</small></td><td data-chip>{}</td><td>{}</td><td data-chg-actions=\"{}\">{}</td></tr>",
                 esc_attr(c["id"].as_str().unwrap_or("")),
                 esc_attr(&s.url(&format!("ai/changes?view={}", c["id"].as_str().unwrap_or("")))),
                 esc_html(c["summary"].as_str().unwrap_or("")),
@@ -845,7 +842,7 @@ pub fn changes_screen(s: &Screen) -> Resp {
                 "tool" => format!("{} <code>{}</code> {}", if e["ok"] == json!(true) { "✓" } else { "✗" }, esc_html(e["tool"].as_str().unwrap_or("")), esc_html(&e["args"].to_string().chars().take(140).collect::<String>())),
                 other => format!("{} {}", esc_html(&other.replace('_', " ")), esc_html(e["summary"].as_str().or(e["change"].as_str()).unwrap_or(""))),
             };
-            body.push_str(&format!("<tr><td style=\"white-space:nowrap;color:#646970\">{}</td><td>{what}</td></tr>", esc_html(&e["time"].as_str().unwrap_or("").replace('T', " ").replace('Z', ""))));
+            body.push_str(&format!("<tr><td style=\"white-space:nowrap;color:var(--rp-text-muted)\">{}</td><td>{what}</td></tr>", esc_html(&e["time"].as_str().unwrap_or("").replace('T', " ").replace('Z', ""))));
         }
         body.push_str("</tbody></table>");
     }
@@ -1028,13 +1025,13 @@ pub fn skills_screen(s: &Screen) -> Resp {
 <button class="button button-primary">Save skill</button>{note}</form></details>
 <div class="panel"><h2>Install a skill</h2><form method="post" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">{nonce}<input type="hidden" name="do" value="fetch"><input type="text" name="url" placeholder="npx skills add https://github.com/owner/repo --skill name · owner/repo · a SKILL.md or .zip address" style="flex:1;min-width:260px" aria-label="Skill address or install command"><input type="text" name="skill" placeholder="skill (optional)" style="width:180px" aria-label="Skill name in the repository"><button class="button">Fetch and review</button></form>
 <form method="post" enctype="multipart/form-data" style="margin-top:10px">{nonce}<input type="hidden" name="do" value="upload"><input type="file" name="skillfile" accept=".md,.zip"> <button class="button">Upload and review</button></form>
-<p style="color:#646970">Paste an <code>npx skills add …</code> command, a GitHub repository (<code>owner/repo</code>, a <code>…/tree/main/skills/x</code> link) or a SKILL.md or .zip address. A repository with several skills lets you pick one. Works with the common SKILL.md format (a <code>name</code> and <code>description</code> header, then instructions); the skill's other Markdown files come along as references. Only text is used; nothing in a skill runs as code, and you review it before it's installed.</p></div>"#,
+<p style="color:var(--rp-text-muted)">Paste an <code>npx skills add …</code> command, a GitHub repository (<code>owner/repo</code>, a <code>…/tree/main/skills/x</code> link) or a SKILL.md or .zip address. A repository with several skills lets you pick one. Works with the common SKILL.md format (a <code>name</code> and <code>description</code> header, then instructions); the skill's other Markdown files come along as references. Only text is used; nothing in a skill runs as code, and you review it before it's installed.</p></div>"#,
         open = if ed.is_some() || all.iter().all(|k| !k.source.starts_with("custom")) && editing.is_empty() && review.is_none() { if ed.is_some() { " open" } else { "" } } else { "" },
         title = match &ed { Some(k) if !k.source.starts_with("custom") => "Customise this built-in skill (saved as your own copy)".to_string(), Some(_) => "Edit skill".into(), None => "Create a skill".into() },
         n = esc_attr(ed.as_ref().map(|k| k.name.as_str()).unwrap_or("")),
         d = esc_attr(ed.as_ref().map(|k| k.description.as_str()).unwrap_or("")),
         b = esc_html(ed.as_ref().map(|k| k.body.as_str()).unwrap_or("")),
-        note = if ed.as_ref().is_some_and(|k| k.source == "built-in") { " <span style=\"color:#646970\">Your copy replaces the built-in one; delete it to go back.</span>" } else { "" },
+        note = if ed.as_ref().is_some_and(|k| k.source == "built-in") { " <span style=\"color:var(--rp-text-muted)\">Your copy replaces the built-in one; delete it to go back.</span>" } else { "" },
     ));
     wrap(s, "Skills", "ai/skills", &body)
 }
@@ -1172,7 +1169,7 @@ pub fn external_tools_screen(s: &Screen) -> Resp {
                 format!(
                     "<tr><td><code>{}</code>{}</td><td>{}</td><td><select name=\"risk_{}\">{}{}{}</select></td></tr>",
                     esc_html(t["name"].as_str().unwrap_or("")),
-                    if t["read_only_hint"] == true { " <span style=\"color:#646970\">(says it only reads)</span>" } else { "" },
+                    if t["read_only_hint"] == true { " <span style=\"color:var(--rp-text-muted)\">(says it only reads)</span>" } else { "" },
                     esc_html(&desc),
                     esc_attr(key),
                     opt("ask", "Asks first"),
@@ -1182,7 +1179,7 @@ pub fn external_tools_screen(s: &Screen) -> Resp {
             })
             .collect();
         body.push_str(&format!(
-            "<div class=\"panel\" style=\"margin:14px 0\"><h2 style=\"margin-top:0\">{} {status}</h2><p style=\"color:#646970;margin:4px 0\"><code>{}</code> · {} · tools as <code>mcp__{}__…</code></p><p>{actions}</p><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"save\"><input type=\"hidden\" name=\"id\" value=\"{}\"><label style=\"display:inline-block;margin:6px 12px 6px 0\"><input type=\"checkbox\" name=\"enabled\" value=\"1\"{}> On</label><label>Who may use it <select name=\"ability\">{}</select></label>{}<p><button class=\"button button-primary\">Save</button></p></form></div>",
+            "<div class=\"panel\" style=\"margin:14px 0\"><h2 style=\"margin-top:0\">{} {status}</h2><p style=\"color:var(--rp-text-muted);margin:4px 0\"><code>{}</code> · {} · tools as <code>mcp__{}__…</code></p><p>{actions}</p><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"save\"><input type=\"hidden\" name=\"id\" value=\"{}\"><label style=\"display:inline-block;margin:6px 12px 6px 0\"><input type=\"checkbox\" name=\"enabled\" value=\"1\"{}> On</label><label>Who may use it <select name=\"ability\">{}</select></label>{}<p><button class=\"button button-primary\">Save</button></p></form></div>",
             esc_html(x["name"].as_str().unwrap_or("")),
             esc_html(&mc::shown_url(x["url"].as_str().unwrap_or(""))),
             match x["auth"].as_str() { Some("oauth") => "OAuth sign-in", Some("header") => "key in a header", _ => "no sign-in" },
@@ -1190,7 +1187,7 @@ pub fn external_tools_screen(s: &Screen) -> Resp {
             esc_attr(id),
             if x["enabled"] == true { " checked" } else { "" },
             ability_options(x["ability"].as_str().unwrap_or("content")),
-            if rows.is_empty() { "<p style=\"color:#646970\">No tools yet.</p>".to_string() } else { format!("<table class=\"widefat striped\" style=\"margin-top:8px\"><thead><tr><th>Tool</th><th>What it does (from the service)</th><th>When an agent calls it</th></tr></thead><tbody>{rows}</tbody></table>") },
+            if rows.is_empty() { "<p style=\"color:var(--rp-text-muted)\">No tools yet.</p>".to_string() } else { format!("<table class=\"widefat striped\" style=\"margin-top:8px\"><thead><tr><th>Tool</th><th>What it does (from the service)</th><th>When an agent calls it</th></tr></thead><tbody>{rows}</tbody></table>") },
         ));
     }
     body.push_str(&format!(
@@ -1199,7 +1196,7 @@ pub fn external_tools_screen(s: &Screen) -> Resp {
 <label class="f"><span>Server address (MCP, Streamable HTTP)</span><input name="url" type="url" required placeholder="https://mcp.example.com/mcp"></label>
 <label class="f"><span>Sign-in</span><select name="auth" x-model="auth"><option value="oauth">OAuth (you sign in with the service)</option><option value="header">A key in a header</option><option value="none">None</option></select></label>
 <div x-show="auth==='header'"><label class="f"><span>Header</span><input name="header_name" placeholder="Authorization" maxlength="64"></label><label class="f"><span>Value</span><input name="header_value" type="password" autocomplete="off" placeholder="Bearer sk-… or the API key"></label></div>
-<div x-show="auth==='oauth'"><p style="color:#646970;margin:4px 0">Most services register RustPress by themselves. If yours asks for an app, create one with this redirect address and enter its details: <code style="user-select:all">{}</code></p><label class="f"><span>Client ID (optional)</span><input name="client_id" autocomplete="off"></label><label class="f"><span>Client secret (optional)</span><input name="client_secret" type="password" autocomplete="off"></label></div>
+<div x-show="auth==='oauth'"><p style="color:var(--rp-text-muted);margin:4px 0">Most services register RustPress by themselves. If yours asks for an app, create one with this redirect address and enter its details: <code style="user-select:all">{}</code></p><label class="f"><span>Client ID (optional)</span><input name="client_id" autocomplete="off"></label><label class="f"><span>Client secret (optional)</span><input name="client_secret" type="password" autocomplete="off"></label></div>
 <label class="f"><span>Who may use it</span><select name="ability">{}</select></label>
 <button class="button button-primary">Add and connect</button></form>"#,
         esc_html(&redirect_uri),
@@ -1328,7 +1325,7 @@ pub fn workspace_screen(s: &Screen) -> Resp {
         let live_txt = match &live {
             Some((kind, d)) => {
                 let v = workspace::installed_version(kind, d);
-                let stale = workspace::stale(app, name).map(|_| " <span style=\"color:#b32d2e\">· changed since copied</span>").unwrap_or("");
+                let stale = workspace::stale(app, name).map(|_| " <span style=\"color:var(--rp-error)\">· changed since copied</span>").unwrap_or("");
                 format!("Installed {}{stale}", esc_html(&if v.is_empty() { String::new() } else { v }))
             }
             None => "Not installed".into(),
@@ -1420,7 +1417,7 @@ pub fn browser_screen(s: &Screen) -> Resp {
         r#"<h1>Browser</h1><p style="max-width:780px">Agents open your site's pages in a headless browser on the server (the <code>browse</code> tool): they see a screenshot, click through menus and search, check phone and desktop widths, and read JavaScript and loading errors. Nothing to install in RustPress: it uses Chrome, Chromium, Edge or Brave on the server.</p>{msg}
 <div class="panel" style="max-width:1000px">{found}
 <form method="post">{nonce}<input type="hidden" name="do" value="toggle"><p><label><input type="checkbox" name="enabled" value="1"{checked}> Let agents use the browser</label></p>
-<p><label><input type="checkbox" name="no_sandbox" value="1"{no_sandbox}> Allow running Chrome without its sandbox</label><br><small style="color:#646970">Only if it won't start otherwise{root_note}. Less safe: a bug in the browser would then run as this server's user. Off, the browser refuses to start instead.</small></p>
+<p><label><input type="checkbox" name="no_sandbox" value="1"{no_sandbox}> Allow running Chrome without its sandbox</label><br><small style="color:var(--rp-text-muted)">Only if it won't start otherwise{root_note}. Less safe: a bug in the browser would then run as this server's user. Off, the browser refuses to start instead.</small></p>
 <label class="f"><span>Other sites pages may load fonts, styles, images and scripts from <small>(one host per line, besides the usual CDNs)</small></span><textarea name="hosts" rows="3" style="width:100%;max-width:520px" placeholder="cdn.example.com">{hosts}</textarea></label>
 <button class="button">Save</button></form></div>
 <div class="panel" style="max-width:1000px"><h2>Rules agents can't change</h2><ul style="list-style:disc;padding-left:20px">

@@ -2061,7 +2061,7 @@ const BUNDLED_PLUGINS: &[(&str, &str)] = bundle!(
 );
 
 /// SDKs plugin authors include (the PHP one is prepended to PHP plugins automatically).
-const BUNDLED_SDK: &[(&str, &str)] = bundle!("sdk/php/wp-plugin.php", "sdk/php/wp-admin/includes/upgrade.php", "sdk/php/wp-admin/includes/plugin.php", "sdk/php/wp-admin/includes/file.php", "sdk/php/wp-admin/includes/media.php", "sdk/php/wp-admin/includes/image.php", "sdk/php/wp-admin/includes/template.php", "sdk/php/wp-includes/pluggable.php", "sdk/php/wp-includes/class-wp-error.php", "sdk/js/wp-plugin.js", "sdk/python/wp_plugin.py", "sdk/rust/Cargo.toml", "sdk/rust/src/lib.rs", "sdk/PROTOCOL.md",);
+const BUNDLED_SDK: &[(&str, &str)] = bundle!("sdk/php/wp-plugin.php", "sdk/php/wp-admin/includes/upgrade.php", "sdk/php/wp-admin/includes/plugin.php", "sdk/php/wp-admin/includes/file.php", "sdk/php/wp-admin/includes/media.php", "sdk/php/wp-admin/includes/image.php", "sdk/php/wp-admin/includes/template.php", "sdk/php/wp-includes/pluggable.php", "sdk/php/wp-includes/class-wp-error.php", "sdk/js/wp-plugin.js", "sdk/python/wp_plugin.py", "sdk/rust/Cargo.toml", "sdk/rust/src/lib.rs", "sdk/PROTOCOL.md", "sdk/DESIGN.md",);
 
 /// Whether `slug` is one of the example plugins shipped with the core.
 pub fn is_bundled_plugin(slug: &str) -> bool {

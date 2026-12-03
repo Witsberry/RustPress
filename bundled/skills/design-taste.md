@@ -5,6 +5,7 @@ description: Visual design judgment: hierarchy, type, spacing, colour, restraint
 # Design taste
 
 Goal: calm, confident, specific to this site. Derive palette and layout from the site's purpose and existing content.
+The admin (core and plugin screens) uses the shared admin design system instead (`rustpress_docs` topic `design`); this skill is for the site front end, where the owner's brand rules.
 
 ## Hierarchy
 - One focal point per screen; size/weight/colour follow what should be seen first, second, third.

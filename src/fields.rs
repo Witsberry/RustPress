@@ -374,7 +374,7 @@ fn field_row(app: &App, f: &Field, value: &str) -> String {
     if f.kind == "repeater" {
         return repeater(app, f, value);
     }
-    let label = if f.kind == "checkbox" { String::new() } else { format!("<label for=\"{}\" class=\"rpf-label\">{}{}</label>", esc_attr(&id), esc_html(&f.label), if f.required { " <span style=\"color:#b32d2e\">*</span>" } else { "" }) };
+    let label = if f.kind == "checkbox" { String::new() } else { format!("<label for=\"{}\" class=\"rpf-label\">{}{}</label>", esc_attr(&id), esc_html(&f.label), if f.required { " <span style=\"color:var(--rp-error)\">*</span>" } else { "" }) };
     format!("<div class=\"rpf-field\">{label}{}{help}</div>", input(app, f, &format!("rpfield[{}]", f.key), value, &id))
 }
 
@@ -420,7 +420,7 @@ pub fn render_boxes(app: &App, post_type: &str, post_id: i64) -> (String, String
             match app.plugins.call(app, &b.source, "meta_box", &b.id, &[post]) {
                 // Plugin HTML, filtered like any untrusted author's (forms and inputs allowed).
                 Ok(r) => inner.push_str(&crate::util::kses_form(&r.output.or_else(|| r.result.and_then(|v| v.as_str().map(String::from))).unwrap_or_default())),
-                Err(e) => inner.push_str(&format!("<p class=\"description\" style=\"color:#b32d2e\">This box couldn't be shown: {}</p>", esc_html(&e))),
+                Err(e) => inner.push_str(&format!("<p class=\"description\" style=\"color:var(--rp-error)\">This box couldn't be shown: {}</p>", esc_html(&e))),
             }
         }
         let html = format!("<div class=\"postbox rpf-box\" id=\"rpbox-{}\"><h2 class=\"hndle\">{}</h2><div class=\"inside\">{inner}</div></div>", esc_attr(&b.id), esc_html(&b.title));

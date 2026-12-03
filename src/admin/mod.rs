@@ -33,12 +33,83 @@ use crate::posts::PostQuery;
 use crate::util::{self, esc_attr, esc_html};
 use serde_json::json;
 
+/// The admin stylesheet as written: comments for people, tokens at the top.
 pub const CSS: &str = include_str!("admin.css");
+
+/// The admin stylesheet as pages carry it: comments and indentation dropped.
+pub fn admin_css() -> &'static str {
+    static MIN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| minify_css(CSS));
+    &MIN
+}
+
+/// Drops comments, indentation and blank lines (quoted strings are kept as they are).
+fn minify_css(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut it = src.chars().peekable();
+    let (mut quote, mut comment, mut star) = (None, false, false);
+    while let Some(c) = it.next() {
+        if comment {
+            comment = !(star && c == '/');
+            star = c == '*';
+            continue;
+        }
+        if let Some(q) = quote {
+            out.push(c);
+            if c == '\\' {
+                out.extend(it.next());
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => {
+                quote = Some(c);
+                out.push(c);
+            }
+            '/' if it.peek() == Some(&'*') => {
+                it.next();
+                (comment, star) = (true, false);
+            }
+            '\n' => {
+                while out.ends_with([' ', '\t']) {
+                    out.pop();
+                }
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                while it.next_if(|c| *c == ' ' || *c == '\t').is_some() {}
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
 const ADMIN_JS: &str = include_str!("admin.js");
 const ALPINE_JS: &str = include_str!("vendor/alpine.min.js");
 /// Syntax highlighting for code in the AI chat (highlight.js, BSD-3-Clause, VS 2015 theme).
 pub const HLJS_JS: &str = include_str!("vendor/highlight.min.js");
 pub const HLJS_CSS: &str = include_str!("vendor/hljs-vs2015.min.css");
+
+/// Outside links in the admin (toolbar logo menu, footer): plain links, never fetched.
+pub const DOCS_URL: &str = "https://rustpress.witsberry.com/docs/";
+pub const COMPANY_URL: &str = "https://witsberry.com";
+
+/// An outside link: a new tab, no referrer, and a hint for screen readers.
+pub fn external_link(url: &str, text: &str) -> String {
+    format!("<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}<span class=\"screen-reader-text\"> (opens in a new tab)</span></a>", esc_attr(url), esc_html(text))
+}
+
+/// The admin colour schemes users pick in their profile (`admin_color` user meta, as in
+/// WordPress). Only the accent changes; each is checked for contrast in light and dark mode
+/// (tests::schemes_meet_aa). The first is the default.
+pub const SCHEMES: &[(&str, &str)] = &[("rust", "Rust"), ("teal", "Teal"), ("ocean", "Ocean"), ("plum", "Plum"), ("graphite", "Graphite")];
+
+/// A user's scheme, from the fixed list only (unknown values, and WordPress's "fresh", are Rust).
+pub fn scheme_of(app: &App, uid: i64) -> &'static str {
+    let v = app.user_meta(uid, "admin_color");
+    SCHEMES.iter().find(|(k, _)| *k == v).map(|(k, _)| *k).unwrap_or(SCHEMES[0].0)
+}
 
 /// Version tag for script URLs, so browsers fetch new scripts after an update.
 /// Changes whenever the admin script or styles change (they are cached for a year).
@@ -432,14 +503,16 @@ pub fn bare_page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
     let app = s.app;
     crate::assets::collect(app, "admin", &[json!(active)]);
     let head_assets = crate::assets::print(app, false);
+    let css = admin_css();
     let html = format!(
-        r#"<!DOCTYPE html><html lang="en-US"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} &lsaquo; {site} &#8212; {PRODUCT}</title>{fav}<style>{CSS}body.rp-fullscreen{{margin:0;padding:0;min-height:100vh}}</style><script>var wpApiSettings={api};var rpAdmin={admin};var ajaxurl={ajax};</script><script defer src="{admin_js}"></script><script defer src="{alpine}"></script>{head_assets}{admin_head}</head>
+        r#"<!DOCTYPE html><html lang="en-US" class="admin-color-{scheme}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} &lsaquo; {site} &#8212; {PRODUCT}</title>{fav}<style>{css}body.rp-fullscreen{{margin:0;padding:0;min-height:100vh}}</style><script>var wpApiSettings={api};var rpAdmin={admin};var ajaxurl={ajax};</script><script defer src="{admin_js}"></script><script defer src="{alpine}"></script>{head_assets}{admin_head}</head>
 <body class="wp-admin rp-fullscreen">{body}{media}{footer}</body></html>"#,
         media = media_modal(s),
+        scheme = scheme_of(app, s.uid),
         title = esc_html(title),
         site = esc_html(&app.blogname()),
         fav = crate::brand::icons_for(app),
-        api = json!({"root": app.rest_url("/"), "nonce": s.nonce("wp_rest"), "versionString": "wp/v2/"}).to_string().replace("</", "<\\/"),
+        api =json!({"root": app.rest_url("/"), "nonce": s.nonce("wp_rest"), "versionString": "wp/v2/"}).to_string().replace("</", "<\\/"),
         admin = admin_config(s, true),
         ajax = json!(s.url("admin-ajax.php")),
         admin_js = esc_attr(&format!("{}?ver={}", s.url("js/admin.js"), asset_ver())),
@@ -490,20 +563,26 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
     // Plugins' scripts and styles (admin_enqueue_scripts) before the page is assembled.
     crate::assets::collect(app, "admin", &[json!(active)]);
     let head_assets = crate::assets::print(app, false);
+    let css = admin_css();
     let html = format!(
-        r#"<!DOCTYPE html><html lang="en-US"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} &lsaquo; {site} &#8212; {PRODUCT}</title>{fav}<style>{CSS}</style>{head}</head>
+        r#"<!DOCTYPE html><html lang="en-US" class="admin-color-{scheme}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} &lsaquo; {site} &#8212; {PRODUCT}</title>{fav}<style>{css}</style>{head}</head>
 <body class="wp-admin" x-data="{{ menu: false }}" :class="menu && 'menu-open'" @keydown.escape="menu = false">
-<div id="wpadminbar"><div class="ab-left"><button id="menu-toggle" aria-label="Menu" :aria-expanded="menu" @click="menu = !menu">{i_menu}</button><a class="ab-logo" href="{dashboard}" title="{PRODUCT}">{logo}</a><a href="{home}">{i_home}<span>{site}</span></a><a href="{new}">{i_plus}<span>New</span></a></div><div class="ab-right">{clear_cache}<button type="button" id="rp-bell" class="ab-bell" aria-haspopup="dialog" aria-expanded="false" aria-controls="rp-bell-panel" title="Notifications">{i_bell}<span class="ab-count" id="rp-bell-n" hidden></span><span class="screen-reader-text">Notifications</span></button><a href="{profile}">{i_user}<span>Howdy, {name}</span></a><a href="{logout}">{i_logout}<span>Log Out</span></a></div></div><div id="rp-bell-panel" class="rp-bell-panel" role="dialog" aria-label="Notifications" hidden><div class="hd"><b>Notifications</b><span><button type="button" class="button-link" id="rp-bell-readall">Mark all read</button> · <button type="button" class="button-link" id="rp-bell-clear">Clear</button></span></div><ul id="rp-bell-list"><li class="empty">Loading…</li></ul></div><div id="rp-toasts" class="rp-toasts" aria-live="polite"></div>
+<div id="wpadminbar"><div class="ab-left"><button id="menu-toggle" aria-label="Menu" :aria-expanded="menu" @click="menu = !menu">{i_menu}</button><details class="ab-about"><summary class="ab-logo" title="About {PRODUCT}">{logo}<span class="screen-reader-text">About {PRODUCT}</span></summary><ul class="ab-about-menu"><li><a href="{about}">About {PRODUCT}</a></li><li>{docs_link}</li><li>{company_link}</li></ul></details><a href="{home}">{i_home}<span>{site}</span></a><a href="{new}">{i_plus}<span>New</span></a></div><div class="ab-right">{clear_cache}<button type="button" id="rp-bell" class="ab-bell" aria-haspopup="dialog" aria-expanded="false" aria-controls="rp-bell-panel" title="Notifications">{i_bell}<span class="ab-count" id="rp-bell-n" hidden></span><span class="screen-reader-text">Notifications</span></button><a href="{profile}">{i_user}<span>Howdy, {name}</span></a><a href="{logout}">{i_logout}<span>Log Out</span></a></div></div><div id="rp-bell-panel" class="rp-bell-panel" role="dialog" aria-label="Notifications" hidden><div class="hd"><b>Notifications</b><span><button type="button" class="button-link" id="rp-bell-readall">Mark all read</button> · <button type="button" class="button-link" id="rp-bell-clear">Clear</button></span></div><ul id="rp-bell-list"><li class="empty">Loading…</li></ul></div><div id="rp-toasts" class="rp-toasts" aria-live="polite"></div>
 <div id="adminmenuwrap"><ul id="adminmenu">{menu_html}</ul></div>
 <div id="wpcontent"><div class="wrap-notices">{notices}</div>{body}
-<p style="color:#646970;margin:40px 2px 0;font-size:12px">Thank you for creating with {PRODUCT} {VERSION} · {db}</p></div>
+<div id="wpfooter"><p>Thank you for creating with {footer_docs} · by {company_footer}</p><p>Version {VERSION} · {db}</p></div></div>
 {media}{admin_footer}{pwjs}</body></html>"#,
         media = media_modal(s),
+        scheme = scheme_of(app, s.uid),
+        about = esc_attr(&s.url("update-core.php")),
+        docs_link = external_link(DOCS_URL, "Documentation"),
+        company_link = external_link(COMPANY_URL, "Witsberry"),
+        footer_docs = external_link(DOCS_URL, PRODUCT),
+        company_footer = external_link(COMPANY_URL, "Witsberry"),
         admin_footer = format!("{}{}", hooks::do_action(app, "admin_footer", &[]), crate::assets::print(app, true)),
         pwjs = crate::password::script(),
         fav = crate::brand::icons_for(app),
         logo = crate::brand::logo_img(20),
-        dashboard = esc_attr(&s.url("")),
         title = esc_html(title),
         site = esc_html(&app.blogname()),
         i_menu = svg("menu", 22),
@@ -810,13 +889,13 @@ fn activity_widget(s: &Screen) -> String {
     if !scheduled.is_empty() {
         html.push_str("<div class=\"activity-block\"><h3>Publishing Soon</h3><ul>");
         for p in &scheduled {
-            html.push_str(&format!("<li><span style=\"color:#646970\">{}</span> &nbsp;<a href=\"{}\">{}</a></li>", fmt(p), esc_attr(&s.url(&format!("post.php?post={}&action=edit", p.id))), esc_html(&p.title)));
+            html.push_str(&format!("<li><span style=\"color:var(--rp-text-muted)\">{}</span> &nbsp;<a href=\"{}\">{}</a></li>", fmt(p), esc_attr(&s.url(&format!("post.php?post={}&action=edit", p.id))), esc_html(&p.title)));
         }
         html.push_str("</ul></div>");
     }
     html.push_str("<div class=\"activity-block\"><h3>Recently Published</h3><ul>");
     for p in &recent {
-        html.push_str(&format!("<li><span style=\"color:#646970\">{}</span> &nbsp;<a href=\"{}\">{}</a></li>", fmt(p), esc_attr(&s.url(&format!("post.php?post={}&action=edit", p.id))), esc_html(&p.title)));
+        html.push_str(&format!("<li><span style=\"color:var(--rp-text-muted)\">{}</span> &nbsp;<a href=\"{}\">{}</a></li>", fmt(p), esc_attr(&s.url(&format!("post.php?post={}&action=edit", p.id))), esc_html(&p.title)));
     }
     html.push_str("</ul></div><div class=\"activity-block\"><h3>Recent Comments</h3><ul>");
     for c in &rc {
@@ -849,7 +928,7 @@ fn quick_draft_widget(s: &Screen) -> String {
 <p><label for="qd-content">Content</label><br><textarea id="qd-content" name="content" rows="4" class="large-text" placeholder="What’s on your mind?" x-model="content"></textarea></p>
 <p class="qd-actions"><button class="button button-primary" :disabled="saving"><span x-show="!saving">Save Draft</span><span x-show="saving" x-cloak>Saving…</span></button>
 <span class="qd-saved" x-show="saved" x-cloak x-transition>Draft saved.</span><span class="ajax-error" x-show="error" x-text="error" x-cloak></span></p></form>
-<template x-if="drafts.length"><div><h3 style="font-size:14px;font-weight:400">Your Recent Drafts</h3><ul style="list-style:none;padding:0"><template x-for="d in drafts" :key="d.id"><li><a :href="d.edit_link" x-text="d.title"></a> <span style="color:#646970" x-text="d.date"></span></li></template></ul></div></template>"#,
+<template x-if="drafts.length"><div><h3 style="font-size:14px;font-weight:400">Your Recent Drafts</h3><ul style="list-style:none;padding:0"><template x-for="d in drafts" :key="d.id"><li><a :href="d.edit_link" x-text="d.title"></a> <span style="color:var(--rp-text-muted)" x-text="d.date"></span></li></template></ul></div></template>"#,
         action = esc_attr(&s.url("post.php")),
         nonce = s.nonce_field("add-post"),
     )
@@ -945,7 +1024,7 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
     let radio = |val: &str, title: &str, desc: &str| format!("<label class=\"rp-db\"><input type=\"radio\" name=\"driver\" value=\"{val}\"{}> <b>{title}</b><span>{desc}</span></label>", if sel == val { " checked" } else { "" });
     let err_html = if error.is_empty() { String::new() } else { format!("<div class=\"notice notice-error\"><p>{}</p></div>", esc_html(&error)) };
     let body = format!(
-        r#"<style>.rp-db{{display:block;border:1px solid #dcdcde;border-radius:6px;padding:10px 12px;margin:0 0 8px;cursor:pointer}}.rp-db span{{display:block;color:#646970;margin:2px 0 0 24px}}.rp-db:has(input:checked){{border-color:#2271b1;box-shadow:0 0 0 1px #2271b1}}</style>
+        r#"<style>.rp-db{{display:block;border:1px solid var(--rp-border);border-radius:6px;padding:10px 12px;margin:0 0 8px;cursor:pointer}}.rp-db span{{display:block;color:var(--rp-text-muted);margin:2px 0 0 24px}}.rp-db:has(input:checked){{border-color:var(--rp-accent);box-shadow:0 0 0 1px var(--rp-accent)}}</style>
 <h1>Database</h1><p>Choose where {PRODUCT} keeps its content. You can change this later in <code>rp-config.toml</code>.</p>{err_html}
 <form method="post" action="/rp-admin/install"><input type="hidden" name="step" value="database">
 {sqlite}{mysql}{mariadb}{postgres}
@@ -1074,8 +1153,9 @@ pub fn install_page(app: &App, req: &Req) -> Resp {
 }
 
 fn install_frame(body: &str) -> Resp {
+    let css = admin_css();
     Resp::html(format!(
-        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>{PRODUCT} &rsaquo; Installation</title>{}<style>{CSS} body{{padding:0 12px}} .install-wrap h1{{border-bottom:1px solid #dcdcde;padding-bottom:7px;font-size:24px;font-weight:400}}</style></head><body><div class=\"install-wrap\"><div class=\"install-logo\">{}</div>{body}</div>{}</body></html>",
+        "<!DOCTYPE html><html lang=\"en-US\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex,nofollow\"><title>{PRODUCT} &rsaquo; Installation</title>{}<style>{css} body{{padding:0 12px}} .install-wrap h1{{border-bottom:1px solid var(--rp-border);padding-bottom:7px;font-size:24px;font-weight:400}}</style></head><body><div class=\"install-wrap\"><div class=\"install-logo\">{}</div>{body}</div>{}</body></html>",
         crate::brand::favicon_link(),
         crate::brand::logo_img(84),
         crate::password::script()
@@ -1138,5 +1218,157 @@ mod menu_tests {
         // A plugin's page.
         assert_eq!(at("page?page=shop", "page?page=shop"), (Some(4), None));
         assert_eq!(at("updates", ""), (Some(0), Some((0, 1))));
+    }
+
+    /// The design tokens of admin.css for a scheme in light or dark mode, `var()` resolved.
+    fn tokens(dark: bool, scheme: &str) -> std::collections::HashMap<String, String> {
+        let css = super::CSS;
+        let dark_at = css.find("@media (prefers-color-scheme:dark){").expect("dark block");
+        let block = |sel: &str, after: usize| -> Vec<(String, String)> {
+            let i = css[after..].find(&format!("{sel}{{")).map(|i| after + i + sel.len() + 1).unwrap_or_else(|| panic!("no {sel}"));
+            let body = &css[i..i + css[i..].find('}').unwrap()];
+            body.split(';').filter_map(|d| d.trim().split_once(':')).filter(|(k, _)| k.starts_with("--rp-")).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect()
+        };
+        let mut t = std::collections::HashMap::new();
+        t.extend(block(":root", 0));
+        if dark {
+            t.extend(block(":root", dark_at));
+        }
+        t.extend(block(&format!(".admin-color-{scheme}"), 0));
+        if dark {
+            t.extend(block(&format!(".admin-color-{scheme}"), dark_at));
+        }
+        let get = |k: &str| -> String {
+            let mut v = t[k].clone();
+            while let Some(r) = v.strip_prefix("var(").and_then(|r| r.strip_suffix(')')).filter(|r| !r.contains([' ', '('])) {
+                v = t[r].clone();
+            }
+            v
+        };
+        t.keys().map(|k| (k.clone(), get(k))).collect()
+    }
+
+    fn luminance(hex: &str) -> f64 {
+        let h = hex.trim_start_matches('#');
+        let h = if h.len() == 3 { h.chars().flat_map(|c| [c, c]).collect() } else { h.to_string() };
+        let ch = |i: usize| {
+            let c = u8::from_str_radix(&h[i..i + 2], 16).unwrap() as f64 / 255.0;
+            if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch(0) + 0.7152 * ch(2) + 0.0722 * ch(4)
+    }
+
+    fn contrast(a: &str, b: &str) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Every colour scheme, light and dark, keeps WCAG AA for text and 3:1 for controls; a change
+    /// to a token that breaks it fails here.
+    #[test]
+    fn schemes_meet_aa() {
+        let mut pairs: Vec<(&str, &str, f64)> = Vec::new();
+        for b in ["surface", "canvas", "surface-2", "accent-tint", "hover"] {
+            pairs.push(("accent", b, 4.5));
+        }
+        for b in ["accent", "accent-hover", "accent-active"] {
+            pairs.push(("text-on-accent", b, 4.5));
+        }
+        for f in ["text", "text-strong", "text-muted"] {
+            for b in ["canvas", "surface", "surface-2", "hover"] {
+                pairs.push((f, b, 4.5));
+            }
+        }
+        for k in ["success", "warning", "error"] {
+            pairs.push((k, if k == "success" { "success-tint" } else if k == "warning" { "warning-tint" } else { "error-tint" }, 4.5));
+            pairs.push((k, "surface", 4.5));
+        }
+        for f in ["menu-text", "menu-text-muted"] {
+            for b in ["menu-bg", "menu-sub", "menu-current", "menu-hover"] {
+                pairs.push((f, b, 4.5));
+            }
+        }
+        pairs.extend([("menu-accent", "menu-bg", 3.0), ("menu-accent", "menu-current", 3.0), ("text-on-menu-accent", "menu-accent", 4.5), ("field-border", "surface", 3.0)]);
+        let mut bad = Vec::new();
+        for (scheme, _) in super::SCHEMES {
+            for dark in [false, true] {
+                let t = tokens(dark, scheme);
+                for (f, b, min) in &pairs {
+                    let c = contrast(&t[&format!("--rp-{f}")], &t[&format!("--rp-{b}")]);
+                    if c < *min {
+                        bad.push(format!("{scheme} {} {f} on {b}: {c:.2}", if dark { "dark" } else { "light" }));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// Raw colours live only in the token blocks at the top of admin.css; rules use tokens.
+    #[test]
+    fn admin_css_uses_tokens() {
+        let css = super::CSS;
+        let rules = &css[css.find("*{box-sizing").unwrap()..];
+        let hex = regex::Regex::new(r"#[0-9a-fA-F]{3,8}\b").unwrap();
+        let found: Vec<&str> = rules.lines().filter(|l| hex.is_match(l) && !l.contains("data:image")).collect();
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
+    /// Pages carry the stylesheet without comments or indentation; strings stay whole.
+    #[test]
+    fn served_css_is_minified() {
+        assert_eq!(super::minify_css("/* a */\n.a{\n  b:c; /* d */\n}\n\n.e::before{content:\"/* x */\"}\n"), ".a{\nb:c;\n}\n.e::before{content:\"/* x */\"}\n");
+        let css = super::admin_css();
+        assert!(!css.contains("/*") && css.contains("--rp-accent:") && css.len() < super::CSS.len() * 97 / 100);
+    }
+
+    /// Every core screen fits a phone: no inline width over 320px (a wide table may set a
+    /// min-width only inside its own scrolling box), and the page carries the user's scheme.
+    #[test]
+    fn screens_have_no_wide_inline_widths() {
+        let app = crate::testsite::site("admin-widths");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        app.set_user_meta(admin, "admin_color", "ocean");
+        let wide = regex::Regex::new(r#"(?i)<(\w+)[^>]*\bstyle="(?:[^"]*[;\s])?(min-)?width:\s*(\d+)px"#).unwrap();
+        let screens = [
+            "", "posts", "post-new.php", "edit.php?post_type=page", "upload.php", "media-new.php", "edit-comments.php", "edit-tags.php?taxonomy=category", "themes.php", "nav-menus.php", "widgets.php",
+            "plugins.php", "plugin-install.php", "users.php", "user-new.php", "profile.php", "tools.php", "logs.php", "database.php", "cron.php", "redirects.php", "import.php", "export-content.php",
+            "export-personal-data.php", "erase-personal-data.php", "options-general.php", "options-writing.php", "options-reading.php", "options-discussion.php", "options-media.php",
+            "options-permalink.php", "options-seo.php", "options-speed.php", "options-mail.php", "options-headless.php", "options-realtime.php", "update-core.php", "ai", "ai/agents", "ai/skills",
+            "ai/memory", "ai/changes", "ai/workspace", "ai/tools", "ai/browser",
+        ];
+        let mut bad = Vec::new();
+        for s in screens {
+            let mut h = std::collections::HashMap::new();
+            h.insert("host".to_string(), "localhost".to_string());
+            let req = crate::http::Req::new("GET", &format!("/rp-admin/{s}"), h, Vec::new(), "192.0.2.60");
+            crate::app::set_current_user(admin);
+            let r = super::handle(&app, &req);
+            crate::app::set_current_user(0);
+            let html = String::from_utf8_lossy(&r.body);
+            if r.status == 200 && html.contains("<div id=\"wpadminbar\">") {
+                assert!(html.contains("<html lang=\"en-US\" class=\"admin-color-ocean\">"), "{s}");
+            }
+            for c in wide.captures_iter(&html) {
+                let px: u32 = c[3].parse().unwrap_or(0);
+                let start = c.get(0).unwrap().start();
+                let scrolls = html[html.floor_char_boundary(start.saturating_sub(300))..start].contains("overflow-x:auto");
+                if px > 320 && !(c.get(2).is_some() && &c[1] == "table" && scrolls) {
+                    bad.push(format!("{s}: {}", &c[0][..c[0].len().min(120)]));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
+    fn scheme_is_from_the_fixed_list() {
+        let app = crate::testsite::site("admin-scheme");
+        let uid = crate::testsite::user(&app, "painter", "editor");
+        assert_eq!(super::scheme_of(&app, uid), "rust");
+        app.set_user_meta(uid, "admin_color", "teal");
+        assert_eq!(super::scheme_of(&app, uid), "teal");
+        app.set_user_meta(uid, "admin_color", "x\"><script>");
+        assert_eq!(super::scheme_of(&app, uid), "rust");
     }
 }

@@ -80,12 +80,12 @@ pub fn problem(pw: &str, hints: &[&str]) -> Option<String> {
 /// named pass2 / admin_password2 / `data-match="id"` must match its pair.
 pub const SCRIPT: &str = r#"<style>
 .rp-pw{position:relative;display:inline-block;max-width:100%;vertical-align:middle}.rp-pw.rp-pw-full{display:block}.rp-pw.rp-pw-full input{width:100%;box-sizing:border-box}.rp-pw input{padding-right:42px!important;box-sizing:border-box;max-width:100%}
-.rp-pw-eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:34px;height:34px;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:#50575e;cursor:pointer;border-radius:4px;padding:0}
-.rp-pw-eye:hover{color:#1d2327;background:#f0f0f1}.rp-pw-eye:focus-visible{outline:2px solid #2271b1;outline-offset:1px}
-.rp-pw-meter{display:flex;gap:4px;margin:6px 0 2px;max-width:100%}.rp-pw-meter i{flex:1;height:5px;border-radius:3px;background:#dcdcde;transition:background .15s}
-.rp-pw-note{font-size:12px;color:#50575e;margin:0 0 8px;min-height:16px}.rp-pw-note b{font-weight:600}
+.rp-pw-eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:34px;height:34px;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--rp-text-muted,#50575e);cursor:pointer;border-radius:4px;padding:0}
+.rp-pw-eye:hover{color:var(--rp-text-strong,#1d2327);background:var(--rp-hover,#f0f0f1)}.rp-pw-eye:focus-visible{outline:2px solid var(--rp-focus,#2271b1);outline-offset:1px}
+.rp-pw-meter{display:flex;gap:4px;margin:6px 0 2px;max-width:100%}.rp-pw-meter i{flex:1;height:5px;border-radius:3px;background:var(--rp-border,#dcdcde);transition:background .15s}
+.rp-pw-note{font-size:12px;color:var(--rp-text-muted,#50575e);margin:0 0 8px;min-height:16px}.rp-pw-note b{font-weight:600}
 .rp-pw-s0 i:nth-child(-n+1){background:#d63638}.rp-pw-s1 i:nth-child(-n+1){background:#d63638}.rp-pw-s2 i:nth-child(-n+2){background:#dba617}.rp-pw-s3 i:nth-child(-n+3){background:#68a42f}.rp-pw-s4 i{background:#00a32a}
-.rp-pw-ok{color:#007017}.rp-pw-bad{color:#b32d2e}
+.rp-pw-ok{color:var(--rp-success,#007017)}.rp-pw-bad{color:var(--rp-error,#b32d2e)}
 </style>
 <script>
 (function(){

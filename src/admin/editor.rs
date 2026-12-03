@@ -101,10 +101,10 @@ pub fn list(s: &Screen) -> Resp {
         let title = if p.title.is_empty() { "(no title)".to_string() } else { p.title.clone() };
         let depth = if pt.hierarchical { app.post_ancestors(p).len() } else { 0 };
         let state = match p.status.as_str() {
-            "draft" => " — <span class=\"post-state\">Draft</span>",
-            "pending" => " — <span class=\"post-state\">Pending</span>",
-            "private" => " — <span class=\"post-state\">Private</span>",
-            "future" => " — <span class=\"post-state\">Scheduled</span>",
+            "draft" => " — <span class=\"post-state is-draft\">Draft</span>",
+            "pending" => " — <span class=\"post-state is-pending\">Pending</span>",
+            "private" => " — <span class=\"post-state is-private\">Private</span>",
+            "future" => " — <span class=\"post-state is-future\">Scheduled</span>",
             _ => "",
         };
         let extra_state = if app.opt("show_on_front") == "page" && app.opt_i64("page_on_front", 0) == p.id {
@@ -172,7 +172,7 @@ pub fn list(s: &Screen) -> Resp {
         }
         let date = util::parse_mysql(&p.date).map(|d| format!("{}<br>{}", if p.status == "publish" { "Published" } else if p.status == "future" { "Scheduled" } else { "Last Modified" }, util::php_date("Y/m/d \\a\\t g:i a", &d))).unwrap_or_default();
         rows.push_str(&format!(
-            "<tr id=\"post-{id}\" x-data=\"postRow({id}, '{row_nonce}')\" :class=\"gone && 'is-trashed'\"><th class=\"check-column\"><input type=\"checkbox\" name=\"post[]\" value=\"{id}\" aria-label=\"Select {t}\"></th><td class=\"column-title column-primary\"><strong>{pad}<a class=\"row-title\" href=\"{edit}\">{t}</a>{state}{extra_state}</strong><div class=\"row-actions\">{actions}</div><div class=\"trashed-note\" x-show=\"undo\" x-cloak>Moved to the Trash. <a href=\"#\" @click.prevent=\"restore()\">Undo</a></div><div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td class=\"column-author\">{author}</td>{cols}<td class=\"column-comments\">{cc}</td><td class=\"column-date\">{date}</td></tr>",
+            "<tr id=\"post-{id}\" x-data=\"postRow({id}, '{row_nonce}')\" :class=\"gone && 'is-trashed'\"><th class=\"check-column\"><input type=\"checkbox\" name=\"post[]\" value=\"{id}\" aria-label=\"Select {t}\"></th><td class=\"column-title column-primary\"><strong>{pad}<a class=\"row-title\" href=\"{edit}\">{t}</a>{state}{extra_state}</strong><div class=\"row-actions\">{actions}</div><div class=\"trashed-note\" x-show=\"undo\" x-cloak>Moved to the Trash. <a href=\"#\" @click.prevent=\"restore()\">Undo</a></div><div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td class=\"column-author\">{author}</td>{cols}<td class=\"column-comments\">{cc}</td><td class=\"column-date\" data-colname=\"Date\">{date}</td></tr>",
             id = p.id,
             t = esc_html(&title),
             pad = "— ".repeat(depth),
@@ -404,7 +404,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
 <label for="post_status_select">Status</label><select id="post_status_select" @change="$refs.status.value = $event.target.value"><option value="draft"{d}>Draft</option><option value="pending"{pe}>Pending Review</option>{pub_opt}</select>
 <label for="visibility">Visibility</label><select name="visibility" id="visibility" x-model="visibility"><option value="public"{vp}>Public</option><option value="password"{vw}>Password protected</option><option value="private"{vr}>Private</option></select>
 <div id="pw-row" x-show="visibility === 'password'" style="display:{pwd}"><label for="post_password">Password</label><input type="text" name="post_password" id="post_password" value="{pw}"></div>
-<label for="post_date">Publish date</label><input type="datetime-local" name="post_date" id="post_date" value="{date}"><p class="description" style="color:#646970;margin:2px 0">Leave empty to publish immediately; a future date schedules it.</p>
+<label for="post_date">Publish date</label><input type="datetime-local" name="post_date" id="post_date" value="{date}"><p class="description" style="color:var(--rp-text-muted);margin:2px 0">Leave empty to publish immediately; a future date schedules it.</p>
 {sticky}
 <div id="major-publishing-actions"><div>{trash}</div><div style="display:flex;gap:6px">{preview}<button type="submit" name="post_status_submit" value="draft" class="button" @click="$refs.status.value = 'draft'">Save Draft</button><button type="submit" name="post_status_submit" value="{primary_status}" class="button button-primary" @click="$refs.status.value = '{primary_status}'">{primary_label}</button></div></div>
 </div></div>"#,
@@ -455,7 +455,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
                 "<div class=\"postbox\"><h2 class=\"hndle\">{}</h2><div class=\"inside\"><label for=\"tax_input_{n}\">Separate with commas</label><input type=\"text\" name=\"tax_input_{n}\" id=\"tax_input_{n}\" value=\"{}\">{}</div></div>",
                 esc_html(&t.label),
                 esc_attr(&names.join(", ")),
-                if popular.is_empty() { String::new() } else { format!("<p style=\"color:#646970\">Most used: {}</p>", popular.iter().map(|x| esc_html(&x.name)).collect::<Vec<_>>().join(", ")) },
+                if popular.is_empty() { String::new() } else { format!("<p style=\"color:var(--rp-text-muted)\">Most used: {}</p>", popular.iter().map(|x| esc_html(&x.name)).collect::<Vec<_>>().join(", ")) },
                 n = t.name
             ));
         }
@@ -495,7 +495,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
     // search engines may list it.
     if pt.public && crate::seo::enabled(app) {
         side.push_str(&format!(
-            "<div class=\"postbox\"><h2 class=\"hndle\">Search &amp; sharing</h2><div class=\"inside\" x-data=\"{{ d: {} }}\"><input type=\"hidden\" name=\"rp_seo_present\" value=\"1\"><label for=\"rp_seo_title\">Title in search results</label><input type=\"text\" name=\"rp_seo_title\" id=\"rp_seo_title\" value=\"{}\" placeholder=\"The page title\" maxlength=\"120\" style=\"width:100%\"><label for=\"rp_seo_description\">Description</label><textarea name=\"rp_seo_description\" id=\"rp_seo_description\" rows=\"3\" maxlength=\"300\" style=\"width:100%\" x-model=\"d\" placeholder=\"From the excerpt or the first words\"></textarea><p class=\"description\" :style=\"d.length > 160 ? 'color:#b32d2e' : ''\"><span x-text=\"d.length\"></span>/160 characters (search engines show about 160)</p><label style=\"font-weight:400\"><input type=\"checkbox\" name=\"rp_seo_noindex\" value=\"1\"{}> Hide from search engines</label></div></div>",
+            "<div class=\"postbox\"><h2 class=\"hndle\">Search &amp; sharing</h2><div class=\"inside\" x-data=\"{{ d: {} }}\"><input type=\"hidden\" name=\"rp_seo_present\" value=\"1\"><label for=\"rp_seo_title\">Title in search results</label><input type=\"text\" name=\"rp_seo_title\" id=\"rp_seo_title\" value=\"{}\" placeholder=\"The page title\" maxlength=\"120\" style=\"width:100%\"><label for=\"rp_seo_description\">Description</label><textarea name=\"rp_seo_description\" id=\"rp_seo_description\" rows=\"3\" maxlength=\"300\" style=\"width:100%\" x-model=\"d\" placeholder=\"From the excerpt or the first words\"></textarea><p class=\"description\" :style=\"d.length > 160 ? 'color:var(--rp-error)' : ''\"><span x-text=\"d.length\"></span>/160 characters (search engines show about 160)</p><label style=\"font-weight:400\"><input type=\"checkbox\" name=\"rp_seo_noindex\" value=\"1\"{}> Hide from search engines</label></div></div>",
             esc_attr(&serde_json::to_string(&app.post_meta(id, crate::seo::META_DESCRIPTION)).unwrap_or_default()),
             esc_attr(&app.post_meta(id, crate::seo::META_TITLE)),
             if crate::util::truthy(&json!(app.post_meta(id, crate::seo::META_NOINDEX))) { " checked" } else { "" }
@@ -510,7 +510,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
 
     // Main column.
     let excerpt_box = if pt.supports.iter().any(|x| x == "excerpt") {
-        format!("<div class=\"postbox\" style=\"margin-top:20px\"><h2 class=\"hndle\">Excerpt</h2><div class=\"inside\"><textarea name=\"excerpt\" rows=\"3\" class=\"large-text\" aria-label=\"Excerpt\">{}</textarea><p style=\"color:#646970\">Excerpts are optional hand-crafted summaries of your content.</p></div></div>", esc_html(&p.excerpt))
+        format!("<div class=\"postbox\" style=\"margin-top:20px\"><h2 class=\"hndle\">Excerpt</h2><div class=\"inside\"><textarea name=\"excerpt\" rows=\"3\" class=\"large-text\" aria-label=\"Excerpt\">{}</textarea><p style=\"color:var(--rp-text-muted)\">Excerpts are optional hand-crafted summaries of your content.</p></div></div>", esc_html(&p.excerpt))
     } else {
         String::new()
     };
@@ -556,7 +556,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
 <input type="hidden" name="post_status" id="post_status_hidden" x-ref="status" value="{status}">
 <div id="poststuff"><div class="main">
 <div id="titlediv"><label class="screen-reader-text" for="title">Add title</label><input type="text" name="post_title" id="title" value="{title}" placeholder="Add title" autocomplete="off"></div>
-<div class="editor-toolbar"><span style="color:#646970">Blocks: paragraph, heading, list, quote, image, code, shortcode, HTML</span><button type="button" class="button" @click="toggleCode()" x-text="codeMode ? 'Visual editor' : 'Code editor'">Code editor</button></div>
+<div class="editor-toolbar"><span style="color:var(--rp-text-muted)">Blocks: paragraph, heading, list, quote, image, code, shortcode, HTML</span><button type="button" class="button" @click="toggleCode()" x-text="codeMode ? 'Visual editor' : 'Code editor'">Code editor</button></div>
 <textarea name="content" id="content" x-ref="content" hidden>{content}</textarea>
 <noscript><p class="notice notice-warning" style="padding:8px 12px">The block editor needs JavaScript. You can still edit the raw content below.</p><textarea name="content" rows="18" class="large-text">{content}</textarea></noscript>
 <div x-show="!codeMode" x-cloak>

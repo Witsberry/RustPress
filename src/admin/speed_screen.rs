@@ -72,7 +72,7 @@ pub fn screen(s: &Screen) -> Resp {
     let last = app.opt_json("rp_cdn_last");
     let last_line = match last["at"].as_i64().and_then(|t| chrono::DateTime::from_timestamp(t, 0)) {
         Some(at) => match last["error"].as_str() {
-            Some(e) => format!("<p class=\"description\" style=\"color:#b32d2e\">Last purge, {} UTC: failed: {}</p>", at.format("%Y-%m-%d %H:%M"), esc_html(e)),
+            Some(e) => format!("<p class=\"description\" style=\"color:var(--rp-error)\">Last purge, {} UTC: failed: {}</p>", at.format("%Y-%m-%d %H:%M"), esc_html(e)),
             None => format!("<p class=\"description\">Last purge: {} UTC, done.</p>", at.format("%Y-%m-%d %H:%M")),
         },
         None => String::new(),
@@ -98,7 +98,7 @@ pub fn screen(s: &Screen) -> Resp {
     } else {
         String::new()
     };
-    let rows: String = reasons.iter().rev().take(15).map(|(t, why)| format!("<tr><td style=\"white-space:nowrap;color:#646970\">{}</td><td><code>{}</code></td></tr>", ago(*t), esc_html(why))).collect();
+    let rows: String = reasons.iter().rev().take(15).map(|(t, why)| format!("<tr><td style=\"white-space:nowrap;color:var(--rp-text-muted)\">{}</td><td><code>{}</code></td></tr>", ago(*t), esc_html(why))).collect();
     let health = format!(
         "<h2>How well it's working</h2><p>Since the server started: <b>{hits}</b> pages from the cache, <b>{misses}</b> rendered{}.</p>{warn}<details{}><summary>Why pages were re-rendered (latest {})</summary><table class=\"widefat striped\" style=\"max-width:760px;margin-top:8px\"><tbody>{}</tbody></table></details>",
         if hits + misses > 0 { format!(" ({}% from the cache)", hits * 100 / (hits + misses)) } else { String::new() },
@@ -110,8 +110,8 @@ pub fn screen(s: &Screen) -> Resp {
     let cache_env = std::env::var_os("RP_CACHE_URL").is_some();
     let cache_now = crate::cache::get();
     let cache_status = match cache_now.ping() {
-        Ok(s) => format!("<span style=\"color:#007017\">● {} ({})</span>", esc_html(&cache_now.describe()), esc_html(&s)),
-        Err(e) => format!("<span style=\"color:#b32d2e\">● {}: can't reach it ({})</span>", esc_html(&cache_now.describe()), esc_html(&e)),
+        Ok(s) => format!("<span style=\"color:var(--rp-success)\">● {} ({})</span>", esc_html(&cache_now.describe()), esc_html(&s)),
+        Err(e) => format!("<span style=\"color:var(--rp-error)\">● {}: can't reach it ({})</span>", esc_html(&cache_now.describe()), esc_html(&e)),
     };
     // What this machine has: a click puts the address in the field (saving tests it first).
     let found = crate::cache::detect();
@@ -166,7 +166,7 @@ pub fn screen(s: &Screen) -> Resp {
 {cf_actions}
 <h2>The Cloudflare cache rule</h2>
 <p>Cloudflare doesn't keep web pages unless a rule says so. In Cloudflare: <b>Caching › Cache Rules › Create rule</b>, name it “RustPress pages”, choose <b>Custom filter expression › Edit expression</b> and paste:</p>
-<pre class="rp-code" style="white-space:pre-wrap;background:#f6f7f7;padding:12px;border-radius:6px;border:1px solid #dcdcde">{rule}</pre>
+<pre class="rp-code" style="white-space:pre-wrap;background:var(--rp-surface-2);padding:12px;border-radius:6px;border:1px solid var(--rp-border)">{rule}</pre>
 <p><button type="button" class="button" onclick="navigator.clipboard.writeText(this.parentNode.previousElementSibling.textContent).then(()=>{{this.textContent='Copied'}})">Copy the expression</button></p>
 <p>Then set <b>Cache eligibility: Eligible for cache</b>, <b>Edge TTL: Use cache-control header if present</b>, <b>Browser TTL: Respect origin</b>, and deploy. Check it works: a page's response headers show <code>cf-cache-status: HIT</code> on the second visit.</p>
 <p class="description">Behind Cloudflare, also set <code>trusted_proxies</code> to Cloudflare's addresses (or use Cloudflare Tunnel with <code>private</code>) so visitors' real addresses reach the logs and the login limits.</p></div>"#,

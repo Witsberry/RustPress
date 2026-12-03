@@ -416,6 +416,8 @@ after Settings), with itself as the first item. `parent` puts the page under a c
 by its address, e.g. from a row link). Empty: under Plugins. `fullscreen: true` renders the page as
 the whole window, without the admin menu and toolbar (page builders); it still gets the admin's
 styles, `rpAdmin` {ajaxUrl, restRoot, restNonce, dashboard} and the plugin's admin assets.
+Admin pages use the admin design system ([DESIGN.md](DESIGN.md)): WordPress class names and
+`var(--rp-…)` tokens, so they follow the user's colour scheme, dark mode and phone layout.
 
 Settings screens the core draws: an admin page with `"sections": [{"id", "title", "fields": [...]}]`
 (and optional `"description"`) is drawn, checked and saved by the core: each field (types as in meta

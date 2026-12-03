@@ -422,7 +422,7 @@ pub fn authorize(app: &App, req: &Req) -> Resp {
         .map(|(k, l)| format!("<label style=\"display:block;margin:6px 0\"><input type=\"checkbox\" name=\"abilities[]\" value=\"{k}\"{}> <b>{k}</b>: {l}</label>", if asked.is_empty() && *k == "content" || asked.iter().any(|a| a == k) { " checked" } else { "" }))
         .collect();
     let body = format!(
-        "<p><b>{name}</b> wants to use this site's tools through MCP. It will return to <code>{host}</code>.</p><form method=\"post\">{hidden}<input type=\"hidden\" name=\"_wpnonce\" value=\"{nonce}\"><h3>What it may do</h3>{boxes}<h3>Mode</h3><label style=\"display:block\"><input type=\"radio\" name=\"mode\" value=\"read\" checked> Read only (it can look, not change)</label><label style=\"display:block\"><input type=\"radio\" name=\"mode\" value=\"draft\"> Drafts (drafts and workspace files, nothing live)</label><label style=\"display:block\"><input type=\"radio\" name=\"mode\" value=\"full\"> Full (live changes still wait for your approval)</label><h3>For how long</h3><select name=\"expires\"><option value=\"30\">30 days</option><option value=\"90\" selected>90 days</option><option value=\"365\">1 year</option><option value=\"0\">Until I revoke it</option></select><p style=\"margin-top:18px\"><button class=\"button button-primary\" name=\"decision\" value=\"allow\">Allow</button> <button class=\"button\" name=\"decision\" value=\"deny\">Deny</button></p><p style=\"color:#646970\">You can revoke it any time under AI › Connections.</p></form>",
+        "<p><b>{name}</b> wants to use this site's tools through MCP. It will return to <code>{host}</code>.</p><form method=\"post\">{hidden}<input type=\"hidden\" name=\"_wpnonce\" value=\"{nonce}\"><h3>What it may do</h3>{boxes}<h3>Mode</h3><label style=\"display:block\"><input type=\"radio\" name=\"mode\" value=\"read\" checked> Read only (it can look, not change)</label><label style=\"display:block\"><input type=\"radio\" name=\"mode\" value=\"draft\"> Drafts (drafts and workspace files, nothing live)</label><label style=\"display:block\"><input type=\"radio\" name=\"mode\" value=\"full\"> Full (live changes still wait for your approval)</label><h3>For how long</h3><select name=\"expires\"><option value=\"30\">30 days</option><option value=\"90\" selected>90 days</option><option value=\"365\">1 year</option><option value=\"0\">Until I revoke it</option></select><p style=\"margin-top:18px\"><button class=\"button button-primary\" name=\"decision\" value=\"allow\">Allow</button> <button class=\"button\" name=\"decision\" value=\"deny\">Deny</button></p><p style=\"color:var(--rp-text-muted)\">You can revoke it any time under AI › Connections.</p></form>",
         name = esc_html(client["name"].as_str().unwrap_or("An app")),
         host = esc_html(&host),
         nonce = app.create_nonce(&nonce_action, uid, &crate::app::session_token()),
@@ -569,12 +569,12 @@ pub fn screen(s: &crate::admin::Screen) -> Resp {
             let when = |t: i64| if t == 0 { "never".to_string() } else { chrono::DateTime::from_timestamp(t, 0).map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default() };
             let exp = c["expires"].as_i64().unwrap_or(0);
             format!(
-                "<tr><td><b>{}</b><br><span style=\"color:#646970\">{}</span></td><td>{}</td><td>{}</td><td>{}</td><td>{}<br><span style=\"color:#646970\">{} · {} calls</span></td><td><form method=\"post\" onsubmit=\"return confirm('Revoke this connection? Its key stops working at once.')\">{}<input type=\"hidden\" name=\"do\" value=\"revoke\"><input type=\"hidden\" name=\"id\" value=\"{}\"><button class=\"button-link-delete\">Revoke</button></form></td></tr>",
+                "<tr><td><b>{}</b><br><span style=\"color:var(--rp-text-muted)\">{}</span></td><td>{}</td><td>{}</td><td>{}</td><td>{}<br><span style=\"color:var(--rp-text-muted)\">{} · {} calls</span></td><td><form method=\"post\" onsubmit=\"return confirm('Revoke this connection? Its key stops working at once.')\">{}<input type=\"hidden\" name=\"do\" value=\"revoke\"><input type=\"hidden\" name=\"id\" value=\"{}\"><button class=\"button-link-delete\">Revoke</button></form></td></tr>",
                 esc_html(c["name"].as_str().unwrap_or("")),
                 esc_html(if c["client"].as_str().unwrap_or("").starts_with("oauth:") { "signed in with OAuth" } else { "key" }),
                 esc_html(&c["abilities"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect::<Vec<_>>().join(", ")),
                 esc_html(c["mode"].as_str().unwrap_or("")),
-                if exp == 0 { "no expiry".to_string() } else if exp < now() { "<b style=\"color:#b32d2e\">expired</b>".to_string() } else { when(exp) },
+                if exp == 0 { "no expiry".to_string() } else if exp < now() { "<b style=\"color:var(--rp-error)\">expired</b>".to_string() } else { when(exp) },
                 when(c["last_used"].as_i64().unwrap_or(0)),
                 esc_html(c["last_ip"].as_str().unwrap_or("")),
                 c["calls"].as_u64().unwrap_or(0),
@@ -588,7 +588,7 @@ pub fn screen(s: &crate::admin::Screen) -> Resp {
         .filter(|e| e["agent"].as_str().is_some_and(|a| a.starts_with("mcp")) || e["event"].as_str().is_some_and(|ev| ev.starts_with("mcp_")))
         .rev()
         .take(30)
-        .map(|e| format!("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>", esc_html(&e["time"].to_string().trim_matches('"').to_string()), esc_html(e["agent"].as_str().or(e["name"].as_str()).unwrap_or("")), esc_html(e["tool"].as_str().or(e["event"].as_str()).unwrap_or("")), if e["ok"] == false { "<span style=\"color:#b32d2e\">failed</span>" } else { "ok" }))
+        .map(|e| format!("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>", esc_html(&e["time"].to_string().trim_matches('"').to_string()), esc_html(e["agent"].as_str().or(e["name"].as_str()).unwrap_or("")), esc_html(e["tool"].as_str().or(e["event"].as_str()).unwrap_or("")), if e["ok"] == false { "<span style=\"color:var(--rp-error)\">failed</span>" } else { "ok" }))
         .collect();
     let nonce = s.nonce_field("rp-mcp-connections");
     let body = format!(

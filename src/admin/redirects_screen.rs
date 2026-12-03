@@ -55,7 +55,7 @@ pub fn screen(s: &Screen) -> Resp {
                 "<tr><td><a href=\"{}\" target=\"_blank\" rel=\"noopener\"><code>{}</code></a>{}</td><td>{target}</td><td><span class=\"chip\">{}</span></td><td>{}</td><td>{}</td><td style=\"white-space:nowrap\"><a class=\"button\" href=\"{}\">Edit</a> <form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"delete\"><input type=\"hidden\" name=\"id\" value=\"{}\"><button class=\"button button-link-delete\" onclick=\"return confirm('Delete this redirect?')\">Delete</button></form></td></tr>",
                 esc_attr(&app.home_url(&r.source)),
                 esc_html(&r.source),
-                if r.note.is_empty() { String::new() } else { format!("<br><small style=\"color:#646970\">{}</small>", esc_html(&r.note)) },
+                if r.note.is_empty() { String::new() } else { format!("<br><small style=\"color:var(--rp-text-muted)\">{}</small>", esc_html(&r.note)) },
                 r.code,
                 r.hits,
                 fmt(r.last_hit),
@@ -89,7 +89,7 @@ pub fn screen(s: &Screen) -> Resp {
 </div>
 <p><button class="button button-primary">{save_label}</button>{cancel}</p></form>
 <form method="get" style="margin:16px 0;display:flex;gap:6px;max-width:500px;flex-wrap:wrap"><input type="search" name="s" value="{search_v}" class="regular-text" placeholder="Search redirects"><button class="button">Search</button></form>
-<div style="overflow-x:auto;max-width:100%"><table class="widefat striped" style="min-width:640px;background:#fff;border-collapse:collapse"><thead><tr><th>Old address</th><th>Sends to</th><th>Type</th><th>Hits</th><th>Last used</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>
+<div style="overflow-x:auto;max-width:100%"><table class="widefat striped" style="min-width:640px;background:var(--rp-surface);border-collapse:collapse"><thead><tr><th>Old address</th><th>Sends to</th><th>Type</th><th>Hits</th><th>Last used</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>
 <p>{total} redirect(s). {pager}</p>
 <details class="postbox" style="padding:10px 16px;max-width:900px"><summary><b>Import from CSV</b></summary>
 <form method="post">{nonce}<input type="hidden" name="do" value="import"><p class="description">One per line: <code>old,new</code> or <code>old,new,code</code> (301, 302, 307, 308, 410).</p><textarea name="csv" rows="6" class="large-text code" placeholder="/old-page,/new-page,301"></textarea><p><button class="button">Import</button></p></form></details>
