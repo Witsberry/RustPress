@@ -85,27 +85,36 @@ pub struct Plan {
     pub links: Vec<String>,
 }
 
+/// A name or path from the folders, as one quoted line: control characters (a newline in a
+/// folder name could fake a line of the plan the owner approves) are escaped.
+pub fn quoted(s: &str) -> String {
+    format!("{:?}", s.strip_prefix(r"\\?\").unwrap_or(s))
+}
+
+pub fn quoted_path(p: &Path) -> String {
+    quoted(&p.display().to_string())
+}
+
 impl Plan {
     pub fn text(&self) -> String {
+        let names = |l: &[(String, PathBuf)]| if l.is_empty() { "none".to_string() } else { l.iter().map(|t| quoted(&t.0)).collect::<Vec<_>>().join(", ") };
         let mut s = format!(
-            "Move the site's files from {} to {} (copied; the old folder stays as a backup).\n\nInstall into {}/themes: {}\nInstall into {}/plugins: {}\nCopy {} files ({} still to copy): {}\n",
-            self.from.display(),
-            self.to.display(),
-            TARGET,
-            if self.themes.is_empty() { "none".to_string() } else { self.themes.iter().map(|t| t.0.clone()).collect::<Vec<_>>().join(", ") },
-            TARGET,
-            if self.plugins.is_empty() { "none".to_string() } else { self.plugins.iter().map(|t| t.0.clone()).collect::<Vec<_>>().join(", ") },
+            "Move the site's files from {} to {} (copied; the old folder stays as a backup).\n\nInstall into {TARGET}/themes: {}\nInstall into {TARGET}/plugins: {}\nCopy {} files ({} still to copy): {}\n",
+            quoted_path(&self.from),
+            quoted_path(&self.to),
+            names(&self.themes),
+            names(&self.plugins),
             self.files,
             crate::util::size_format(self.bytes),
             DATA_DIRS.join(", "),
         );
         match &self.db {
-            Some((from, to, url)) => s.push_str(&format!("Copy the SQLite database {} to {} (backup API) and set database_url = \"{url}\".\n", from.display(), to.display())),
+            Some((from, to, url)) => s.push_str(&format!("Copy the SQLite database {} to {} (backup API) and set database_url = {}.\n", quoted_path(from), quoted_path(to), quoted(url))),
             None => s.push_str("The database stays where it is.\n"),
         }
         s.push_str(&format!("Set content_dir = \"{TARGET}\" in rp-config.toml, then restart. /wp-content/… links keep working.\n"));
         if !self.links.is_empty() {
-            s.push_str(&format!("Links that will not be followed ({}): {}\n", self.links.len(), self.links.iter().take(10).cloned().collect::<Vec<_>>().join(", ")));
+            s.push_str(&format!("Links that will not be followed ({}): {}\n", self.links.len(), self.links.iter().take(10).map(|l| quoted(l)).collect::<Vec<_>>().join(", ")));
         }
         s
     }
@@ -137,7 +146,7 @@ fn walk(root: &Path, dir: &str, out: &mut Vec<(String, u64)>, links: &mut Vec<St
     }
 }
 
-fn data_files(from: &Path) -> (Vec<(String, u64)>, Vec<String>) {
+pub(crate) fn data_files(from: &Path) -> (Vec<(String, u64)>, Vec<String>) {
     let mut files = Vec::new();
     let mut links = Vec::new();
     for d in DATA_DIRS {
@@ -422,7 +431,7 @@ fn packages(app: &App, plan: &Plan, st: &mut Value) -> Result<(), String> {
     }
     for (slug, path) in &plan.plugins {
         if path.is_file() {
-            let data = std::fs::read(path).map_err(|e| e.to_string())?;
+            let data = crate::archive::read_listed(path.parent().ok_or("no folder")?, &format!("{slug}.php"))?;
             app.plugins.install_upload_into(app, &plugins_dir, &format!("{slug}.php"), &data, false).map_err(|e| format!("Plugin {slug}: {e}"))?;
             continue;
         }
@@ -465,20 +474,55 @@ fn hash_file(f: &mut std::fs::File) -> std::io::Result<Vec<u8>> {
     Ok(h.finalize().to_vec())
 }
 
+#[cfg(not(unix))]
 fn open_nofollow(p: &Path) -> std::io::Result<std::fs::File> {
-    let mut o = std::fs::OpenOptions::new();
-    o.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW);
+    if std::fs::symlink_metadata(p)?.file_type().is_symlink() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "a link"));
     }
-    o.open(p)
+    std::fs::File::open(p)
 }
 
 /// Copy one file (`rel` under both roots); None when the same file (size and hash) is there.
 /// Written beside its place and renamed in, so a stopped copy never leaves half a file.
-fn copy_one(from_root: &Path, to_root: &Path, rel: &str) -> Result<Option<u64>, String> {
+/// Both sides are opened one folder at a time from their roots without following a link, so a
+/// folder swapped for a link after the listing is refused, and a FIFO can't hang the job.
+#[cfg(unix)]
+pub(crate) fn copy_one(from_root: &Path, to_root: &Path, rel: &str) -> Result<Option<u64>, String> {
+    use crate::plugins::files::at;
+    use std::io::Seek;
+    let mut sf = at::open_file_under(from_root, rel).map_err(|e| format!("can't read it ({e}); links are not followed"))?;
+    let meta = sf.metadata().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(to_root).map_err(|e| e.to_string())?;
+    let (dir, name) = at::parent_under(to_root, rel, true).map_err(|e| format!("can't write it ({e}); links are not followed"))?;
+    if let Some(size) = at::file_size(&dir, &name) {
+        if size == meta.len() {
+            let mut df = at::open(&dir, &name, libc::O_RDONLY | libc::O_NONBLOCK).map_err(|e| e.to_string())?;
+            if hash_file(&mut df).map_err(|e| e.to_string())? == hash_file(&mut sf).map_err(|e| e.to_string())? {
+                return Ok(None);
+            }
+            sf.seek(std::io::SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+        }
+    }
+    let tmp = format!(".{name}.rpmig");
+    let _ = at::unlink(&dir, &tmp, false);
+    let mut out = at::open(&dir, &tmp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL).map_err(|e| e.to_string())?;
+    let n = std::io::copy(&mut sf, &mut out).map_err(|e| e.to_string())?;
+    if let Ok(m) = meta.modified() {
+        let _ = out.set_modified(m);
+    }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = out.set_permissions(std::fs::Permissions::from_mode(meta.permissions().mode() & 0o777));
+    }
+    out.sync_all().map_err(|e| e.to_string())?;
+    drop(out);
+    // renameat replaces a file (or a link) at the name itself, never what a link points at.
+    at::rename(&dir, &tmp, &name).map_err(|e| format!("{e}: is a folder in the way?"))?;
+    Ok(Some(n))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn copy_one(from_root: &Path, to_root: &Path, rel: &str) -> Result<Option<u64>, String> {
     let src = from_root.join(rel);
     let dst = to_root.join(rel);
     let mut sf = open_nofollow(&src).map_err(|e| format!("can't read it ({e}); links are not followed"))?;

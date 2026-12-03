@@ -189,7 +189,7 @@ fn kind_hint(k: K) -> String {
 
 /// A field that likely holds a secret, by its key and label: never shown to agents or changed by
 /// them. Generous on purpose (a few false alarms are fine; a leaked key is not).
-fn secretish(key: &str, label: &str) -> bool {
+pub(crate) fn secretish(key: &str, label: &str) -> bool {
     let both = format!("{key} {label}");
     let l = both.to_ascii_lowercase();
     // The log's rule first (names ending in "key" unless "public"/"publishable"/"site" comes
@@ -203,7 +203,7 @@ fn secretish(key: &str, label: &str) -> bool {
 
 /// A value that looks like a secret whatever its field is called: what `logs::redact` would mask
 /// (named secrets, key shapes, a password in an address), or a long random-looking string.
-fn secret_value(v: &str) -> bool {
+pub(crate) fn secret_value(v: &str) -> bool {
     if v.len() < 8 {
         return false;
     }

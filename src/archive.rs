@@ -51,18 +51,41 @@ pub fn pack(items: &[(String, PathBuf)]) -> Result<Vec<u8>, String> {
     for (name, dir) in items {
         if dir.is_file() {
             let fname = dir.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+            let data = read_listed(dir.parent().ok_or("no folder")?, &fname)?;
             // An empty name puts the file at the top of the archive.
             zip.start_file(if name.is_empty() { fname } else { format!("{name}/{fname}") }, opts).map_err(|e| e.to_string())?;
-            zip.write_all(&std::fs::read(dir).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            zip.write_all(&data).map_err(|e| e.to_string())?;
             continue;
         }
-        for rel in files(dir) {
-            let data = std::fs::read(dir.join(&rel)).map_err(|e| e.to_string())?;
+        // The package's own folder may be a link the owner made; nothing inside it is followed.
+        let root = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
+        for rel in files(&root) {
+            let data = read_listed(&root, &rel.to_string_lossy())?;
             zip.start_file(format!("{name}/{}", rel.to_string_lossy().replace('\\', "/")), opts).map_err(|e| e.to_string())?;
             zip.write_all(&data).map_err(|e| e.to_string())?;
         }
     }
     Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
+}
+
+/// A file listed earlier, read without following a link anywhere under `root` (a folder swapped
+/// for a link after listing is refused) and without blocking on a FIFO.
+pub fn read_listed(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
+    #[cfg(unix)]
+    {
+        crate::plugins::files::at::read_under(root, rel).map_err(|e| format!("{rel}: {e} (links are not followed)"))
+    }
+    #[cfg(not(unix))]
+    {
+        let mut cur = root.to_path_buf();
+        for c in Path::new(rel).components() {
+            cur.push(c);
+            if std::fs::symlink_metadata(&cur).map(|m| m.file_type().is_symlink()).unwrap_or(true) {
+                return Err(format!("{rel}: links are not followed"));
+            }
+        }
+        std::fs::read(root.join(rel)).map_err(|e| format!("{rel}: {e}"))
+    }
 }
 
 /// A relative path inside an archive with no `..`, root or drive parts (no "zip slip").

@@ -171,6 +171,45 @@ pub(crate) mod at {
         done(unsafe { libc::renameat(dir.as_raw_fd(), a.as_ptr(), dir.as_raw_fd(), b.as_ptr()) })
     }
 
+    /// The parts of a relative path (`a/b/c`); refuses empty, `..` and absolute paths.
+    fn segments(rel: &str) -> io::Result<Vec<&str>> {
+        let segs: Vec<&str> = rel.split(['/', '\\']).filter(|s| !s.is_empty() && *s != ".").collect();
+        if segs.is_empty() || segs.contains(&"..") || rel.starts_with('/') {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a relative path"));
+        }
+        Ok(segs)
+    }
+
+    /// The folder holding `rel` under `root`, opened one folder at a time without following a
+    /// link (`create` makes missing folders), and the file's name.
+    pub fn parent_under(root: &Path, rel: &str, create: bool) -> io::Result<(OwnedFd, String)> {
+        let segs = segments(rel)?;
+        let mut dir = open_root(root)?;
+        for s in &segs[..segs.len() - 1] {
+            dir = subdir(&dir, s, create)?;
+        }
+        Ok((dir, segs[segs.len() - 1].to_string()))
+    }
+
+    /// Open the regular file `rel` under `root` for reading, never through a link anywhere on
+    /// the way (each folder is opened from the one before), and without blocking on a FIFO.
+    pub fn open_file_under(root: &Path, rel: &str) -> io::Result<File> {
+        let (dir, file) = parent_under(root, rel, false)?;
+        let f = open(&dir, &file, libc::O_RDONLY | libc::O_NONBLOCK)?;
+        if !f.metadata()?.is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+        }
+        Ok(f)
+    }
+
+    /// A regular file's bytes, read as `open_file_under` opens it.
+    pub fn read_under(root: &Path, rel: &str) -> io::Result<Vec<u8>> {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        open_file_under(root, rel)?.read_to_end(&mut buf)?;
+        Ok(buf)
+    }
+
     pub fn unlink(dir: &OwnedFd, seg: &str, folder: bool) -> io::Result<()> {
         let c = name(seg)?;
         // SAFETY: as above.

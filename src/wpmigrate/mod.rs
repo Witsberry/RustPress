@@ -264,9 +264,89 @@ fn identity(app: &App, post_types: &[(String, i64)], taxonomies: &[(String, i64)
     })
 }
 
-/// A JSON value with long strings shortened and at most `max` bytes in all (option values for
-/// a summary; the agent reads more with the settings tools).
+/// What an agent sees instead of a secret.
+pub const HIDDEN: &str = "(set, hidden)";
+
+/// The sentence every migration screen and tool output starts with: true because `redact` runs
+/// on every option, meta and builder value handed out.
+pub const SECRETS_NOTE: &str = "Secret keys, passwords and tokens in your WordPress settings are hidden from AI agents — they see that a value is set, never the value.";
+
+/// A URL that carries a credential: a webhook, or a query parameter named like a secret.
+fn secret_url(s: &str) -> bool {
+    let l = s.trim().to_ascii_lowercase();
+    if !(l.starts_with("http://") || l.starts_with("https://")) {
+        return false;
+    }
+    let Ok(u) = url::Url::parse(s.trim()) else { return false };
+    let host = u.host_str().unwrap_or("");
+    host.starts_with("hooks.") || host.contains("webhook") || l.contains("/webhook") || l.contains("/hooks/") || u.username() != "" || u.password().is_some() || u.query_pairs().any(|(k, _)| crate::ai::site_tools::secretish(&k, ""))
+}
+
+/// `v` with every secret replaced by HIDDEN: values under keys named like secrets (api_key,
+/// password, token, licence: `site_tools::secretish`), values that look like one
+/// (`site_tools::secret_value`) and URLs that carry credentials (webhooks, ?token=).
+pub fn redact(v: &Value) -> Value {
+    fn walk(v: &Value, depth: usize) -> Value {
+        match v {
+            Value::Object(m) if depth < 64 => Value::Object(
+                m.iter()
+                    .map(|(k, x)| {
+                        let empty = x.is_null() || x.as_str().is_some_and(|s| s.is_empty()) || x == &json!(false) || x == &json!(0);
+                        (k.clone(), if !empty && crate::ai::site_tools::secretish(k, "") { json!(HIDDEN) } else { walk(x, depth + 1) })
+                    })
+                    .collect(),
+            ),
+            Value::Array(a) if depth < 64 => Value::Array(a.iter().map(|x| walk(x, depth + 1)).collect()),
+            Value::Object(_) | Value::Array(_) => json!("[nested]"),
+            Value::String(s) if secret_url(s) || crate::ai::site_tools::secret_value(s) => json!(HIDDEN),
+            other => other.clone(),
+        }
+    }
+    walk(v, 0)
+}
+
+/// An option or meta value for an agent: its value, or HIDDEN when the name is a secret's or the
+/// value holds secrets (PHP-serialized values are read as their JSON).
+pub fn redact_named(name: &str, raw: &str) -> Value {
+    if raw.is_empty() {
+        return json!("");
+    }
+    if crate::ai::site_tools::secretish(name, "") {
+        return json!(HIDDEN);
+    }
+    let v = crate::util::maybe_unserialize(raw);
+    match &v {
+        Value::String(s) if secret_url(s) || crate::ai::site_tools::secret_value(s) => json!(HIDDEN),
+        Value::Object(_) | Value::Array(_) => redact(&v),
+        _ if raw.trim_start().starts_with(['{', '[']) => serde_json::from_str::<Value>(raw).map(|j| redact(&j)).unwrap_or(v),
+        _ => v,
+    }
+}
+
+/// Builder or shortcode text with secrets hidden: JSON is parsed and redacted; shortcode
+/// attributes named like secrets (`api_key="…"`) and credential URLs are blanked.
+pub fn redact_text(text: &str) -> String {
+    if text.trim_start().starts_with(['{', '[']) {
+        if let Ok(v) = serde_json::from_str::<Value>(text) {
+            return serde_json::to_string(&redact(&v)).unwrap_or_default();
+        }
+    }
+    static ATTR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"([A-Za-z_][A-Za-z0-9_-]{0,60})\s*=\s*(?:"([^"]*)"|'([^']*)'|“([^”]*)”|″([^″]*)″)"#).unwrap());
+    ATTR.replace_all(text, |c: &regex::Captures| {
+        let val = c.get(2).or(c.get(3)).or(c.get(4)).or(c.get(5)).map(|m| m.as_str()).unwrap_or("");
+        if !val.is_empty() && (crate::ai::site_tools::secretish(&c[1], "") || secret_url(val) || crate::ai::site_tools::secret_value(val)) {
+            format!("{}=\"{HIDDEN}\"", &c[1])
+        } else {
+            c[0].to_string()
+        }
+    })
+    .to_string()
+}
+
+/// A JSON value with secrets hidden, long strings shortened and at most `max` bytes in all
+/// (option values for a summary; the agent reads more with the settings tools).
 fn compact(v: &Value, max: usize) -> Value {
+    let v = &redact(v);
     fn walk(v: &Value, depth: usize) -> Value {
         match v {
             Value::String(s) if s.chars().count() > 300 => json!(format!("{}… [{} chars]", s.chars().take(300).collect::<String>(), s.chars().count())),
@@ -774,7 +854,7 @@ pub fn builder_data(app: &App, id: i64, builder: &str, offset: usize, max: usize
     }
     let (data, extra) = match builder {
         "elementor" => {
-            let raw = meta("_elementor_data").unwrap_or_default();
+            let raw = redact_text(&meta("_elementor_data").unwrap_or_default());
             let settings = meta("_elementor_page_settings").map(|s| compact(&crate::util::maybe_unserialize(&s), 4000)).unwrap_or(Value::Null);
             if outline {
                 let tree: Value = serde_json::from_str(&raw).map_err(|e| format!("The Elementor data isn't valid JSON ({e}); read it raw."))?;
@@ -785,8 +865,8 @@ pub fn builder_data(app: &App, id: i64, builder: &str, offset: usize, max: usize
                 (raw, format!("Page settings: {settings}"))
             }
         }
-        "beaver" => (serde_json::to_string(&crate::util::maybe_unserialize(&meta("_fl_builder_data").unwrap_or_default())).unwrap_or_default(), String::new()),
-        _ => (p.content.clone(), String::new()),
+        "beaver" => (serde_json::to_string(&redact(&crate::util::maybe_unserialize(&meta("_fl_builder_data").unwrap_or_default()))).unwrap_or_default(), String::new()),
+        _ => (redact_text(&p.content), String::new()),
     };
     let max = if max == 0 { BUILDER_DEFAULT } else { max.min(BUILDER_MAX) };
     let mut start = offset.min(data.len());
@@ -812,7 +892,7 @@ pub fn elementor_kit(app: &App) -> Result<String, String> {
     if s.is_null() {
         return Err(format!("The kit (post {kit}) has no settings."));
     }
-    let mut text = serde_json::to_string(&s).unwrap_or_default();
+    let mut text = serde_json::to_string(&redact(&s)).unwrap_or_default();
     if text.len() > 30_000 {
         text = format!("{} …[cut at 30,000 characters]", cut(&text, 30_000));
     }
@@ -821,3 +901,5 @@ pub fn elementor_kit(app: &App) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod security_tests;

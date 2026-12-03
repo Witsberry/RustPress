@@ -444,6 +444,10 @@ pub fn delete(app: &App, id: i64) -> u64 {
 
 /// The host operations: `queue_push`, `queue_cancel`.
 pub fn plugin_op(app: &App, slug: &str, op: &Value) -> Value {
+    // Sources with ':' are the core's own (rp:core); no plugin may pose as one.
+    if slug.is_empty() || slug.contains(':') {
+        return json!({"error": "Not a plugin slug."});
+    }
     match op["op"].as_str().unwrap_or("") {
         "queue_push" => {
             let nums = |k: &str| op[k].as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
