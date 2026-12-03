@@ -186,7 +186,7 @@ impl Config {
         };
         cfg.root = root.to_path_buf();
         // The environment wins, so containers can point at a database without editing files.
-        if let Some(url) = env("RP_DATABASE_URL", "WP_RS_DATABASE_URL") {
+        if let Some(url) = env("RP_DATABASE_URL", "WP_RS_DATABASE_URL").or_else(database_url_file) {
             cfg.database_url = url;
         }
         if let Ok(url) = std::env::var("RP_CACHE_URL") {
@@ -338,6 +338,14 @@ pub fn default_database_url() -> String {
 
 pub fn env(name: &str, old: &str) -> Option<String> {
     std::env::var(name).ok().or_else(|| std::env::var(old).ok()).filter(|v| !v.is_empty())
+}
+
+/// `RP_DATABASE_URL_FILE`: the database address read from a file (readable by the owner only).
+/// The MCP server an agent's command-line program starts gets it this way, so the address and
+/// its password are never in that program's settings or environment.
+pub fn database_url_file() -> Option<String> {
+    let p = std::env::var_os("RP_DATABASE_URL_FILE")?;
+    std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 #[cfg(all(test, unix))]

@@ -455,6 +455,8 @@ SSRF protection for imports, uploads served with a script-blocking policy, reque
 parsing limits, constant-time secret comparisons and a private `rp-config.toml`. See the
 security checklist in [HOSTING.md](HOSTING.md#11-security-checklist).
 
+AI agents and connected apps never see your secret keys, passwords or tokens: they see that a value is set, never the value. Don't paste secrets into chat; enter them in the settings screens. Details and limits in [SECURITY.md](SECURITY.md#ai-agents-and-mcp).
+
 ## Moving from WordPress
 
 * **Content:** in WordPress, *Tools › Export › All content*; here, **Tools › Import**: upload the

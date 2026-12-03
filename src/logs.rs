@@ -50,23 +50,97 @@ fn part_path(dir: &Path, date: &str, part: u32) -> PathBuf {
     if part <= 1 { dir.join(format!("{date}.log")) } else { dir.join(format!("{date}.{part}.log")) }
 }
 
-/// Mask secrets: passwords in URLs, key=value secrets, bearer tokens and common API key shapes.
+/// Mask secrets: passwords in URLs, `name=value` / `"name": "value"` where the name holds a
+/// secret word anywhere (`client_secret`, `refresh_token`, `stripeSecretKey`), Authorization
+/// headers, private key blocks, PHP `define('…_KEY', '…')`, and the shapes of common keys
+/// (OpenAI, Anthropic, Stripe, AWS, Slack, GitHub, GitLab, SendGrid, Google, JWTs). Linear time:
+/// every pattern is a `regex` one and the name scan only moves forward. Used for the log, for
+/// what agents read (`read_logs`, plugin tool results, `call_route`) and for settings values.
 pub fn redact(s: &str) -> String {
+    redact_keeping(s, &[])
+}
+
+/// `redact`, leaving values that start with one of `keep` (call_route keeps the `rpat_`/`rprt_`
+/// tokens of a test sign-in the agent itself made, so it can use them).
+pub fn redact_keeping(s: &str, keep: &[&str]) -> String {
     static RES: OnceLock<Vec<(regex::Regex, &'static str)>> = OnceLock::new();
     let res = RES.get_or_init(|| {
         vec![
-            (regex::Regex::new(r"(?i)([a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+@").unwrap(), "${1}***@"),
-            (regex::Regex::new(r"(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]{8,}").unwrap(), "${1} ***"),
-            (regex::Regex::new(r#"(?i)\b(password|passwd|pwd|secret|secret_key|api[_-]?key|token)(["']?\s*[:=]\s*["']?)[^\s"'&,;]+"#).unwrap(), "${1}${2}***"),
+            // Private key blocks, whole; one cut off before its END line hides the rest.
+            (regex::Regex::new(r"-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----|[\s\S]*$)").unwrap(), "-----BEGIN ${1}PRIVATE KEY----- ***"),
+            (regex::Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+@").unwrap(), "${1}***@"),
             // One-time keys in links (password reset, activation, confirmation).
             (regex::Regex::new(r"(?i)([?&](?:key|rp_key|activation_key|confirm_key|reset_key|moderation-hash)=)[^&\s#]+").unwrap(), "${1}***"),
-            (regex::Regex::new(r"\b(sk-[A-Za-z0-9_-]{12,}|sk-ant-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,})").unwrap(), "***"),
+            (regex::Regex::new(r#"(?i)(define\(\s*["'][a-z0-9_]*(?:password|pass|key|salt|secret|token|auth)[a-z0-9_]*["']\s*,\s*["'])[^"']*"#).unwrap(), "${1}***"),
+            (
+                regex::Regex::new(r"\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{8,}|AIza[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)").unwrap(),
+                "***",
+            ),
         ]
     });
     let mut out = s.to_string();
     for (re, rep) in res {
-        out = re.replace_all(&out, *rep).into_owned();
+        if let std::borrow::Cow::Owned(o) = re.replace_all(&out, *rep) {
+            out = o;
+        }
     }
+    let out = mask_auth_headers(&out, keep);
+    mask_named_values(&out, keep)
+}
+
+/// `Authorization: Bearer x`, `Authorization: Token x`, `Authorization: x`; and a bare
+/// `Bearer x` / `Basic x` when x looks like a credential (a digit or a symbol in it), so "basic
+/// information" stays readable.
+fn mask_auth_headers(s: &str, keep: &[&str]) -> String {
+    static HEADER: OnceLock<regex::Regex> = OnceLock::new();
+    static BARE: OnceLock<regex::Regex> = OnceLock::new();
+    let header = HEADER.get_or_init(|| regex::Regex::new(r#"(?i)\b((?:proxy-)?authorization["']?\s*[:=]\s*["']?)((?:bearer|basic|token|digest|apikey|key)\s+)?([^\s"',;]+)"#).unwrap());
+    let bare = BARE.get_or_init(|| regex::Regex::new(r"(?i)\b(bearer|basic)\s+([a-z0-9._~+/=-]{8,})").unwrap());
+    let kept = |v: &str| v == "***" || keep.iter().any(|k| v.starts_with(k));
+    let s = header.replace_all(s, |c: &regex::Captures| {
+        if kept(&c[3]) { c[0].to_string() } else { format!("{}{}***", &c[1], c.get(2).map_or("", |m| m.as_str())) }
+    });
+    bare.replace_all(&s, |c: &regex::Captures| {
+        let v = &c[2];
+        if kept(v) || !v.chars().any(|ch| ch.is_ascii_digit() || "._~+/=-".contains(ch)) { c[0].to_string() } else { format!("{} ***", &c[1]) }
+    })
+    .into_owned()
+}
+
+/// Whether a setting or field name holds a secret: a secret word anywhere in it, in any case or
+/// separator style (`client_secret`, `X-Auth-Token`, `stripeSecretKey`, `DB.password`). Not
+/// counts (`max_tokens`, `token_count`), `token_type` nor `author`.
+pub fn secret_name(name: &str) -> bool {
+    let n: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
+    if n.contains("tokens") || n.contains("tokencount") || n.contains("tokentype") || n.contains("expires") {
+        return false;
+    }
+    let auth = n.match_indices("auth").any(|(i, _)| !n[i + 4..].starts_with("or"));
+    auth || ["password", "passwd", "pwd", "passphrase", "secret", "apikey", "accesskey", "privatekey", "token", "credential", "signingkey", "sessid", "sessionid"].iter().any(|w| n.contains(w))
+}
+
+/// Values after a secret name: `name=v`, `name: v`, `"name":"v"`, `'name' => 'v'` (PHP).
+fn mask_named_values(s: &str, keep: &[&str]) -> String {
+    static NAME: OnceLock<regex::Regex> = OnceLock::new();
+    let name = NAME.get_or_init(|| regex::Regex::new(r#"(?i)\b([a-z_][a-z0-9_.-]*)["']?\]?\s*(?:=>|[:=])\s*["']?"#).unwrap());
+    let mut out = String::with_capacity(s.len());
+    let mut pos = 0;
+    while let Some(c) = name.captures_at(s, pos) {
+        let (whole, n) = (c.get(0).unwrap(), c.get(1).unwrap());
+        if !secret_name(n.as_str()) {
+            // Only past the name: a secret may follow inside the value (`url=x?token=y`).
+            out.push_str(&s[pos..n.end()]);
+            pos = n.end();
+            continue;
+        }
+        out.push_str(&s[pos..whole.end()]);
+        let rest = &s[whole.end()..];
+        let len = rest.find(|ch: char| ch.is_whitespace() || "\"'&,;".contains(ch)).unwrap_or(rest.len());
+        let v = &rest[..len];
+        out.push_str(if v.is_empty() || v == "***" || keep.iter().any(|k| v.starts_with(k)) { v } else { "***" });
+        pos = whole.end() + len;
+    }
+    out.push_str(&s[pos..]);
     out
 }
 
@@ -266,6 +340,64 @@ mod tests {
         assert!(s.contains("mysql://root:***@localhost"), "{s}");
         let s = super::redact("visit https://x.test/rp-login?action=rp&key=AbC123xyz&login=admin");
         assert!(!s.contains("AbC123xyz") && s.contains("login=admin"), "{s}");
+    }
+
+    #[test]
+    fn masks_secret_names_and_key_shapes() {
+        let hidden = [
+            ("access_token=Zq81mNpQ", "Zq81mNpQ"),
+            ("POST /oauth?client_id=app&client_secret=Shh9xYz&x=1", "Shh9xYz"),
+            ("refresh_token: r3fr3sh", "r3fr3sh"),
+            ("const stripeSecretKey = 'whsec_q1w2e3r4';", "whsec_q1w2e3r4"),
+            (r#"{"auth_token":"T0kenValue","user":"bob"}"#, "T0kenValue"),
+            ("$cfg['db_password'] => 'hunter2'", "hunter2"),
+            ("Authorization: Token abc123def", "abc123def"),
+            ("authorization: Bearer abcdefghijkl", "abcdefghijkl"),
+            ("Authorization: rawsecret", "rawsecret"),
+            ("X-Auth-Token: 9f8e7d6c", "9f8e7d6c"),
+            ("charge failed for key sk_live_51HxAbCdEfGh", "sk_live_51HxAbCdEfGh"),
+            ("restricted rk_test_abcdEFGH1234", "rk_test_abcdEFGH1234"),
+            ("aws AKIAIOSFODNN7EXAMPLE in env", "AKIAIOSFODNN7EXAMPLE"),
+            ("slack xoxb-123456789-abcdefABCDEF", "xoxb-123456789"),
+            ("github ghp_abcdefghijklmnopqrstuvwxyz0123 and github_pat_11ABCDEFG0abcdefghijkl_xyz", "ghp_abcdef"),
+            ("github_pat_11ABCDEFG0abcdefghijkl_xyz", "github_pat_11"),
+            ("gitlab glpat-abcdefghij0123456789", "glpat-abcdef"),
+            ("mail SG.abcdefghijklmnop1234.ABCDEFGHIJKLMNOPqrstuvwx", "SG.abcdef"),
+            ("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U", "eyJzdWIi"),
+            ("key -----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY----- done", "MIIEpAIBAAKCAQEA"),
+            ("cut -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq", "MIIEvQIBADANBgkq"),
+            ("redis://default:p4ssw0rd@cache:6379", "p4ssw0rd"),
+            ("define( 'AUTH_KEY', 'put your unique phrase here' );", "unique phrase"),
+            ("define('DB_PASSWORD', 'dbpass1');", "dbpass1"),
+            ("url=https://x.test/cb?token=inner42", "inner42"),
+        ];
+        for (input, secret) in hidden {
+            let out = super::redact(input);
+            assert!(!out.contains(secret), "{input} → {out}");
+        }
+        // Ordinary text and public values stay readable.
+        for plain in ["author=Bob", "max_tokens=4096", "basic information about the site", "Bearer tokens are short-lived", "pk_live_51HxPublicKey", "token_type: bearer", "https://example.com/wp-content/uploads/2024/05/photo.jpg", "level: error"] {
+            assert_eq!(super::redact(plain), plain);
+        }
+        assert!(super::redact(r#"{"access_token":"rpat_7.s1.99.sig","refresh_token":"rprt_7.s1.x","other_token":"zz9"}"#).contains("***"));
+        let kept = super::redact_keeping(r#"{"access_token":"rpat_7.s1.99.sig","refresh_token":"rprt_7.s1.x","other_token":"zz9"}"#, &["rpat_", "rprt_"]);
+        assert!(kept.contains("rpat_7.s1.99.sig") && kept.contains("rprt_7.s1.x") && !kept.contains("zz9"), "{kept}");
+    }
+
+    #[test]
+    fn redact_is_linear_on_hostile_input() {
+        let inputs = [
+            "a=".repeat(200_000),
+            format!("-----BEGIN PRIVATE KEY-----{}", "x".repeat(400_000)),
+            "token:".repeat(100_000),
+            "a".repeat(400_000),
+            "Authorization: ".repeat(30_000),
+        ];
+        for s in inputs {
+            let t = std::time::Instant::now();
+            let _ = super::redact(&s);
+            assert!(t.elapsed().as_secs() < 5, "slow on {}…", &s[..20]);
+        }
     }
 
     #[test]

@@ -16,7 +16,12 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 
 pub fn serve(app: &App, conversation: Option<String>, user: Option<i64>, abilities: Option<String>) -> Result<(), String> {
-    let rc = if let Some(conv) = conversation {
+    let rc = run_ctx(app, conversation, user, abilities)?;
+    serve_io(app, &rc, std::io::stdin().lock(), std::io::stdout())
+}
+
+fn run_ctx(app: &App, conversation: Option<String>, user: Option<i64>, abilities: Option<String>) -> Result<RunCtx, String> {
+    Ok(if let Some(conv) = conversation {
         let c = crate::ai::agent::load_meta(app, &conv).ok_or("No such conversation.")?;
         let agent = crate::ai::agent(app, c["agent"].as_str().unwrap_or("")).ok_or("The conversation's agent no longer exists.")?;
         RunCtx { user: c["user"].as_i64().unwrap_or(0), agent: agent.id.clone(), abilities: crate::ai::agent::effective_abilities(&agent, &c), conversation: conv }
@@ -24,14 +29,16 @@ pub fn serve(app: &App, conversation: Option<String>, user: Option<i64>, abiliti
         let user = user.ok_or("Pass --conversation ID or --user ID.")?;
         let abilities = abilities.unwrap_or_else(|| "site".into()).split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         RunCtx { user, agent: "mcp".into(), abilities, conversation: String::new() }
-    };
+    })
+}
+
+/// The server loop: one JSON-RPC message per line in, one answer per line out.
+fn serve_io(app: &App, rc: &RunCtx, input: impl BufRead, mut out: impl Write) -> Result<(), String> {
     crate::app::set_ctx(crate::app::RequestCtx { user_id: rc.user, is_admin: true, ..Default::default() });
     if !app.current_user_can("manage_options") {
         return Err("The MCP server acts as an administrator; that user is not one.".into());
     }
-    let stdin = std::io::stdin();
-    let mut out = std::io::stdout();
-    for line in stdin.lock().lines() {
+    for line in input.lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
@@ -40,10 +47,78 @@ pub fn serve(app: &App, conversation: Option<String>, user: Option<i64>, abiliti
             let _ = writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}));
             continue;
         };
-        let Some(resp) = handle(app, &rc, &req) else { continue }; // notification
+        let Some(resp) = handle(app, rc, &req) else { continue }; // notification
         let _ = writeln!(out, "{resp}");
         let _ = out.flush();
     }
+    Ok(())
+}
+
+/// The MCP server for one chat on a Unix socket in a private folder, served by the site's own
+/// process while a sandboxed command-line agent runs: the agent's `rp mcp-relay` reaches the
+/// tools without the site's files (config, database, keys) being visible to it. Stops and
+/// removes the socket when dropped.
+#[cfg(unix)]
+pub struct SocketServer {
+    pub dir: std::path::PathBuf,
+    pub path: std::path::PathBuf,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(unix)]
+impl SocketServer {
+    pub fn start(app: crate::app::AppRef, conversation: &str) -> Result<SocketServer, String> {
+        use std::os::unix::fs::PermissionsExt;
+        let rc = run_ctx(&app, Some(conversation.to_string()), None, None)?;
+        // Short path (sockets allow ~100 bytes), a folder only this user can enter.
+        let dir = std::env::temp_dir().join(format!("rp-mcp-{}", crate::util::random_token(12)));
+        std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        let path = dir.join("s");
+        let listener = std::os::unix::net::UnixListener::bind(&path).map_err(|e| e.to_string())?;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(conn) = conn else { continue };
+                let (app, rc) = (app.clone(), rc.clone());
+                std::thread::spawn(move || {
+                    let Ok(read) = conn.try_clone() else { return };
+                    let _ = serve_io(&app, &rc, std::io::BufReader::new(read), conn);
+                });
+            }
+        });
+        Ok(SocketServer { dir, path, stop })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SocketServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Wake the accept loop so it sees the flag.
+        let _ = std::os::unix::net::UnixStream::connect(&self.path);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// `rp mcp-relay SOCKET`: standard input and output to the MCP server on that socket.
+#[cfg(unix)]
+pub fn relay(socket: &str) -> Result<(), String> {
+    let conn = std::os::unix::net::UnixStream::connect(socket).map_err(|e| format!("Can't reach the site's MCP server: {e}"))?;
+    let mut from = conn.try_clone().map_err(|e| e.to_string())?;
+    let back = std::thread::spawn(move || {
+        let mut out = std::io::stdout();
+        let _ = std::io::copy(&mut from, &mut out);
+        let _ = out.flush();
+    });
+    let mut to = conn.try_clone().map_err(|e| e.to_string())?;
+    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut to);
+    let _ = conn.shutdown(std::net::Shutdown::Write);
+    let _ = back.join();
     Ok(())
 }
 
@@ -107,4 +182,26 @@ pub fn handle(app: &App, rc: &RunCtx, req: &Value) -> Option<Value> {
         Err((code, msg)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}}),
     };
     Some(resp)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::{BufRead, Write};
+
+    #[test]
+    fn serves_over_a_socket_for_a_sandboxed_agent() {
+        let app = crate::testsite::site("mcp-socket");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        let rc = super::run_ctx(&app, None, Some(admin), Some("site".into())).unwrap();
+        let (mut a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let site = app.clone();
+        std::thread::spawn(move || {
+            let r = b.try_clone().unwrap();
+            let _ = super::serve_io(&site, &rc, std::io::BufReader::new(r), b);
+        });
+        writeln!(a, r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list"}}"#).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(a.try_clone().unwrap()).read_line(&mut line).unwrap();
+        assert!(line.contains("\"id\":1") && line.contains("site_overview"), "{line}");
+    }
 }

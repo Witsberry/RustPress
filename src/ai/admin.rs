@@ -181,7 +181,7 @@ pub fn chat(s: &Screen) -> Resp {
  <main>
   <header><div class="ttl"><button type="button" class="ib rp-chats-toggle" id="rp-chats-toggle" aria-expanded="false" aria-controls="rp-aside" title="Chats"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span class="screen-reader-text">Chats</span></button><b id="rp-title">Choose or start a chat</b> <span class="chip" id="rp-agent-name" hidden></span></div><div class="acts"><button type="button" class="rp-tok" id="rp-tokens" hidden title="Token use: input, cached and output, per model, including teammate chats"></button><button class="button" id="rp-readall" type="button" hidden title="Mark this chat and its teammate chats as read">Mark all read</button><button class="button" id="rp-notify" type="button" title="Get a browser notification when an agent needs you or finishes while you're on another tab">🔔<span class="lbl"> Notify me</span></button><button class="button" id="rp-del" type="button" hidden title="Delete this chat and its teammate chats">Delete</button></div></header>
   <div class="log" id="rp-log"><div class="welcome"><h2>What should we build?</h2><p>Agents look at your site, build in their own workspace, and ask before changing anything live. You can roll every change back.</p>
-   <div class="sugg"><button type="button">Make the theme feel warmer and more modern</button><button type="button">Write a plugin that adds a reading-progress bar</button><button type="button">Draft an About page for this site</button><button type="button">Recreate the design in the screenshot I attach</button></div></div></div>
+   <div class="sugg"><button type="button">Make the theme feel warmer and more modern</button><button type="button">Write a plugin that adds a reading-progress bar</button><button type="button">Draft an About page for this site</button><button type="button">Recreate the design in the screenshot I attach</button></div><p style="font-size:12px;margin-top:14px">Agents never see your secret keys, passwords or tokens. Don't paste secrets into chat; enter them in the settings screens.</p></div></div>
   <button type="button" class="rp-jump" id="rp-jump" hidden aria-label="Jump to the latest message">↓</button>
   <div class="rp-drop" aria-hidden="true">Drop files to attach</div>
   <div class="rp-waiting" id="rp-waiting" role="status" aria-live="polite" hidden><span id="rp-waiting-t"></span><button type="button" class="button button-primary" id="rp-waiting-go"></button></div>
@@ -347,7 +347,7 @@ function alertLine(err){{add('<div class="notice-line err">'+esc(err.message)+'<
 function diffHtml(t){{return esc(t||'').split('\n').map(l=>l.startsWith('=== ')||l.startsWith('--- ')?'<span class="h">'+l+'</span>':l.startsWith('+ ')?'<span class="a">'+l+'</span>':l.startsWith('- ')?'<span class="d">'+l+'</span>':l).join('\n');}}
 async function review(id){{const c=await api('changes/'+id);$('rp-m-title').textContent=c.summary;
  const prev=(c.kind==='install'&&c.project_kind==='theme')?'<a class="button" target="_blank" href="'+esc({preview_js}+encodeURIComponent(c.args.project))+'">Preview theme</a>':'';
- $('rp-m-body').innerHTML=(c.reason?'<p><b>Why:</b> '+esc(c.reason)+'</p>':'')+(c.warning?'<div class="notice notice-warning"><p>'+esc(c.warning)+'</p></div>':'')+(c.check?'<details'+(/\[(error|high|medium)\]/.test(c.check)?' open':'')+'><summary><b>Automatic checks</b></summary><pre class="diff">'+esc(c.check)+'</pre></details>':'')+diffView(c.diff||'(no diff)','')+'<p style="display:flex;gap:8px;flex-wrap:wrap">'+(c.status==='pending'?'<button class="button button-primary" type="button" id="rp-approve">Approve and apply</button><button class="button" type="button" id="rp-reject">Reject</button>':badge(c.status))+prev+'</p><p style="color:#646970">Applying keeps a snapshot, so you can roll it back from the chat or AI › Changes.</p>';
+ $('rp-m-body').innerHTML=(c.reason?'<p><b>Why:</b> '+esc(c.reason)+'</p>':'')+(c.warning?'<div class="notice notice-warning"><p>'+esc(c.warning)+'</p></div>':'')+(c.access_note?'<div class="notice notice-info"><p><b>'+esc(c.access_note)+'</b></p></div>':'')+(c.check?'<details'+(/\[(error|high|medium)\]/.test(c.check)?' open':'')+'><summary><b>Automatic checks</b></summary><pre class="diff">'+esc(c.check)+'</pre></details>':'')+diffView(c.diff||'(no diff)','')+'<p style="display:flex;gap:8px;flex-wrap:wrap">'+(c.status==='pending'?'<button class="button button-primary" type="button" id="rp-approve">Approve and apply</button><button class="button" type="button" id="rp-reject">Reject</button>':badge(c.status))+prev+'</p><p style="color:#646970">Applying keeps a snapshot, so you can roll it back from the chat or AI › Changes.</p>';
  $('rp-modal').hidden=false;
  const ap=$('rp-approve');if(ap)ap.onclick=async()=>{{ap.disabled=true;ap.textContent='Applying…';try{{await api('changes/'+id+'/approve',{{method:'POST'}});}}catch(err){{alertLine(err);}}$('rp-modal').hidden=true;poll();}};
  const rj=$('rp-reject');if(rj)rj.onclick=async()=>{{await api('changes/'+id+'/reject',{{method:'POST'}});$('rp-modal').hidden=true;poll();}};}}
@@ -558,6 +558,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
     let agents = ai::agents(app);
     let mut body = format!("<h1>AI agents</h1><p style=\"max-width:760px\">Connect a model provider, then create agents. Agents build in their own workspace and ask before changing your live site. <a href=\"{}\">Open chat</a></p>{msg}", esc_attr(&s.url("ai")));
 
+    body.push_str("<p class=\"description\" style=\"max-width:760px\">AI agents and connected apps never see your secret keys, passwords or tokens: they see that a value is set, never the value. Don't paste secrets into chat; enter them in the settings screens.</p>");
     // Providers.
     body.push_str("<h2>Providers</h2>");
     if providers.is_empty() {
@@ -593,7 +594,14 @@ pub fn agents_screen(s: &Screen) -> Resp {
             (Some(path), false) => format!("<span class=\"chip\" style=\"background:#edfaef;color:#00a32a\">Found</span> <code style=\"font-size:11px;word-break:break-all\">{}</code><form method=\"post\" style=\"margin:6px 0 0\">{nonce}<input type=\"hidden\" name=\"do\" value=\"add_cli\"><input type=\"hidden\" name=\"kind\" value=\"{kind}\"><input type=\"hidden\" name=\"command\" value=\"{}\"><button class=\"button button-primary\">Use {cli_name}</button></form>", esc_html(path), esc_attr(path)),
             (None, false) => format!("<span class=\"chip\">Not found</span><br><small style=\"color:#646970\">{install} Installed somewhere else? <a href=\"#rp-add\" data-kind=\"{kind}\">Add it with its path</a>.</small>"),
         };
-        cli_rows.push_str(&format!("<li style=\"margin:0 0 12px\"><b>{cli_name}</b> {state}</li>"));
+        // Antigravity CLI's own shell and file reads inside its folder may not ask first: say so
+        // where it can't run in the sandbox that hides the site's files.
+        let bin = providers.iter().find(|p| p.kind == kind).and_then(|p| ai::cli_program(&p.command, ai::cli_bin(kind).0)).or(found.clone());
+        let caveat = match bin {
+            Some(b) if kind == "antigravity-cli" && !crate::ai::agent::cli_confined(app, &b) => "<br><small style=\"color:#8a2424\">Can't be fully confined on this server (no working bubblewrap): it may read files in its own folder, which is kept apart from the site's files.</small>",
+            _ => "",
+        };
+        cli_rows.push_str(&format!("<li style=\"margin:0 0 12px\"><b>{cli_name}</b> {state}{caveat}</li>"));
     }
     let ollama = if clis.iter().any(|(n, _)| *n == "Ollama") { " Ollama is installed here: use <code>http://127.0.0.1:11434/v1</code> for fully local models." } else { "" };
     let api_rows: String = [("anthropic", "Claude (Anthropic)"), ("openai", "OpenAI"), ("gemini", "Google Gemini"), ("compatible", "OpenAI-compatible: OpenRouter, Groq, Ollama, LM Studio…")]
@@ -790,7 +798,7 @@ pub fn changes_screen(s: &Screen) -> Resp {
             "<div class=\"panel\" style=\"max-width:1100px\"><h2>{}</h2>{}{}<pre class=\"diff\">{}</pre><div data-chg-actions=\"{}\">{}</div></div>",
             esc_html(c["summary"].as_str().unwrap_or("")),
             c["reason"].as_str().filter(|r| !r.is_empty()).map(|r| format!("<p><b>Why:</b> {}</p>", esc_html(r))).unwrap_or_default(),
-            c["warning"].as_str().map(|w| notice("warning", &esc_html(w))).unwrap_or_default(),
+            c["warning"].as_str().map(|w| notice("warning", &esc_html(w))).unwrap_or_default() + &c["access_note"].as_str().map(|w| notice("info", &format!("<b>{}</b>", esc_html(w)))).unwrap_or_default(),
             diff_html(c["diff"].as_str().unwrap_or("(no diff)")),
             esc_attr(c["id"].as_str().unwrap_or("")),
             actions(&nonce, &c) + &preview,

@@ -170,6 +170,10 @@ pub fn reserved_slug(slug: &str) -> bool {
 /// Public settings any plugin may read.
 const PUBLIC_OPTIONS: &[&str] = &["blogname", "blogdescription", "home", "siteurl", "date_format", "time_format", "timezone_string", "gmt_offset", "start_of_week", "posts_per_page", "permalink_structure", "show_on_front", "page_on_front", "page_for_posts", "stylesheet", "template", "WPLANG", "blog_charset"];
 
+/// Shown on its own line when the owner approves a plugin that may read any option: what
+/// `secret_option` keeps from it, and what it doesn't (other plugins' keys).
+pub const OPTIONS_NOTE: &str = "Can read and change other plugins' settings, including any keys they store. RustPress's own keys (AI providers, mail, CDN, realtime) stay hidden from it.";
+
 /// Options no plugin can touch, whatever it declares: AI providers and keys, and mail (a plugin
 /// could otherwise redirect password-reset mail).
 pub fn secret_option(name: &str) -> bool {

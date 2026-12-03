@@ -642,10 +642,11 @@ pub fn source_root(app: &App, kind: &str, slug: &str) -> Result<(PathBuf, Option
     Err(format!("No WordPress {kind} “{s}” in the content folder (wp_inventory lists them)."))
 }
 
-/// Settings and secrets a WordPress folder may hold: never read.
-fn private_name(rel: &str) -> bool {
+/// Settings and secrets a WordPress folder (or an uploaded import) may hold: never read.
+pub(crate) fn private_name(rel: &str) -> bool {
     let file = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
-    file.starts_with("wp-config") || file.starts_with(".env") || file.ends_with(".sql") || file.ends_with(".log") || file.ends_with(".bak") || file.ends_with(".key") || file.ends_with(".pem")
+    file.starts_with("wp-config") || file.starts_with(".env") || file.starts_with(".htpasswd") || file.starts_with("id_rsa") || file.starts_with("id_ed25519") || file.contains("credential") || file.contains("secret")
+        || [".sql", ".log", ".bak", ".key", ".pem", ".p12", ".pfx", ".keystore"].iter().any(|e| file.ends_with(e))
 }
 
 /// Read `rel` under `base` without following a link anywhere on the way, at most `max` bytes

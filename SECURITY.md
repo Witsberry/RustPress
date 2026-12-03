@@ -161,9 +161,15 @@ the site.
 | The agents' browser goes through a proxy that refuses private addresses, GET/HEAD only, other sites only for static files | `src/ai/browser.rs`, `src/ai/browser_proxy.rs` |
 | Command-line agents (Claude Code, Antigravity CLI) run with RustPress's tools only and none of the server's environment beyond their own vendor's sign-in variables. Claude Code: built-in tools off. Antigravity CLI: every tool asks first and only RustPress's tools are granted, by tool name (test `acp_allows_only_our_tools`) | `src/ai/agent.rs` |
 | Page, comment and web content reaches the model marked as untrusted data; picked answer options and other agents' messages don't count as the owner's words | `src/ai/tools.rs`, `src/ai/agent.rs` |
+| Secrets stay hidden from agents and MCP apps: settings and theme options whose name or value looks secret show as "(set, hidden)"; logs, plugin tool results and `call_route` answers are masked (named secrets such as `client_secret=`, Authorization headers, private key blocks, passwords in addresses, Stripe/AWS/Slack/GitHub/GitLab/SendGrid/Google keys and JWTs); imports never show settings or credentials files; RustPress's own keys (AI providers, mail, CDN) are never readable by plugins or agents | `src/logs.rs` (`redact`), `src/ai/site_tools.rs`, `src/ai/tools.rs`, `src/plugins/permissions.rs` |
+| Command-line agents never get the database password: when it comes from `RP_DATABASE_URL`, their MCP server reads it from an owner-only file outside the CLI's folder, removed when the run ends. Antigravity CLI runs in bubblewrap where available, with the site's folder hidden and its MCP server served from the site's own process over a private socket | `src/ai/agent.rs`, `src/ai/mcp.rs` |
 
 Known limits:
 
+- **What agents see of secrets.** AI agents and connected apps never see your secret keys, passwords or tokens: they see that a value is set, never the value. Don't paste secrets into chat; enter them in the settings screens. Not hidden: text you paste or attach in a chat (the agent reads it as you wrote it), keys hard-coded in a plugin's or theme's own code (agents can read code), and anything a plugin you approved with the `options` permission (or full access) reads from other plugins' settings and puts in its own output. Hiding works by names and by the shapes of known keys, so an unusual secret stored under a plain name in a long free-text field can slip through.
+- Where bubblewrap isn't available (or the host forbids it), Antigravity CLI can't be fully
+  confined: its own shell and file reads inside its folder may not ask first. That folder is kept
+  apart from the site's files, and AI › Agents says so. Claude Code runs with no built-in tools.
 - **Prompt injection is contained, not prevented.** An injected instruction can make an agent
   propose something harmful; the owner's approval is the safeguard. Read diffs before approving.
 - `fetch_url` reads addresses that the owner gave or that appeared in earlier results. A page

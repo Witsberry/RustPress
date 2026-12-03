@@ -165,6 +165,14 @@ fn main() {
         println!("{} {}", app::PRODUCT, app::VERSION);
         return;
     }
+    // Inside an agent's sandbox, which can't see the site: no config or database here.
+    #[cfg(unix)]
+    if cmd == "mcp-relay" {
+        if let Err(e) = ai::mcp::relay(pos.get(1).map(|s| s.as_str()).unwrap_or("")) {
+            fail(&e);
+        }
+        return;
+    }
     if cmd == "host-probe" {
         hostcheck::probe_child(pos.get(1).map(|s| s.as_str()).unwrap_or(""), pos.get(2).map(|s| s.as_str()));
         return;

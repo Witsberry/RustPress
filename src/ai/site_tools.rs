@@ -192,10 +192,49 @@ fn kind_hint(k: K) -> String {
 fn secretish(key: &str, label: &str) -> bool {
     let l = format!("{key} {label}").to_ascii_lowercase();
     let words: Vec<&str> = l.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let public = words.iter().any(|w| ["publishable", "public", "site", "sitekey"].contains(w));
-    ["secret", "token", "password", "passwd", "passphrase", "apikey", "private", "webhook", "credential", "dsn", "bearer", "signing", "license", "licence"].iter().any(|w| l.contains(w))
-        || words.iter().any(|w| ["pass", "pwd", "auth", "hook"].contains(w))
-        || (!public && words.iter().any(|w| *w == "key" || (w.ends_with("key") && w.len() > 3)))
+    // A key is public only when "public", "publishable" or "site" comes right before it
+    // (`stripe_publishable_key`, reCAPTCHA's `site_key`), not when the word is anywhere.
+    let public_word = |w: &str| ["publishable", "public", "site"].contains(&w);
+    let secret_key_word = |i: usize, w: &str| {
+        (w == "key" && !(i > 0 && public_word(words[i - 1]))) || (w.ends_with("key") && w.len() > 3 && !["publishablekey", "publickey", "sitekey"].contains(&w))
+    };
+    ["secret", "token", "password", "passwd", "passphrase", "apikey", "private", "webhook", "credential", "dsn", "bearer", "signing", "license", "licence", "hmac", "oauth"].iter().any(|w| l.contains(w))
+        || words.iter().any(|w| ["pass", "pwd", "auth", "hook", "api", "salt"].contains(w) || w.ends_with("salt"))
+        || words.iter().enumerate().any(|(i, w)| secret_key_word(i, w))
+}
+
+/// A value that looks like a secret whatever its field is called: what `logs::redact` would mask
+/// (named secrets, key shapes, a password in an address), or a long random-looking string.
+fn secret_value(v: &str) -> bool {
+    if v.len() < 8 {
+        return false;
+    }
+    if crate::logs::redact(v) != v {
+        return true;
+    }
+    v.split(|c: char| !(c.is_ascii_alphanumeric() || "+=_-".contains(c))).any(token_like)
+}
+
+/// Long and random-looking: mixed case with digits and varied characters, or a long hex string.
+fn token_like(p: &str) -> bool {
+    let n = p.len();
+    if n < 24 {
+        return false;
+    }
+    let (upper, lower, digit) = (p.bytes().any(|b| b.is_ascii_uppercase()), p.bytes().any(|b| b.is_ascii_lowercase()), p.bytes().any(|b| b.is_ascii_digit()));
+    let hex = n >= 32 && digit && p.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') && p.bytes().any(|b| b.is_ascii_alphabetic());
+    if hex {
+        return true;
+    }
+    if !(upper && lower && digit) {
+        return false;
+    }
+    let mut counts = [0u32; 256];
+    for b in p.bytes() {
+        counts[b as usize] += 1;
+    }
+    let entropy: f64 = counts.iter().filter(|c| **c > 0).map(|c| { let q = *c as f64 / n as f64; -q * q.log2() }).sum();
+    entropy >= 3.5
 }
 
 fn secret_like(f: &crate::fields::Field) -> bool {
@@ -234,7 +273,7 @@ fn describe_field(f: &crate::fields::Field, current: &str) -> String {
     if f.kind == "repeater" {
         s.push_str(&format!(" rows of {{{}}}", f.fields.iter().map(|x| format!("{}: {}", x.key, if x.kind.is_empty() { "text" } else { &x.kind })).collect::<Vec<_>>().join(", ")));
     }
-    let shown = if secret_like(f) {
+    let shown = if secret_like(f) || secret_value(current) {
         if current.is_empty() { "(not set)".to_string() } else { "(set, hidden)".to_string() }
     } else {
         clip(current, 300)
@@ -524,7 +563,7 @@ fn get_theme_options(app: &App) -> Result<String, String> {
                 line.push_str(&format!(" rows of {{{}}}", sub.iter().map(|s| format!("{}: {}", s["id"].as_str().unwrap_or(""), s["type"].as_str().unwrap_or("text"))).collect::<Vec<_>>().join(", ")));
             }
             match stored.get(id) {
-                _ if secret_opt(f) => line.push_str(if stored.get(id).is_some_and(|v| !empty(v)) { " = (set, hidden)" } else { " = (not set)" }),
+                _ if secret_opt(f) || stored.get(id).is_some_and(|v| secret_value(&v.to_string())) => line.push_str(if stored.get(id).is_some_and(|v| !empty(v)) { " = (set, hidden)" } else { " = (not set)" }),
                 Some(v) => line.push_str(&format!(" = {}", clip(&v.to_string(), 400))),
                 None => line.push_str(&format!(" = (default {})", clip(&f["default"].to_string(), 200))),
             }
@@ -760,6 +799,9 @@ fn call_route(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> {
     } else {
         text
     };
+    // Secrets in an answer (a settings route, a plugin echoing its keys) stay hidden; the agent
+    // keeps the app tokens of a sign-in it made itself, to test with them.
+    let text = crate::logs::redact_keeping(&text, &["rpat_", "rprt_"]);
     let shown: String = text.chars().take(6000).collect();
     let more = if text.chars().count() > 6000 { format!("\n…[{} more characters]", text.chars().count() - 6000) } else { String::new() };
     Ok(untrusted_body(&format!("{method} {path} as {who} → {} in {ms:.0} ms, {queries} database queries, {calls} plugin calls\n{}\n\n{shown}{more}", resp.status, headers.join("\n"))))
@@ -1294,6 +1336,78 @@ mod tests {
         for (k, l) in [("shop_currency", "Currency"), ("hero_title", "Headline"), ("stripe_publishable_key", "Publishable key"), ("recaptcha_site_key", "Site key"), ("passage_count", ""), ("seo_keywords", "Keywords")] {
             assert!(!secretish(k, l), "{k}");
         }
+        // "public" or "site" exempts only the key it comes right before; new secret words.
+        for (k, l) in [("site_title_key", "Key for the public site"), ("public_page_key", "Key for the public page"), ("stripe_api", ""), ("auth_salt", ""), ("signatureHmac", ""), ("oauth_client", ""), ("smtp_credential", ""), ("private_list", "")] {
+            assert!(secretish(k, l), "{k}");
+        }
+        for (k, l) in [("recaptcha_public_key", "Public key"), ("maps_site_key", "")] {
+            assert!(!secretish(k, l), "{k}");
+        }
+        // The value gives it away, whatever the field is called.
+        for v in ["sk_live_51HxAbCdEfGh", "https://admin:hunter22@db.example.com/x", "Xk9fQ2mZr8LpT4vWn6YbJ3sH", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", r#"{"token":"abc123"}"#] {
+            assert!(super::secret_value(v), "{v}");
+        }
+        for v in ["#1e3a8a", "Welcome to our shop", "https://example.com/wp-content/uploads/2024/05/IMG_1234-Scaled.jpg", "my-long-page-title-2024-edition", "pk_live_51HxPublic", "42"] {
+            assert!(!super::secret_value(v), "{v}");
+        }
+    }
+
+    #[test]
+    fn agents_never_see_secrets_in_plugin_answers_or_imports() {
+        use serde_json::json;
+        let app = crate::testsite::site("ai-no-secrets");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        let dir = app.cfg.plugins_dir().join("zz-leaky");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin.json"), r#"{"name": "ZZ Leaky", "runtime": "js", "entry": "plugin.js", "permissions": []}"#).unwrap();
+        std::fs::write(
+            dir.join("plugin.js"),
+            r#"const wp = require('rustpress')();
+wp.registerAiTool('show_config', { description: 'x', risk: 'read', ability: 'site' }, () => 'stripe_secret_key=sk_live_abcdefGHIJ1234 mode=live');
+wp.registerRestRoute('zz-leaky/v1', '/config', { methods: 'GET', permission_callback: () => true, callback: () => ({ client_secret: 'Shh9xYzQ', apiKey: 'AKIAIOSFODNN7EXAMPLE', note: 'visible' }) });
+wp.run();"#,
+        )
+        .unwrap();
+        app.plugins.activate(&app, "zz-leaky").unwrap();
+        let out = crate::ai::tools::call_plugin_tool(&app, "zz-leaky", "show_config", &json!({}), admin, "t").unwrap();
+        assert!(!out.contains("abcdefGHIJ1234") && out.contains("mode=live"), "{out}");
+        let rc = crate::ai::tools::RunCtx { user: admin, agent: "t".into(), abilities: vec!["site".into(), "code".into()], conversation: String::new() };
+        let out = crate::ai::tools::execute(&app, &rc, "call_route", &json!({"path": "/rp-json/zz-leaky/v1/config"})).unwrap().text;
+        assert!(out.contains("visible") && !out.contains("Shh9xYzQ") && !out.contains("AKIAIOSFODNN7EXAMPLE"), "{out}");
+
+        // An uploaded import: settings and credentials files are neither listed, read nor converted.
+        let imp = crate::ai::workspace::imports_root(&app).join("shop-theme");
+        std::fs::create_dir_all(imp.join("inc")).unwrap();
+        std::fs::write(imp.join("style.css"), "/*\nTheme Name: Shop\n*/\nbody{}").unwrap();
+        std::fs::write(imp.join("index.php"), "<?php echo 1;").unwrap();
+        std::fs::write(imp.join("wp-config.php"), "<?php define('DB_PASSWORD', 'dbpass1');").unwrap();
+        std::fs::write(imp.join("dump.sql"), "INSERT INTO users VALUES ('pw')").unwrap();
+        std::fs::write(imp.join("inc/stripe-credentials.js"), "const k = 'sk_live_x';").unwrap();
+        std::fs::write(imp.join("inc/private.pem"), "-----BEGIN PRIVATE KEY-----").unwrap();
+        std::fs::write(imp.join("inc/app.js"), "console.log(1)").unwrap();
+        let list = crate::ai::tools::execute(&app, &rc, "list_import_files", &json!({"import": "shop-theme"})).unwrap().text;
+        assert!(list.contains("inc/app.js") && list.contains("style.css"), "{list}");
+        for p in ["wp-config.php", "dump.sql", "inc/stripe-credentials.js", "inc/private.pem"] {
+            assert!(!list.contains(p), "{p} listed: {list}");
+            assert!(crate::ai::tools::execute(&app, &rc, "read_import_file", &json!({"import": "shop-theme", "path": p})).is_err(), "{p} read");
+        }
+        crate::ai::tools::execute(&app, &rc, "convert_import", &json!({"import": "shop-theme", "project": "shop-conv"})).unwrap();
+        let proj = crate::ai::workspace::project_dir(&app, "shop-conv").unwrap();
+        assert!(proj.join("inc/app.js").is_file());
+        for f in ["wp-config.php", "dump.sql", "inc/stripe-credentials.js", "inc/private.pem"] {
+            assert!(!proj.join(f).exists(), "{f} copied into the project");
+        }
+
+        // A plugin that may read any option: the approval says so on its own line.
+        let opts = crate::ai::workspace::project_dir(&app, "zz-opts").unwrap();
+        std::fs::create_dir_all(&opts).unwrap();
+        std::fs::write(opts.join("plugin.json"), r#"{"name": "ZZ Opts", "version": "1.0.0", "runtime": "js", "entry": "plugin.js", "permissions": ["options"]}"#).unwrap();
+        std::fs::write(opts.join("plugin.js"), "const wp = require('rustpress')();\nwp.addShortcode('zz_opts', () => 'hi');\nwp.run();\n").unwrap();
+        let c = crate::ai::changes::propose(&app, "install", json!({"project": "zz-opts"}), "Install".into(), "", "", "t", admin).unwrap();
+        assert_eq!(c["access_note"].as_str(), Some(crate::plugins::permissions::OPTIONS_NOTE), "{c}");
+        std::fs::write(opts.join("plugin.json"), r#"{"name": "ZZ Opts", "version": "1.0.0", "runtime": "js", "entry": "plugin.js", "permissions": ["content:read"]}"#).unwrap();
+        let c = crate::ai::changes::propose(&app, "install", json!({"project": "zz-opts"}), "Install".into(), "", "", "t", admin).unwrap();
+        assert!(c["access_note"].is_null());
     }
 
     #[test]

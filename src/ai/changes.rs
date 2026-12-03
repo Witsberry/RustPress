@@ -124,6 +124,9 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
                 let perms = manifest.as_ref().and_then(|m| m.permissions.clone());
                 c["permissions"] = json!(crate::plugins::permissions::label(&perms));
                 c["summary"] = json!(format!("{}, permissions: {}", c["summary"].as_str().unwrap_or(""), crate::plugins::permissions::label(&perms)));
+                if crate::plugins::permissions::has(&perms, "options") {
+                    c["access_note"] = json!(crate::plugins::permissions::OPTIONS_NOTE);
+                }
                 // Only "js" and "wasm" run in the sandbox; anything else is a program on the server.
                 let runtime = manifest.as_ref().map(|m| m.runtime.clone()).unwrap_or_default();
                 let serves = manifest.as_ref().is_some_and(|m| m.serve.as_ref().is_some_and(|s| !s.is_empty()));

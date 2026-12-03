@@ -594,6 +594,7 @@ pub fn screen(s: &crate::admin::Screen) -> Resp {
     let body = format!(
         r#"<div class="wrap"><h1>Connections</h1><hr class="wp-header-end">{msg}
 <p style="max-width:780px">AI apps outside the site (Claude, ChatGPT, Claude Code, Cursor…) can use this site's tools through MCP, with the powers you give each one. Live changes always wait for your approval under AI › Changes.</p>
+<p class="description" style="max-width:780px">AI agents and connected apps never see your secret keys, passwords or tokens: they see that a value is set, never the value. Don't paste secrets into chat; enter them in the settings screens.</p>
 <div class="panel"><h2>Address</h2><p><code style="user-select:all;font-size:14px">{url}</code></p>
 <details><summary><b>Claude (claude.ai and the Claude apps)</b></summary><p>Settings › Connectors › Add custom connector, paste the address. Claude opens a page here where you choose what it may do. (Needs your site on a public https address.)</p></details>
 <details><summary><b>ChatGPT</b></summary><p>Settings › Connectors (developer mode) › Create, paste the address, authentication OAuth. You approve it on this site.</p></details>

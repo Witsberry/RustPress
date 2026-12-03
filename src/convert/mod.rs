@@ -58,7 +58,9 @@ pub fn convert_theme(src: &Path, dest: &Path, starter: &Path) -> Result<Report, 
     // Assets: everything but PHP and the old template folders.
     for rel in archive::files(src) {
         let r = rel.to_string_lossy();
-        if r.ends_with(".php") || r.starts_with("templates/") || r.starts_with("block-templates/") || r.starts_with("parts/") || r.starts_with("block-template-parts/") || r.starts_with("patterns/") || r == "style.css" || r.ends_with(".map") || r.starts_with("package") {
+        // The project is the agent's to read: only what `read_import_file` would show it, never
+        // settings or credentials files.
+        if !crate::ai::tools::import_visible(&r) || r.ends_with(".php") || r.starts_with("templates/") || r.starts_with("block-templates/") || r.starts_with("parts/") || r.starts_with("block-template-parts/") || r.starts_with("patterns/") || r == "style.css" || r.ends_with(".map") || r.starts_with("package") {
             continue;
         }
         let to = dest.join(&rel);
