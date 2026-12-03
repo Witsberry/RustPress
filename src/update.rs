@@ -27,6 +27,8 @@ pub fn platform() -> Option<&'static str> {
     Some(match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => "linux-x64",
         ("linux", "aarch64") => "linux-arm64",
+        // Termux: Android's loader only runs position-independent programs linked to its libc.
+        ("android", "aarch64") => "android-arm64",
         ("macos", "aarch64") => "macos-arm64",
         ("macos", "x86_64") => "macos-x64",
         ("windows", "x86_64") => "windows-x64",

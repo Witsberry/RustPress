@@ -21,6 +21,10 @@ jobs:
           # Fully static: runs on any Linux distribution (glibc or musl, old or new).
           - { name: linux-x64, os: ubuntu-latest, targets: x86_64-unknown-linux-musl, zig: true }
           - { name: linux-arm64, os: ubuntu-latest, targets: aarch64-unknown-linux-musl, zig: true }
+          # Android (Termux): its loader runs only position-independent programs linked to
+          # Android's libc, so the static Linux build can't start there. Built with the NDK the
+          # Ubuntu runners include.
+          - { name: android-arm64, os: ubuntu-latest, targets: aarch64-linux-android, ndk: true }
           # Both macOS binaries come off one Apple-silicon runner — it cross-compiles the Intel one
           # with Apple's own clang — so a release needs a single scarce macos-latest runner, not two
           # competing for the same constrained pool.
@@ -47,7 +51,12 @@ jobs:
           mkdir -p dist
           for target in ${{ matrix.targets }}; do
             rustup target add "$target"
-            if [ "${{ matrix.zig }}" = "true" ]; then
+            if [ "${{ matrix.ndk }}" = "true" ]; then
+              tc="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+              export CC_aarch64_linux_android="$tc/aarch64-linux-android24-clang" AR_aarch64_linux_android="$tc/llvm-ar"
+              export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$tc/aarch64-linux-android24-clang"
+              cargo build --locked --profile dist --target "$target"
+            elif [ "${{ matrix.zig }}" = "true" ]; then
               cargo zigbuild --locked --profile dist --target "$target"
             else
               cargo build --locked --profile dist --target "$target"
@@ -55,6 +64,7 @@ jobs:
             case "$target" in
               x86_64-unknown-linux-musl)  arch=linux-x64 ;;
               aarch64-unknown-linux-musl) arch=linux-arm64 ;;
+              aarch64-linux-android)      arch=android-arm64 ;;
               aarch64-apple-darwin)       arch=macos-arm64 ;;
               x86_64-apple-darwin)        arch=macos-x64 ;;
               x86_64-pc-windows-msvc)     arch=windows-x64 ;;
@@ -65,11 +75,15 @@ jobs:
             bin="target/${target}/dist/rp"
             if [ "${{ runner.os }}" = "Windows" ]; then bin="$bin.exe"; fi
             # Linux builds must be fully static (no glibc version requirement): shared hosts run old ones.
-            case "$target" in *linux*)
+            case "$target" in *linux-musl*)
               if ! file "$bin" | grep -q "statically linked\|static-pie linked" || strings "$bin" | grep -q "GLIBC_[0-9]"; then
                 echo "::error::$target build isn't fully static"; file "$bin"; exit 1
               fi ;;
             esac
+            # Android: only Android's own system libraries, so it runs in Termux as is.
+            if [ "$target" = "aarch64-linux-android" ] && readelf -d "$bin" | grep NEEDED | grep -vq "libc.so\|libm.so\|libdl.so"; then
+              echo "::error::android build needs libraries Termux may not have"; readelf -d "$bin" | grep NEEDED; exit 1
+            fi
             cp "$bin" README.md HOSTING.md "$out/"
             # The Node.js app's files (the same for every architecture): written once, made into
             # the downloadable Node.js apps in the release job.

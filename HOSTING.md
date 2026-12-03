@@ -22,7 +22,7 @@ server to run a site: SQLite is built in.
 4. [Host it on a server](#4-host-it-on-a-server) (Linux with systemd, HTTPS with Caddy or nginx)
 5. [Docker and container platforms](#5-docker-and-container-platforms): Render, Railway, Fly.io, DigitalOcean, Cloudflare, AWS
 6. [Shared hosting](#6-shared-hosting-cgi-and-fastcgi) (Hostinger, cPanel…): FastCGI and CGI, cron jobs, what works and what doesn't
-7. [Windows and macOS servers](#7-windows-and-macos-servers)
+7. [Windows, macOS and Android](#7-windows-macos-and-android)
 8. [After setup](#8-after-setup): moving from WordPress, email, site address, AI agents, logs, optional programs
 9. [Updates](#9-updates): from the admin or `rp update`, without downtime
 10. [Backups](#10-backups)
@@ -53,6 +53,7 @@ installs into `~/.local/bin`; use that path in `rp cgi-setup`.
 |--------|------|
 | Linux, Intel/AMD (any distribution, including Alpine and older ones) | `rustpress-…-linux-x64.tar.gz` |
 | Linux, ARM (Raspberry Pi 4/5, AWS Graviton, Ampere) | `rustpress-…-linux-arm64.tar.gz` |
+| Android phones and tablets (Termux) | `rustpress-…-android-arm64.tar.gz` |
 | macOS, Apple Silicon (M1 and later) | `rustpress-…-macos-arm64.tar.gz` |
 | macOS, Intel | `rustpress-…-macos-x64.tar.gz` |
 | Windows 10/11, Windows Server | `rustpress-…-windows-x64.zip` |
@@ -503,7 +504,7 @@ agents build and test themes and plugins, then move the result:
   media).
 * **Everything:** `rp backup` makes one zip of every theme and plugin.
 
-## 7. Windows and macOS servers
+## 7. Windows, macOS and Android
 
 Updates work the same on both: **Dashboard › Updates** or `rp update`. macOS switches over without
 downtime like Linux; on Windows the new version is installed and takes effect when the service
@@ -531,6 +532,19 @@ and load it with `launchctl load ~/Library/LaunchAgents/com.rustpress.mysite.pli
   <key>KeepAlive</key><true/>
 </dict></plist>
 ```
+
+**Android (Termux):** use the `android-arm64` download. The Linux ARM build stops with
+`unexpected e_type: 2`, because Android only starts programs built for its own system.
+```sh
+tar xzf rustpress-<version>-android-arm64.tar.gz
+mv rustpress-*-android-arm64/rp $PREFIX/bin/ && chmod +x $PREFIX/bin/rp
+rp serve --root ~/mysite --listen 127.0.0.1:8080
+```
+Open `http://127.0.0.1:8080` on the phone. Good for trying RustPress and working offline. Limits:
+plugins that run as programs (PHP, Python, Node) are refused, because RustPress has no sandbox
+for them on Android (allow them under Tools › Site Health only for code you trust); JavaScript and
+WebAssembly plugins work. Android may stop Termux in the
+background: `termux-wake-lock` keeps it running.
 
 ## 8. After setup
 

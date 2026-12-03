@@ -4,6 +4,8 @@
 
 **Security fixes from a boundary audit.** Agents: test calls can't reach core or other plugins' routes through `?rest_route=` or look-alike names; images agents make stay out of the public media list until a published post uses them. MCP: read-only and draft connections no longer run outside services' tools; a server that changes a tool's inputs gets it back as "ask". Approvals: a change is refused if what it edits changed since it was proposed; publishing shows the content; invisible and direction-changing characters are marked in diffs and flagged by checks; approving needs the capability for that change; visitors can no longer trigger an automatic rollback.
 
+**Android (Termux).** A new `android-arm64` download runs on phones and tablets in Termux. The Linux ARM build stopped there with `unexpected e_type: 2`.
+
 **Security fix: update soon.** The password form of protected posts could be misused to
 create signatures the site trusts elsewhere. Signatures are now separated by purpose. Visitors
 re-enter post passwords once.
