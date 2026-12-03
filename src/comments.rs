@@ -58,6 +58,9 @@ pub struct CommentQuery {
     pub limit: i64,
     pub offset: i64,
     pub order: String,
+    /// Only comments on published posts without a password, and search not by email: what a
+    /// visitor may see (lists, counts and searches alike).
+    pub public_only: bool,
 }
 
 pub struct NewComment {
@@ -100,10 +103,18 @@ impl App {
             wh.push("comment_parent=?".into());
             args.push(Val::Int(p));
         }
+        if q.public_only {
+            wh.push(format!("comment_post_ID IN (SELECT ID FROM {} WHERE post_status='publish' AND post_password='')", self.db.t("posts")));
+        }
         if let Some(s) = q.search.as_ref().filter(|s| !s.is_empty()) {
-            wh.push("(LOWER(comment_content) LIKE ? OR LOWER(comment_author) LIKE ? OR LOWER(comment_author_email) LIKE ?)".into());
-            let like = format!("%{}%", s.to_lowercase());
-            args.extend([Val::Text(like.clone()), Val::Text(like.clone()), Val::Text(like)]);
+            let like = format!("%{}%", s.to_lowercase().replace('!', "!!").replace('%', "!%").replace('_', "!_"));
+            if q.public_only {
+                wh.push("(LOWER(comment_content) LIKE ? ESCAPE '!' OR LOWER(comment_author) LIKE ? ESCAPE '!')".into());
+                args.extend([Val::Text(like.clone()), Val::Text(like)]);
+            } else {
+                wh.push("(LOWER(comment_content) LIKE ? ESCAPE '!' OR LOWER(comment_author) LIKE ? ESCAPE '!' OR LOWER(comment_author_email) LIKE ? ESCAPE '!')".into());
+                args.extend([Val::Text(like.clone()), Val::Text(like.clone()), Val::Text(like)]);
+            }
         }
         if let Some(e) = &q.author_email {
             wh.push("comment_author_email=?".into());

@@ -121,9 +121,17 @@ fn request(app: &App, vars: &HashMap<String, String>, body: Vec<u8>) -> Req {
 }
 
 /// How much body this request may send (as in `rp serve`: more with a login or credentials).
-fn body_limit(vars: &HashMap<String, String>) -> usize {
-    let signed_in = vars.get("HTTP_AUTHORIZATION").or_else(|| vars.get("REDIRECT_HTTP_AUTHORIZATION")).is_some_and(|v| !v.is_empty()) || vars.get("HTTP_COOKIE").is_some_and(|c| c.contains(crate::auth::LOGGED_IN_COOKIE));
-    if signed_in { MAX_BODY } else { MAX_ANON_BODY }
+/// The credentials are checked, not just present, before a large body is read.
+fn body_limit(app: &App, vars: &HashMap<String, String>) -> usize {
+    let len: usize = vars.get("CONTENT_LENGTH").and_then(|l| l.trim().parse().ok()).unwrap_or(0);
+    if len <= MAX_ANON_BODY {
+        return MAX_ANON_BODY;
+    }
+    let get = |k: &str| vars.get(k).cloned().unwrap_or_default();
+    let auth = [get("HTTP_AUTHORIZATION"), get("REDIRECT_HTTP_AUTHORIZATION")].into_iter().find(|v| !v.is_empty()).unwrap_or_default();
+    let cookie = get("HTTP_COOKIE");
+    let claims = !auth.is_empty() || cookie.contains(crate::auth::LOGGED_IN_COOKIE);
+    if claims && app.credentials_valid(&cookie, &auth, &get("REMOTE_ADDR")) { MAX_BODY } else { MAX_ANON_BODY }
 }
 
 fn handle(app: &App, req: Req) -> Resp {
@@ -182,7 +190,7 @@ pub fn run_cgi(app: &AppRef) {
     crate::ai::set_app(app);
     let vars: HashMap<String, String> = std::env::vars().collect();
     let len: usize = vars.get("CONTENT_LENGTH").and_then(|l| l.trim().parse().ok()).unwrap_or(0);
-    let resp = if len > body_limit(&vars) {
+    let resp = if len > body_limit(app, &vars) {
         Resp::text(413, "Request too large")
     } else {
         let mut body = Vec::with_capacity(len);
@@ -748,7 +756,7 @@ fn serve_conn(app: &AppRef, mut c: Box<dyn Conn>, started_state: Option<SystemTi
                 if data.is_empty() {
                     p.params_done = true;
                     p.vars = parse_pairs(&p.params);
-                    p.limit = body_limit(&p.vars);
+                    p.limit = body_limit(app, &p.vars);
                     p.params = Vec::new();
                 } else if p.params.len() + data.len() <= 1 << 20 {
                     p.params.extend_from_slice(&data);

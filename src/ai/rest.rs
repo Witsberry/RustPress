@@ -26,7 +26,7 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             // Writing code and proposing installs needs a scoped connection (AI › Connections, /rp-mcp).
             let rc = crate::ai::tools::RunCtx { user: uid, agent: "mcp-http".into(), abilities, conversation: String::new() };
             let msg = Value::Object(r.params.iter().filter(|(k, _)| ["jsonrpc", "id", "method", "params"].contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect());
-            match crate::ai::mcp::handle(app, &rc, &msg) {
+            match crate::ai::connections::handle_unscoped(app, &rc, &msg) {
                 Some(resp) => ok(resp),
                 None => Ok(crate::rest::Out { status: 202, data: Value::Null, headers: vec![] }),
             }

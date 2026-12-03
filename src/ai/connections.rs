@@ -156,6 +156,27 @@ pub const CHAT_ONLY: &[&str] = &["ask_owner", "ask_agent"];
 /// Tools that change what agents remember about the owner: only the site's own agents in chat.
 pub const MEMORY_WRITE: &[&str] = &["remember", "forget"];
 
+const OUTBOUND: &[&str] = &["fetch_url", "save_media_from_url"];
+
+/// MCP for a caller outside a connection (the REST route): the same tool rules as a full-access
+/// connection (nothing chat-only, no memory writes).
+pub fn handle_unscoped(app: &App, rc: &RunCtx, msg: &Value) -> Option<Value> {
+    let full = json!({"mode": "full"});
+    if msg["method"] == "tools/call" {
+        let name = msg.pointer("/params/name").and_then(|n| n.as_str()).unwrap_or("");
+        if !tool_allowed(app, &full, name) {
+            return Some(json!({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": format!("{name} isn't available here.")}], "isError": true}}));
+        }
+    }
+    let mut resp = crate::ai::mcp::handle(app, rc, msg)?;
+    if msg["method"] == "tools/list" {
+        if let Some(t) = resp.pointer_mut("/result/tools").and_then(|t| t.as_array_mut()) {
+            t.retain(|x| tool_allowed(app, &full, x["name"].as_str().unwrap_or("")));
+        }
+    }
+    Some(resp)
+}
+
 /// Is this tool allowed for the connection (mode and allow-list)?
 fn tool_allowed(app: &App, c: &Value, name: &str) -> bool {
     let allow: Vec<&str> = c["tools"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).collect();
@@ -168,6 +189,11 @@ fn tool_allowed(app: &App, c: &Value, name: &str) -> bool {
     // Memory shapes every future chat of the owner: an outside AI app may read it only on a
     // full-access connection, and never write it.
     if MEMORY_WRITE.contains(&name) || (name == "recall" && c["mode"].as_str().unwrap_or("full") != "full") {
+        return false;
+    }
+    // Outside a chat nothing records which addresses the owner gave, so fetching any address
+    // (a way to send site data out) only on a full-access connection.
+    if OUTBOUND.contains(&name) && c["mode"].as_str().unwrap_or("full") != "full" {
         return false;
     }
     let risk = tools::risk_of(app, name).unwrap_or_else(|| "ask".into());

@@ -251,13 +251,26 @@ async fn host_only(state: State<AppRef>, info: ConnectInfo<SocketAddr>, request:
 
 async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
-    // Large bodies (uploads, imports) only for requests that carry a login or credentials;
-    // anonymous requests (comments, forms, REST reads) get a small limit.
-    let signed_in = parts.headers.get("authorization").is_some() || parts.headers.get_all("cookie").iter().any(|c| c.to_str().is_ok_and(|c| c.contains(crate::auth::LOGGED_IN_COOKIE)));
-    let limit = if signed_in { MAX_BODY } else { MAX_ANON_BODY };
-    let bytes = match axum::body::to_bytes(body, limit).await {
-        Ok(b) => b.to_vec(),
-        Err(_) => return to_axum(Resp::text(413, "Request too large")),
+    // Large bodies (uploads, imports) only for requests whose login or credentials check out
+    // (checked before reading, not just present), a few at a time; others get a small limit.
+    // Bodies must arrive in time: a client trickling bytes can't hold a connection for ever.
+    let header = |n: &str| parts.headers.get_all(n).iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join("; ");
+    let (cookie, authorization) = (header("cookie"), header("authorization"));
+    let claims = !authorization.is_empty() || cookie.contains(crate::auth::LOGGED_IN_COOKIE);
+    let length = parts.headers.get("content-length").and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
+    let wants_large = claims && length.is_none_or(|l| l > MAX_ANON_BODY) && parts.method != axum::http::Method::GET;
+    let peer_ip = addr.ip().to_canonical().to_string();
+    let large = wants_large && {
+        let a = app.clone();
+        tokio::task::spawn_blocking(move || a.credentials_valid(&cookie, &authorization, &peer_ip)).await.unwrap_or(false)
+    };
+    static LARGE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let _permit = if large { LARGE.acquire().await.ok() } else { None };
+    let (limit, wait) = if large { (MAX_BODY, std::time::Duration::from_secs(900)) } else { (MAX_ANON_BODY, std::time::Duration::from_secs(60)) };
+    let bytes: Vec<u8> = match tokio::time::timeout(wait, axum::body::to_bytes(body, limit)).await {
+        Ok(Ok(b)) => b.into(),
+        Ok(Err(_)) => return to_axum(Resp::text(413, "Request too large")),
+        Err(_) => return to_axum(Resp::text(408, "Request timeout")),
     };
     let mut headers = HashMap::new();
     for (k, v) in parts.headers.iter() {

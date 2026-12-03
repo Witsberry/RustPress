@@ -268,9 +268,14 @@ impl App {
             push("p.post_author = ?".into(), vec![Val::Int(a)], &mut wh);
         }
         if let Some(s) = q.search.as_ref().filter(|s| !s.trim().is_empty()) {
+            // The text of password-protected posts is searched only for those who may edit
+            // others' posts: otherwise search would answer "is this word in it?" to anyone.
+            let protected_ok = self.current_user_can("edit_others_posts");
             for term in s.split_whitespace() {
-                let like = format!("%{}%", term.to_lowercase());
-                push("(LOWER(p.post_title) LIKE ? OR LOWER(p.post_content) LIKE ? OR LOWER(p.post_excerpt) LIKE ?)".into(), vec![Val::Text(like.clone()), Val::Text(like.clone()), Val::Text(like)], &mut wh);
+                // `%` and `_` are literal in a search (`!` escapes them on every database).
+                let like = format!("%{}%", term.to_lowercase().replace('!', "!!").replace('%', "!%").replace('_', "!_"));
+                let body = if protected_ok { "" } else { "p.post_password = '' AND " };
+                push(format!("(LOWER(p.post_title) LIKE ? ESCAPE '!' OR ({body}(LOWER(p.post_content) LIKE ? ESCAPE '!' OR LOWER(p.post_excerpt) LIKE ? ESCAPE '!')))"), vec![Val::Text(like.clone()), Val::Text(like.clone()), Val::Text(like)], &mut wh);
             }
         }
         for group in &q.tax {

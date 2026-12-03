@@ -1942,7 +1942,6 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
             cmd = std::process::Command::new(&bin);
             cmd.current_dir(&ws)
                 .arg("-p")
-                .arg(&prompt)
                 .args(["--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--tools", if web { "WebSearch" } else { "" }])
                 // The server owner's personal Claude Code setup (CLAUDE.md, hooks, plugins, skills) stays out.
                 .args(["--setting-sources", "project", "--disable-slash-commands"])
@@ -1958,6 +1957,8 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
             if let Some(s) = conv["cli_session"].as_str().filter(|s| !s.is_empty()) {
                 cmd.arg("--resume").arg(s);
             }
+            // Last, after `--`: a message starting with `-` stays a message, never an option.
+            cmd.arg("--").arg(&prompt);
         }
     }
     // The CLI gets only what it needs to run and sign in, none of the server's settings.

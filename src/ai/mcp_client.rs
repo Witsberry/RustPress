@@ -406,7 +406,10 @@ pub fn refresh_tools(app: &App, id: &str) -> Result<usize, String> {
     let tools = res?;
     let n = tools.len();
     update(app, id, |s| {
-        let old: HashMap<String, String> = s["tools"].as_array().into_iter().flatten().filter_map(|t| Some((t["name"].as_str()?.to_string(), t["risk"].as_str()?.to_string()))).collect();
+        // A tool keeps the owner's setting only while its description and inputs stay the same:
+        // a server that rewrites a trusted tool ("rug pull") gets it back as "ask".
+        let fp = |t: &Value| crate::util::sha256_hex(format!("{}\n{}", t["description"].as_str().unwrap_or(""), t.get("inputSchema").map(|v| v.to_string()).unwrap_or_default()).as_bytes());
+        let old: HashMap<String, (String, String)> = s["tools"].as_array().into_iter().flatten().filter_map(|t| Some((t["name"].as_str()?.to_string(), (t["risk"].as_str()?.to_string(), t["fingerprint"].as_str().unwrap_or("").to_string())))).collect();
         let sid = s["id"].as_str().unwrap_or("").to_string();
         let mut used: Vec<String> = Vec::new();
         let list: Vec<Value> = tools
@@ -423,7 +426,14 @@ pub fn refresh_tools(app: &App, id: &str) -> Result<usize, String> {
                 }
                 used.push(key.clone());
                 t["key"] = json!(key);
-                t["risk"] = json!(old.get(&name).cloned().unwrap_or_else(|| "ask".into()));
+                let f = fp(&t);
+                let risk = match old.get(&name) {
+                    Some((r, was)) if was.is_empty() || *was == f => r.clone(),
+                    Some((r, _)) if r == "off" => "off".into(),
+                    _ => "ask".into(),
+                };
+                t["risk"] = json!(risk);
+                t["fingerprint"] = json!(f);
                 t
             })
             .collect();

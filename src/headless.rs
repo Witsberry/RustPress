@@ -262,7 +262,8 @@ fn deliver(app: &App, events: Vec<Value>) {
         let ts = chrono::Utc::now().timestamp().to_string();
         let sig = crate::util::hmac_hex(&hook.secret, &format!("{ts}.{body}"));
         let delivery = crate::util::random_token(16);
-        let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)).redirects(0).build();
+        // Never to this server's network or cloud metadata (as every outside request).
+        let agent = crate::util::public_http_with(10, 0);
         let mut ok = false;
         let mut last = String::new();
         for (attempt, wait) in [0u64, 10, 60].iter().enumerate() {

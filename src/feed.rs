@@ -64,7 +64,7 @@ pub fn posts_rss(app: &App, posts: &[Post], title: &str, link: &str) -> Resp {
 }
 
 pub fn comments_rss(app: &App, post: Option<&Post>) -> Resp {
-    let (comments, _) = app.query_comments(&CommentQuery { post_id: post.map(|p| p.id), status: "approve".into(), limit: app.opt_i64("posts_per_rss", 10), ..Default::default() });
+    let (comments, _) = app.query_comments(&CommentQuery { post_id: post.map(|p| p.id), status: "approve".into(), limit: app.opt_i64("posts_per_rss", 10), public_only: true, ..Default::default() });
     let mut items = String::new();
     for c in &comments {
         let Some(p) = app.get_post(c.post_id) else { continue };

@@ -631,7 +631,7 @@ pub fn add_post_data(app: &App, cards: &mut [Value], where_: &str) {
 fn sidebar(app: &App) -> Value {
     let (recent, _) = app.query_posts(&PostQuery { per_page: 5, light: true, ..Default::default() });
     let (cats, _) = app.get_terms("category", &TermQuery { hide_empty: true, ..Default::default() });
-    let (comments, _) = app.query_comments(&CommentQuery { status: "approve".into(), limit: 5, ..Default::default() });
+    let (comments, _) = app.query_comments(&CommentQuery { status: "approve".into(), limit: 5, public_only: true, ..Default::default() });
     let months: Vec<(String, i64)> = app
         .db
         .rows("SELECT substr(post_date,1,7) AS m, COUNT(*) FROM {posts} WHERE post_type='post' AND post_status='publish' GROUP BY substr(post_date,1,7) ORDER BY m DESC LIMIT 12", &[])

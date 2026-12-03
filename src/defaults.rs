@@ -235,8 +235,9 @@ fn gallery_shortcode(app: &App, a: &[Value]) -> Value {
 fn caption_shortcode(_: &App, a: &[Value]) -> Value {
     let atts = crate::shortcodes::atts(&[("caption", ""), ("width", ""), ("align", "alignnone"), ("id", "")], &a[0]);
     let content = s(&a[1]);
-    let width = atts["width"].as_str().unwrap_or("");
-    let style = if width.is_empty() { String::new() } else { format!(" style=\"width:{}px\"", esc_attr(width)) };
+    // A number only: the attribute goes into a style, where text could add other CSS.
+    let width = atts["width"].as_str().unwrap_or("").trim().parse::<u32>().ok().filter(|w| *w > 0);
+    let style = width.map(|w| format!(" style=\"width:{w}px\"")).unwrap_or_default();
     json!(format!(
         "<figure class=\"wp-caption {}\"{style}>{content}<figcaption class=\"wp-caption-text\">{}</figcaption></figure>",
         esc_attr(atts["align"].as_str().unwrap_or("")),
@@ -288,7 +289,7 @@ fn archives_block(app: &App, a: &[Value]) -> Value {
 /// core/latest-comments: "Author on Post" links.
 fn latest_comments_block(app: &App, a: &[Value]) -> Value {
     let n = a[0].get("commentsToShow").and_then(|v| v.as_i64()).unwrap_or(5);
-    let (comments, _) = app.query_comments(&crate::comments::CommentQuery { status: "approve".into(), limit: n, ..Default::default() });
+    let (comments, _) = app.query_comments(&crate::comments::CommentQuery { status: "approve".into(), limit: n, public_only: true, ..Default::default() });
     let items: String = comments
         .iter()
         .filter_map(|c| {

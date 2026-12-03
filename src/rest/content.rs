@@ -167,6 +167,10 @@ pub fn post_json(app: &App, p: &Post, edit: bool, embed: bool) -> Value {
     hooks::apply_filters(app, &format!("rest_prepare_{}", p.post_type), v, &[json!(p.id)])
 }
 
+fn q_needs_own(app: &App, status: &[String], post_type: &str) -> bool {
+    status.iter().any(|s| s != "publish" && s != "inherit") && !app.current_user_can(if post_type == "page" { "edit_others_pages" } else { "edit_others_posts" })
+}
+
 fn list_posts(app: &App, r: &RestReq, post_type: &str) -> Result {
     let (page, per) = r.page();
     let mut q = PostQuery { post_type: vec![post_type.into()], per_page: per, page, ..Default::default() };
@@ -174,9 +178,12 @@ fn list_posts(app: &App, r: &RestReq, post_type: &str) -> Result {
     if status.iter().any(|s| s != "publish" && s != "inherit") && !app.current_user_can(if post_type == "page" { "edit_pages" } else { "edit_posts" }) {
         return Err(err(if current_user_id() > 0 { 403 } else { 400 }, "rest_invalid_param", "Status is forbidden."));
     }
+    // Without edit_others_*: only their own non-public posts are queried at all, so neither the
+    // list nor its total (a search oracle) reveals others' drafts or private posts.
+    let own_only = q_needs_own(app, &status, post_type);
     q.status = status;
     q.search = r.s("search");
-    q.author = r.i("author");
+    q.author = if own_only { Some(current_user_id()) } else { r.i("author") };
     q.parent = r.i("parent");
     q.name = r.s("slug");
     q.include = r.ids("include").unwrap_or_default();

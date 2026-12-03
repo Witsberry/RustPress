@@ -69,6 +69,7 @@ fn list_comments(app: &App, r: &RestReq) -> Result {
         limit: per,
         offset: (page - 1) * per,
         order: r.s("order").unwrap_or_else(|| "desc".into()),
+        public_only: !moderator,
     };
     let (list, total) = app.query_comments(&q);
     let visible: Vec<Value> = list
@@ -84,6 +85,12 @@ fn get_comment(app: &App, r: &RestReq, id: Option<i64>) -> Result {
     let moderator = app.current_user_can("moderate_comments");
     if c.approved != "1" && !moderator {
         return Err(forbidden("Sorry, you are not allowed to read this comment."));
+    }
+    // Comments are as visible as their post: private, draft and password-protected posts' ones
+    // only for those who may read the post.
+    let post_public = app.get_post(c.post_id).is_some_and(|p| p.status == "publish" && p.password.is_empty());
+    if !moderator && !post_public && !app.current_user_can_for("edit_post", c.post_id) {
+        return Err(err(404, "rest_comment_invalid_id", "Invalid comment ID."));
     }
     ok(comment_json(app, &c, r.edit_context() && moderator))
 }
@@ -240,6 +247,15 @@ fn update_user(app: &App, r: &RestReq, id: Option<i64>) -> Result {
         let touches_account = r.s("password").is_some_and(|p| !p.is_empty()) || r.s("email").is_some() || role_param(r).is_some();
         if (crate::plugins::user_is_powerful(app, u.id) && touches_account) || role_param(r).is_some_and(|role| crate::plugins::role_is_powerful(app, &role)) {
             return Err(forbidden("A plugin needs the “site” permission to change this user's role, password or email."));
+        }
+    }
+    // Your own email or password: the current password too (as on the profile screen), so a
+    // stolen session or app token can't take the account over for good.
+    let changes_email = r.s("email").is_some_and(|e| !e.trim().eq_ignore_ascii_case(&u.email));
+    if u.id == current_user_id() && crate::app::ctx().plugin.is_none() && (changes_email || r.s("password").is_some_and(|p| !p.is_empty())) {
+        let given = r.s("current_password").unwrap_or_default();
+        if given.is_empty() || !crate::users::check_password(&given, &u.pass) {
+            return Err(err(403, "rest_user_current_password", "Changing your own email or password needs current_password."));
         }
     }
     if let Some(role) = role_param(r) {

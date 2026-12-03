@@ -64,6 +64,37 @@ impl App {
         Some((user.id, token.to_string()))
     }
 
+    /// Whether a request's login cookie or Authorization header is real (checked, not just
+    /// present): only then may it send a large body (uploads, imports). Wrong application
+    /// passwords count as failed guesses.
+    pub fn credentials_valid(&self, cookie: &str, authorization: &str, remote: &str) -> bool {
+        if !cookie.is_empty() {
+            let mut h = std::collections::HashMap::new();
+            h.insert("cookie".to_string(), cookie.to_string());
+            if self.validate_cookie(&Req::new("GET", "/", h, Vec::new(), remote)).is_some() {
+                return true;
+            }
+        }
+        let auth = authorization.trim();
+        if let Some(t) = auth.strip_prefix("Bearer ").map(str::trim) {
+            return if t.starts_with("rpat_") { crate::apptokens::verify(self, t).is_ok() } else { self.plugins.slug_for_token(self, t).is_some() };
+        }
+        if let Some(basic) = auth.strip_prefix("Basic ") {
+            use base64::Engine;
+            let decoded = base64::engine::general_purpose::STANDARD.decode(basic.trim()).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
+            let (login, pass) = decoded.split_once(':').unwrap_or(("", ""));
+            if crate::throttle::blocked("api", remote, login).is_some() {
+                return false;
+            }
+            let ok = self.check_app_password(login, pass).is_some();
+            if !ok {
+                crate::throttle::failed("api", remote, login);
+            }
+            return ok;
+        }
+        false
+    }
+
     /// wp_logout(): destroy the current session; returns a cookie that clears the browser's.
     pub fn destroy_session(&self, user_id: i64, token: &str) -> String {
         let mut sessions = self.sessions(user_id);

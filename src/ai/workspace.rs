@@ -493,8 +493,14 @@ pub fn create_project(app: &App, kind: &str, project: &str, id: Identity, from_t
     if !id.license.is_empty() {
         extra.push_str(&format!("License: {}\n", id.license));
     }
+    // Marks a project an agent started here (not a copy of something installed): call_route may
+    // write to its API. Hidden, so agents can't make or copy it, and it never ships.
+    let built_here = installed(app, project).is_none();
     let scope_note = if id.scope == "reusable" { "Reusable on any site: no site-specific names, copy or IDs; everything site-specific is an option." } else { "Made for this site only." };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    if built_here {
+        let _ = std::fs::write(dir.join(BUILT_HERE), "");
+    }
     match kind {
         "theme" if from_theme.is_empty() || from_theme == "tailwind" => {
             for (rel, text) in TAILWIND_STARTER {
@@ -911,6 +917,13 @@ fn read_origin(project_dir: &Path) -> Option<Value> {
 /// Before an agent works on `project`: copy it from the installed version when the workspace
 /// doesn't have it, or bring in what changed on the installed one since (the owner editing the
 /// code, an update), and say so.
+const BUILT_HERE: &str = ".rp-built-here";
+
+/// A plugin project an agent created in this workspace (not a copy of an installed one).
+pub fn built_here(app: &App, project: &str) -> bool {
+    project_dir(app, project).is_ok_and(|d| d.join(BUILT_HERE).is_file())
+}
+
 pub fn ensure_project(app: &App, project: &str) -> Option<String> {
     let dest = project_dir(app, project).ok()?;
     if !dest.exists() {

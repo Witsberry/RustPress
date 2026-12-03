@@ -43,7 +43,7 @@ Node.js host) and the steps. We confirm within 3 working days and publish an adv
 | Signing out needs a nonce (a confirmation page otherwise) | `src/login.rs` (`logout`) |
 | The login form refuses posts from other sites (Fetch metadata, then Origin, then Referer), so no login CSRF | `src/login.rs` (`same_site`), test `login_form_refuses_other_sites` |
 | Login and lost-password answer the same, in the same time, whether or not an account exists | `src/users.rs` (`authenticate`), `src/login.rs` (`send_reset`) |
-| Changing your own email or password needs the current password | `src/admin/screens.rs` (`profile`) |
+| Changing your own email or password needs the current password, on the profile screen and over REST | `src/admin/screens.rs` (`profile`), `src/rest/people.rs` (`update_user`) |
 | Application passwords only over https, or on this computer (localhost, `.localhost`, `.test`) | `src/rest/mod.rs` (`secure_enough`), test `app_passwords_only_local_without_https` |
 | App sign-in (`/rp-json/rp/v1/token`): same guessing limits as the login form; https only. Access tokens HMAC-signed, 1 hour, checked against a live session; refresh tokens 60 days, only their SHA-256 stored, replaced on every use, and a reused one ends the session (60-second grace for retries). A password change signs out every app; users see and end app sessions on their profile. Plugins can't use these routes | `src/apptokens.rs`, test `token_parts` |
 
@@ -95,7 +95,7 @@ contains where the system allows.**
 | Runtime | Contained by | Not contained |
 |---|---|---|
 | WebAssembly (Rust, JS) | No files, network or environment (WASI stubs only); 64 MB memory; a time limit per call; every host call checks the plugin's declared permissions (`src/plugins/wasm.rs`, `src/plugins/mod.rs`) | A plugin that declares no permissions may use every host call; time spent inside host calls isn't counted |
-| PHP, Python, Node.js, command | Linux 5.13+: Landlock (reads system folders, its own folder and uploads; writes only its temp and data folders; no config, other plugins or home), seccomp (no UDP, raw or unix sockets, ptrace, namespaces, mounts, io_uring, `truncate` by path, signals to the server); cleared environment; timeouts that kill the whole process group. Without Landlock and seccomp, plugin programs don't start unless the owner allows it (`src/plugins/sandbox.rs`, test `contains_files_and_sockets`) | Same user as the server, no namespaces. Outgoing TCP limited only on Linux 6.7+ (Landlock ABI 4). Hard memory and CPU limits only with delegated cgroups. PHP's `disable_functions` and `open_basedir` are not a security boundary |
+| PHP, Python, Node.js, command | Linux 5.13+: Landlock (reads system folders, its own folder and uploads; writes only its temp and data folders; no config, other plugins or home), seccomp (no UDP, raw or unix sockets, ptrace, namespaces, mounts, io_uring, `truncate` by path, signals to the server); cleared environment; timeouts that kill the whole process group. Without Landlock and seccomp, plugin programs don't start unless the owner allows it (`src/plugins/sandbox.rs`, test `contains_files_and_sockets`) | Same user as the server, no namespaces. Outgoing TCP limited only on Linux 6.7+ (Landlock ABI 4), and then by port only: the server's port on any host. Hard memory and CPU limits only with delegated cgroups. PHP's `disable_functions` and `open_basedir` are not a security boundary |
 | HTTP services | Bound to 127.0.0.1; SDK services check a per-plugin token | Any local user can connect; a custom service that skips the SDK accepts anyone |
 
 Across runtimes: plugins never reach users, user meta, options or password hashes through SQL
@@ -126,7 +126,11 @@ Known limits:
   propose something harmful; the owner's approval is the safeguard. Read diffs before approving.
 - `fetch_url` reads addresses that the owner gave or that appeared in earlier results. A page
   written by an attacker can list addresses for an agent to pick from, which leaks a little
-  information per fetch. Turn web access off for agents that handle private data.
+  information per fetch. Turn web access off for agents that handle private data. Outside AI
+  apps (connections) have no such record, so `fetch_url` and `save_media_from_url` are only on
+  full-access connections.
+- Outside MCP servers: a tool whose description or inputs change on refresh goes back to
+  "ask", whatever the owner had set.
 - Saving media from a URL or a generated image publishes the file at once. The upload rules still
   apply, but it doesn't wait for approval.
 - A content change is applied as proposed: edits a person made to that post between the proposal

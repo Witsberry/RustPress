@@ -1338,11 +1338,16 @@ fn post_meta_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) 
 /// (no local or private networks, also after redirects); 15 s and 5 MB at most.
 fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Value {
     let url = op["url"].as_str().unwrap_or("").trim();
-    let Some((scheme, rest)) = url.split_once("://") else { return json!({"error": "The address must start with https:// or http://."}) };
-    if !matches!(scheme.to_ascii_lowercase().as_str(), "https" | "http") {
+    // The host checked is the one the request goes to: parsed as the HTTP client parses it
+    // (`\` counts as `/`), and no user:password@ part that could hide the real host.
+    let Ok(parsed) = url::Url::parse(url) else { return json!({"error": "The address must start with https:// or http://."}) };
+    if !matches!(parsed.scheme(), "https" | "http") {
         return json!({"error": "Only http and https addresses."});
     }
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("").to_ascii_lowercase();
+    if url.contains('\\') || !parsed.username().is_empty() || parsed.password().is_some() {
+        return json!({"error": "Addresses with a backslash or a user name are refused; send credentials in a header."});
+    }
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     if !permissions::has(perms, "network") {
         return json!({"error": permissions::denied(slug, "network", &format!("call {host}"))});
     }
