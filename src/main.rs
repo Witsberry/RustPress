@@ -441,7 +441,8 @@ fn main() {
             let out = pos.get(1).cloned().unwrap_or_else(|| "export.xml".into());
             let admin = rest::plugin_acting_user(&app);
             app::set_current_user(admin);
-            std::fs::write(&out, wxr::export(&app, &flag(&args, "--content").unwrap_or_else(|| "all".into()))).unwrap_or_else(|e| fail(&e.to_string()));
+            // Holds drafts, private posts, emails and addresses: readable by this account only.
+            config::write_private(std::path::Path::new(&out), wxr::export(&app, &flag(&args, "--content").unwrap_or_else(|| "all".into())).as_bytes()).unwrap_or_else(|e| fail(&e.to_string()));
             println!("Exported content to {out}");
         }
         "media" => match pos.get(1).map(|s| s.as_str()) {
@@ -468,7 +469,7 @@ fn main() {
                 let src = if p.dir == pdir { pdir.join(format!("{}.php", p.slug)) } else { p.dir.clone() };
                 items.push((format!("plugins/{}", p.slug), src));
             }
-            match archive::pack(&items).and_then(|d| std::fs::write(&out, d).map_err(|e| e.to_string())) {
+            match archive::pack(&items).and_then(|d| config::write_private(std::path::Path::new(&out), &d).map_err(|e| e.to_string())) {
                 Ok(()) => println!("Backed up {} themes and plugins to {out}", items.len()),
                 Err(e) => fail(&e),
             }
@@ -601,17 +602,34 @@ fn main() {
             _ => fail("usage: rp option get NAME | set NAME VALUE"),
         },
         "user" => match (pos.get(1).map(|s| s.as_str()), pos.get(2), pos.get(3), pos.get(4)) {
-            (Some("create"), Some(login), Some(email), Some(pass)) => match app.insert_user(login, email, pass, pos.get(5).map(|s| s.as_str()).unwrap_or("subscriber"), "") {
-                Ok(id) => println!("Created user #{id}."),
-                Err(e) => fail(&e),
-            },
+            // Passwords from standard input (`-`) or RP_USER_PASSWORD: arguments show in the process list.
+            (Some("create"), Some(login), Some(email), Some(pass)) => {
+                let pass = cli_password(pass, "RP_USER_PASSWORD");
+                if let Some(e) = password::problem(&pass, &[login, email]) {
+                    fail(&e);
+                }
+                match app.insert_user(login, email, &pass, pos.get(5).map(|s| s.as_str()).unwrap_or("subscriber"), "") {
+                    Ok(id) => println!("Created user #{id}."),
+                    Err(e) => fail(&e),
+                }
+            }
+            // A new password without email (mail set to "log only" no longer logs reset links).
+            (Some("password"), Some(login), Some(pass), _) => {
+                let u = app.get_user_by("login", login).unwrap_or_else(|| fail(&format!("no user “{login}”")));
+                let pass = cli_password(pass, "RP_USER_PASSWORD");
+                if let Some(e) = password::problem(&pass, &[&u.login, &u.email]) {
+                    fail(&e);
+                }
+                app.set_password(u.id, &pass);
+                println!("Password changed for {login}; their other sessions were signed out.");
+            }
             (Some("app-password"), Some(login), Some(name), _) => {
                 let u = app.get_user_by("login", login).unwrap_or_else(|| fail(&format!("no user “{login}”")));
                 let (_, pw) = app.create_app_password(u.id, name);
                 println!("Application password “{name}” for {login}: {pw}");
                 println!("Shown once. Use it with HTTP Basic auth ({login}:{pw}); revoke it under Users › Profile.");
             }
-            _ => fail("usage: rp user create LOGIN EMAIL PASSWORD [ROLE] | app-password LOGIN NAME"),
+            _ => fail("usage: rp user create LOGIN EMAIL - [ROLE] | password LOGIN - | app-password LOGIN NAME   (- reads the password from standard input, env reads RP_USER_PASSWORD)"),
         },
         other => fail(&format!("unknown command “{other}”; try `rp help`")),
     }
@@ -621,4 +639,18 @@ fn main() {
 fn fail(msg: &str) -> ! {
     eprintln!("Error: {msg}");
     std::process::exit(1);
+}
+
+/// A password given on the command line as `-` (read one line from standard input) or as the
+/// environment variable when the argument is `env`; anything else is taken as given (old scripts).
+fn cli_password(arg: &str, env_name: &str) -> String {
+    match arg {
+        "-" => {
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            line.trim_end_matches(['\r', '\n']).to_string()
+        }
+        "env" => std::env::var(env_name).unwrap_or_else(|_| fail(&format!("{env_name} isn't set"))),
+        p => p.to_string(),
+    }
 }

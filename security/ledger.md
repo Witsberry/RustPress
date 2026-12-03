@@ -1,6 +1,13 @@
 # Findings ledger
 One line per fixed finding: date · boundary or class · what · fix commit · regression test. Newest first. Check these still hold when touching the area.
 
+- 2026-12 · secrets · mail "log only" (the default) wrote password-reset links to the log; read_logs (agents, read-only MCP) gave admin takeover (high) · this commit · body never logged, one-time keys masked by `redact`; tests `masks_secrets`
+- 2026-12 · logging · control characters (terminal escapes) reached the log and stderr; browser reports could claim `browser:admin`; per full IPv6 address; no daily cap · this commit · `logs::clean`, admin from the session, /64, 50 parts a day, files 0600; test `no_control_characters_in_the_log`
+- 2026-12 · auth · reset-key checks (a password hash each) unlimited; unknown accounts answered faster on lost-password · this commit · `resetkey` throttle, same hashing for unknown accounts
+- 2026-12 · auth · app-password form checked the current password without limit · this commit · counted with sign-ins
+- 2026-12 · 09 · shared-cache throttle wrote a file on every check (inode exhaustion on shared hosting); memcached never lowered counters · this commit · reads write nothing, memcached `decr`; test `file_counters_are_shared_and_reads_write_nothing`
+- 2026-12 · errors · a theme's style.css with a multibyte letter across byte 4096 crashed every page (also check.rs at 8192) · this commit · character-boundary cuts; test `header_cut_at_a_character_boundary`
+- 2026-12 · cli · `rp user create` password in argv and unchecked; export-content and backup files followed the umask · this commit · `-`/`env`, strength check, `rp user password`, `write_private`
 - 2026-12 · 03/06 · Tailwind: `@import "tailwindcss/<any file>"` resolved through a theme's own node_modules ran agent JS before approval (critical; bypass of the earlier fix) · this commit · only Tailwind's own stylesheets importable, any node_modules refuses the build; test `checks_css_in_skipped_folders`
 - 2026-12 · 03 · Tailwind sandbox: a failed or "bwrap:"-printing run was re-run unsandboxed (code inside could force it) · this commit · bubblewrap probed once with `true`, never a re-run
 - 2026-12 · 07 · $wpdb: USING/NATURAL inside a parenthesized join, and Postgres column aliases on a joined table, read secret columns · this commit · checked on every nested join, no alias on one; secret column names refused in plugin tables; cases in `guard_refuses_what_isnt_listed`

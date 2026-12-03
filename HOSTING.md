@@ -535,13 +535,16 @@ and load it with `launchctl load ~/Library/LaunchAgents/com.rustpress.mysite.pli
 </dict></plist>
 ```
 
-**Android (Termux):** use the `android-arm64` download. The Linux ARM build stops with
-`unexpected e_type: 2`, because Android only starts programs built for its own system.
+**Android (Termux):** the install script picks the `android-arm64` build by itself and puts `rp`
+in `$PREFIX/bin` (from 0.1.19). The Linux ARM build stops with `unexpected e_type: 2`, because
+Android only starts programs built for its own system. `rp update` keeps to the Android build.
 ```sh
-tar xzf rustpress-<version>-android-arm64.tar.gz
-mv rustpress-*-android-arm64/rp $PREFIX/bin/ && chmod +x $PREFIX/bin/rp
+pkg install curl
+curl -fsSL https://raw.githubusercontent.com/Witsberry/RustPress/main/install.sh | sh
 rp serve --root ~/mysite --listen 127.0.0.1:8080
 ```
+By hand: download `rustpress-<version>-android-arm64.tar.gz`, `tar xzf` it, and move `rp` into
+`$PREFIX/bin`.
 Open `http://127.0.0.1:8080` on the phone. Good for trying RustPress and working offline. Limits:
 plugins that run as programs (PHP, Python, Node) are refused, because RustPress has no sandbox
 for them on Android (allow them under Tools › Site Health only for code you trust); JavaScript and
@@ -581,6 +584,10 @@ converts WordPress theme zips.
 Password resets, comment notices and plugin mail go out in the background. Set up sending under
 **Settings › Email**: SMTP (your email provider, or a service such as Postmark, Mailgun, Amazon SES
 or Resend) or the server's `sendmail`. Use *Send test email* to check it.
+
+Until then, email is set to *log only*: the log shows who an email was for and its subject, never
+its text (that would put password-reset links where agents and the host's error log can read them).
+Locked out with no email set up: `rp user password LOGIN -`.
 
 ### Site address
 
@@ -806,8 +813,11 @@ PostgreSQL database with different `table_prefix` values.
 
 * Serve the site over HTTPS (Caddy or certbot) and keep RustPress on `127.0.0.1`.
 * Run it as its own user (`rustpress`), never as root.
-* Protect the config: `chmod 600 /srv/mysite/rp-config.toml` (it holds the secret key and
-  database password).
+* RustPress keeps its secrets to its own account: `rp-config.toml`, the SQLite database and
+  backups are created readable by the owner only (600), and `rp-content/logs`, `ai`,
+  `ai-workspace` and `cache` folders likewise (700); it resets these on start. If your web server
+  reads the site's files through a shared group instead of running RustPress as the site's own
+  user, run RustPress as that user (suEXEC, PHP-FPM pool user, the Node.js app's account).
 * On production, consider `disallow_file_edit = true` (no code editing from the admin) and, once
   the site is set up, `disallow_file_mods = true` (no installing plugins, themes or updates from
   the admin; `rp update` still works).
@@ -882,7 +892,8 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 | `rp version` | print the version |
 | `rp update [--check] [--now]` | check for, or install, the latest release, and switch every site to it (`--now`: restart supervisor/systemd sites at once) |
 | `rp option get NAME` / `rp option set NAME VALUE` | read or change a setting |
-| `rp user create LOGIN EMAIL PASSWORD [ROLE]` | add a user |
+| `rp user create LOGIN EMAIL - [ROLE]` | add a user (password from standard input; `env` reads `RP_USER_PASSWORD`) |
+| `rp user password LOGIN -` | set a user's password (forgotten admin password) |
 | `rp plugin list \| activate \| deactivate \| export \| install FILE.zip` | plugins |
 | `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | themes |
 | `rp backup [FILE]` | zip every theme and plugin |
@@ -921,7 +932,7 @@ The running server's process ID is in `rp.pid` in the site folder.
 | a plugin shows *Restarted N times for using too much memory* | it probably leaks memory. Ask the QA Tester agent to review it, or deactivate it. Plugin programs are also capped (PHP 128 MB per process, Node 256 MB heap, WebAssembly 64 MB per call) |
 | an update went wrong | go back to `rp.previous` (see [Updates](#9-updates)) |
 | an AI chat says *Stopped: the server restarted* | the server was stopped during a run (updates wait for runs, a hard stop doesn't); send a message to continue |
-| forgot the admin password | `rp user create newadmin you@example.com 'new-password' administrator --root /srv/mysite`, log in, and reset the old account |
+| forgot the admin password | `rp user password admin - --root /srv/mysite`, then type the new password |
 
 Start with **Tools › Logs** (or `rp-content/logs/`). The same lines go to standard error:
 `journalctl -u rustpress` under systemd, `docker logs mysite` in Docker.

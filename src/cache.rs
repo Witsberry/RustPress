@@ -636,7 +636,10 @@ impl Cache {
         if let Some(d) = &self.files {
             let _lock = FileLock::new(&d.join(".lock"));
             let cur = file_get(d, &k).and_then(|v| String::from_utf8(v).ok()).and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0) + by;
-            file_set(d, &k, cur.to_string().as_bytes(), ttl);
+            // Reading (by 0) writes nothing: checks must not leave a file each (inodes on shared hosting).
+            if by != 0 {
+                file_set(d, &k, cur.to_string().as_bytes(), ttl);
+            }
             return Some(cur);
         }
         let Some(r) = self.remote() else {
@@ -673,6 +676,12 @@ impl Cache {
             }
             _ => {
                 let key = mc_key(&k);
+                // memcached counters can't go below 0: lowering one is `decr` (which stops at 0).
+                if by < 0 {
+                    mc_send(c, &format!("decr {key} {}", by.unsigned_abs()), None)?;
+                    let l = read_line(c)?;
+                    return Ok(if l == "NOT_FOUND" { 0 } else { l.parse().map_err(|_| l)? });
+                }
                 mc_send(c, &format!("incr {key} {}", by.max(0)), None)?;
                 let l = read_line(c)?;
                 if l == "NOT_FOUND" {
@@ -946,6 +955,26 @@ mod tests {
         assert!(super::parse("").unwrap().is_none());
         assert!(super::parse("ftp://x").is_err());
         assert!(super::parse("memcached://u:p@x").is_err());
+    }
+
+    #[test]
+    fn file_counters_are_shared_and_reads_write_nothing() {
+        use std::sync::atomic::AtomicI64;
+        let dir = std::env::temp_dir().join(format!("rp-ctr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Two processes under CGI: two Cache values over one folder.
+        let mk = || super::Cache { remote: None, files: Some(dir.clone()), prefix: "rp:t:".into(), down_until: AtomicI64::new(0), last_warned: AtomicI64::new(0), memory: parking_lot::Mutex::new(super::Memory::default()) };
+        let (a, b) = (mk(), mk());
+        let files = || std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().is_ok_and(|e| !e.file_name().to_string_lossy().starts_with('.'))).count();
+        for i in 0..50 {
+            assert_eq!(a.incr_ttl(&format!("throttle:x:{i}"), 0, 60), Some(0));
+        }
+        assert_eq!(files(), 0, "a read left files behind");
+        a.incr_ttl("throttle:y", 1, 60);
+        a.incr_ttl("throttle:y", 1, 60);
+        assert_eq!(b.incr_ttl("throttle:y", 0, 60), Some(2));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -336,6 +336,8 @@ fn send_reset(app: &App, req: &Req, who: &str) -> Resp {
         }
         // The same answer whether or not the account exists.
         None => {
+            // The same hashing work too, so timing doesn't tell which accounts exist.
+            let _ = crate::users::hash_password(&util::random_token(20));
             hooks::do_action(app, "lost_password_unknown", &[json!(who)]);
         }
     }
@@ -344,6 +346,10 @@ fn send_reset(app: &App, req: &Req, who: &str) -> Resp {
 
 fn reset_password(app: &App, req: &Req) -> Resp {
     let (key, login) = (req.param("key"), req.param("login"));
+    // Each check costs a password hash: limited per address and account like sign-ins.
+    if let Some(wait) = crate::throttle::blocked("resetkey", &req.remote, &login) {
+        return page(app, "Password Reset", &format!("<div id=\"login_error\">{}</div>", util::esc_html(&crate::throttle::wait_message(wait))), 429);
+    }
     let user = app.get_user_by("login", &login);
     let valid = user.as_ref().map(|u| {
         let (ts, hash) = u.activation_key.split_once(':').unwrap_or(("0", ""));
@@ -351,6 +357,7 @@ fn reset_password(app: &App, req: &Req) -> Resp {
         fresh && !hash.is_empty() && crate::users::check_password(&key, hash)
     });
     let Some(user) = user.filter(|_| valid == Some(true)) else {
+        crate::throttle::failed("resetkey", &req.remote, &login);
         return page(app, "Password Reset", &format!("<div id=\"login_error\">Your password reset link appears to be invalid. Please request a new link below.</div>{}", nav(app, "rp")), 200);
     };
     let mut error = String::new();

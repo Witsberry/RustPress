@@ -58,6 +58,8 @@ pub fn redact(s: &str) -> String {
             (regex::Regex::new(r"(?i)([a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+@").unwrap(), "${1}***@"),
             (regex::Regex::new(r"(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]{8,}").unwrap(), "${1} ***"),
             (regex::Regex::new(r#"(?i)\b(password|passwd|pwd|secret|secret_key|api[_-]?key|token)(["']?\s*[:=]\s*["']?)[^\s"'&,;]+"#).unwrap(), "${1}${2}***"),
+            // One-time keys in links (password reset, activation, confirmation).
+            (regex::Regex::new(r"(?i)([?&](?:key|rp_key|activation_key|confirm_key|reset_key|moderation-hash)=)[^&\s#]+").unwrap(), "${1}***"),
             (regex::Regex::new(r"\b(sk-[A-Za-z0-9_-]{12,}|sk-ant-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,})").unwrap(), "***"),
         ]
     });
@@ -68,11 +70,19 @@ pub fn redact(s: &str) -> String {
     out
 }
 
+const MAX_PARTS_PER_DAY: u32 = 50;
+
+/// One line, secrets masked, no control characters (escape sequences would act on the terminal
+/// of whoever reads the log), at most 8000 characters.
+fn clean(msg: &str) -> String {
+    let msg = redact(msg.trim()).replace("\r\n", "\n").replace('\n', " ⏎ ");
+    msg.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| !c.is_control()).take(8000).collect()
+}
+
 /// Write one entry. Also printed to standard error (journalctl, docker logs).
 pub fn write(level: Level, source: &str, msg: &str) {
     let now = chrono::Utc::now();
-    let msg = redact(msg.trim()).replace("\r\n", "\n").replace('\n', " ⏎ ");
-    let msg: String = msg.chars().take(8000).collect();
+    let msg = clean(msg);
     let source: String = source.chars().filter(|c| !c.is_whitespace() && *c != '|').take(60).collect();
     let line = format!("{} {} {} | {msg}", now.format("%Y-%m-%d %H:%M:%S"), level.as_str(), if source.is_empty() { "site" } else { &source });
     eprintln!("{line}");
@@ -94,12 +104,17 @@ pub fn write(level: Level, source: &str, msg: &str) {
         part += 1;
         lines = 0;
     }
+    // A day's log is capped (a flood can't fill the disk); stderr still gets every line.
+    if part > MAX_PARTS_PER_DAY {
+        s.current = Some((d, part, lines));
+        return;
+    }
     let path = part_path(&s.dir, &d, part);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         #[cfg(unix)]
         if lines == 0 {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640));
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
         }
         let _ = writeln!(f, "{line}");
         lines += 1;
@@ -249,6 +264,14 @@ mod tests {
         let s = super::redact("db mysql://root:hunter2@localhost/x password=abc123 Authorization: Bearer abcdefghijkl key sk-ant-abcdefghijklmnop");
         assert!(!s.contains("hunter2") && !s.contains("abc123") && !s.contains("abcdefghijkl") && !s.contains("sk-ant-abcdef"), "{s}");
         assert!(s.contains("mysql://root:***@localhost"), "{s}");
+        let s = super::redact("visit https://x.test/rp-login?action=rp&key=AbC123xyz&login=admin");
+        assert!(!s.contains("AbC123xyz") && s.contains("login=admin"), "{s}");
+    }
+
+    #[test]
+    fn no_control_characters_in_the_log() {
+        let m = super::clean("boom \x1b[2J\x1b]0;pwned\x07 \r done\nnext");
+        assert!(!m.contains('\x1b') && !m.contains('\x07') && !m.contains('\r') && m.contains("done ⏎ next"), "{m:?}");
     }
 
     #[test]
@@ -286,7 +309,8 @@ fn allow_browser_report(ip: &str) -> bool {
     if now.duration_since(state.0).as_secs() >= 60 || state.1.len() > 10_000 {
         *state = (now, Default::default(), 0);
     }
-    let per_ip = state.1.entry(ip.to_string()).or_insert(0);
+    // Per network for IPv6 (one host has a whole /64).
+    let per_ip = state.1.entry(crate::throttle::net(ip)).or_insert(0);
     if *per_ip >= 20 || state.2 >= 300 {
         return false;
     }
@@ -318,7 +342,9 @@ pub fn browser(app: &crate::app::App, req: &crate::http::Req) -> crate::http::Re
     }
     let at = if file.is_empty() { String::new() } else { format!(" at {}:{}:{}", file.trim_start_matches(&site), d["l"].as_u64().unwrap_or(0), d["c"].as_u64().unwrap_or(0)) };
     let ua: String = req.header("user-agent").chars().take(120).collect();
-    let source = if d["a"].as_i64() == Some(1) { "browser:admin" } else { "browser" };
+    // "admin" from what the server knows (a signed-in administrator on an admin page), never the report.
+    let admin = page.trim_start_matches(&site).starts_with(crate::routes::ADMIN) && crate::app::current_user_id() > 0 && app.current_user_can("manage_options");
+    let source = if admin { "browser:admin" } else { "browser" };
     write(Level::Error, source, &format!("{msg}{at} on {} ({ua})", page.trim_start_matches(&site)));
     done
 }

@@ -60,7 +60,10 @@ case "$mode" in
 esac
 
 case "$(uname -s)" in
-  Linux) os=linux ;;
+  # Android (Termux) reports Linux, but needs the build linked for Android's loader.
+  Linux)
+    os=linux
+    if [ "$(uname -o 2>/dev/null)" = Android ] || [ -n "${TERMUX_VERSION:-}" ] || [ -e /system/build.prop ]; then os=android; fi ;;
   Darwin) os=macos ;;
   *) [ "$mode" = node ] && os=other || fail "this installer is for Linux and macOS; on Windows download the .zip from https://github.com/$REPO/releases" ;;
 esac
@@ -69,6 +72,7 @@ case "$(uname -m)" in
   aarch64 | arm64) arch=arm64 ;;
   *) fail "no RustPress build for $(uname -m) yet" ;;
 esac
+[ "$os" = android ] && [ "$arch" != arm64 ] && [ "$mode" != node ] && fail "on Android only 64-bit ARM phones and tablets have a RustPress build"
 
 version="${RP_VERSION:-}"
 if [ -z "$version" ]; then
@@ -144,6 +148,9 @@ chmod 755 "$tmp/$name/rp"
 
 dir="${RP_INSTALL_DIR:-}"
 sudo=""
+if [ -z "$dir" ] && [ "$os" = android ] && [ -n "${PREFIX:-}" ] && [ -w "$PREFIX/bin" ]; then
+  dir="$PREFIX/bin" # Termux: already on PATH, no root
+fi
 if [ -z "$dir" ]; then
   if [ "$(id -u)" = 0 ] || { [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; }; then
     dir=/usr/local/bin

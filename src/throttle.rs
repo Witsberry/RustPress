@@ -30,7 +30,7 @@ fn account(kind: &str, login: &str) -> String {
 }
 
 /// An IPv6 address as its /64; IPv4 as it is.
-fn net(ip: &str) -> String {
+pub fn net(ip: &str) -> String {
     match ip.parse::<std::net::Ipv6Addr>() {
         Ok(v6) if v6.to_ipv4_mapped().is_none() => {
             let s = v6.segments();

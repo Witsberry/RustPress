@@ -606,8 +606,13 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
             let name = f.str("app_password_name");
             // An application password outlives a password change: your password first, so a
             // stolen session can't turn into lasting API access.
-            let me = app.get_user(s.uid).map(|u| u.pass).unwrap_or_default();
-            if !crate::users::check_password(&f.str("app_current_pass"), &me) {
+            let me = app.get_user(s.uid).unwrap_or_default();
+            // Counted like sign-ins, so a stolen session can't guess the password here.
+            let ip = s.req.remote.clone();
+            if let Some(wait) = crate::throttle::blocked("login", &ip, &me.login) {
+                msg = notice("error", &esc_html(&crate::throttle::wait_message(wait)));
+            } else if !crate::users::check_password(&f.str("app_current_pass"), &me.pass) {
+                crate::throttle::failed("login", &ip, &me.login);
                 msg = notice("error", "<strong>Error:</strong> Enter your password to create an application password.");
             } else if !name.trim().is_empty() {
                 let (_, pw) = app.create_app_password(user_id, name.trim());

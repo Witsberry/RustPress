@@ -154,7 +154,9 @@ fn deliver(app: &App, to: &str, subject: &str, body: &str, reply_to: Option<&str
     let s = settings(app);
     let mode = s["mode"].as_str().unwrap_or("log");
     if mode == "log" {
-        app.log(&format!("email (not sent — Settings › Email is set to log only) to {to}: {subject}\n{body}"));
+        // Never the body: it can hold password-reset links and other one-time keys, and logs are
+        // read by agents and copied to the host's error log.
+        app.log(&format!("email (not sent — Settings › Email is set to log only) to {to}: {subject} ({} characters; the text isn't logged)", body.chars().count()));
         return Ok(());
     }
     let from_email = s["from_email"].as_str().filter(|e| e.contains('@')).map(String::from).unwrap_or_else(|| format!("rustpress@{}", site_host(app)));

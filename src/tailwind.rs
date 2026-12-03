@@ -25,8 +25,12 @@ static LAST_CHECK: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(||
 /// The theme's Tailwind input file, if it uses Tailwind.
 pub fn input(dir: &Path) -> Option<PathBuf> {
     let css = std::fs::read_to_string(dir.join("style.css")).ok()?;
-    let head = &css[..css.len().min(4096)];
-    let v = crate::util::header_field(head, "Tailwind")?;
+    // At a character boundary: a multibyte letter across byte 4096 would panic on every page.
+    let mut cut = css.len().min(4096);
+    while !css.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let v = crate::util::header_field(&css[..cut], "Tailwind")?;
     let rel = if v.is_empty() || v.eq_ignore_ascii_case("yes") || v.eq_ignore_ascii_case("true") { "tailwind.css".to_string() } else { v };
     // Only a .css file inside the theme (every .css file is checked before a build).
     if !rel.to_ascii_lowercase().ends_with(".css") {
@@ -382,6 +386,18 @@ mod css_tests {
         std::fs::write(dir.join("evil-pkg.css"), ".a{color:red}").unwrap();
         assert!(super::check_css(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn header_cut_at_a_character_boundary() {
+        let dir = std::env::temp_dir().join(format!("rp-tw-utf8-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut css = String::from("/*\nTheme Name: X\n");
+        css.push_str(&"a".repeat(4095 - css.len()));
+        css.push_str("é more */");
+        std::fs::write(dir.join("style.css"), css).unwrap();
+        assert!(super::input(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
