@@ -594,9 +594,10 @@ pub fn agents_screen(s: &Screen) -> Resp {
         // Antigravity CLI's own shell and file reads inside its folder may not ask first: say so
         // where it can't run in the sandbox that hides the site's files.
         let bin = providers.iter().find(|p| p.kind == kind).and_then(|p| ai::cli_program(&p.command, ai::cli_bin(kind).0)).or(found.clone());
-        let caveat = match bin {
-            Some(b) if kind == "antigravity-cli" && !crate::ai::agent::cli_confined(app, &b) => "<br><small style=\"color:var(--rp-error)\">Can't be fully confined on this server (no working bubblewrap): its own shell and file tools may run without asking and could read the site's files. Prefer Claude Code or an API key here.</small>",
-            _ => "",
+        let caveat = match bin.filter(|_| kind == "antigravity-cli").map(|b| crate::ai::agent::cli_confinement(app, &b)) {
+            Some(Ok(false)) => "<br><small style=\"color:var(--rp-error)\">Can't be fully confined on this server (no bubblewrap): its own shell and file tools may run without asking and could read the site's files. Prefer Claude Code or an API key here.</small>".to_string(),
+            Some(Err(why)) => format!("<br><small style=\"color:var(--rp-error)\">Won't start here: it can't run in its sandbox ({}). Use Claude Code or an API key, or fix that.</small>", esc_html(&why)),
+            _ => String::new(),
         };
         cli_rows.push_str(&format!("<li style=\"margin:0 0 12px\"><b>{cli_name}</b> {state}{caveat}</li>"));
     }

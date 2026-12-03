@@ -1884,10 +1884,16 @@ fn cli_home(bin: &str) -> Option<PathBuf> {
     ai::home_of(bin).or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from))
 }
 
-/// Whether Antigravity CLI at `bin` runs sandboxed here, away from the site's files (the AI
-/// settings screen says so when it can't be).
-pub fn cli_confined(app: &App, bin: &str) -> bool {
-    cli_sandbox(&app.cfg.root, &app.cfg.content_path(), cli_home(bin).as_deref(), std::path::Path::new(bin)).is_some()
+/// How Antigravity CLI at `bin` runs here (the AI settings screen says so): Ok(true) in the
+/// sandbox away from the site's files, Ok(false) unconfined because there is no bubblewrap, Err
+/// with the reason when bubblewrap is there but the CLI can't run in it (then it isn't started).
+pub fn cli_confinement(app: &App, bin: &str) -> Result<bool, String> {
+    cli_sandbox(&app.cfg.root, &app.cfg.content_path(), cli_home(bin).as_deref(), std::path::Path::new(bin)).map(|b| b.is_some())
+}
+
+/// The error a run gets when Antigravity CLI can't start in its sandbox.
+fn sandbox_refusal(why: &str) -> String {
+    format!("Antigravity can't start in its sandbox: {why}. Use Claude Code or an API key, or fix that (AI › Agents shows the state).")
 }
 
 /// Where bubblewrap may live. Never found through PATH (a folder on it, such as ~/.local/bin,
@@ -1912,7 +1918,7 @@ pub fn trusted_program(p: &std::path::Path) -> bool {
         }
         p.ancestors().chain(real.ancestors()).filter(|a| !a.as_os_str().is_empty()).all(|a| match std::fs::symlink_metadata(a) {
             Ok(m) if m.file_type().is_symlink() => m.uid() == 0,
-            Ok(m) => m.uid() == 0 && m.mode() & 0o022 == 0,
+            Ok(m) => root_only(a, m.uid(), m.mode(), || group_name(m.gid())),
             Err(_) => false,
         })
     }
@@ -1923,6 +1929,27 @@ pub fn trusted_program(p: &std::path::Path) -> bool {
     }
 }
 
+#[cfg(unix)]
+/// A file or folder on a trusted program's way: root's and not writable by group or others. One
+/// exception, NixOS's /nix/store itself: root's, sticky (only an entry's owner can replace it,
+/// and every entry is root's), writable by the build group `nixbld` only, never by others.
+fn root_only(p: &std::path::Path, uid: u32, mode: u32, group: impl FnOnce() -> Option<String>) -> bool {
+    if uid != 0 {
+        return false;
+    }
+    if mode & 0o022 == 0 {
+        return true;
+    }
+    p == std::path::Path::new("/nix/store") && mode & 0o1000 != 0 && mode & 0o002 == 0 && group().as_deref() == Some("nixbld")
+}
+
+/// A group's name, from /etc/group.
+#[cfg(unix)]
+fn group_name(gid: u32) -> Option<String> {
+    let text = std::fs::read_to_string("/etc/group").ok()?;
+    text.lines().map(|l| l.split(':').collect::<Vec<_>>()).find(|f| f.len() > 2 && f[2].parse() == Ok(gid)).map(|f| f[0].to_string())
+}
+
 /// Folders the sandbox mounts from the system (`system_mounts`). A site folder that is one of
 /// them or holds one can't be hidden, so such a site gets no sandbox.
 const SYSTEM_DIRS: &[&str] = &["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc", "/tmp", "/run", "/var", "/dev", "/proc"];
@@ -1930,34 +1957,55 @@ const SYSTEM_DIRS: &[&str] = &["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib3
 /// (/tmp, /run and /var are empty there, so a program in one is mounted like any other.)
 const BOUND_SYSTEM_DIRS: &[&str] = &["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32"];
 
-/// bubblewrap, when a command-line agent can run in a sandbox that hides the site's folder: Linux,
-/// bubblewrap installed and allowed by the host, neither the CLI, its interpreter nor its home
-/// folder (where it keeps its sign-in) inside the site's folder, the site not a system folder,
-/// and the CLI itself starting in the sandbox (`--version`; checked once per CLI).
-fn cli_sandbox(root: &std::path::Path, content: &std::path::Path, home: Option<&std::path::Path>, bin: &std::path::Path) -> Option<String> {
+/// How a command-line agent runs: Ok(Some(bubblewrap)) in a sandbox that hides the site's folder;
+/// Ok(None) unconfined, only where there is no bubblewrap at all (not Linux, or none installed in a
+/// system folder); Err(reason) when there is bubblewrap but the sandbox can't be built or the CLI
+/// doesn't start in it, and then the CLI isn't run (never a quiet fall back to running it bare).
+fn cli_sandbox(root: &std::path::Path, content: &std::path::Path, home: Option<&std::path::Path>, bin: &std::path::Path) -> Result<Option<String>, String> {
     if !cfg!(target_os = "linux") {
-        return None;
+        return Ok(None);
     }
+    cli_sandbox_with(system_bwrap(), root, content, home, bin)
+}
+
+/// `cli_sandbox` with a given bubblewrap. The sandbox needs neither the CLI, its interpreter nor
+/// its home folder (where it keeps its sign-in) inside the site's folder, the site not a system
+/// folder, and the CLI itself starting in it (`--version`). A start is remembered; a failed or
+/// timed-out one for a minute only, so a fixed install is picked up.
+fn cli_sandbox_with(bwrap: Option<String>, root: &std::path::Path, content: &std::path::Path, home: Option<&std::path::Path>, bin: &std::path::Path) -> Result<Option<String>, String> {
+    let Some(bwrap) = bwrap else { return Ok(None) };
     let (rootr, contentr, binr) = (canon(root), canon(content), canon(bin));
     let inside = |p: &std::path::Path| p.starts_with(&rootr) || p.starts_with(&contentr);
-    if inside(&binr) || home.is_some_and(|h| inside(&canon(h))) || interpreter_dir(bin, &hidden_dirs(root, content, home)).is_some_and(|d| inside(&d)) {
-        return None;
+    if inside(&binr) || home.is_some_and(|h| inside(&canon(h))) || interpreter_mounts(bin, &hidden_dirs(root, content, home)).iter().any(|d| inside(&canon(d))) {
+        return Err("the CLI, its interpreter or its home folder is inside the site's folder, which the sandbox hides".into());
     }
     if SYSTEM_DIRS.iter().any(|d| std::path::Path::new(d).starts_with(&rootr) || std::path::Path::new(d).starts_with(&contentr)) {
-        return None;
+        return Err("the site's folder is a system folder (or holds one), which the sandbox can't hide".into());
     }
-    let bwrap = system_bwrap()?;
-    static WORKS: LazyLock<Mutex<HashMap<(PathBuf, Option<PathBuf>), bool>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-    let key = (binr.clone(), home.map(canon));
-    if let Some(ok) = WORKS.lock().get(&key) {
-        return ok.then_some(bwrap);
+    type Key = (String, PathBuf, Option<PathBuf>);
+    static WORKS: LazyLock<Mutex<HashMap<Key, (bool, std::time::Instant)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let key = (bwrap.clone(), binr.clone(), home.map(canon));
+    let failed = || format!("`{} --version` failed or took over 20 seconds in it", bin.display());
+    match probe_cached(WORKS.lock().get(&key), std::time::Instant::now()) {
+        Some(true) => return Ok(Some(bwrap)),
+        Some(false) => return Err(failed()),
+        None => {}
     }
     let mut probe: Vec<std::ffi::OsString> = vec!["--die-with-parent".into(), "--new-session".into(), "--unshare-pid".into()];
     probe.extend(cli_mounts(root, content, home, bin));
     probe.extend(["--chdir".into(), "/tmp".into(), bin.as_os_str().to_os_string(), "--version".into()]);
     let ok = run_with_timeout(std::process::Command::new(&bwrap).args(probe).env_clear().env("PATH", ai::cli_path(&bin.to_string_lossy())).env("HOME", home.map(|h| h.as_os_str().to_os_string()).unwrap_or_default()), std::time::Duration::from_secs(20));
-    WORKS.lock().insert(key, ok);
-    ok.then_some(bwrap)
+    WORKS.lock().insert(key, (ok, std::time::Instant::now()));
+    if ok { Ok(Some(bwrap)) } else { Err(failed()) }
+}
+
+/// A remembered probe: a start for good, a failure for 60 seconds.
+fn probe_cached(entry: Option<&(bool, std::time::Instant)>, now: std::time::Instant) -> Option<bool> {
+    match entry {
+        Some((true, _)) => Some(true),
+        Some((false, at)) if now.saturating_duration_since(*at) < std::time::Duration::from_secs(60) => Some(false),
+        _ => None,
+    }
 }
 
 /// Run to the end or kill after `limit`; whether it succeeded.
@@ -2012,22 +2060,49 @@ fn shebang(text: &str) -> Option<(String, bool)> {
     Some((first.to_string(), false))
 }
 
-/// The folder a script CLI's interpreter is installed in (an nvm or Node.js prefix such as
-/// ~/.nvm/versions/node/v22), when it isn't a system one; mounted read-only so the CLI starts.
-fn interpreter_dir(bin: &std::path::Path, hidden: &[PathBuf]) -> Option<PathBuf> {
+/// What a script CLI's interpreter needs, read-only, when it isn't a system one: the interpreter
+/// (as named on PATH or the `#!` line) and its prefix's lib folder (an nvm or Node.js prefix
+/// such as ~/.nvm/versions/node/v22). Not the whole prefix: etc/npmrc can hold registry tokens;
+/// lib/node_modules (other global packages) is covered in `cli_mounts`.
+fn interpreter_mounts(bin: &std::path::Path, hidden: &[PathBuf]) -> Vec<PathBuf> {
     use std::io::Read;
     let mut head = [0u8; 256];
-    let n = std::fs::File::open(canon(bin)).and_then(|mut f| f.read(&mut head)).ok()?;
-    let (prog, env) = shebang(&String::from_utf8_lossy(&head[..n]))?;
-    let path = if env { PathBuf::from(ai::which(&prog)?) } else { PathBuf::from(prog) };
+    let Ok(n) = std::fs::File::open(canon(bin)).and_then(|mut f| f.read(&mut head)) else { return vec![] };
+    let Some((prog, env)) = shebang(&String::from_utf8_lossy(&head[..n])) else { return vec![] };
+    let path = if env {
+        match ai::which(&prog) {
+            Some(p) => PathBuf::from(p),
+            None => return vec![],
+        }
+    } else {
+        PathBuf::from(prog)
+    };
     let real = canon(&path);
     if BOUND_SYSTEM_DIRS.iter().any(|d| real.starts_with(d)) {
-        return None;
+        return vec![];
     }
-    let dir = real.parent()?;
-    let prefix = if dir.file_name().is_some_and(|n| n == "bin") { dir.parent()? } else { dir };
-    // Never a folder that holds the home, the site or a system folder: then the program alone.
-    Some(if covers(prefix, hidden) { real } else { prefix.to_path_buf() })
+    let mut out = vec![path];
+    if let Some(lib) = interpreter_lib(&real).filter(|l| l.is_dir() && !covers(l, hidden)) {
+        out.push(lib);
+    }
+    out
+}
+
+/// <prefix>/lib for an interpreter at <prefix>/bin/<name>; none for a prefix of fewer than two
+/// parts (/opt/bin/node: /opt/lib could be anything's).
+fn interpreter_lib(real: &std::path::Path) -> Option<PathBuf> {
+    let dir = real.parent().filter(|d| d.file_name().is_some_and(|n| n == "bin"))?;
+    let prefix = dir.parent()?;
+    let parts = prefix.components().filter(|c| matches!(c, std::path::Component::Normal(_))).count();
+    (parts >= 2).then(|| prefix.join("lib"))
+}
+
+/// The npm package folder a CLI file lives in (…/node_modules/<name> or …/node_modules/@scope/<name>).
+fn package_dir(real: &std::path::Path) -> Option<PathBuf> {
+    let parts: Vec<_> = real.components().collect();
+    let i = parts.iter().rposition(|c| c.as_os_str() == "node_modules")?;
+    let end = if parts.get(i + 1)?.as_os_str().to_string_lossy().starts_with('@') { i + 2 } else { i + 1 };
+    (end + 1 < parts.len()).then(|| parts[..=end].iter().collect())
 }
 
 /// Whether mounting folder `d` would show what the sandbox hides or empties: one of `hidden`
@@ -2099,13 +2174,18 @@ fn cli_mounts(root: &std::path::Path, content: &std::path::Path, home: Option<&s
             mount("--bind-try", &h.join(d), &mut a);
         }
     }
-    if let Some(d) = interpreter_dir(bin, &hidden) {
-        mount("--ro-bind", &d, &mut a);
+    for d in interpreter_mounts(bin, &hidden) {
+        mount("--ro-bind-try", &d, &mut a);
+        // Other global packages stay hidden; the CLI's own package is mounted below.
+        if d.join("node_modules").is_dir() {
+            a.extend(["--tmpfs".into(), canon(&d.join("node_modules")).into_os_string()]);
+        }
     }
-    // The CLI: its folder when that holds only it (an install folder), else the file alone.
+    // The CLI: its npm package when it is one, else its folder when that holds only it (an
+    // install folder), else the file alone.
     let real_bin = canon(bin);
-    match real_bin.parent() {
-        Some(d) if !covers(d, &hidden) && !BOUND_SYSTEM_DIRS.iter().any(|s| d.starts_with(s)) && !d.ends_with(".local/bin") => mount("--ro-bind", d, &mut a),
+    match package_dir(&real_bin).or_else(|| real_bin.parent().map(|d| d.to_path_buf())) {
+        Some(d) if !covers(&d, &hidden) && !BOUND_SYSTEM_DIRS.iter().any(|s| d.starts_with(s)) && !d.ends_with(".local/bin") => mount("--ro-bind", &d, &mut a),
         _ => {}
     }
     mount("--ro-bind", bin, &mut a);
@@ -2206,8 +2286,10 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
             #[cfg_attr(not(unix), allow(unused_mut))]
             let mut server = json!({"name": "rustpress", "command": exe, "args": mcp_args, "env": mcp_env.iter().map(|(k, v)| json!({"name": k, "value": v})).collect::<Vec<Value>>()});
             cmd = std::process::Command::new(&bin);
+            // Bubblewrap there but the sandbox can't be built or the CLI won't start in it: refused,
+            // never run bare. Unconfined only without bubblewrap (the settings screen says so).
             #[cfg(unix)]
-            if let Some(bwrap) = cli_sandbox(&app.cfg.root, &app.cfg.content_path(), home.as_deref(), std::path::Path::new(&bin)) {
+            if let Some(bwrap) = cli_sandbox(&app.cfg.root, &app.cfg.content_path(), home.as_deref(), std::path::Path::new(&bin)).map_err(|why| sandbox_refusal(&why))? {
                 let sock = ai::mcp::SocketServer::start(app.clone(), id)?;
                 cmd = std::process::Command::new(bwrap);
                 cmd.args(sandbox_args(&app.cfg.root, &app.cfg.content_path(), home.as_deref(), std::path::Path::new(&bin), &dir, &exe, &sock.path)).arg(&bin);
@@ -2496,12 +2578,13 @@ mod storage_tests {
         let u: Vec<String> = super::sandbox_args(Path::new("/usr/local/site"), Path::new("/usr/local/site/rp-content"), None, Path::new("/usr/bin/cat"), Path::new("/usr/local/site/rp-content/ai/cli/c1"), Path::new("/usr/local/site/rp"), &t.join("sock/s")).iter().map(|s| s.to_string_lossy().to_string()).collect();
         let ut = |w: &[&str]| u.windows(w.len()).position(|x| x == w).unwrap_or_else(|| panic!("{w:?} in {u:?}"));
         assert!(ut(&["--ro-bind-try", "/usr", "/usr"]) < ut(&["--tmpfs", "/usr/local/site"]));
-        assert!(super::cli_sandbox(Path::new("/usr"), Path::new("/usr/rp-content"), Some(&home), Path::new("/usr/bin/cat")).is_none());
-        assert!(super::cli_sandbox(Path::new("/"), Path::new("/rp-content"), Some(&home), Path::new("/usr/bin/cat")).is_none());
+        let bw = || Some("/usr/bin/bwrap".to_string());
+        assert!(super::cli_sandbox_with(bw(), Path::new("/usr"), Path::new("/usr/rp-content"), Some(&home), Path::new("/usr/bin/cat")).is_err());
+        assert!(super::cli_sandbox_with(bw(), Path::new("/"), Path::new("/rp-content"), Some(&home), Path::new("/usr/bin/cat")).is_err());
         // Where bubblewrap works here: the site's config, the home's other files and the
         // system's service files really can't be read from inside, and nothing the CLI writes
         // to its settings reaches the host.
-        if let Some(bwrap) = super::cli_sandbox(&site, &content, Some(&home), Path::new("/usr/bin/cat")) {
+        if let Ok(Some(bwrap)) = super::cli_sandbox(&site, &content, Some(&home), Path::new("/usr/bin/cat")) {
             let run = |cmd: &str| {
                 let mut args = super::sandbox_args(&site, &content, Some(&home), Path::new("/usr/bin/cat"), &cli_dir, &site.join("rp"), &t.join("sock/s"));
                 args.extend(["/bin/sh".into(), "-c".into(), cmd.into()]);
@@ -2522,9 +2605,9 @@ mod storage_tests {
             assert!(run(&format!("echo '{{\"t\":1}}' > {}", home.join(".gemini/credentials.json").display())), "the sign-in can be refreshed");
         }
         let _ = std::fs::remove_dir_all(&t);
-        // Not when the CLI or its sign-in lives inside the site's folder.
-        assert!(super::cli_sandbox(Path::new("/srv/site"), Path::new("/srv/site/rp-content"), Some(Path::new("/srv/site")), Path::new("/usr/bin/agy")).is_none());
-        assert!(super::cli_sandbox(Path::new("/srv/site"), Path::new("/srv/site/rp-content"), Some(Path::new("/home/u")), Path::new("/srv/site/node_modules/.bin/agy")).is_none());
+        // Not when the CLI or its sign-in lives inside the site's folder: refused, not run bare.
+        assert!(super::cli_sandbox_with(bw(), Path::new("/srv/site"), Path::new("/srv/site/rp-content"), Some(Path::new("/srv/site")), Path::new("/usr/bin/agy")).is_err());
+        assert!(super::cli_sandbox_with(bw(), Path::new("/srv/site"), Path::new("/srv/site/rp-content"), Some(Path::new("/home/u")), Path::new("/srv/site/node_modules/.bin/agy")).is_err());
     }
 
     #[test]
@@ -2545,6 +2628,17 @@ mod storage_tests {
         assert!(!super::trusted_program(Path::new("bwrap")) && !super::trusted_program(Path::new("/nonexistent/bwrap")));
         let _ = std::fs::remove_dir_all(&d);
         assert!(super::system_bwrap().is_none_or(|b| super::trusted_program(Path::new(&b))));
+        // NixOS's /nix/store (root:nixbld 1775) is the one group-writable folder allowed.
+        let nixbld = || Some("nixbld".to_string());
+        assert!(super::root_only(Path::new("/nix/store"), 0, 0o41775, nixbld));
+        assert!(super::root_only(Path::new("/usr/bin"), 0, 0o40755, || None));
+        assert!(!super::root_only(Path::new("/nix/store"), 0, 0o41777, nixbld), "writable by others");
+        assert!(!super::root_only(Path::new("/nix/store"), 0, 0o40775, nixbld), "not sticky");
+        assert!(!super::root_only(Path::new("/nix/store"), 0, 0o41775, || Some("users".to_string())), "another group");
+        assert!(!super::root_only(Path::new("/nix/store"), 1000, 0o41775, nixbld), "not root's");
+        assert!(!super::root_only(Path::new("/nix/store/abc-bubblewrap/bin"), 0, 0o41775, nixbld), "only the store itself");
+        assert!(!super::root_only(Path::new("/tmp"), 0, 0o41777, || Some("root".to_string())));
+        assert!(!super::root_only(Path::new("/usr/local/bin"), 0, 0o40775, || Some("staff".to_string())));
     }
 
     #[test]
@@ -2555,35 +2649,92 @@ mod storage_tests {
         assert_eq!(super::shebang("#!/usr/bin/env -S node --no-warnings\n"), Some(("node".to_string(), true)));
         assert_eq!(super::shebang("#!/opt/node/bin/node\n"), Some(("/opt/node/bin/node".to_string(), false)));
         assert_eq!(super::shebang("\x7fELF"), None);
-        // An interpreter in its own prefix outside the system folders (as nvm installs node).
+        // An interpreter in its own prefix outside the system folders (as nvm installs node), with
+        // registry tokens in etc/npmrc and other global packages next to the CLI's.
         let u = std::env::temp_dir().join(format!("rp-sbx-interp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&u);
         let (prefix, home, site) = (u.join("nvm/versions/node/v22"), u.join("home"), u.join("site"));
-        std::fs::create_dir_all(prefix.join("bin")).unwrap();
-        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
-        std::fs::create_dir_all(site.join("rp-content")).unwrap();
+        let pkg = prefix.join("lib/node_modules/@google/agy");
+        for d in [prefix.join("bin"), prefix.join("etc"), pkg.join("bin"), prefix.join("lib/node_modules/other"), home.join(".local/bin"), site.join("rp-content")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(prefix.join("etc/npmrc"), "//registry.npmjs.org/:_authToken=npm_x").unwrap();
+        std::fs::write(prefix.join("lib/node_modules/other/secret.js"), "x").unwrap();
         let interp = prefix.join("bin/node");
         std::fs::copy("/bin/sh", &interp).unwrap();
         std::fs::set_permissions(&interp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let real_cli = pkg.join("bin/agy.js");
+        std::fs::write(&real_cli, format!("#!{}\nexit 0\n", interp.display())).unwrap();
+        std::fs::set_permissions(&real_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cli = prefix.join("bin/agy");
-        std::fs::write(&cli, format!("#!{}\nexit 0\n", interp.display())).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(super::interpreter_dir(&cli, &[home.canonicalize().unwrap()]), Some(prefix.canonicalize().unwrap()));
-        // A prefix that holds the home, the site or a system folder: the interpreter alone.
-        assert_eq!(super::interpreter_dir(&cli, &[prefix.canonicalize().unwrap().join("site")]), Some(interp.canonicalize().unwrap()));
+        std::os::unix::fs::symlink(&real_cli, &cli).unwrap();
+        let c = |p: &Path| p.canonicalize().unwrap();
+        assert_eq!(super::interpreter_mounts(&cli, &[c(&home)]), vec![interp.clone(), c(&prefix).join("lib")]);
+        // A lib folder that holds the home or the site isn't mounted; a short prefix has none.
+        assert_eq!(super::interpreter_mounts(&cli, &[c(&prefix).join("lib/site")]), vec![interp.clone()]);
+        assert_eq!(super::interpreter_lib(Path::new("/opt/bin/node")), None);
+        assert_eq!(super::interpreter_lib(Path::new("/opt/node/bin/node")), Some(Path::new("/opt/node/lib").to_path_buf()));
+        assert_eq!(super::interpreter_lib(Path::new("/opt/node/node")), None);
+        assert_eq!(super::package_dir(Path::new("/p/lib/node_modules/@google/agy/bin/agy.js")), Some(Path::new("/p/lib/node_modules/@google/agy").to_path_buf()));
+        assert_eq!(super::package_dir(Path::new("/p/lib/node_modules/agy/cli.js")), Some(Path::new("/p/lib/node_modules/agy").to_path_buf()));
+        assert_eq!(super::package_dir(Path::new("/p/bin/agy")), None);
         assert!(super::covers(Path::new("/"), &[]) && super::covers(Path::new("/tmp"), &[]) && !super::covers(&prefix, &[home.clone()]));
         let a: Vec<String> = super::cli_mounts(&site, &site.join("rp-content"), Some(&home), &cli).iter().map(|s| s.to_string_lossy().to_string()).collect();
-        let p = prefix.canonicalize().unwrap().to_string_lossy().to_string();
-        assert!(a.windows(3).any(|w| w == ["--ro-bind", p.as_str(), p.as_str()]), "{a:?}");
-        // Where bubblewrap works, the probe runs the CLI itself: it starts, so it counts as confined.
-        if super::system_bwrap().is_some() && super::cli_sandbox(&site, &site.join("rp-content"), Some(&home), Path::new("/usr/bin/true")).is_some() {
-            assert!(super::cli_sandbox(&site, &site.join("rp-content"), Some(&home), &cli).is_some(), "a script CLI with its interpreter starts");
-            let broken = prefix.join("bin/agy-broken");
-            std::fs::write(&broken, "#!/nonexistent/node\n").unwrap();
-            std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
-            assert!(super::cli_sandbox(&site, &site.join("rp-content"), Some(&home), &broken).is_none(), "one that can't start isn't called confined");
+        let s = |p: &Path| c(p).to_string_lossy().to_string();
+        let at = |w: &[&str]| a.windows(w.len()).position(|x| x == w).unwrap_or_else(|| panic!("{w:?} in {a:?}"));
+        let (lib, nm, pk) = (s(&prefix.join("lib")), s(&prefix.join("lib/node_modules")), s(&pkg));
+        assert!(at(&["--ro-bind-try", &lib, &lib]) < at(&["--tmpfs", &nm]) && at(&["--tmpfs", &nm]) < at(&["--ro-bind", &pk, &pk]));
+        let sources: Vec<&String> = a.windows(2).filter(|w| w[0].contains("bind")).map(|w| &w[1]).collect();
+        assert!(!sources.iter().any(|x| **x == s(&prefix) || x.starts_with(&s(&prefix.join("etc")))), "the prefix and its etc/npmrc aren't mounted: {a:?}");
+        // Where bubblewrap works, the probe runs the CLI itself: it starts, so it counts as
+        // confined, and npmrc and the other packages can't be read from inside.
+        if let Ok(Some(bwrap)) = super::cli_sandbox(&site, &site.join("rp-content"), Some(&home), Path::new("/usr/bin/true")) {
+            assert!(matches!(super::cli_sandbox(&site, &site.join("rp-content"), Some(&home), &cli), Ok(Some(_))), "a script CLI with its interpreter starts");
+            let run = |cmd: &str| {
+                let mut args = super::cli_mounts(&site, &site.join("rp-content"), Some(&home), &cli);
+                args.extend(["/bin/sh".into(), "-c".into(), cmd.into()]);
+                std::process::Command::new(&bwrap).args(args).env_clear().stderr(std::process::Stdio::null()).status().map(|st| st.success()).unwrap_or(false)
+            };
+            assert!(run(&format!("test -x {}", real_cli.display())), "the CLI's package is there");
+            assert!(!run(&format!("cat {}", prefix.join("etc/npmrc").display())), "npmrc is hidden");
+            assert!(!run(&format!("cat {}", prefix.join("lib/node_modules/other/secret.js").display())), "other packages are hidden");
         }
         let _ = std::fs::remove_dir_all(&u);
+    }
+
+    #[test]
+    fn a_cli_that_cant_start_in_the_sandbox_is_refused_not_run_bare() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        use std::time::{Duration, Instant};
+        let t = std::env::temp_dir().join(format!("rp-sbx-refuse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let (site, home, marker) = (t.join("site"), t.join("home"), t.join("ran-bare"));
+        for d in [t.join("cli"), home.clone(), site.join("rp-content")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // `--version` fails; run any other way it leaves a mark on the host.
+        let bin = t.join("cli/agy");
+        std::fs::write(&bin, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then exit 1; fi\ntouch {}\n", marker.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let content = site.join("rp-content");
+        // No bubblewrap at all: unconfined (the settings screen warns). Bubblewrap there but the
+        // CLI doesn't start in it: refused with the reason.
+        assert_eq!(super::cli_sandbox_with(None, &site, &content, Some(&home), &bin), Ok(None));
+        let why = super::cli_sandbox_with(Some("/nonexistent/bwrap".into()), &site, &content, Some(&home), &bin).unwrap_err();
+        assert!(why.contains("--version"), "{why}");
+        assert!(super::sandbox_refusal(&why).starts_with("Antigravity can't start in its sandbox: "));
+        if let Ok(Some(_)) = super::cli_sandbox(&site, &content, Some(&home), Path::new("/usr/bin/true")) {
+            assert!(super::cli_sandbox(&site, &content, Some(&home), &bin).is_err(), "refused where bubblewrap works");
+        }
+        assert!(!marker.exists(), "the CLI was never started outside the sandbox");
+        // A failed or timed-out probe is remembered for a minute, a start for good.
+        let at = Instant::now();
+        assert_eq!(super::probe_cached(Some(&(false, at)), at + Duration::from_secs(30)), Some(false));
+        assert_eq!(super::probe_cached(Some(&(false, at)), at + Duration::from_secs(61)), None);
+        assert_eq!(super::probe_cached(Some(&(true, at)), at + Duration::from_secs(86_400)), Some(true));
+        assert_eq!(super::probe_cached(None, at), None);
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]
