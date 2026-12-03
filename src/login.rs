@@ -122,6 +122,7 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
         "lostpassword" | "retrievepassword" => lost_password(app, req),
         "rp" | "resetpass" => reset_password(app, req),
         "postpass" => post_pass(app, req),
+        "confirmaction" => confirm_action(app, req),
         _ => login(app, req),
     }
 }
@@ -394,6 +395,29 @@ fn reset_password(app: &App, req: &Req) -> Resp {
         nav = nav(app, "rp")
     );
     page(app, "Reset Password", &body, 200)
+}
+
+/// The link in a personal data request's email (privacy.rs). Each try costs a password hash, so
+/// wrong keys are limited per network (and per request) like sign-ins.
+fn confirm_action(app: &App, req: &Req) -> Resp {
+    let id = req.param("request_id");
+    if let Some(wait) = crate::throttle::blocked("confirmaction", &req.remote, &id) {
+        return page(app, "Personal data request", &format!("<div id=\"login_error\">{}</div>", util::esc_html(&crate::throttle::wait_message(wait))), 429);
+    }
+    match crate::privacy::confirm(app, id.parse().unwrap_or(0), &req.param("confirm_key")) {
+        Ok(r) => {
+            let msg = if r.is_export() {
+                "Thanks for confirming your export request. A site administrator has been notified and will send you a copy of your data."
+            } else {
+                "Thanks for confirming your erasure request. A site administrator has been notified. You will receive an email confirmation when they erase your data."
+            };
+            page(app, "User action confirmed", &format!("<p class=\"message success\">{msg}</p>"), 200)
+        }
+        Err(e) => {
+            crate::throttle::failed("confirmaction", &req.remote, &id);
+            page(app, "Personal data request", &format!("<div id=\"login_error\">{}</div>", util::esc_html(e.message())), 403)
+        }
+    }
 }
 
 fn postpass_cookie(app: &App) -> String {

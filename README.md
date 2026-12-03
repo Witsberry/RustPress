@@ -619,6 +619,19 @@ programs while compiling. Without the sandbox, nothing is built.
   comments to moderate, new versions and failed jobs. Updates arrive live, with polling as a
   fallback. Plugins can notify administrators too.
 * **Import and export** of WordPress export files (WXR), with attachments, in the background.
+* **Personal data requests** (Tools › Export Personal Data, Tools › Erase Personal Data), as in
+  WordPress, for administrators only:
+  - add a request by email address; the person can be asked to confirm by a link that works for
+    24 hours;
+  - export: a .zip (JSON and a readable page) with the profile, comments, signed-in sessions
+    (address and browser) and what plugins add. It is made when you download it and never
+    stored on the site; passwords, keys and tokens are never in it;
+  - erase: comments stay but become anonymous, name and profile details are removed, the
+    account stays. An administrator's data is never erased here.
+
+  Plugins add their data with the `wp_privacy_personal_data_exporters` and
+  `wp_privacy_personal_data_erasers` filters (they need the `users` and `content:read`
+  permissions).
 * **Setup wizard** with a database step (SQLite, MySQL, MariaDB, PostgreSQL), guarded by a
   one-time setup key.
 * **Self-updates** (Dashboard › Updates, `rp update`): signed, verified, without downtime.

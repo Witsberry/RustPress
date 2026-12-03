@@ -19,6 +19,7 @@ pub mod headless_screen;
 pub mod file_editor;
 pub mod theme_options_screen;
 pub mod redirects_screen;
+pub mod privacy_screen;
 pub mod realtime_screen;
 mod screens;
 
@@ -181,6 +182,8 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
         "plugin-scope.php" => plugin_scope::screen(&s),
         "import.php" => import_export::import(&s),
         "export-content.php" => import_export::export(&s),
+        "export-personal-data.php" => privacy_screen::screen(&s, crate::privacy::EXPORT),
+        "erase-personal-data.php" => privacy_screen::screen(&s, crate::privacy::ERASE),
         "admin.php" => screens::plugin_page(&s),
         "safe-mode" => safe_mode_toggle(&s),
         "ai" => crate::ai::admin::chat(&s),
@@ -276,7 +279,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         m.push(item("Profile", "profile.php", "user", vec![]));
     }
     if s.can("manage_options") {
-        m.push(item("Tools", "tools.php", "tools", vec![("Site Health".into(), s.url("tools.php")), ("Logs".into(), s.url("logs.php")), ("Database".into(), s.url("database.php")), ("Scheduled tasks".into(), s.url("cron.php")), ("Redirects".into(), s.url("redirects.php")), ("Import".into(), s.url("import.php")), ("Export".into(), s.url("export-content.php"))]));
+        m.push(item("Tools", "tools.php", "tools", vec![("Site Health".into(), s.url("tools.php")), ("Logs".into(), s.url("logs.php")), ("Database".into(), s.url("database.php")), ("Scheduled tasks".into(), s.url("cron.php")), ("Redirects".into(), s.url("redirects.php")), ("Import".into(), s.url("import.php")), ("Export".into(), s.url("export-content.php")), ("Export Personal Data".into(), s.url("export-personal-data.php")), ("Erase Personal Data".into(), s.url("erase-personal-data.php"))]));
         m.push(item(
             "Settings",
             "options-general.php",

@@ -233,9 +233,9 @@ fn login_path(path: &str) -> bool {
     p == "/rp-login" || p.starts_with("/rp-login/") || p.starts_with("/wp-login.php")
 }
 
-/// Fields that carry a password-reset key.
+/// Fields that carry a password-reset or privacy-request confirmation key.
 fn reset_key(k: &str) -> bool {
-    matches!(k, "key" | "rp_key")
+    matches!(k, "key" | "rp_key" | "confirm_key")
 }
 
 fn submitted_fields(req: &crate::http::Req) -> Value {

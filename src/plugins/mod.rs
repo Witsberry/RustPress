@@ -997,7 +997,7 @@ fn may_fire(app: &App, slug: &str, hook: &str, action: bool) -> Result<(), Strin
     if permissions::own_hook(slug, hook) {
         return Ok(());
     }
-    if (action && hooks::core_fired(hook)) || hook.starts_with("rp_") || hook.starts_with("wp_rs_") {
+    if (action && hooks::core_fired(hook)) || permissions::privacy_hook(hook) || hook.starts_with("rp_") || hook.starts_with("wp_rs_") {
         return Err(format!("{hook} is fired by RustPress itself; plugins can't fire it."));
     }
     let required: Vec<String> = app.plugins.find(app, slug).map(|p| p.manifest.requires.iter().map(|r| crate::plugins::deps::parse(r).0).collect()).unwrap_or_default();
@@ -2189,6 +2189,16 @@ mod page_tests {
         assert!(!super::page_matches("/a", "/a/b"));
         assert_eq!(super::page_params("/go/{slug}.json", "/go/a%20b.json")["slug"], "a b");
         assert!(super::reserved_path("/rp-admin/x") && super::reserved_path("/wp-json") && !super::reserved_path("/sitemap.xml"));
+    }
+
+    /// A plugin firing the personal data hooks itself would get other plugins' data for any
+    /// address: only the core fires them.
+    #[test]
+    fn plugins_cant_fire_privacy_hooks() {
+        let app = crate::testsite::site("privacy-fire");
+        for (h, action) in [("wp_privacy_personal_data_exporters", false), ("wp_privacy_personal_data_erasers", false), ("wp_privacy_personal_data_exporters", true)] {
+            assert!(super::may_fire(&app, "snoop", h, action).is_err(), "{h}");
+        }
     }
 
     /// Plugin boundaries from the audit of 2026-12 on a real site: post meta named after another

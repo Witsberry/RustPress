@@ -390,6 +390,8 @@ impl App {
             // As in WordPress: the config switches win over every role.
             ("unfiltered_html", _) if self.cfg.disallow_unfiltered_html => vec!["do_not_allow".into()],
             ("edit_files" | "edit_plugins" | "edit_themes", _) if self.cfg.disallow_file_edit || self.cfg.disallow_file_mods => vec!["do_not_allow".into()],
+            // Single-site WordPress: the privacy tools are for whoever manages the site.
+            ("export_others_personal_data" | "erase_others_personal_data" | "manage_privacy_options", _) => vec!["manage_options".into()],
             ("manage_terms" | "edit_terms" | "delete_terms" | "assign_terms", _) => vec![if cap == "assign_terms" { "edit_posts" } else { "manage_categories" }.into()],
             _ => vec![cap.to_string()],
         }

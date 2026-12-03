@@ -301,7 +301,7 @@ impl App {
             let ph = q.post_type.iter().map(|_| "?").collect::<Vec<_>>().join(",");
             push(format!("p.post_type IN ({ph})"), q.post_type.iter().map(|s| Val::Text(s.clone())).collect(), &mut wh);
         } else {
-            push("p.post_type NOT IN ('revision','nav_menu_item')".into(), vec![], &mut wh);
+            push("p.post_type NOT IN ('revision','nav_menu_item','user_request')".into(), vec![], &mut wh);
         }
         if !q.status.is_empty() && !q.status.iter().any(|s| s == "any") {
             let ph = q.status.iter().map(|_| "?").collect::<Vec<_>>().join(",");

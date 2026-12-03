@@ -602,7 +602,17 @@ is stopped. Document every hook you fire in AGENTS.md: it is your plugin's API.
   `added_option`, `updated_option` and `deleted_option` need `options` (never for secret options);
   hooks that get a whole post (`save_post`, `save_post_{type}`, `wp_insert_post`, `post_updated`,
   `transition_post_status`, `{status}_{type}`) need `content:read`, and the post's `password` is
-  blank unless the plugin has `full`; `wp_dashboard_setup` needs `admin`.
+  blank unless the plugin has `full`; `wp_dashboard_setup` needs `admin`;
+  `wp_privacy_personal_data_exporters` and `wp_privacy_personal_data_erasers` need `users` and
+  `content:read`, and only the core fires them.
+* **Personal data** (Tools › Export / Erase Personal Data): `wp_privacy_personal_data_exporters`
+  is a filter called with `[]` and the email address; return the list with your items added,
+  each `{"group_id", "group_label", "item_id", "data": [{"name", "value"}]}`.
+  `wp_privacy_personal_data_erasers` is called with
+  `{"items_removed": 0, "items_retained": 0, "messages": []}` and the email address: erase your
+  own data for that address and return the object with your counts added. Neither is called for
+  an administrator's address on erasure. `user_request_action_confirmed` (request id) fires when
+  the person confirms.
 * **Other:** `wp_mail`, `wp_mail_from`, `wp_mail_from_name`, `wp_mail_failed`, `cron_schedules`,
   `activated_plugin`, `deactivated_plugin`, `switch_theme`, `upgrader_process_complete`,
   `import_end`, `rp_page_cacheable`.

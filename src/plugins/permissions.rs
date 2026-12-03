@@ -56,7 +56,13 @@ pub fn post_data_hook(hook: &str) -> bool {
 /// Hooks that hand a listener secrets or powers beyond what it declared: checked before a
 /// plugin is called on them (cheap test first, so other hooks cost nothing).
 pub fn sensitive_hook(hook: &str) -> bool {
-    admin_output_hook(hook) || matches!(hook, "user_has_cap" | "retrieve_password_key" | "wp_mail" | "realtime_authorize") || option_hook(hook).is_some() || generic_option_hook(hook) || post_data_hook(hook)
+    admin_output_hook(hook) || matches!(hook, "user_has_cap" | "retrieve_password_key" | "wp_mail" | "realtime_authorize") || option_hook(hook).is_some() || generic_option_hook(hook) || post_data_hook(hook) || privacy_hook(hook)
+}
+
+/// Personal data exporters and erasers (privacy.rs): they are handed a person's email address and
+/// see what other plugins export, so they need `users` and `content:read`; only the core fires them.
+pub fn privacy_hook(hook: &str) -> bool {
+    matches!(hook, "wp_privacy_personal_data_exporters" | "wp_privacy_personal_data_erasers")
 }
 
 /// What a listener allowed on a sensitive hook still mustn't see: post passwords go only to
@@ -82,6 +88,7 @@ pub fn redact_hook_args(perms: &Option<Vec<String>>, hook: &str, args: &mut [ser
 /// - option hooks: as if writing the option (secret options never; site options need `site`);
 /// - realtime_authorize: only for the plugin's own channels (`private-<slug>-…`);
 /// - added_option / updated_option / deleted_option: `options`, and never for a secret option;
+/// - personal data exporters and erasers: `users` and `content:read`;
 /// - hooks carrying whole posts: `content:read` (passwords blanked unless `full`, see
 ///   `redact_hook_args`); the plugin's own hooks (`<slug>_…`) stay its own.
 pub fn hook_allowed(perms: &Option<Vec<String>>, slug: &str, hook: &str, extra: &[serde_json::Value]) -> bool {
@@ -99,6 +106,9 @@ pub fn hook_allowed(perms: &Option<Vec<String>>, slug: &str, hook: &str, extra: 
             }
             None => true,
         };
+    }
+    if privacy_hook(hook) {
+        return has(perms, "users") && has(perms, "content:read");
     }
     if generic_option_hook(hook) {
         return has(perms, "options") && !extra.first().and_then(|n| n.as_str()).is_some_and(secret_option);
@@ -409,6 +419,16 @@ mod tests {
             assert!(sensitive_hook(h) && !hook_allowed(&none, "evil", h, &[]) && hook_allowed(&reader, "evil", h, &[]), "{h}");
         }
         assert!(hook_allowed(&none, "publish-tools", "publish_tools_daily", &[]), "a plugin's own hook");
+        // Personal data exporters and erasers: "users" and "content:read" (or full).
+        let users: Option<Vec<String>> = Some(vec!["users".into()]);
+        let both: Option<Vec<String>> = Some(vec!["users".into(), "content:write".into()]);
+        for h in ["wp_privacy_personal_data_exporters", "wp_privacy_personal_data_erasers"] {
+            assert!(sensitive_hook(h), "{h}");
+            for p in [&none, &opts, &reader, &users] {
+                assert!(!hook_allowed(p, "evil", h, &[]), "{h} {p:?}");
+            }
+            assert!(hook_allowed(&both, "shop", h, &[]) && hook_allowed(&full, "shop", h, &[]) && hook_allowed(&None, "shop", h, &[]), "{h}");
+        }
         let mut args = vec![json!(5), json!({"id": 5, "password": "hunter2", "content": "draft"}), json!(true)];
         redact_hook_args(&reader, "save_post", &mut args);
         assert_eq!(args[1]["password"], "" );

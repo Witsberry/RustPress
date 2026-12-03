@@ -56,6 +56,8 @@ const ADMIN_MAP: &[(&str, &str)] = &[
     ("cron.php", "tools/cron"),
     ("import.php", "tools/import"),
     ("export-content.php", "tools/export"),
+    ("export-personal-data.php", "tools/export-personal-data"),
+    ("erase-personal-data.php", "tools/erase-personal-data"),
     ("site-health.php", "tools/health"),
     ("admin.php", "page"),
     ("install.php", "install"),

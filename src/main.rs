@@ -68,6 +68,7 @@ mod media;
 mod menus;
 mod plugins;
 mod posts;
+mod privacy;
 mod routes;
 mod safe_mode;
 mod rest;

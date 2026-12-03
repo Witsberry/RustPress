@@ -12,6 +12,8 @@
 
 **Read-only (shadow) mode.** `rp serve --read-only` (or `read_only = true`) shows a copy of, or the live, WordPress database without changing it or the uploads: the connection itself is read-only, sign-in, comments and forms are off, and changes get a 503 notice. See HOSTING.md › Read-only (shadow) mode.
 
+**Personal data requests.** Tools › Export Personal Data and Tools › Erase Personal Data work as in WordPress: add a request by email, optionally ask the person to confirm by a link that works for 24 hours, then download their data as a .zip or erase it (comments made anonymous, profile details removed, the account kept; an administrator's data is never erased). Unlike WordPress, the export is never stored as a public file. Plugins add their own data with `wp_privacy_personal_data_exporters` and `wp_privacy_personal_data_erasers` (permissions `users` and `content:read`).
+
 **Android (Termux).** `install.sh` detects Termux and installs into `$PREFIX/bin`. See HOSTING.md.
 
 **CLI.** `rp user create LOGIN EMAIL -` and `rp user password LOGIN -` read the password from standard input (or `env` for `RP_USER_PASSWORD`). Exports and backups are written readable only by the owner.

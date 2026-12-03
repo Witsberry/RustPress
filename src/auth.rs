@@ -24,7 +24,7 @@ impl App {
         format!("{LOGGED_IN_COOKIE}_{}", self.cookie_hash())
     }
 
-    fn sessions(&self, user_id: i64) -> serde_json::Map<String, Value> {
+    pub(crate) fn sessions(&self, user_id: i64) -> serde_json::Map<String, Value> {
         let now = chrono::Utc::now().timestamp();
         let raw = self.db.get_meta(MetaType::User, user_id, "session_tokens").unwrap_or_default();
         let mut m: serde_json::Map<String, Value> = util::maybe_unserialize(&raw).as_object().cloned().unwrap_or_default();
