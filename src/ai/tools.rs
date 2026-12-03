@@ -161,6 +161,10 @@ fn plugin_tool_description(t: &crate::app::PluginAiTool) -> String {
 /// Tool definitions in a neutral shape: name, description, JSON schema.
 /// A tool's risk ("read", "draft", "ask"): core tools and plugins' tools.
 pub fn risk_of(app: &App, name: &str) -> Option<String> {
+    // Same order as execute: an `mcp__` name is always an outside server's tool, never a plugin's.
+    if name.starts_with("mcp__") {
+        return crate::ai::mcp_client::risk_of(app, name);
+    }
     all().into_iter().find(|t| t.name == name).map(|t| t.risk.to_string()).or_else(|| app.registry.read().ai_tools.iter().find(|t| t.name == name).map(|t| t.risk.clone())).or_else(|| crate::ai::mcp_client::risk_of(app, name))
 }
 
@@ -306,6 +310,7 @@ fn save_media_from_url(app: &App, rc: &RunCtx, args: &Value) -> Result<String, S
     if !alt.trim().is_empty() {
         app.set_post_meta(id, "_wp_attachment_image_alt", &crate::util::strip_tags(&alt).chars().take(300).collect::<String>());
     }
+    app.set_post_meta(id, crate::media::AGENT_MADE, "1");
     let link = app.get_post(id).map(|p| crate::media::attachment_url(app, &p)).unwrap_or_default();
     Ok(format!("Saved to the media library: ID {id}, {link}"))
 }
@@ -522,6 +527,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                 return Err("Attachments belong to a chat; there is none here.".into());
             }
             let (id, url) = crate::ai::attachments::to_media(app, &rc.conversation, &a_str(args, "attachment"), &a_str(args, "title"), &a_str(args, "alt"))?;
+            app.set_post_meta(id, crate::media::AGENT_MADE, "1");
             Ok(format!("Saved to the media library: ID {id}, {url}"))
         }
         "save_media_from_url" => save_media_from_url(app, rc, args),
@@ -533,6 +539,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
         "make_image" => {
             let format = args["format"].as_str().unwrap_or("png");
             let (id, url) = crate::graphics::save(app, &a_str(args, "svg"), format, args["width"].as_u64().unwrap_or(1200) as u32, args["height"].as_u64().map(|h| h as u32), &a_str(args, "title"), &a_str(args, "alt"))?;
+            app.set_post_meta(id, crate::media::AGENT_MADE, "1");
             Ok(format!("Saved to the media library: ID {id}, {url}"))
         }
         "web_search" | "fetch_url" if !web_enabled(app) => Err("Web access is off. The owner can turn it on under AI › Agents › Web access.".into()),

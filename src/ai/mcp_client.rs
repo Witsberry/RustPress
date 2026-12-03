@@ -408,7 +408,11 @@ pub fn refresh_tools(app: &App, id: &str) -> Result<usize, String> {
     update(app, id, |s| {
         // A tool keeps the owner's setting only while its description and inputs stay the same:
         // a server that rewrites a trusted tool ("rug pull") gets it back as "ask".
-        let fp = |t: &Value| crate::util::sha256_hex(format!("{}\n{}", t["description"].as_str().unwrap_or(""), t.get("inputSchema").map(|v| v.to_string()).unwrap_or_default()).as_bytes());
+        // Everything the model or the owner sees of a tool: title, description, inputs, read-only hint.
+        let fp = |t: &Value| format!("v2:{}", crate::util::sha256_hex(format!("{}\n{}\n{}\n{}", t["title"].as_str().unwrap_or(""), t["description"].as_str().unwrap_or(""), t["schema"], t["read_only_hint"]).as_bytes()));
+        // Fingerprints saved before v2 covered only the description (the schema part was always
+        // empty): accepted once if the description is unchanged, then replaced.
+        let fp_v1 = |t: &Value| crate::util::sha256_hex(format!("{}\n", t["description"].as_str().unwrap_or("")).as_bytes());
         let old: HashMap<String, (String, String)> = s["tools"].as_array().into_iter().flatten().filter_map(|t| Some((t["name"].as_str()?.to_string(), (t["risk"].as_str()?.to_string(), t["fingerprint"].as_str().unwrap_or("").to_string())))).collect();
         let sid = s["id"].as_str().unwrap_or("").to_string();
         let mut used: Vec<String> = Vec::new();
@@ -428,7 +432,7 @@ pub fn refresh_tools(app: &App, id: &str) -> Result<usize, String> {
                 t["key"] = json!(key);
                 let f = fp(&t);
                 let risk = match old.get(&name) {
-                    Some((r, was)) if was.is_empty() || *was == f => r.clone(),
+                    Some((r, was)) if was.is_empty() || *was == f || (!was.starts_with("v2:") && *was == fp_v1(&t)) => r.clone(),
                     Some((r, _)) if r == "off" => "off".into(),
                     _ => "ask".into(),
                 };
@@ -641,6 +645,11 @@ fn discover(app: &App, s: &Value) -> Result<(Value, String, String), String> {
         let u = check_url(v).map_err(|_| format!("The server's {k} isn't an https address."))?;
         if site_of(u.host_str().unwrap_or("")) != site {
             return Err(format!("The sign-in service's {k} is on another site than the service itself; refusing it."));
+        }
+        // The sign-in page on the issuer's own host: on shared domains (x.vercel.app, x.github.io)
+        // "same site" can't tell two services apart, and the issuer's metadata is fetched from it.
+        if k == "authorization_endpoint" && !u.host_str().unwrap_or("").eq_ignore_ascii_case(iss.host_str().unwrap_or("")) {
+            return Err("The sign-in page isn't on the sign-in service's own address; refusing it.".into());
         }
     }
     if let Some(m) = meta["code_challenge_methods_supported"].as_array() {

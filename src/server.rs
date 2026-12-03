@@ -89,7 +89,10 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
             crate::pagecache::serve(app, &req, || crate::minify::html_response(app, crate::frontend::handle(app, &req)))
         }
     };
-    crate::ai::changes::record_status(app, resp.status);
+    // API errors follow from what callers send; pages tell whether a change broke the site.
+    if !path.starts_with("/rp-json") && !path.starts_with("/wp-json") {
+        crate::ai::changes::record_status(app, resp.status);
+    }
     // Pages rendered with an unapproved workspace theme run in a sandbox (an opaque origin): their
     // scripts can't use the administrator's session, read the admin's pages or approve changes.
     let resp = if crate::themes::preview_project(app).is_some() && !path.starts_with(crate::routes::ADMIN) && !path.starts_with("/rp-json") && !path.starts_with("/wp-json") {

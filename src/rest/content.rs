@@ -51,7 +51,7 @@ fn can_read(app: &App, p: &Post) -> bool {
     match p.status.as_str() {
         "publish" => true,
         // Attachments and revisions are as visible as what they belong to (unattached media is public).
-        "inherit" => if p.parent == 0 { p.post_type == "attachment" } else { app.get_post(p.parent).map(|pp| can_read(app, &pp)).unwrap_or(false) },
+        "inherit" => if p.parent == 0 { crate::media::unattached_public(app, p) } else { app.get_post(p.parent).map(|pp| can_read(app, &pp)).unwrap_or(false) },
         "private" => app.current_user_can_for("read_post", p.id),
         _ => app.current_user_can_for("edit_post", p.id),
     }

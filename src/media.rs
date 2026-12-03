@@ -516,3 +516,20 @@ pub fn field_html(app: &App, name: &str, id_attr: &str, value: i64, kind: &str, 
         label_attr = esc(label),
     )
 }
+
+/// Media an agent made or saved (title and alt chosen by the model): its record (title, alt,
+/// address) is hidden from visitors' media lists until a published post uses it as its image or
+/// it is attached to one, so text an agent was steered into writing can't leave the site through
+/// the public media list. The file itself still works wherever a page uses it.
+pub const AGENT_MADE: &str = "_rp_agent_made";
+
+/// Whether visitors may see this unattached attachment's record.
+pub fn unattached_public(app: &App, p: &crate::posts::Post) -> bool {
+    if p.post_type != "attachment" {
+        return false;
+    }
+    if app.post_meta(p.id, AGENT_MADE).is_empty() || app.current_user_can_for("edit_post", p.id) {
+        return true;
+    }
+    !app.db.col_i64("SELECT p.ID FROM {postmeta} m JOIN {posts} p ON p.ID = m.post_id WHERE m.meta_key = '_thumbnail_id' AND m.meta_value = ? AND p.post_status = 'publish' LIMIT 1", &[p.id.to_string().into()]).is_empty()
+}

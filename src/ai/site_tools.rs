@@ -696,10 +696,22 @@ fn call_route(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> {
     // orders) that text in a page or comment could steer an agent into calling.
     let route = path.split('?').next().unwrap_or("").trim_start_matches("/rp-json").trim_start_matches("/wp-json");
     let namespace = route.trim_start_matches('/').split('/').next().unwrap_or("").to_string();
+    if writes {
+        // The REST dispatcher serves `?rest_route=` before the path, and resolves odd paths its own
+        // way: a write names its route plainly or not at all.
+        if !plain_write_path(&path) {
+            return Err("Writes need a plain API path (no rest_route, .., // or encoded characters).".into());
+        }
+    }
     if writes && !route.starts_with("/rp/v1/token") {
-        // Created here by an agent (not a copy of an installed plugin), never a core namespace.
+        // Created here by an agent (not a copy of an installed plugin), never a core namespace, and
+        // every route under the namespace registered by that plugin (not another plugin's API
+        // that happens to share the name).
         let core = ["wp", "rp", "oembed", "wp-site-health", "wp-block-editor"].contains(&namespace.as_str());
-        let own = !core && crate::ai::workspace::list_projects(app).iter().filter(|p| p["kind"] == "plugin").any(|p| p["project"].as_str().is_some_and(|slug| (namespace == slug || namespace.starts_with(&format!("{slug}-"))) && crate::ai::workspace::built_here(app, slug)));
+        let routes: Vec<String> = app.registry.read().routes.iter().filter(|r| r.namespace.split('/').next() == Some(namespace.as_str())).map(|r| r.source.clone()).collect();
+        let own = !core
+            && !routes.is_empty()
+            && crate::ai::workspace::list_projects(app).iter().filter(|p| p["kind"] == "plugin").any(|p| p["project"].as_str().is_some_and(|slug| routes.iter().all(|src| src == slug) && crate::ai::workspace::built_here(app, slug)));
         if !own {
             return Err(format!("Writes run only on the API of a plugin in your workspace (namespace starting with its slug); “{namespace}” isn't one. Other routes: GET, or ask the owner to test."));
         }
@@ -1263,6 +1275,14 @@ pub fn undo(app: &App, c: &Value, undo: &Value) -> Option<Result<String, String>
     Some(r)
 }
 
+/// A write's API path names its route plainly: no `?rest_route=` (the dispatcher serves it before
+/// the path) and nothing a router could resolve differently (`..`, `//`, `\`, encoded characters).
+fn plain_write_path(path: &str) -> bool {
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    let reroutes = url::form_urlencoded::parse(query.as_bytes()).any(|(k, _)| k.trim().eq_ignore_ascii_case("rest_route"));
+    !reroutes && !route.contains("..") && !route.trim_start_matches('/').contains("//") && !route.contains('\\') && !route.contains('%')
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1273,6 +1293,15 @@ mod tests {
         }
         for (k, l) in [("shop_currency", "Currency"), ("hero_title", "Headline"), ("stripe_publishable_key", "Publishable key"), ("recaptcha_site_key", "Site key"), ("passage_count", ""), ("seo_keywords", "Keywords")] {
             assert!(!secretish(k, l), "{k}");
+        }
+    }
+
+    #[test]
+    fn call_route_write_paths() {
+        use super::plain_write_path as ok;
+        assert!(ok("/rp-json/shop/v1/orders") && ok("/rp-json/shop/v1/orders?x=1"));
+        for bad in ["/rp-json/x/v1?rest_route=/wp/v2/comments", "/rp-json/x/v1?REST_ROUTE=/wp/v2/users", "/rp-json/x/v1?rest%5Froute=/wp/v2/users", "/rp-json/x/v1/../../wp/v2/comments", "/rp-json/x//wp/v2", "/rp-json/x/%2e%2e/wp", "/rp-json/x\\..\\wp"] {
+            assert!(!ok(bad), "{bad}");
         }
     }
 

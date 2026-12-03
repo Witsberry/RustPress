@@ -144,32 +144,8 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
                 c["warning"] = json!(format!("{prev}{w} Installing this copy undoes those installed changes; ask the agent to merge them first unless that's what you want."));
             }
         }
-        "skill" => {
-            let old = crate::ai::skills::get(app, args["name"].as_str().unwrap_or("")).map(|s| s.body).unwrap_or_default();
-            c["diff"] = json!(format!("--- skill {}\n{}", args["name"].as_str().unwrap_or(""), line_diff(&old, args["body"].as_str().unwrap_or(""))));
-        }
-        "update_content" => {
-            let id = args["id"].as_i64().unwrap_or(0);
-            let p = app.get_post(id).ok_or("No such post.")?;
-            let mut d = String::new();
-            if let Some(t) = args["title"].as_str() {
-                d.push_str(&format!("--- title\n- {}\n+ {}\n", p.title, t));
-            }
-            if let Some(t) = args["content"].as_str() {
-                d.push_str("--- content\n");
-                d.push_str(&line_diff(&p.content, t));
-            }
-            if let Some(t) = args["excerpt"].as_str() {
-                d.push_str(&format!("--- excerpt\n- {}\n+ {}\n", p.excerpt, t));
-            }
-            if let Some(slug) = args["slug"].as_str() {
-                let old_url = app.permalink(&p);
-                d.push_str(&format!("--- address\n- {old_url}  (slug {})\n+ slug {slug}\n", p.name));
-                if p.status == "publish" {
-                    d.push_str(&format!("  The old address will redirect (301) to the new one (Tools › Redirects).\n"));
-                }
-            }
-            c["diff"] = json!(d);
+        "skill" | "update_content" | "publish_content" => {
+            c["diff"] = json!(live_diff(app, kind, &args)?);
         }
         "redirect" => {
             let mut d = String::new();
@@ -196,6 +172,19 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
         }
         _ => {}
     }
+    // Invisible and direction-changing characters shown as marks: the diff reads as it runs.
+    if let Some(d) = c["diff"].as_str() {
+        if let std::borrow::Cow::Owned(marked) = crate::util::show_hidden(d) {
+            c["diff"] = json!(marked);
+            let prev = c["warning"].as_str().map(|w| format!("{w} ")).unwrap_or_default();
+            c["warning"] = json!(format!("{prev}The files contain invisible or direction-changing characters (shown as ⟨U+…⟩): code may read differently than it runs."));
+        }
+    }
+    // What the diff was made against: approving re-checks it, so a change made since (an editor's
+    // fix, a setting changed by hand) is never silently overwritten by a stale proposal.
+    if let Some(b) = base(app, kind, &args) {
+        c["base"] = json!(b);
+    }
     save(app, &c)?;
     audit(app, json!({"event": "change_proposed", "change": c["id"], "kind": kind, "agent": agent, "user": user, "summary": c["summary"]}));
     {
@@ -206,6 +195,55 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
         crate::notify::badges_admins(app);
     }
     Ok(c)
+}
+
+/// The diff of a skill or content change against what is live now.
+fn live_diff(app: &App, kind: &str, args: &Value) -> Result<String, String> {
+    match kind {
+        "skill" => {
+            let old = crate::ai::skills::get(app, args["name"].as_str().unwrap_or("")).map(|s| s.body).unwrap_or_default();
+            return Ok(format!("--- skill {}\n{}", args["name"].as_str().unwrap_or(""), line_diff(&old, args["body"].as_str().unwrap_or(""))));
+        }
+        "update_content" => {
+            let id = args["id"].as_i64().unwrap_or(0);
+            let p = app.get_post(id).ok_or("No such post.")?;
+            let mut d = String::new();
+            if let Some(t) = args["title"].as_str() {
+                d.push_str(&format!("--- title\n- {}\n+ {}\n", p.title, t));
+            }
+            if let Some(t) = args["content"].as_str() {
+                d.push_str("--- content\n");
+                d.push_str(&line_diff(&p.content, t));
+            }
+            if let Some(t) = args["excerpt"].as_str() {
+                d.push_str(&format!("--- excerpt\n- {}\n+ {}\n", p.excerpt, t));
+            }
+            if let Some(slug) = args["slug"].as_str() {
+                let old_url = app.permalink(&p);
+                d.push_str(&format!("--- address\n- {old_url}  (slug {})\n+ slug {slug}\n", p.name));
+                if p.status == "publish" {
+                    d.push_str(&format!("  The old address will redirect (301) to the new one (Tools › Redirects).\n"));
+                }
+            }
+            return Ok(d);
+        }
+        "publish_content" => {
+            // Publishing shows exactly what goes live, not only its title.
+            let p = app.get_post(args["id"].as_i64().unwrap_or(0)).ok_or("No such post.")?;
+            Ok(format!("--- publish ({} → publish)\n+ title: {}\n{}", p.status, p.title, line_diff("", &p.content)))
+        }
+        _ => Ok(String::new()),
+    }
+}
+
+/// A fingerprint of the live state a proposal was made against (None: nothing to compare).
+fn base(app: &App, kind: &str, args: &Value) -> Option<String> {
+    let d = match kind {
+        "skill" | "update_content" | "publish_content" => live_diff(app, kind, args).ok()?,
+        k if crate::ai::site_tools::KINDS.contains(&k) => crate::ai::site_tools::diff(app, k, args)?,
+        _ => return None,
+    };
+    Some(crate::util::sha256_hex(d.as_bytes()))
 }
 
 fn target_dir(app: &App, kind: &str, slug: &str) -> PathBuf {
@@ -264,6 +302,26 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
         return Err(format!("This change is already {}.", c["status"].as_str().unwrap_or("")));
     }
     let args = c["args"].clone();
+    // Approving needs the right to make that change yourself, not only access to the AI screens.
+    let kind = c["kind"].as_str().unwrap_or("");
+    let pid = args["id"].as_i64();
+    let need: (&str, Option<i64>) = match kind {
+        "install" if c["project_kind"] == "theme" => ("install_themes", None),
+        "install" => ("install_plugins", None),
+        "activate_theme" => ("switch_themes", None),
+        "activate_plugin" | "deactivate_plugin" => ("activate_plugins", None),
+        "update_content" => ("edit_post", pid),
+        "publish_content" => ("publish_post", pid),
+        _ => ("manage_options", None),
+    };
+    if !app.user_can(user, need.0, need.1) {
+        return Err(format!("Approving this needs the “{}” capability, which your account doesn't have.", need.0));
+    }
+    if let Some(was) = c["base"].as_str() {
+        if base(app, c["kind"].as_str().unwrap_or(""), &args).as_deref() != Some(was) {
+            return Err("What this change edits was changed since it was proposed, so the diff you saw is out of date. Reject it and ask the agent to propose it again.".into());
+        }
+    }
     let result: Result<(String, Value), String> = (|| match c["kind"].as_str().unwrap_or("") {
         "install" => {
             if app.cfg.disallow_file_mods {
@@ -509,6 +567,12 @@ pub fn record_status(app: &App, status: u16) {
         }
     };
     if let Some((id, user)) = target {
+        // Errors a visitor can cause on purpose (bad input to a route) don't undo an approved
+        // change: only when the site's own pages fail too.
+        if health_check(app).is_ok() {
+            *WATCH.lock() = Some(Watch { id, user, since: std::time::Instant::now(), errors: 0 });
+            return;
+        }
         if rollback(app, &id, user).is_ok() {
             if let Some(mut c) = get(app, &id) {
                 c["result"] = json!(format!("Rolled back automatically: the site answered with server errors {WATCH_ERRORS} times after this change."));

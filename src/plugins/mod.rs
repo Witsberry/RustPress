@@ -1171,7 +1171,7 @@ fn register(app: &App, slug: &str, d: Describe) {
     for t in d.ai_tools {
         let ok_name = !t.name.is_empty() && t.name.len() <= 40 && t.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
         let name = format!("{}__{}", slug.replace('-', "_").to_ascii_lowercase(), t.name);
-        if !ok_name || name.len() > 64 || t.description.trim().is_empty() {
+        if !ok_name || name.len() > 64 || name.starts_with("mcp__") || t.description.trim().is_empty() {
             crate::logs::warning(&format!("plugin:{slug}"), &format!("AI tool “{}” needs a name (a-z, 0-9, _) and a description; ignored", t.name));
             continue;
         }
@@ -1180,7 +1180,9 @@ fn register(app: &App, slug: &str, d: Describe) {
             "read" | "draft" => t.risk.clone(),
             _ => "ask".to_string(), // anything that changes the site waits for the owner
         };
-        let ability = if t.ability == "site" { "site" } else { "content" }.to_string();
+        // "site" is a reading ability: a tool that changes anything counts as writing content, so a
+        // read-only agent or teammate never gets it.
+        let ability = if t.ability == "site" && risk == "read" { "site" } else { "content" }.to_string();
         reg.ai_tools.retain(|x| x.name != name);
         reg.ai_tools.push(crate::app::PluginAiTool { name, tool: t.name, description: t.description.chars().take(1000).collect(), schema, risk, ability, source: slug.into() });
     }

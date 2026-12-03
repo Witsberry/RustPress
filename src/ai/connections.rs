@@ -79,8 +79,8 @@ pub fn create(app: &App, name: &str, user: i64, abilities: &[String], mode: &str
     let secret = crate::util::random_token(32);
     let abilities: Vec<String> = abilities.iter().filter(|a| ABILITIES.contains(&a.as_str())).cloned().collect();
     let mode = match mode {
-        "read" | "draft" => mode,
-        _ => "full",
+        "draft" | "full" => mode,
+        _ => "read",
     };
     edit_list(app, |l| l.push(json!({
         "id": id, "name": name.chars().take(80).collect::<String>(), "user": user, "abilities": abilities, "mode": mode,
@@ -194,6 +194,11 @@ fn tool_allowed(app: &App, c: &Value, name: &str) -> bool {
     // Outside a chat nothing records which addresses the owner gave, so fetching any address
     // (a way to send site data out) only on a full-access connection.
     if OUTBOUND.contains(&name) && c["mode"].as_str().unwrap_or("full") != "full" {
+        return false;
+    }
+    // An outside service's tool the owner lets run at once can still write or send data there:
+    // only on full-access connections.
+    if name.starts_with("mcp__") && c["mode"].as_str().unwrap_or("full") != "full" {
         return false;
     }
     let risk = tools::risk_of(app, name).unwrap_or_else(|| "ask".into());

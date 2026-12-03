@@ -2,6 +2,8 @@
 
 **Security fix: plugins and sensitive hooks.** A plugin that declared few or no permissions could still listen on hooks that decide capabilities, carry password-reset links or outgoing mail, or read and change any setting, and so take over the site. These hooks now need the matching permission (`full` for capabilities, reset links and mail; the setting's own rules for option filters), and realtime authorization reaches only a plugin's own channels.
 
+**Security fixes from a boundary audit.** Agents: test calls can't reach core or other plugins' routes through `?rest_route=` or look-alike names; images agents make stay out of the public media list until a published post uses them. MCP: read-only and draft connections no longer run outside services' tools; a server that changes a tool's inputs gets it back as "ask". Approvals: a change is refused if what it edits changed since it was proposed; publishing shows the content; invisible and direction-changing characters are marked in diffs and flagged by checks; approving needs the capability for that change; visitors can no longer trigger an automatic rollback.
+
 **Security fix: update soon.** The password form of protected posts could be misused to
 create signatures the site trusts elsewhere. Signatures are now separated by purpose. Visitors
 re-enter post passwords once.

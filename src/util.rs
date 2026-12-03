@@ -1004,3 +1004,25 @@ mod ip_tests {
         assert!(super::ip_trusted(&l(&["127.0.0.1"]), ip("::ffff:127.0.0.1")));
     }
 }
+
+/// Characters that are invisible or change text direction (Trojan Source, CVE-2021-42574).
+pub fn hidden_char(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}' | '\u{2060}')
+}
+
+/// Text with those characters shown as visible marks (`⟨U+202E⟩`), for diffs people approve.
+pub fn show_hidden(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.chars().any(hidden_char) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    std::borrow::Cow::Owned(s.chars().map(|c| if hidden_char(c) { format!("⟨U+{:04X}⟩", c as u32) } else { c.to_string() }).collect())
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    #[test]
+    fn trojan_source_marked() {
+        assert_eq!(super::show_hidden("a\u{202E}b\u{2066}"), "a⟨U+202E⟩b⟨U+2066⟩");
+        assert!(matches!(super::show_hidden("plain ünïcode"), std::borrow::Cow::Borrowed(_)));
+    }
+}

@@ -194,6 +194,11 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let lines = text.lines().count();
+        // Characters that reorder or hide code on screen (Trojan Source): what a reviewer reads
+        // isn't what runs.
+        if let Some(i) = text.lines().position(|l| l.chars().any(crate::util::hidden_char)) {
+            findings.push(Finding { severity: "high", file: rel.clone(), line: i + 1, message: "Invisible or direction-changing characters (U+200B–200F, U+202A–202E, U+2066–2069, U+FEFF): code can read differently than it runs. Remove them; write text that needs them as escapes.".into() });
+        }
         if lines > 400 && ["php", "js", "py", "html", "css", "rs"].contains(&ext.as_str()) {
             findings.push(Finding { severity: "low", file: rel.clone(), line: 0, message: format!("{lines} lines: split it into smaller, focused files (one concern each: `require('./lib/orders.js')`, includes, parts), and list them in AGENTS.md.") });
         }

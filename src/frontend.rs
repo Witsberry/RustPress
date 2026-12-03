@@ -312,7 +312,7 @@ pub fn visible(app: &App, p: &Post) -> bool {
     match p.status.as_str() {
         "publish" => p.post_type != "revision",
         "private" => app.current_user_can_for("read_post", p.id),
-        "inherit" => p.post_type == "attachment",
+        "inherit" => p.post_type == "attachment" && (p.parent != 0 || crate::media::unattached_public(app, p)),
         _ => false,
     }
 }
