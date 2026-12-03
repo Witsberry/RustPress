@@ -109,7 +109,7 @@ pub fn screen(s: &Screen) -> Resp {
                 "<h2>A new version of RustPress is available</h2><p>RustPress {} is out (you have {VERSION}). <a href=\"{}\" target=\"_blank\" rel=\"noopener\">What's new</a>.</p>\
                  <p class=\"description\">The download is checked against the release's checksums and test-run before it replaces this version. Visitors keep being served during the switch, and AI agents finish their current run first. Back up the site folder before big updates (see HOSTING.md).</p>{button}",
                 esc_html(&v),
-                esc_attr(&url)
+                esc_attr(&crate::util::esc_url(&url))
             )
         }
         None => "<h2>You have the latest version of RustPress</h2>".to_string(),

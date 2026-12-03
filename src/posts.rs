@@ -458,6 +458,22 @@ impl App {
         self.update_option_json("sticky_posts", &json!(s));
     }
 
+    /// Would making `parent` the parent of `id` create a loop? (Walks up at most 100 levels; a
+    /// chain that long counts as a loop too.)
+    pub fn parent_loops(&self, id: i64, parent: i64) -> bool {
+        let mut at = parent;
+        for _ in 0..100 {
+            if at == 0 {
+                return false;
+            }
+            if at == id {
+                return true;
+            }
+            at = self.db.query_i64("SELECT post_parent FROM {posts} WHERE ID=?1", &crate::db::params![at]);
+        }
+        true
+    }
+
     /// wp_unique_post_slug()
     pub fn unique_slug(&self, slug: &str, id: i64, post_type: &str, parent: i64) -> String {
         let base = if slug.is_empty() { "untitled".to_string() } else { slug.to_string() };
@@ -519,6 +535,9 @@ impl App {
             p.author = v;
         }
         if let Some(v) = input.parent {
+            if p.id != 0 && self.parent_loops(p.id, v) {
+                return Err("A post can't be its own parent (or its own ancestor's child).".into());
+            }
             p.parent = v;
         }
         if let Some(v) = input.menu_order {

@@ -1,6 +1,10 @@
 # Findings ledger
 One line per fixed finding: date · boundary or class · what · fix commit · regression test. Newest first. Check these still hold when touching the area.
 
+- 2026-12 · abuse-dos · search split every word into 3 LIKE clauses without limit (300 words = 5.8 s per anonymous search) · 8525b4f · words deduplicated, 200 chars, more than 9 words searched as one phrase; test `long_searches_stay_bounded`
+- 2026-12 · abuse-dos · unclosed shortcodes and `[[` escapes rescanned the rest of the text (quadratic: 43 s for 180 KB) · 8525b4f · positions found once, at most 1000 shortcodes per text; test `unclosed_shortcodes_are_linear`
+- 2026-12 · abuse-dos · anonymous REST users list and author sitemap ran one query per registered user · 8525b4f · `published_authors` (one paged EXISTS query), sitemap paged; test `anonymous_users_list_is_published_authors_paged_and_huge_pages_dont_overflow`
+- 2026-12 · abuse-dos · huge page numbers overflowed the offset · 8525b4f · page clamped to 1..1,000,000, saturating offset; same test
 - 2026-12 · secrets · mail "log only" (the default) wrote password-reset links to the log; read_logs (agents, read-only MCP) gave admin takeover (high) · this commit · body never logged, one-time keys masked by `redact`; tests `masks_secrets`
 - 2026-12 · logging · control characters (terminal escapes) reached the log and stderr; browser reports could claim `browser:admin`; per full IPv6 address; no daily cap · this commit · `logs::clean`, admin from the session, /64, 50 parts a day, files 0600; test `no_control_characters_in_the_log`
 - 2026-12 · auth · reset-key checks (a password hash each) unlimited; unknown accounts answered faster on lost-password · this commit · `resetkey` throttle, same hashing for unknown accounts

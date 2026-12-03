@@ -800,7 +800,7 @@ pub fn themes(s: &Screen) -> Resp {
     for t in &themes {
         let is_active = t.slug == active;
         let css = std::fs::read_to_string(t.dir.join("style.css")).unwrap_or_default();
-        let color = |var: &str, dflt: &str| css.split(&format!("--{var}:")).nth(1).and_then(|r| r.split(';').next()).map(|v| v.trim().to_string()).unwrap_or_else(|| dflt.to_string());
+        let color = |var: &str, dflt: &str| css.split(&format!("--{var}:")).nth(1).and_then(|r| r.split(';').next()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || "#(),.% -".contains(c))).unwrap_or_else(|| dflt.to_string());
         let (bg, surface, text, accent) = (color("bg", "#fbfaf7"), color("surface", "#ffffff"), color("text", "#1f2328"), color("accent", "#b7410e"));
         cards.push_str(&format!(
             "<div class=\"theme{}\"><div class=\"shot\" style=\"background:{bg}\" aria-hidden=\"true\"><i style=\"background:{surface};height:28px;border:1px solid rgba(127,127,127,.25)\"></i><i style=\"background:{text};width:55%;height:14px\"></i><i style=\"background:{text};width:85%;opacity:.35\"></i><i style=\"background:{text};width:75%;opacity:.35\"></i><i style=\"background:{accent};width:30%\"></i><i style=\"background:{surface};flex:1;border:1px solid rgba(127,127,127,.25)\"></i></div><div class=\"theme-name\"><span>{}{}</span>{}</div><p style=\"padding:0 15px 12px;margin:0;color:#646970\">{}{}</p></div>",
@@ -1009,7 +1009,7 @@ pub fn plugins(s: &Screen) -> Resp {
             esc_html(&p.manifest.description),
             esc_html(&p.manifest.version),
             esc_html(&p.manifest.author),
-            if p.manifest.plugin_uri.is_empty() { String::new() } else { format!(" | <a href=\"{}\">Visit plugin site</a>", esc_attr(&p.manifest.plugin_uri)) },
+            if p.manifest.plugin_uri.is_empty() { String::new() } else { format!(" | <a href=\"{}\">Visit plugin site</a>", esc_attr(&crate::util::esc_url(&p.manifest.plugin_uri))) },
             rt = esc_html(&rt),
             perm = esc_html(&crate::plugins::permissions::label(&p.manifest.permissions)),
             perm_style = if crate::plugins::permissions::has(&p.manifest.permissions, "full") || p.manifest.permissions.is_none() { "background:#fcf9e8;color:#6b5300" } else { "background:#edfaef;color:#00632b" },

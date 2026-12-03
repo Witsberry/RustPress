@@ -467,6 +467,13 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
         .map(|i| key[i + 1..].iter().filter_map(|d| Some((d.parent()?.file_name()?.to_string_lossy().to_string(), d.clone()))).collect())
         .unwrap_or_default();
     let mut env = minijinja::Environment::new();
+    // Escape HTML in every template, whatever it is named (minijinja's default only escapes
+    // .html/.htm/.xml, so a `parts/x.twig` would print a comment author's tags as they are).
+    // Stylesheets and scripts are output as they are.
+    env.set_auto_escape_callback(|name| {
+        let n = name.to_ascii_lowercase();
+        if n.ends_with(".css") || n.ends_with(".js") || n.ends_with(".json") { minijinja::AutoEscape::None } else { minijinja::AutoEscape::Html }
+    });
     // Auto-escaping that leaves entities alone: titles, blog names and imported text already hold
     // `&#39;` or `&amp;`, and escaping them again showed visitors the entity itself. Tags and
     // quotes are still escaped, so nothing a value holds can open a tag or leave an attribute.

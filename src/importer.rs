@@ -232,7 +232,11 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
         } else if opts.create_users {
             let email = a.get("wp:author_email");
             let email = if email.is_empty() || app.get_user_by("email", &email).is_some() { format!("{}@imported.invalid", crate::util::sanitize_user(&login)) } else { email };
-            match app.insert_user(&login, &email, &crate::util::random_token(24), "author", &a.get("wp:author_display_name")) {
+            // The site's default role, not Author: a file can't hand out publishing rights (and the
+            // email in it may be the file author's, who could then reset the password).
+            let role = app.opt("default_role");
+            let role = if role.is_empty() || role == "administrator" { "subscriber".to_string() } else { role };
+            match app.insert_user(&login, &email, &crate::util::random_token(24), &role, &a.get("wp:author_display_name")) {
                 Ok(id) => {
                     r.authors += 1;
                     id
@@ -469,7 +473,10 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
     // ---- fix-ups: parents, featured images, comment threads, menus, media URLs
     for (id, old_parent) in parents {
         if let Some(p) = posts.get(&old_parent) {
-            let _ = app.db.execute("UPDATE {posts} SET post_parent=?1 WHERE ID=?2", &crate::db::params![*p, id]);
+            // Never a loop (a post its own ancestor): reading it would never end.
+            if !app.parent_loops(id, *p) {
+                let _ = app.db.execute("UPDATE {posts} SET post_parent=?1 WHERE ID=?2", &crate::db::params![*p, id]);
+            }
         }
     }
     for (id, old_thumb) in thumbs {

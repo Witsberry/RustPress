@@ -852,7 +852,7 @@ fn quick_draft_widget(s: &Screen) -> String {
 
 fn engine_widget(s: &Screen) -> String {
     let app = s.app;
-    let plugins: Vec<String> = crate::plugins::active_slugs(app).iter().map(|slug| format!("{slug} <span class=\"plugin-runtime {0}\">{0}</span>", app.plugins.runtime_name(slug).unwrap_or("error"))).collect();
+    let plugins: Vec<String> = crate::plugins::active_slugs(app).iter().map(|slug| format!("{} <span class=\"plugin-runtime {1}\">{1}</span>", esc_html(slug), esc_html(app.plugins.runtime_name(slug).unwrap_or("error")))).collect();
     format!(
         "<p><b>Database:</b> {}<br><b>Server version:</b> {}<br><b>Active plugins:</b> {}<br><b>REST API:</b> <a href=\"{}\">{}</a></p>",
         esc_html(&app.db.description),

@@ -183,6 +183,35 @@ impl App {
         if c.content.trim().is_empty() {
             return Err("<strong>Error:</strong> Please type your comment text.".into());
         }
+        let moderator = uid > 0 && self.user_can(uid, "moderate_comments", None);
+        // Flood check (wp_check_comment_flood): a few comments a minute per network, so nobody can
+        // fill the moderation queue or the admin's inbox.
+        if !moderator {
+            let minute = chrono::Utc::now().timestamp() / 60;
+            let n = crate::cache::get().incr_ttl(&format!("comment-flood:{}:{minute}", crate::throttle::net(&c.ip)), 1, 120).unwrap_or(0);
+            if n > 5 {
+                return Err("<strong>Error:</strong> You are posting comments too quickly. Slow down.".into());
+            }
+        }
+        // A reply belongs to an existing comment on the same post, within a sane depth.
+        if c.parent != 0 {
+            let mut depth = 1;
+            let mut at = c.parent;
+            loop {
+                let Some(parent) = self.get_comment(at) else { return Err("<strong>Error:</strong> The comment you replied to doesn't exist.".into()) };
+                if parent.post_id != c.post_id {
+                    return Err("<strong>Error:</strong> The comment you replied to is on another post.".into());
+                }
+                if parent.parent == 0 {
+                    break;
+                }
+                depth += 1;
+                at = parent.parent;
+                if depth > 50 {
+                    return Err("<strong>Error:</strong> That reply is too deep.".into());
+                }
+            }
+        }
         if c.content.len() > 65525 {
             return Err("<strong>Error:</strong> Your comment is too long.".into());
         }
@@ -196,7 +225,21 @@ impl App {
         if dup > 0 {
             return Err("Duplicate comment detected; it looks as though you’ve already said that!".into());
         }
-        let approved = self.comment_approval(uid, &c.email);
+        let approved = self.comment_approval(uid, &c.author, &c.email);
+        // Discussion settings: words that send a comment to the trash or to moderation, and too many links.
+        let approved = if moderator { approved } else {
+            let hay = format!("{}\n{}\n{}\n{}\n{}\n{}", c.author, c.email, c.url, content, c.ip, c.agent).to_lowercase();
+            let hits = |opt: &str| self.opt(opt).lines().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).any(|w| hay.contains(&w));
+            let links = content.matches("<a ").count() + content.matches("http://").count().max(content.matches("https://").count());
+            let max_links = self.opt_i64("comment_max_links", 2);
+            if hits("disallowed_keys") {
+                "trash".to_string()
+            } else if hits("moderation_keys") || (max_links > 0 && links as i64 > max_links) {
+                "0".to_string()
+            } else {
+                approved
+            }
+        };
         let approved = hooks::filter_str(self, "pre_comment_approved", &approved, &[json!({"comment_author": c.author, "comment_content": content})]);
         let now_local = util::mysql(&util::now_local(self.gmt_offset()));
         let now_gmt = util::mysql(&util::now_gmt());
@@ -219,7 +262,7 @@ impl App {
     }
 
     /// wp_allow_comment()/check_comment(): "1" approved, "0" held for moderation.
-    fn comment_approval(&self, uid: i64, email: &str) -> String {
+    fn comment_approval(&self, uid: i64, author: &str, email: &str) -> String {
         if uid > 0 && self.user_can(uid, "moderate_comments", None) {
             return "1".into();
         }
@@ -227,7 +270,8 @@ impl App {
             return "0".into();
         }
         if self.opt_bool("comment_previously_approved") {
-            let ok = !email.is_empty() && self.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_author_email=?1 AND comment_approved='1'", &params![email]) > 0;
+            // Name and email together, as WordPress does (an email alone is easy to guess).
+            let ok = !email.is_empty() && self.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_author=?1 AND comment_author_email=?2 AND comment_approved='1'", &params![author.trim(), email.trim()]) > 0;
             if !ok && uid == 0 {
                 return "0".into();
             }
@@ -272,6 +316,11 @@ impl App {
 
     pub fn update_comment(&self, id: i64, content: Option<&str>, author: Option<&str>, email: Option<&str>, url: Option<&str>) -> bool {
         let Some(c) = self.get_comment(id) else { return false };
+        // The same cleaning as new comments, unless the editor may post unfiltered HTML.
+        let content = content.map(|t| if self.current_user_can("unfiltered_html") { t.to_string() } else { util::kses(t) });
+        let content = content.as_deref();
+        let url = url.map(util::esc_url);
+        let url = url.as_deref();
         let _ = self.db.execute(
             "UPDATE {comments} SET comment_content=?1, comment_author=?2, comment_author_email=?3, comment_author_url=?4 WHERE comment_ID=?5",
             &params![content.unwrap_or(&c.content), author.unwrap_or(&c.author), email.unwrap_or(&c.author_email), url.unwrap_or(&c.author_url), id],

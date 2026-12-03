@@ -625,7 +625,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         status = esc_attr(if p.status.is_empty() { "draft" } else { &p.status }),
         title = esc_attr(&p.title),
         content = esc_html(&p.content),
-        media = serde_json::to_string(&images).unwrap_or_default().replace("</", "<\\/"),
+        media = serde_json::to_string(&images).unwrap_or_default().replace('<', "\\u003c"),
         icons_json = super::icons::editor_json(),
         block_types = serde_json::to_string(&block_types_json).unwrap_or_default().replace("</", "<\\/").replace("<!--", "<\\!--"),
         plugin_inserter = plugin_inserter,

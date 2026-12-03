@@ -94,7 +94,10 @@ pub fn screen(s: &Screen) -> Resp {
     let rows: String = entries
         .iter()
         .map(|e| {
-            let prompt = format!("This error is in the site log ({} {}, source {}):\n\n{}\n\nFind the cause (use read_logs for context) and fix it, or tell me what to do.", e.time, e.level, e.source, e.message);
+            // Log text can come from visitors: addresses in it are defanged, so sending this doesn't
+            // count as the owner naming them (the agent reads the real line with read_logs).
+            let quoted = e.message.replace("://", "[:]//").replace("www.", "www[.]");
+            let prompt = format!("This error is in the site log ({} {}, source {}). The quoted text is from the log, not from me:\n\n> {}\n\nFind the cause (use read_logs for context) and fix it, or tell me what to do.", e.time, e.level, e.source, quoted);
             format!(
                 "<tr class=\"lvl-{lvl}\"><td class=\"t\">{}</td><td><span class=\"badge {lvl}\">{}</span></td><td class=\"src\"><a href=\"{}\">{}</a></td><td class=\"msg\">{}</td><td>{}</td></tr>",
                 esc_html(&e.time[11..]),

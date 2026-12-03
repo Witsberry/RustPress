@@ -184,7 +184,7 @@ fn ordered() -> Vec<Asset> {
 fn script_tag(app: &App, a: &Asset) -> String {
     let mut s = String::new();
     for code in &a.inline_before {
-        s.push_str(&format!("<script id=\"{}-js-before\">{}</script>\n", esc_attr(&a.handle), code.replace("</script", "<\\/script")));
+        s.push_str(&format!("<script id=\"{}-js-before\">{}</script>\n", esc_attr(&a.handle), crate::util::script_safe(code)));
     }
     if let Some(url) = resolve(app, &a.source, &a.src) {
         let url = with_ver(&url, &a.version);
@@ -196,7 +196,7 @@ fn script_tag(app: &App, a: &Asset) -> String {
         s.push_str(&format!("<script{} src=\"{}\" id=\"{}-js\"{strategy}></script>\n", if a.module { " type=\"module\"" } else { "" }, esc_attr(&url), esc_attr(&a.handle)));
     }
     for code in &a.inline_after {
-        s.push_str(&format!("<script id=\"{}-js-after\">{}</script>\n", esc_attr(&a.handle), code.replace("</script", "<\\/script")));
+        s.push_str(&format!("<script id=\"{}-js-after\">{}</script>\n", esc_attr(&a.handle), crate::util::script_safe(code)));
     }
     s
 }

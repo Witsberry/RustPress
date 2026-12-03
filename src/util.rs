@@ -149,8 +149,9 @@ pub fn kses_form(html: &str) -> String {
                     return Some("button".into());
                 }
                 if attr == "style" {
-                    let v = value.to_ascii_lowercase().replace(['\\', ' ', '\t', '\n'], "");
-                    if ["expression(", "url(", "javascript:", "behavior:", "-moz-binding", "@import"].iter().any(|bad| v.contains(bad)) {
+                    // CSS escapes (`u\72l(`) could spell any of these: no backslashes at all.
+                    let v = value.to_ascii_lowercase().replace([' ', '\t', '\n'], "");
+                    if v.contains('\\') || ["expression(", "url(", "javascript:", "behavior:", "-moz-binding", "@import"].iter().any(|bad| v.contains(bad)) {
                         return None;
                     }
                 }
@@ -184,15 +185,21 @@ pub fn kses_admin_page(html: &str) -> String {
             .url_schemes(["http", "https", "mailto", "tel"].into_iter().collect())
             .attribute_filter(|el, attr, value| {
                 // Forms post to this site only; no per-button redirects.
-                if el == "form" && attr == "action" && (value.contains(':') || value.starts_with("//") || value.starts_with("\\")) {
-                    return None;
+                // Browsers trim spaces and control characters and read `\` as `/`: judge it as they do.
+                if el == "form" && attr == "action" {
+                    let v = value.trim_matches(|c: char| c.is_whitespace() || c.is_control());
+                    let ok = !v.contains(':') && !v.contains('\\') && !v.chars().any(|c| c.is_control()) && (v.is_empty() || v.starts_with('?') || v.starts_with('#') || (v.starts_with('/') && !v[1..].starts_with('/')));
+                    if !ok {
+                        return None;
+                    }
                 }
                 if matches!(attr, "formaction" | "formtarget") {
                     return None;
                 }
                 if attr == "style" {
-                    let v = value.to_ascii_lowercase().replace(['\\', ' ', '\t', '\n'], "");
-                    if ["expression(", "url(", "javascript:", "behavior:", "-moz-binding", "@import"].iter().any(|bad| v.contains(bad)) {
+                    // CSS escapes (`u\72l(`) could spell any of these: no backslashes at all.
+                    let v = value.to_ascii_lowercase().replace([' ', '\t', '\n'], "");
+                    if v.contains('\\') || ["expression(", "url(", "javascript:", "behavior:", "-moz-binding", "@import"].iter().any(|bad| v.contains(bad)) {
                         return None;
                     }
                 }
@@ -469,8 +476,9 @@ pub fn kses(html: &str) -> String {
             .strip_comments(false)
             .attribute_filter(|_, attr, value| {
                 if attr == "style" {
-                    let v = value.to_ascii_lowercase().replace(['\\', ' ', '\t', '\n'], "");
-                    if ["expression(", "url(", "javascript:", "behavior:", "-moz-binding", "@import"].iter().any(|bad| v.contains(bad)) {
+                    // CSS escapes (`u\72l(`) could spell any of these: no backslashes at all.
+                    let v = value.to_ascii_lowercase().replace([' ', '\t', '\n'], "");
+                    if v.contains('\\') || ["expression(", "url(", "javascript:", "behavior:", "-moz-binding", "@import"].iter().any(|bad| v.contains(bad)) {
                         return None;
                     }
                 }
@@ -606,7 +614,9 @@ pub fn size_format(bytes: u64) -> String {
 
 /// get_avatar_url() without a remote service: a deterministic colour per email.
 pub fn avatar_color(email: &str) -> String {
-    let h = sha256_hex(email.trim().to_lowercase().as_bytes());
+    // Keyed with the site's secret: a plain hash would let anyone confirm a guessed email.
+    let key = crate::ai::app_ref().map(|a| a.cfg.secret_key.clone()).unwrap_or_default();
+    let h = hmac_hex(&key, &format!("avatar|{}", email.trim().to_lowercase()));
     format!("#{}", &h[..6])
 }
 
@@ -1025,4 +1035,26 @@ mod hidden_tests {
         assert_eq!(super::show_hidden("a\u{202E}b\u{2066}"), "a⟨U+202E⟩b⟨U+2066⟩");
         assert!(matches!(super::show_hidden("plain ünïcode"), std::borrow::Cow::Borrowed(_)));
     }
+}
+
+/// Inline script text that can't end its `<script>` element early (`</script` in any case) or
+/// start an HTML comment the parser treats specially.
+pub fn script_safe(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let lower = code.to_ascii_lowercase();
+    let mut i = 0;
+    while i < code.len() {
+        if lower[i..].starts_with("</script") {
+            out.push_str("<\\/");
+            i += 2;
+        } else if lower[i..].starts_with("<!--") {
+            out.push_str("<\\!--");
+            i += 4;
+        } else {
+            let c = code[i..].chars().next().unwrap();
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
 }
