@@ -94,7 +94,11 @@ pub fn save(app: &App, sidebar: &str, contents: &[String]) {
     }
     let mut next = blocks.keys().filter_map(|k| k.parse::<i64>().ok()).max().unwrap_or(1) + 1;
     let mut ids = Vec::new();
+    // As WP_Widget_Block::update: raw HTML only from people allowed to post it.
+    let uid = crate::app::current_user_id();
+    let filter = uid > 0 && !app.user_can(uid, "unfiltered_html", None);
     for c in contents.iter().filter(|c| !c.trim().is_empty()) {
+        let c = if filter { crate::util::kses(c) } else { c.clone() };
         blocks.insert(next.to_string(), json!({"content": c}));
         ids.push(json!(format!("block-{next}")));
         next += 1;
@@ -120,4 +124,18 @@ pub fn install_defaults(app: &App) {
     let p = presets();
     let pick = |k: &str| p.iter().find(|(id, _, _)| *id == k).map(|(_, _, c)| c.clone()).unwrap_or_default();
     save(app, "sidebar-1", &["search", "recent-posts", "recent-comments", "archives", "categories"].map(pick));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn widget_html_needs_unfiltered_html() {
+        let app = crate::testsite::site_with("widgets-kses", |c| c.disallow_unfiltered_html = true);
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        crate::app::set_current_user(admin);
+        super::save(&app, "sidebar-1", &["<p>Hi</p><script>alert(1)</script>".to_string()]);
+        crate::app::set_current_user(0);
+        let html = super::render(&app, "sidebar-1");
+        assert!(html.contains("Hi") && !html.contains("<script"), "{html}");
+    }
 }

@@ -99,8 +99,28 @@ pub fn option_is_internal(name: &str) -> bool {
         || ["rp_cron", "rp_mail", "rp_update", "rp_housekeeping", "rp_plugin_memory", "rp_ai", "rp_import", "rp_browser_logs", "rp_page_cache", "rp_cdn"].iter().any(|p| name.starts_with(p))
 }
 
+thread_local! {
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` without its writes emptying the page cache: bookkeeping rows in content tables that
+/// visitors never see (personal data requests). Restored even if `f` panics.
+pub fn quietly<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            QUIET.with(|q| q.set(self.0));
+        }
+    }
+    let _restore = Restore(QUIET.with(|q| q.replace(true)));
+    f()
+}
+
 /// Database tables whose writes change public pages.
 pub fn sql_changes_content(q: &str) -> bool {
+    if QUIET.with(|q| q.get()) {
+        return false;
+    }
     ["{posts}", "{postmeta}", "{terms}", "{term_taxonomy}", "{term_relationships}", "{termmeta}", "{comments}", "{commentmeta}", "{users}", "{links}"].iter().any(|t| q.contains(t))
 }
 

@@ -361,6 +361,12 @@ impl App {
             req
         };
         match (cap, object_id) {
+            // Personal data requests belong to the privacy tools (site managers), whoever they name.
+            ("edit_post" | "edit_page" | "delete_post" | "delete_page" | "read_post" | "read_page" | "publish_post", Some(id))
+                if self.get_post(id).is_some_and(|p| p.post_type == "user_request") =>
+            {
+                vec!["manage_options".into()]
+            }
             ("edit_post" | "edit_page", Some(id)) => post_caps("edit", id),
             ("delete_post" | "delete_page", Some(id)) => post_caps("delete", id),
             ("read_post" | "read_page", Some(id)) => match self.get_post(id) {
@@ -538,6 +544,22 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn privacy_requests_are_for_site_managers_only() {
+        let app = crate::testsite::site("caps-privacy");
+        let editor = crate::testsite::user(&app, "ed", "editor");
+        let contrib = crate::testsite::user(&app, "co", "contributor");
+        let (id, _) = crate::privacy::create(&app, "co@example.com", crate::privacy::EXPORT, true).unwrap();
+        app.db.execute("UPDATE {posts} SET post_author=?1 WHERE ID=?2", &crate::params![contrib, id]).unwrap();
+        for uid in [editor, contrib] {
+            for cap in ["delete_post", "edit_post", "read_post"] {
+                assert!(!app.user_can(uid, cap, Some(id)), "{uid} {cap}");
+            }
+        }
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        assert!(app.user_can(admin, "delete_post", Some(id)));
+    }
+
     #[test]
     fn config_switches_beat_every_role() {
         let app = crate::testsite::site_with("caps-switches", |c| {

@@ -100,9 +100,34 @@ pub fn count(app: &App, action: &str, status: &str) -> i64 {
     app.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_type='user_request' AND post_name=?1 AND post_status=?2", &params![action, status])
 }
 
+// Request rows are bookkeeping visitors never see: writing them leaves cached pages alone.
+pub fn create(app: &App, email: &str, action: &str, confirm: bool) -> Result<(i64, Option<String>), String> {
+    crate::pagecache::quietly(|| create_rows(app, email, action, confirm))
+}
+
+pub fn new_key(app: &App, id: i64) -> String {
+    crate::pagecache::quietly(|| new_key_rows(app, id))
+}
+
+pub fn confirm(app: &App, id: i64, key: &str) -> Result<Request, KeyError> {
+    crate::pagecache::quietly(|| confirm_rows(app, id, key))
+}
+
+pub fn expire_old(app: &App) {
+    crate::pagecache::quietly(|| expire_old_rows(app))
+}
+
+pub fn set_status(app: &App, id: i64, status: &str) -> bool {
+    crate::pagecache::quietly(|| set_status_rows(app, id, status))
+}
+
+pub fn delete(app: &App, id: i64) -> bool {
+    crate::pagecache::quietly(|| delete_rows(app, id))
+}
+
 /// wp_create_user_request(): a new request; with `confirm`, it waits for the person to confirm
 /// and the confirmation key is returned (to send with `send_confirmation`).
-pub fn create(app: &App, email: &str, action: &str, confirm: bool) -> Result<(i64, Option<String>), String> {
+fn create_rows(app: &App, email: &str, action: &str, confirm: bool) -> Result<(i64, Option<String>), String> {
     let email = clean_email(email).ok_or("Invalid email address.")?;
     if action != EXPORT && action != ERASE {
         return Err("Invalid action name.".into());
@@ -131,7 +156,7 @@ pub fn create(app: &App, email: &str, action: &str, confirm: bool) -> Result<(i6
 
 /// wp_generate_user_request_key(): a new random key; only its hash is stored, and its time
 /// starts the 24 hours it works for. The request waits for confirmation again.
-pub fn new_key(app: &App, id: i64) -> String {
+fn new_key_rows(app: &App, id: i64) -> String {
     let key = crate::util::random_token(20);
     let t = now();
     let _ = app.db.execute(
@@ -180,7 +205,7 @@ impl KeyError {
 
 /// wp_validate_user_request_key() and wp_user_request_action_confirmed(): check the key (hashed,
 /// compared in constant time by the password check) and mark the request confirmed.
-pub fn confirm(app: &App, id: i64, key: &str) -> Result<Request, KeyError> {
+fn confirm_rows(app: &App, id: i64, key: &str) -> Result<Request, KeyError> {
     let r = get(app, id).filter(|r| r.status == "request-pending").ok_or(KeyError::Invalid)?;
     let hash = app.db.query_string("SELECT post_password FROM {posts} WHERE ID=?1", &params![id]).unwrap_or_default();
     if hash.is_empty() || key.is_empty() || key.len() > 100 {
@@ -219,14 +244,14 @@ pub fn confirm(app: &App, id: i64, key: &str) -> Result<Request, KeyError> {
 
 /// Requests waiting longer than a key works are marked failed (WordPress does this when the
 /// requests screen loads).
-pub fn expire_old(app: &App) {
+fn expire_old_rows(app: &App) {
     let _ = app.db.execute(
         "UPDATE {posts} SET post_status='request-failed', post_password='' WHERE post_type='user_request' AND post_status='request-pending' AND post_modified_gmt<?1",
         &params![gmt(now() - KEY_TTL)],
     );
 }
 
-pub fn set_status(app: &App, id: i64, status: &str) -> bool {
+fn set_status_rows(app: &App, id: i64, status: &str) -> bool {
     if !STATUSES.iter().any(|(s, _)| *s == status) {
         return false;
     }
@@ -237,7 +262,7 @@ pub fn set_status(app: &App, id: i64, status: &str) -> bool {
     ok
 }
 
-pub fn delete(app: &App, id: i64) -> bool {
+fn delete_rows(app: &App, id: i64) -> bool {
     let ok = app.db.execute("DELETE FROM {posts} WHERE ID=?1 AND post_type='user_request'", &params![id]).unwrap_or(0) > 0;
     if ok {
         app.db.delete_all_meta(crate::db::MetaType::Post, id);
@@ -521,6 +546,20 @@ mod tests {
 
     fn post(app: &App) -> i64 {
         app.save_post(crate::posts::PostInput { title: Some("Hello".into()), status: Some("publish".into()), ..Default::default() }).unwrap()
+    }
+
+    #[test]
+    fn request_bookkeeping_keeps_the_page_cache() {
+        let app = crate::testsite::site("privacy-cache");
+        let before = crate::pagecache::recent_reasons().len();
+        let (id, _) = create(&app, "cache@example.com", EXPORT, true).unwrap();
+        new_key(&app, id);
+        set_status(&app, id, "request-completed");
+        delete(&app, id);
+        expire_old(&app);
+        assert_eq!(crate::pagecache::recent_reasons().len(), before);
+        // Content writes still count.
+        app.db.execute("UPDATE {posts} SET post_title=post_title WHERE ID=?1", &crate::params![1]).ok();
     }
 
     #[test]
