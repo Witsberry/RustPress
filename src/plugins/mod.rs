@@ -40,6 +40,11 @@ pub fn plugin_has(app: &App, slug: &str, need: &str) -> bool {
     app.plugins.find(app, slug).is_some_and(|p| permissions::has(&p.manifest.permissions, need))
 }
 
+/// Whether a plugin may be called on this hook now (see permissions::hook_allowed).
+pub fn hook_permitted(app: &App, slug: &str, hook: &str, extra: &[serde_json::Value]) -> bool {
+    !permissions::sensitive_hook(hook) || app.plugins.find(app, slug).is_some_and(|p| permissions::hook_allowed(&p.manifest.permissions, slug, hook, extra))
+}
+
 /// The plugin running this request, if any, lacks `need` (core work and full-access plugins: false).
 pub fn current_plugin_lacks(app: &App, need: &str) -> bool {
     crate::app::ctx().plugin.as_deref().is_some_and(|slug| !plugin_has(app, slug, need))
@@ -1022,11 +1027,15 @@ fn register(app: &App, slug: &str, d: Describe) {
             e.1 = "filter and action";
         }
     }
-    for ((hook, priority), (args, kind)) in seen {
-        app.hooks.add(&hook, priority, args, Callback::Plugin(slug.into()), slug, &format!("{slug}: {kind}"));
-    }
     // Before the registry lock: finding the plugin may read the registry.
     let perms = app.plugins.find(app, slug).map(|p| p.manifest.permissions).unwrap_or(Some(vec![]));
+    for ((hook, priority), (args, kind)) in seen {
+        if !permissions::hook_allowed(&perms, slug, &hook, &[]) {
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("not called on “{hook}”: that hook needs a permission the plugin doesn't declare"));
+            continue;
+        }
+        app.hooks.add(&hook, priority, args, Callback::Plugin(slug.into()), slug, &format!("{slug}: {kind}"));
+    }
     let mut reg = app.registry.write();
     for s in d.shortcodes {
         reg.shortcodes.insert(s, Callback::Plugin(slug.into()));

@@ -1,6 +1,8 @@
 # Findings ledger
 One line per fixed finding: date · boundary or class · what · fix commit · regression test. Newest first. Check these still hold when touching the area.
 
+- 2026-12 · 04 · plugins without permissions could listen on user_has_cap (become admin), retrieve_password_key / wp_mail (read reset links), option_* (read secrets, change default_role) (critical) · this commit · `permissions::hook_allowed` at register and call; test `sensitive_hooks_need_permissions`
+- 2026-12 · 04 · login_redirect filter result not re-checked (open redirect) · this commit · `safe_redirect` after the filter
 - 2026-12 · 09 · plain CGI: `Proxy:` header as HTTP_PROXY passed to agent CLIs (httpoxy, API key via attacker proxy) · this commit · `agent.rs` skips HTTP_PROXY under GATEWAY_INTERFACE
 - 2026-12 · auth · post password form produced signatures accepted elsewhere (critical, 0.1.15–0.1.17) · 9f84cfe · per-label HMAC (`postpass_sig`)
 - 2026-12 · 09/abuse · large bodies accepted before credentials verified · 59acf11 · `credentials_valid`, 4 at a time, read timeouts (CGI too)

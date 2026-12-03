@@ -160,7 +160,7 @@ pub fn apply_filters_except(app: &App, hook: &str, value: Value, extra: &[Value]
             if !crate::plugins::scope::allows(app, slug) {
                 continue;
             }
-            if crate::plugins::permissions::admin_output_hook(hook) && !crate::plugins::plugin_has(app, slug, "admin") {
+            if !crate::plugins::hook_permitted(app, slug, hook, extra) {
                 continue;
             }
         }
@@ -308,7 +308,7 @@ fn do_action_inner(app: &App, hook: &str, args: &[Value], skip: Option<&str>, fa
             if !crate::plugins::scope::allows(app, slug) {
                 continue;
             }
-            if crate::plugins::permissions::admin_output_hook(hook) && !crate::plugins::plugin_has(app, slug, "admin") {
+            if !crate::plugins::hook_permitted(app, slug, hook, args) {
                 continue;
             }
         }

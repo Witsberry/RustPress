@@ -1,5 +1,7 @@
 ## What's new in 0.1.18
 
+**Security fix: plugins and sensitive hooks.** A plugin that declared few or no permissions could still listen on hooks that decide capabilities, carry password-reset links or outgoing mail, or read and change any setting, and so take over the site. These hooks now need the matching permission (`full` for capabilities, reset links and mail; the setting's own rules for option filters), and realtime authorization reaches only a plugin's own channels.
+
 **Security fix: update soon.** The password form of protected posts could be misused to
 create signatures the site trusts elsewhere. Signatures are now separated by purpose. Visitors
 re-enter post passwords once.

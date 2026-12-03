@@ -186,7 +186,7 @@ fn login(app: &App, req: &Req) -> Resp {
                 hooks::do_action(app, "wp_login", &[json!(user.login), json!(user.id)]);
                 let default = if app.user_can(user.id, "edit_posts", None) { app.admin_url("") } else { app.admin_url("profile.php") };
                 let to = if redirect_to.is_empty() { default } else { safe_redirect(app, &redirect_to) };
-                let to = hooks::filter_str(app, "login_redirect", &to, &[json!(redirect_to), json!(user.id)]);
+                let to = safe_redirect(app, &hooks::filter_str(app, "login_redirect", &to, &[json!(redirect_to), json!(user.id)]));
                 return Resp::redirect(&to).cookie(&cookie);
             }
             Err(e) => error = e,

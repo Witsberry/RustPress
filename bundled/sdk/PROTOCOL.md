@@ -591,6 +591,11 @@ is stopped. Document every hook you fire in AGENTS.md: it is your plugin's API.
   `admin_enqueue_scripts` and the scripts/styles it queues) needs the `admin` permission; without
   it those hooks aren't called and the plugin's admin pages and dashboard widgets are cleaned to
   plain HTML and forms (no scripts).
+* **Hooks that need permissions** (not called otherwise; a warning is logged): `user_has_cap`,
+  `retrieve_password_key` and `wp_mail` need `full`; `option_<name>`, `pre_option_<name>`,
+  `pre_update_option_<name>` and `update_option_<name>` need what changing that option needs (own
+  options: nothing; site options: `site`; others: `options`; AI, mail and other secret options:
+  never); `realtime_authorize` is called only for the plugin's own channels (`private-<slug>-…`).
 * **Other:** `wp_mail`, `wp_mail_from`, `wp_mail_from_name`, `wp_mail_failed`, `cron_schedules`,
   `activated_plugin`, `deactivated_plugin`, `switch_theme`, `upgrader_process_complete`,
   `import_end`, `rp_page_cacheable`.

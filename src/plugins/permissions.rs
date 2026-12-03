@@ -37,6 +37,44 @@ pub fn admin_output_hook(hook: &str) -> bool {
     matches!(hook, "admin_head" | "admin_footer" | "admin_notices" | "all_admin_notices" | "admin_print_scripts" | "admin_print_styles" | "admin_print_footer_scripts" | "admin_enqueue_scripts" | "login_enqueue_scripts" | "login_head" | "login_footer" | "login_form" | "login_message" | "register_form" | "lostpassword_form" | "enqueue_block_editor_assets" | "in_admin_header" | "in_admin_footer")
 }
 
+/// The option an option hook reads or changes (`option_x`, `pre_option_x`, `update_option_x`…).
+fn option_hook(hook: &str) -> Option<&str> {
+    ["pre_update_option_", "update_option_", "pre_option_", "default_option_", "option_"].iter().find_map(|p| hook.strip_prefix(p))
+}
+
+/// Hooks that hand a listener secrets or powers beyond what it declared: checked before a
+/// plugin is called on them (cheap test first, so other hooks cost nothing).
+pub fn sensitive_hook(hook: &str) -> bool {
+    admin_output_hook(hook) || matches!(hook, "user_has_cap" | "retrieve_password_key" | "wp_mail" | "realtime_authorize") || option_hook(hook).is_some()
+}
+
+/// Whether a plugin with these permissions may be called on `hook`. `extra`: the hook's
+/// arguments after the filtered value (empty when registering, so only fixed rules apply).
+/// - capabilities, password-reset links, outgoing mail (reset links, a changed `to`): `full` only;
+/// - option hooks: as if writing the option (secret options never; site options need `site`);
+/// - realtime_authorize: only for the plugin's own channels (`private-<slug>-…`).
+pub fn hook_allowed(perms: &Option<Vec<String>>, slug: &str, hook: &str, extra: &[serde_json::Value]) -> bool {
+    if admin_output_hook(hook) {
+        return has(perms, "admin");
+    }
+    if matches!(hook, "user_has_cap" | "retrieve_password_key" | "wp_mail") {
+        return has(perms, "full");
+    }
+    if hook == "realtime_authorize" {
+        return match extra.get(1).and_then(|c| c.as_str()) {
+            Some(ch) => {
+                let rest = ch.strip_prefix("private-").or_else(|| ch.strip_prefix("presence-")).unwrap_or(ch);
+                own_hook(slug, rest)
+            }
+            None => true,
+        };
+    }
+    match option_hook(hook) {
+        Some(name) => option_allowed(perms, slug, name, true),
+        None => true,
+    }
+}
+
 /// Slugs that would make core options or hooks look like the plugin's own (`blogname`,
 /// `page_on_front`, `wp_…` cron hooks): such a plugin gets no "own" options or hooks.
 const RESERVED: &[&str] = &[
@@ -191,5 +229,26 @@ mod tests {
         assert!(!own_option("shop", "shop_orders_api_key") && !own_option("shop", "shop-orders-x") && !own_hook("shop", "shop_orders_daily"));
         assert!(own_option("shop-orders", "shop_orders_api_key"));
         set_known_slugs(vec![]);
+    }
+
+    /// Hooks that hand out secrets or powers need the matching permission (audit 2026-12).
+    #[test]
+    fn sensitive_hooks_need_permissions() {
+        use serde_json::json;
+        let none: Option<Vec<String>> = Some(vec![]);
+        let opts: Option<Vec<String>> = Some(vec!["options".into()]);
+        let full: Option<Vec<String>> = Some(vec!["full".into()]);
+        for h in ["user_has_cap", "retrieve_password_key", "wp_mail"] {
+            assert!(!hook_allowed(&none, "evil", h, &[]) && !hook_allowed(&opts, "evil", h, &[]), "{h}");
+            assert!(hook_allowed(&full, "evil", h, &[]) && hook_allowed(&None, "evil", h, &[]), "{h}");
+        }
+        assert!(!hook_allowed(&full, "evil", "option_rp_mail", &[]) && !hook_allowed(&full, "evil", "update_option_rp_ai_keys", &[]));
+        assert!(!hook_allowed(&opts, "evil", "option_default_role", &[]) && !hook_allowed(&none, "evil", "option_blogname", &[]));
+        assert!(hook_allowed(&opts, "evil", "option_blogname", &[]) && hook_allowed(&none, "evil", "option_evil_settings", &[]));
+        assert!(!hook_allowed(&none, "evil", "admin_head", &[]));
+        let ch = |c: &str| [json!("app1"), json!(c), json!(5)];
+        assert!(hook_allowed(&none, "chat", "realtime_authorize", &ch("private-chat-room-1")));
+        assert!(!hook_allowed(&full, "chat", "realtime_authorize", &ch("private-shop-order-9")));
+        assert!(hook_allowed(&none, "evil", "the_content", &[]) && !sensitive_hook("the_content"));
     }
 }

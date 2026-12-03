@@ -738,7 +738,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                 if app.opt("permalink_structure").is_empty() { "plain".into() } else { app.opt("permalink_structure") },
                 serde_json::to_string(&workspace::list_projects(app)).unwrap_or_default(),
                 serde_json::to_string(&workspace::list_imports(app)).unwrap_or_default(),
-            ) + "\n\n" + &crate::plugins::process::runtimes_report())
+            ) + "\n\n" + &hosting_line() + "\n" + &crate::plugins::process::runtimes_report())
         }
         "rustpress_docs" => Ok(docs_view(&a_str(args, "topic"), &a_str(args, "section"), &a_str(args, "search"), args.get("part").and_then(|v| v.as_u64()).unwrap_or(0) as usize)),
         "list_agents" => Ok(crate::ai::agent::roster(app, &rc.agent)),
@@ -1228,6 +1228,21 @@ pub(crate) fn pending_msg(c: &Value) -> String {
 
 /// Docs sized for a model: a whole topic when it is short; otherwise its contents with sizes, so
 /// the agent asks for a `section`, a `search` or a `part` (nothing is cut off unseen).
+/// How this site is hosted and what that rules out, so agents build what runs here (and, for
+/// reusable projects, what runs on every kind of hosting).
+fn hosting_line() -> String {
+    let (mode, limits) = if crate::cgi::is_plain() {
+        ("plain CGI (shared hosting, a new process per request)", "no service plugins (runtime http: Node/Python servers), no realtime/WebSockets, nothing kept in memory between requests, background work only through the queue and cron; PHP plugins start per call (slower): prefer js or wasm plugins")
+    } else if crate::cgi::is_cgi() {
+        ("FastCGI (shared hosting)", "no realtime/WebSockets; service plugins only while the process lives; low thread and memory limits: prefer js or wasm plugins")
+    } else if crate::hostcheck::under_node_app() {
+        ("Node.js app on shared hosting (server.js launcher)", "low thread and memory limits; the host may stop the app when idle (scheduled work runs on the next visit or cron); local TCP may be refused, so Python and other service plugins may fail: prefer js or wasm plugins")
+    } else {
+        ("rp serve (own server or container)", "no special limits")
+    };
+    format!("Hosting: {mode}. Limits: {limits}. Reusable projects must also work on shared hosting (CGI, FastCGI, Node.js apps): js or wasm, no long-running services, no outside programs.")
+}
+
 /// What an agent needs to use the built-in realtime server instead of polling.
 fn realtime_status(app: &App) -> String {
     let mut out = String::new();

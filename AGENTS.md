@@ -17,6 +17,14 @@ A WordPress-compatible CMS in one Rust binary: axum 0.8, SQLite (rusqlite, bundl
 - Writing style for docs, skills, prompts, release notes, UI text: plain everyday words, short sentences, no jargon where a plain word works, no marketing.
 - Performance claims are measured (release `dist` build, before and after, req/s and p50/p99, memory, binary size). Profile with valgrind/callgrind (`perf` is not available here).
 
+## Where it runs (check every change against all of these)
+- `rp serve`: own server, Docker, PaaS; behind Caddy/nginx or bare. Linux x86_64/aarch64 (static musl build), macOS, Windows.
+- Node.js app hosting (Hostinger, cPanel "Setup Node.js App", Plesk): `server.js` launcher, `rp serve` on a private Unix socket (`src/nodeapp.rs`). Low thread and memory caps (CloudLinux), local TCP may be refused, app stopped when idle, no root.
+- FastCGI (mod_fcgid, LiteSpeed): long-lived process, no WebSockets.
+- Plain CGI or the PHP bridge: a new process per request. Nothing in memory survives a request, no background threads after the response (use the queue, `cgi-tick`, cron), no WebSockets, no service plugins.
+- Databases: SQLite, MySQL/MariaDB, Postgres. Every query works on all three.
+- So: new features degrade gracefully where the host can't do them (say so in Site Health / `realtime_status` / `site_overview`, never a crash); respect `crate::threads::headroom()`; no new outside programs or daemons; work per request stays cheap for CGI; document limits in HOSTING.md's "What works on shared hosting" table. Agents learn the host from `site_overview` (Hosting line).
+
 ## Team (`.claude/agents/`; other tools: read the file as the role's instructions)
 - `core-product-owner`: before a feature. Worth it? Smallest version, acceptance criteria.
 - Build it (main session), with tests.
