@@ -1,3 +1,7 @@
+## What's new in 0.1.19
+
+**Security fixes from the second boundary audit.** Theme CSS hidden in `node_modules/` or `target/` could make the Tailwind build run code on the server before anyone approved it; every CSS file is now checked, and the build runs in the bubblewrap sandbox where the server has it. Plugin SQL can no longer read post passwords or commenter emails through subqueries or join tricks, and a plugin without `content:read` can't list drafts by sending an empty status. Deeply nested blocks in a post no longer crash the server. Updating an active plugin from a package can't quietly widen its permissions. The agents' browser only reaches the site where it really runs. Term lists don't show the terms of drafts.
+
 ## What's new in 0.1.18
 
 **Security fix: plugins and sensitive hooks.** A plugin that declared few or no permissions could still listen on hooks that decide capabilities, carry password-reset links or outgoing mail, or read and change any setting, and so take over the site. These hooks now need the matching permission (`full` for capabilities, reset links and mail; the setting's own rules for option filters), and realtime authorization reaches only a plugin's own channels.

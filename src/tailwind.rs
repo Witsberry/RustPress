@@ -252,8 +252,10 @@ fn first_target(prelude: &str) -> Option<String> {
 /// (`@import`, `@source`, `@reference`, `source(…)`). Theme CSS is written by agents and uploaders,
 /// so only an allow-list of at-rules and paths inside the theme are accepted.
 pub fn check_css(dir: &Path) -> Result<(), String> {
-    let inside = |t: &str| crate::ai::workspace::clean_rel(t).is_ok() && !t.contains(':') && !t.contains('\\');
-    for rel in crate::archive::files(dir) {
+    let inside = |t: &str| crate::ai::workspace::clean_rel(t).is_ok() && !t.contains(':') && !t.contains('\\') && !t.split('/').any(|s| s == "node_modules");
+    // Every .css file, also in node_modules/ and target/ (the package walker skips those, and the
+    // input or an import could point there).
+    for rel in css_files(dir) {
         let r = rel.to_string_lossy().replace('\\', "/");
         if !r.to_ascii_lowercase().ends_with(".css") || r == OUTPUT {
             continue;
@@ -267,7 +269,11 @@ pub fn check_css(dir: &Path) -> Result<(), String> {
             let lower = prelude.to_ascii_lowercase();
             if name == "import" {
                 let Some(t) = first_target(&prelude) else { return bad("give the file to import") };
-                let ok = t == "tailwindcss" || t.strip_prefix("tailwindcss/").is_some_and(inside) || (inside(&t) && t.to_ascii_lowercase().ends_with(".css"));
+                // A theme file must exist next to the importing file: a bare name that doesn't would be
+                // looked up as a package in node_modules folders above the theme.
+                let here = dir.join(&rel).parent().map(|p| p.join(t.trim_start_matches("./"))).unwrap_or_default();
+                let own = inside(&t) && t.to_ascii_lowercase().ends_with(".css") && here.is_file() && here.starts_with(dir);
+                let ok = t == "tailwindcss" || t.strip_prefix("tailwindcss/").is_some_and(inside) || own;
                 if !ok {
                     return bad("only Tailwind and the theme's own .css files can be imported");
                 }
@@ -293,8 +299,53 @@ pub fn check_css(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Every `.css` file under `dir` (relative): hidden files and links skipped, nothing else.
+fn css_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() || e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(e.path());
+            } else if e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("css")) {
+                if let Ok(rel) = e.path().strip_prefix(dir) {
+                    out.push(rel.to_path_buf());
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod css_tests {
+    /// CSS hidden in folders the package walker skips is still checked (audit 2026-12).
+    #[test]
+    fn checks_css_in_skipped_folders() {
+        let base = std::env::temp_dir().join(format!("rp-css-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for (sub, file, css) in [("node_modules", "in.css", "@plugin \"../evil.js\";"), ("target", "a.css", "@config \"./t.js\";")] {
+            let dir = base.join(sub);
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            std::fs::write(dir.join("style.css"), format!("/*\nTheme Name: X\nTailwind: {sub}/{file}\n*/")).unwrap();
+            std::fs::write(dir.join(sub).join(file), css).unwrap();
+            assert!(super::check_css(&dir).is_err(), "{sub}");
+        }
+        // A bare import that isn't a theme file would be looked up as a package.
+        let dir = base.join("bare");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tailwind.css"), "@import \"tailwindcss\";\n@import \"evil-pkg.css\";").unwrap();
+        assert!(super::check_css(&dir).is_err());
+        std::fs::write(dir.join("evil-pkg.css"), ".a{color:red}").unwrap();
+        assert!(super::check_css(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn finds_hidden_at_rules() {
         let names = |css: &str| super::at_rules(css).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
@@ -338,7 +389,39 @@ fn build_with(cli: &Path, dir: &Path, input: &Path) -> Result<String, String> {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     let before = std::fs::read(&out).ok().map(|b| crate::util::sha256_hex(&b));
-    let mut cmd = std::process::Command::new(cli);
+    // In the bubblewrap sandbox when the server has it (no network, the theme read-only, only the
+    // output folder writable): check_css keeps code out of the CSS, this keeps a miss harmless.
+    // Without bubblewrap (most shared hosting) the check alone stands.
+    let sandboxed = sandbox(cli, dir, &out).map(|c| run_cli(c, dir, input, &out));
+    let output = match sandboxed {
+        Some(Ok(o)) if !String::from_utf8_lossy(&o.stderr).trim_start().starts_with("bwrap:") => o,
+        _ => run_cli(std::process::Command::new(cli), dir, input, &out)?,
+    };
+    finish(output, dir, input, &out, before)
+}
+
+/// bubblewrap around the Tailwind CLI, or None where it isn't available.
+fn sandbox(cli: &Path, dir: &Path, out: &Path) -> Option<std::process::Command> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let bwrap = crate::ai::which("bwrap")?;
+    let mut c = std::process::Command::new(bwrap);
+    c.args(["--die-with-parent", "--unshare-all", "--new-session", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+    for sys in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc/ld.so.cache", "/etc/passwd", "/etc/group"] {
+        c.args(["--ro-bind-try", sys, sys]);
+    }
+    let cli_dir = cli.parent()?;
+    c.arg("--ro-bind").arg(cli_dir).arg(cli_dir);
+    c.arg("--ro-bind").arg(dir).arg(dir);
+    let out_dir = out.parent()?;
+    c.arg("--bind").arg(out_dir).arg(out_dir);
+    c.arg("--chdir").arg(dir);
+    c.arg(cli);
+    Some(c)
+}
+
+fn run_cli(mut cmd: std::process::Command, dir: &Path, input: &Path, out: &Path) -> Result<std::process::Output, String> {
     // No settings or secrets from the server's environment.
     cmd.env_clear();
     for k in ["PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR"] {
@@ -351,7 +434,7 @@ fn build_with(cli: &Path, dir: &Path, input: &Path) -> Result<String, String> {
         .arg("-i")
         .arg(input)
         .arg("-o")
-        .arg(&out)
+        .arg(out)
         .arg("--minify")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -370,7 +453,10 @@ fn build_with(cli: &Path, dir: &Path, input: &Path) -> Result<String, String> {
             Err(e) => return Err(e.to_string()),
         }
     }
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    child.wait_with_output().map_err(|e| e.to_string())
+}
+
+fn finish(output: std::process::Output, dir: &Path, input: &Path, out: &Path, before: Option<String>) -> Result<String, String> {
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(format!("Tailwind failed: {}", err.lines().filter(|l| !l.trim().is_empty()).take(6).collect::<Vec<_>>().join(" ")));

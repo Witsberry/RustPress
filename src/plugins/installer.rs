@@ -126,6 +126,15 @@ impl PluginManager {
             // Active plugins are updated in place: their code stops for the swap and loads again
             // after, without their deactivation or activation routines (their data stays).
             let was_active: Vec<String> = slugs.iter().filter(|s| self.is_active(s)).cloned().collect();
+            // An active plugin keeps running through the swap, so it may not gain permissions the
+            // owner never saw: deactivate it first, then activating it shows the new ones.
+            for (slug, _, m) in found.iter().filter(|(s, _, _)| was_active.contains(s)) {
+                let old = self.find(app, slug).map(|p| p.manifest.permissions).unwrap_or(None);
+                let more = super::permissions::widened(&old, &m.permissions);
+                if !more.is_empty() {
+                    return Err(format!("The new “{slug}” asks for more permissions ({}). Deactivate it, install the package, then activate it to accept them. Nothing was installed.", more.join(", ")));
+                }
+            }
             for s in activation_order(app, &was_active).iter().rev() {
                 self.suspend(app, s);
             }

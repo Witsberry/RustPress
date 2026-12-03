@@ -75,6 +75,15 @@ pub fn hook_allowed(perms: &Option<Vec<String>>, slug: &str, hook: &str, extra: 
     }
 }
 
+/// Permissions `new` has that `old` didn't (empty: nothing gained). No list means full access.
+pub fn widened(old: &Option<Vec<String>>, new: &Option<Vec<String>>) -> Vec<String> {
+    match (old, new) {
+        (None, _) => vec![],
+        (Some(_), None) => vec!["full".into()],
+        (Some(_), Some(n)) => n.iter().filter(|p| !has(old, p) && !(p.as_str() == "content:read" && has(old, "content:write"))).cloned().collect(),
+    }
+}
+
 /// Slugs that would make core options or hooks look like the plugin's own (`blogname`,
 /// `page_on_front`, `wp_…` cron hooks): such a plugin gets no "own" options or hooks.
 const RESERVED: &[&str] = &[
@@ -250,5 +259,14 @@ mod tests {
         assert!(hook_allowed(&none, "chat", "realtime_authorize", &ch("private-chat-room-1")));
         assert!(!hook_allowed(&full, "chat", "realtime_authorize", &ch("private-shop-order-9")));
         assert!(hook_allowed(&none, "evil", "the_content", &[]) && !sensitive_hook("the_content"));
+    }
+
+    #[test]
+    fn widened_permissions() {
+        let p = |v: &[&str]| Some(v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(widened(&p(&["content:read"]), &p(&["content:read"])).is_empty());
+        assert_eq!(widened(&p(&["content:read"]), &None), vec!["full"]);
+        assert_eq!(widened(&p(&["content:read"]), &p(&["content:read", "users"])), vec!["users"]);
+        assert!(widened(&None, &p(&["users"])).is_empty() && widened(&p(&["content:write"]), &p(&["content:read"])).is_empty());
     }
 }

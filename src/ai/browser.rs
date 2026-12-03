@@ -102,14 +102,16 @@ fn origin(url: &str) -> Option<String> {
 
 /// This site's origins: pages may only be opened there.
 pub fn site_origins(app: &App) -> Vec<String> {
-    let mut v: Vec<String> = [app.opt("home"), app.opt("siteurl")].iter().filter_map(|u| origin(u)).collect();
+    // Where the site really answers (home_url applies a port moved at start), not the saved
+    // address: that could now belong to another program on this machine.
+    let mut v: Vec<String> = [app.home_url("/"), app.site_url("/")].iter().filter_map(|u| origin(u)).collect();
     v.dedup();
     v
 }
 
 /// The site's (host, port) pairs for the network guard.
 fn site_hosts(app: &App) -> Vec<(String, u16)> {
-    [app.opt("home"), app.opt("siteurl")].iter().filter_map(|u| url::Url::parse(u).ok()).filter_map(|u| Some((u.host_str()?.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase(), u.port_or_known_default()?))).collect()
+    [app.home_url("/"), app.site_url("/")].iter().filter_map(|u| url::Url::parse(u).ok()).filter_map(|u| Some((u.host_str()?.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase(), u.port_or_known_default()?))).collect()
 }
 
 /// Turn what an agent asked for (`/about/` or a full URL) into an address on this site.

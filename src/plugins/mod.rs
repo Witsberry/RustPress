@@ -1695,7 +1695,8 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             if q.post_type.iter().any(|t| t == "any") {
                 q.post_type = app.registry.read().post_types.iter().filter(|t| t.name != "attachment" && (reader || t.public)).map(|t| t.name.clone()).collect();
             }
-            let only_public = q.status.iter().all(|s| s == "publish") && q.post_type.iter().all(|t| public_type(t));
+            // Empty lists mean "no filter" to the query: never public-only.
+            let only_public = !q.status.is_empty() && q.status.iter().all(|s| s == "publish") && !q.post_type.is_empty() && q.post_type.iter().all(|t| public_type(t));
             if !only_public && !reader {
                 return json!({"error": permissions::denied(slug, "content:read", "query drafts, private posts or content types that aren't public")});
             }

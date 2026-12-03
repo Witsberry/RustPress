@@ -428,6 +428,11 @@ fn list_terms(app: &App, r: &RestReq, taxonomy: &str) -> Result {
         offset: (page - 1) * per,
     };
     if let Some(post) = r.i("post") {
+        // Only for posts the caller may read (WordPress: rest_forbidden_context): no terms of
+        // drafts or private posts, and no "does this id exist" answer.
+        if !app.get_post(post).is_some_and(|p| can_read(app, &p)) {
+            return Err(err(if current_user_id() > 0 { 403 } else { 401 }, "rest_forbidden_context", "Sorry, you are not allowed to list terms of this post."));
+        }
         let ids: Vec<i64> = app.object_terms(post, taxonomy).iter().map(|t| t.term_id).collect();
         q.include = if ids.is_empty() { vec![-1] } else { ids };
     }

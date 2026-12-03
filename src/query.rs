@@ -241,11 +241,14 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
     };
     let ids = |v: &Value| list(v).iter().filter_map(|s| s.parse::<i64>().ok()).collect::<Vec<_>>();
     let mut q = PostQuery { per_page: 10, ..Default::default() };
-    if !a["post_type"].is_null() {
-        q.post_type = list(&a["post_type"]);
+    // Empty means the default (posts, published), as in WordPress: never "everything".
+    let types = list(&a["post_type"]);
+    if !types.is_empty() {
+        q.post_type = types;
     }
-    if !a["post_status"].is_null() {
-        q.status = list(&a["post_status"]);
+    let statuses = list(&a["post_status"]);
+    if !statuses.is_empty() {
+        q.status = statuses;
     }
     let per = a["posts_per_page"].as_i64().or_else(|| a["numberposts"].as_i64()).or_else(|| a["per_page"].as_i64());
     if let Some(n) = per {

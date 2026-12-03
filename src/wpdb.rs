@@ -177,7 +177,21 @@ fn ident_name(i: &Ident) -> String {
 
 /// An allowlist of what a plugin's statement may contain (anything not named here is refused):
 /// plain SELECT / UNION / subqueries over real tables, a fixed set of expressions and literals.
-struct Guard(Option<String>);
+struct Guard(Option<String>, usize);
+
+/// The SELECTs of a query body (union arms included), without descending into subqueries.
+fn selects(b: &SetExpr) -> Vec<&ast::Select> {
+    match b {
+        SetExpr::Select(s) => vec![s.as_ref()],
+        SetExpr::SetOperation { left, right, .. } => {
+            let mut v = selects(left);
+            v.extend(selects(right));
+            v
+        }
+        SetExpr::Query(q) => selects(&q.body),
+        _ => vec![],
+    }
+}
 
 impl Guard {
     fn no(&mut self, what: &str) -> ControlFlow<()> {
@@ -202,6 +216,26 @@ fn body_ok(b: &SetExpr) -> bool {
 impl ast::Visitor for Guard {
     type Break = ();
     fn pre_visit_query(&mut self, q: &Query) -> ControlFlow<()> {
+        self.1 += 1;
+        for sel in selects(&q.body) {
+            // `*` is replaced by the readable columns only at the top: inside a subquery it would
+            // pass secret columns through under other names.
+            if self.1 > 1 && sel.projection.iter().any(|p| matches!(p, SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(..))) {
+                return self.no("* inside a subquery (name the columns)");
+            }
+            if sel.projection.iter().any(|p| matches!(p, SelectItem::ExprWithAlias { alias, .. } if SECRET_COLUMNS.contains(&alias.value.to_ascii_lowercase().as_str()))) {
+                return self.no("That column name");
+            }
+            // USING and NATURAL compare columns without naming them (an oracle for secret ones).
+            for twj in &sel.from {
+                for j in &twj.joins {
+                    let t = j.to_string().to_ascii_uppercase();
+                    if t.contains("NATURAL ") || t.contains(" USING") {
+                        return self.no("JOIN … USING / NATURAL JOIN (use ON)");
+                    }
+                }
+            }
+        }
         if q.with.is_some() {
             return self.no("WITH");
         }
@@ -213,7 +247,19 @@ impl ast::Visitor for Guard {
         }
         ControlFlow::Continue(())
     }
+    fn post_visit_query(&mut self, _q: &Query) -> ControlFlow<()> {
+        self.1 = self.1.saturating_sub(1);
+        ControlFlow::Continue(())
+    }
     fn pre_visit_table_factor(&mut self, t: &TableFactor) -> ControlFlow<()> {
+        // `AS d(c1, c2…)` renames columns, secret ones included.
+        let renames = match t {
+            TableFactor::Table { alias, .. } | TableFactor::Derived { alias, .. } => alias.as_ref().is_some_and(|a| !a.columns.is_empty()),
+            _ => false,
+        };
+        if renames {
+            return self.no("Renaming a table's columns in its alias");
+        }
         match t {
             TableFactor::Table { args: None, with_hints, version: None, partitions, .. } if with_hints.is_empty() && partitions.is_empty() => ControlFlow::Continue(()),
             TableFactor::Derived { lateral: false, .. } | TableFactor::NestedJoin { .. } => ControlFlow::Continue(()),
@@ -255,7 +301,7 @@ impl ast::Visitor for Guard {
 }
 
 fn guard(stmt: &Statement) -> Result<(), String> {
-    let mut g = Guard(None);
+    let mut g = Guard(None, 0);
     let _ = ast::Visit::visit(stmt, &mut g);
     g.0.map_or(Ok(()), Err)
 }
@@ -657,6 +703,13 @@ mod tests {
             "SELECT a FROM t WHERE a REGEXP 'x'",
             "SELECT @@version FROM t",
             "SELECT a FROM t, LATERAL (SELECT 1) y",
+            // Secret columns under other names (audit 2026-12).
+            "SELECT d.pw FROM (SELECT 1 a, 'x' pw UNION ALL SELECT * FROM wp_posts) d",
+            "SELECT d.c11 FROM (SELECT * FROM wp_posts) AS d(c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11)",
+            "SELECT p.ID FROM wp_posts p JOIN (SELECT 'guess' AS post_password) g USING (post_password)",
+            "SELECT p.ID FROM wp_posts p NATURAL JOIN (SELECT 'guess' AS post_password) g",
+            "SELECT x FROM (SELECT p.* FROM wp_posts p) q",
+            "SELECT ID AS user_pass FROM wp_posts",
         ] {
             assert!(check(bad).is_err(), "allowed: {bad}");
         }

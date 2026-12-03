@@ -1,6 +1,14 @@
 # Findings ledger
 One line per fixed finding: date · boundary or class · what · fix commit · regression test. Newest first. Check these still hold when touching the area.
 
+- 2026-12 · 03/06 · Tailwind check skipped node_modules/ and target/ (and bare imports resolved as packages): agent-written @plugin JS ran on the server before approval (critical) · this commit · `css_files` checks every .css, imports must be theme files; CLI runs in bubblewrap when available; test `checks_css_in_skipped_folders`
+- 2026-12 · 06 · package update of an active plugin applied wider permissions unseen · this commit · `permissions::widened` refuses; test `widened_permissions`
+- 2026-12 · 05 · browser site origins from the saved address, not the real port (another local service reachable) · this commit · `home_url`/`site_url`
+- 2026-12 · 05 · page scripts could set X-Forwarded-For through the browser proxy · this commit · stripped
+- 2026-12 · 07 · $wpdb: `*` in subqueries, USING/NATURAL joins, column-renaming aliases read post passwords and commenter emails · this commit · guard; cases in `guard_refuses_what_isnt_listed`
+- 2026-12 · 07 · query_posts with empty post_status/post_type returned drafts of any type without content:read · this commit · empty means default
+- 2026-12 · 07 · deeply nested blocks overflowed the stack (server crash) · this commit · depth 64; test `deep_nesting_is_capped`
+- 2026-12 · 07 · REST terms ?post= listed terms of drafts/private posts · this commit · can_read check
 - 2026-12 · 01 · call_route writes reached core/other routes via `?rest_route=`, odd paths, or a namespace another plugin owns (regression of the earlier fix) · this commit · `plain_write_path`, registry ownership; test `call_route_write_paths`
 - 2026-12 · 01 · agent-made media (title/alt chosen by the model) listed publicly at once: exfiltration channel · this commit · `media::AGENT_MADE` hidden until used by a published post
 - 2026-12 · 01 · plugin AI tool with ability `site` and a writing risk reached read-only agents; plugin tool names could start `mcp__` · this commit

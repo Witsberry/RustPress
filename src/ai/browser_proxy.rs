@@ -184,7 +184,9 @@ fn serve(mut c: TcpStream, rules: &Rules, stop: &AtomicBool) -> Result<(), Strin
     let mut out = format!("{method} {path} {version}\r\n");
     for h in headers {
         let k = h.split(':').next().unwrap_or("").trim().to_ascii_lowercase();
-        if !matches!(k.as_str(), "proxy-connection" | "connection" | "keep-alive" | "proxy-authorization") {
+        // Forwarding headers from page scripts would set the visitor's address in this site's logs
+        // and limits (the proxy is on 127.0.0.1, a trusted proxy).
+        if !matches!(k.as_str(), "proxy-connection" | "connection" | "keep-alive" | "proxy-authorization" | "x-forwarded-for" | "x-forwarded-host" | "x-forwarded-proto" | "forwarded" | "x-real-ip") {
             out.push_str(h);
             out.push_str("\r\n");
         }

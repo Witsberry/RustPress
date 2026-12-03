@@ -138,7 +138,7 @@ pub struct Options {
     pub create_users: bool,
     pub fetch_attachments: bool,
     /// Also download attachments from private or local addresses (an old site on this machine or
-    /// network). Only the command line offers it.
+    /// network). The command line and the import screen offer it (admins, an explicit checkbox).
     pub allow_local: bool,
 }
 

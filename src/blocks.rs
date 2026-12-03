@@ -242,6 +242,10 @@ pub fn parse_blocks(content: &str) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut stack: Vec<Frame> = Vec::new();
     let mut last = 0;
+    // Deeper nesting stays text: rendering and dropping nested blocks recurses, and a post of
+    // thousands of openers would overflow the stack and stop the server.
+    const MAX_DEPTH: usize = 64;
+    let mut too_deep = 0usize;
 
     fn push_text(stack: &mut [Frame], out: &mut Vec<Block>, text: &str) {
         if text.is_empty() {
@@ -264,6 +268,11 @@ pub fn parse_blocks(content: &str) -> Vec<Block> {
         let name = format!("{ns}{}", &cap[3]);
         let attrs = cap.get(4).and_then(|a| serde_json::from_str(a.as_str().trim()).ok()).unwrap_or(json!({}));
         let void = cap.get(5).is_some();
+        if (closer && too_deep > 0) || (!closer && !void && stack.len() >= MAX_DEPTH) {
+            too_deep = if closer { too_deep - 1 } else { too_deep + 1 };
+            push_text(&mut stack, &mut out, m.as_str());
+            continue;
+        }
         if closer {
             if let Some(frame) = stack.pop() {
                 let _ = frame.start_html;
@@ -403,5 +412,19 @@ mod tests {
         assert_eq!(b[0].inner_blocks.len(), 2);
         assert_eq!(b[0].inner_blocks[0].attrs["x"], 1);
         assert_eq!(b[1].name, None);
+    }
+}
+
+#[cfg(test)]
+mod depth_tests {
+    /// 100k nested openers parse and render without overflowing the stack (audit 2026-12).
+    #[test]
+    fn deep_nesting_is_capped() {
+        let content = "<!-- wp:group -->".repeat(100_000) + &"<!-- /wp:group -->".repeat(100_000);
+        let blocks = super::parse_blocks(&content);
+        fn depth(b: &[super::Block]) -> usize {
+            b.iter().map(|x| 1 + depth(&x.inner_blocks)).max().unwrap_or(0)
+        }
+        assert!(depth(&blocks) <= 64);
     }
 }
