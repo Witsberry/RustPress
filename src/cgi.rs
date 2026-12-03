@@ -131,7 +131,12 @@ fn body_limit(app: &App, vars: &HashMap<String, String>) -> usize {
     let auth = [get("HTTP_AUTHORIZATION"), get("REDIRECT_HTTP_AUTHORIZATION")].into_iter().find(|v| !v.is_empty()).unwrap_or_default();
     let cookie = get("HTTP_COOKIE");
     let claims = !auth.is_empty() || cookie.contains(crate::auth::LOGGED_IN_COOKIE);
-    if claims && app.credentials_valid(&cookie, &auth, &get("REMOTE_ADDR")) { MAX_BODY } else { MAX_ANON_BODY }
+    // The visitor's address, as `request` works it out (behind a trusted proxy: its last hop).
+    let addr = get("REMOTE_ADDR");
+    let trusted = addr.parse::<std::net::IpAddr>().is_ok_and(|ip| crate::util::ip_trusted(&app.cfg.trusted_proxies, ip));
+    let forwarded = trusted.then(|| get("HTTP_X_FORWARDED_FOR").rsplit(',').next().map(|v| v.trim().to_string())).flatten();
+    let remote = forwarded.filter(|v| v.parse::<std::net::IpAddr>().is_ok()).unwrap_or(addr);
+    if claims && app.credentials_valid(&cookie, &auth, &remote) { MAX_BODY } else { MAX_ANON_BODY }
 }
 
 fn handle(app: &App, req: Req) -> Resp {

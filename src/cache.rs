@@ -446,6 +446,11 @@ fn mc_get(c: &mut Conn, key: &str) -> Result<Option<Vec<u8>>, String> {
 // ------------------------------------------------------------ the cache
 
 impl Cache {
+    /// Whether other processes see the same values (files or a cache server), not this one's memory.
+    pub fn shared(&self) -> bool {
+        self.files.is_some() || self.remote.is_some()
+    }
+
     pub fn is_shared(&self) -> bool {
         self.remote.is_some() || self.files.is_some()
     }

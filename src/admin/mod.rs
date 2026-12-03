@@ -989,12 +989,8 @@ pub fn setup_key(app: &App) -> String {
         }
     }
     let k = crate::util::random_token(24);
-    let _ = std::fs::write(&p, &k);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
-    }
+    let _ = std::fs::remove_file(&p);
+    let _ = crate::config::write_private(&p, k.as_bytes());
     k
 }
 

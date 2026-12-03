@@ -35,7 +35,9 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # Release builds start clean: a poisoned cache can't end up in a signed release.
       - uses: Swatinem/rust-cache@v2
+        if: github.ref_type != 'tag'
         with:
           key: ${{ matrix.name }}
 
@@ -108,6 +110,9 @@ jobs:
     needs: build
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    # The signing key belongs to this environment: under Settings › Environments › release, add
+    # required reviewers so every signed release waits for a person.
+    environment: release
     steps:
       - uses: actions/checkout@v7
 

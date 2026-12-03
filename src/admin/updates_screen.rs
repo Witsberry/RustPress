@@ -30,6 +30,10 @@ pub fn screen(s: &Screen) -> Resp {
         if !s.check("rp-update") {
             return expired(app);
         }
+        // Installing or switching versions is update_core, not only settings access.
+        if matches!(s.req.post.str("do").as_str(), "update" | "switch") && !s.can("update_core") {
+            return die_forbidden(app);
+        }
         match s.req.post.str("do").as_str() {
             "check" => {
                 msg = match crate::update::check(app) {

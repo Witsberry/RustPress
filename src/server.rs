@@ -262,7 +262,8 @@ async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<Socke
     let claims = !authorization.is_empty() || cookie.contains(crate::auth::LOGGED_IN_COOKIE);
     let length = parts.headers.get("content-length").and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
     let wants_large = claims && length.is_none_or(|l| l > MAX_ANON_BODY) && parts.method != axum::http::Method::GET;
-    let peer_ip = addr.ip().to_canonical().to_string();
+    // The visitor's address (through a trusted proxy), so failures count against them, not the proxy.
+    let peer_ip = client_ip(&app, &parts.headers, addr).to_string();
     let large = wants_large && {
         let a = app.clone();
         tokio::task::spawn_blocking(move || a.credentials_valid(&cookie, &authorization, &peer_ip)).await.unwrap_or(false)

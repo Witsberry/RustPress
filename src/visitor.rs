@@ -164,11 +164,12 @@ pub fn begin(req: &crate::http::Req) -> RequestGuard {
         id: id.clone(),
         method: req.method.clone(),
         path: req.path.clone(),
-        get: req.get.0.iter().take(100).cloned().collect(),
+        // Password-reset keys travel in the sign-in page's address: never to plugins.
+        get: req.get.0.iter().filter(|(k, _)| !(login_path(&req.path) && reset_key(k))).take(100).cloned().collect(),
         cookies: req.cookies().clone(),
         ip: req.remote.clone(),
         user_agent: req.header("user-agent").chars().take(300).collect(),
-        referer: req.header("referer").chars().take(500).collect(),
+        referer: { let r = req.header("referer"); if login_path(r.split("://").nth(1).and_then(|x| x.find('/').map(|i| &x[i..])).unwrap_or(r)) { r.split('?').next().unwrap_or("").chars().take(500).collect() } else { r.chars().take(500).collect() } },
         https: req.header("x-forwarded-proto") == "https",
         post: post_fields(req),
     };
@@ -220,10 +221,21 @@ pub fn post_fields(req: &crate::http::Req) -> Value {
     // but the passwords.
     if under("/rp-login") || path.starts_with("/wp-login.php") {
         if let Value::Object(m) = &mut v {
-            m.retain(|k, _| !matches!(k.as_str(), "pwd" | "pass1" | "pass2") && !k.contains("password") && !k.contains("user_pass"));
+            m.retain(|k, _| !matches!(k.as_str(), "pwd" | "pass1" | "pass2") && !k.contains("password") && !k.contains("user_pass") && !reset_key(k));
         }
     }
     v
+}
+
+/// The core's sign-in page (`/rp-login`, `/wp-login.php`), query string ignored.
+fn login_path(path: &str) -> bool {
+    let p = path.split('?').next().unwrap_or("").to_ascii_lowercase();
+    p == "/rp-login" || p.starts_with("/rp-login/") || p.starts_with("/wp-login.php")
+}
+
+/// Fields that carry a password-reset key.
+fn reset_key(k: &str) -> bool {
+    matches!(k, "key" | "rp_key")
 }
 
 fn submitted_fields(req: &crate::http::Req) -> Value {

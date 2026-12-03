@@ -126,8 +126,10 @@ You can also install from the command line instead of the browser:
 
 ```sh
 ./rp install --root mysite --url https://example.com --title "My Site" \
-    --user admin --password 'a-long-password' --email you@example.com
+    --user admin --password - --email you@example.com
 ```
+
+`--password -` reads the password from what you type (or pipe in), so other accounts on the server can't see it in the process list. `RP_ADMIN_PASSWORD` in the environment works too.
 
 ## 4. Host it on a server
 
@@ -876,7 +878,7 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 | command | what it does |
 |---------|--------------|
 | `rp serve [--listen ADDR] [--safe-mode]` | run the site |
-| `rp install --url … --title … --user … --password … --email …` | install without the browser |
+| `rp install --url … --title … --user … --password - --email …` | install without the browser (password from standard input or `RP_ADMIN_PASSWORD`) |
 | `rp version` | print the version |
 | `rp update [--check] [--now]` | check for, or install, the latest release, and switch every site to it (`--now`: restart supervisor/systemd sites at once) |
 | `rp option get NAME` / `rp option set NAME VALUE` | read or change a setting |

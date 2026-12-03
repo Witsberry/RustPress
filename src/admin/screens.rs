@@ -604,7 +604,12 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
         let f = &s.req.post;
         if f.str("action") == "new-app-password" {
             let name = f.str("app_password_name");
-            if !name.trim().is_empty() {
+            // An application password outlives a password change: your password first, so a
+            // stolen session can't turn into lasting API access.
+            let me = app.get_user(s.uid).map(|u| u.pass).unwrap_or_default();
+            if !crate::users::check_password(&f.str("app_current_pass"), &me) {
+                msg = notice("error", "<strong>Error:</strong> Enter your password to create an application password.");
+            } else if !name.trim().is_empty() {
                 let (_, pw) = app.create_app_password(user_id, name.trim());
                 new_app_password = pw;
             }
@@ -729,7 +734,7 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
 {plugin_fields}
 <p class="submit"><button class="button button-primary">{button}</button></p></form>
 <h2 id="application-passwords">Application Passwords</h2><p>Application passwords allow authentication via the REST API (HTTP Basic auth) without your real password.</p>{new_pw_html}
-<form method="post">{nonce}<input type="hidden" name="action" value="new-app-password"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><label for="app_password_name">New Application Password Name</label><input type="text" name="app_password_name" id="app_password_name" class="regular-text" placeholder="e.g. Mobile app"><button class="button">Add New Application Password</button></div></form>
+<form method="post">{nonce}<input type="hidden" name="action" value="new-app-password"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><label for="app_password_name">New Application Password Name</label><input type="text" name="app_password_name" id="app_password_name" class="regular-text" placeholder="e.g. Mobile app"><input type="password" name="app_current_pass" autocomplete="current-password" placeholder="Your password" aria-label="Your password"><button class="button">Add New Application Password</button></div></form>
 {app_table}{signed_in_apps}</div>"#,
         nonce = s.nonce_field(&format!("update-user_{}", u.id)),
         bar = if app.user_meta(u.id, "show_admin_bar_front") != "false" { " checked" } else { "" },

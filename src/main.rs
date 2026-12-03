@@ -1,7 +1,7 @@
 //! RustPress — WordPress core rebuilt in Rust.
 //!
 //!   rp serve    [--root DIR] [--listen 127.0.0.1:8080 | --port 8080] [--safe-mode]
-//!   rp install  --url URL --title TITLE --user NAME --password PASS --email EMAIL [--no-sample] [--private]
+//!   rp install  --url URL --title TITLE --user NAME --password - --email EMAIL (password from stdin or RP_ADMIN_PASSWORD) [--no-sample] [--private]
 //!   rp export   OUT_DIR                     static HTML copy of the public site
 //!   rp plugin   list | activate SLUG | deactivate SLUG | export SLUG [FILE] | install FILE [--replace] [--activate]
 //!               build DIR|SLUG               compile a Rust plugin to plugin.wasm (needs Rust + the wasm32 target)
@@ -219,6 +219,8 @@ fn main() {
         Ok(a) => a,
         Err(e) => fail(&format!("could not start: {e}")),
     };
+    // Database, logs, chats and cache: owner only (shared servers have other accounts).
+    config::lock_down(&app.cfg);
     // Commands that may run plugin code answer the plugins' host calls themselves.
     if ["plugin", "cron", "mcp", "import", "cgi"].contains(&cmd.as_str()) {
         server::start_local_host_api(app.clone());
@@ -311,7 +313,17 @@ fn main() {
                 url: flag(&args, "--url").unwrap_or_else(|| format!("http://{listen}")),
                 title: flag(&args, "--title").unwrap_or_else(|| "My Site".into()),
                 admin_user: flag(&args, "--user").unwrap_or_else(|| "admin".into()),
-                admin_password: flag(&args, "--password").unwrap_or_else(|| fail("--password is required (at least 8 characters)")),
+                // Other users on the machine can see a command's arguments: prefer the
+                // environment or `--password -` (read from standard input).
+                admin_password: match flag(&args, "--password").as_deref() {
+                    Some("-") => {
+                        let mut line = String::new();
+                        let _ = std::io::stdin().read_line(&mut line);
+                        line.trim_end_matches(['\r', '\n']).to_string()
+                    }
+                    Some(p) => p.to_string(),
+                    None => std::env::var("RP_ADMIN_PASSWORD").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| fail("a password is required (at least 8 characters): set RP_ADMIN_PASSWORD, or pass --password - and type it")),
+                },
                 admin_email: flag(&args, "--email").unwrap_or_else(|| "admin@example.com".into()),
                 public: !has(&args, "--private"),
                 sample_content: !has(&args, "--no-sample"),

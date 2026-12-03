@@ -266,7 +266,8 @@ impl ServerProc {
     }
 
     pub fn label(&self) -> String {
-        let site = self.root.as_ref().map(|r| r.display().to_string()).unwrap_or_else(|| "unknown folder".into());
+        // Another user's server may have any folder name: no control characters on the terminal.
+        let site = self.root.as_ref().map(|r| printable(&r.display().to_string())).unwrap_or_else(|| "unknown folder".into());
         match self.manager.split_once(':') {
             Some(("supervisor", n)) => format!("{site} (supervisor program {n}, pid {})", self.pid),
             Some(("systemd", u)) => format!("{site} (systemd {u}, pid {})", self.pid),
@@ -286,8 +287,19 @@ impl ServerProc {
     /// Why a switch hasn't happened yet, as the server wrote it (`rp.switch` in its folder).
     pub fn waiting_for(&self) -> Option<String> {
         // "switching now" is the last 30 seconds of a switch, not something to wait on.
-        self.root.as_ref().and_then(|r| std::fs::read_to_string(switch_file(r)).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty() && t != "switching now")
+        // Written by that server's user: not followed if it's a link, shown without control characters.
+        let f = self.root.as_ref().map(|r| switch_file(r))?;
+        if std::fs::symlink_metadata(&f).ok()?.file_type().is_symlink() {
+            return None;
+        }
+        std::fs::read_to_string(&f).ok().map(|t| printable(t.trim()).chars().take(300).collect::<String>()).filter(|t| !t.is_empty() && t != "switching now")
     }
+}
+
+/// Text without control characters (terminal escape sequences), for printing what other
+/// processes wrote.
+fn printable(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
 }
 
 static SWITCH_WAIT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -517,5 +529,13 @@ mod tests {
         let mut tampered = sums.to_vec();
         tampered[0] = b'b';
         assert!(super::verify_signature(&tampered, &sig).is_err());
+    }
+}
+
+#[cfg(test)]
+mod printable_tests {
+    #[test]
+    fn strips_terminal_escapes() {
+        assert_eq!(super::printable("waiting\x1b[2J for \x07chat"), "waiting[2J for chat");
     }
 }

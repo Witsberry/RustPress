@@ -1,6 +1,15 @@
 # Findings ledger
 One line per fixed finding: date · boundary or class · what · fix commit · regression test. Newest first. Check these still hold when touching the area.
 
+- 2026-12 · 09 · plain CGI: sign-in limits kept in memory, so every request started at zero (unlimited password guessing); IPv6 counted per address · this commit · counters in the shared cache under CGI (`throttle:{key}:{slot}`), IPv6 per /64; test `ipv6_counts_per_64`
+- 2026-12 · auth · large-upload credential check counted failures against the proxy's address (any visitor could lock the site's own proxy, or never be counted) · this commit · visitor address through trusted proxies (`client_ip`, CGI same)
+- 2026-12 · auth · password-reset key in the reset link leaked through visitor stats (query and Referer) · this commit · `visitor.rs` drops `key`/`rp_key` on the login page and the login page's Referer query
+- 2026-12 · auth · new application password created from a stolen session without the password · this commit · current password required
+- 2026-12 · 10 · core update and switching channel needed only manage_options · this commit · `update_core`
+- 2026-12 · 10 · release labels and the "waiting for" file list printed control characters (terminal escape injection) · this commit · `update::printable`; test `strips_terminal_escapes`
+- 2026-12 · 10 · release workflow restored the build cache on tags (cache poisoning into signed binaries) and signed without an environment gate · this commit · no cache on tags, `environment: release`
+- 2026-12 · 09 · SQLite database, logs, chats and cache readable by other accounts on shared servers (umask); config and setup key briefly world-readable while written · this commit · `config::lock_down` (0600 files, 0700 folders), `write_private`; test `secrets_and_database_are_owner_only`
+- 2026-12 · 09 · `rp install --password` visible in the process list · this commit · `--password -` (stdin) or `RP_ADMIN_PASSWORD`
 - 2026-12 · 03/06 · Tailwind check skipped node_modules/ and target/ (and bare imports resolved as packages): agent-written @plugin JS ran on the server before approval (critical) · this commit · `css_files` checks every .css, imports must be theme files; CLI runs in bubblewrap when available; test `checks_css_in_skipped_folders`
 - 2026-12 · 06 · package update of an active plugin applied wider permissions unseen · this commit · `permissions::widened` refuses; test `widened_permissions`
 - 2026-12 · 05 · browser site origins from the saved address, not the real port (another local service reachable) · this commit · `home_url`/`site_url`

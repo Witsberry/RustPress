@@ -3,7 +3,11 @@
 //! addresses); past a limit, attempts are refused until old failures age out.
 //!
 //! The account-wide limit can't lock the owner out: an address that signed in to the account
-//! before (in this run) is not held back by it, only by its own counts.
+//! before is not held back by it, only by its own counts.
+//!
+//! Under CGI and FastCGI every request or worker is its own process: counts then live in the
+//! shared cache (files or a cache server), in 15-minute slots (this one and the last). IPv6
+//! addresses count per /64, the block one visitor usually holds.
 
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -25,17 +29,54 @@ fn account(kind: &str, login: &str) -> String {
     format!("{kind}:{}", login.trim().to_lowercase())
 }
 
+/// An IPv6 address as its /64; IPv4 as it is.
+fn net(ip: &str) -> String {
+    match ip.parse::<std::net::Ipv6Addr>() {
+        Ok(v6) if v6.to_ipv4_mapped().is_none() => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+        _ => ip.to_string(),
+    }
+}
+
+fn shared() -> bool {
+    crate::cache::get().shared()
+}
+
+/// Failures counted in the shared cache: this slot plus the one before (between 15 and 30
+/// minutes of history), and the seconds until the older slot drops out.
+fn shared_count(k: &str) -> (usize, u64) {
+    let t = now();
+    let slot = t / WINDOW;
+    let c = crate::cache::get();
+    let n = |s: u64| c.incr_ttl(&format!("throttle:{k}:{s}"), 0, 2 * WINDOW + 5).unwrap_or(0).max(0) as usize;
+    (n(slot) + n(slot.saturating_sub(1)), (slot + 1) * WINDOW - t)
+}
+
 fn keys(kind: &str, ip: &str, login: &str) -> [(String, usize); 3] {
+    let ip = &net(ip);
     let a = account(kind, login);
     [(format!("{kind}:ip:{ip}"), PER_ADDRESS), (format!("{a}:from:{ip}"), PER_ACCOUNT), (format!("{a}:all"), PER_ACCOUNT_ALL)]
 }
 
 fn known(kind: &str, ip: &str, login: &str) -> bool {
+    let ip = &net(ip);
+    if shared() {
+        return crate::cache::get().incr_ttl(&format!("throttle:known:{}:{ip}", account(kind, login)), 0, 30 * 86_400).unwrap_or(0) > 0;
+    }
     KNOWN.lock().as_ref().and_then(|m| m.get(&account(kind, login))).is_some_and(|v| v.iter().any(|x| x == ip))
 }
 
 /// Seconds to wait when the address or account has failed too often; None to go ahead.
 pub fn blocked(kind: &str, ip: &str, login: &str) -> Option<u64> {
+    if shared() {
+        let trusted = known(kind, ip, login);
+        return keys(kind, ip, login).iter().filter(|(k, _)| !(trusted && k.ends_with(":all"))).filter_map(|(k, max)| {
+            let (n, wait) = shared_count(k);
+            (n >= *max).then_some(wait)
+        }).max();
+    }
     let mut g = FAILS.lock();
     let map = g.get_or_insert_with(HashMap::new);
     let t = now();
@@ -48,6 +89,13 @@ pub fn blocked(kind: &str, ip: &str, login: &str) -> Option<u64> {
 }
 
 pub fn failed(kind: &str, ip: &str, login: &str) {
+    if shared() {
+        let slot = now() / WINDOW;
+        for (k, _) in keys(kind, ip, login) {
+            crate::cache::get().incr_ttl(&format!("throttle:{k}:{slot}"), 1, 2 * WINDOW + 5);
+        }
+        return;
+    }
     let mut g = FAILS.lock();
     let map = g.get_or_insert_with(HashMap::new);
     let t = now();
@@ -64,6 +112,23 @@ pub fn failed(kind: &str, ip: &str, login: &str) {
 }
 
 pub fn succeeded(kind: &str, ip: &str, login: &str) {
+    if shared() {
+        let c = crate::cache::get();
+        let ip = net(ip);
+        let k = format!("{}:from:{ip}", account(kind, login));
+        let slot = now() / WINDOW;
+        for s in [slot, slot.saturating_sub(1)] {
+            let key = format!("throttle:{k}:{s}");
+            let n = c.incr_ttl(&key, 0, 2 * WINDOW + 5).unwrap_or(0);
+            c.incr_ttl(&key, -n, 2 * WINDOW + 5);
+        }
+        let known = format!("throttle:known:{}:{ip}", account(kind, login));
+        if c.incr_ttl(&known, 0, 30 * 86_400).unwrap_or(0) == 0 {
+            c.incr_ttl(&known, 1, 30 * 86_400);
+        }
+        return;
+    }
+    let ip = &net(ip);
     let a = account(kind, login);
     if let Some(map) = FAILS.lock().as_mut() {
         map.remove(&format!("{a}:from:{ip}"));
@@ -87,6 +152,13 @@ pub fn wait_message(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ipv6_counts_per_64() {
+        assert_eq!(super::net("2001:db8:1:2:aaaa::1"), super::net("2001:db8:1:2:bbbb::9"));
+        assert_ne!(super::net("2001:db8:1:2::1"), super::net("2001:db8:1:3::1"));
+        assert_eq!(super::net("203.0.113.9"), "203.0.113.9");
+    }
+
     #[test]
     fn blocks_after_repeated_failures() {
         let ip = "203.0.113.9";

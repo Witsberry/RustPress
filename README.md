@@ -67,7 +67,7 @@ server and exports a static demo site to `dist/`.
 |---------|--------------|
 | `rp serve [--listen ADDR] [--safe-mode]` | run the site (front end, `/rp-admin/`, `/rp-login`, `/rp-json/`) |
 | `rp update [--check]` / `rp version` | install the latest signed release; running servers switch over without downtime |
-| `rp install --url … --title … --user … --password … --email …` | the five-minute install, from the shell |
+| `rp install --url … --title … --user … --password - --email …` | the five-minute install, from the shell |
 | `rp export DIR` | write the public site as static HTML (needs pretty permalinks) |
 | `rp demo DIR` | build a throwaway demo site and export it |
 | `rp plugin list \| activate \| deactivate \| export \| install FILE.zip \| build DIR` | manage plugins (`build` compiles a Rust plugin to WebAssembly) |

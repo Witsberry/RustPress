@@ -169,8 +169,7 @@ impl Config {
                 "# RustPress configuration.\n{}",
                 toml::to_string_pretty(&cfg).unwrap()
             );
-            std::fs::write(&file, text)?;
-            private_file(&file);
+            write_private(&file, text.as_bytes())?;
             cfg
         };
         cfg.root = root.to_path_buf();
@@ -221,8 +220,8 @@ impl Config {
         let out = lines.join("\n") + "\n";
         toml::from_str::<Config>(&out).map_err(|e| format!("the new config would not be valid: {e}"))?;
         let tmp = file.with_extension("toml.tmp");
-        std::fs::write(&tmp, &out).map_err(|e| format!("could not save {}: {e}", file.display()))?;
-        private_file(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        write_private(&tmp, out.as_bytes()).map_err(|e| format!("could not save {}: {e}", file.display()))?;
         std::fs::rename(&tmp, &file).map_err(|e| format!("could not save {}: {e}", file.display()))
     }
 
@@ -272,6 +271,51 @@ pub fn private_file(path: &Path) {
     let _ = path;
 }
 
+/// Write a file only its owner can read (created that way, so there's no moment it is open to others).
+pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(path)?.write_all(data)?;
+    private_file(path);
+    Ok(())
+}
+
+/// Folders holding logs, agent chats, workspaces and cached data: owner only. The SQLite
+/// database and its `-wal`/`-shm` files likewise (they hold password hashes and keys), so other
+/// accounts on a shared server can't read them.
+pub fn lock_down(cfg: &Config) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let c = cfg.content_path();
+        for d in ["logs", "ai", "ai-workspace", "cache"] {
+            let p = c.join(d);
+            if p.is_dir() {
+                let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700));
+            } else {
+                let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&p);
+            }
+        }
+        if let Some(rel) = cfg.database_url.strip_prefix("sqlite://").or((!cfg.database_url.contains("://")).then_some(cfg.database_url.as_str())) {
+            let db = if Path::new(rel).is_absolute() { PathBuf::from(rel) } else { cfg.root.join(rel) };
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let f = PathBuf::from(format!("{}{suffix}", db.display()));
+                if f.is_file() {
+                    private_file(&f);
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = cfg;
+}
+
 /// The default SQLite database, for the setup wizard.
 pub fn default_database_url() -> String {
     default_db()
@@ -279,4 +323,32 @@ pub fn default_database_url() -> String {
 
 pub fn env(name: &str, old: &str) -> Option<String> {
     std::env::var(name).ok().or_else(|| std::env::var(old).ok()).filter(|v| !v.is_empty())
+}
+
+#[cfg(all(test, unix))]
+mod private_files_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn secrets_and_database_are_owner_only() {
+        let root = std::env::temp_dir().join(format!("rp-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("rp-content/logs")).unwrap();
+        std::fs::set_permissions(root.join("rp-content/logs"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(root.join("site.db"), "x").unwrap();
+        std::fs::write(root.join("site.db-wal"), "x").unwrap();
+        std::fs::set_permissions(root.join("site.db"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let mut cfg: Config = toml::from_str("secret_key = 'k'").unwrap();
+        cfg.root = root.clone();
+        cfg.database_url = "sqlite://site.db".into();
+        lock_down(&cfg);
+        let mode = |p: &str| std::fs::metadata(root.join(p)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode("site.db"), 0o600);
+        assert_eq!(mode("site.db-wal"), 0o600);
+        assert_eq!(mode("rp-content/logs"), 0o700);
+        assert_eq!(mode("rp-content/ai"), 0o700);
+        write_private(&root.join("secret"), b"s").unwrap();
+        assert_eq!(mode("secret"), 0o600);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
