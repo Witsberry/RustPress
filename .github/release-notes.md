@@ -1,3 +1,11 @@
+## What's new in 0.1.17
+
+**Agents pause when they stop making progress, not after a fixed 30 steps.** Only steps that
+change nothing (reading, searching, checking) count toward the limit, so a long build that keeps
+writing goes on, and one going round in circles still pauses. One message is capped at four
+times the limit (60 to 300 steps). A pause shows a **Keep going** button. The agent setting is
+now "Steps without a change before pausing".
+
 ## What's new in 0.1.16
 
 **A chat can't get stuck on "tool_use ids were found without tool_result blocks".** When a run
