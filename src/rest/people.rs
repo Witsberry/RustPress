@@ -169,11 +169,16 @@ pub fn user_json(app: &App, u: &User, edit: bool) -> Value {
 fn list_users(app: &App, r: &RestReq) -> Result {
     let (page, per) = r.page();
     let can_list = app.current_user_can("list_users");
-    let (mut users, _) = app.users(r.s("roles").as_deref().filter(|_| can_list), r.s("search").as_deref(), -1, 0);
-    // Without list_users, only people who have published something are public (as in WordPress).
+    // Without list_users, only people who have published something are public (as in WordPress):
+    // one page of them in SQL, not a query per registered user.
     if !can_list {
-        users.retain(|u| app.user_post_count(u.id) > 0);
-    } else if r.s("who").as_deref() == Some("authors") {
+        let include = r.ids("include");
+        let (users, total) = app.published_authors(r.s("search").as_deref(), r.s("slug").as_deref(), include.as_deref(), per, (page - 1) * per);
+        let data: Vec<Value> = users.iter().map(|u| user_json(app, u, false)).collect();
+        return paged(json!(data), total, per);
+    }
+    let (mut users, _) = app.users(r.s("roles").as_deref(), r.s("search").as_deref(), -1, 0);
+    if r.s("who").as_deref() == Some("authors") {
         users.retain(|u| app.user_can(u.id, "edit_posts", None));
     }
     if let Some(slug) = r.s("slug") {
@@ -295,4 +300,83 @@ fn delete_user(app: &App, r: &RestReq, id: Option<i64>) -> Result {
     let previous = user_json(app, &u, true);
     app.delete_user(u.id, r.i("reassign"));
     ok(json!({"deleted": true, "previous": previous}))
+}
+
+#[cfg(test)]
+mod dos_tests {
+    use crate::posts::{PostInput, PostQuery};
+    use serde_json::json;
+
+    fn site() -> (crate::app::AppRef, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("rp-people-dos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut cfg = crate::config::Config::load_or_create(&root).unwrap();
+        cfg.database_url = std::env::var("RP_TEST_DATABASE_URL").unwrap_or_else(|_| "sqlite://rp-content/database.sqlite".into());
+        let app = crate::app::App::new(cfg).unwrap();
+        let input = crate::install::InstallInput {
+            url: "http://localhost".into(),
+            title: "People".into(),
+            admin_user: "admin".into(),
+            admin_password: crate::util::random_token(16),
+            admin_email: "admin@example.com".into(),
+            public: true,
+            sample_content: true,
+        };
+        crate::install::install(&app, &input).unwrap();
+        (app, root)
+    }
+
+    fn slugs(data: &serde_json::Value) -> Vec<String> {
+        data.as_array().unwrap().iter().map(|u| u["slug"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn anonymous_users_list_is_published_authors_paged_and_huge_pages_dont_overflow() {
+        let (app, root) = site();
+        let app: &crate::app::App = &app;
+        crate::app::set_ctx(crate::app::RequestCtx::default());
+        let mut ids = vec![];
+        for login in ["alice", "bob", "carol", "dave"] {
+            ids.push(app.insert_user(login, &format!("{login}@example.com"), &crate::util::random_token(16), "author", login).unwrap());
+        }
+        let post = |author: i64, post_type: &str, status: &str| {
+            app.save_post(PostInput { post_type: Some(post_type.into()), title: Some("T".into()), status: Some(status.into()), author: Some(author), ..Default::default() }).unwrap();
+        };
+        post(ids[0], "post", "publish");
+        post(ids[1], "post", "draft");
+        post(ids[2], "page", "publish");
+        // dave has nothing and bob only a draft: neither is listed to visitors.
+        let (st, data, headers) = super::super::internal_request(app, "GET", "/wp/v2/users?per_page=100", json!({}));
+        assert_eq!(st, 200, "{data}");
+        assert_eq!(slugs(&data), vec!["admin", "alice", "carol"]);
+        assert!(data[0].get("email").is_none());
+        assert!(headers.contains(&("X-WP-Total".into(), "3".into())), "{headers:?}");
+        let (_, data, _) = super::super::internal_request(app, "GET", "/wp/v2/users?per_page=2&page=2", json!({}));
+        assert_eq!(slugs(&data), vec!["carol"]);
+        let (_, data, _) = super::super::internal_request(app, "GET", "/wp/v2/users?search=AL", json!({}));
+        assert_eq!(slugs(&data), vec!["alice"]);
+        let (_, data, _) = super::super::internal_request(app, "GET", "/wp/v2/users?slug=bob", json!({}));
+        assert_eq!(data, json!([]));
+        // The author sitemap lists the same people.
+        let body = String::from_utf8(crate::feed::sitemap_page(app, "/sitemap-users-1.xml").body).unwrap();
+        assert!(body.contains("alice") && body.contains("carol") && !body.contains("bob") && !body.contains("dave"), "{body}");
+        let body = String::from_utf8(crate::feed::sitemap_page(app, "/sitemap-users-2.xml").body).unwrap();
+        assert!(!body.contains("alice"), "{body}");
+
+        // Huge page numbers: no overflow panic (debug builds check), just an empty page.
+        for route in ["/wp/v2/users", "/wp/v2/posts", "/wp/v2/pages", "/wp/v2/categories", "/wp/v2/tags", "/wp/v2/comments", "/wp/v2/search"] {
+            for page in [i64::MAX.to_string(), u32::MAX.to_string(), i64::MIN.to_string()] {
+                let (st, data, _) = super::super::internal_request(app, "GET", &format!("{route}?page={page}&per_page=100"), json!({}));
+                assert!(st == 200 || st == 400, "{route} {page}: {st} {data}");
+            }
+        }
+        for page in [i64::MAX, i64::MIN, u32::MAX as i64] {
+            let (posts, _) = app.query_posts(&PostQuery { page, per_page: 1000, ..Default::default() });
+            assert!(page < 1 || posts.is_empty());
+        }
+        let _ = crate::feed::sitemap_page(app, &format!("/sitemap-posts-post-{}.xml", i64::MAX));
+        let _ = crate::feed::sitemap_page(app, &format!("/sitemap-users-{}.xml", i64::MAX));
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

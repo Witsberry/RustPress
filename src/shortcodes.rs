@@ -60,16 +60,57 @@ pub fn parse_atts(text: &str) -> Map<String, Value> {
     out
 }
 
+/// At most this many shortcodes are handled in one text; the rest stay as they are.
+const MAX_SHORTCODES: usize = 1000;
+
+/// Where `[/tag]`, `[tag]` and `[tag ` stand in the text, found once per tag.
+struct TagIndex {
+    closings: Vec<usize>,
+    openings: Vec<usize>,
+}
+
+impl TagIndex {
+    fn new(text: &str, tag: &str) -> Self {
+        let closing = format!("[/{tag}]");
+        let open = format!("[{tag}");
+        let closings = text.match_indices(&closing).map(|(i, _)| i).collect();
+        let bytes = text.as_bytes();
+        let openings = text.match_indices(&open).map(|(i, _)| i).filter(|i| matches!(bytes.get(i + open.len()), Some(b']') | Some(b' '))).collect();
+        TagIndex { closings, openings }
+    }
+}
+
+/// The first value in a sorted list at or after `from`.
+fn first_from(list: &[usize], from: usize) -> Option<usize> {
+    list.get(list.partition_point(|&x| x < from)).copied()
+}
+
 fn find_all(text: &str, tags: &[String]) -> Vec<Found> {
     let mut out = Vec::new();
     let bytes = text.as_bytes();
+    // Each tag's positions are found in one pass over the text, so unclosed tags cost no rescans.
+    let mut index: std::collections::HashMap<&str, TagIndex> = std::collections::HashMap::new();
+    // The next `]]` (for `[[tag]]` escapes), searched for again only once it is passed.
+    let mut next_escape_end: Option<Option<usize>> = None;
     let mut i = 0;
     while let Some(off) = text[i..].find('[') {
+        if out.len() >= MAX_SHORTCODES {
+            break;
+        }
         let start = i + off;
         // [[tag]] escapes a shortcode.
         if bytes.get(start + 1) == Some(&b'[') {
-            if let Some(close) = text[start..].find("]]") {
-                i = start + close + 2;
+            let close = match next_escape_end {
+                Some(Some(c)) if c >= start => Some(c),
+                Some(None) => None,
+                _ => {
+                    let c = text[start..].find("]]").map(|c| start + c);
+                    next_escape_end = Some(c);
+                    c
+                }
+            };
+            if let Some(close) = close {
+                i = close + 2;
                 continue;
             }
         }
@@ -88,14 +129,15 @@ fn find_all(text: &str, tags: &[String]) -> Vec<Found> {
         }
         let attrs = parse_atts(inner);
         let open_end = start + 1 + close_rel + 1;
-        let closing = format!("[/{tag}]");
+        let closing_len = tag.len() + 3;
         if !self_closing {
-            if let Some(cpos) = text[open_end..].find(&closing) {
+            let ix = index.entry(tag).or_insert_with(|| TagIndex::new(text, tag));
+            if let Some(cpos) = first_from(&ix.closings, open_end) {
                 // Only treat as enclosing when no other opening of the same tag comes first.
-                let content = &text[open_end..open_end + cpos];
-                if !content.contains(&format!("[{tag}]")) && !content.contains(&format!("[{tag} ")) {
-                    out.push(Found { start, end: open_end + cpos + closing.len(), tag: tag.into(), attrs, content: Some(content.to_string()) });
-                    i = open_end + cpos + closing.len();
+                if first_from(&ix.openings, open_end).is_none_or(|o| o >= cpos) {
+                    let content = &text[open_end..cpos];
+                    out.push(Found { start, end: cpos + closing_len, tag: tag.into(), attrs, content: Some(content.to_string()) });
+                    i = cpos + closing_len;
                     continue;
                 }
             }
@@ -185,5 +227,34 @@ mod tests {
         assert_eq!(f[0].attrs["ids"], "1,2");
         assert_eq!(f[0].attrs["size"], "large");
         assert_eq!(f[1].content.as_deref(), Some("bold"));
+    }
+
+    #[test]
+    fn nested_and_self_closing() {
+        let tags = vec!["b".to_string(), "x".to_string()];
+        // A second opening before the closing: the first stands alone.
+        let f = find_all("[b]one [b]two[/b] [x/] [x a=1 /]", &tags);
+        assert_eq!(f.len(), 4);
+        assert_eq!(f[0].content, None);
+        assert_eq!(f[1].content.as_deref(), Some("two"));
+        assert_eq!((f[2].content.as_deref(), f[3].attrs["a"].as_str()), (None, Some("1")));
+        // Another tag inside is content; `[bx]` is not an opening of `[b]`.
+        let f = find_all("[b][x]in[bx][/b]", &tags);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].content.as_deref(), Some("[x]in[bx]"));
+    }
+
+    #[test]
+    fn unclosed_shortcodes_are_linear() {
+        // 200 KB of unclosed tags (and of unclosed `[[` escapes) used to take tens of seconds.
+        let tags = vec!["caption".to_string()];
+        let text = "[caption]".repeat(22_000) + &"[[".repeat(100_000);
+        let t = std::time::Instant::now();
+        assert_eq!(find_all(&text, &tags).len(), MAX_SHORTCODES);
+        let tail = "[x]".repeat(1000) + &"[[".repeat(100_000);
+        assert!(find_all(&tail, &tags).is_empty());
+        let closed_at_end = "[caption]".repeat(20_000) + "[/caption]";
+        assert_eq!(find_all(&closed_at_end, &tags).len(), MAX_SHORTCODES);
+        assert!(t.elapsed() < std::time::Duration::from_millis(500), "{:?}", t.elapsed());
     }
 }

@@ -153,7 +153,64 @@ impl Default for PostQuery {
     }
 }
 
-pub const STATUSES: &[(&str, &str)] = &[("publish", "Published"), ("future", "Scheduled"), ("draft", "Draft"), ("pending", "Pending"), ("private", "Private"), ("trash", "Trash")];
+/// The highest page number a listing goes to (bigger ones are treated as this one).
+pub const MAX_PAGE: i64 = 1_000_000;
+
+/// The words a search looks for, as WordPress: cut to 200 characters, duplicates dropped, and with
+/// more than 9 words the whole phrase is one term (each word costs three LIKEs over every post).
+pub fn search_terms(s: &str) -> Vec<String> {
+    let s: String = s.trim().chars().take(200).collect::<String>().to_lowercase();
+    let mut terms: Vec<String> = Vec::new();
+    for w in s.split_whitespace() {
+        if !terms.iter().any(|t| t == w) {
+            terms.push(w.to_string());
+        }
+    }
+    if terms.len() > 9 {
+        return vec![s.split_whitespace().collect::<Vec<_>>().join(" ")];
+    }
+    terms
+}
+
+/// The WHERE clauses of a search, one per term. The text of password-protected posts is
+/// searched only when `protected_ok`.
+fn search_clauses(s: &str, protected_ok: bool) -> Vec<(String, Vec<Val>)> {
+    let body = if protected_ok { "" } else { "p.post_password = '' AND " };
+    search_terms(s)
+        .into_iter()
+        .map(|term| {
+            // `%` and `_` are literal in a search (`!` escapes them on every database).
+            let like = format!("%{}%", term.replace('!', "!!").replace('%', "!%").replace('_', "!_"));
+            (
+                format!("(LOWER(p.post_title) LIKE ? ESCAPE '!' OR ({body}(LOWER(p.post_content) LIKE ? ESCAPE '!' OR LOWER(p.post_excerpt) LIKE ? ESCAPE '!')))"),
+                vec![Val::Text(like.clone()), Val::Text(like.clone()), Val::Text(like)],
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    #[test]
+    fn long_searches_stay_bounded() {
+        assert_eq!(search_terms("  Foo bar foo  BAR baz "), vec!["foo", "bar", "baz"]);
+        // 1000 words: one term (the phrase, at most 200 characters), not 3000 LIKEs.
+        let long: String = (0..1000).map(|i| format!("w{i} ")).collect();
+        let clauses = search_clauses(&long, false);
+        assert!(clauses.len() <= 9);
+        assert!(clauses.iter().map(|(w, _)| w.matches("LIKE").count()).sum::<usize>() <= 27);
+        assert_eq!(clauses.len(), 1);
+        assert!(search_terms(&long)[0].chars().count() <= 200);
+        // The same word repeated is one term; characters, not bytes, are counted.
+        assert_eq!(search_clauses(&"same ".repeat(1000), true).len(), 1);
+        assert_eq!(search_terms(&"é".repeat(300))[0].chars().count(), 200);
+        let nine: String = (0..9).map(|i| format!("w{i} ")).collect();
+        assert_eq!(search_terms(&nine).len(), 9);
+    }
+}
+
+pub const STATUSES: &[(&str, &str)] =&[("publish", "Published"), ("future", "Scheduled"), ("draft", "Draft"), ("pending", "Pending"), ("private", "Private"), ("trash", "Trash")];
 
 /// The filter a post type's links go through.
 fn link_hook(post_type: &str) -> &'static str {
@@ -271,11 +328,8 @@ impl App {
             // The text of password-protected posts is searched only for those who may edit
             // others' posts: otherwise search would answer "is this word in it?" to anyone.
             let protected_ok = self.current_user_can("edit_others_posts");
-            for term in s.split_whitespace() {
-                // `%` and `_` are literal in a search (`!` escapes them on every database).
-                let like = format!("%{}%", term.to_lowercase().replace('!', "!!").replace('%', "!%").replace('_', "!_"));
-                let body = if protected_ok { "" } else { "p.post_password = '' AND " };
-                push(format!("(LOWER(p.post_title) LIKE ? ESCAPE '!' OR ({body}(LOWER(p.post_content) LIKE ? ESCAPE '!' OR LOWER(p.post_excerpt) LIKE ? ESCAPE '!')))"), vec![Val::Text(like.clone()), Val::Text(like.clone()), Val::Text(like)], &mut wh);
+            for (w, a) in search_clauses(s, protected_ok) {
+                push(w, a, &mut wh);
             }
         }
         for group in &q.tax {
@@ -348,7 +402,8 @@ impl App {
             }
         }
         let total: i64 = self.db.query_i64(&format!("SELECT COUNT(*) FROM {} p WHERE {where_sql}", self.db.t("posts")), &args);
-        let limit = if q.per_page < 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.per_page, q.offset.unwrap_or((q.page.max(1) - 1) * q.per_page).max(0)) };
+        // A huge `page` (`?paged=9223372036854775807`) must not overflow: clamp it, multiply saturating.
+        let limit = if q.per_page < 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.per_page, q.offset.unwrap_or_else(|| (q.page.clamp(1, MAX_PAGE) - 1).saturating_mul(q.per_page)).max(0)) };
         let sql = format!("SELECT {} FROM {} p WHERE {where_sql} ORDER BY {order_sql}{limit}", COLS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>().join(", "), self.db.t("posts"));
         let mut all_args = args.clone();
         all_args.extend(order_args);

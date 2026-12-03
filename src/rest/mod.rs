@@ -70,7 +70,8 @@ impl RestReq {
     }
     pub fn page(&self) -> (i64, i64) {
         let per = self.i("per_page").unwrap_or(10).clamp(1, 100);
-        (self.i("page").unwrap_or(1).max(1), per)
+        // Clamped, so `(page - 1) * per` can't overflow whatever is asked for.
+        (self.i("page").unwrap_or(1).clamp(1, crate::posts::MAX_PAGE), per)
     }
     pub fn edit_context(&self) -> bool {
         self.s("context").as_deref() == Some("edit")

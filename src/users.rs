@@ -189,6 +189,41 @@ impl App {
         (users, total)
     }
 
+    /// People who have published something in a public post type, the only ones listed to
+    /// visitors (as in WordPress), by login: one page and the total, in two queries whatever
+    /// the number of users. `search` looks in login, slug and display name; `slug` and
+    /// `include` narrow the list.
+    pub fn published_authors(&self, search: Option<&str>, slug: Option<&str>, include: Option<&[i64]>, limit: i64, offset: i64) -> (Vec<User>, i64) {
+        let types: Vec<String> = self.registry.read().post_types.iter().filter(|t| t.public && t.name != "attachment").map(|t| t.name.clone()).collect();
+        if types.is_empty() {
+            return (vec![], 0);
+        }
+        let mut args: Vec<crate::db::Val> = types.iter().map(|t| crate::db::Val::Text(t.clone())).collect();
+        let mut wh = format!(
+            "EXISTS (SELECT 1 FROM {{posts}} p WHERE p.post_author = u.ID AND p.post_status = 'publish' AND p.post_type IN ({}))",
+            types.iter().map(|_| "?").collect::<Vec<_>>().join(",")
+        );
+        if let Some(s) = search.map(str::trim).filter(|s| !s.is_empty()) {
+            let like = format!("%{}%", s.to_lowercase().replace('!', "!!").replace('%', "!%").replace('_', "!_"));
+            wh.push_str(" AND (LOWER(u.user_login) LIKE ? ESCAPE '!' OR LOWER(u.user_nicename) LIKE ? ESCAPE '!' OR LOWER(u.display_name) LIKE ? ESCAPE '!')");
+            args.extend([like.clone(), like.clone(), like].map(crate::db::Val::Text));
+        }
+        if let Some(slug) = slug {
+            wh.push_str(" AND u.user_nicename = ?");
+            args.push(crate::db::Val::Text(slug.to_string()));
+        }
+        if let Some(ids) = include {
+            if ids.is_empty() {
+                return (vec![], 0);
+            }
+            wh.push_str(&format!(" AND u.ID IN ({})", ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")));
+        }
+        let total = self.db.query_i64(&format!("SELECT COUNT(*) FROM {{users}} u WHERE {wh}"), &args);
+        let cols = COLS.split(", ").map(|c| format!("u.{c}")).collect::<Vec<_>>().join(", ");
+        let users = self.db.rows(&format!("SELECT {cols} FROM {{users}} u WHERE {wh} ORDER BY u.user_login, u.ID LIMIT {} OFFSET {}", limit.max(0), offset.max(0)), &args).iter().map(row).collect();
+        (users, total)
+    }
+
     pub fn user_meta(&self, id: i64, key: &str) -> String {
         self.db.get_meta(MetaType::User, id, key).unwrap_or_default()
     }

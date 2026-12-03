@@ -117,7 +117,11 @@ pub fn sitemap_index(app: &App) -> Resp {
             entries.push(app.home_url(&format!("/sitemap-taxonomies-{}-1.xml", tx.name)));
         }
     }
-    entries.push(app.home_url("/sitemap-users-1.xml"));
+    // Authors (people who have published something): one sitemap per SITEMAP_PAGE of them.
+    let authors = app.published_authors(None, None, None, 0, 0).1;
+    for page in 1..=((authors + SITEMAP_PAGE - 1) / SITEMAP_PAGE).max(1) {
+        entries.push(app.home_url(&format!("/sitemap-users-{page}.xml")));
+    }
     let body: String = entries.iter().map(|e| format!("<sitemap><loc>{}</loc></sitemap>", esc_html(e))).collect();
     Resp::new(200, "application/xml; charset=UTF-8", format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">{body}</sitemapindex>\n"))
 }
@@ -145,7 +149,11 @@ pub fn sitemap_page(app: &App, path: &str) -> Resp {
             posts.iter().map(|p| (app.permalink(p), Some(util::rest_date(&p.modified_gmt)))).collect()
         }
         "taxonomies" => app.get_terms(sub, &TermQuery { hide_empty: true, ..Default::default() }).0.iter().map(|t| (app.term_link(t), None)).collect(),
-        "users" => app.users(None, None, -1, 0).0.iter().filter(|u| app.user_post_count(u.id) > 0).map(|u| (app.author_url(u), None)).collect(),
+        // `/sitemap-users-2.xml`: the page number is what follows `users-`.
+        "users" => {
+            let page = rest.parse::<i64>().unwrap_or(1).clamp(1, crate::posts::MAX_PAGE);
+            app.published_authors(None, None, None, SITEMAP_PAGE, (page - 1) * SITEMAP_PAGE).0.iter().map(|u| (app.author_url(u), None)).collect()
+        }
         _ => return Resp::text(404, "Not found"),
     };
     // Plugins may add, drop or change entries: [{"loc", "lastmod"}], with the sitemap's kind and subtype.
