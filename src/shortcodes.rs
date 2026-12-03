@@ -5,7 +5,7 @@ use crate::hooks::{Callback, HookKind};
 use serde_json::{json, Map, Value};
 
 #[derive(Debug, PartialEq)]
-struct Found {
+pub(crate) struct Found {
     start: usize,
     end: usize,
     tag: String,
@@ -85,7 +85,7 @@ fn first_from(list: &[usize], from: usize) -> Option<usize> {
     list.get(list.partition_point(|&x| x < from)).copied()
 }
 
-fn find_all(text: &str, tags: &[String]) -> Vec<Found> {
+pub(crate) fn find_all(text: &str, tags: &[String]) -> Vec<Found> {
     let mut out = Vec::new();
     let bytes = text.as_bytes();
     // Each tag's positions are found in one pass over the text, so unclosed tags cost no rescans.

@@ -86,7 +86,7 @@ fn nav(app: &App, current: &str) -> String {
     format!("<p id=\"nav\">{}</p>", links.join(" | "))
 }
 
-fn safe_redirect(app: &App, to: &str) -> String {
+pub(crate) fn safe_redirect(app: &App, to: &str) -> String {
     // wp_safe_redirect(): only this site.
     let home = app.home_url("/");
     let site = app.site_url("/");

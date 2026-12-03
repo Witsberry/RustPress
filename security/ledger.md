@@ -3,6 +3,8 @@ One line per fixed finding: date · boundary or class · what · fix commit · r
 
 - 2026-12 · auth · a plugin erroring or timing out on `authenticate` (form and app sign-in), `user_has_cap`, `rest_authentication_errors`, `registration_errors` or `wp_handle_upload_prefilter` was skipped (fail open: no second factor, capability kept) · this commit · `apply_filters_strict`, refused; test `security_hooks_fail_closed`
 - 2026-12 · 06 · a zip holding the same file twice installed whichever copy came last · this commit · refused; test `signed_packages_pin_their_key`
+- 2026-12 · abuse-dos · block parsing quadratic: an unclosed `<!-- wp:x {` before each block kept the regex scanning to the end (400 KB post: 5 s per parse) (found by property tests) · this commit · attributes can't contain `-->`; tests `unclosed_attributes_are_linear`, `proptests::blocks_are_linear`
+- 2026-12 · 07 · block depth cap off by one: a void block at depth 64 went one level deeper (found by property tests) · this commit · void blocks count against the cap; tests `deep_nesting_is_capped`, `proptests::blocks_never_panic_and_stay_shallow`
 - 2026-12 · 04 · plugin wp_ajax_* output served as HTML on the admin address (scripts ran as the admin when opened directly) · this commit · sandbox CSP, nosniff
 - 2026-12 · abuse-dos · comment threads built recursively in quadratic time (deep chains could crash or stall a page) · this commit · children index and a stack
 - 2026-12 · 04 · plugin file ops checked a path then reopened it (symlink swap: read rp-config.toml, write anywhere); opcache chmod followed links · 64fe93a · handle-relative O_NOFOLLOW opens; tests `links_in_plugin_files_are_refused`, `private_dir_refuses_links`

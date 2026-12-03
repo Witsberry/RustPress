@@ -20,6 +20,8 @@
 
 **Signed plugins.** `rp plugin keygen` and `rp plugin sign` add an optional signature to a plugin. Installs say "Signed by key …" or "Unsigned". Once a plugin is installed signed, updates must be signed by the same key; unsigned plugins work as before. See PROTOCOL.md.
 
+**Found by fuzz tests.** A post written to slow down the block parser (an unclosed block comment before every block) took seconds to read, longer the bigger it was; it now takes milliseconds. A self-closing block at the nesting limit no longer goes one level past it.
+
 **Android (Termux).** `install.sh` detects Termux and installs into `$PREFIX/bin`. See HOSTING.md.
 
 **CLI.** `rp user create LOGIN EMAIL -` and `rp user password LOGIN -` read the password from standard input (or `env` for `RP_USER_PASSWORD`). Exports and backups are written readable only by the owner.

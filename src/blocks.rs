@@ -230,8 +230,10 @@ pub struct Block {
     pub inner_content: Vec<Option<String>>,
 }
 
+// Attributes never contain `-->` (the editor escapes `--` in them as `\u002d\u002d`). Letting them would keep an
+// unclosed `<!-- wp:x {` alive to the end of the text on every search: quadratic time.
 static TOKEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)<!--\s+(/)?wp:([a-z][a-z0-9_-]*/)?([a-z][a-z0-9_-]*)\s+(\{.*?\}\s+)?(/)?-->").unwrap());
+    LazyLock::new(|| Regex::new(r"(?s)<!--\s+(/)?wp:([a-z][a-z0-9_-]*/)?([a-z][a-z0-9_-]*)\s+(\{(?:[^-]|-[^-]|--[^>])*?\}\s+)?(/)?-->").unwrap());
 
 /// parse_blocks()
 pub fn parse_blocks(content: &str) -> Vec<Block> {
@@ -268,8 +270,13 @@ pub fn parse_blocks(content: &str) -> Vec<Block> {
         let name = format!("{ns}{}", &cap[3]);
         let attrs = cap.get(4).and_then(|a| serde_json::from_str(a.as_str().trim()).ok()).unwrap_or(json!({}));
         let void = cap.get(5).is_some();
-        if (closer && too_deep > 0) || (!closer && !void && stack.len() >= MAX_DEPTH) {
-            too_deep = if closer { too_deep - 1 } else { too_deep + 1 };
+        // A void block at the cap would be one level too deep: it stays text too (no closer follows).
+        if (closer && too_deep > 0) || (!closer && stack.len() >= MAX_DEPTH) {
+            if closer {
+                too_deep -= 1;
+            } else if !void {
+                too_deep += 1;
+            }
             push_text(&mut stack, &mut out, m.as_str());
             continue;
         }
@@ -426,5 +433,28 @@ mod depth_tests {
             b.iter().map(|x| 1 + depth(&x.inner_blocks)).max().unwrap_or(0)
         }
         assert!(depth(&blocks) <= 64);
+        // A void block at the cap stays text too (found by proptests::blocks_never_panic_and_stay_shallow).
+        let content = "<!-- wp:group -->".repeat(64) + "<!-- wp:image {\"id\":1} /-->" + &"<!-- /wp:group -->".repeat(64);
+        let blocks = super::parse_blocks(&content);
+        assert_eq!(depth(&blocks), 64);
+        let mut b = &blocks[0];
+        while let Some(x) = b.inner_blocks.first() {
+            b = x;
+        }
+        assert!(b.inner_html.contains("<!-- wp:image"), "{:?}", b.inner_html);
+    }
+
+    /// Unclosed `<!-- wp:x {` before every block took quadratic time: 400 KB took 5 s (found by
+    /// proptests::blocks_are_linear).
+    #[test]
+    fn unclosed_attributes_are_linear() {
+        let text = "<!-- wp:p {<!-- wp:image /-->".repeat(14_000);
+        let t = std::time::Instant::now();
+        assert_eq!(super::parse_blocks(&text).iter().filter(|b| b.name.as_deref() == Some("core/image")).count(), 14_000);
+        assert!(t.elapsed() < std::time::Duration::from_millis(500), "{:?}", t.elapsed());
+        // Dashes in attributes still parse.
+        let b = super::parse_blocks("<!-- wp:a/b {\"c\":\"is-style--x-\",\"d\":-1,\"e\":\"---\"} /-->");
+        assert_eq!(b[0].attrs["c"], "is-style--x-");
+        assert_eq!(b[0].attrs["e"], "---");
     }
 }

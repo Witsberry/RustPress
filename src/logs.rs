@@ -74,7 +74,7 @@ const MAX_PARTS_PER_DAY: u32 = 50;
 
 /// One line, secrets masked, no control characters (escape sequences would act on the terminal
 /// of whoever reads the log), at most 8000 characters.
-fn clean(msg: &str) -> String {
+pub(crate) fn clean(msg: &str) -> String {
     let msg = redact(msg.trim()).replace("\r\n", "\n").replace('\n', " ⏎ ");
     msg.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| !c.is_control()).take(8000).collect()
 }

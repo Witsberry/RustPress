@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 7ba4de67da8bc89005596158b0ec4351e41d2bb0d1785c6ee1b9b295ae0bf356 # shrinks to html = "</<a href=\" JaVaScRiPt:alert(1)\">x</a>"
 cc 2697863441b4547089a7158647cc442cf31af6a87f4dab02aa9d7f358f4eb26a # shrinks to html = "<svg onload=alert(1)><noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">"
+cc e03241cb52f98f319ecd446ba78aaa4c28a090dfbe031821d06cde5fbd86a5ba # shrinks to u = "/&#47;&#47;"
