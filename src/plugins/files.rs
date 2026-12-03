@@ -87,7 +87,7 @@ enum ReadErr {
 
 /// Handle-relative file operations that never follow a link (Unix).
 #[cfg(unix)]
-mod at {
+pub(crate) mod at {
     use std::ffi::CString;
     use std::fs::File;
     use std::io;

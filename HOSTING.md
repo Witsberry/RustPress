@@ -579,6 +579,39 @@ To move a whole WordPress site with its users, passwords and settings instead, p
 wizard (or `database_url`) at its MySQL/MariaDB database. Themes: Appearance › Add New Theme
 converts WordPress theme zips.
 
+### Moving from WordPress (the whole site)
+
+Bring the database and the `wp-content` folder: set `database_url` (and `table_prefix`) to the
+WordPress database and `content_dir` to the `wp-content` folder.
+
+1. **Tools › Migrate from WordPress** lists what came along: the site's name, address,
+   permalinks and menus, the active theme and its Customizer settings, each plugin (active in
+   WordPress, files present, how RustPress covers it, its tables, settings, shortcodes and
+   content types in use), page builder pages (Elementor, Divi, WPBakery, Beaver Builder) and
+   every extra table with its row count. Nothing there changes your data.
+2. **Migrate with AI** starts a chat with the migration agent. It recommends rebuilding only what
+   the site uses (or full parity, your choice), rebuilds the theme and plugins natively, keeps
+   every address and reads the old plugin tables where they are. Each change waits for your
+   approval. WordPress PHP themes can't be activated as they are (they would show broken);
+   PHP plugins keep running through the PHP compatibility layer until they are replaced.
+3. When the new site looks and works like the old one, **Finish migration** (on that screen, or
+   proposed by the agent) moves the site into `rp-content`:
+   - installs the RustPress themes and plugins (and the active plugins) into `rp-content/themes`
+     and `rp-content/plugins` through the normal install checks;
+   - **copies** uploads and RustPress's own data (agent chats, workspaces, plugin files,
+     languages, logs) into `rp-content`. Files already there with the same size and hash are
+     skipped, links are refused. It runs in the background a slice at a time and picks up where
+     it stopped after an interruption;
+   - copies a SQLite database that lives in the old folder with SQLite's backup API, holding its
+     write lock until the restart so nothing written meanwhile is lost (MySQL, MariaDB and
+     Postgres stay where they are);
+   - sets `content_dir = "rp-content"` (and `database_url`) in `rp-config.toml` and restarts.
+   It refuses when the two folders are the same or one is inside the other, when the disk lacks
+   the space, in read-only mode, with `disallow_file_mods`, or while the active theme is still a
+   WordPress one. `/wp-content/…` links in old content keep working.
+4. The old `wp-content` folder is left exactly as it was, as a backup. Delete it yourself once
+   you are happy with the new site.
+
 ### Read-only (shadow) mode
 
 Try RustPress on a WordPress site without risk: point it at a copy of the WordPress database, or

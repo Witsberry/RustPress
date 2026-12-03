@@ -351,7 +351,13 @@ fn claim(app: &App, me: &str) -> Option<Job> {
 
 fn run_one(app: &App, job: &Job, me: &str) {
     crate::app::set_ctx(crate::app::RequestCtx::default());
-    let result = if !app.plugins.is_active(&job.source) {
+    // The core's own jobs (no plugin slug contains ':').
+    let result = if job.source == crate::wpmigrate::finish::JOB_SOURCE {
+        match job.hook.as_str() {
+            crate::wpmigrate::finish::JOB_HOOK => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::wpmigrate::finish::run(app))).unwrap_or_else(|_| Err("The job crashed.".into())),
+            other => Err(format!("Unknown core job {other}.")),
+        }
+    } else if !app.plugins.is_active(&job.source) {
         Err(format!("The plugin {} isn't active.", job.source))
     } else {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.plugins.call_hook(app, &job.source, crate::hooks::HookKind::Action, &job.hook, &job.args))) {

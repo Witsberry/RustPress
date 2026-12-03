@@ -182,7 +182,7 @@ fn memory_limit() -> Option<u64> {
 
 /// Free space where the site keeps its files.
 #[cfg(unix)]
-fn free_space(p: &std::path::Path) -> Option<(u64, u64)> {
+pub(crate) fn free_space(p: &std::path::Path) -> Option<(u64, u64)> {
     let c = std::ffi::CString::new(p.to_string_lossy().as_bytes()).ok()?;
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
@@ -192,7 +192,7 @@ fn free_space(p: &std::path::Path) -> Option<(u64, u64)> {
 }
 
 #[cfg(not(unix))]
-fn free_space(_p: &std::path::Path) -> Option<(u64, u64)> {
+pub(crate) fn free_space(_p: &std::path::Path) -> Option<(u64, u64)> {
     None
 }
 

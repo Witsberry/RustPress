@@ -234,12 +234,20 @@ impl PluginManager {
 
     /// Install an uploaded plugin file. `replace` overwrites an existing, inactive plugin.
     pub fn install_upload(&self, app: &App, filename: &str, data: &[u8], replace: bool) -> Result<Installed, String> {
+        let dir = self.plugins_dir.clone();
+        self.install_upload_into(app, &dir, filename, data, replace)
+    }
+
+    /// The same, into another plugins folder (finishing a WordPress migration installs into the
+    /// new content folder): the same checks; hooks fire only for this site's own folder.
+    pub fn install_upload_into(&self, app: &App, plugins_dir: &Path, filename: &str, data: &[u8], replace: bool) -> Result<Installed, String> {
+        let own = plugins_dir == self.plugins_dir.as_path();
         self.rediscover();
         crate::cgi::bump_state(app);
         if app.cfg.disallow_file_mods {
             return Err("Installing plugins is turned off on this site (disallow_file_mods in rp-config.toml).".into());
         }
-        let plugins_dir = self.plugins_dir.clone();
+        let plugins_dir = plugins_dir.to_path_buf();
         std::fs::create_dir_all(&plugins_dir).map_err(|e| e.to_string())?;
         let lower = filename.to_ascii_lowercase();
         let stem = Path::new(filename).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
@@ -273,7 +281,11 @@ impl PluginManager {
                 return Err("Upload a plugin as a .zip file (or a single .php plugin file).".into());
             }
             let manifest = super::read_manifest(&root).ok_or("No plugin found in the upload: it needs a plugin.json, a PHP file with a “Plugin Name:” header, or a plugin.wasm.")?;
-            let installed: Vec<String> = self.discover(app).into_iter().map(|p| p.slug).collect();
+            let installed: Vec<String> = if own {
+                self.discover(app).into_iter().map(|p| p.slug).collect()
+            } else {
+                std::fs::read_dir(&plugins_dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().trim_end_matches(".php").to_string()).filter(|n| !n.starts_with('.')).collect()
+            };
             if let Some(other) = super::permissions::slug_clash(&slug, &installed) {
                 return Err(super::permissions::clash_message(&slug, &other));
             }
@@ -297,7 +309,7 @@ impl PluginManager {
                 if !replace {
                     return Err(format!("A plugin folder named “{slug}” already exists. Tick “Replace the existing plugin” to update it."));
                 }
-                if self.is_active(&slug) || super::active_slugs(app).contains(&slug) {
+                if own && (self.is_active(&slug) || super::active_slugs(app).contains(&slug)) {
                     return Err(format!("“{slug}” is active. Deactivate it before replacing it."));
                 }
                 if target.exists() {
@@ -312,7 +324,7 @@ impl PluginManager {
             Ok(Installed { slug, name: manifest.name, replaced, warning, signer })
         })();
         let _ = std::fs::remove_dir_all(&staging);
-        if let Ok(i) = &result {
+        if let (Ok(i), true) = (&result, own) {
             crate::hooks::do_action(app, "upgrader_process_complete", &[serde_json::json!({"type": "plugin", "action": if i.replaced { "update" } else { "install" }, "plugins": [i.slug]})]);
             app.log(&format!("plugin {} installed from upload", i.slug));
         }

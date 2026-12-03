@@ -9,7 +9,7 @@ use crate::app::App;
 use crate::hooks;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ThemeInfo {
@@ -196,9 +196,15 @@ pub fn active_chain(app: &App) -> Vec<ThemeInfo> {
 }
 
 /// switch_theme()
+pub const WP_THEME_REFUSED: &str = "This is a WordPress theme (PHP or block templates), which would show broken here. Convert it (Appearance › Add New Theme) or recreate it with Tools › Migrate from WordPress first.";
+
 pub fn switch(app: &App, slug: &str) -> Result<(), String> {
     let all = list(app);
     let t = all.iter().find(|t| t.slug == slug).cloned().ok_or("The requested theme does not exist.")?;
+    // A WordPress (PHP or block) theme would render broken: convert or migrate it first.
+    if is_wordpress_theme(&t.dir) {
+        return Err(WP_THEME_REFUSED.into());
+    }
     // A child theme needs its parent, and both their plugins.
     let parent = if t.template.is_empty() || t.template == t.slug { None } else { Some(all.iter().find(|p| p.slug == t.template).cloned().ok_or_else(|| format!("This theme is a child of “{}”, which isn't installed. Install it first.", t.template))?) };
     let mut requires = t.requires.clone();
@@ -628,15 +634,38 @@ pub struct Installed {
     pub warning: Option<String>,
 }
 
+/// A WordPress theme RustPress can't render as it is: PHP templates (`index.php`,
+/// `functions.php`), or a block theme (`theme.json`, `<!-- wp:` templates) that isn't a RustPress
+/// theme (MiniJinja templates, or converted: `RustPress Converted:` in style.css).
+pub fn is_wordpress_theme(dir: &Path) -> bool {
+    if dir.join("index.php").is_file() || dir.join("functions.php").is_file() {
+        return true;
+    }
+    let head: String = std::fs::read_to_string(dir.join("style.css")).unwrap_or_default().chars().take(8192).collect();
+    if !header(&head, "RustPress Converted").is_empty() {
+        return false;
+    }
+    let index = std::fs::read_to_string(dir.join("templates/index.html")).unwrap_or_default();
+    let jinja = index.contains("{{") || index.contains("{%");
+    !jinja && (dir.join("theme.json").is_file() || index.contains("<!-- wp:"))
+}
+
 /// Install a theme from an uploaded zip (checked before it is moved into place); with `convert`, a WordPress theme is converted on the way in.
 pub fn install_upload_opts(app: &App, filename: &str, data: &[u8], replace: bool, convert: bool) -> Result<Installed, String> {
+    install_upload_into(app, &app.cfg.themes_dir(), filename, data, replace, convert)
+}
+
+/// The same, into another themes folder (finishing a WordPress migration installs into the new
+/// content folder). Hooks fire only for this site's own themes folder.
+pub fn install_upload_into(app: &App, themes_dir: &Path, filename: &str, data: &[u8], replace: bool, convert: bool) -> Result<Installed, String> {
     if app.cfg.disallow_file_mods {
         return Err("Installing themes is turned off on this site (disallow_file_mods in rp-config.toml).".into());
     }
     if !filename.to_ascii_lowercase().ends_with(".zip") && !data.starts_with(b"PK\x03\x04") {
         return Err("Upload a theme as a .zip file.".into());
     }
-    let themes_dir = app.cfg.themes_dir();
+    let own = themes_dir == app.cfg.themes_dir().as_path();
+    let themes_dir = themes_dir.to_path_buf();
     std::fs::create_dir_all(&themes_dir).map_err(|e| e.to_string())?;
     let staging = themes_dir.join(format!(".installing-{}", crate::util::random_token(10)));
     let result = (|| -> Result<Installed, String> {
@@ -651,7 +680,7 @@ pub fn install_upload_opts(app: &App, filename: &str, data: &[u8], replace: bool
             return Err("No theme found in the upload: it needs a style.css with a “Theme Name:” header.".into());
         };
         let index = std::fs::read_to_string(root.join("templates/index.html")).unwrap_or_default();
-        let wordpress = root.join("index.php").is_file() || root.join("functions.php").is_file() || root.join("theme.json").is_file() || (index.contains("<!-- wp:") && !index.contains("{{") && !index.contains("{%"));
+        let wordpress = is_wordpress_theme(&root);
         if wordpress || (info.template.is_empty() && index.is_empty()) {
             if wordpress && convert {
                 let conv = staging.join("converted");
@@ -700,7 +729,7 @@ pub fn install_upload_opts(app: &App, filename: &str, data: &[u8], replace: bool
         Ok(Installed { slug, name: info.name, replaced, warning })
     })();
     let _ = std::fs::remove_dir_all(&staging);
-    if let Ok(i) = &result {
+    if let (Ok(i), true) = (&result, own) {
         crate::hooks::do_action(app, "upgrader_process_complete", &[json!({"type": "theme", "action": if i.replaced { "update" } else { "install" }, "themes": [i.slug]})]);
         forget_list();
         flush_templates();

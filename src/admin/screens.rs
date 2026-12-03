@@ -802,12 +802,22 @@ pub fn themes(s: &Screen) -> Resp {
         let css = std::fs::read_to_string(t.dir.join("style.css")).unwrap_or_default();
         let color = |var: &str, dflt: &str| css.split(&format!("--{var}:")).nth(1).and_then(|r| r.split(';').next()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || "#(),.% -".contains(c))).unwrap_or_else(|| dflt.to_string());
         let (bg, surface, text, accent) = (color("bg", "#fbfaf7"), color("surface", "#ffffff"), color("text", "#1f2328"), color("accent", "#b7410e"));
+        // A WordPress theme would render broken: no Activate, a way to convert or migrate it.
+        let wordpress = crate::themes::is_wordpress_theme(&t.dir);
+        let activate = if is_active {
+            String::new()
+        } else if wordpress {
+            format!("<a class=\"button\" href=\"{}\" title=\"{}\">Convert or migrate first</a> ", esc_attr(&s.url("wp-migrate.php")), esc_attr(crate::themes::WP_THEME_REFUSED))
+        } else {
+            format!("<a class=\"button button-primary\" href=\"{}\">Activate</a> ", esc_attr(&s.action_url(&format!("themes.php?action=activate&stylesheet={}", t.slug), &format!("switch-theme_{}", t.slug))))
+        };
+        let badge = if wordpress { format!(" <a class=\"chip\" href=\"{}\" style=\"font-size:11px;padding:1px 6px;border-radius:8px;background:#fcf9e8;color:#8a6100;text-decoration:none\">WordPress theme</a>", esc_attr(&s.url("wp-migrate.php"))) } else { String::new() };
         cards.push_str(&format!(
             "<div class=\"theme{}\"><div class=\"shot\" style=\"background:{bg}\" aria-hidden=\"true\"><i style=\"background:{surface};height:28px;border:1px solid rgba(127,127,127,.25)\"></i><i style=\"background:{text};width:55%;height:14px\"></i><i style=\"background:{text};width:85%;opacity:.35\"></i><i style=\"background:{text};width:75%;opacity:.35\"></i><i style=\"background:{accent};width:30%\"></i><i style=\"background:{surface};flex:1;border:1px solid rgba(127,127,127,.25)\"></i></div><div class=\"theme-name\"><span>{}{}</span>{}</div><p style=\"padding:0 15px 12px;margin:0;color:#646970\">{}{}</p></div>",
             if is_active { " active" } else { "" },
             if is_active { "Active: " } else { "" },
-            esc_html(&t.name),
-            format!("{}<a class=\"button\" href=\"{}\" title=\"Download as .zip\">Export</a>{}", if is_active { String::new() } else { format!("<a class=\"button button-primary\" href=\"{}\">Activate</a> ", esc_attr(&s.action_url(&format!("themes.php?action=activate&stylesheet={}", t.slug), &format!("switch-theme_{}", t.slug)))) }, esc_attr(&super::packages::export_url(s, "theme", &t.slug)), if is_active || t.slug == crate::themes::DEFAULT_THEME || app.opt("template") == t.slug || !s.can("delete_themes") && !s.can("manage_options") { String::new() } else { format!(" <a class=\"button-link-delete\" style=\"margin-left:6px\" href=\"{}\" onclick=\"return confirm('Delete this theme and its files?')\">Delete</a>", esc_attr(&s.action_url(&format!("themes.php?action=delete&stylesheet={}", t.slug), &format!("delete-theme_{}", t.slug)))) }),
+            format!("{}{badge}", esc_html(&t.name)),
+            format!("{}<a class=\"button\" href=\"{}\" title=\"Download as .zip\">Export</a>{}", activate, esc_attr(&super::packages::export_url(s, "theme", &t.slug)), if is_active || t.slug == crate::themes::DEFAULT_THEME || app.opt("template") == t.slug || !s.can("delete_themes") && !s.can("manage_options") { String::new() } else { format!(" <a class=\"button-link-delete\" style=\"margin-left:6px\" href=\"{}\" onclick=\"return confirm('Delete this theme and its files?')\">Delete</a>", esc_attr(&s.action_url(&format!("themes.php?action=delete&stylesheet={}", t.slug), &format!("delete-theme_{}", t.slug)))) }),
             esc_html(&t.description),
             {
                 let mut note = if t.template.is_empty() { String::new() } else { format!(" <em>(child of {})</em>", esc_html(&t.template)) };
@@ -1021,6 +1031,11 @@ pub fn plugins(s: &Screen) -> Resp {
             err.push_str("<div class=\"notice notice-warning\" style=\"margin:6px 0 0\"><p>Starts a new program on every call (often 10–50 ms each, on every page it hooks into). Faster: the sandboxed JavaScript or WebAssembly runtime, a PHP or Python plugin (kept running) or an HTTP service. Or limit it to the pages that need it (Where it runs).</p></div>");
         }
         let rt = if p.manifest.runtime.is_empty() { "stdio".to_string() } else { p.manifest.runtime.clone() };
+        // A classic WordPress plugin: it runs as it does today (PHP SDK), with a way to migrate it.
+        let wp_path = if p.dir.file_name().is_some_and(|n| n.to_string_lossy() == p.slug) { p.dir.clone() } else { p.dir.join(format!("{}.php", p.slug)) };
+        if crate::wpmigrate::is_wordpress_plugin(&wp_path) && s.can("manage_options") {
+            err.push_str(&format!("<div style=\"margin-top:4px\"><a href=\"{}\" style=\"font-size:11px;padding:1px 6px;border-radius:8px;background:#fcf9e8;color:#8a6100;text-decoration:none\">WordPress plugin</a> <span style=\"color:#646970;font-size:12px\">Runs through the PHP compatibility layer; Tools › Migrate from WordPress can rebuild what it does natively.</span></div>", esc_attr(&s.url("wp-migrate.php"))));
+        }
         rows.push_str(&format!(
             "<tr class=\"{}{grouped}\" x-data=\"pluginRow('{slug}', {active_js}, '{tnonce}')\" :class=\"active ? 'active' : 'inactive'\" :aria-busy=\"busy\"><th class=\"check-column\"><input type=\"checkbox\" class=\"rp-pick\" value=\"{slug}\" aria-label=\"Select {pick_name}\"></th><td class=\"column-primary\" style=\"width:28%{indent}\"><strong>{}</strong><span class=\"plugin-runtime {rt}\">{rt}</span> <span class=\"plugin-runtime\" title=\"What this plugin may do through the site\" style=\"{perm_style}\">{perm}</span><div class=\"row-actions\" style=\"visibility:visible\">{}</div>{dep_note}<div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td><p style=\"margin:0 0 6px\">{}</p><div style=\"color:#646970\">Version {} | By {}{}</div>{err}</td></tr>",
             if active { "active" } else { "inactive" },

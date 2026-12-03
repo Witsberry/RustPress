@@ -468,6 +468,12 @@ security checklist in [HOSTING.md](HOSTING.md#11-security-checklist).
 * **Or the whole database:** point RustPress at the WordPress MySQL/MariaDB database (setup
   wizard, or `database_url` and `table_prefix`) and it runs on it as is, users and passwords
   included.
+* **The whole site, rebuilt:** with the database and `wp-content` folder in place, **Tools ›
+  Migrate from WordPress** lists the theme, plugins (and what the site uses of each), page builder
+  pages and extra tables; **Migrate with AI** hands it to the migration agent, which rebuilds it
+  natively and keeps your data and addresses. **Finish migration** then moves the site into
+  `rp-content` (files copied, the old folder kept as a backup). See HOSTING.md › Moving from
+  WordPress (the whole site).
 * **Themes:** upload a WordPress theme zip under Appearance › Add New Theme (block themes convert
   fully), or let the WordPress Migrator agent rebuild it.
 * **Plugins:** classic PHP plugins that stick to common WordPress functions run through the PHP

@@ -147,6 +147,11 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
         "skill" | "update_content" | "publish_content" => {
             c["diff"] = json!(live_diff(app, kind, &args)?);
         }
+        // Checked now, so the owner only sees a move that can run; checked again on approval.
+        "finish_migration" => {
+            c["diff"] = json!(crate::wpmigrate::finish::plan(app, true)?.text());
+            c["warning"] = json!("This moves the whole site to a new folder and restarts it. The old folder is kept as a backup; it can't be undone with one click.");
+        }
         "redirect" => {
             let mut d = String::new();
             match args["action"].as_str().unwrap_or("save") {
@@ -448,6 +453,7 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
             let id = crate::redirects::save(app, existing.map(|r| r.id).unwrap_or(0), args["source"].as_str().unwrap_or(""), args["target"].as_str().unwrap_or(""), args["code"].as_i64().unwrap_or(301), args["note"].as_str().unwrap_or(""))?;
             Ok((format!("Saved redirect #{id}: {} → {}.", args["source"].as_str().unwrap_or(""), args["target"].as_str().unwrap_or("")), json!({"prev": undo["prev"], "id": id})))
         }
+        "finish_migration" => Ok((crate::wpmigrate::finish::start(app, user)?, json!({}))),
         "plugin_tool" => {
             let (slug, tool) = (args["slug"].as_str().unwrap_or(""), args["tool"].as_str().unwrap_or(""));
             if !app.registry.read().ai_tools.iter().any(|t| t.source == slug && t.tool == tool) {
@@ -611,7 +617,7 @@ pub fn reject(app: &App, id: &str, user: i64, note: &str) -> Result<Value, Strin
 /// Whether an applied change of this kind can be undone (running a plugin's or an external
 /// service's tool can't: what it did happened outside RustPress's records).
 pub fn can_roll_back(c: &Value) -> bool {
-    !matches!(c["kind"].as_str().unwrap_or(""), "plugin_tool" | "mcp_tool")
+    !matches!(c["kind"].as_str().unwrap_or(""), "plugin_tool" | "mcp_tool" | "finish_migration")
 }
 
 pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {

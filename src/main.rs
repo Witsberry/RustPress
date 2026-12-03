@@ -82,6 +82,7 @@ mod theme_options;
 mod themes;
 mod users;
 mod wxr;
+mod wpmigrate;
 #[cfg(test)]
 mod testsite;
 mod widgets;

@@ -788,7 +788,8 @@ These are the owner's decisions. Call ask_owner once with a short brief: the opt
     } else {
         p.push_str("- Anything with a cost, an outside service or an account.\n");
     }
-    p.push_str("- Changing a live page's address, deleting or replacing anything live, and anything that can't be undone.\n");
+    p.push_str("- Changing a live page's address, deleting or replacing anything live, and anything that can't be undone.\n\
+- Moving from WordPress (wordpress-migration skill): light rebuild or full parity, per plugin; never drop a feature in use or change existing data.\n");
     if technical {
         p.push_str("\n## 3. Quality bar for every theme and plugin\n\
 - Secure (secure-plugins skill), leak-free (memory-safety: PHP, Node and Python plugins keep running between requests), fast data (data-access: no query or call per item, writes that must agree in one transaction).\n\
