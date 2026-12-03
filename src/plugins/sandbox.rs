@@ -520,7 +520,7 @@ mod seccomp {
     const SYS_KEXEC_FILE_LOAD: i64 = 294;
 
     /// System calls a plugin never needs.
-    fn denied() -> Vec<i64> {
+    pub(super) fn denied() -> Vec<i64> {
         let mut v: Vec<i64> = vec![
             libc::SYS_ptrace, libc::SYS_process_vm_readv, libc::SYS_process_vm_writev, libc::SYS_mount, libc::SYS_umount2, libc::SYS_pivot_root, libc::SYS_chroot,
             libc::SYS_kexec_load, SYS_KEXEC_FILE_LOAD, libc::SYS_init_module, libc::SYS_finit_module, libc::SYS_delete_module, libc::SYS_bpf, libc::SYS_perf_event_open,
@@ -532,6 +532,11 @@ mod seccomp {
             // plugin could empty rp-config.toml or the database. ftruncate on a file it opened for
             // writing (which Landlock does govern) still works.
             libc::SYS_truncate,
+            // A new session or process group: stopping the plugin ends its process group, so a
+            // worker moved out of it would outlive deactivation (without cgroups to catch it).
+            // The server puts each plugin program in its own group before this filter applies.
+            libc::SYS_setsid,
+            libc::SYS_setpgid,
         ];
         #[cfg(target_arch = "x86_64")]
         v.extend([libc::SYS_iopl, libc::SYS_ioperm, libc::SYS_uselib, libc::SYS_modify_ldt]);
@@ -675,6 +680,21 @@ mod tests {
 
     fn command_exists(c: &str) -> bool {
         std::process::Command::new("sh").arg("-c").arg(format!("command -v {c}")).output().is_ok_and(|o| o.status.success())
+    }
+
+    /// A plugin program can't leave its process group (setsid, setpgid), so stopping the group on
+    /// deactivation stops all of it (audit 2026-12).
+    #[test]
+    fn no_new_session_or_group() {
+        let d = seccomp::denied();
+        assert!(d.contains(&libc::SYS_setsid) && d.contains(&libc::SYS_setpgid));
+        if !seccomp::supported() || !std::path::Path::new("/usr/bin/python3").exists() {
+            return;
+        }
+        let only_filter = std::sync::Arc::new(Prepared { ruleset: None, filter: seccomp::filter(), cgroup_procs: None, nproc: 0, cgroup: None, program: None, tmp: std::env::temp_dir() });
+        assert_ne!(run(&only_filter, "/usr/bin/python3 -c 'import os; os.setsid()'"), 0, "setsid refused");
+        assert_ne!(run(&only_filter, "/usr/bin/python3 -c 'import os; os.setpgid(0, 0)'"), 0, "setpgid refused");
+        assert_eq!(run(&only_filter, "/usr/bin/python3 -c 'import os; os.getpid()'"), 0, "python starts");
     }
 
     #[test]

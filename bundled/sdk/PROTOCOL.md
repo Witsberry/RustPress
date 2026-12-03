@@ -232,8 +232,8 @@ plugin need no permission (for users: the signed-in user's own account); others 
 `rp_`/`wp_` keys are never readable or writable.
 
 Host operations: `{"op": "get_post_meta", "post_id", "key"}` (empty key: all), `update_post_meta`
-(`value`), `delete_post_meta`. Keys the plugin declared, or named after it (`<slug>_…`,
-`_<slug>_…`), need no permission; others need `content:read` / `content:write`. Keys starting
+(`value`), `delete_post_meta`. Keys named after the plugin (`<slug>_…`,
+`_<slug>_…`), need no permission; others, even ones it declared, need `content:read` / `content:write`. Keys starting
 with `_wp_` / `_rp_` belong to the core. A signed-in user must be allowed to edit the post.
 SDKs: `rp.addMetaBox(id, {title, postTypes, context, fields, keys}, render?)`,
 `rp.registerMeta(type, key, {type, showInRest})`, `rp.getPostMeta / updatePostMeta /
@@ -324,7 +324,8 @@ describe (SDKs: `rp.registerPage(path, cb)`, `rp_register_page( $path, $cb )`). 
 path segment and a trailing `*` the rest. Plugin addresses come before the theme's pages, so
 `/sitemap.xml` or `/robots.txt` replace the core's. Core paths (`/rp-admin`, `/rp-json`,
 `/rp-content`, `/rp-login`, `/rp-cron`, `/rp-comments`, `/rp-log`, `/wp-*`) can't be taken, and an
-address already taken by another plugin is refused (both logged). The plugin gets the request
+address already taken by another plugin is refused (both logged), and so is one whose first part
+isn't fixed (`/*`, `/{slug}`), which would answer for the whole site. The plugin gets the request
 without the site's login cookies or credentials; it may set its own cookies, not RustPress's.
 Addresses moved without a call per link: `"link_rewrites": [{"from": "/rpshop_attribute/brand/",
 "to": "/brand/"}]` in describe (`rp.addLinkRewrite(from, to)`, `rp_add_link_rewrite()`,
@@ -361,7 +362,9 @@ the agent needs (results go to an AI model). SDKs: `rp.registerAiTool(name, {des
 inputSchema, risk, ability}, cb)`, `rp_register_ai_tool( $name, $args, $cb )`.
 
 Plugin REST routes are served at `/rp-json/<namespace><route>`; admin pages at
-`/rp-admin/page?page=<slug>`.
+`/rp-admin/page?page=<slug>`. A namespace named after another installed plugin (`shop/v1` for
+"shop"), or one another plugin already serves, is refused (logged); one named after the plugin
+itself is always its own.
 
 Admin pages: `{"slug", "title", "menu_title", "capability", "parent", "top_level", "icon", "position",
 "fullscreen"}`. `top_level: true` makes a menu of its own (at `position`: 2 Dashboard, 5 Posts, 10
@@ -595,7 +598,11 @@ is stopped. Document every hook you fire in AGENTS.md: it is your plugin's API.
   `retrieve_password_key` and `wp_mail` need `full`; `option_<name>`, `pre_option_<name>`,
   `pre_update_option_<name>` and `update_option_<name>` need what changing that option needs (own
   options: nothing; site options: `site`; others: `options`; AI, mail and other secret options:
-  never); `realtime_authorize` is called only for the plugin's own channels (`private-<slug>-…`).
+  never); `realtime_authorize` is called only for the plugin's own channels (`private-<slug>-…`);
+  `added_option`, `updated_option` and `deleted_option` need `options` (never for secret options);
+  hooks that get a whole post (`save_post`, `save_post_{type}`, `wp_insert_post`, `post_updated`,
+  `transition_post_status`, `{status}_{type}`) need `content:read`, and the post's `password` is
+  blank unless the plugin has `full`; `wp_dashboard_setup` needs `admin`.
 * **Other:** `wp_mail`, `wp_mail_from`, `wp_mail_from_name`, `wp_mail_failed`, `cron_schedules`,
   `activated_plugin`, `deactivated_plugin`, `switch_theme`, `upgrader_process_complete`,
   `import_end`, `rp_page_cacheable`.

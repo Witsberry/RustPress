@@ -135,12 +135,7 @@ fn php_ini(per_call: Option<&str>) -> Vec<String> {
         // own temp folder (a shared one would let one plugin plant compiled code for another).
         {
             let dir = super::sandbox::private_tmp(slug).join("opcache");
-            if std::fs::create_dir_all(&dir).is_ok() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-                }
+            if private_dir(&dir) {
                 s.push(format!("opcache.file_cache={}", dir.display()));
             }
         }
@@ -1004,6 +999,25 @@ fn sandboxed(info: &PluginInfo, sdk: &Path, command: &mut [String], bind_port: O
     Ok(Some(p))
 }
 
+/// Make `dir` (in a plugin's own temp folder) and keep it to the server's user. The plugin can
+/// write there, so it may have put a link in its place: a link is refused, and the mode is set on
+/// the opened folder (fchmod), never through a path that could point elsewhere.
+fn private_dir(dir: &Path) -> bool {
+    let _ = std::fs::create_dir(dir).or_else(|_| std::fs::create_dir_all(dir.parent().unwrap_or(dir)).and_then(|_| std::fs::create_dir(dir)));
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_dir() => {}
+        _ => return false,
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let Ok(f) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir) else { return false };
+        f.set_permissions(std::fs::Permissions::from_mode(0o700)).is_ok()
+    }
+    #[cfg(not(unix))]
+    true
+}
+
 /// Run the service in its own process group, so stopping it stops its workers too, and ask
 /// Linux to end it if RustPress itself goes away.
 fn own_process_group(cmd: &mut Command) {
@@ -1121,4 +1135,25 @@ pub fn runtimes_report() -> String {
     });
     *CACHE.lock() = Some((std::time::Instant::now(), out.clone()));
     out
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    /// The opcache folder in a plugin's temp folder: a link the plugin put there is refused, not
+    /// followed to chmod whatever it points at (audit 2026-12).
+    #[test]
+    fn private_dir_refuses_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("rp-privdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&target, root.join("opcache")).unwrap();
+        assert!(!super::private_dir(&root.join("opcache")));
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755);
+        assert!(super::private_dir(&root.join("real/opcache")));
+        assert_eq!(std::fs::metadata(root.join("real/opcache")).unwrap().permissions().mode() & 0o777, 0o700);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

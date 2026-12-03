@@ -63,7 +63,7 @@ Node.js host) and the steps. We confirm within 3 working days and publish an adv
 |---|---|
 | Zip paths: only plain components (no `..`, absolute or drive paths); links stored as plain files; unpacked into a fresh folder and moved into place | `src/archive.rs` (`clean_path`), `src/plugins/installer.rs`, property test `archive_paths_stay_inside` |
 | Zip bombs: the bytes actually read count, not the sizes an archive claims; at most 20,000 files | `src/archive.rs`, `src/plugins/installer.rs`, `src/ai/workspace.rs`, test `real_size_counts_not_the_claimed_one` |
-| Uploads: extension allow-list; php, html and js never, even if a plugin allows them; SVG only for users allowed any file type | `src/media.rs` |
+| Uploads: extension allow-list; php, html and js never, even if a plugin allows them or uploads with its own token; SVG only for users allowed any file type | `src/media.rs` (`never_type`), test `plugin_claims_stay_within_its_own_names` |
 | Uploaded files are served with `nosniff` and a CSP without scripts; documents (html, svg, xml) also `sandbox` and no forms | `src/media.rs` |
 | Images: size checked from the header and decoder limits (no decompression bombs) | `src/media.rs`, `src/ai/attachments.rs` |
 | WordPress import: no DTDs or entity expansion (no XXE, no billion laughs); nesting limited to 64 levels | `src/importer.rs` |
@@ -95,14 +95,29 @@ contains where the system allows.**
 | Runtime | Contained by | Not contained |
 |---|---|---|
 | WebAssembly (Rust, JS) | No files, network or environment (WASI stubs only); 64 MB memory; a time limit per call; every host call checks the plugin's declared permissions (`src/plugins/wasm.rs`, `src/plugins/mod.rs`) | A plugin that declares no permissions may use every host call; time spent inside host calls isn't counted |
-| PHP, Python, Node.js, command | Linux 5.13+: Landlock (reads system folders, its own folder and uploads; writes only its temp and data folders; no config, other plugins or home), seccomp (no UDP, raw or unix sockets, ptrace, namespaces, mounts, io_uring, `truncate` by path, signals to the server); cleared environment; timeouts that kill the whole process group. Without Landlock and seccomp, plugin programs don't start unless the owner allows it (`src/plugins/sandbox.rs`, test `contains_files_and_sockets`) | Same user as the server, no namespaces. Outgoing TCP limited only on Linux 6.7+ (Landlock ABI 4), and then by port only: the server's port on any host. Hard memory and CPU limits only with delegated cgroups. PHP's `disable_functions` and `open_basedir` are not a security boundary |
+| PHP, Python, Node.js, command | Linux 5.13+: Landlock (reads system folders, its own folder and uploads; writes only its temp and data folders; no config, other plugins or home), seccomp (no UDP, raw or unix sockets, ptrace, namespaces, mounts, io_uring, `truncate` by path, signals to the server, `setsid`/`setpgid`); cleared environment; timeouts that kill the whole process group. Without Landlock and seccomp, plugin programs don't start unless the owner allows it (`src/plugins/sandbox.rs`, test `contains_files_and_sockets`) | Same user as the server, no namespaces. Outgoing TCP limited only on Linux 6.7+ (Landlock ABI 4), and then by port only: the server's port on any host. Hard memory and CPU limits only with delegated cgroups. PHP's `disable_functions` and `open_basedir` are not a security boundary |
 | HTTP services | Bound to 127.0.0.1; SDK services check a per-plugin token | Any local user can connect; a custom service that skips the SDK accepts anyone |
 
 Across runtimes: plugins never reach users, user meta, options or password hashes through SQL
 (`src/wpdb.rs` allows only listed statements on plugin tables, values bound as parameters);
 secret options (AI keys, mail, CDN) are refused even with full permissions; a plugin's own
-options, meta, hooks and cron events are those named after its slug, and a plugin whose slug
-extends another's (`shop-orders` vs `shop`) owns its own names (test `a_longer_slug_owns_its_names`).
+options, post meta, hooks and cron events are those named after its slug (declaring a key with
+`register_meta` or a meta box doesn't make it its own), and a plugin whose slug extends an
+installed one's (`stripe-secret` beside `stripe`) can't be installed or turned on, except an
+add-on that comes in one package with the plugin it extends and requires it (test
+`a_longer_slug_owns_its_names`). Hooks that hand over every option change or whole posts need
+`options` or `content:read`; secret options are never sent and post passwords only to plugins
+with full access (test `sensitive_hooks_need_permissions`). A plugin's private files are opened
+one folder at a time without following links, so its programs can't swap in a link to reach the
+site's files (Unix; test `links_in_plugin_files_are_refused`). REST namespaces and public
+addresses: not in another plugin's namespace, and never a catch-all of the whole site. An update
+to an active plugin can't add permissions, add hosts to `network` or leave the WebAssembly
+sandbox without being deactivated first.
+
+A plugin that prints scripts on public pages (`wp_head`, `wp_footer`, enqueued assets, block
+output) runs them in the visitor's browser, so for a signed-in visitor, including an
+administrator, they act with that person's rights on the site. Only install plugins whose
+front-end scripts you trust; the `admin` permission covers admin and login screens only.
 
 When the owner turns sandboxing off (`rp_plugins_unsandboxed`), a plugin program can read
 `rp-config.toml`, which holds the secret key and database password: that is full control of

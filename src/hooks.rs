@@ -167,6 +167,9 @@ pub fn apply_filters_except(app: &App, hook: &str, value: Value, extra: &[Value]
         let mut args = Vec::with_capacity(1 + extra.len());
         args.push(value.clone());
         args.extend(extra.iter().take(h.accepted_args.saturating_sub(1)).cloned());
+        if let Callback::Plugin(slug) = &h.callback {
+            crate::plugins::redact_hook_args(app, slug, hook, &mut args);
+        }
         let out = match &h.callback {
             Callback::Native(f) => f(app, &args),
             Callback::Plugin(slug) => match app.plugins.call_hook_at(app, slug, HookKind::Filter, hook, h.priority, &args) {
@@ -214,7 +217,7 @@ pub fn apply_filters_batch(app: &App, hook: &str, items: Vec<(Value, Vec<Value>)
                 }
             }
             Callback::Plugin(slug) => {
-                if safe || !crate::plugins::scope::allows(app, slug) {
+                if safe || !crate::plugins::scope::allows(app, slug) || !crate::plugins::hook_permitted(app, slug, hook, &[]) {
                     continue;
                 }
                 let batch: Vec<Value> = (0..values.len()).map(|i| Value::Array(args_for(i, &values[i]))).collect();
@@ -312,7 +315,10 @@ fn do_action_inner(app: &App, hook: &str, args: &[Value], skip: Option<&str>, fa
                 continue;
             }
         }
-        let args: Vec<Value> = args.iter().take(h.accepted_args).cloned().collect();
+        let mut args: Vec<Value> = args.iter().take(h.accepted_args).cloned().collect();
+        if let Callback::Plugin(slug) = &h.callback {
+            crate::plugins::redact_hook_args(app, slug, hook, &mut args);
+        }
         match &h.callback {
             Callback::Native(f) => {
                 if let Value::String(s) = f(app, &args) {
@@ -351,7 +357,11 @@ pub fn do_action_native(app: &App, hook: &str, args: &[Value]) {
 pub fn do_action_plugins(app: &App, hook: &str, args: &[Value]) {
     for h in app.hooks.handlers(hook) {
         if let Callback::Plugin(slug) = &h.callback {
-            let args: Vec<Value> = args.iter().take(h.accepted_args).cloned().collect();
+            if !crate::plugins::hook_permitted(app, slug, hook, args) {
+                continue;
+            }
+            let mut args: Vec<Value> = args.iter().take(h.accepted_args).cloned().collect();
+            crate::plugins::redact_hook_args(app, slug, hook, &mut args);
             if let Err(e) = app.plugins.call_hook_at(app, slug, HookKind::Action, hook, h.priority, &args) {
                 app.log(&format!("plugin {slug} failed on {hook}: {e}"));
             }

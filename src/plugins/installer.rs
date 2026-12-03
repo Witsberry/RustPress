@@ -120,6 +120,14 @@ impl PluginManager {
             if let Some(dup) = slugs.iter().find(|s| !seen.insert(s.as_str())) {
                 return Err(format!("Two folders in the package would both install as “{dup}”. Nothing was installed."));
             }
+            // Plugins in one package come from one author (a shop and its add-ons): only plugins
+            // already installed apart from the package count.
+            let installed: Vec<String> = self.discover(app).into_iter().map(|p| p.slug).filter(|s| !slugs.contains(s)).collect();
+            for s in &slugs {
+                if let Some(other) = super::permissions::slug_clash(s, &installed) {
+                    return Err(format!("{} Nothing was installed.", super::permissions::clash_message(s, &other)));
+                }
+            }
             if let Some(s) = slugs.iter().find(|s| plugins_dir.join(format!("{s}.php")).is_file()) {
                 return Err(format!("“{s}” is installed as a single PHP file; remove it before installing the package's “{s}” folder. Nothing was installed."));
             }
@@ -128,9 +136,11 @@ impl PluginManager {
             let was_active: Vec<String> = slugs.iter().filter(|s| self.is_active(s)).cloned().collect();
             // An active plugin keeps running through the swap, so it may not gain permissions the
             // owner never saw: deactivate it first, then activating it shows the new ones.
-            for (slug, _, m) in found.iter().filter(|(s, _, _)| was_active.contains(s)) {
-                let old = self.find(app, slug).map(|p| p.manifest.permissions).unwrap_or(None);
-                let more = super::permissions::widened(&old, &m.permissions);
+            // Listed as active counts too: a plugin that failed to load starts again with the new files.
+            let listed = super::active_slugs(app);
+            for (slug, _, m) in found.iter().filter(|(s, _, _)| was_active.contains(s) || listed.contains(s)) {
+                let Some(old) = self.find(app, slug).map(|p| p.manifest) else { continue };
+                let more = super::permissions::widened_manifest(&old, m);
                 if !more.is_empty() {
                     return Err(format!("The new “{slug}” asks for more permissions ({}). Deactivate it, install the package, then activate it to accept them. Nothing was installed.", more.join(", ")));
                 }
@@ -237,6 +247,10 @@ impl PluginManager {
                 return Err("Upload a plugin as a .zip file (or a single .php plugin file).".into());
             }
             let manifest = super::read_manifest(&root).ok_or("No plugin found in the upload: it needs a plugin.json, a PHP file with a “Plugin Name:” header, or a plugin.wasm.")?;
+            let installed: Vec<String> = self.discover(app).into_iter().map(|p| p.slug).collect();
+            if let Some(other) = super::permissions::slug_clash(&slug, &installed) {
+                return Err(super::permissions::clash_message(&slug, &other));
+            }
             let target = plugins_dir.join(&slug);
             let mut replaced = false;
             if target.exists() && same_files(&root, &target) {
@@ -247,7 +261,7 @@ impl PluginManager {
                 if !replace {
                     return Err(format!("A plugin folder named “{slug}” already exists. Tick “Replace the existing plugin” to update it."));
                 }
-                if self.is_active(&slug) {
+                if self.is_active(&slug) || super::active_slugs(app).contains(&slug) {
                     return Err(format!("“{slug}” is active. Deactivate it before replacing it."));
                 }
                 if target.exists() {

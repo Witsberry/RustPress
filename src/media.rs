@@ -12,13 +12,23 @@ pub const ALLOWED: &[&str] = &[
     "mp3", "m4a", "ogg", "wav", "flac", "mp4", "m4v", "mov", "webm", "ogv", "zip", "gz", "json", "vtt",
 ];
 
+/// Types that run as code on a server or a page: never allowed through a plugin (its own
+/// `upload_mimes` or an upload made with its token), whoever it acts for.
+pub fn never_type(ext: &str) -> bool {
+    const NEVER: &[&str] = &["php", "phtml", "phar", "php3", "php4", "php5", "php7", "php8", "pht", "phps", "cgi", "pl", "py", "sh", "exe", "dll", "jsp", "asp", "aspx", "htaccess", "html", "htm", "xhtml", "shtml", "js", "mjs"];
+    NEVER.contains(&ext)
+}
+
 pub fn upload(app: &App, filename: &str, data: &[u8], title: Option<&str>, parent: i64) -> Result<i64, String> {
     let original = std::path::Path::new(filename).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
     let (stem, ext) = match original.rsplit_once('.') {
         Some((s, e)) => (s.to_string(), e.to_lowercase()),
         None => (original.clone(), String::new()),
     };
-    let unfiltered = app.user_can(current_user_id(), "unfiltered_upload", None) || crate::app::ctx().plugin.is_some();
+    // A plugin's upload may be of any type except the ones that run as code (`never_type`), even
+    // when the signed-in user it acts for could upload those.
+    let by_plugin = crate::app::ctx().plugin.is_some();
+    let unfiltered = app.user_can(current_user_id(), "unfiltered_upload", None) || by_plugin;
     // wp_handle_upload_prefilter: plugins may refuse an upload ({"error": "…"}) or rename it.
     let (_original, stem, ext) = if app.hooks.has("wp_handle_upload_prefilter") {
         let v = hooks::apply_filters(app, "wp_handle_upload_prefilter", json!({"name": original, "size": data.len(), "type": mime_guess::from_ext(&ext).first_or_octet_stream().to_string()}), &[]);
@@ -40,8 +50,10 @@ pub fn upload(app: &App, filename: &str, data: &[u8], title: Option<&str>, paren
     } else {
         vec![]
     };
-    const NEVER: &[&str] = &["php", "phtml", "phar", "php3", "php4", "php5", "php7", "pht", "phps", "cgi", "pl", "py", "sh", "exe", "dll", "jsp", "asp", "aspx", "htaccess", "html", "htm", "xhtml", "js", "mjs"];
-    let plugin_allowed = extra_types.iter().any(|t| *t == ext) && !NEVER.contains(&ext.as_str());
+    let plugin_allowed = extra_types.iter().any(|t| *t == ext) && !never_type(&ext);
+    if by_plugin && never_type(&ext) {
+        return Err("Sorry, you are not allowed to upload this file type.".into());
+    }
     if !ALLOWED.contains(&ext.as_str()) && !unfiltered && !plugin_allowed {
         return Err("Sorry, you are not allowed to upload this file type.".into());
     }

@@ -45,6 +45,15 @@ pub fn hook_permitted(app: &App, slug: &str, hook: &str, extra: &[serde_json::Va
     !permissions::sensitive_hook(hook) || app.plugins.find(app, slug).is_some_and(|p| permissions::hook_allowed(&p.manifest.permissions, slug, hook, extra))
 }
 
+/// Blank what a plugin allowed on a hook still mustn't see (post passwords, see
+/// permissions::redact_hook_args). Cheap test first: other hooks cost nothing.
+pub fn redact_hook_args(app: &App, slug: &str, hook: &str, args: &mut [serde_json::Value]) {
+    if permissions::post_data_hook(hook) {
+        let perms = app.plugins.find(app, slug).map(|p| p.manifest.permissions).unwrap_or(Some(vec![]));
+        permissions::redact_hook_args(&perms, hook, args);
+    }
+}
+
 /// The plugin running this request, if any, lacks `need` (core work and full-access plugins: false).
 pub fn current_plugin_lacks(app: &App, need: &str) -> bool {
     crate::app::ctx().plugin.as_deref().is_some_and(|slug| !plugin_has(app, slug, need))
@@ -324,6 +333,13 @@ pub fn reserved_path(path: &str) -> bool {
     ["/rp-admin", "/rp-json", "/rp-content", "/rp-login", "/rp-cron", "/rp-comments", "/rp-log", "/rp-mcp", "/rp-oauth", "/rp-csrf", "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server", "/wp-admin", "/wp-json", "/wp-content", "/wp-login.php", "/wp-cron.php", "/xmlrpc.php"]
         .iter()
         .any(|r| p == *r || p.starts_with(&format!("{r}/")) || p.starts_with(&format!("{r}?")))
+}
+
+/// A plugin address whose first part isn't fixed (`/*`, `/{slug}`, `/{x}/*`): it would answer
+/// for every page of the site (or every post), ahead of the theme.
+pub fn catch_all_page(pattern: &str) -> bool {
+    let first = pattern.trim_matches('/').split('/').next().unwrap_or("");
+    first == "*" || first.contains('{') || first.contains('*')
 }
 
 /// `/feeds/{name}.json` matches `/feeds/news.json`; a trailing `*` matches the rest.
@@ -688,6 +704,16 @@ impl PluginManager {
             return Ok(());
         }
         let info = self.find(app, slug).ok_or("Plugin file does not exist.")?;
+        // `stripe` beside `stripe-secret`: names like stripe_secret_key would fit both. An add-on
+        // that requires the plugin it extends (installed with it in one package) is fine.
+        let all = self.discover(app);
+        if let Some(other) = permissions::slug_clash(slug, &all.iter().map(|p| p.slug.clone()).collect::<Vec<_>>()) {
+            let requires = |a: &str, b: &str| all.iter().any(|p| p.slug == a && p.manifest.requires.iter().any(|r| r == b));
+            let (long, short) = if other.len() > slug.len() { (other.as_str(), slug) } else { (slug, other.as_str()) };
+            if !requires(long, short) {
+                return Err(permissions::clash_message(slug, &other).replace("can't be installed", "can't be turned on"));
+            }
+        }
         // Required plugins must be installed and active first.
         let missing = deps::missing(app, &info.manifest.requires, &info.manifest.requires_rustpress);
         if !missing.is_empty() {
@@ -1102,6 +1128,10 @@ fn register(app: &App, slug: &str, d: Describe) {
             crate::logs::warning(&format!("plugin:{slug}"), &format!("public address “{path}” belongs to the core; ignored"));
             continue;
         }
+        if catch_all_page(&path) {
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("public address “{path}” would answer for the whole site; start it with a fixed folder or name (/{slug}/*); ignored"));
+            continue;
+        }
         if let Some(other) = reg.pages.iter().find(|p| p.path == path && p.source != slug) {
             crate::logs::warning(&format!("plugin:{slug}"), &format!("public address “{path}” is already taken by {}; ignored", other.source));
             continue;
@@ -1164,6 +1194,11 @@ fn register(app: &App, slug: &str, d: Describe) {
     }
     for m in d.meta {
         if let Some(m) = crate::fields::check_meta(slug, m) {
+            // First come keeps a key: another plugin registering it again doesn't take it over.
+            if let Some(other) = reg.registered_meta.iter().find(|x| x.key == m.key && x.post_type == m.post_type && x.source != slug) {
+                crate::logs::warning(&format!("plugin:{slug}"), &format!("meta “{}” is already registered by {}; ignored", m.key, other.source));
+                continue;
+            }
             reg.registered_meta.retain(|x| !(x.key == m.key && x.post_type == m.post_type));
             reg.registered_meta.push(m);
         }
@@ -1194,6 +1229,17 @@ fn register(app: &App, slug: &str, d: Describe) {
         if ns.is_empty() || ["wp", "rp", "wp-rs", "oembed", "wp-site-health", "wp-block-editor"].contains(&first.as_str()) {
             crate::logs::warning(&format!("plugin:{slug}"), &format!("route namespace “{ns}” is reserved for the core; route ignored"));
             continue;
+        }
+        // Another plugin's namespace: named after it, or already used by it.
+        let known = permissions::known_slugs();
+        let used: Vec<(String, String)> = reg.routes.iter().map(|r| (r.namespace.split('/').next().unwrap_or("").to_ascii_lowercase(), r.source.clone())).collect();
+        if let Some(other) = permissions::namespace_taken(slug, &first, &known, &used) {
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("route namespace “{ns}” belongs to {other}; route ignored"));
+            continue;
+        }
+        // A plugin's own name wins over a plugin that took it first.
+        if permissions::own_option(slug, &first) {
+            reg.routes.retain(|r| r.source == slug || !r.namespace.split('/').next().unwrap_or("").eq_ignore_ascii_case(&first));
         }
         let route = format!("/{}", r.route.trim_start_matches('/'));
         // Matched against the part of the path after "/<namespace>" only (see rest::route_request),
@@ -1291,22 +1337,26 @@ pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
     })
 }
 
+/// A post meta key a plugin reaches without content permissions: named after it.
+fn own_meta_key(slug: &str, key: &str) -> bool {
+    !key.is_empty() && permissions::own_option(slug, key.trim_start_matches('_'))
+}
+
 /// Operations plugins may ask the core for (WASM `host_call`, or the `wp-rs/v1` REST routes).
-/// Post meta for plugins: keys the plugin declared (meta box fields, register_meta) need no
-/// permission; other keys need content:read / content:write. Core keys (_wp_…, _rp_…) are never
-/// written, and a signed-in user must be allowed to edit the post.
+/// Post meta for plugins: keys named after the plugin (`<slug>_…`, `_<slug>_…`) need no
+/// permission; other keys, declared or not, need content:read / content:write. Core keys (_wp_…,
+/// _rp_…) are never written, and a signed-in user must be allowed to edit the post.
 fn post_meta_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Value {
     let name = op["op"].as_str().unwrap_or("");
     let id = op["post_id"].as_i64().or_else(|| op["post_id"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
     let key = op["key"].as_str().unwrap_or("");
     let Some(post) = app.get_post(id) else { return json!({"error": format!("No post {id}.")}) };
-    let declared = {
-        let reg = app.registry.read();
-        reg.meta_boxes.iter().filter(|b| b.source == slug).any(|b| b.fields.iter().any(|f| f.key == key) || b.keys.iter().any(|k| k == key)) || reg.registered_meta.iter().any(|m| m.source == slug && m.key == key)
-    } || (!key.is_empty() && permissions::own_option(slug, key.trim_start_matches('_')));
+    // Only keys named after the plugin count as its own: declaring a key (register_meta, a meta
+    // box field) doesn't make another plugin's or the core's key (`_order_key`) its own.
+    let declared = own_meta_key(slug, key);
     let write = name != "get_post_meta";
     if !declared && !permissions::has(perms, if write { "content:write" } else { "content:read" }) {
-        return json!({"error": permissions::denied(slug, if write { "content:write" } else { "content:read" }, &format!("{} the post meta “{key}” (declare it with register_meta or a meta box, or ask for the permission)", if write { "change" } else { "read" }))});
+        return json!({"error": permissions::denied(slug, if write { "content:write" } else { "content:read" }, &format!("{} the post meta “{key}” (keys named after the plugin need no permission)", if write { "change" } else { "read" }))});
     }
     if write && crate::fields::reserved_key(key) {
         return json!({"error": format!("“{key}” belongs to the core.")});
@@ -2139,5 +2189,58 @@ mod page_tests {
         assert!(!super::page_matches("/a", "/a/b"));
         assert_eq!(super::page_params("/go/{slug}.json", "/go/a%20b.json")["slug"], "a b");
         assert!(super::reserved_path("/rp-admin/x") && super::reserved_path("/wp-json") && !super::reserved_path("/sitemap.xml"));
+    }
+
+    /// Plugin boundaries from the audit of 2026-12 on a real site: post meta named after another
+    /// plugin or the core, registrations taken over, catch-all public addresses, and code
+    /// uploaded with a plugin's token.
+    #[test]
+    fn plugin_claims_stay_within_its_own_names() {
+        use serde_json::json;
+        let root = std::env::temp_dir().join(format!("rp-pclaims-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut cfg = crate::config::Config::load_or_create(&root).unwrap();
+        cfg.database_url = "sqlite://rp-content/database.sqlite".into();
+        let app = crate::app::App::new(cfg).unwrap();
+        let app: &crate::app::App = &app;
+        crate::install::install(app, &crate::install::InstallInput { url: "http://localhost".into(), title: "T".into(), admin_user: "admin".into(), admin_password: crate::util::random_token(16), admin_email: "a@example.com".into(), public: true, sample_content: true }).unwrap();
+        let none: Option<Vec<String>> = Some(vec![]);
+        app.set_post_meta(1, "_order_key", "wc_order_secret");
+        // Declaring a key someone else uses doesn't make it the plugin's own.
+        let d: super::Describe = serde_json::from_value(json!({"meta": [{"key": "_order_key", "post_type": "post"}, {"key": "_pclaim_price", "post_type": "post"}]})).unwrap();
+        super::register(app, "pclaim", d);
+        let get = |key: &str| super::post_meta_op(app, "pclaim", &none, &json!({"op": "get_post_meta", "post_id": 1, "key": key}));
+        assert!(get("_order_key")["error"].is_string(), "{}", get("_order_key"));
+        let set = super::post_meta_op(app, "pclaim", &none, &json!({"op": "update_post_meta", "post_id": 1, "key": "_order_key", "value": "x"}));
+        assert!(set["error"].is_string());
+        assert_eq!(app.post_meta(1, "_order_key"), "wc_order_secret");
+        assert!(super::post_meta_op(app, "pclaim", &none, &json!({"op": "update_post_meta", "post_id": 1, "key": "_pclaim_price", "value": "5"}))["error"].is_null());
+        // Registering a key again from another plugin doesn't evict the first registration.
+        let d: super::Describe = serde_json::from_value(json!({"meta": [{"key": "_pclaim_price", "post_type": "post"}]})).unwrap();
+        super::register(app, "pthief", d);
+        assert!(app.registry.read().registered_meta.iter().any(|m| m.key == "_pclaim_price" && m.source == "pclaim"));
+        assert!(!app.registry.read().registered_meta.iter().any(|m| m.source == "pthief"));
+        // Public addresses that would answer for the whole site are refused; fixed ones work.
+        let d: super::Describe = serde_json::from_value(json!({"pages": [{"path": "/*"}, {"path": "/{slug}"}, {"path": "/{a}/*"}, {"path": "/pthief/*"}]})).unwrap();
+        super::register(app, "pthief", d);
+        let pages: Vec<String> = app.registry.read().pages.iter().filter(|p| p.source == "pthief").map(|p| p.path.clone()).collect();
+        assert_eq!(pages, vec!["/pthief/*".to_string()]);
+        // A namespace another plugin already serves isn't added to.
+        let d: super::Describe = serde_json::from_value(json!({"routes": [{"namespace": "shared/v1", "route": "/a"}]})).unwrap();
+        super::register(app, "pclaim", d);
+        let d: super::Describe = serde_json::from_value(json!({"routes": [{"namespace": "shared/v2", "route": "/b"}, {"namespace": "pthief/v1", "route": "/c"}]})).unwrap();
+        super::register(app, "pthief", d);
+        let routes: Vec<(String, String)> = app.registry.read().routes.iter().map(|r| (r.namespace.clone(), r.source.clone())).collect();
+        assert!(routes.contains(&("shared/v1".into(), "pclaim".into())) && routes.contains(&("pthief/v1".into(), "pthief".into())));
+        assert!(!routes.contains(&("shared/v2".into(), "pthief".into())));
+        // Uploads made with a plugin's token: never code, even for an administrator.
+        crate::app::set_ctx(crate::app::RequestCtx { user_id: 1, plugin: Some("pclaim".into()), ..Default::default() });
+        for name in ["x.php", "x.html", "x.js", "x.phtml", ".htaccess"] {
+            assert!(crate::media::upload(app, name, b"<?php echo 1;", None, 0).is_err(), "{name}");
+        }
+        assert!(crate::media::upload(app, "x.pdf", b"%PDF-1.4", None, 0).is_ok());
+        crate::app::set_ctx(crate::app::RequestCtx::default());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

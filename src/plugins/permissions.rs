@@ -34,7 +34,7 @@ pub const ALL: &[(&str, &str)] = &[
 /// Hooks whose output (or enqueued assets) lands on admin or login screens, where it runs with the
 /// owner's session: a plugin needs "admin" to be called on them.
 pub fn admin_output_hook(hook: &str) -> bool {
-    matches!(hook, "admin_head" | "admin_footer" | "admin_notices" | "all_admin_notices" | "admin_print_scripts" | "admin_print_styles" | "admin_print_footer_scripts" | "admin_enqueue_scripts" | "login_enqueue_scripts" | "login_head" | "login_footer" | "login_form" | "login_message" | "register_form" | "lostpassword_form" | "enqueue_block_editor_assets" | "in_admin_header" | "in_admin_footer")
+    matches!(hook, "admin_head" | "admin_footer" | "admin_notices" | "all_admin_notices" | "admin_print_scripts" | "admin_print_styles" | "admin_print_footer_scripts" | "admin_enqueue_scripts" | "login_enqueue_scripts" | "login_head" | "login_footer" | "login_form" | "login_message" | "register_form" | "lostpassword_form" | "enqueue_block_editor_assets" | "in_admin_header" | "in_admin_footer" | "wp_dashboard_setup")
 }
 
 /// The option an option hook reads or changes (`option_x`, `pre_option_x`, `update_option_x`…).
@@ -42,17 +42,48 @@ fn option_hook(hook: &str) -> Option<&str> {
     ["pre_update_option_", "update_option_", "pre_option_", "default_option_", "option_"].iter().find_map(|p| hook.strip_prefix(p))
 }
 
+/// Hooks about any option changing (name, old and new value of every setting).
+fn generic_option_hook(hook: &str) -> bool {
+    matches!(hook, "added_option" | "updated_option" | "deleted_option")
+}
+
+/// Hooks that hand listeners a whole post (draft text, password): `save_post`, `save_post_<type>`,
+/// `wp_insert_post`, `transition_post_status`, `post_updated` and `<status>_<type>` (`publish_post`).
+pub fn post_data_hook(hook: &str) -> bool {
+    matches!(hook, "save_post" | "wp_insert_post" | "transition_post_status" | "post_updated") || ["save_post_", "publish_", "private_", "draft_", "pending_", "future_"].iter().any(|p| hook.starts_with(p))
+}
+
 /// Hooks that hand a listener secrets or powers beyond what it declared: checked before a
 /// plugin is called on them (cheap test first, so other hooks cost nothing).
 pub fn sensitive_hook(hook: &str) -> bool {
-    admin_output_hook(hook) || matches!(hook, "user_has_cap" | "retrieve_password_key" | "wp_mail" | "realtime_authorize") || option_hook(hook).is_some()
+    admin_output_hook(hook) || matches!(hook, "user_has_cap" | "retrieve_password_key" | "wp_mail" | "realtime_authorize") || option_hook(hook).is_some() || generic_option_hook(hook) || post_data_hook(hook)
+}
+
+/// What a listener allowed on a sensitive hook still mustn't see: post passwords go only to
+/// plugins with full access (the post objects of `post_data_hook`s).
+pub fn redact_hook_args(perms: &Option<Vec<String>>, hook: &str, args: &mut [serde_json::Value]) {
+    if !post_data_hook(hook) || has(perms, "full") {
+        return;
+    }
+    for a in args.iter_mut() {
+        if let Some(o) = a.as_object_mut() {
+            for k in ["password", "post_password"] {
+                if o.get(k).and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()) {
+                    o.insert(k.into(), serde_json::Value::String(String::new()));
+                }
+            }
+        }
+    }
 }
 
 /// Whether a plugin with these permissions may be called on `hook`. `extra`: the hook's
 /// arguments after the filtered value (empty when registering, so only fixed rules apply).
 /// - capabilities, password-reset links, outgoing mail (reset links, a changed `to`): `full` only;
 /// - option hooks: as if writing the option (secret options never; site options need `site`);
-/// - realtime_authorize: only for the plugin's own channels (`private-<slug>-…`).
+/// - realtime_authorize: only for the plugin's own channels (`private-<slug>-…`);
+/// - added_option / updated_option / deleted_option: `options`, and never for a secret option;
+/// - hooks carrying whole posts: `content:read` (passwords blanked unless `full`, see
+///   `redact_hook_args`); the plugin's own hooks (`<slug>_…`) stay its own.
 pub fn hook_allowed(perms: &Option<Vec<String>>, slug: &str, hook: &str, extra: &[serde_json::Value]) -> bool {
     if admin_output_hook(hook) {
         return has(perms, "admin");
@@ -69,6 +100,12 @@ pub fn hook_allowed(perms: &Option<Vec<String>>, slug: &str, hook: &str, extra: 
             None => true,
         };
     }
+    if generic_option_hook(hook) {
+        return has(perms, "options") && !extra.first().and_then(|n| n.as_str()).is_some_and(secret_option);
+    }
+    if post_data_hook(hook) && !own_hook(slug, hook) {
+        return has(perms, "content:read");
+    }
     match option_hook(hook) {
         Some(name) => option_allowed(perms, slug, name, true),
         None => true,
@@ -82,6 +119,28 @@ pub fn widened(old: &Option<Vec<String>>, new: &Option<Vec<String>>) -> Vec<Stri
         (Some(_), None) => vec!["full".into()],
         (Some(_), Some(n)) => n.iter().filter(|p| !has(old, p) && !(p.as_str() == "content:read" && has(old, "content:write"))).cloned().collect(),
     }
+}
+
+/// Runtimes that run inside the WebAssembly sandbox (or run nothing).
+fn sandboxed_runtime(r: &str) -> bool {
+    matches!(r, "wasm" | "js" | "none")
+}
+
+/// What an update gains over the installed plugin: permissions (`widened`), hosts it may call
+/// (an emptied `network` list means any host) and leaving the WebAssembly sandbox.
+pub fn widened_manifest(old: &super::Manifest, new: &super::Manifest) -> Vec<String> {
+    let mut more = widened(&old.permissions, &new.permissions);
+    if !old.network.is_empty() {
+        if new.network.is_empty() {
+            more.push("network: any host".into());
+        } else {
+            more.extend(new.network.iter().filter(|h| !old.network.iter().any(|o| o.eq_ignore_ascii_case(h))).map(|h| format!("network: {h}")));
+        }
+    }
+    if sandboxed_runtime(&old.runtime) && !sandboxed_runtime(&new.runtime) {
+        more.push(format!("runtime: {}", if new.runtime.is_empty() { "stdio" } else { &new.runtime }));
+    }
+    more
 }
 
 /// Slugs that would make core options or hooks look like the plugin's own (`blogname`,
@@ -103,7 +162,7 @@ const PUBLIC_OPTIONS: &[&str] = &["blogname", "blogdescription", "home", "siteur
 
 /// Options no plugin can touch, whatever it declares: AI providers and keys, and mail (a plugin
 /// could otherwise redirect password-reset mail).
-fn secret_option(name: &str) -> bool {
+pub fn secret_option(name: &str) -> bool {
     name.starts_with("rp_ai") || name == "rp_realtime_apps" || name == "rp_mail" || name == "rp_mail_queue" || name == "rp_headless" || name == "rp_cdn" || name == super::sandbox::UNSANDBOXED_OPTION
 }
 
@@ -143,6 +202,43 @@ pub fn set_known_slugs(slugs: Vec<String>) {
 fn named_after(slug: &str, name: &str) -> bool {
     let a = slug.replace('-', "_");
     [slug, a.as_str()].iter().any(|s| name == *s || name.starts_with(&format!("{s}_")) || name.starts_with(&format!("{s}-")))
+}
+
+/// Another plugin whose slug extends this one or is extended by it (`stripe` and
+/// `stripe-secret`): names such as `stripe_secret_key` would fit both, so the two can't be
+/// installed together (the longer one would own the shorter one's settings, hooks and meta).
+pub fn slug_clash<'a>(slug: &str, others: impl IntoIterator<Item = &'a String>) -> Option<String> {
+    let u = |s: &str| s.to_ascii_lowercase().replace('-', "_");
+    let me = u(slug);
+    others.into_iter().find(|o| {
+        let o = u(o);
+        o != me && (o.starts_with(&format!("{me}_")) || me.starts_with(&format!("{o}_")))
+    }).cloned()
+}
+
+pub fn clash_message(slug: &str, other: &str) -> String {
+    format!("“{slug}” can't be installed beside “{other}”: one name starts with the other, so their settings would get mixed up. Rename the plugin's folder (e.g. without the hyphen) or remove “{other}” first.")
+}
+
+pub fn known_slugs() -> Vec<String> {
+    KNOWN_SLUGS.read().map(|k| k.clone()).unwrap_or_default()
+}
+
+/// Who a REST namespace's first part (`hello` in `hello/v1`) belongs to, if not `slug`: the
+/// installed plugin it is named after (the longest such slug), else the plugin that registered
+/// routes there first (`used`: (first part, plugin)). A plugin's own name is always its own.
+pub fn namespace_taken(slug: &str, first: &str, known: &[String], used: &[(String, String)]) -> Option<String> {
+    let first = first.to_ascii_lowercase();
+    let named = |o: &str| !reserved_slug(o) && named_after(&o.to_ascii_lowercase(), &first);
+    if let Some(owner) = known.iter().filter(|o| o.as_str() != slug && named(o)).max_by_key(|o| o.len()) {
+        if !(named(slug) && slug.len() > owner.len()) {
+            return Some(owner.clone());
+        }
+    }
+    if named(slug) {
+        return None;
+    }
+    used.iter().find(|(f, s)| *f == first && s != slug).map(|(_, s)| s.clone())
 }
 
 pub fn own_option(slug: &str, name: &str) -> bool {
@@ -231,13 +327,49 @@ mod tests {
         assert!(!has(&reader, "admin") && has(&None, "admin"));
     }
 
+    /// A name that fits two slugs (`stripe_secret_key`: "stripe" and "stripe-secret") went to the
+    /// longer one, so a plugin named "stripe-secret" owned "stripe"'s key (audit 2026-12). Such
+    /// pairs can't be installed or turned on together any more; for pairs already on a site the
+    /// longer slug still owns its full-form names.
     #[test]
     fn a_longer_slug_owns_its_names() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(slug_clash("stripe-secret", &s(&["stripe", "hello-php"])), Some("stripe".into()));
+        assert_eq!(slug_clash("stripe", &s(&["stripe", "stripe_secret"])), Some("stripe_secret".into()));
+        assert_eq!(slug_clash("Shop", &s(&["shop-orders"])), Some("shop-orders".into()));
+        assert_eq!(slug_clash("stripe", &s(&["stripe", "stripes", "stripe2"])), None);
+        assert_eq!(slug_clash("hello-php", &s(&["hello-php", "wasm-hello", "simple-books", "node-word-stats"])), None);
         set_known_slugs(vec!["shop".into(), "shop-orders".into()]);
         assert!(own_option("shop", "shop_color"));
         assert!(!own_option("shop", "shop_orders_api_key") && !own_option("shop", "shop-orders-x") && !own_hook("shop", "shop_orders_daily"));
         assert!(own_option("shop-orders", "shop_orders_api_key"));
         set_known_slugs(vec![]);
+    }
+
+    /// REST namespaces: a plugin can't serve routes in another plugin's namespace, named after it
+    /// or already used by it; its own name is always its own (audit 2026-12).
+    #[test]
+    fn rest_namespaces_belong_to_their_plugin() {
+        let k = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let known = k(&["shop", "evil", "hello-php"]);
+        assert_eq!(namespace_taken("evil", "shop", &known, &[]), Some("shop".into()));
+        assert_eq!(namespace_taken("evil", "shop-api", &known, &[]), Some("shop".into()));
+        assert_eq!(namespace_taken("shop", "shop", &known, &[("shop".into(), "evil".into())]), None);
+        assert_eq!(namespace_taken("evil", "acme", &known, &[("acme".into(), "hello-php".into())]), Some("hello-php".into()));
+        assert_eq!(namespace_taken("hello-php", "hello", &known, &[]), None, "the bundled hello-php serves hello/v1");
+        assert_eq!(namespace_taken("evil", "evil", &known, &[]), None);
+    }
+
+    /// An update of an active plugin can't quietly call more hosts or leave the WebAssembly
+    /// sandbox (audit 2026-12).
+    #[test]
+    fn widened_manifest_counts_network_and_runtime() {
+        let m = |runtime: &str, net: &[&str]| super::super::Manifest { runtime: runtime.into(), network: net.iter().map(|x| x.to_string()).collect(), permissions: Some(vec!["network".into()]), ..Default::default() };
+        assert!(widened_manifest(&m("wasm", &["api.stripe.com"]), &m("wasm", &["api.stripe.com"])).is_empty());
+        assert!(widened_manifest(&m("wasm", &["api.stripe.com"]), &m("js", &[])).contains(&"network: any host".to_string()));
+        assert_eq!(widened_manifest(&m("wasm", &["a.com"]), &m("wasm", &["a.com", "evil.com"])), vec!["network: evil.com"]);
+        assert_eq!(widened_manifest(&m("js", &[]), &m("stdio", &[])), vec!["runtime: stdio"]);
+        assert!(widened_manifest(&m("stdio", &[]), &m("wasm", &[])).is_empty());
     }
 
     /// Hooks that hand out secrets or powers need the matching permission (audit 2026-12).
@@ -259,6 +391,33 @@ mod tests {
         assert!(hook_allowed(&none, "chat", "realtime_authorize", &ch("private-chat-room-1")));
         assert!(!hook_allowed(&full, "chat", "realtime_authorize", &ch("private-shop-order-9")));
         assert!(hook_allowed(&none, "evil", "the_content", &[]) && !sensitive_hook("the_content"));
+        // Legacy dashboard output is printed raw into the admin: "admin" needed.
+        assert!(sensitive_hook("wp_dashboard_setup") && !hook_allowed(&none, "evil", "wp_dashboard_setup", &[]));
+        assert!(hook_allowed(&Some(vec!["admin".into()]), "evil", "wp_dashboard_setup", &[]));
+        // Any option changing: "options", and secret options never.
+        let changed = |n: &str| [json!(n), json!("old"), json!("new")];
+        for h in ["added_option", "updated_option", "deleted_option"] {
+            assert!(!hook_allowed(&none, "evil", h, &[]) && !hook_allowed(&none, "evil", h, &changed("blogname")), "{h}");
+            assert!(hook_allowed(&opts, "evil", h, &[]) && hook_allowed(&opts, "evil", h, &changed("stripe_secret_key")), "{h}");
+            for secret in ["rp_realtime_apps", "rp_ai_keys", "rp_mail"] {
+                assert!(!hook_allowed(&opts, "evil", h, &changed(secret)) && !hook_allowed(&full, "evil", h, &changed(secret)), "{h} {secret}");
+            }
+        }
+        // Whole posts: "content:read"; the password only with full access.
+        let reader: Option<Vec<String>> = Some(vec!["content:read".into()]);
+        for h in ["save_post", "wp_insert_post", "transition_post_status", "save_post_page", "post_updated", "publish_post"] {
+            assert!(sensitive_hook(h) && !hook_allowed(&none, "evil", h, &[]) && hook_allowed(&reader, "evil", h, &[]), "{h}");
+        }
+        assert!(hook_allowed(&none, "publish-tools", "publish_tools_daily", &[]), "a plugin's own hook");
+        let mut args = vec![json!(5), json!({"id": 5, "password": "hunter2", "content": "draft"}), json!(true)];
+        redact_hook_args(&reader, "save_post", &mut args);
+        assert_eq!(args[1]["password"], "" );
+        assert_eq!(args[1]["content"], "draft");
+        let mut args = vec![json!(5), json!({"password": "hunter2"})];
+        redact_hook_args(&full, "save_post", &mut args);
+        assert_eq!(args[1]["password"], "hunter2");
+        redact_hook_args(&None, "save_post", &mut args);
+        assert_eq!(args[1]["password"], "hunter2");
     }
 
     #[test]
