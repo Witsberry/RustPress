@@ -294,6 +294,7 @@ async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<Socke
     // address the proxy added last to X-Forwarded-For. From anyone else the header is ignored.
     let peer = addr.ip().to_canonical();
     let trusted = crate::util::ip_trusted(&app.cfg.trusted_proxies, peer);
+    drop_untrusted_forwarding(&mut headers, trusted);
     let forwarded = trusted.then(|| headers.get("x-forwarded-for").and_then(|v| v.rsplit(',').next()).map(|v| v.trim().to_string())).flatten();
     let remote = forwarded.filter(|v| v.parse::<std::net::IpAddr>().is_ok()).unwrap_or_else(|| addr.ip().to_string());
     let resp = tokio::task::spawn_blocking(move || {
@@ -314,6 +315,18 @@ async fn handler(State(app): State<AppRef>, ConnectInfo(addr): ConnectInfo<Socke
     .await
     .unwrap_or_else(|_| Resp::text(500, "Internal error"));
     to_axum(resp)
+}
+
+/// What a proxy says about the visitor (HTTPS, the host asked for, their address) counts only
+/// from a trusted proxy (`trusted_proxies`; the Node.js launcher's Unix socket reads as this
+/// machine). From anyone else it is dropped, so a visitor can't claim HTTPS (Secure cookies,
+/// app passwords) or another host (links in emails, redirects).
+fn drop_untrusted_forwarding(headers: &mut HashMap<String, String>, trusted: bool) {
+    if !trusted {
+        for h in ["x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-forwarded-port", "x-forwarded-ssl", "x-real-ip", "forwarded"] {
+            headers.remove(h);
+        }
+    }
 }
 
 /// RP_PROXY_SECRET (set by the Node.js app launcher, server.js): RustPress only answers requests
@@ -386,11 +399,24 @@ async fn rt_publish_route(State(app): State<AppRef>, axum::extract::Path(id): ax
 }
 
 fn to_axum(r: Resp) -> Response {
+    use axum::http::{HeaderName, HeaderValue};
     let mut b = Response::builder().status(r.status);
     for (k, v) in &r.headers {
-        b = b.header(k.as_str(), v.as_str());
+        // A Location with non-ASCII characters is sent percent-encoded; any other header that
+        // isn't valid is left out (and logged) rather than losing the whole response.
+        let v = if k.eq_ignore_ascii_case("location") { crate::http::encode_location(v) } else { v.clone() };
+        match (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(&v)) {
+            (Ok(name), Ok(value)) => b = b.header(name, value),
+            _ => crate::logs::warning("server", &format!("Left out a response header that isn't valid: {}", k.chars().filter(|c| c.is_ascii_graphic()).take(64).collect::<String>())),
+        }
     }
-    b.body(Body::from(r.body)).unwrap_or_else(|_| Response::new(Body::from("bad response")))
+    let status = r.status;
+    b.body(Body::from(r.body)).unwrap_or_else(|_| {
+        crate::logs::warning("server", &format!("Response with status {status} could not be built"));
+        let mut resp = Response::new(Body::from("Internal error"));
+        *resp.status_mut() = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+        resp
+    })
 }
 
 /// Bind `listen`. When the address came from the config (not `--listen`) and its port is taken,
@@ -893,5 +919,34 @@ mod conditional_tests {
         // A changed file (If-Range no longer matches) is sent whole; several ranges too.
         assert_eq!(conditional(&req(&[("range", "bytes=0-1"), ("if-range", "\"old\"")]), file()).status, 200);
         assert_eq!(conditional(&req(&[("range", "bytes=0-1,5-6")]), file()).status, 200);
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    #[test]
+    fn forwarding_headers_only_from_trusted_proxies() {
+        let mk = || -> HashMap<String, String> { ["x-forwarded-proto", "x-forwarded-host", "x-forwarded-for", "forwarded", "x-real-ip", "host"].iter().map(|h| (h.to_string(), "v".to_string())).collect() };
+        let mut h = mk();
+        drop_untrusted_forwarding(&mut h, false);
+        assert_eq!(h.keys().collect::<Vec<_>>(), vec!["host"]);
+        let mut h = mk();
+        drop_untrusted_forwarding(&mut h, true);
+        assert_eq!(h.len(), 6);
+        // The Node.js launcher's Unix socket reads as 127.0.0.1, which the default list trusts.
+        let defaults = vec!["127.0.0.1".to_string(), "::1".to_string()];
+        assert!(crate::util::ip_trusted(&defaults, std::net::IpAddr::from([127, 0, 0, 1])));
+        assert!(!crate::util::ip_trusted(&defaults, std::net::IpAddr::from([203, 0, 113, 9])));
+    }
+
+    #[test]
+    fn bad_header_does_not_lose_the_response() {
+        let r = Resp::text(404, "gone").header("X-Bad", "a\u{1}b").header("Location", "/日本");
+        let a = to_axum(r);
+        assert_eq!(a.status(), 404);
+        assert!(a.headers().get("x-bad").is_none());
+        assert_eq!(a.headers().get("location").unwrap(), "/%E6%97%A5%E6%9C%AC");
     }
 }

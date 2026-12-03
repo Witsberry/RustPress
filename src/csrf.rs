@@ -76,7 +76,10 @@ pub fn allowed(app: &App, method: &str, header: &dyn Fn(&str) -> String, cookie:
         "cross-site" | "same-site" => {}
         _ => {
             let origin = header("origin");
-            if !origin.is_empty() && origin != "null" {
+            if origin == "null" {
+                // An opaque origin (sandboxed frame, data: page) counts as another site, whatever
+                // the Referer says (as for the login form): only a valid token lets it through.
+            } else if !origin.is_empty() {
                 if ours(&host_of(&origin)) {
                     return true;
                 }
@@ -134,5 +137,24 @@ mod tests {
         assert_eq!(host_of("https://Shop.example.com:8443/x?y"), "shop.example.com:8443");
         assert_eq!(host_of("http://a.b"), "a.b");
         assert!(safe_method("GET") && !safe_method("POST"));
+    }
+
+    #[test]
+    fn null_origin_is_cross_site() {
+        let app = crate::testsite::site("csrf-null");
+        let check = |origin: &'static str, referer: &'static str| {
+            let h = move |n: &str| match n {
+                "cookie" => "a=b".to_string(),
+                "host" => "localhost".to_string(),
+                "origin" => origin.to_string(),
+                "referer" => referer.to_string(),
+                _ => String::new(),
+            };
+            allowed(&app, "POST", &h, None, None)
+        };
+        assert!(!check("null", "http://localhost/page"));
+        assert!(check("", "http://localhost/page"));
+        assert!(check("http://localhost", ""));
+        assert!(!check("https://evil.example", "http://localhost/page"));
     }
 }

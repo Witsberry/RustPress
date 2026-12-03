@@ -78,6 +78,8 @@ mod theme_options;
 mod themes;
 mod users;
 mod wxr;
+#[cfg(test)]
+mod testsite;
 mod widgets;
 mod util;
 mod update;

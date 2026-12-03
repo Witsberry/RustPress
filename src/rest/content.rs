@@ -262,9 +262,22 @@ fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result
             return Err(forbidden("Sorry, you are not allowed to publish posts in this post type."));
         }
     }
+    // A scheduled post goes out when its date passes (a new date in the past publishes it now):
+    // changing one is publishing.
+    if existing.as_ref().is_some_and(|p| p.status == "future") && !app.current_user_can(&format!("publish_{plural}")) {
+        return Err(forbidden("Sorry, you are not allowed to publish posts in this post type."));
+    }
     if let Some(a) = r.i("author") {
         if a != current_user_id() && !app.current_user_can(&format!("edit_others_{plural}")) {
             return Err(forbidden("Sorry, you are not allowed to create posts as this user."));
+        }
+    }
+    // Media: attaching to another post (`post`, or `parent`) needs the right to edit that post, as
+    // on upload: an attachment is as visible as its parent, and the parent's page lists it.
+    let parent = if post_type == "attachment" { r.i("post").or_else(|| r.i("parent")) } else { r.i("parent") };
+    if let Some(np) = parent.filter(|np| post_type == "attachment" && *np > 0 && Some(*np) != existing.as_ref().map(|e| e.parent)) {
+        if !app.current_user_can_for("edit_post", np) {
+            return Err(forbidden("Sorry, you are not allowed to attach files to this post."));
         }
     }
     let offset = app.gmt_offset();
@@ -277,7 +290,7 @@ fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result
         status: status.or_else(|| if existing.is_none() { Some("draft".into()) } else { None }),
         name: r.s("slug"),
         author: r.i("author"),
-        parent: r.i("parent"),
+        parent,
         menu_order: r.i("menu_order"),
         comment_status: r.s("comment_status"),
         ping_status: r.s("ping_status"),

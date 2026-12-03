@@ -202,7 +202,7 @@ impl Resp {
     }
     pub fn redirect(url: &str) -> Resp {
         let mut r = Resp::new(302, "text/html; charset=UTF-8", Vec::new());
-        r.headers.push(("Location".into(), url.to_string()));
+        r.headers.push(("Location".into(), encode_location(url)));
         r
     }
     pub fn with_status(mut self, s: u16) -> Resp {
@@ -218,9 +218,34 @@ impl Resp {
     }
 }
 
+/// A Location header value: non-ASCII (UTF-8 slugs, search words) and control characters
+/// percent-encoded, as browsers do; what is already encoded stays as it is.
+pub fn encode_location(url: &str) -> String {
+    if url.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return url.to_string();
+    }
+    let mut out = String::with_capacity(url.len() + 16);
+    for b in url.bytes() {
+        if (0x21..0x7f).contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn redirect_location_is_encoded() {
+        let r = Resp::redirect("http://localhost/café/日本?q=ü s\r\nX: y");
+        let loc = &r.headers.iter().find(|(k, _)| k == "Location").unwrap().1;
+        assert_eq!(loc, "http://localhost/caf%C3%A9/%E6%97%A5%E6%9C%AC?q=%C3%BC%20s%0D%0AX:%20y");
+        assert!(axum::http::HeaderValue::from_str(loc).is_ok());
+        assert_eq!(encode_location("/a%20b?x=1"), "/a%20b?x=1");
+    }
     #[test]
     fn multipart() {
         let body = b"--XX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhello\r\n--XX\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.txt\"\r\nContent-Type: text/plain\r\n\r\nfile\r\nbody\r\n--XX--\r\n";

@@ -9,6 +9,12 @@ use serde_json::{json, Value};
 
 pub const LOGGED_IN_COOKIE: &str = "rustpress_logged_in";
 
+/// One user's login sessions are changed under this lock (striped by user id, as in apptokens.rs).
+fn session_lock(uid: i64) -> parking_lot::MutexGuard<'static, ()> {
+    static LOCKS: [parking_lot::Mutex<()>; 32] = [const { parking_lot::Mutex::new(()) }; 32];
+    LOCKS[uid.rem_euclid(32) as usize].lock()
+}
+
 impl App {
     fn cookie_hash(&self) -> String {
         util::sha256_hex(self.opt("siteurl").as_bytes())[..32].to_string()
@@ -26,14 +32,30 @@ impl App {
         m
     }
 
+    /// Read, change and save one user's sessions under that user's lock, so a sign-in running
+    /// at the same time as a sign-out or a password change can't write back a session they
+    /// just removed.
+    pub(crate) fn update_sessions(&self, user_id: i64, f: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+        let _g = session_lock(user_id);
+        let mut sessions = self.sessions(user_id);
+        f(&mut sessions);
+        self.db.update_meta(MetaType::User, user_id, "session_tokens", &util::php_serialize(&Value::Object(sessions)));
+    }
+
+    /// Remove all of a user's sessions (password change), under the same lock.
+    pub(crate) fn destroy_all_sessions(&self, user_id: i64) {
+        let _g = session_lock(user_id);
+        self.db.delete_meta(MetaType::User, user_id, "session_tokens");
+    }
+
     /// wp_set_auth_cookie(): create a session and return the Set-Cookie header value.
     pub fn create_session(&self, user_id: i64, remember: bool, ip: &str, ua: &str) -> String {
         let secs = if remember { 14 * 86400 } else { 2 * 86400 };
         let expiration = chrono::Utc::now().timestamp() + secs;
         let token = util::random_token(43);
-        let mut sessions = self.sessions(user_id);
-        sessions.insert(util::sha256_hex(token.as_bytes()), json!({"expiration": expiration, "ip": ip, "ua": ua, "login": chrono::Utc::now().timestamp()}));
-        self.db.update_meta(MetaType::User, user_id, "session_tokens", &util::php_serialize(&Value::Object(sessions)));
+        self.update_sessions(user_id, |s| {
+            s.insert(util::sha256_hex(token.as_bytes()), json!({"expiration": expiration, "ip": ip, "ua": ua, "login": chrono::Utc::now().timestamp()}));
+        });
         let user = self.get_user(user_id).map(|u| u.login).unwrap_or_default();
         let mac = util::hmac_hex(&self.cfg.secret_key, &format!("{user}|{expiration}|{token}"));
         let value = format!("{user}|{expiration}|{token}|{mac}");
@@ -97,9 +119,9 @@ impl App {
 
     /// wp_logout(): destroy the current session; returns a cookie that clears the browser's.
     pub fn destroy_session(&self, user_id: i64, token: &str) -> String {
-        let mut sessions = self.sessions(user_id);
-        sessions.remove(&util::sha256_hex(token.as_bytes()));
-        self.db.update_meta(MetaType::User, user_id, "session_tokens", &util::php_serialize(&Value::Object(sessions)));
+        self.update_sessions(user_id, |s| {
+            s.remove(&util::sha256_hex(token.as_bytes()));
+        });
         format!("{}=deleted; Path=/; Max-Age=0; HttpOnly; SameSite=Lax", self.logged_in_cookie_name())
     }
 
@@ -195,4 +217,50 @@ fn remember_verified(key: String) {
 fn nonce_tick() -> i64 {
     // Half of a 24-hour nonce life, as wp_nonce_tick() computes.
     (chrono::Utc::now().timestamp() as f64 / 43200.0).ceil() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    fn token_of(cookie: &str) -> String {
+        let v = cookie.split(';').next().unwrap().split_once('=').unwrap().1;
+        crate::util::url_decode(v).split('|').nth(2).unwrap().to_string()
+    }
+
+    #[test]
+    fn sessions_changed_together_are_not_lost_or_resurrected() {
+        let app = crate::testsite::site("auth-sessions");
+        let uid = crate::testsite::user(&app, "sess", "subscriber");
+        let old: Vec<String> = (0..10).map(|_| token_of(&app.create_session(uid, false, "", ""))).collect();
+        // Sign-outs of the old sessions while new sign-ins run at the same time.
+        let outs: Vec<_> = old
+            .iter()
+            .cloned()
+            .map(|t| {
+                let a = app.clone();
+                std::thread::spawn(move || {
+                    a.destroy_session(uid, &t);
+                })
+            })
+            .collect();
+        let ins: Vec<_> = (0..10)
+            .map(|_| {
+                let a = app.clone();
+                std::thread::spawn(move || token_of(&a.create_session(uid, false, "", "")))
+            })
+            .collect();
+        for t in outs {
+            t.join().unwrap();
+        }
+        let new: Vec<String> = ins.into_iter().map(|h| h.join().unwrap()).collect();
+        let live = app.sessions(uid);
+        for t in &old {
+            assert!(!live.contains_key(&crate::util::sha256_hex(t.as_bytes())), "a destroyed session came back");
+        }
+        for t in &new {
+            assert!(live.contains_key(&crate::util::sha256_hex(t.as_bytes())), "a new session was lost");
+        }
+        assert_eq!(live.len(), 10);
+        app.set_password(uid, "another password");
+        assert_eq!(app.session_count(uid), 0);
+    }
 }

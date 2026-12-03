@@ -176,6 +176,7 @@ fn response_bytes(r: &Resp) -> Vec<u8> {
     let mut out = format!("Status: {} {reason}\r\n", r.status).into_bytes();
     for (k, v) in &r.headers {
         // Header injection is impossible here, but a bad value would break the whole reply.
+        let v = if k.eq_ignore_ascii_case("location") { crate::http::encode_location(v) } else { v.clone() };
         if k.contains(['\r', '\n', ':']) || v.contains(['\r', '\n']) {
             continue;
         }

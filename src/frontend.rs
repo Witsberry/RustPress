@@ -309,10 +309,21 @@ fn match_structure(app: &App, structure: &str, path: &str) -> Option<Post> {
 
 /// Can the current visitor see this post?
 pub fn visible(app: &App, p: &Post) -> bool {
+    visible_at(app, p, 0)
+}
+
+fn visible_at(app: &App, p: &Post, depth: u8) -> bool {
     match p.status.as_str() {
         "publish" => p.post_type != "revision",
         "private" => app.current_user_can_for("read_post", p.id),
-        "inherit" => p.post_type == "attachment" && (p.parent != 0 || crate::media::unattached_public(app, p)),
+        // Media is as visible as the post it belongs to (as in the REST API): a draft's or a
+        // private post's files stay hidden from visitors. Unattached media is public.
+        "inherit" if p.post_type == "attachment" => {
+            if p.parent == 0 {
+                return crate::media::unattached_public(app, p);
+            }
+            depth < 4 && app.get_post(p.parent).is_some_and(|parent| visible_at(app, &parent, depth + 1) || app.current_user_can_for("edit_post", parent.id))
+        }
         _ => false,
     }
 }
@@ -1048,11 +1059,10 @@ fn post_nav(app: &App, p: &Post) -> Value {
 
 fn comments_ctx(app: &App, req: &Req, p: &Post) -> Value {
     let (mut list, _) = app.query_comments(&CommentQuery { post_id: Some(p.id), status: "approve".into(), order: "ASC".into(), ..Default::default() });
-    // Visitors see their own comment while it waits for moderation (cookie set on submit).
-    // Only with the signed cookie set on submit: the email cookie alone can be forged by anyone.
-    let signed = |e: &String| req.cookie("rp_commenter_sig").is_some_and(|sig| util::ct_eq(sig.as_bytes(), util::hmac_hex(&app.cfg.secret_key, &format!("comment|{e}")).as_bytes()));
-    if let Some(mine) = req.cookie("rp_commenter_email").filter(|e| !e.is_empty() && signed(e)) {
-        let (held, _) = app.query_comments(&CommentQuery { post_id: Some(p.id), status: "hold".into(), author_email: Some(mine), order: "ASC".into(), ..Default::default() });
+    // Visitors see their own comments while they wait for moderation: only the ones this browser
+    // sent (their ids, signed in a cookie set on submit). Not by email: anyone can type anyone's.
+    let held: Vec<crate::comments::Comment> = held_ids(app, req).into_iter().filter_map(|id| app.get_comment(id)).filter(|c| c.post_id == p.id && c.approved == "0").collect();
+    if !held.is_empty() {
         list.extend(held);
         list.sort_by(|a, b| a.date_gmt.cmp(&b.date_gmt).then(a.id.cmp(&b.id)));
     }
@@ -1103,6 +1113,26 @@ fn comments_ctx(app: &App, req: &Req, p: &Post) -> Value {
     })
 }
 
+/// The cookie naming the comments this browser sent (`id.id.id~signature`).
+const HELD_COOKIE: &str = "rp_commenter_held";
+/// How many of a browser's latest comments it can see while they are held.
+const HELD_MAX: usize = 20;
+
+fn held_cookie(app: &App, ids: &[i64]) -> String {
+    let list = ids[ids.len().saturating_sub(HELD_MAX)..].iter().map(i64::to_string).collect::<Vec<_>>().join(".");
+    format!("{list}~{}", util::hmac_hex(&app.cfg.secret_key, &format!("comment_held|{list}")))
+}
+
+/// The comment ids in this browser's signed cookie (none if missing or not signed by us).
+fn held_ids(app: &App, req: &Req) -> Vec<i64> {
+    let Some(raw) = req.cookie(HELD_COOKIE) else { return Vec::new() };
+    let Some((list, sig)) = raw.split_once('~') else { return Vec::new() };
+    if list.is_empty() || !util::ct_eq(sig.as_bytes(), util::hmac_hex(&app.cfg.secret_key, &format!("comment_held|{list}")).as_bytes()) {
+        return Vec::new();
+    }
+    list.split('.').filter_map(|s| s.parse().ok()).take(HELD_MAX).collect()
+}
+
 /// /rp-comments: comment form submissions
 fn post_comment(app: &App, req: &Req) -> Resp {
     if !req.is_post() {
@@ -1133,7 +1163,12 @@ fn post_comment(app: &App, req: &Req) -> Resp {
             if current_user_id() == 0 {
                 // Remember the commenter (the "comment cookies" WordPress sets).
                 r = r.cookie(&format!("rp_commenter_email={}; Path=/; Max-Age=31536000; SameSite=Lax", util::url_encode(&email))).cookie(&format!("rp_commenter={}; Path=/; Max-Age=31536000; SameSite=Lax", util::url_encode(&author)));
-                r = r.cookie(&format!("rp_commenter_sig={}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax", util::hmac_hex(&app.cfg.secret_key, &format!("comment|{email}"))));
+                let mut ids = held_ids(app, req);
+                ids.retain(|i| *i != id);
+                ids.push(id);
+                r = r.cookie(&format!("{HELD_COOKIE}={}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax", held_cookie(app, &ids)));
+                // The old email-wide signature (it showed every held comment with that email).
+                r = r.cookie("rp_commenter_sig=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
             }
             r
         }
@@ -1178,5 +1213,76 @@ fn view_name(v: &View) -> &'static str {
         View::Search(_) => "search",
         View::NotFound => "404",
         _ => "archive",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::posts::PostInput;
+    use std::collections::HashMap;
+
+    fn get(app: &App, path: &str, cookie: &str) -> Resp {
+        let mut h = HashMap::new();
+        if !cookie.is_empty() {
+            h.insert("cookie".to_string(), cookie.to_string());
+        }
+        handle(app, &Req::new("GET", path, h, Vec::new(), "198.51.100.7"))
+    }
+
+    #[test]
+    fn media_of_unpublished_posts_hidden() {
+        let app = crate::testsite::site("fe-media");
+        crate::app::set_current_user(0);
+        let post = |status: &str| app.save_post(PostInput { title: Some(format!("P {status}")), status: Some(status.into()), ..Default::default() }).unwrap();
+        let media = |parent: i64| app.save_post(PostInput { post_type: Some("attachment".into()), title: Some("m".into()), status: Some("inherit".into()), parent: Some(parent), mime_type: Some("image/png".into()), ..Default::default() }).unwrap();
+        let (draft, private, public) = (post("draft"), post("private"), post("publish"));
+        for parent in [draft, private] {
+            let m = media(parent);
+            assert!(!visible(&app, &app.get_post(m).unwrap()));
+            assert_eq!(get(&app, &format!("/?attachment_id={m}"), "").status, 404);
+        }
+        let m = media(public);
+        assert!(visible(&app, &app.get_post(m).unwrap()));
+        assert_eq!(get(&app, &format!("/?attachment_id={m}"), "").status, 200);
+    }
+
+    #[test]
+    fn held_comments_only_for_the_browser_that_sent_them() {
+        let app = crate::testsite::site("fe-held");
+        crate::app::set_current_user(0);
+        app.update_option("comment_moderation", "1");
+        let p = app.save_post(PostInput { title: Some("Hello".into()), status: Some("publish".into()), comment_status: Some("open".into()), ..Default::default() }).unwrap();
+        let send = |email: &str, text: &str, ip: &str, cookie: &str| {
+            let body = format!("comment_post_ID={p}&author=A&email={}&comment={text}", util::url_encode(email));
+            let mut h = HashMap::new();
+            h.insert("content-type".to_string(), "application/x-www-form-urlencoded".to_string());
+            if !cookie.is_empty() {
+                h.insert("cookie".to_string(), cookie.to_string());
+                h.insert("sec-fetch-site".to_string(), "same-origin".to_string());
+            }
+            let r = post_comment(&app, &Req::new("POST", "/rp-comments", h, body.into_bytes(), ip));
+            assert_eq!(r.status, 302);
+            let held = r.headers.iter().find_map(|(k, v)| v.strip_prefix(&format!("{HELD_COOKIE}=")).filter(|_| k == "Set-Cookie")).unwrap();
+            held.split(';').next().unwrap().to_string()
+        };
+        let victim = send("victim@example.com", "secret+one", "203.0.113.1", "");
+        let attacker = send("victim@example.com", "mine", "203.0.113.2", "");
+        let pending = |cookie: &str| -> Vec<String> {
+            let req = Req::new("GET", "/", [("cookie".to_string(), cookie.to_string())].into_iter().collect(), Vec::new(), "1.1.1.1");
+            comments_ctx(&app, &req, &app.get_post(p).unwrap())["list"].as_array().unwrap().iter().map(|c| c["content"].as_str().unwrap().to_string()).collect()
+        };
+        let victim_email = "rp_commenter_email=victim%40example.com";
+        // Same email, the old email signature: only the attacker's own comment.
+        let a = pending(&format!("{victim_email}; {HELD_COOKIE}={attacker}; rp_commenter_sig={}", util::hmac_hex(&app.cfg.secret_key, "comment|victim@example.com")));
+        assert!(a.iter().any(|c| c.contains("mine")) && !a.iter().any(|c| c.contains("secret")), "{a:?}");
+        let v = pending(&format!("{HELD_COOKIE}={victim}"));
+        assert!(v.iter().any(|c| c.contains("secret one")) && !v.iter().any(|c| c.contains("mine")), "{v:?}");
+        // A forged list is ignored.
+        let first_id = victim.split('~').next().unwrap().to_string();
+        assert!(pending(&format!("{HELD_COOKIE}={first_id}~00")).is_empty());
+        // The cookie keeps a browser's earlier comments.
+        let both = send("x@example.com", "second", "203.0.113.3", &format!("{HELD_COOKIE}={victim}"));
+        assert_eq!(pending(&format!("{HELD_COOKIE}={both}")).len(), 2);
     }
 }
