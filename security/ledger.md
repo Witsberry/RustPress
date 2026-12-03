@@ -1,6 +1,8 @@
 # Findings ledger
 One line per fixed finding: date · boundary or class · what · fix commit · regression test. Newest first. Check these still hold when touching the area.
 
+- 2026-12 · 04 · plugin wp_ajax_* output served as HTML on the admin address (scripts ran as the admin when opened directly) · this commit · sandbox CSP, nosniff
+- 2026-12 · abuse-dos · comment threads built recursively in quadratic time (deep chains could crash or stall a page) · this commit · children index and a stack
 - 2026-12 · 04 · plugin file ops checked a path then reopened it (symlink swap: read rp-config.toml, write anywhere); opcache chmod followed links · 64fe93a · handle-relative O_NOFOLLOW opens; tests `links_in_plugin_files_are_refused`, `private_dir_refuses_links`
 - 2026-12 · 04 · wp_dashboard_setup output printed raw without the admin permission · 64fe93a · in `admin_output_hook`; test `sensitive_hooks_need_permissions`
 - 2026-12 · 04 · register_meta let a plugin read/write any post meta key and evict another's registration · 64fe93a · only own-named keys free, first registration kept; test `plugin_claims_stay_within_its_own_names`

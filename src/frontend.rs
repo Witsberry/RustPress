@@ -1077,15 +1077,27 @@ fn comments_ctx(app: &App, req: &Req, p: &Post) -> Value {
     let max_depth = if threaded { app.opt_i64("thread_comments_depth", 5) } else { 1 };
     // Order as a thread: children right after their parent.
     let mut ordered: Vec<(i64, &crate::comments::Comment)> = Vec::new();
-    fn walk<'a>(all: &'a [crate::comments::Comment], parent: i64, depth: i64, max: i64, out: &mut Vec<(i64, &'a crate::comments::Comment)>) {
-        for c in all.iter().filter(|c| c.parent == parent) {
-            out.push((depth.min(max - 1), c));
-            walk(all, c.id, depth + 1, max, out);
+    // Threads in order, without recursion and in linear time (a very deep or long thread can't
+    // exhaust the stack or the CPU): children by parent, then a depth-first walk with a stack.
+    let max = max_depth.max(1);
+    let mut children: std::collections::HashMap<i64, Vec<&crate::comments::Comment>> = std::collections::HashMap::new();
+    for c in &list {
+        children.entry(c.parent).or_default().push(c);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut stack: Vec<(i64, &crate::comments::Comment)> = children.get(&0).map(|v| v.iter().rev().map(|c| (0, *c)).collect()).unwrap_or_default();
+    while let Some((depth, c)) = stack.pop() {
+        if !seen.insert(c.id) {
+            continue;
+        }
+        ordered.push((depth.min(max - 1), c));
+        if let Some(kids) = children.get(&c.id) {
+            stack.extend(kids.iter().rev().map(|k| (depth + 1, *k)));
         }
     }
-    walk(&list, 0, 0, max_depth.max(1), &mut ordered);
+    // Replies whose parent isn't shown (held, deleted) go at the top level.
     for c in &list {
-        if !ordered.iter().any(|(_, o)| o.id == c.id) {
+        if !seen.contains(&c.id) {
             ordered.push((0, c));
         }
     }

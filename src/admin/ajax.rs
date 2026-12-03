@@ -267,5 +267,7 @@ fn plugin_action(app: &App, req: &Req, hook: &str) -> Resp {
     let params: serde_json::Map<String, Value> = req.get.0.iter().chain(req.post.0.iter()).map(|(k, v)| (k.clone(), json!(v))).collect();
     let out = crate::hooks::do_action(app, hook, &[Value::Object(params)]);
     let ct = if out.trim_start().starts_with('{') || out.trim_start().starts_with('[') { "application/json; charset=UTF-8" } else { "text/html; charset=UTF-8" };
-    Resp::new(200, ct, out).header("Cache-Control", "no-store")
+    // Opened directly (a link to admin-ajax.php), a plugin's output must not run as an admin page:
+    // sandboxed, no scripts. Scripts that fetch it read the text as before.
+    Resp::new(200, ct, out).header("Cache-Control", "no-store").header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src * data:").header("X-Content-Type-Options", "nosniff")
 }
