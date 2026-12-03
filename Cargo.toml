@@ -23,7 +23,7 @@ bcrypt = "0.17"
 sha2 = "0.10"
 hmac = "0.12"
 md-5 = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 rand = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
