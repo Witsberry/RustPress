@@ -678,6 +678,11 @@ class _Db:
 
 
 cache = _Cache()
+
+
+def rate_limit(key, max, window=60):
+    """One more use of `key` in a window of `window` seconds: {allowed, remaining, retry_after}."""
+    return host({"op": "rate_limit", "key": str(key), "max": max, "window": window}) or {}
 db = _Db()
 
 

@@ -21,7 +21,7 @@ description: Security detail for plugin and theme code: OWASP Top 10, RCE, escap
 ## CSRF and capabilities
 - The core returns 419 for cross-site POST/PUT/PATCH/DELETE with the visitor's cookies to your addresses, admin-ajax actions and REST routes; own forms and `fetch` pass. Still a nonce on every form and action (`wp_nonce_field` + `check_admin_referer`, `check_ajax_referer`, `rp.createNonce` / `rp.verifyNonce`, `create_nonce` / `verify_nonce`); nothing changes on GET.
 - Opt out only for another site posting through the visitor's browser (payment return): `rp_register_page( $path, $cb, array( 'POST' ), array( 'csrf' => false ) )`, `registerPage(path, cb, ['POST'], {csrf: false})`, `'csrf' => false` on a REST route, `rp_csrf_except_ajax( $action )`; then verify the gateway's signature. Server-to-server webhooks need no exception.
-- API clients: application passwords (Authorization header); site browsers: login cookie + REST nonce. Never a password or token in a URL.
+- Apps used by people (mobile): core app sign-in, Bearer tokens (api-builder); servers: application passwords; site browsers: login cookie + REST nonce. Never a password or token in a URL.
 - Capability (`manage_options` for settings) checked inside the handler, not only the menu.
 
 ## REST

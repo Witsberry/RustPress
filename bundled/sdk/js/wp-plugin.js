@@ -512,6 +512,9 @@ module.exports = function createPlugin() {
       incr: async (key, by = 1, group = '') => { const r = await host({ op: 'cache_incr', key: String(key), group, by }); return r ? r.value : null; },
       flushGroup: (group) => host({ op: 'cache_flush_group', group }),
     },
+    // One more use of `key` (per user or address: 'login:' + ip) in a window of `window` seconds:
+    // {allowed, remaining, retry_after}. Answer 429 when !allowed.
+    rateLimit: (key, max, window = 60) => host({ op: 'rate_limit', key: String(key), max, window }),
     // The plugin's own tables. Columns are typed (int, float, bool, string, text, datetime, json),
     // `id` is added; values are always bound, never SQL. Index the columns you filter or sort by.
     //   await rp.db.createTable('orders', { status: 'string', total: 'float', data: 'json' }, ['status']);

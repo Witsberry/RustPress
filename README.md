@@ -100,7 +100,7 @@ on first run with fresh secret keys), `rp-content/` (themes, plugins, uploads, A
 | REST API | `/rp-json/` (`wp/v2` routes keep their standard shapes; `/wp-json/` also answers, for existing API clients) |
 | files | `/rp-content/…` (`/wp-content/…` links in old content still resolve) |
 | sitemap, comments, cron | `/sitemap.xml`, `/rp-comments`, `/rp-cron` |
-| realtime (WebSockets, Pusher protocol) | `/rp-ws/app/<key>`; publish at `/rp-ws/apps/<id>/events` |
+| realtime (WebSockets, Pusher protocol) | `/rp-ws/app/<key>`; publish at `/rp-ws/apps/<id>/events`; browser client `/rp-ws/client.js` |
 | MCP server for AI apps | `/rp-mcp` (AI › Connections) |
 
 Old `/wp-admin/*.php` and `/wp-login.php` links redirect to the new addresses.
@@ -178,7 +178,9 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
   categories, tags, custom taxonomies, comments, users, settings, types, taxonomies, statuses,
   search, plugins, themes — with WordPress's parameters, response fields, `_embed`, `_fields`,
   `_envelope` and `X-WP-Total` headers. Auth: cookie + `X-WP-Nonce`, application passwords
-  (Basic), plugin tokens (Bearer).
+  (Basic), plugin tokens (Bearer), and app sign-in for mobile apps: `POST /rp-json/rp/v1/token`
+  gives a 1-hour access token (Bearer) and a rotating refresh token (`/token/refresh`,
+  `/token/revoke`, `/token/sessions`).
 
 ## AI agents
 

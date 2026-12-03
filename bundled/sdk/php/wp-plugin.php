@@ -1027,6 +1027,10 @@ function wp_cache_incr( $key, $offset = 1, $group = '' ) {
 	$r = __wprs_host( array( 'op' => 'cache_incr', 'key' => (string) $key, 'group' => (string) $group, 'by' => (int) $offset ) );
 	return isset( $r['value'] ) ? (int) $r['value'] : false;
 }
+/** One more use of $key in a window of $window seconds: ['allowed', 'remaining', 'retry_after']. */
+function rp_rate_limit( $key, $max, $window = 60 ) {
+	return (array) __wprs_host( array( 'op' => 'rate_limit', 'key' => (string) $key, 'max' => (int) $max, 'window' => (int) $window ) );
+}
 function wp_cache_decr( $key, $offset = 1, $group = '' ) {
 	return wp_cache_incr( $key, -$offset, $group );
 }

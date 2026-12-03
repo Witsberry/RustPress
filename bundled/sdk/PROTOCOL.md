@@ -436,6 +436,10 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   `{"op": "cache_incr", "group", "key", "by": 1}` → `{"value"}`, `{"op": "cache_flush_group", "group"}`.
   SDKs: `wp_cache_get/set/add/replace/delete/incr/decr/flush_group`, `get/set/delete_transient`
   (PHP), `rp.cache.get/set/delete/incr/flushGroup` (JavaScript).
+* Rate limit: `{"op": "rate_limit", "key": "checkout:42", "max": 5, "window": 60}` →
+  `{"allowed", "count", "remaining", "retry_after"}`: one more use of the key in a fixed window
+  (seconds), atomic on every cache backend; allows when the cache server is down. SDKs:
+  `rp.rateLimit(key, max, window)`, `rp_rate_limit()`, `rate_limit()` (Python and Rust).
 * `{"op": "http", "method": "POST", "url": "https://api.example.com/…", "headers": {}, "body": "…" or
   JSON, "timeout": 15}` → `{"status", "headers", "body", "json"}`: calls another website. Needs the
   `network` permission; `"network": ["api.stripe.com", "*.paypal.com"]` in plugin.json (PHP header

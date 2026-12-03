@@ -480,6 +480,11 @@ pub fn cache_set(key: &str, group: &str, value: Value, ttl: u64) -> Value {
     host(json!({"op": "cache_set", "key": key, "group": group, "value": value, "ttl": ttl}))
 }
 
+/// One more use of `key` in a window of `window` seconds: `{allowed, remaining, retry_after}`.
+pub fn rate_limit(key: &str, max: i64, window: u64) -> Value {
+    host(json!({"op": "rate_limit", "key": key, "max": max, "window": window}))
+}
+
 pub fn send_mail(to: &str, subject: &str, message: &str) -> bool {
     host(json!({"op": "mail", "to": to, "subject": subject, "message": message}))["ok"] == true
 }

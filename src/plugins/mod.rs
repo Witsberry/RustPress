@@ -1835,7 +1835,7 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             json!({"ok": true})
         }
         // The object cache (shared through Redis/Valkey/Memcached when configured).
-        n if n.starts_with("cache_") => crate::cache::plugin_op(slug, op),
+        n if n.starts_with("cache_") || n == "rate_limit" => crate::cache::plugin_op(slug, op),
         // Hooks across packages: the caller runs its own callbacks; these run everyone else's
         // (other plugins and the core). `include_self: true` runs the caller's too.
         "apply_filters" | "do_action" => {

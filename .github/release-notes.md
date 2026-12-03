@@ -1,5 +1,19 @@
 ## What's new in 0.1.18
 
+**Backends for mobile apps, no middleware server.** Apps sign in at `/rp-json/rp/v1/token` and
+call the REST API, including plugin routes, with `Authorization: Bearer`. Short-lived access
+tokens, rotating refresh tokens with reuse detection, the login form's guessing limits; a
+password change signs every app out, and each user sees and ends their app sessions under
+Profile › Signed-in apps.
+
+**Rate limits for plugins.** `rp.rateLimit(key, max, window)` (`rp_rate_limit`, `rate_limit`)
+counts atomically on every cache backend, Redis, Valkey and Memcached included, so OTP, checkout
+and other costly routes can answer 429.
+
+**Agents build and test APIs.** New api-builder skill (sign-in, ownership checks, validation,
+errors, paging, limits), and a `call_route` tool that calls a route as a visitor, a role or the
+admin and shows status, body, time and queries.
+
 **Agents use the built-in realtime server.** Asked for live updates, an agent offered polling or
 an outside service: nothing told it the site has its own. New `realtime_status` tool says whether
 it works on this host (yes on the Node.js launcher, no under CGI), which apps exist and how to use

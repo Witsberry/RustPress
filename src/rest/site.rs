@@ -69,6 +69,11 @@ fn core_routes(app: &App) -> Vec<(String, Vec<&'static str>)> {
         ("/rp/v1/notifications", vec!["GET", "DELETE"]),
         ("/rp/v1/notifications/read", vec!["POST"]),
         ("/rp/v1/realtime/auth", vec!["POST"]),
+        ("/rp/v1/token", vec!["POST"]),
+        ("/rp/v1/token/refresh", vec!["POST"]),
+        ("/rp/v1/token/revoke", vec!["POST"]),
+        ("/rp/v1/token/sessions", vec!["GET"]),
+        ("/rp/v1/token/sessions/(?P<id>[\\w]+)", vec!["DELETE"]),
         ("/rp/v1/redirects/(?P<id>[\\d]+)", vec!["GET", "POST", "PUT", "PATCH", "DELETE"]),
     ] {
         v.push((r.to_string(), m));

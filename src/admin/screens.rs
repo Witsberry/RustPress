@@ -611,6 +611,9 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
         } else if f.str("action") == "revoke-app-password" {
             app.revoke_app_password(user_id, &f.str("uuid"));
             msg = notice("success", "Application password revoked.");
+        } else if f.str("action") == "sign-out-app" {
+            crate::apptokens::sign_out(app, user_id, &f.str("session"));
+            msg = notice("success", "The app was signed out.");
         } else {
             let (p1, p2) = (f.str("pass1"), f.str("pass2"));
             // Your own email or password: the current password first, so a borrowed browser or a
@@ -683,6 +686,26 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
             )
         })
         .collect();
+    let app_sessions = crate::apptokens::list(app, u.id);
+    let signed_in_apps = if app_sessions.is_empty() {
+        String::new()
+    } else {
+        let rows: String = app_sessions
+            .iter()
+            .map(|a| {
+                format!(
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><form method=\"post\" style=\"margin:0\">{}<input type=\"hidden\" name=\"action\" value=\"sign-out-app\"><input type=\"hidden\" name=\"session\" value=\"{}\"><button class=\"button button-link-delete\">Sign out</button></form></td></tr>",
+                    esc_html(a["device"].as_str().unwrap_or("App")),
+                    date(&a["created"]).unwrap_or_default(),
+                    date(&a["last_used"]).unwrap_or_default(),
+                    esc_html(a["ip"].as_str().unwrap_or("")),
+                    s.nonce_field(&format!("update-user_{}", u.id)),
+                    esc_attr(a["id"].as_str().unwrap_or(""))
+                )
+            })
+            .collect();
+        format!("<h2 id=\"signed-in-apps\">Signed-in apps</h2><p>Apps signed in with this account's password. Changing the password signs them all out.</p><div style=\"overflow-x:auto\"><table class=\"wp-list-table widefat fixed striped\"><thead><tr><th>App</th><th>Signed in</th><th>Last used</th><th>Address</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>")
+    };
     let new_pw_html = if new_app_password.is_empty() { String::new() } else { notice("success", &format!("Your new password is: <code style=\"font-size:16px\">{}</code><br>Be sure to save this in a safe location. You will not be able to retrieve it.", esc_html(&new_app_password))) };
     let title = if own { "Profile".to_string() } else { format!("Edit User {}", u.login) };
     let sessions = app.session_count(u.id);
@@ -707,7 +730,7 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
 <p class="submit"><button class="button button-primary">{button}</button></p></form>
 <h2 id="application-passwords">Application Passwords</h2><p>Application passwords allow authentication via the REST API (HTTP Basic auth) without your real password.</p>{new_pw_html}
 <form method="post">{nonce}<input type="hidden" name="action" value="new-app-password"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><label for="app_password_name">New Application Password Name</label><input type="text" name="app_password_name" id="app_password_name" class="regular-text" placeholder="e.g. Mobile app"><button class="button">Add New Application Password</button></div></form>
-{app_table}</div>"#,
+{app_table}{signed_in_apps}</div>"#,
         nonce = s.nonce_field(&format!("update-user_{}", u.id)),
         bar = if app.user_meta(u.id, "show_admin_bar_front") != "false" { " checked" } else { "" },
         lang_row = language_row("locale", "Language", &app.user_meta(u.id, "locale"), Some(&crate::i18n::site_locale(app)), &crate::i18n::available(app), "The admin's language for this user."),

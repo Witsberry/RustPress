@@ -295,7 +295,7 @@ pub fn preset_skills(name: &str) -> Vec<&'static str> {
         // and loaded at the step that needs them (skills::prompt_section).
         "Site Builder" => vec!["design-taste", "theme-builder", "plugin-builder", "data-access", "secure-plugins", "memory-safety"],
         "Theme Designer" => vec!["design-taste", "responsive-layout", "theme-builder", "accessibility", "data-access", "secure-plugins", "memory-safety"],
-        "Plugin Developer" => vec!["web-performance", "plugin-builder", "data-access", "secure-plugins", "memory-safety"],
+        "Plugin Developer" => vec!["web-performance", "plugin-builder", "api-builder", "data-access", "secure-plugins", "memory-safety"],
         "Content Writer" => vec!["copywriting", "seo"],
         "Security Reviewer" => vec!["secure-plugins", "memory-safety", "data-access"],
         "QA Tester" => vec!["accessibility", "web-performance", "memory-safety", "secure-plugins", "data-access"],

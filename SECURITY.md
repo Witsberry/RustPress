@@ -45,6 +45,7 @@ Node.js host) and the steps. We confirm within 3 working days and publish an adv
 | Login and lost-password answer the same, in the same time, whether or not an account exists | `src/users.rs` (`authenticate`), `src/login.rs` (`send_reset`) |
 | Changing your own email or password needs the current password | `src/admin/screens.rs` (`profile`) |
 | Application passwords only over https, or on this computer (localhost, `.localhost`, `.test`) | `src/rest/mod.rs` (`secure_enough`), test `app_passwords_only_local_without_https` |
+| App sign-in (`/rp-json/rp/v1/token`): same guessing limits as the login form; https only. Access tokens HMAC-signed, 1 hour, checked against a live session; refresh tokens 60 days, only their SHA-256 stored, replaced on every use, and a reused one ends the session (60-second grace for retries). A password change signs out every app; users see and end app sessions on their profile. Plugins can't use these routes | `src/apptokens.rs`, test `token_parts` |
 
 ### Who may do what
 

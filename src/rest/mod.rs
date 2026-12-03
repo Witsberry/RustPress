@@ -142,6 +142,11 @@ fn first_administrator(app: &App) -> i64 {
         .unwrap_or(1)
 }
 
+thread_local! {
+    /// The user the next in-process API request runs as (call_route); taken by that request.
+    pub static AS_USER: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
 /// Serve /rp-json/… (also /wp-json/ for WordPress API clients, or ?rest_route=…).
 pub fn handle(app: &App, req: &Req) -> Resp {
     // A plugin's host call is part of the request that plugin is answering, not a new one: firing
@@ -217,7 +222,20 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
     let route = if route.is_empty() { "/".to_string() } else { route };
     let mut c = ctx();
     let auth = req.header("authorization").to_string();
-    if let Some(token) = auth.strip_prefix("Bearer ") {
+    if let Some(uid) = AS_USER.with(|a| a.take()) {
+        // An agent's call_route as a given user (set only in this thread, never from a request).
+        c.user_id = uid;
+    } else if let Some(token) = auth.strip_prefix("Bearer ").map(str::trim).filter(|t| t.starts_with("rpat_")) {
+        // An app's access token (apptokens.rs): the signed-in user, as with a cookie.
+        if !secure_enough(app, req) {
+            return to_resp(err(401, "rest_https_required", "Access tokens need https. Serve the site over https (or use it from this computer)."));
+        }
+        match crate::apptokens::verify(app, token) {
+            Ok(uid) => c.user_id = uid,
+            Err("expired") => return to_resp(err(401, "rest_token_expired", "The access token has expired. Get a new one with the refresh token (POST /rp-json/rp/v1/token/refresh).")),
+            Err(_) => return to_resp(err(401, "rest_invalid_token", "The access token is not valid. Sign in again.")),
+        }
+    } else if let Some(token) = auth.strip_prefix("Bearer ") {
         match app.plugins.slug_for_token(app, token.trim()) {
             Some(slug) => {
                 c.user_id = plugin_acting_user(app);
@@ -296,6 +314,11 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
         // whatever content type the client claims.
         raw_body: if req.header("content-disposition").contains("filename=") || !(ct.starts_with("multipart/") || ct.contains("json") || ct.contains("urlencoded")) { req.body.clone() } else { vec![] },
     };
+    if let Some(rest) = rr.route.strip_prefix("/rp/v1/token").filter(|r| r.is_empty() || r.starts_with('/')) {
+        let bearer = auth.strip_prefix("Bearer ").map(str::trim).filter(|t| t.starts_with("rpat_"));
+        let (status, data) = crate::apptokens::rest(app, &rr.method, rest, &rr.params, &req.remote, secure_enough(app, req), bearer);
+        return to_resp(Out { status, data, headers: vec![("Cache-Control".into(), "no-store".into())] });
+    }
     let mut out = match route_request(app, &rr) {
         Ok(o) | Err(o) => o,
     };
@@ -352,6 +375,10 @@ fn to_resp(o: Out) -> Resp {
         .header("Access-Control-Expose-Headers", "X-WP-Total, X-WP-TotalPages, Link")
         .header("X-Robots-Tag", "noindex")
         .header("Cache-Control", "no-cache, must-revalidate, max-age=0");
+    // A route's own Cache-Control replaces the default (one header, not two).
+    if o.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cache-control")) {
+        r.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("cache-control"));
+    }
     for (k, v) in o.headers {
         r = r.header(&k, &v);
     }

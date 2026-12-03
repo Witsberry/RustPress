@@ -624,6 +624,57 @@ impl Cache {
         res.map_err(|e| self.failed(&e)).ok()
     }
 
+    /// Add to a counter that disappears `ttl` seconds after it was created (rate limits). Atomic
+    /// on every backend; None when the cache server can't be reached.
+    pub fn incr_ttl(&self, key: &str, by: i64, ttl: u64) -> Option<i64> {
+        let k = self.full(key);
+        if let Some(d) = &self.files {
+            let _lock = FileLock::new(&d.join(".lock"));
+            let cur = file_get(d, &k).and_then(|v| String::from_utf8(v).ok()).and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0) + by;
+            file_set(d, &k, cur.to_string().as_bytes(), ttl);
+            return Some(cur);
+        }
+        let Some(r) = self.remote() else {
+            if self.remote.is_some() {
+                return None;
+            }
+            static LOCAL: Mutex<()> = Mutex::new(());
+            let _g = LOCAL.lock();
+            let cur = self.get(key).and_then(|v| String::from_utf8(v).ok()).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0) + by;
+            self.set(key, cur.to_string().as_bytes(), ttl);
+            return Some(cur);
+        };
+        let res = r.with(|c| match r.kind {
+            Kind::Redis => {
+                let n = match redis_cmd(c, &[b"INCRBY", k.as_bytes(), by.to_string().as_bytes()])? {
+                    Reply::Int(n) => n,
+                    other => return Err(format!("unexpected reply {other:?}")),
+                };
+                // The first increment created it: give it its lifetime.
+                if n == by {
+                    redis_cmd(c, &[b"EXPIRE", k.as_bytes(), ttl.to_string().as_bytes()])?;
+                }
+                Ok(n)
+            }
+            _ => {
+                let key = mc_key(&k);
+                mc_send(c, &format!("incr {key} {}", by.max(0)), None)?;
+                let l = read_line(c)?;
+                if l == "NOT_FOUND" {
+                    let v = by.max(0).to_string();
+                    mc_send(c, &format!("add {key} 0 {ttl} {}", v.len()), Some(v.as_bytes()))?;
+                    if read_line(c)? == "STORED" {
+                        return Ok(by.max(0));
+                    }
+                    mc_send(c, &format!("incr {key} {}", by.max(0)), None)?;
+                    return read_line(c)?.parse().map_err(|_| "bad counter".to_string());
+                }
+                l.parse().map_err(|_| l)
+            }
+        });
+        res.map_err(|e| self.failed(&e)).ok()
+    }
+
     /// Check the connection (Site Health, `rp cache status`).
     pub fn ping(&self) -> Result<String, String> {
         if let Some(d) = &self.files {
@@ -811,7 +862,28 @@ pub fn plugin_op(slug: &str, op: &serde_json::Value) -> serde_json::Value {
         }
         "cache_incr" => json!({"value": c.incr(&versioned(slug, group, key), op["by"].as_i64().unwrap_or(1))}),
         "cache_flush_group" => json!({"ok": c.incr(&format!("{}:v", group_key(slug, group)), 1).is_some()}),
+        _ if op["op"] == "rate_limit" => rate_limit(slug, key, op),
         other => json!({"error": format!("Unknown cache operation “{other}”.")}),
+    }
+}
+
+/// `{"op": "rate_limit", "key": "checkout:<user id>", "max": 5, "window": 60}`: one more use of
+/// `key` in a fixed window of `window` seconds → `{allowed, count, remaining, retry_after}`.
+/// When the cache server is down it allows (a limit never takes the site down).
+fn rate_limit(slug: &str, key: &str, op: &serde_json::Value) -> serde_json::Value {
+    use serde_json::json;
+    let max = op["max"].as_i64().unwrap_or(0);
+    let window = op["window"].as_u64().unwrap_or(60).clamp(1, 86_400);
+    if key.is_empty() || max < 1 {
+        return json!({"error": "rate_limit needs a key and max (1 or more); window in seconds (default 60)."});
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let slot = now / window;
+    let k = format!("{}:{key}:{window}:{slot}", group_key(slug, "_rate"));
+    let retry_after = (slot + 1) * window - now;
+    match get().incr_ttl(&k, 1, window + 5) {
+        Some(n) => json!({"allowed": n <= max, "count": n, "remaining": (max - n).max(0), "retry_after": if n > max { retry_after } else { 0 }}),
+        None => json!({"allowed": true, "count": 0, "remaining": max, "retry_after": 0, "degraded": true}),
     }
 }
 
@@ -876,6 +948,18 @@ mod tests {
         assert_eq!(super::plugin_op("shop", &serde_json::json!({"op": "cache_get", "group": "g", "key": "k"}))["found"], false);
         // Another plugin's namespace is separate.
         assert_eq!(super::plugin_op("other", &serde_json::json!({"op": "cache_get", "group": "g", "key": "k"}))["found"], false);
+    }
+
+    #[test]
+    fn rate_limit_counts_within_a_window() {
+        let op = serde_json::json!({"op": "rate_limit", "key": "otp:7", "max": 2, "window": 3600});
+        let r: Vec<_> = (0..3).map(|_| super::plugin_op("shop", &op)).collect();
+        assert_eq!((r[0]["allowed"].clone(), r[1]["remaining"].clone(), r[2]["allowed"].clone()), (true.into(), 0.into(), false.into()));
+        assert!(r[2]["retry_after"].as_u64().unwrap() > 0);
+        // Per plugin and per key.
+        assert_eq!(super::plugin_op("other", &op)["allowed"], true);
+        assert!(super::plugin_op("shop", &serde_json::json!({"op": "rate_limit", "key": "otp:7"}))["error"].is_string());
+        assert_eq!(super::get().incr_ttl("t:ttl", 4, 60), Some(4));
     }
 }
 

@@ -40,6 +40,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod admin;
 mod ai;
 mod app;
+mod apptokens;
 mod pwa;
 #[cfg(test)]
 mod proptests;
