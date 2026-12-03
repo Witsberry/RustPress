@@ -38,7 +38,7 @@ Every option, query, cache or REST call is a round trip: count them on the busie
 
 ## Rules
 - **Screens** from 360 px; tables become cards or scroll in their box. Admin classes also `button-link-delete`, `large-text`, `widefat`; front end: theme styles or a small own stylesheet.
-- **Menu icon** says what the screen is (`shopping-cart`, `calendar-days`, `mail`, `ticket`), never `plugins`, `folder`, `file`.
+- **Admin screens** through `add_menu_page` / `add_submenu_page` / `add_options_page` (`addMenuPage` / `addSubmenuPage`), never hand-built menus. Menu icon says what the screen is (`shopping-cart`, `calendar-days`, `mail`, `ticket`; find_icons), used by no other menu; never `plugins`, `folder`, `file`.
 - **Names:** `<slug>_` options and meta keys, `<slug>/` block and route namespaces, slug-prefixed CSS classes and tables.
 - **Permissions** (plugin.json), only needed ones: `content:read`, `content:write`, `options`, `users`, `mail`, `network` (with host allow-list), `admin` (scripts, styles or raw HTML on admin/login screens and dashboard widgets; without it admin screens are plain HTML and forms). Prefer `runtime: "js"` (sandboxed); PHP/Python run as programs in the OS sandbox: own folder read-only, write only via the `files` op or `$TMPDIR`, other sites only via the `http` op. Never `url` or `command` in plugin.json.
 - **Every change:** capability + nonce in each form and AJAX call (APIs, `csrf: false` exception: secure-plugins).
