@@ -86,6 +86,7 @@ fn plan_text_quotes_names() {
         files: 0,
         bytes: 0,
         links: vec!["uploads/a\nb".into()],
+        notes: vec![],
     };
     let text = plan.text();
     assert!(!text.lines().any(|l| l.starts_with("Set content_dir = \"/etc\"") || l == "b"), "{text}");

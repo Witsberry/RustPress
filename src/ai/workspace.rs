@@ -32,6 +32,11 @@ pub fn slug(s: &str) -> String {
 
 /// A safe relative path inside a project: plain components only, no hidden names.
 pub fn clean_rel(p: &str) -> Result<PathBuf, String> {
+    clean_rel_depth(p, 8)
+}
+
+/// The same, allowing `max` folders deep (WordPress plugins nest deeper than projects).
+pub fn clean_rel_depth(p: &str, max: usize) -> Result<PathBuf, String> {
     let p = p.trim().trim_start_matches("./");
     if p.is_empty() {
         return Err("Empty path.".into());
@@ -53,7 +58,7 @@ pub fn clean_rel(p: &str) -> Result<PathBuf, String> {
             _ => return Err(format!("Path must stay inside the project: {p}")),
         }
     }
-    if out.components().count() > 8 {
+    if out.components().count() > max {
         return Err("Path is nested too deeply.".into());
     }
     Ok(out)
@@ -730,7 +735,7 @@ pub fn agent_visible(rel: &str) -> bool {
     // service-account.json, private.pem, keys.php. (Not settings.php or auth.php: those are code.)
     static CREDENTIALS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(wp-)?(config|secrets?|credentials?|keys?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?|tokens?)(\.[a-z0-9]+)+$|(^|[-_.])(secrets?|credentials?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?)([-_.])|(secrets?|credentials?)[-_.]").unwrap());
     // Judge the path the file is actually read from (` config.php` reads `config.php`).
-    let Ok(cleaned) = clean_rel(rel) else { return false };
+    let Ok(cleaned) = clean_rel_depth(rel, 32) else { return false };
     let cleaned = cleaned.to_string_lossy().replace('\\', "/");
     let rel = cleaned.as_str();
     let segs: Vec<&str> = rel.split('/').collect();

@@ -74,6 +74,24 @@ fn matches_any(name: &str, patterns: &[&str]) -> bool {
     patterns.iter().any(|p| name == *p || ((p.ends_with('_') || p.ends_with('-')) && name.starts_with(p)))
 }
 
+/// SQL matching `col` against names as `matches_any` does (exact, or a prefix for a pattern
+/// ending in `_` or `-`), deduplicated: (condition, values). Empty when there are no patterns.
+fn name_filter(col: &str, patterns: &[String]) -> (String, Vec<crate::db::Val>) {
+    let mut seen = BTreeSet::new();
+    let mut parts = Vec::new();
+    let mut vals = Vec::new();
+    for p in patterns.iter().filter(|p| !p.is_empty() && seen.insert(p.as_str())) {
+        if p.ends_with('_') || p.ends_with('-') {
+            parts.push(format!("{col} LIKE ? ESCAPE '!'"));
+            vals.push(crate::db::Val::Text(format!("{}%", crate::dbtools::like_escape(p))));
+        } else {
+            parts.push(format!("{col} = ?"));
+            vals.push(crate::db::Val::Text(p.clone()));
+        }
+    }
+    (if parts.is_empty() { String::new() } else { format!("({})", parts.join(" OR ")) }, vals)
+}
+
 /// Shortcodes WordPress itself registers.
 const WP_CORE_SHORTCODES: &[&str] = &["caption", "wp_caption", "gallery", "embed", "audio", "video", "playlist"];
 
@@ -103,7 +121,8 @@ pub fn is_wordpress_plugin(path: &Path) -> bool {
     let Ok(bytes) = std::fs::read(&main) else { return false };
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(8192)]).to_string();
     let field = |n: &str| crate::util::header_field(&head, n).is_some();
-    field("Plugin Name") && !["Requires RustPress", "Permissions", "Load On", "Network"].iter().any(|n| field(n))
+    // ("Network: true" is WordPress's own header for network-wide plugins.)
+    field("Plugin Name") && !["Requires RustPress", "Permissions", "Load On"].iter().any(|n| field(n))
 }
 
 /// The plugin slug of an `active_plugins` entry: WordPress keeps `folder/main.php` or `file.php`,
@@ -112,15 +131,34 @@ pub fn plugin_slug_of(entry: &str) -> String {
     entry.trim().split('/').next().unwrap_or("").trim_end_matches(".php").to_string()
 }
 
-/// Plugins `active_plugins` lists, as slugs (in order, once each).
-fn active_wp_plugins(app: &App) -> Vec<String> {
+/// Whether the site's database has the table `prefix + short`.
+pub(crate) fn table_exists(app: &App, short: &str) -> bool {
+    let name = format!("{}{short}", app.db.prefix);
+    let q = match app.db.dialect {
+        crate::db::Dialect::Sqlite => "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+        crate::db::Dialect::Mysql => "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?",
+        crate::db::Dialect::Postgres => "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?",
+    };
+    app.db.query_i64(q, &params![name]) > 0
+}
+
+/// Plugins `active_plugins` lists (a list, or the object form some sites keep), and on a network
+/// the network-wide ones (`active_sitewide_plugins` in sitemeta), as slugs, in order, once each.
+pub(crate) fn active_wp_plugins(app: &App) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let v = app.opt_json("active_plugins");
-    let items: Vec<String> = match &v {
+    let mut items: Vec<String> = match &v {
         Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
         Value::Object(o) => o.values().filter_map(|x| x.as_str().map(String::from)).collect(),
         _ => Vec::new(),
     };
+    if table_exists(app, "sitemeta") {
+        let t = app.db.ident(&format!("{}sitemeta", app.db.prefix));
+        if let Some(r) = app.db.row(&format!("SELECT meta_value FROM {t} WHERE meta_key = 'active_sitewide_plugins' LIMIT 1"), &[]) {
+            // {"folder/main.php": activation time, …}
+            items.extend(crate::util::maybe_unserialize(&r.str(0)).as_object().into_iter().flat_map(|m| m.keys().cloned()));
+        }
+    }
     for e in items {
         let s = plugin_slug_of(&e);
         if !s.is_empty() && !out.contains(&s) {
@@ -145,27 +183,49 @@ pub fn inventory(app: &App, refresh: bool) -> Value {
             }
         }
     }
-    let v = build(app);
+    // Kept on disk too, so plain CGI (a new process per request) doesn't rebuild it on every
+    // view: reused until the owner presses Refresh (or a day passes).
+    let file = app.cfg.root.join(INVENTORY_FILE);
+    if !refresh {
+        if let Some(v) = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            let fresh = chrono::DateTime::parse_from_rfc3339(v["generated"].as_str().unwrap_or("")).is_ok_and(|t| chrono::Utc::now().signed_duration_since(t).num_hours() < 24);
+            if v["key"] == json!(key) && fresh {
+                *CACHE.lock() = Some((key, std::time::Instant::now(), v.clone()));
+                return v;
+            }
+        }
+    }
+    let mut v = build(app);
+    v["key"] = json!(key);
+    let _ = crate::config::write_private(&file, serde_json::to_string(&v).unwrap_or_default().as_bytes());
     *CACHE.lock() = Some((key, std::time::Instant::now(), v.clone()));
     v
 }
 
+/// The inventory kept between processes (beside rp-config.toml; never served).
+const INVENTORY_FILE: &str = ".rp-wp-inventory.json";
+
 /// Forget the kept inventory (after the content folder changed).
 pub fn forget() {
     *CACHE.lock() = None;
+    if let Some(app) = crate::ai::app_ref() {
+        let _ = std::fs::remove_file(app.cfg.root.join(INVENTORY_FILE));
+    }
 }
 
 fn build(app: &App) -> Value {
+    SOURCE_LEFT.set(SOURCE_TOTAL_CAP);
     let scan = scan_content(app);
-    let tables = extra_tables(app);
+    let (tables, subsites) = extra_tables(app);
     let post_types = counts(app, "SELECT post_type, COUNT(*) FROM {posts} WHERE post_status NOT IN ('auto-draft', 'trash') GROUP BY post_type ORDER BY 2 DESC", 200);
     let taxonomies = counts(app, "SELECT taxonomy, COUNT(*) FROM {term_taxonomy} GROUP BY taxonomy ORDER BY 2 DESC", 200);
-    let plugins = plugins(app, &scan, &tables, &post_types, &taxonomies);
+    let mut plugins = plugins(app, &scan, &tables, &post_types, &taxonomies);
+    plugins.extend(must_use(app, &post_types, &taxonomies));
     // Who uses each table, content type and shortcode (the first plugin that claims it).
     let owner_of = |field: &str, name: &str| -> Value {
         plugins.iter().find(|p| p[field].as_array().is_some_and(|a| a.iter().any(|x| x["name"] == name || x["tag"] == name))).map(|p| p["slug"].clone()).unwrap_or(Value::Null)
     };
-    let tables_out: Vec<Value> = tables.iter().map(|(n, rows, owner)| json!({"name": n, "rows": rows, "owner": owner, "plugin": owner_of("tables", n)})).collect();
+    let tables_out: Vec<Value> = tables.iter().map(|(n, rows, owner, est)| json!({"name": n, "rows": rows, "estimated": est, "owner": owner, "plugin": owner_of("tables", n)})).collect();
     let post_types_out: Vec<Value> = post_types.iter().map(|(n, c)| json!({"name": n, "count": c, "plugin": owner_of("post_types", n)})).collect();
     let taxonomies_out: Vec<Value> = taxonomies.iter().map(|(n, c)| json!({"name": n, "count": c, "plugin": owner_of("taxonomies", n)})).collect();
     let shortcodes_out: Vec<Value> = scan
@@ -179,10 +239,12 @@ fn build(app: &App) -> Value {
         "identity": identity(app, &post_types, &taxonomies),
         "themes": themes(app),
         "plugins": plugins,
-        "builders": builders(app),
+        "builders": builders(app, &scan),
+        "dropins": dropins(app),
         "shortcodes": shortcodes_out,
         "scan": {"posts_scanned": scan.scanned, "more": scan.more, "cap": SCAN_CAP},
         "tables": tables_out,
+        "subsites": subsites,
         "post_types": post_types_out,
         "taxonomies": taxonomies_out,
     })
@@ -470,15 +532,86 @@ fn scan_content_capped(app: &App, cap: i64) -> Scan {
     s
 }
 
-/// Tables with the site's prefix that aren't core tables: (name, rows, owner as db_schema says).
-fn extra_tables(app: &App) -> Vec<(String, i64, String)> {
-    crate::dbtools::schema(app).into_iter().filter(|t| t.owner != "core").take(500).map(|t| (t.name, t.rows, t.owner)).collect()
+/// WordPress's own multisite tables.
+const MULTISITE_TABLES: &[&str] = &["blogs", "blogmeta", "site", "sitemeta", "signups", "registration_log", "blog_versions"];
+/// Below this estimate a table is counted exactly.
+const EXACT_BELOW: i64 = 50_000;
+
+/// The site's tables with row counts: exact on SQLite and for small tables, otherwise the
+/// database's estimate (MySQL table_rows, Postgres reltuples), marked as estimated.
+fn table_rows(app: &App) -> Vec<(String, i64, bool)> {
+    let prefix = &app.db.prefix;
+    let raw: Vec<(String, Option<i64>)> = match app.db.dialect {
+        crate::db::Dialect::Sqlite => app.db.rows("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", &[]).into_iter().map(|r| (r.str(0), None)).collect(),
+        crate::db::Dialect::Mysql => app.db.rows("SELECT table_name, table_rows FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY table_name", &[]).into_iter().map(|r| (r.str(0), Some(r.i64(1)))).collect(),
+        crate::db::Dialect::Postgres => app.db.rows("SELECT c.relname, c.reltuples::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind = 'r' ORDER BY c.relname", &[]).into_iter().map(|r| (r.str(0), Some(r.i64(1)))).collect(),
+    };
+    raw.into_iter()
+        .filter(|(n, _)| n.starts_with(prefix.as_str()))
+        .take(2000)
+        .map(|(n, est)| match est {
+            Some(e) if e >= EXACT_BELOW => (n, e, true),
+            _ => {
+                let rows = app.db.query_i64(&format!("SELECT COUNT(*) FROM {}", app.db.ident(&n)), &[]);
+                (n, rows, false)
+            }
+        })
+        .collect()
+}
+
+/// Tables besides the core ones: (name, rows, owner, estimated). A network's own tables count as
+/// WordPress's; each subsite's tables (wp_2_posts…) are grouped in `subsites`.
+fn extra_tables(app: &App) -> (Vec<(String, i64, String, bool)>, Vec<Value>) {
+    static SUB: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(\d+)_(.+)$").unwrap());
+    let prefix = app.db.prefix.clone();
+    let reg = app.opt_json("rp_plugin_tables");
+    let mut out = Vec::new();
+    let mut subsites: BTreeMap<i64, (usize, i64, Vec<String>)> = BTreeMap::new();
+    for (name, rows, est) in table_rows(app) {
+        let short = &name[prefix.len()..];
+        if crate::db::TABLES.contains(&short) {
+            continue;
+        }
+        if let Some(c) = SUB.captures(short) {
+            let e = subsites.entry(c[1].parse().unwrap_or(0)).or_default();
+            e.0 += 1;
+            e.1 += rows;
+            if e.2.len() < 30 {
+                e.2.push(c[2].to_string());
+            }
+            continue;
+        }
+        let owner = if MULTISITE_TABLES.contains(&short) {
+            "WordPress multisite".to_string()
+        } else if let Some(slug) = reg[short]["slug"].as_str() {
+            format!("plugin {slug}")
+        } else {
+            "unknown".to_string()
+        };
+        if out.len() < 500 {
+            out.push((name, rows, owner, est));
+        }
+    }
+    let subs = subsites.into_iter().take(200).map(|(id, (n, rows, names))| json!({"blog_id": id, "tables": n, "rows": rows, "names": names})).collect();
+    (out, subs)
 }
 
 // ------------------------------------------------------------------ plugins
 
+/// PHP read across all plugins for one inventory.
+const SOURCE_TOTAL_CAP: u64 = 48 << 20;
+
+thread_local! {
+    /// What is left of SOURCE_TOTAL_CAP in the inventory being built.
+    static SOURCE_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(SOURCE_TOTAL_CAP) };
+}
+
 /// What a plugin's PHP registers: shortcodes, content types and taxonomies (literal names only).
+/// At most SOURCE_BYTES_CAP per plugin and SOURCE_TOTAL_CAP across all of them.
 fn registered(dir: &Path) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>) {
+    if SOURCE_LEFT.get() == 0 {
+        return Default::default();
+    }
     static SC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"add_shortcode\s*\(\s*['"]([A-Za-z0-9_-]{1,60})['"]"#).unwrap());
     static PT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"register_post_type\s*\(\s*['"]([a-z0-9_-]{1,40})['"]"#).unwrap());
     static TX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"register_taxonomy\s*\(\s*['"]([a-z0-9_-]{1,40})['"]"#).unwrap());
@@ -497,17 +630,18 @@ fn registered(dir: &Path) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<Strin
         let Ok(text) = std::fs::read(&f) else { continue };
         let text = String::from_utf8_lossy(&text[..text.len().min(512 << 10)]).to_string();
         total += text.len() as u64;
+        SOURCE_LEFT.set(SOURCE_LEFT.get().saturating_sub(text.len() as u64));
         sc.extend(SC.captures_iter(&text).map(|c| c[1].to_string()));
         pt.extend(PT.captures_iter(&text).map(|c| c[1].to_string()));
         tx.extend(TX.captures_iter(&text).map(|c| c[1].to_string()));
-        if total > SOURCE_BYTES_CAP {
+        if total > SOURCE_BYTES_CAP || SOURCE_LEFT.get() == 0 {
             break;
         }
     }
     (sc, pt, tx)
 }
 
-fn plugins(app: &App, scan: &Scan, tables: &[(String, i64, String)], post_types: &[(String, i64)], taxonomies: &[(String, i64)]) -> Vec<Value> {
+fn plugins(app: &App, scan: &Scan, tables: &[(String, i64, String, bool)], post_types: &[(String, i64)], taxonomies: &[(String, i64)]) -> Vec<Value> {
     let dir = app.cfg.plugins_dir();
     let active = active_wp_plugins(app);
     let mut found: BTreeMap<String, (PathBuf, crate::plugins::Manifest)> = BTreeMap::new();
@@ -540,23 +674,20 @@ fn plugins(app: &App, scan: &Scan, tables: &[(String, i64, String)], post_types:
         let under = slug.replace('-', "_");
         let own_prefixes: Vec<String> = if slug.len() >= 3 { vec![format!("{under}_"), format!("{slug}-"), format!("{under}")] } else { Vec::new() };
         let opt_patterns: Vec<String> = k.map(|k| k.options.iter().map(|s| s.to_string()).collect()).unwrap_or_else(|| own_prefixes.clone());
-        let mut option_count = 0i64;
-        let mut option_sample: BTreeSet<String> = BTreeSet::new();
-        for pat in &opt_patterns {
-            let like = format!("{}%", crate::dbtools::like_escape(pat));
-            option_count += app.db.query_i64("SELECT COUNT(*) FROM {options} WHERE option_name LIKE ? ESCAPE '!'", &params![like.clone()]);
-            for r in app.db.rows("SELECT option_name FROM {options} WHERE option_name LIKE ? ESCAPE '!' ORDER BY option_name LIMIT 15", &params![like]) {
-                if option_sample.len() < 15 {
-                    option_sample.insert(r.str(0));
-                }
-            }
-        }
+        // One query for all of a plugin's names: exact, or a prefix when ending in _ or - (as
+        // matches_any), so no option is counted twice.
+        let (cond, vals) = name_filter("option_name", &opt_patterns);
+        let (option_count, option_sample): (i64, BTreeSet<String>) = if cond.is_empty() {
+            (0, BTreeSet::new())
+        } else {
+            (app.db.query_i64(&format!("SELECT COUNT(*) FROM {{options}} WHERE {cond}"), &vals), app.db.rows(&format!("SELECT option_name FROM {{options}} WHERE {cond} ORDER BY option_name LIMIT 15"), &vals).into_iter().map(|r| r.str(0)).collect())
+        };
         let table_patterns: Vec<String> = k.map(|k| k.tables.iter().map(|s| s.to_string()).collect()).unwrap_or_else(|| if slug.len() >= 3 { vec![format!("{under}_")] } else { Vec::new() });
         let prefix = &app.db.prefix;
         let my_tables: Vec<Value> = tables
             .iter()
-            .filter(|(n, _, _)| n.strip_prefix(prefix.as_str()).is_some_and(|short| matches_any(short, &table_patterns.iter().map(|s| s.as_str()).collect::<Vec<_>>())))
-            .map(|(n, rows, _)| json!({"name": n, "rows": rows}))
+            .filter(|(n, _, _, _)| n.strip_prefix(prefix.as_str()).is_some_and(|short| matches_any(short, &table_patterns.iter().map(|s| s.as_str()).collect::<Vec<_>>())))
+            .map(|(n, rows, _, est)| json!({"name": n, "rows": rows, "estimated": est}))
             .collect();
         let (src_sc, src_pt, src_tx) = found.get(&slug).map(|(p, _)| registered(p)).unwrap_or_default();
         let sc_patterns: Vec<&str> = k.map(|k| k.shortcodes.to_vec()).unwrap_or_default();
@@ -583,20 +714,71 @@ fn plugins(app: &App, scan: &Scan, tables: &[(String, i64, String)], post_types:
     out
 }
 
+/// Must-use plugins (`mu-plugins/`, always on in WordPress): listed like plugins, with the
+/// content types and taxonomies they register attributed to them.
+fn must_use(app: &App, post_types: &[(String, i64)], taxonomies: &[(String, i64)]) -> Vec<Value> {
+    let dir = app.cfg.content_path().join("mu-plugins");
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten().take(200) {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        let is_file = e.file_type().map(|t| t.is_file()).unwrap_or(false);
+        if name.starts_with('.') || !is_file || !name.ends_with(".php") {
+            continue;
+        }
+        let head = std::fs::read(&p).map(|b| String::from_utf8_lossy(&b[..b.len().min(8192)]).to_string()).unwrap_or_default();
+        let title = crate::util::header_field(&head, "Plugin Name").unwrap_or_else(|| name.clone());
+        let (_, pt, tx) = registered(&p);
+        out.push(json!({
+            "slug": format!("mu-plugins/{name}"), "name": title, "version": "", "description": "Must-use plugin (always on in WordPress).",
+            "active_in_wp": true, "files_present": true, "must_use": true, "known": Value::Null, "tables": [], "options": {"count": 0, "sample": []}, "shortcodes": [],
+            "post_types": post_types.iter().filter(|(t, _)| pt.contains(t)).map(|(t, c)| json!({"name": t, "count": c})).collect::<Vec<_>>(),
+            "taxonomies": taxonomies.iter().filter(|(t, _)| tx.contains(t)).map(|(t, c)| json!({"name": t, "count": c})).collect::<Vec<_>>(),
+        }));
+    }
+    out
+}
+
+/// WordPress drop-ins (files in the content folder that replace parts of WordPress).
+fn dropins(app: &App) -> Vec<Value> {
+    const DROPINS: &[(&str, &str)] = &[
+        ("object-cache.php", "Not needed: RustPress keeps its own caches in memory."),
+        ("advanced-cache.php", "Not needed: Settings › Speed has the page cache."),
+        ("db.php", "Not needed: RustPress connects to the database itself (database_url)."),
+        ("db-error.php", "Not needed."),
+        ("sunrise.php", "Multisite domain mapping: not needed for one site; for a network, ask the owner."),
+        ("maintenance.php", "Not needed: RustPress has its own maintenance and read-only modes."),
+        ("install.php", "Not needed."),
+        ("php-error.php", "Not needed."),
+        ("fatal-error-handler.php", "Not needed."),
+        ("blog-deleted.php", "Multisite only."),
+        ("blog-inactive.php", "Multisite only."),
+        ("blog-suspended.php", "Multisite only."),
+    ];
+    let dir = app.cfg.content_path();
+    DROPINS.iter().filter(|(f, _)| std::fs::symlink_metadata(dir.join(f)).map(|m| m.is_file()).unwrap_or(false)).map(|(f, note)| json!({"file": f, "note": note})).collect()
+}
+
 // ------------------------------------------------------------------ page builders
 
-fn builder_pages(app: &App, join_cond: &str, content_cond: Option<&str>) -> Value {
+fn builder_pages(app: &App, join_cond: &str, content_cond: Option<(&str, i64)>) -> Value {
     let filter = "p.post_type NOT IN ('revision', 'nav_menu_item') AND p.post_status NOT IN ('auto-draft', 'trash')";
     let (count_sql, list_sql) = match content_cond {
-        Some(c) => (format!("SELECT COUNT(*) FROM {{posts}} p WHERE {c} AND {filter}"), format!("SELECT p.ID, p.post_title, p.post_type, p.post_status FROM {{posts}} p WHERE {c} AND {filter} ORDER BY p.ID LIMIT {}", PAGE_LIST_CAP + 1)),
+        // Content matches: the count comes from the one content scan; the list stops at its LIMIT.
+        Some((c, _)) => (String::new(), format!("SELECT p.ID, p.post_title, p.post_type, p.post_status FROM {{posts}} p WHERE {c} AND {filter} ORDER BY p.ID LIMIT {}", PAGE_LIST_CAP + 1)),
         None => (
             format!("SELECT COUNT(DISTINCT p.ID) FROM {{posts}} p JOIN {{postmeta}} m ON m.post_id = p.ID WHERE ({join_cond}) AND {filter}"),
             format!("SELECT DISTINCT p.ID, p.post_title, p.post_type, p.post_status FROM {{posts}} p JOIN {{postmeta}} m ON m.post_id = p.ID WHERE ({join_cond}) AND {filter} ORDER BY p.ID LIMIT {}", PAGE_LIST_CAP + 1),
         ),
     };
-    let count = app.db.query_i64(&count_sql, &[]);
     let rows = app.db.rows(&list_sql, &[]);
+    let count = match content_cond {
+        Some((_, n)) => n.max(rows.len().min(PAGE_LIST_CAP as usize) as i64),
+        None => app.db.query_i64(&count_sql, &[]),
+    };
     let more = rows.len() as i64 > PAGE_LIST_CAP;
+    // One query for all the pages' links, not one per page.
+    app.prime_posts(&rows.iter().take(PAGE_LIST_CAP as usize).map(|r| r.i64(0)).collect::<Vec<_>>());
     let pages: Vec<Value> = rows
         .into_iter()
         .take(PAGE_LIST_CAP as usize)
@@ -608,7 +790,7 @@ fn builder_pages(app: &App, join_cond: &str, content_cond: Option<&str>) -> Valu
     json!({"count": count, "pages": pages, "more": more})
 }
 
-fn builders(app: &App) -> Value {
+fn builders(app: &App, scan: &Scan) -> Value {
     let mut elementor = builder_pages(app, "(m.meta_key = '_elementor_edit_mode' AND m.meta_value = 'builder') OR m.meta_key = '_elementor_data'", None);
     elementor["library_templates"] = json!(app.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_type = 'elementor_library' AND post_status NOT IN ('auto-draft', 'trash')", &[]));
     let kit: i64 = app.opt("elementor_active_kit").parse().unwrap_or(0);
@@ -626,7 +808,11 @@ fn builders(app: &App) -> Value {
     json!({
         "elementor": elementor,
         "divi": builder_pages(app, "m.meta_key = '_et_pb_use_builder' AND m.meta_value = 'on'", None),
-        "wpbakery": builder_pages(app, "", Some("p.post_content LIKE '%[vc_row%'")),
+        "wpbakery": match scan.shortcodes.get("vc_row").map(|s| s.posts).unwrap_or(0) {
+            // The scan read every post and found none: no second pass over the content.
+            0 if !scan.more => json!({"count": 0, "pages": [], "more": false}),
+            n => builder_pages(app, "", Some(("p.post_content LIKE '%[vc_row%'", n))),
+        },
         "beaver": builder_pages(app, "(m.meta_key = '_fl_builder_enabled' AND m.meta_value = '1') OR m.meta_key = '_fl_builder_data'", None),
     })
 }
@@ -725,7 +911,7 @@ pub fn source_root(app: &App, kind: &str, slug: &str) -> Result<(PathBuf, Option
 /// Settings and secrets a WordPress folder (or an uploaded import) may hold: never read.
 pub(crate) fn private_name(rel: &str) -> bool {
     // The file a path really names (a trailing `/`, `/.` or space would hide it); unclear: private.
-    let Ok(clean) = crate::ai::workspace::clean_rel(rel) else { return true };
+    let Ok(clean) = crate::ai::workspace::clean_rel_depth(rel, 32) else { return true };
     let clean = clean.to_string_lossy().replace('\\', "/");
     let file = clean.rsplit('/').next().unwrap_or(&clean).to_ascii_lowercase();
     file.starts_with("wp-config") || file.starts_with(".env") || file.starts_with(".htpasswd") || file.starts_with("id_rsa") || file.starts_with("id_ed25519") || file.contains("credential") || file.contains("secret")
@@ -735,7 +921,7 @@ pub(crate) fn private_name(rel: &str) -> bool {
 /// Read `rel` under `base` without following a link anywhere on the way, at most `max` bytes
 /// (the second value: the file's size).
 pub fn read_confined(base: &Path, rel: &str, max: usize) -> Result<(Vec<u8>, u64), String> {
-    let clean = crate::ai::workspace::clean_rel(rel)?;
+    let clean = crate::ai::workspace::clean_rel_depth(rel, 16)?;
     let shown = clean.to_string_lossy().replace('\\', "/");
     if private_name(&shown) || !crate::ai::workspace::agent_visible(&shown) {
         return Err(format!("“{shown}” looks like a settings, credentials or data file; only code, templates and assets can be read."));
@@ -903,3 +1089,5 @@ pub fn elementor_kit(app: &App) -> Result<String, String> {
 mod tests;
 #[cfg(test)]
 mod security_tests;
+#[cfg(test)]
+mod qa_tests;

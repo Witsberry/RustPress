@@ -189,17 +189,30 @@ pub fn screen(s: &Screen) -> Resp {
 
     let shortcodes: String = inv["shortcodes"].as_array().into_iter().flatten().take(100).map(|x| format!("<tr><td><code>[{}]</code></td><td>{}</td><td>{}</td><td>{}</td></tr>", esc_html(&v(&x["tag"])), v(&x["uses"]), v(&x["posts"]), esc_html(&v(&x["plugin"])))).collect();
     let scan = &inv["scan"];
-    let tables: String = inv["tables"].as_array().into_iter().flatten().map(|t| format!("<tr><td><code>{}</code></td><td>{}</td><td>{}</td></tr>", esc_html(&v(&t["name"])), v(&t["rows"]), esc_html(&if t["plugin"].is_null() { v(&t["owner"]) } else { v(&t["plugin"]) }))).collect();
+    let mut tables: String = inv["tables"].as_array().into_iter().flatten().map(|t| format!("<tr><td><code>{}</code></td><td>{}{}</td><td>{}</td></tr>", esc_html(&v(&t["name"])), if t["estimated"] == true { "≈" } else { "" }, v(&t["rows"]), esc_html(&if t["plugin"].is_null() { v(&t["owner"]) } else { v(&t["plugin"]) }))).collect();
+    for sub in inv["subsites"].as_array().into_iter().flatten() {
+        tables.push_str(&format!("<tr><td>Subsite {} ({} tables)</td><td>{}</td><td>WordPress multisite</td></tr>", v(&sub["blog_id"]), v(&sub["tables"]), v(&sub["rows"])));
+    }
+    for d in inv["dropins"].as_array().into_iter().flatten() {
+        tables.push_str(&format!("<tr><td><code>{}</code> (drop-in)</td><td>—</td><td>{}</td></tr>", esc_html(&v(&d["file"])), esc_html(&v(&d["note"]))));
+    }
     let types: String = inv["post_types"].as_array().into_iter().flatten().map(|t| format!("<tr><td><code>{}</code></td><td>{}</td><td>{}</td></tr>", esc_html(&v(&t["name"])), v(&t["count"]), esc_html(&v(&t["plugin"])))).collect();
 
     // Finishing: progress, or what it would do (or why it can't yet).
     let st = crate::wpmigrate::finish::state(app);
+    let resume_form = |label: &str| format!("<form method=\"post\" style=\"display:inline\">{}<input type=\"hidden\" name=\"do\" value=\"finish\"><button class=\"button\">{}</button></form>", s.nonce_field("rp-wp-migrate"), esc_html(label));
+    let unreadable: String = st["unreadable"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .map(|a| format!("<details><summary>{} file(s) couldn't be read and were skipped</summary><ul>{}</ul></details>", v(&st["unreadable_count"]), a.iter().map(|x| format!("<li><code>{}</code> — {}</li>", esc_html(&v(&x["file"])), esc_html(&v(&x["error"])))).collect::<String>()))
+        .unwrap_or_default();
     let finish = match st["status"].as_str() {
-        Some("running") => format!("<p>{} {} of {} files copied ({} new, {} already there). Phase: {}. Reload to see progress.</p>", chip("in progress", "warn"), v(&st["files_done"]), v(&st["files_total"]), v(&st["copied"]), v(&st["skipped"]), esc_html(&v(&st["phase"]))),
-        Some("done") => format!("<p>{} The site now runs from <code>{}</code>. The old folder <code>{}</code> is untouched: delete it yourself once you're happy.</p>", chip("finished", "good"), crate::wpmigrate::finish::TARGET, esc_html(&v(&st["from"]))),
+        Some("running") if crate::wpmigrate::finish::stalled(&st) => format!("<p>{} It stopped at {} of {} files (phase: {}), probably when the server restarted. {}</p>{unreadable}", chip("stopped", "bad"), v(&st["files_done"]), v(&st["files_total"]), esc_html(&v(&st["phase"])), resume_form("Resume")),
+        Some("running") => format!("<p>{} {} of {} files copied ({} new, {} already there). Phase: {}. Reload to see progress.</p>{unreadable}", chip("in progress", "warn"), v(&st["files_done"]), v(&st["files_total"]), v(&st["copied"]), v(&st["skipped"]), esc_html(&v(&st["phase"]))),
+        Some("done") => format!("<p>{} The site now runs from <code>{}</code>. The old folder <code>{}</code> is untouched: delete it yourself once you're happy.</p>{unreadable}", chip("finished", "good"), crate::wpmigrate::finish::TARGET, esc_html(&v(&st["from"]))),
         other => {
-            let failed = if other == Some("failed") { notice("error", &format!("The last run stopped: {}", esc_html(&v(&st["error"])))) } else { String::new() };
-            match crate::wpmigrate::finish::plan(app, false) {
+            let failed = if other == Some("failed") { format!("{}{unreadable}", notice("error", &format!("The last run stopped: {} {}", esc_html(&v(&st["error"])), resume_form("Resume")))) } else { String::new() };
+            match crate::wpmigrate::finish::plan_cached(app) {
                 Ok(p) => format!(
                     "{failed}<p>When the new site looks and works like the old one and you've signed it off, move it into <code>{}</code>. Files are copied, never moved; the old folder stays as a backup.</p><details><summary>What it will do</summary><pre style=\"white-space:pre-wrap\">{}</pre></details><form method=\"post\" onsubmit=\"return confirm('Move the site to {}? It restarts when done.')\">{}<input type=\"hidden\" name=\"do\" value=\"finish\"><button class=\"button button-primary\">Finish migration</button></form>",
                     crate::wpmigrate::finish::TARGET,

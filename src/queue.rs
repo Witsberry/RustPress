@@ -354,7 +354,11 @@ fn run_one(app: &App, job: &Job, me: &str) {
     // The core's own jobs (no plugin slug contains ':').
     let result = if job.source == crate::wpmigrate::finish::JOB_SOURCE {
         match job.hook.as_str() {
-            crate::wpmigrate::finish::JOB_HOOK => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::wpmigrate::finish::run(app))).unwrap_or_else(|_| Err("The job crashed.".into())),
+            crate::wpmigrate::finish::JOB_HOOK => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::wpmigrate::finish::run(app))).unwrap_or_else(|_| {
+                // Not left "running" for ever: the panel offers to resume.
+                crate::wpmigrate::finish::crashed(app);
+                Err("The job crashed.".into())
+            }),
             other => Err(format!("Unknown core job {other}.")),
         }
     } else if !app.plugins.is_active(&job.source) {

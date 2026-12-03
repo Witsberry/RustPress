@@ -638,6 +638,10 @@ pub struct Installed {
 /// `functions.php`), or a block theme (`theme.json`, `<!-- wp:` templates) that isn't a RustPress
 /// theme (MiniJinja templates, or converted: `RustPress Converted:` in style.css).
 pub fn is_wordpress_theme(dir: &Path) -> bool {
+    wordpress_theme_at(dir, 0)
+}
+
+fn wordpress_theme_at(dir: &Path, depth: usize) -> bool {
     if dir.join("index.php").is_file() || dir.join("functions.php").is_file() {
         return true;
     }
@@ -647,7 +651,21 @@ pub fn is_wordpress_theme(dir: &Path) -> bool {
     }
     let index = std::fs::read_to_string(dir.join("templates/index.html")).unwrap_or_default();
     let jinja = index.contains("{{") || index.contains("{%");
-    !jinja && (dir.join("theme.json").is_file() || index.contains("<!-- wp:"))
+    if !jinja && (dir.join("theme.json").is_file() || index.contains("<!-- wp:")) {
+        return true;
+    }
+    // A child theme with only a stylesheet (style.css with Template:) is what its parent beside
+    // it is: a WordPress parent makes it a WordPress theme (a RustPress one, or none, doesn't).
+    let parent = header(&head, "Template");
+    let parent = parent.trim();
+    if depth < 2 && !dir.join("templates").is_dir() && !parent.is_empty() && !parent.contains(['/', '\\']) && parent != "." && parent != ".." {
+        if let Some(pdir) = dir.parent().map(|p| p.join(parent)) {
+            if pdir != dir && std::fs::symlink_metadata(&pdir).map(|m| m.is_dir()).unwrap_or(false) {
+                return wordpress_theme_at(&pdir, depth + 1);
+            }
+        }
+    }
+    false
 }
 
 /// Install a theme from an uploaded zip (checked before it is moved into place); with `convert`, a WordPress theme is converted on the way in.

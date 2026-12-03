@@ -478,15 +478,32 @@ const LISTEN_FD: &str = "RP_LISTEN_FD";
 /// Asks the server to hand over to a fresh copy of the program (setup wizard, admin update).
 static HANDOVER: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
+/// This process is `rp serve` (not a command such as `rp cron run`, nor CGI).
+static SERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn serving() -> bool {
+    SERVING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Restart the server in place (same program, same arguments) without refusing any request:
 /// used when the setup wizard changes the database and after an update from the admin.
 pub fn restart_soon() {
-    // Under a web server there's no listening socket to hand over: mark the state, and FastCGI
-    // processes finish their requests and are started anew (CGI starts fresh every request).
-    if crate::cgi::is_cgi() {
-        if let Some(app) = crate::ai::app_ref() {
-            crate::cgi::bump_state(&app);
-        }
+    match crate::ai::app_ref() {
+        Some(app) => restart_app(&app),
+        None => restart_after_bump(),
+    }
+}
+
+/// The same for this site: its state stamp always moves, so FastCGI processes (and other
+/// processes of the site) see it, finish their requests and start anew (CGI starts fresh
+/// every request anyway).
+pub fn restart_app(app: &crate::app::App) {
+    crate::cgi::bump_state(app);
+    restart_after_bump();
+}
+
+fn restart_after_bump() {
+    if crate::cgi::is_cgi() || !serving() {
         return;
     }
     #[cfg(unix)]
@@ -639,6 +656,7 @@ async fn serve_unix(app: AppRef, router: axum::Router, path: &std::path::Path) -
     follow_plugin_changes(&app);
     let pid_file = crate::update::pid_file(&app.cfg.root);
     let _ = std::fs::write(&pid_file, std::process::id().to_string());
+    SERVING.store(true, std::sync::atomic::Ordering::SeqCst);
     let keep_fd = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(-1));
     let keep = keep_fd.clone();
     let shutdown_app = app.clone();
@@ -832,6 +850,7 @@ async fn serve_router(app: AppRef, router: axum::Router, listen: &str, explicit:
     follow_plugin_changes(&app);
     let pid_file = crate::update::pid_file(&app.cfg.root);
     let _ = std::fs::write(&pid_file, std::process::id().to_string());
+    SERVING.store(true, std::sync::atomic::Ordering::SeqCst);
     #[cfg(unix)]
     let raw_fd = {
         use std::os::fd::AsRawFd;

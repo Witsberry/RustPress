@@ -242,8 +242,12 @@ impl PluginManager {
     /// new content folder): the same checks; hooks fire only for this site's own folder.
     pub fn install_upload_into(&self, app: &App, plugins_dir: &Path, filename: &str, data: &[u8], replace: bool) -> Result<Installed, String> {
         let own = plugins_dir == self.plugins_dir.as_path();
-        self.rediscover();
-        crate::cgi::bump_state(app);
+        // Only this site's own folder changes what runs: installing into another folder (finishing
+        // a migration) must not make FastCGI processes restart, the job's own among them.
+        if own {
+            self.rediscover();
+            crate::cgi::bump_state(app);
+        }
         if app.cfg.disallow_file_mods {
             return Err("Installing plugins is turned off on this site (disallow_file_mods in rp-config.toml).".into());
         }

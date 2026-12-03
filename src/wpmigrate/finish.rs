@@ -27,7 +27,10 @@ pub const JOB_HOOK: &str = "wpmigrate_finish";
 const DATA_DIRS: &[&str] = &["uploads", "ai", "ai-workspace", "plugin-files", "languages", "logs"];
 /// One job pass works this long, then queues the next.
 const BUDGET: Duration = Duration::from_secs(40);
+#[cfg(not(test))]
 const MAX_FILES: usize = 2_000_000;
+#[cfg(test)]
+pub(crate) const MAX_FILES: usize = 300;
 /// Problems listed in the state (the count is kept in full).
 const MAX_NOTES: usize = 50;
 
@@ -44,7 +47,7 @@ pub fn state(app: &App) -> Value {
     std::fs::read_to_string(state_path(app)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
 }
 
-fn save(app: &App, st: &mut Value) {
+pub(crate) fn save(app: &App, st: &mut Value) {
     st["updated"] = json!(chrono::Utc::now().to_rfc3339());
     let _ = crate::config::write_private(&state_path(app), serde_json::to_string_pretty(st).unwrap_or_default().as_bytes());
 }
@@ -70,7 +73,7 @@ fn sqlite_file(app: &App) -> Option<PathBuf> {
     Some(app.cfg.root.join(rel))
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Default)]
 pub struct Plan {
     pub from: PathBuf,
     pub to: PathBuf,
@@ -83,6 +86,28 @@ pub struct Plan {
     /// Bytes still to copy (files already in place with the same size don't count).
     pub bytes: u64,
     pub links: Vec<String>,
+    /// Things the owner should know (free space not checkable, files skipped last time).
+    pub notes: Vec<String>,
+}
+
+static PLAN_CACHE: Mutex<Option<(PathBuf, Instant, Result<Plan, String>)>> = Mutex::new(None);
+
+/// The plan for showing on the panel: walking the uploads is costly, so the result is reused
+/// for two minutes (finishing itself always plans afresh).
+pub fn plan_cached(app: &App) -> Result<Plan, String> {
+    let root = app.cfg.root.clone();
+    if let Some((r, at, p)) = PLAN_CACHE.lock().as_ref() {
+        if *r == root && at.elapsed() < Duration::from_secs(120) {
+            return p.clone();
+        }
+    }
+    let p = plan(app, false);
+    *PLAN_CACHE.lock() = Some((root, Instant::now(), p.clone()));
+    p
+}
+
+fn forget_plan() {
+    *PLAN_CACHE.lock() = None;
 }
 
 /// A name or path from the folders, as one quoted line: control characters (a newline in a
@@ -115,6 +140,9 @@ impl Plan {
         s.push_str(&format!("Set content_dir = \"{TARGET}\" in rp-config.toml, then restart. /wp-content/… links keep working.\n"));
         if !self.links.is_empty() {
             s.push_str(&format!("Links that will not be followed ({}): {}\n", self.links.len(), self.links.iter().take(10).map(|l| quoted(l)).collect::<Vec<_>>().join(", ")));
+        }
+        for n in &self.notes {
+            s.push_str(&format!("Note: {}\n", n.replace(['\n', '\r'], " ")));
         }
         s
     }
@@ -195,7 +223,8 @@ pub fn plan(app: &App, check_space: bool) -> Result<Plan, String> {
         }
         theme_list.push((t.slug.clone(), t.dir.clone()));
     }
-    let active_plugins: Vec<String> = crate::plugins::active_slugs(app).iter().map(|s| super::plugin_slug_of(s)).collect();
+    // A list, or the object form some WordPress sites keep (and the network-wide ones).
+    let active_plugins: Vec<String> = super::active_wp_plugins(app);
     let mut plugin_list = Vec::new();
     for e in std::fs::read_dir(app.cfg.plugins_dir()).into_iter().flatten().flatten() {
         let p = e.path();
@@ -242,7 +271,15 @@ pub fn plan(app: &App, check_space: bool) -> Result<Plan, String> {
         None => None,
     };
     let (files, mut data_links) = data_files(&from);
+    if files.len() >= MAX_FILES {
+        return Err(format!("The content folder holds more than {MAX_FILES} files; copy it with the host's tools instead (rsync), then set content_dir."));
+    }
     links.append(&mut data_links);
+    let mut notes = Vec::new();
+    let last = state(app);
+    if let Some(n) = last["unreadable_count"].as_u64().filter(|n| *n > 0) {
+        notes.push(format!("{n} file(s) couldn't be read last time and were skipped: {}", last["unreadable"].as_array().into_iter().flatten().take(10).map(|x| quoted(x["file"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", ")));
+    }
     let mut bytes: u64 = files.iter().filter(|(rel, size)| std::fs::symlink_metadata(to.join(rel)).map(|m| m.len() != *size).unwrap_or(true)).map(|(_, s)| *s).sum();
     let pack_size = |p: &Path| -> u64 { crate::archive::files(p).iter().map(|f| std::fs::metadata(p.join(f)).map(|m| m.len()).unwrap_or(0)).sum::<u64>() + if p.is_file() { std::fs::metadata(p).map(|m| m.len()).unwrap_or(0) } else { 0 } };
     bytes += theme_list.iter().filter(|(s, _)| !to.join("themes").join(s).exists()).map(|(_, p)| pack_size(p)).sum::<u64>();
@@ -258,21 +295,24 @@ pub fn plan(app: &App, check_space: bool) -> Result<Plan, String> {
             }
         }
         let need = bytes + bytes / 20 + (50 << 20);
-        if let Some((free, _)) = crate::hostcheck::free_space(&probe) {
-            if free < need {
+        match crate::hostcheck::free_space(&probe) {
+            Some((free, _)) if free < need => {
                 return Err(format!("Not enough free disk space: copying needs about {}, and {} is free.", crate::util::size_format(need), crate::util::size_format(free)));
             }
+            Some(_) => {}
+            None => notes.push(format!("Free disk space can't be checked on this system: make sure about {} is free.", crate::util::size_format(need))),
         }
     }
-    Ok(Plan { from, to, themes: theme_list, plugins: plugin_list, db, files: files.len(), bytes, links })
+    Ok(Plan { from, to, themes: theme_list, plugins: plugin_list, db, files: files.len(), bytes, links, notes })
 }
 
 /// Start finishing (after the owner's sign-off): checks everything, then queues the work.
 pub fn start(app: &App, user: i64) -> Result<String, String> {
     let st = state(app);
-    if st["status"] == "running" && chrono::DateTime::parse_from_rfc3339(st["updated"].as_str().unwrap_or("")).is_ok_and(|t| chrono::Utc::now().signed_duration_since(t).num_seconds() < 900) {
+    if st["status"] == "running" && !stalled(&st) {
         return Err("Finishing the migration is already under way.".into());
     }
+    forget_plan();
     let plan = plan(app, true)?;
     let mut st = json!({
         "status": "running", "phase": "packages", "from": plan.from, "to": plan.to,
@@ -341,6 +381,11 @@ pub fn run_with(app: &App, live: bool) -> Result<(), String> {
     if st["to"] != json!(plan.to) || st["from"] != json!(plan.from) {
         return fail(app, &mut st, "The folders changed since this was started; start it again.".into());
     }
+    // From `rp cron run`, a SQLite database's lock would be let go when the command exits, maybe
+    // before the server switched: writes in between would be lost. The running site does it.
+    if live && !crate::server::serving() && !crate::cgi::is_cgi() && plan.db.is_some() {
+        return fail(app, &mut st, "The SQLite database is copied while its write lock is held until the server restarts, which `rp cron run` can't guarantee. Resume it from Tools › Migrate from WordPress while the site runs (rp serve).".into());
+    }
     let started = Instant::now();
     if st["phase"] == "packages" {
         if let Err(e) = packages(app, &plan, &mut st) {
@@ -361,6 +406,8 @@ pub fn run_with(app: &App, live: bool) -> Result<(), String> {
                     st["bytes_copied"] = json!(st["bytes_copied"].as_u64().unwrap_or(0) + n);
                 }
                 Ok(None) => st["skipped"] = json!(st["skipped"].as_u64().unwrap_or(0) + 1),
+                // One unreadable upload doesn't stop the move: it is listed for the owner.
+                Err(e) if e.starts_with(UNREADABLE) => unreadable(&mut st, rel, &e),
                 Err(e) => return fail(app, &mut st, format!("{rel}: {e}")),
             }
             st["files_done"] = json!(st["files_done"].as_u64().unwrap_or(0) + 1);
@@ -379,15 +426,21 @@ pub fn run_with(app: &App, live: bool) -> Result<(), String> {
         save(app, &mut st);
     }
     if st["phase"] == "switch" {
-        // Files added while the copy ran (new uploads): a quick pass by size, right before the switch.
+        // Files added or changed while the copy ran (new uploads): a quick pass by size and
+        // modification time (copies keep the original's), right before the switch.
         let (files, _) = data_files(&plan.from);
         for (rel, size) in &files {
-            if std::fs::symlink_metadata(plan.to.join(rel)).map(|m| m.len() != *size).unwrap_or(true) {
-                if let Err(e) = copy_one(&plan.from, &plan.to, rel) {
-                    return fail(app, &mut st, format!("{rel}: {e}"));
+            if changed(&plan.from, &plan.to, rel, *size) {
+                match copy_one(&plan.from, &plan.to, rel) {
+                    Ok(_) => {}
+                    Err(e) if e.starts_with(UNREADABLE) => unreadable(&mut st, rel, &e),
+                    Err(e) => return fail(app, &mut st, format!("{rel}: {e}")),
                 }
             }
         }
+        // The admins hear it now: once a SQLite database is copied, the old one stays locked until
+        // the restart, so a notice written after that would wait on the lock and be lost.
+        crate::notify::push_admins(app, "success", "The migration is finished", &format!("The site now runs from {TARGET}. The old folder {} is kept as a backup: delete it yourself once you're happy.", quoted_path(&plan.from)), &app.admin_url("wp-migrate.php"), "wpmigrate-finish");
         if let Some((from, to, _)) = &plan.db {
             if let Err(e) = copy_sqlite(from, to, live) {
                 return fail(app, &mut st, format!("Copying the database: {e}"));
@@ -403,43 +456,123 @@ pub fn run_with(app: &App, live: bool) -> Result<(), String> {
             release_hold();
             return fail(app, &mut st, format!("Saving rp-config.toml: {e}"));
         }
+        // Switch right away: nothing else is written to the old database from here on.
+        if live {
+            crate::server::restart_app(app);
+            if !crate::server::serving() {
+                // From `rp cron run`: the running server (if any) is told to hand over.
+                let told = crate::update::signal_servers(&app.cfg.root, &crate::update::current_exe());
+                note(&mut st, format!("Asked {told} running server(s) to restart."));
+            }
+        }
         st["status"] = json!("done");
         st["phase"] = json!("done");
         st["finished"] = json!(chrono::Utc::now().to_rfc3339());
         save(app, &mut st);
         super::forget();
-        app.log(&format!("WordPress migration finished: the site now uses {TARGET}; {} is kept as a backup", plan.from.display()));
-        crate::notify::push_admins(app, "success", "The migration is finished", &format!("The site now runs from {TARGET}. The old folder {} is kept as a backup: delete it yourself once you're happy.", plan.from.display()), &app.admin_url("wp-migrate.php"), "wpmigrate-finish");
-        if live {
-            crate::server::restart_soon();
-        }
+        forget_plan();
+        app.log(&format!("WordPress migration finished: the site now uses {TARGET}; {} is kept as a backup", quoted_path(&plan.from)));
     }
     Ok(())
 }
 
+/// The start of a copy error about the source (it couldn't be read): listed, not fatal.
+const UNREADABLE: &str = "can't read it";
+const MAX_UNREADABLE: usize = 200;
+
+fn unreadable(st: &mut Value, rel: &str, e: &str) {
+    if !st["unreadable"].is_array() {
+        st["unreadable"] = json!([]);
+    }
+    if let Some(a) = st["unreadable"].as_array_mut() {
+        // The catch-up pass meets it again: counted once.
+        if a.iter().any(|x| x["file"] == rel) {
+            return;
+        }
+        if a.len() < MAX_UNREADABLE {
+            a.push(json!({"file": rel, "error": e.chars().take(200).collect::<String>()}));
+        }
+    }
+    st["unreadable_count"] = json!(st["unreadable_count"].as_u64().unwrap_or(0) + 1);
+}
+
+/// Whether the copy of `rel` differs from the original by size or modification time.
+pub(crate) fn changed(from: &Path, to: &Path, rel: &str, size: u64) -> bool {
+    let (Ok(a), Ok(b)) = (std::fs::symlink_metadata(from.join(rel)), std::fs::symlink_metadata(to.join(rel))) else { return true };
+    b.len() != size || a.len() != size || a.modified().ok() != b.modified().ok()
+}
+
+/// A run that stopped (its process crashed or was killed mid-run): it may be started again.
+pub fn stalled(st: &Value) -> bool {
+    st["status"] == "running" && chrono::DateTime::parse_from_rfc3339(st["updated"].as_str().unwrap_or("")).map(|t| chrono::Utc::now().signed_duration_since(t).num_seconds() >= STALE_SECS).unwrap_or(true)
+}
+
+const STALE_SECS: i64 = 900;
+
+/// The job crashed (a panic the queue caught): say so instead of staying "running".
+pub fn crashed(app: &App) {
+    release_hold();
+    let mut st = state(app);
+    if st["status"] == "running" {
+        let _ = fail(app, &mut st, "The finishing job crashed; Resume starts it again where it stopped.".into());
+    }
+}
+
 /// Install the RustPress themes and plugins into the new folder through the normal install
-/// paths, then copy what packages leave out (hidden files, node_modules) beside them.
+/// paths, then copy what packages leave out (hidden files, node_modules) beside them. The new
+/// folder isn't live yet, so a package already there (from a run that stopped) is replaced.
+/// A package too big to zip in memory is copied file by file instead.
 fn packages(app: &App, plan: &Plan, st: &mut Value) -> Result<(), String> {
     let themes_dir = plan.to.join("themes");
     let plugins_dir = plan.to.join("plugins");
     std::fs::create_dir_all(&themes_dir).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&plugins_dir).map_err(|e| e.to_string())?;
+    let size = |p: &Path| -> u64 { crate::archive::files(p).iter().map(|f| std::fs::symlink_metadata(p.join(f)).map(|m| m.len()).unwrap_or(0)).sum() };
     for (slug, dir) in &plan.themes {
+        if size(dir) > PACK_MAX {
+            copy_tree(dir, &themes_dir.join(slug))?;
+            note(st, format!("Theme {} copied file by file (over {} to pack).", quoted(slug), crate::util::size_format(PACK_MAX)));
+            continue;
+        }
         let zip = crate::archive::pack(&[(slug.clone(), dir.clone())])?;
-        crate::themes::install_upload_into(app, &themes_dir, &format!("{slug}.zip"), &zip, false, false).map_err(|e| format!("Theme {slug}: {e}"))?;
+        crate::themes::install_upload_into(app, &themes_dir, &format!("{slug}.zip"), &zip, true, false).map_err(|e| format!("Theme {slug}: {e}"))?;
+        drop(zip);
         copy_rest(dir, &themes_dir.join(slug))?;
     }
     for (slug, path) in &plan.plugins {
         if path.is_file() {
             let data = crate::archive::read_listed(path.parent().ok_or("no folder")?, &format!("{slug}.php"))?;
-            app.plugins.install_upload_into(app, &plugins_dir, &format!("{slug}.php"), &data, false).map_err(|e| format!("Plugin {slug}: {e}"))?;
+            app.plugins.install_upload_into(app, &plugins_dir, &format!("{slug}.php"), &data, true).map_err(|e| format!("Plugin {slug}: {e}"))?;
+            continue;
+        }
+        if size(path) > PACK_MAX {
+            copy_tree(path, &plugins_dir.join(slug))?;
+            note(st, format!("Plugin {} copied file by file (over {} to pack).", quoted(slug), crate::util::size_format(PACK_MAX)));
             continue;
         }
         let zip = crate::archive::pack(&[(slug.clone(), path.clone())])?;
-        app.plugins.install_upload_into(app, &plugins_dir, &format!("{slug}.zip"), &zip, false).map_err(|e| format!("Plugin {slug}: {e}"))?;
+        app.plugins.install_upload_into(app, &plugins_dir, &format!("{slug}.zip"), &zip, true).map_err(|e| format!("Plugin {slug}: {e}"))?;
+        drop(zip);
         copy_rest(path, &plugins_dir.join(slug))?;
     }
     note(st, format!("Installed {} theme(s) and {} plugin(s) into {TARGET}.", plan.themes.len(), plan.plugins.len()));
+    Ok(())
+}
+
+/// Packages bigger than this aren't zipped in memory.
+const PACK_MAX: u64 = 64 << 20;
+
+/// Every file of `from` into `to` (the same ones skipped), without following links.
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    let mut files = Vec::new();
+    let mut links = Vec::new();
+    let parent = from.parent().ok_or("no parent")?;
+    let name = from.file_name().ok_or("no name")?.to_string_lossy().to_string();
+    walk(parent, &name, &mut files, &mut links);
+    let to_parent = to.parent().ok_or("no parent")?;
+    for (rel, _) in files {
+        copy_one(parent, to_parent, &rel)?;
+    }
     Ok(())
 }
 
