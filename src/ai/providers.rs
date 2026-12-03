@@ -406,10 +406,21 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
         body["thinking"] = json!({"type": "adaptive", "display": "summarized"});
     }
     let mut req = agent().post(&format!("{}/v1/messages", base(p))).set("x-api-key", &p.api_key).set("anthropic-version", "2023-06-01").set("content-type", "application/json");
+    let mut betas: Vec<&str> = Vec::new();
     // Refusal fallbacks: if the model declines, the API retries on a fallback model.
     if ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5"].contains(&model) {
         body["fallbacks"] = json!("default");
-        req = req.set("anthropic-beta", "server-side-fallback-2026-07-01");
+        betas.push("server-side-fallback-2026-07-01");
+    }
+    // Thinking blocks are bound to the conversation before them, and older turns here get
+    // trimmed (tool results, screenshots, compaction): a block whose prefix changed is dropped
+    // instead of refusing the whole request. Anthropic's own API only (others may reject it).
+    if body["thinking"].is_object() && base(p).contains("api.anthropic.com") {
+        body["thinking"]["block_binding"] = json!({"prefix_mismatch_behavior": "drop_block"});
+        betas.push("thinking-binding-controls-2026-08-01");
+    }
+    if !betas.is_empty() {
+        req = req.set("anthropic-beta", &betas.join(","));
     }
     // Auto mode sets effort on any tier's model; one that doesn't take it answers without.
     let mut v = match post_stream(req.clone(), &body, "anthropic", on_text) {

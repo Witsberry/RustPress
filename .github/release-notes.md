@@ -1,3 +1,15 @@
+## What's new in 0.1.18
+
+**Agents use the built-in realtime server.** Asked for live updates, an agent offered polling or
+an outside service: nothing told it the site has its own. New `realtime_status` tool says whether
+it works on this host (yes on the Node.js launcher, no under CGI), which apps exist and how to use
+it, and the site now serves its own browser client at `/rp-ws/client.js` (`RPRealtime(key)
+.subscribe(channel, cb)`, reconnects by itself), so pages need no outside script.
+
+**Long Claude chats no longer fail with "Invalid `signature` in `thinking` block".** Claude ties
+its thinking to the exact conversation before it, and older turns here get trimmed to save
+tokens. On Anthropic's API such blocks are now dropped instead of refusing the request.
+
 ## What's new in 0.1.17
 
 **Agents pause when they stop making progress, not after a fixed 30 steps.** Only steps that
