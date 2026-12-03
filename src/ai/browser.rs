@@ -159,7 +159,7 @@ fn decide(site: &[String], allow: &[String], url: &str, method: &str, kind: &str
     Ok(())
 }
 
-static ONE_AT_A_TIME: parking_lot::Mutex<()> = parking_lot::const_mutex(());
+static ONE_AT_A_TIME: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 const TOTAL: Duration = Duration::from_secs(60);
 
 /// The browser's product name and version (AI › Browser).

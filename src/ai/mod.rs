@@ -357,7 +357,7 @@ fn secret_key(app: &App) -> Vec<u8> {
 
 fn keystream_block(key: &[u8], nonce: &[u8], i: u64) -> [u8; 32] {
     use hmac::{Hmac, Mac};
-    let mut m = <Hmac<sha2::Sha256> as Mac>::new_from_slice(key).unwrap();
+    let mut m = <Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(key).unwrap();
     m.update(b"ks");
     m.update(nonce);
     m.update(&i.to_be_bytes());
@@ -366,7 +366,7 @@ fn keystream_block(key: &[u8], nonce: &[u8], i: u64) -> [u8; 32] {
 
 fn tag(key: &[u8], nonce: &[u8], ct: &[u8]) -> [u8; 32] {
     use hmac::{Hmac, Mac};
-    let mut m = <Hmac<sha2::Sha256> as Mac>::new_from_slice(key).unwrap();
+    let mut m = <Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(key).unwrap();
     m.update(b"tag");
     m.update(nonce);
     m.update(ct);

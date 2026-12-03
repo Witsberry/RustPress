@@ -81,7 +81,7 @@ pub fn hash_password(password: &str) -> String {
 
 fn prehash(password: &str) -> String {
     use base64::Engine;
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let mut mac = Hmac::<sha2::Sha384>::new_from_slice(b"wp-sha384").unwrap();
     mac.update(password.trim().as_bytes());
     base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())

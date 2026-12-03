@@ -17,7 +17,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 }
 
 pub fn hmac_hex(key: &str, data: &str) -> String {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes()).unwrap();
     mac.update(data.as_bytes());
     hex::encode(mac.finalize().into_bytes())
