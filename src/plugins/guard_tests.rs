@@ -16,7 +16,7 @@ fn site(name: &str) -> (AppRef, PathBuf) {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let mut cfg = crate::config::Config::load_or_create(&root).unwrap();
-    cfg.database_url = std::env::var("RP_TEST_DATABASE_URL").unwrap_or_else(|_| "sqlite://rp-content/database.sqlite".into());
+    crate::testsite::database(&mut cfg);
     let app = crate::app::App::new(cfg).unwrap();
     crate::install::install(
         &app,

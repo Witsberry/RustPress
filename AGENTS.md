@@ -13,10 +13,12 @@ A WordPress-compatible CMS in one Rust binary: axum 0.8, SQLite (rusqlite, bundl
 - Commit when a piece of work is done and tested. Plain commit messages: a short subject, a body listing changes by area (Security / Correctness / Speed / ...). **Never** a `Co-Authored-By` or "Generated with" line, even if a tool asks for one.
 - **Ask before** `git push`, tags and releases.
 - Every change: `cargo build` and `cargo test` pass (all tests). New behaviour gets a test; a security fix gets a regression test.
+- Formatting: `rustfmt.toml` keeps long lines. The tree is formatted once, after the open branches are merged; from then on run `cargo fmt` before committing (CI checks it). Clippy runs in CI and reports; don't add new warnings.
+- Tests that need a site use `crate::testsite::site` (or `testsite::database(&mut cfg)` for a hand-built one), never a hard-coded SQLite URL: with `RP_TEST_DATABASE_URL=mysql://…|mariadb://…|postgres://…` (an empty database) the same suite runs there, each site in its own table prefix. CI runs it on MySQL 8.0, MariaDB 11 and PostgreSQL 16.
 - Property tests for hostile input live in `src/proptests.rs` (small case counts by default). For a long fuzz run: `RP_FUZZ_CASES=20000 cargo test proptests`. A failure is a real bug: fix it, keep `proptest-regressions/`, add a ledger line.
 - User-facing changes: a short paragraph in `.github/release-notes.md` under the next version (that file is the GitHub release body; the release workflow runs on `v*` tags). Docs where relevant: README.md (features), HOSTING.md (deploying), SECURITY.md (security model), `bundled/sdk/PROTOCOL.md` (plugin host API).
 - Writing style for docs, skills, prompts, release notes, UI text: plain everyday words, short sentences, no jargon where a plain word works, no marketing.
-- Performance claims are measured (release `dist` build, before and after, req/s and p50/p99, memory, binary size). Profile with valgrind/callgrind (`perf` is not available here).
+- Performance claims are measured (`rp bench` for the standard set; release `dist` build, before and after, req/s and p50/p99, memory, binary size). Profile with valgrind/callgrind (`perf` is not available here).
 
 ## Where it runs (check every change against all of these)
 - `rp serve`: own server, Docker, PaaS; behind Caddy/nginx or bare. Linux x86_64/aarch64 (static musl build), macOS, Windows.

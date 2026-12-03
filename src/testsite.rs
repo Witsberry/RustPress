@@ -1,5 +1,9 @@
 //! A fresh installed site in a temporary folder, for tests that need the whole core
 //! (capabilities, posts, comments, requests). `tag` keeps sites of parallel tests apart.
+//!
+//! The database is a SQLite file in that folder, or with `RP_TEST_DATABASE_URL` set
+//! (`mysql://…`, `mariadb://…`, `postgres://…`, an empty database) that server, each site in
+//! its own table prefix, so the same tests run on every database (CI runs them on each).
 
 use crate::app::AppRef;
 
@@ -13,7 +17,7 @@ pub fn site_with(tag: &str, change: impl FnOnce(&mut crate::config::Config)) -> 
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let mut cfg = crate::config::Config::load_or_create(&root).unwrap();
-    cfg.database_url = "sqlite://rp-content/database.sqlite".into();
+    database(&mut cfg);
     change(&mut cfg);
     let app = crate::app::App::new(cfg).unwrap();
     crate::install::install(
@@ -35,4 +39,39 @@ pub fn site_with(tag: &str, change: impl FnOnce(&mut crate::config::Config)) -> 
 /// A user with `role`; returns the id.
 pub fn user(app: &crate::app::App, login: &str, role: &str) -> i64 {
     app.insert_user(login, &format!("{login}@example.com"), &crate::util::random_token(16), role, "").unwrap()
+}
+
+/// Point a test site's config at the test database: `RP_TEST_DATABASE_URL` with a table prefix
+/// of its own, or a SQLite file in the site folder.
+pub fn database(cfg: &mut crate::config::Config) {
+    match std::env::var("RP_TEST_DATABASE_URL").ok().filter(|u| !u.trim().is_empty()) {
+        Some(url) => {
+            cfg.database_url = url;
+            // Lowercase letters and digits: the same name on every database (PostgreSQL folds
+            // unquoted names to lowercase). New every time, so runs never meet old tables.
+            cfg.table_prefix = format!("t{}_", &crate::util::sha256_hex(crate::util::random_token(16).as_bytes())[..10]);
+        }
+        None => cfg.database_url = "sqlite://rp-content/database.sqlite".into(),
+    }
+    cfg.prefix_from_default = false;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_sites_get_their_own_tables() {
+        let dir = std::env::temp_dir().join(format!("rp-test-db-{}", std::process::id()));
+        let mut a = crate::config::Config::load_or_create(&dir).unwrap();
+        let mut b = crate::config::Config::load_or_create(&dir).unwrap();
+        super::database(&mut a);
+        super::database(&mut b);
+        if std::env::var("RP_TEST_DATABASE_URL").is_ok_and(|u| !u.trim().is_empty()) {
+            assert_ne!(a.table_prefix, b.table_prefix);
+            assert!(a.table_prefix.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'));
+        } else {
+            assert_eq!(a.database_url, "sqlite://rp-content/database.sqlite");
+        }
+        assert!(!a.prefix_from_default);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

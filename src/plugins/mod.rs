@@ -2313,7 +2313,7 @@ mod page_tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let mut cfg = crate::config::Config::load_or_create(&root).unwrap();
-        cfg.database_url = "sqlite://rp-content/database.sqlite".into();
+        crate::testsite::database(&mut cfg);
         let app = crate::app::App::new(cfg).unwrap();
         let app: &crate::app::App = &app;
         crate::install::install(app, &crate::install::InstallInput { url: "http://localhost".into(), title: "T".into(), admin_user: "admin".into(), admin_password: crate::util::random_token(16), admin_email: "a@example.com".into(), public: true, sample_content: true }).unwrap();

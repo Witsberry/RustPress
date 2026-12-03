@@ -1,7 +1,8 @@
-# Every push and pull request: the test suite (including the security tests and the
-# property-based tests that throw random input at the parsers), and a check of every dependency
-# against the RustSec advisory database. The advisory check also runs weekly, so a new advisory
-# against an existing dependency shows up without a code change.
+# Every push and pull request: formatting, clippy, the test suite (including the security tests
+# and the property-based tests that throw random input at the parsers) on SQLite, the same suite
+# on MySQL, MariaDB and PostgreSQL, and a check of every dependency against the RustSec advisory
+# database. The advisory check also runs weekly, so a new advisory against an existing dependency
+# shows up without a code change.
 name: CI
 
 on:
@@ -16,6 +17,37 @@ permissions:
   contents: read
 
 jobs:
+  fmt:
+    name: formatting
+    runs-on: ubuntu-latest
+    # Enable once the tree is formatted (one `cargo fmt` after the open branches are merged).
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: cargo fmt --check
+        # Uses rustfmt.toml (long lines, as the code is written).
+        run: cargo fmt --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: cargo clippy
+        # Reports, doesn't fail on warnings: the existing code has about 200 style warnings
+        # (mostly `vec!` that could be a slice). Clippy's correctness lints are errors by default
+        # and still fail the job. Once the warnings are gone, add `-- -D warnings`.
+        run: cargo clippy --locked --all-targets
+
   test:
     name: test
     runs-on: ubuntu-latest
@@ -30,6 +62,58 @@ jobs:
         env:
           # More random cases than a local run.
           PROPTEST_CASES: "2000"
+
+  databases:
+    # The whole suite again with RP_TEST_DATABASE_URL set: every test that builds a site
+    # (crate::testsite and the plugin, guard and people tests) installs it on this server, each
+    # in its own table prefix. Tests that don't touch a database run here too; they are fast.
+    name: test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: MySQL 8.0
+            image: mysql:8.0
+            port: 3306
+            url: mysql://root:root@127.0.0.1:3306/rp_test
+            health: --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot" --health-interval=5s --health-timeout=5s --health-retries=30
+          - name: MariaDB 11
+            image: mariadb:11
+            port: 3306
+            url: mariadb://root:root@127.0.0.1:3306/rp_test
+            health: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=5s --health-retries=30
+          - name: PostgreSQL 16
+            image: postgres:16
+            port: 5432
+            url: postgres://postgres:postgres@127.0.0.1:5432/rp_test
+            health: --health-cmd="pg_isready -U postgres" --health-interval=5s --health-timeout=5s --health-retries=30
+    services:
+      db:
+        # Pinned by version tag, not digest: these are throwaway test servers, and the tag keeps
+        # getting the image's security and bug fixes within that major version.
+        image: ${{ matrix.image }}
+        ports:
+          - ${{ matrix.port }}:${{ matrix.port }}
+        # Each image reads only its own variables.
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: rp_test
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: rp_test
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: rp_test
+        options: ${{ matrix.health }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Tests on ${{ matrix.name }}
+        run: cargo test --locked
+        env:
+          RP_TEST_DATABASE_URL: ${{ matrix.url }}
 
   audit:
     name: dependency advisories

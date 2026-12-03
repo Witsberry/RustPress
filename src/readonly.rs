@@ -119,7 +119,8 @@ mod tests {
     /// the sitemap, REST GET, media) and nothing changes on disk; changes get 503.
     #[test]
     fn shadow_mode_reads_and_never_writes() {
-        let site = crate::testsite::site("ro-shadow");
+        // SQLite on every run: the copy is made from its file.
+        let site = crate::testsite::site_with("ro-shadow", |c| c.database_url = "sqlite://rp-content/database.sqlite".into());
         crate::app::set_current_user(0);
         let id = site
             .save_post(PostInput { title: Some("Shadow post".into()), content: Some("Hello from the copy.".into()), status: Some("publish".into()), comment_status: Some("open".into()), ..Default::default() })
@@ -206,7 +207,8 @@ mod tests {
     /// read-only connection itself for a statement that gets past it), never a panic.
     #[test]
     fn direct_writes_error_without_panicking() {
-        let site = crate::testsite::site("ro-direct");
+        // SQLite on every run: the read-only connection opens its file.
+        let site = crate::testsite::site_with("ro-direct", |c| c.database_url = "sqlite://rp-content/database.sqlite".into());
         site.db.batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
         let file = site.cfg.root.join("rp-content/database.sqlite");
         let db = crate::db::Db::open_with(&format!("sqlite://{}", file.display()), &site.cfg.root, &site.db.prefix, true).unwrap();
