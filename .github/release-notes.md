@@ -10,6 +10,8 @@
 
 **Hardening options.** `disallow_unfiltered_html = true` in `rp-config.toml` stops everyone, administrators included, from posting raw HTML; `disallow_file_edit` now also takes the file-editing capabilities away, as in WordPress. Releases include a software bill of materials and signed build provenance.
 
+**Read-only (shadow) mode.** `rp serve --read-only` (or `read_only = true`) shows a copy of, or the live, WordPress database without changing it or the uploads: the connection itself is read-only, sign-in, comments and forms are off, and changes get a 503 notice. See HOSTING.md › Read-only (shadow) mode.
+
 **Android (Termux).** `install.sh` detects Termux and installs into `$PREFIX/bin`. See HOSTING.md.
 
 **CLI.** `rp user create LOGIN EMAIL -` and `rp user password LOGIN -` read the password from standard input (or `env` for `RP_USER_PASSWORD`). Exports and backups are written readable only by the owner.

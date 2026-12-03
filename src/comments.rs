@@ -281,6 +281,9 @@ impl App {
     }
 
     pub fn comments_open(&self, p: &crate::posts::Post) -> bool {
+        if self.read_only() {
+            return false; // read-only mode: comments are shown, the form isn't
+        }
         let mut open = p.comment_status == "open";
         let days = self.opt_i64("close_comments_days_old", 14);
         if open && self.opt_bool("close_comments_for_old_posts") && p.post_type == "post" {

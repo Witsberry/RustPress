@@ -228,7 +228,7 @@ fn touch(path: &std::path::Path) {
 
 /// Under CGI without a cron job: at most once a minute, after a response, run what's due.
 fn pseudo_cron(app: &App) {
-    if !app.is_installed() || app.opt("rp_pseudo_cron") == "0" {
+    if app.read_only() || !app.is_installed() || app.opt("rp_pseudo_cron") == "0" {
         return;
     }
     // A real cron job (`rp cron run`) ran in the last 15 minutes: leave it to that.
@@ -266,6 +266,9 @@ fn pseudo_cron(app: &App) {
 
 /// Everything `rp serve` does in the background, once.
 pub fn background(app: &App) {
+    if app.read_only() {
+        return; // read-only mode: no background work (it all writes)
+    }
     crate::app::set_ctx(crate::app::RequestCtx::default());
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::cron::run_due(app);

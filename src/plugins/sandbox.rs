@@ -220,7 +220,8 @@ pub fn prepare(spec: &Spec) -> Option<Arc<Prepared>> {
         let mut write: Vec<PathBuf> = vec![tmp.clone()];
         if let Some(app) = crate::ai::app_ref() {
             read.push(app.cfg.uploads_dir());
-            if let Some(d) = super::files::dir(&app, spec.slug) {
+            // Read-only mode: the plugin's files folder isn't made or writable.
+            if let Some(d) = super::files::dir(&app, spec.slug).filter(|_| !app.read_only()) {
                 let _ = std::fs::create_dir_all(&d);
                 write.push(d);
             }

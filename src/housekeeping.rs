@@ -316,6 +316,9 @@ fn content(app: &App, dry: bool, r: &mut Report) {
 
 /// Once a day, from the scheduler thread.
 pub fn daily(app: &App) {
+    if app.read_only() {
+        return; // read-only mode: no background work (it all writes)
+    }
     let last = app.opt_i64(LAST_RUN, 0);
     let now = chrono::Utc::now().timestamp();
     if now - last < DAY as i64 {

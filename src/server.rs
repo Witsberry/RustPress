@@ -13,7 +13,11 @@ const MAX_BODY: usize = 256 << 20;
 const MAX_ANON_BODY: usize = 8 << 20;
 
 /// Route one request. Runs on a worker thread; everything inside is synchronous.
-pub fn dispatch(app: &App, req: Req) -> Resp {
+pub fn dispatch(app: &App, mut req: Req) -> Resp {
+    // Read-only mode: changes, sign-in and the admin get a notice; nobody is signed in.
+    if let Some(r) = crate::readonly::gate(app, &mut req) {
+        return r;
+    }
     crate::themes::forget_list();
     crate::reqcache::begin();
     crate::assets::reset();
@@ -24,7 +28,7 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
     let _ = crate::db::take_stats();
     let _ = crate::plugins::take_call_stats();
     let _ = crate::plugins::take_call_breakdown();
-    let (uid, token) = if app.is_installed() { app.validate_cookie(&req).unwrap_or((0, String::new())) } else { (0, String::new()) };
+    let (uid, token) = if app.is_installed() && !app.read_only() { app.validate_cookie(&req).unwrap_or((0, String::new())) } else { (0, String::new()) };
     set_ctx(RequestCtx { user_id: uid, is_admin: req.path.starts_with(crate::routes::ADMIN), export: false, plugin: None, safe: false });
     if uid > 0 && req.cookie(crate::safe_mode::COOKIE).is_some_and(|v| v == "1") && app.current_user_can("manage_options") {
         crate::app::set_ctx(RequestCtx { safe: true, ..crate::app::ctx() });
@@ -90,7 +94,7 @@ pub fn dispatch(app: &App, req: Req) -> Resp {
         }
     };
     // API errors follow from what callers send; pages tell whether a change broke the site.
-    if !path.starts_with("/rp-json") && !path.starts_with("/wp-json") {
+    if !path.starts_with("/rp-json") && !path.starts_with("/wp-json") && !app.read_only() {
         crate::ai::changes::record_status(app, resp.status);
     }
     // Pages rendered with an unapproved workspace theme run in a sandbox (an opaque origin): their
@@ -378,6 +382,9 @@ async fn rt_publish_root(state: State<AppRef>, path: axum::extract::Path<String>
 
 /// `POST /rp-ws/apps/<id>/events`: publish, signed like Pusher's HTTP API.
 async fn rt_publish_route(State(app): State<AppRef>, axum::extract::Path(id): axum::extract::Path<String>, request: Request) -> Response {
+    if app.read_only() {
+        return to_axum(crate::readonly::notice(true));
+    }
     let (parts, body) = request.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024).await else { return to_axum(Resp::text(413, "Request too large")) };
     let path = parts.uri.path().to_string();

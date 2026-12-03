@@ -767,6 +767,9 @@ impl App {
 
     /// Publish scheduled posts whose time has come (wp-cron's publish_future_post).
     pub fn publish_due_posts(&self) {
+        if self.read_only() {
+            return; // read-only mode: scheduled posts stay scheduled
+        }
         let now = util::mysql(&util::now_gmt());
         let ids: Vec<i64> = self.db.col_i64("SELECT ID FROM {posts} WHERE post_status='future' AND post_date_gmt<=?1", &params![now]);
         for id in ids {

@@ -143,8 +143,8 @@ pub fn ready(app: &App) -> Option<String> {
     if let Some(h) = current(&state) {
         return Some(h);
     }
-    if state["failed"].as_i64() == Some(id) {
-        return None;
+    if state["failed"].as_i64() == Some(id) || app.read_only() {
+        return None; // read-only mode: icon files aren't made (they'd be written to uploads)
     }
     // One request makes the files; the others don't wait for it (they go without the icon once).
     let Some(_g) = LOCK.try_lock() else { return None };

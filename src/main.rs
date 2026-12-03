@@ -1,6 +1,7 @@
 //! RustPress — WordPress core rebuilt in Rust.
 //!
-//!   rp serve    [--root DIR] [--listen 127.0.0.1:8080 | --port 8080] [--safe-mode]
+//!   rp serve    [--root DIR] [--listen 127.0.0.1:8080 | --port 8080] [--safe-mode] [--read-only]
+//!                                            (--read-only: browse the database without changing it)
 //!   rp install  --url URL --title TITLE --user NAME --password - --email EMAIL (password from stdin or RP_ADMIN_PASSWORD) [--no-sample] [--private]
 //!   rp export   OUT_DIR                     static HTML copy of the public site
 //!   rp plugin   list | activate SLUG | deactivate SLUG | export SLUG [FILE] | install FILE [--replace] [--activate]
@@ -107,6 +108,7 @@ mod wpdb;
 mod graphics;
 mod cdn;
 mod fields;
+mod readonly;
 mod redirects;
 mod permalinks;
 mod realtime;
@@ -135,7 +137,7 @@ fn positional(args: &[String]) -> Vec<String> {
             continue;
         }
         if a.starts_with("--") {
-            skip = !matches!(a.as_str(), "--no-sample" | "--private" | "--help" | "--check" | "--version" | "--dry-run" | "--allow-local-attachments" | "--replace" | "--activate" | "--safe-mode" | "--convert" | "--no-attachments" | "--create-users");
+            skip = !matches!(a.as_str(), "--no-sample" | "--private" | "--help" | "--check" | "--version" | "--dry-run" | "--allow-local-attachments" | "--replace" | "--activate" | "--safe-mode" | "--read-only" | "--convert" | "--no-attachments" | "--create-users");
             continue;
         }
         out.push(a.clone());
@@ -184,10 +186,20 @@ fn main() {
         }
         return;
     }
-    let cfg = match config::Config::load_or_create(&root) {
+    let mut cfg = match config::Config::load_or_create(&root) {
         Ok(c) => c,
         Err(e) => fail(&e.to_string()),
     };
+    if has(&args, "--read-only") {
+        if cmd != "serve" {
+            fail("--read-only is for `rp serve` (or set read_only = true in the config)");
+        }
+        cfg.read_only = true;
+    }
+    // Read-only mode: only commands that change nothing (the server, and exporting content).
+    if cfg.read_only && !["serve", "cgi", "cgi-tick", "export-content"].contains(&cmd.as_str()) {
+        fail(&format!("`rp {cmd}` can't run: the site is in read-only mode (read_only in the config, or RP_READ_ONLY)"));
+    }
     // --listen, then --port (the config's address, this port), then $RP_LISTEN, then $PORT
     // (container platforms: all interfaces), then the config.
     let port_flag = flag(&args, "--port").map(|p| match p.parse::<u16>() {
@@ -209,7 +221,7 @@ fn main() {
     let file_cache = cfg.content_path().join("cache").join("objects");
     let cache_url = if !cfg.cache_url.is_empty() {
         cfg.cache_url.clone()
-    } else if cgi_mode.is_some() || (cmd != "serve" && file_cache.is_dir()) {
+    } else if !cfg.read_only && (cgi_mode.is_some() || (cmd != "serve" && file_cache.is_dir())) {
         format!("file://{}", file_cache.display())
     } else {
         String::new()
@@ -221,8 +233,13 @@ fn main() {
         Ok(a) => a,
         Err(e) => fail(&format!("could not start: {e}")),
     };
-    // Database, logs, chats and cache: owner only (shared servers have other accounts).
-    config::lock_down(&app.cfg);
+    // Database, logs, chats and cache: owner only (shared servers have other accounts). Not in
+    // read-only mode, which changes nothing on disk (not even permissions).
+    if !app.read_only() {
+        config::lock_down(&app.cfg);
+    } else {
+        eprintln!("Read-only mode: the database and content folder are not changed; sign-in and forms are off.");
+    }
     // Commands that may run plugin code answer the plugins' host calls themselves.
     if ["plugin", "cron", "mcp", "import", "cgi"].contains(&cmd.as_str()) {
         server::start_local_host_api(app.clone());

@@ -98,6 +98,9 @@ pub fn available(app: &App) -> Option<(String, String)> {
 
 /// Check twice a day in the background (from the cron thread).
 pub fn background_check(app: &App) {
+    if app.read_only() {
+        return; // read-only mode: no background work (it all writes)
+    }
     if !app.cfg.check_updates {
         return;
     }

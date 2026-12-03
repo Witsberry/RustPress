@@ -106,9 +106,13 @@ fn changed(app: &App) {
 
 /// The response for a path that matched no page, if a redirect covers it.
 pub fn lookup(app: &App, path: &str) -> Option<crate::http::Resp> {
+    if app.table_missing("rp_redirects") {
+        return None; // read-only mode on a database without RustPress's redirects table
+    }
     let p = normalize(path).ok()?;
     let m = load(app);
     let (id, target, code) = m.get(&p.to_ascii_lowercase())?.clone();
+    // The hit counter (read-only mode: the write is refused, quietly).
     let _ = app.db.execute("UPDATE {rp_redirects} SET hits = hits + 1, last_hit = ? WHERE id = ?", &[Val::Int(now()), Val::Int(id)]);
     if code == 410 {
         return Some(crate::http::Resp::html("<!doctype html><title>Gone</title><h1>Gone</h1><p>This page has been removed.</p>".to_string()).with_status(410));

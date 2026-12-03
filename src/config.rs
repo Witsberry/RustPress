@@ -74,6 +74,11 @@ pub struct Config {
     /// Look for new RustPress releases twice a day (Dashboard › Updates shows them).
     #[serde(default = "yes")]
     pub check_updates: bool,
+    /// Read-only ("shadow") mode: browse a copy of, or the live, WordPress database without
+    /// changing it. The database connection is opened read-only, nothing is written to the content
+    /// folder, sign-in and every form are off (`rp serve --read-only`, or RP_READ_ONLY=1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 
     /// Folder the config was loaded from; every relative path is resolved against it.
     /// Shared cache: `redis://[user:password@]host:6379/0`, `rediss://` (TLS), `valkey://`,
@@ -162,6 +167,7 @@ impl Config {
                 php_binary: None,
                 php_options: Vec::new(),
                 check_updates: true,
+                read_only: false,
                 log_max_lines: default_log_lines(),
                 trusted_proxies: default_proxies(),
                 plugin_memory_mb: default_plugin_memory(),
@@ -195,6 +201,9 @@ impl Config {
         }
         if let Ok(list) = std::env::var("RP_TRUSTED_PROXIES") {
             cfg.trusted_proxies = list.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        }
+        if std::env::var("RP_READ_ONLY").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+            cfg.read_only = true;
         }
         if let Ok(p) = std::env::var("RP_TABLE_PREFIX") {
             cfg.table_prefix = p;

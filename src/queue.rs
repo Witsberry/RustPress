@@ -55,6 +55,9 @@ fn valid_name(s: &str, max: usize) -> bool {
 
 /// Queue a job; returns its id (an existing one for a `unique` key already waiting).
 pub fn push(app: &App, j: NewJob) -> Result<i64, String> {
+    if app.read_only() {
+        return Err(crate::db::READ_ONLY_ERROR.into());
+    }
     if !valid_name(&j.hook, 120) {
         return Err("Give the job a hook name (letters, digits, _ - . / :).".into());
     }
@@ -194,6 +197,9 @@ fn wake() {
 
 /// The workers of `rp serve`: `queue_workers` threads taking due jobs.
 pub fn start(app: crate::app::AppRef) {
+    if app.read_only() {
+        return; // read-only mode: no background work (it all writes)
+    }
     for i in 0..app.cfg.queue_workers.clamp(1, 16) {
         let app = app.clone();
         let _ = std::thread::Builder::new().name(format!("rp-queue-{i}")).spawn(move || loop {
@@ -235,6 +241,9 @@ fn release_stuck(app: &App) {
 /// Run due jobs: at most `queue_workers` workers at once in this process, each taking jobs
 /// one at a time until there are none or the pass is used up. Returns jobs run.
 pub fn work(app: &App) -> usize {
+    if app.read_only() {
+        return 0; // read-only mode: no background work (it all writes)
+    }
     // The resident workers, plus one for `rp cron run` or /rp-cron.
     let workers = app.cfg.queue_workers.clamp(1, 16) + 1;
     if RUNNING.fetch_add(1, Ordering::SeqCst) >= workers {
@@ -352,6 +361,9 @@ fn run_one(app: &App, job: &Job, me: &str) {
 
 /// Finished jobs are kept a day (failed ones a month) for the screen, then removed.
 pub fn prune(app: &App) {
+    if app.read_only() {
+        return; // read-only mode: no background work (it all writes)
+    }
     let t = now();
     let _ = app.db.execute("DELETE FROM {job_queue} WHERE (status = 'done' AND finished_at < ?) OR (status = 'failed' AND finished_at < ?)", &[Val::Int(t - 86_400), Val::Int(t - 30 * 86_400)]);
 }

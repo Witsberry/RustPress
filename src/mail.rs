@@ -59,6 +59,12 @@ const RETRY_AFTER: &[i64] = &[60, 300, 1800, 7200];
 /// Queue a message: it is sent in the background right away, retried if it fails, and kept in
 /// the database so a restart doesn't lose it. Pages never wait for the mail server.
 pub fn queue(app: &App, to: &str, subject: &str, body: &str, reply_to: Option<&str>) {
+    if app.read_only() {
+        // Read-only mode sends nothing: the queue couldn't be saved, so what is in it would be
+        // sent again on every try.
+        crate::logs::warning("mail", "read-only mode: a message wasn't sent");
+        return;
+    }
     {
         let _g = STORE_LOCK.lock();
         let mut q = app.opt_json("rp_mail_queue").as_array().cloned().unwrap_or_default();
@@ -80,6 +86,9 @@ pub fn queue(app: &App, to: &str, subject: &str, body: &str, reply_to: Option<&s
 /// Send what is due in the queue (called right after queueing and by the cron runner).
 /// Keeps going while new messages arrive during a run, so none wait for the next cron tick.
 pub fn process_queue(app: &App) -> usize {
+    if app.read_only() {
+        return 0;
+    }
     let Some(_g) = SEND_LOCK.try_lock() else { return 0 };
     let mut total = 0;
     for _ in 0..10 {

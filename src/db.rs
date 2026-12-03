@@ -150,7 +150,7 @@ struct SqlitePool {
 const SQLITE_CONNS: usize = 16;
 
 enum Backend {
-    Sqlite { path: PathBuf, pool: Mutex<SqlitePool>, freed: parking_lot::Condvar },
+    Sqlite { path: PathBuf, read_only: bool, pool: Mutex<SqlitePool>, freed: parking_lot::Condvar },
     Mysql(mysql::Pool),
     Postgres { url: String, tls: tokio_postgres_rustls::MakeRustlsConnect, pool: Mutex<Vec<postgres::Client>> },
 }
@@ -233,6 +233,49 @@ pub struct Db {
     pub prefix: String,
     /// What the admin's "Site Health" shows (no password).
     pub description: String,
+    /// Read-only ("shadow") mode: the connection itself refuses writes (SQLite opened read-only,
+    /// MySQL sessions and Postgres transactions read-only); writes also stop here, before the
+    /// database, so they fail quietly with an error.
+    pub read_only: bool,
+}
+
+/// The error every write gets in read-only mode.
+pub const READ_ONLY_ERROR: &str = "The site is in read-only mode: nothing can be saved.";
+
+/// Statements run on every new MySQL/MariaDB connection. Read-only mode adds
+/// `SET SESSION TRANSACTION READ ONLY`, so the server itself refuses writes on it.
+fn mysql_init(read_only: bool) -> Vec<&'static str> {
+    // A relaxed SQL mode, like WordPress's (wpdb::set_sql_mode), without backslash escapes in
+    // string literals: SQL's standard quoting ('' for '), so text can never break out of its
+    // quotes. The core binds every value as a parameter.
+    let mut v = vec!["SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'", "SET NAMES utf8mb4"];
+    if read_only {
+        v.push("SET SESSION TRANSACTION READ ONLY");
+    }
+    v
+}
+
+/// The Postgres URL with `default_transaction_read_only=on` in its connection options, so every
+/// connection (the first and the ones opened later) starts read-only on the server's side.
+fn pg_read_only_url(url: &str) -> String {
+    const OPT: &str = "-c%20default_transaction_read_only%3Don";
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    let mut found = false;
+    let mut kept: Vec<String> = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| match p.strip_prefix("options=") {
+            Some(v) => {
+                found = true;
+                format!("options={OPT}%20{v}")
+            }
+            None => p.to_string(),
+        })
+        .collect();
+    if !found {
+        kept.push(format!("options={OPT}"));
+    }
+    format!("{base}?{}", kept.join("&"))
 }
 
 /// MySQL/MariaDB over TLS from the usual URL spellings: `sslmode=require`, `ssl-mode=REQUIRED`,
@@ -355,6 +398,12 @@ impl rustls::client::danger::ServerCertVerifier for EncryptOnly {
     }
 }
 
+/// SQLite opened read-only: the library refuses every write on the connection
+/// (`SQLITE_OPEN_READ_ONLY`; the file is never created).
+fn sqlite_read_only_flags() -> rusqlite::OpenFlags {
+    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+}
+
 /// "update posts", "insert postmeta": what a write did, for the page cache's log.
 fn change_reason(q: &str) -> String {
     let verb = q.split_whitespace().next().unwrap_or("write").to_ascii_lowercase();
@@ -388,6 +437,11 @@ impl Db {
     /// Open a database from a URL: `sqlite://path`, `mysql://…`, `mariadb://…`, `postgres://…`.
     /// A plain path means SQLite.
     pub fn open(url: &str, root: &std::path::Path, prefix: &str) -> Result<Db, String> {
+        Self::open_with(url, root, prefix, false)
+    }
+
+    /// `open`, read-only at the connection level when `read_only` (see `Db::read_only`).
+    pub fn open_with(url: &str, root: &std::path::Path, prefix: &str, read_only: bool) -> Result<Db, String> {
         let lower = url.to_ascii_lowercase();
         if lower.starts_with("mysql://") || lower.starts_with("mariadb://") {
             let url = format!("mysql://{}", url.split_once("://").unwrap().1);
@@ -399,18 +453,14 @@ impl Db {
             if let Some(ssl) = ssl {
                 builder = builder.ssl_opts(ssl);
             }
-            let builder = builder.init(vec![
-                // A relaxed SQL mode, like WordPress's (wpdb::set_sql_mode), without backslash escapes in string literals: SQL's standard quoting ('' for '), so text
-                // can never break out of its quotes. The core binds every value as a parameter.
-                "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'",
-                "SET NAMES utf8mb4",
-            ]);
+            let builder = builder.init(mysql_init(read_only));
             let pool = mysql::Pool::new(builder).map_err(|e| format!("could not connect to MySQL/MariaDB: {e}"))?;
             let kind = if lower.starts_with("mariadb") { "MariaDB" } else { "MySQL" };
-            return Ok(Db { backend: Backend::Mysql(pool), dialect: Dialect::Mysql, prefix: prefix.into(), description: format!("{kind} at {host}, database {name}") });
+            return Ok(Db { backend: Backend::Mysql(pool), dialect: Dialect::Mysql, prefix: prefix.into(), description: format!("{kind} at {host}, database {name}{}", if read_only { " (read-only)" } else { "" }), read_only });
         }
         if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
-            let (url, tls) = pg_tls(url)?;
+            let url = if read_only { pg_read_only_url(url) } else { url.to_string() };
+            let (url, tls) = pg_tls(&url)?;
             // A server on this machine: its Unix socket skips TCP for every query. Socket and TCP
             // sign-ins can differ (peer vs password), so the address as given is the fallback.
             let socket = pg_local_socket(&url, |p| std::path::Path::new(p).exists()).and_then(|u| postgres::Client::connect(&u, tls.clone()).ok().map(|c| (u, c)));
@@ -427,7 +477,8 @@ impl Db {
                 backend: Backend::Postgres { url, tls, pool: Mutex::new(vec![client]) },
                 dialect: Dialect::Postgres,
                 prefix: prefix.into(),
-                description: format!("PostgreSQL at {host}, database {}", cfg.get_dbname().unwrap_or("")),
+                description: format!("PostgreSQL at {host}, database {}{}", cfg.get_dbname().unwrap_or(""), if read_only { " (read-only)" } else { "" }),
+                read_only,
             });
         }
         // SQLite's memory statistics take one process-wide lock on every allocation, which makes
@@ -439,16 +490,26 @@ impl Db {
         });
         let rel = url.strip_prefix("sqlite://").unwrap_or(url);
         let path = if std::path::Path::new(rel).is_absolute() { PathBuf::from(rel) } else { root.join(rel) };
-        if let Some(dir) = path.parent() {
+        if read_only {
+            if !path.is_file() {
+                return Err(format!("read-only mode: there is no database file at {}", path.display()));
+            }
+        } else if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let db = Db {
-            description: format!("SQLite file {}", path.display()),
-            backend: Backend::Sqlite { path, pool: Mutex::new(SqlitePool::default()), freed: parking_lot::Condvar::new() },
+            description: format!("SQLite file {}{}", path.display(), if read_only { " (read-only)" } else { "" }),
+            backend: Backend::Sqlite { path, read_only, pool: Mutex::new(SqlitePool::default()), freed: parking_lot::Condvar::new() },
             dialect: Dialect::Sqlite,
             prefix: prefix.into(),
+            read_only,
         };
-        db.with_sqlite(|c| c.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string()))?;
+        if read_only {
+            // Opened now, so a file SQLite can't read stops the start with a clear message.
+            db.with_sqlite(|c| c.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(())).map_err(|e| format!("read-only mode: {e}")))?;
+        } else {
+            db.with_sqlite(|c| c.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string()))?;
+        }
         Ok(db)
     }
 
@@ -474,6 +535,9 @@ impl Db {
     /// Run `f` in one database transaction: every statement on this thread inside it uses the
     /// same connection; commit if it returns Ok, roll back on Err. Nested calls join the outer one.
     pub fn transaction<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        if self.read_only {
+            return Err(READ_ONLY_ERROR.into());
+        }
         if PIN.with(|p| p.borrow().is_some()) {
             return f();
         }
@@ -573,7 +637,7 @@ impl Db {
     /// next one freed. After a short wait it opens an extra one anyway, so a caller that already
     /// holds a connection and needs another can't stall the site.
     fn sqlite_take(&self) -> Result<rusqlite::Connection, String> {
-        let Backend::Sqlite { path, pool, freed } = &self.backend else { return Err("not sqlite".into()) };
+        let Backend::Sqlite { path, read_only, pool, freed } = &self.backend else { return Err("not sqlite".into()) };
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
         let mut p = pool.lock();
         loop {
@@ -592,7 +656,8 @@ impl Db {
         }
         p.open += 1;
         drop(p);
-        let c = rusqlite::Connection::open(path).map_err(|e| {
+        let c = if *read_only { rusqlite::Connection::open_with_flags(path, sqlite_read_only_flags()) } else { rusqlite::Connection::open(path) };
+        let c = c.map_err(|e| {
             pool.lock().open -= 1;
             e.to_string()
         })?;
@@ -780,6 +845,9 @@ impl Db {
 
     /// Run a statement; returns the number of affected rows.
     pub fn execute(&self, q: &str, params: &[Val]) -> Result<u64, String> {
+        if self.read_only {
+            return Err(READ_ONLY_ERROR.into());
+        }
         let _t = QueryTimer::start();
         let _w = crate::reqcache::writing(); // a write: cached reads may be stale
         if log_queries() {
@@ -812,6 +880,9 @@ impl Db {
 
     /// Run an INSERT; returns the new row's id.
     pub fn insert(&self, q: &str, params: &[Val]) -> Result<i64, String> {
+        if self.read_only {
+            return Err(READ_ONLY_ERROR.into());
+        }
         let _t = QueryTimer::start();
         let _w = crate::reqcache::writing();
         if crate::pagecache::sql_changes_content(q) {
@@ -876,6 +947,9 @@ impl Db {
     /// Run statements without parameters as they are (maintenance such as VACUUM, which can't
     /// run as a prepared statement or in a transaction).
     pub fn batch(&self, sql: &str) -> Result<(), String> {
+        if self.read_only {
+            return Err(READ_ONLY_ERROR.into());
+        }
         let _t = QueryTimer::start();
         let _w = crate::reqcache::writing();
         match &self.backend {
@@ -900,6 +974,9 @@ impl Db {
 
     /// dbDelta(): create every WordPress table that does not exist yet.
     pub fn create_schema(&self) -> Result<(), String> {
+        if self.read_only {
+            return Err(READ_ONLY_ERROR.into());
+        }
         let schema = match self.dialect {
             Dialect::Sqlite => SCHEMA_SQLITE,
             Dialect::Mysql => SCHEMA_MYSQL,
@@ -1201,7 +1278,7 @@ mod tests {
     use super::*;
     #[test]
     fn placeholders() {
-        let db = Db { backend: Backend::Sqlite { path: PathBuf::new(), pool: Mutex::new(SqlitePool::default()), freed: parking_lot::Condvar::new() }, dialect: Dialect::Mysql, prefix: "wp_".into(), description: String::new() };
+        let db = Db { backend: Backend::Sqlite { path: PathBuf::new(), read_only: false, pool: Mutex::new(SqlitePool::default()), freed: parking_lot::Condvar::new() }, dialect: Dialect::Mysql, prefix: "wp_".into(), description: String::new(), read_only: false };
         let (sql, p) = db.translate("SELECT * FROM {posts} WHERE a=?2 AND b=?1 AND c='?' AND d=?2", &params![1i64, "x"]);
         assert_eq!(sql, "SELECT * FROM wp_posts WHERE a=? AND b=? AND c='?' AND d=?");
         assert_eq!(p, vec![Val::Text("x".into()), Val::Int(1), Val::Text("x".into())]);
@@ -1213,6 +1290,37 @@ mod tests {
         let (sql, _) = db.translate("SELECT '{x} é?' , {postmeta}.a FROM {posts} WHERE t='ünï' AND a=? AND b=?", &params![1i64, 2i64]);
         assert_eq!(sql, "SELECT '{x} é?' , wp_postmeta.a FROM wp_posts WHERE t='ünï' AND a=?1 AND b=?2");
         assert_eq!(db.sql("{nope} {users}{"), "{nope} wp_users{");
+    }
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    use super::*;
+
+    #[test]
+    fn mysql_sessions_are_read_only() {
+        assert!(!mysql_init(false).iter().any(|s| s.contains("READ ONLY")));
+        let ro = mysql_init(true);
+        assert_eq!(ro.last(), Some(&"SET SESSION TRANSACTION READ ONLY"));
+        assert!(ro.contains(&"SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'"), "the usual settings stay");
+    }
+
+    #[test]
+    fn postgres_connections_are_read_only() {
+        let u = pg_read_only_url("postgres://u:p@db.example.com:5432/wp");
+        assert_eq!(u, "postgres://u:p@db.example.com:5432/wp?options=-c%20default_transaction_read_only%3Don");
+        let cfg: postgres::Config = u.parse().unwrap();
+        assert_eq!(cfg.get_options(), Some("-c default_transaction_read_only=on"));
+        // Other parameters stay; options the URL already had are kept after ours.
+        let u = pg_read_only_url("postgres://u@h/wp?sslmode=require&options=-c%20search_path%3Dwp");
+        let cfg: postgres::Config = u.parse().unwrap();
+        assert_eq!(cfg.get_options(), Some("-c default_transaction_read_only=on -c search_path=wp"));
+        assert_eq!(cfg.get_ssl_mode(), postgres::config::SslMode::Require);
+        // Through TLS setup and the local socket rewrite, the option survives.
+        let (tls_url, _) = pg_tls(&pg_read_only_url("postgres://u@localhost/wp?sslmode=verify-full")).unwrap();
+        assert!(tls_url.contains("options=-c%20default_transaction_read_only%3Don"), "{tls_url}");
+        let sock = pg_local_socket(&pg_read_only_url("postgres://u@localhost/wp"), |p| p == "/run/postgresql/.s.PGSQL.5432").unwrap();
+        assert!(sock.ends_with("/wp?options=-c%20default_transaction_read_only%3Don"), "{sock}");
     }
 }
 

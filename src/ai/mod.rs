@@ -45,6 +45,9 @@ static APP: OnceLock<AppRef> = OnceLock::new();
 pub fn init(app: &AppRef) {
     // App::new already set APP (plugins need it while loading); this part runs once.
     let _ = APP.set(app.clone());
+    if app.read_only() {
+        return; // read-only mode: no agents, schedules or chat recovery
+    }
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         let app = APP.get().cloned().unwrap_or_else(|| app.clone());

@@ -247,7 +247,12 @@ pub struct App {
     /// When the options were read from the database (re-read when older than 2 seconds, so changes
     /// from the command line or another program sharing the database show up).
     options_at: parking_lot::Mutex<Option<std::time::Instant>>,
+    /// Read-only mode: tables the database doesn't have (nothing is created; what needs them is off).
+    missing_tables: OnceLock<Vec<&'static str>>,
 }
+
+/// Tables a site can't be shown without (read-only mode refuses to start when one is missing).
+const REQUIRED_TABLES: &[&str] = &["options", "users", "posts", "postmeta", "terms", "term_taxonomy", "term_relationships"];
 
 pub type AppRef = Arc<App>;
 
@@ -291,8 +296,12 @@ pub fn set_current_user(id: i64) {
 
 impl App {
     pub fn new(cfg: Config) -> crate::config::anyhow_lite::Result<AppRef> {
-        crate::logs::init(&cfg.content_path(), cfg.log_max_lines);
-        let mut db = Db::open(&cfg.database_url, &cfg.root, &cfg.table_prefix).map_err(crate::config::anyhow_lite::err)?;
+        let ro = cfg.read_only;
+        // Read-only mode writes nothing in the content folder: the log goes to standard error only.
+        if !ro {
+            crate::logs::init(&cfg.content_path(), cfg.log_max_lines);
+        }
+        let mut db = Db::open_with(&cfg.database_url, &cfg.root, &cfg.table_prefix, ro).map_err(crate::config::anyhow_lite::err)?;
         // A config that never named a prefix comes from before `rp_` was the default: keep using
         // the site's existing `wp_` tables.
         if cfg.prefix_from_default && !db.table_exists("options") {
@@ -302,12 +311,33 @@ impl App {
             }
         }
         let plugins = PluginManager::new(&cfg);
-        let app = Arc::new(App { cfg, db, hooks: Hooks::default(), registry: RwLock::new(Registry::default()), plugins, options: RwLock::new(None), installed: Default::default(), options_at: parking_lot::Mutex::new(None) });
+        let app = Arc::new(App { cfg, db, hooks: Hooks::default(), registry: RwLock::new(Registry::default()), plugins, options: RwLock::new(None), installed: Default::default(), options_at: parking_lot::Mutex::new(None), missing_tables: OnceLock::new() });
         crate::defaults::register_core(&app);
-        crate::plugins::ensure_bundled(&app);
+        if !ro {
+            crate::plugins::ensure_bundled(&app);
+        }
+        if ro && !app.is_installed() {
+            return Err(crate::config::anyhow_lite::err(format!(
+                "read-only mode: this database has no site to show (no {p}options or {p}users table, or no users). Check database_url and table_prefix in the config.",
+                p = app.db.prefix
+            )));
+        }
         if app.is_installed() {
-            app.db.create_schema().map_err(crate::config::anyhow_lite::err)?; // add any table that is missing
-            crate::themes::ensure_bundled(&app);
+            if ro {
+                // Nothing is created: a missing table turns off what needs it, or stops the start
+                // when pages can't be shown without it.
+                let missing: Vec<&'static str> = crate::db::TABLES.iter().copied().filter(|t| !app.db.table_exists(t)).collect();
+                if let Some(t) = missing.iter().find(|t| REQUIRED_TABLES.contains(t)) {
+                    return Err(crate::config::anyhow_lite::err(format!("read-only mode: the table {}{t} is missing, and the site can't be shown without it.", app.db.prefix)));
+                }
+                if !missing.is_empty() {
+                    eprintln!("Read-only mode: tables not in this database (what needs them is off): {}", missing.iter().map(|t| format!("{}{t}", app.db.prefix)).collect::<Vec<_>>().join(", "));
+                }
+                let _ = app.missing_tables.set(missing);
+            } else {
+                app.db.create_schema().map_err(crate::config::anyhow_lite::err)?; // add any table that is missing
+                crate::themes::ensure_bundled(&app);
+            }
             if crate::safe_mode::global() || app.cfg.safe_mode || crate::config::env("RP_SAFE_MODE", "WP_RS_SAFE_MODE").is_some() {
                 crate::safe_mode::enable_global();
                 eprintln!("Safe mode: plugins are not loaded and the default theme is used.");
@@ -323,6 +353,16 @@ impl App {
             hooks::do_action_native(&app, "init", &[]);
         }
         Ok(app)
+    }
+
+    /// Read-only ("shadow") mode: the database and content folder are never changed.
+    pub fn read_only(&self) -> bool {
+        self.cfg.read_only
+    }
+
+    /// Read-only mode: the database lacks this RustPress table (nothing is created then).
+    pub fn table_missing(&self, name: &str) -> bool {
+        self.missing_tables.get().is_some_and(|m| m.contains(&name))
     }
 
     pub fn is_installed(&self) -> bool {
@@ -399,6 +439,9 @@ impl App {
 
     /// update_option() (adds it when missing). Fires `update_option_{name}`.
     pub fn update_option(&self, name: &str, value: &str) {
+        if self.read_only() {
+            return; // nothing is saved (and no hooks fire for a change that didn't happen)
+        }
         let old = self.option(name);
         let value = crate::hooks::filter_str(self, &format!("pre_update_option_{name}"), value, &[]);
         // Saving the same value again (themes and plugins often do on every visit) changes nothing.
@@ -435,6 +478,9 @@ impl App {
     }
 
     pub fn delete_option(&self, name: &str) {
+        if self.read_only() {
+            return;
+        }
         if !crate::pagecache::option_is_internal(name) {
             crate::pagecache::content_changed_by(&format!("setting {name} deleted"));
             if self.hooks.has("deleted_option") {

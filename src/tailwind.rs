@@ -549,6 +549,9 @@ fn finish(output: std::process::Output, dir: &Path, input: &Path, out: &Path, be
 /// Rebuild when a source is newer than the output. Cheap to call per request: it looks at
 /// the files at most every few seconds per theme.
 pub fn ensure_built(app: &App, dir: &Path) {
+    if app.read_only() {
+        return; // read-only mode: the theme's CSS as built (nothing is written to the theme)
+    }
     let Some(input) = input(dir) else { return };
     {
         let mut last = LAST_CHECK.lock();

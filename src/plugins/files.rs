@@ -282,6 +282,9 @@ fn exists(app: &App, slug: &str, path: &str) -> bool {
 }
 
 fn delete(app: &App, slug: &str, path: &str) -> Result<bool, String> {
+    if app.read_only() {
+        return Err(crate::db::READ_ONLY_ERROR.into());
+    }
     #[cfg(unix)]
     {
         let p = match place(app, slug, path, false) {
@@ -315,6 +318,9 @@ fn delete(app: &App, slug: &str, path: &str) -> Result<bool, String> {
 }
 
 fn put(app: &App, slug: &str, path: &str, data: &[u8]) -> Result<(), String> {
+    if app.read_only() {
+        return Err(crate::db::READ_ONLY_ERROR.into());
+    }
     let base = dir(app, slug).ok_or("Bad plugin.")?;
     let over = |old: u64| size_of(&base).saturating_sub(old) + data.len() as u64 > quota(app);
     let too_much = || format!("The plugin's files would pass its quota of {}.", crate::util::size_format(quota(app)));

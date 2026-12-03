@@ -579,6 +579,43 @@ To move a whole WordPress site with its users, passwords and settings instead, p
 wizard (or `database_url`) at its MySQL/MariaDB database. Themes: Appearance › Add New Theme
 converts WordPress theme zips.
 
+### Read-only (shadow) mode
+
+Try RustPress on a WordPress site without risk: point it at a copy of the WordPress database, or
+even the live one, and browse the site. RustPress changes nothing in that database or in the
+uploads folder.
+
+```sh
+rp serve --read-only --root /srv/shadow       # or read_only = true in rp-config.toml, or RP_READ_ONLY=1
+```
+
+In `rp-config.toml` set `database_url` to the WordPress database and `table_prefix` to its prefix
+(usually `wp_`); `content_dir` can point at the WordPress `wp-content` folder for its uploads.
+
+- **The database is read-only at the connection:** SQLite is opened read-only, MySQL/MariaDB
+  sessions run `SET SESSION TRANSACTION READ ONLY`, Postgres connections start with
+  `default_transaction_read_only = on`. RustPress also stops every write before it reaches the
+  database; a write that fails just doesn't happen (no crash).
+- **Nothing is set up:** no tables are created or changed at startup. Without RustPress's own
+  tables (redirects, background jobs) those features are off. If the posts, options, users or
+  term tables are missing, it refuses to start and says which one.
+- **What works:** pages, posts, archives, search, feeds, sitemaps, the REST API for reading
+  (GET), and media files. Plugins still run to draw pages; anything they try to save fails.
+- **What doesn't:** signing in (sessions need writes), the admin, comments (the form isn't shown),
+  forms, and every change: other requests (POST, PUT, DELETE…) get "This site is in read-only
+  mode" with status 503 and `Retry-After` (JSON for the REST API). Off as well: scheduled tasks
+  and background jobs, scheduled posts going live, mail, visitor stats and redirect hit counts,
+  update checks, automatic rollback, AI agents and MCP, imports, theme and plugin installs,
+  site-icon and Tailwind builds. Command-line commands that change the site refuse to run.
+- **On disk:** no log files (the log goes to standard error) and nothing in the content folder,
+  except that plugin programs may keep compiled code and temporary files in
+  `rp-content/cache`. The server's `rp.pid` sits in the site folder as usual. A SQLite database in
+  WAL mode needs its `-wal` and `-shm` files to exist or its folder to be writable.
+
+As a second lock, give RustPress a database user that may only read, for example on MySQL:
+`GRANT SELECT ON wordpress.* TO 'rp_shadow'@'localhost';` (Postgres: `GRANT SELECT ON ALL TABLES
+IN SCHEMA public TO rp_shadow;`). Then even a bug can't write.
+
 ### Email
 
 Password resets, comment notices and plugin mail go out in the background. Set up sending under
@@ -854,6 +891,7 @@ PostgreSQL database with different `table_prefix` values.
 | `disallow_file_edit` | `false` | turn off the theme and plugin file editors |
 | `disallow_unfiltered_html` | `false` | nobody may post raw HTML (scripts, iframes, forms), administrators included: everyone's content is filtered like an author's |
 | `safe_mode` | `false` | run without plugins, on the default theme |
+| `read_only` | `false` | read-only (shadow) mode: change nothing in the database or content folder (also `--read-only`, `RP_READ_ONLY=1`) |
 | `plugin_timeout_secs` | `10` | how long a plugin call may take |
 | `php_binary` | found on PATH | PHP program for PHP plugins |
 | `php_options` | `[]` | extra php.ini settings for PHP plugins, e.g. `["opcache.jit=tracing", "opcache.jit_buffer_size=32M"]` |
@@ -891,7 +929,7 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 
 | command | what it does |
 |---------|--------------|
-| `rp serve [--listen ADDR] [--safe-mode]` | run the site |
+| `rp serve [--listen ADDR] [--safe-mode] [--read-only]` | run the site (`--read-only`: change nothing, see Read-only (shadow) mode) |
 | `rp install --url … --title … --user … --password - --email …` | install without the browser (password from standard input or `RP_ADMIN_PASSWORD`) |
 | `rp version` | print the version |
 | `rp update [--check] [--now]` | check for, or install, the latest release, and switch every site to it (`--now`: restart supervisor/systemd sites at once) |

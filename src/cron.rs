@@ -232,6 +232,9 @@ pub fn clear_failures(app: &App) {
 
 /// Run every due event once. Recurring events are rescheduled before they run, like WordPress.
 pub fn run_due(app: &App) -> usize {
+    if app.read_only() {
+        return 0; // read-only mode: no background work (it all writes)
+    }
     app.publish_due_posts();
     crate::mail::process_queue(app);
     let _g = match LOCK.try_lock() {
