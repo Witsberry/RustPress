@@ -86,6 +86,7 @@ server and exports a static demo site to `dist/`.
 | `rp install --url … --title … --user … --password - --email …` | the five-minute install, from the shell |
 | `rp export DIR` | write the public site as static HTML (needs pretty permalinks) |
 | `rp demo DIR` | build a throwaway demo site and export it |
+| `rp bench [--json] [--root DIR]` | benchmark a throwaway site (or a site, read-only): requests per second, latency, memory (HOSTING.md › Benchmarks) |
 | `rp plugin list \| activate \| deactivate \| export \| install FILE.zip \| build DIR` | manage plugins (`build` compiles a Rust plugin to WebAssembly) |
 | `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | manage themes (`build` compiles Tailwind) |
 | `rp backup [FILE]` | every theme and plugin in one zip |
@@ -186,7 +187,9 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
   (paragraph, heading, list, quote, image, code, shortcode, HTML, plus a code editor), media
   library and uploads, comments moderation, categories/tags, users, profile and application
   passwords, themes, plugins, all settings screens, Site Health with a hooks inspector, and
-  pages added by plugins. Interactions run on Alpine.js (bundled, no CDN) talking to
+  pages added by plugins. A calm look that follows the system's dark mode, five colour schemes
+  per user (Users › Profile), right to left, and every screen usable from 320 px wide. Plugin
+  screens use the same design system ([`bundled/sdk/DESIGN.md`](bundled/sdk/DESIGN.md)). Interactions run on Alpine.js (bundled, no CDN) talking to
   `/rp-admin/ajax`: uploads with progress bars and drag and drop, plugin installs with
   progress, activating plugins, moderating comments, trashing posts (with undo), Quick Draft and
   adding categories without reloading. Every screen still works with JavaScript off. Plugins can
@@ -221,8 +224,8 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
 * **Skills** (AI › Skills): instruction packs agents load for a task.
   - Built in: design taste, theme building (option-driven themes, no generic AI look), plugin
     building, plugin AI tools, accessibility, SEO, web performance, copywriting, responsive
-    layout, data access, WordPress migration, secure plugins (with an OWASP Top 10 checklist)
-    and memory safety.
+    layout, data access, APIs for apps, WordPress migration, secure plugins (with an OWASP Top
+    10 checklist), security audits and memory safety.
   - Add your own, or install one from GitHub: paste `npx skills add https://github.com/owner/repo
     --skill name`, `owner/repo` or a SKILL.md address.
   - You review a skill before it's installed. Its reference files stay separate, and agents open
@@ -313,7 +316,8 @@ runs over its Agent Client Protocol with every tool set to ask first: RustPress 
 tools and refuses the rest (shell, files outside an empty private folder, subagents). Its web
 search can't be refused, so with web access off the agent is only told not to use it. Codex CLI
 isn't offered because it always keeps a shell that can read the site's secrets. CLI agents get none of
-the server's environment.
+the server's environment and never the database password. Where the server has bubblewrap,
+Antigravity CLI runs inside it with the site's folder hidden, or the chat is refused with the reason.
 
 Working as a team:
 
@@ -467,9 +471,10 @@ an HTML5 allow-list sanitizer for anything untrusted users post, safe URL handli
 capability checks on every state change, brute-force limits on logins and API passwords,
 security headers (no framing of the admin, nosniff), admin screens kept from plugins' and
 themes' public-page scripts, plugins in an OS sandbox, signed self-updates, a one-time setup key,
-SSRF protection for imports, uploads served with a script-blocking policy, request size and
+SSRF protection for imports, uploads served with a script-blocking policy and never through links
+planted in the uploads or theme folders, request size and
 parsing limits, constant-time secret comparisons and a private `rp-config.toml`. See the
-security checklist in [HOSTING.md](HOSTING.md#11-security-checklist).
+security checklist in [HOSTING.md](HOSTING.md#12-security-checklist), with a hardened systemd service.
 
 AI agents and connected apps never see your secret keys, passwords or tokens: they see that a value is set, never the value. Don't paste secrets into chat; enter them in the settings screens. Details and limits in [SECURITY.md](SECURITY.md#ai-agents-and-mcp).
 

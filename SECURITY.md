@@ -67,7 +67,7 @@ Node.js host) and the steps. We confirm within 3 working days and publish an adv
 | Uploaded files are served with `nosniff` and a CSP without scripts; documents (html, svg, xml) also `sandbox` and no forms | `src/media.rs` |
 | Images: size checked from the header and decoder limits (no decompression bombs) | `src/media.rs`, `src/ai/attachments.rs` |
 | WordPress import: no DTDs or entity expansion (no XXE, no billion laughs); nesting limited to 64 levels | `src/importer.rs` |
-| Static files: decoded once, then `..`, null bytes and hidden folders refused; config, database and code files never served | `src/media.rs` |
+| Static files: decoded once, then `..`, null bytes and hidden folders refused; opened folder by folder from the content root without following links, so a link planted in uploads or a theme serves nothing outside it; config, database and code files never served | `src/media.rs` |
 
 ### Requests RustPress makes for others (SSRF)
 

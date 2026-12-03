@@ -205,8 +205,8 @@ impl QueryTimer {
     }
 }
 
-/// RP_LOG_QUERIES=1 prints every query with its time (to standard error), for finding slow or
-/// repeated queries.
+/// RP_LOG_QUERIES=1 prints the SQL of every query (to standard error, without its time), for
+/// finding repeated queries; the Server-Timing header has the totals.
 fn log_queries() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("RP_LOG_QUERIES").is_some_and(|v| v == "1"))

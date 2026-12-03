@@ -676,7 +676,9 @@ live in `_rp_seo_title`, `_rp_seo_description`, `_rp_seo_noindex` (core-only met
 ## Page cache hooks
 
 `rp_page_cacheable` (filter, bool, path): false keeps a page out of the cache. `rp_page_cache_key`
-(filter, key, path): vary the cache, e.g. append a currency or language the page depends on.
+(filter, key, path): vary the cache, e.g. append a currency or language the page depends on. The key
+is `<scheme>://<host>|<path>?<query>` with the host in lower case (since 0.1.20; it was
+`<host>|<path>?<query>`): append to it, never parse or rebuild it.
 `rp_page_cache_ttl` (filter, seconds, path). `rp_cache_purged` (action, no arguments): cached pages
 just went stale; purge a CDN here. It fires once per request or background run, after the response.
 

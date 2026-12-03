@@ -240,11 +240,11 @@ What breaks if you change it:
 
 - **Self-update**: without `ReadWritePaths=` for the program's folder, `rp update` and
   Dashboard › Updates fail with "read-only file system" (`sudo rp update` from the shell still works).
-- **Plugin and Tailwind sandboxes**: bubblewrap (the Tailwind CLI, building Rust plugins) needs
-  unprivileged user namespaces and an untouched `/proc`. Don't add `RestrictNamespaces=`,
+- **Plugin, Tailwind and agent sandboxes**: bubblewrap (the Tailwind CLI, building Rust plugins,
+  Antigravity CLI chats) needs unprivileged user namespaces and an untouched `/proc`. Don't add `RestrictNamespaces=`,
   `PrivateUsers=`, `ProtectKernelTunables=` or `ProtectKernelLogs=` (the last two cover parts
   of `/proc`, and bubblewrap then can't mount its own: Tailwind runs with only RustPress's
-  check, and plugin builds are refused), and don't remove `AF_NETLINK`. Plugin
+  check, and plugin builds and Antigravity CLI chats are refused), and don't remove `AF_NETLINK`. Plugin
   programs themselves are sandboxed with Landlock and seccomp, which none of these affect.
 - **Uploads**: the media library, plugin and theme installs, backups and the database all live
   in the site folder; without `ReadWritePaths=/srv/mysite` every save fails.
@@ -754,7 +754,9 @@ Only administrators can use agents, and every change they make to the live site 
 approval (**AI › Changes**) and can be rolled back.
 
 What you type, and the site content an agent reads, is sent to the provider you chose. Use a local
-model (Ollama, LM Studio) if nothing may leave the server.
+model (Ollama, LM Studio) if nothing may leave the server. Agents see that a secret key, password or
+token in the settings is set, never its value: enter secrets in the settings screens, never in a
+chat (SECURITY.md › AI agents and MCP has the limits).
 
 ### Logs
 
@@ -788,8 +790,8 @@ rp_page_cache 0` to turn it off). Logged-in users, commenters and protected post
 fresh page. Responses are gzip/brotli-compressed, and HTML and theme CSS are minified safely
 (`rp option set rp_minify 0` to turn that off). Logged in as an administrator, each page carries a
 `Server-Timing` header (database queries, database time, plugin calls and their time, total) that
-the browser shows under DevTools › Network › Timing; `RP_LOG_QUERIES=1` prints every query and
-`RP_LOG_PLUGIN_CALLS=1` every plugin call with its cost.
+the browser shows under DevTools › Network › Timing; `RP_LOG_QUERIES=1` prints the SQL of every
+query (not its time) and `RP_LOG_PLUGIN_CALLS=1` every plugin call with its cost.
 
 **A CDN (Cloudflare).** The page cache makes the server answer in under a millisecond, but a
 visitor far from the server still waits for the trip there and back (often 100–300 ms, more
@@ -868,8 +870,7 @@ None of these are needed for a normal site. Install them only for what you use:
 | plugins written in Python | `python3` |
 | Tailwind themes (the AI theme builder) | nothing: the Tailwind tool is downloaded once and checked. Offline servers: install `tailwindcss` yourself or set `RP_TAILWIND` |
 | agents seeing and testing pages (`browse`, `screenshot_preview`) | optional: Chromium or Google Chrome on the server (`sudo apt install chromium`), or set `RP_CHROME` to its path. AI › Browser shows what was found, tests it and turns it off. Agents browse as visitors: this site's pages only, files from the usual CDNs, nothing sent, no private network addresses. As root (or where Chrome's sandbox can't start) it stays off until you allow running without the sandbox there. Without a browser, previews fall back to the page's HTML/text |
-| AI agents through Claude Code or Antigravity CLI (`agy`) | that program, logged in as the user RustPress runs as. Found in the PATH, `~/.local/bin`, `~/.claude/local`, `~/.npm-global/bin`, nvm, cPanel's `~/nodevenv`, Volta, Bun or pnpm; otherwise set the provider's command to the path `which claude` prints (`~/…` works). The Node.js app adds its own `node` and those folders to the PATH. They run with only RustPress's tools (no shell or file access) and none of the server's environment. Codex CLI is not offered: it always keeps a shell that could read the site's secrets; use the OpenAI provider instead |
-
+| AI agents through Claude Code or Antigravity CLI (`agy`) | that program, logged in as the user RustPress runs as. Found in the PATH, `~/.local/bin`, `~/.claude/local`, `~/.npm-global/bin`, nvm, cPanel's `~/nodevenv`, Volta, Bun or pnpm; otherwise set the provider's command to the path `which claude` prints (`~/…` works). The Node.js app adds its own `node` and those folders to the PATH. They run with only RustPress's tools (no shell or file access), none of the server's environment and never the database password. Antigravity CLI also runs inside bubblewrap (`sudo apt install bubblewrap`; found only in root-owned system folders such as `/usr/bin`): when the sandbox can't be built there, its chats are refused with the reason; without bubblewrap it runs unconfined and AI › Agents warns (SECURITY.md › AI agents). Codex CLI is not offered: it always keeps a shell that could read the site's secrets; use the OpenAI provider instead |
 | building Rust → WebAssembly plugins on the server (AI agents, `rp plugin build`) | Rust for the user RustPress runs as: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh`, then `rustup target add wasm32-unknown-unknown` (about 1 GB), and the bubblewrap sandbox (`sudo apt install bubblewrap`); builds are refused without it |
 
 Running a WebAssembly plugin needs nothing; only building one from Rust source needs Rust. You can
