@@ -1,6 +1,6 @@
 ---
 name: seo
-description: Search optimisation: titles, meta, headings, slugs, links, images, what the core already prints. Load when writing content or building templates.
+description: Search optimisation for content and templates, and what the core already prints.
 ---
 # SEO
 

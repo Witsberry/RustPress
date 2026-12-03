@@ -46,7 +46,9 @@ A WordPress-compatible CMS in one Rust binary: axum 0.8, SQLite (rusqlite, bundl
 ## Agents' prompts and skills
 - Built-in skills are compiled in (`BUILTIN` in `src/ai/skills.rs`). Keep each one short and on one topic; push detail into reference files loaded on demand (`load_skill` with `file`, listed in `BUILTIN_REFS`). Don't repeat what tool descriptions or another skill already say: point to it.
 - Agent presets and their skills: `preset_skills` in `src/ai/mod.rs`.
-- System prompt order (`agent.rs`): hard rules, decision gates, owner memory, owner instructions, method, quality bar, team, skills, date. Keep it lean; it is sent on every call.
+- System prompt order (`agent.rs`): hard rules, decision gates, owner memory, owner instructions, method, quality bar, team, skills, date. Keep it lean; it is sent on every call. `prompt_order_rules_and_size` checks the order, the one secrets rule and a size cap; `RP_PROMPT_DUMP=DIR cargo test prompt_order -- --nocapture` writes each ready-made agent's prompt and prints its size.
+- Skill descriptions go into every prompt: one short line (what the skill covers), no "Load before…".
+- Outside agents get a short copy of the hard rules from `mcp::instructions`: change both together.
 - Tools: agents and MCP share `tools.rs`; a test keeps them in step. Honest risk on each tool (`read` / `draft` / `ask`).
 - Never invent API names in skills or prompts: check the SDK first.
 
@@ -61,6 +63,7 @@ A WordPress-compatible CMS in one Rust binary: axum 0.8, SQLite (rusqlite, bundl
 |---|---|
 | security change or review in core | `security/README.md` |
 | plugin host API, SDKs | `bundled/sdk/PROTOCOL.md` |
+| admin screens, their CSS and tokens | `bundled/sdk/DESIGN.md` |
 | deployment, proxies, shared hosting | `HOSTING.md` |
 | security model as users see it | `SECURITY.md` |
 | what an agent is told | `src/ai/agent.rs` (system prompt), the skill in `bundled/skills/` |

@@ -1,6 +1,6 @@
 ---
 name: web-performance
-description: Page speed: Core Web Vitals budgets, CSS, JS, fonts, images, server cost of hooks. Load for anything on every page.
+description: Anything on every page: speed budgets, CSS, JS, fonts, images, hook cost.
 ---
 # Web performance
 
@@ -10,5 +10,5 @@ description: Page speed: Core Web Vitals budgets, CSS, JS, fonts, images, server
 - Fonts: self-hosted WOFF2, `font-display: swap`, preload only the main text face, subset; prefer variable fonts or the system stack.
 - Images: srcset/sizes, modern formats, `loading="lazy"` except the LCP image (`fetchpriority="high"`), always width/height or `aspect-ratio`.
 - Every-page hooks (`the_content`, `rp_head`, `rp_footer`): no network or heavy queries; object cache with `ttl`; plugins scoped.
-- Page path: sandboxed JS or Rust/WASM (~0.15-0.3 ms per call), not PHP/Python/Node services (~1 ms per call; plugin-builder).
+- Page path: sandboxed JS or WASM plugins, not PHP, Python or Node services (call costs: plugin-builder).
 - Heavy work in `wp_schedule_event`; third-party APIs never block rendering (short timeouts, fail fast).

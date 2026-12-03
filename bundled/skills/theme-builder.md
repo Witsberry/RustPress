@@ -1,10 +1,10 @@
 ---
 name: theme-builder
-description: RustPress theme method: brief, tokens, theme options, links by ID, presentation only, RTL, motion, icons. Load before any theme work.
+description: Theme work: brief, tokens, theme options, links by ID, presentation only, RTL, motion, icons, licence.
 ---
 # Theme builder
 
-Template syntax, hierarchy, context variables and SEO output: rustpress_docs `themes`. Also load design-taste, accessibility and responsive-layout.
+Template syntax, hierarchy, context variables and SEO output: rustpress_docs `themes`.
 
 ## Order of work (no skipped steps)
 1. **Brief**: after reading site_overview, content and Settings, one ask_owner (with the identity questions; recommended options) on purpose and goals, audience, tone (2–3 adjectives), brand colours and fonts, sites they like and dislike, logo and icon (Settings › General; offer to make them), pages and sections, calls to action, languages; for search and AI assistants: the organization or person behind it, profiles elsewhere, a one-sentence summary. Put those in Settings › SEO (feeds JSON-LD and llms.txt). One-screen spec (goal, audience, pages, sections, options, acceptance criteria), owner-confirmed.
@@ -32,6 +32,7 @@ Whatever must survive a theme switch (content, features) is a plugin's job.
 - **Reusable:** no site-specific copy, addresses or IDs in templates; a child theme changes only what it contains.
 
 ## theme-options.json
+Themes add no admin screens: the core draws these options in the admin design system (rustpress_docs `design`, for plugins). The theme's front end uses its own tokens, never the admin's `--rp-` ones.
 `{"sections":[{"id","title","description","fields":[{"id","type","label","help","default"}]}]}`
 - Types: text, textarea, richtext, url, number, color, toggle (`text` = checkbox label), select (`options` {value: label}), image, file (any media item), page / post (one item; `post_type` for other types), link, repeater (`fields`, `item` = singular name).
 - Templates read `options.<id>`: image → `{url, alt, width, height, srcset, sizes, thumbnail, medium, medium_large, large}`; file → `{id, url, title, mime}`; page/post → `{id, url, title}`; colours/numbers also as CSS variables `--opt-<id>` (tie tokens to them: `--color-accent: var(--opt-accent, <fallback>)`).
@@ -40,7 +41,7 @@ Whatever must survive a theme switch (content, features) is a plugin's job.
 **Own pages, posts, categories, media: never typed addresses.** Use a `link` option (page, post, category, media file, home, or "Custom address" for other sites), a `page`/`post` option, or `nav`; they store the target, so slug, permalink or media moves follow. `options.cta` → `{text, url, new_tab, target, title, broken}` (`text` falls back to the page title; `broken` when the target was deleted or unpublished: hide the link). Never hard-code `/about/`, `/shop/` or `/rp-content/uploads/…` in templates or defaults; a link default leaves the target empty.
 
 ## Performance
-- time_request after install: home, a post, an archive, heavy pages; under 200 ms uncached, else fix the cost (query per item, huge menus, option lookups in a loop).
+- Uncached pages over 200 ms (time_request: home, a post, an archive, heavy pages): usual causes are a query per item, huge menus, option lookups in a loop.
 - JS only when a feature needs it: small, `defer`, progressive enhancement. No service workers (the core's app mode does that) and never frame or fetch admin screens.
 - Images: `srcset`/`sizes` from the context, width/height always, `loading="lazy"` except the first large image (`fetchpriority="high"`).
 - One small compiled stylesheet (no unused component libraries).
@@ -71,7 +72,7 @@ Always: `prefers-reduced-motion: reduce` turns motion off (content still appears
 - Share image 1200×630, site icon 512×512, hero illustration: SVG from the tokens, saved with make_image (png, webp or cleaned svg); site icon and logo set in Settings › General if the owner agrees.
 
 ## Deliver
-- Licence as the owner chose (any, proprietary included, under RustPress's plugin and theme exception). A theme copied or ported from a GPL theme stays GPL; fonts, icons and libraries must allow the licence. Reusable themes ship a `LICENSE` file and credit third-party assets.
+- Licence as the owner chose (any, proprietary included, under RustPress's plugin and theme exception). A theme copied or ported from a GPL theme stays GPL; fonts, icons and libraries must allow the licence; never copy RustPress core source. Reusable themes ship a `LICENSE` file and credit third-party assets.
 - AGENTS.md lists every option and the template that uses it.
 - preview_theme the home page, a post, a page, search and 404.
 - In browse, really look (spacing, hierarchy, overflow, contrast, broken images), open the mobile menu, run a search (steps), fix every console or request error. No browser on the server: screenshot_preview falls back to text.

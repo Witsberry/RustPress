@@ -1,6 +1,6 @@
 ---
 name: ai-tools
-description: Plugin AI tools: register, name, risk and approval; what to do when a call is refused or waits. Load before adding or first calling one.
+description: Plugin AI tools: registering, naming, risk; what to do when a call is refused or waits.
 ---
 # AI tools from plugins
 

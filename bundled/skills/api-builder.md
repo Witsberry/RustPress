@@ -1,6 +1,6 @@
 ---
 name: api-builder
-description: REST APIs for mobile and outside apps: app sign-in, routes, ownership, errors, rate limits, testing. Load before building an API.
+description: REST APIs for apps: app sign-in, routes, ownership, errors, rate limits, tests.
 ---
 # API builder
 Security rules (permissions, validation, nonces): secure-plugins. Storage, caching, transactions: data-access. This adds what apps need.

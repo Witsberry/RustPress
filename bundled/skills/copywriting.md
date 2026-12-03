@@ -1,6 +1,6 @@
 ---
 name: copywriting
-description: Clear, human writing for pages, posts, buttons and microcopy in the site's voice. Load when writing or editing visitor-facing text.
+description: Visitor-facing text in the site's voice: pages, posts, buttons, microcopy.
 ---
 # Copywriting
 

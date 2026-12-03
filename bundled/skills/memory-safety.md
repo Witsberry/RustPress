@@ -1,6 +1,6 @@
 ---
 name: memory-safety
-description: Leak rules per language (PHP, Node, browser, Python, Rust) and the leak review. Load before writing or reviewing plugin or theme code.
+description: Leak rules per language and the leak review, for plugin and theme code.
 ---
 # Memory safety
 

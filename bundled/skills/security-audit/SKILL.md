@@ -1,6 +1,6 @@
 ---
 name: security-audit
-description: Find real, exploitable weaknesses in a theme or plugin: threat model, then only the attack classes its code touches (one file each), proven with tools. Load before a security review.
+description: Security review of a theme or plugin: threat model, then only the attack classes its code touches, proven.
 ---
 # Security audit
 Target: a workspace project, an installed theme or plugin (active or not: list_installed_files, read_installed_file), or an uploaded zip (list_imports, read_import_file). Read only: never activate or run third-party code to test it.

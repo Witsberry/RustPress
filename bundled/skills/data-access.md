@@ -1,6 +1,6 @@
 ---
 name: data-access
-description: Storage, portable fast queries, no per-item calls, transactions, timing, no leaks. Load before code that reads or stores data.
+description: Code that stores or reads data: storage, portable queries, no per-item calls, transactions, timing, leaks.
 ---
 # Data access
 
