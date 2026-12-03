@@ -9,6 +9,11 @@ use crate::util;
 use serde_json::{json, Map, Value};
 
 pub fn posts_route(app: &App, r: &RestReq, post_type: &str, seg: &[&str], id: Option<i64>) -> Result {
+    // A type that isn't public (shown in the admin only) is listed only to people who can edit posts.
+    let public = app.post_type(post_type).is_some_and(|t| t.public || t.name == "attachment");
+    if !public && matches!(r.method.as_str(), "GET" | "HEAD") && !app.current_user_can("edit_posts") {
+        return Err(err(if current_user_id() > 0 { 403 } else { 401 }, "rest_cannot_read", "Sorry, you are not allowed to list these items."));
+    }
     match (r.method.as_str(), seg.len(), seg.get(4).copied()) {
         ("GET" | "HEAD", 3, _) => list_posts(app, r, post_type),
         ("POST", 3, _) if post_type == "attachment" => upload_media(app, r),
@@ -48,10 +53,19 @@ pub fn terms_route(app: &App, r: &RestReq, taxonomy: &str, seg: &[&str], id: Opt
 }
 
 fn can_read(app: &App, p: &Post) -> bool {
+    can_read_at(app, p, 0)
+}
+
+fn can_read_at(app: &App, p: &Post, depth: u8) -> bool {
+    // Types that aren't public (a plugin's orders, entries, coupons) only for people who edit them.
+    if !app.post_type(&p.post_type).is_some_and(|t| t.public || t.name == "attachment" || t.name == "revision") && !app.current_user_can_for("edit_post", p.id) {
+        return false;
+    }
     match p.status.as_str() {
         "publish" => true,
-        // Attachments and revisions are as visible as what they belong to (unattached media is public).
-        "inherit" => if p.parent == 0 { crate::media::unattached_public(app, p) } else { app.get_post(p.parent).map(|pp| can_read(app, &pp)).unwrap_or(false) },
+        // Attachments and revisions are as visible as what they belong to (unattached media is
+        // public). A few levels at most: a parent loop must not recurse forever.
+        "inherit" => if p.parent == 0 { crate::media::unattached_public(app, p) } else { depth < 4 && app.get_post(p.parent).is_some_and(|pp| can_read_at(app, &pp, depth + 1)) },
         "private" => app.current_user_can_for("read_post", p.id),
         _ => app.current_user_can_for("edit_post", p.id),
     }
@@ -278,6 +292,13 @@ fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result
     if let Some(np) = parent.filter(|np| post_type == "attachment" && *np > 0 && Some(*np) != existing.as_ref().map(|e| e.parent)) {
         if !app.current_user_can_for("edit_post", np) {
             return Err(forbidden("Sorry, you are not allowed to attach files to this post."));
+        }
+    }
+    // A featured image must be an image the caller may see (not a private post's, not hidden agent media).
+    if let Some(fm) = r.i("featured_media").filter(|f| *f > 0) {
+        let ok = app.get_post(fm).is_some_and(|m| m.post_type == "attachment" && (can_read(app, &m) || app.current_user_can_for("edit_post", fm)));
+        if !ok {
+            return Err(err(400, "rest_invalid_featured_media", "Invalid featured media ID."));
         }
     }
     let offset = app.gmt_offset();

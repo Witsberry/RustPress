@@ -252,7 +252,13 @@ fn register(app: &App, req: &Req) -> Resp {
     }
     let mut error = String::new();
     let (login, email) = (req.post.str("user_login"), req.post.str("user_email"));
-    if req.is_post() {
+    if req.is_post() && !same_site_post(app, req) {
+        error = "<strong>Error:</strong> Please submit the form from this site.".into();
+    } else if req.is_post() && crate::throttle::blocked("register", &req.remote, "").is_some() {
+        error = "<strong>Error:</strong> Too many sign-ups from your network. Try again later.".into();
+    } else if req.is_post() {
+        // Sign-ups are counted per network, so nobody can create accounts in bulk.
+        crate::throttle::failed("register", &req.remote, "");
         let pass = req.post.str("user_pass");
         // registration_errors: plugins may refuse a sign-up (captcha, domains, invitations…).
         let plugin_errors: Vec<String> = if app.hooks.has("registration_errors") {
@@ -265,8 +271,10 @@ fn register(app: &App, req: &Req) -> Resp {
         } else if let Some(e) = plugin_errors.first() {
             error = format!("<strong>Error:</strong> {}", util::esc_html(e));
         } else {
+            // Never administrator by sign-up, whatever default_role says.
             let role = app.opt("default_role");
-            match app.insert_user(&login, &email, &pass, if role.is_empty() { "subscriber" } else { &role }, "") {
+            let role = if role.is_empty() || role == "administrator" { "subscriber".to_string() } else { role };
+            match app.insert_user(&login, &email, &pass, &role, "") {
                 Ok(_) => return Resp::redirect(&app.site_url("/rp-login?checkemail=registered")),
                 Err(e) => error = format!("<strong>Error:</strong> {e}"),
             }

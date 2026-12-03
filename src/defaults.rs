@@ -218,11 +218,12 @@ pub fn register_core(app: &App) {
 fn gallery_shortcode(app: &App, a: &[Value]) -> Value {
     let atts = crate::shortcodes::atts(&[("ids", ""), ("columns", "3"), ("size", "medium")], &a[0]);
     let cols: usize = atts["columns"].as_str().unwrap_or("3").parse().unwrap_or(3).clamp(1, 9);
-    let ids: Vec<i64> = atts["ids"].as_str().unwrap_or("").split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let ids: Vec<i64> = atts["ids"].as_str().unwrap_or("").split(',').filter_map(|x| x.trim().parse().ok()).take(200).collect();
     let items: String = ids
         .iter()
         .filter_map(|id| app.get_post(*id))
-        .filter(|p| p.mime_type.starts_with("image/"))
+        // Only images the reader may see: not those of private or draft posts, or hidden agent media.
+        .filter(|p| p.post_type == "attachment" && p.mime_type.starts_with("image/") && (crate::frontend::visible(app, p) || app.current_user_can_for("edit_post", p.id)))
         .map(|p| {
             let alt = app.post_meta(p.id, "_wp_attachment_image_alt");
             let cap = if p.excerpt.is_empty() { String::new() } else { format!("<figcaption>{}</figcaption>", esc_html(&p.excerpt)) };

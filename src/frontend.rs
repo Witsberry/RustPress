@@ -129,7 +129,7 @@ fn resolve_core(app: &App, req: &Req) -> Resolved {
     if let Some(n) = g.get("name").filter(|v| !v.is_empty()) {
         let pt = g.get("post_type").filter(|t| app.post_type(t).is_some()).unwrap_or("post").to_string();
         let (found, _) = app.query_posts(&crate::posts::PostQuery { post_type: vec![pt], name: Some(n.to_string()), per_page: 1, ..Default::default() });
-        return Resolved { view: found.into_iter().next().map(View::Single).unwrap_or(View::NotFound), paged, feed };
+        return Resolved { view: found.into_iter().next().filter(|p| visible(app, p) || can_preview(p)).map(View::Single).unwrap_or(View::NotFound), paged, feed };
     }
     // A plugin type's or taxonomy's own query variable, as in WordPress: ?product=slug (a
     // hierarchical type: parent/child), ?product_cat=slug, ?attribute=brand/dior (the last part).
@@ -143,7 +143,9 @@ fn resolve_core(app: &App, req: &Req) -> Resolved {
         return Resolved { view: app.get_term_by("slug", t, "post_tag").map(View::Term).unwrap_or(View::NotFound), paged, feed };
     }
     if g.has("author") {
-        return Resolved { view: app.get_user(g.i64("author")).map(View::Author).unwrap_or(View::NotFound), paged, feed };
+        // Only authors with published posts (as the REST API): ?author=N must not list every account.
+        let u = app.get_user(g.i64("author")).filter(|u| app.user_post_count(u.id) > 0 || app.current_user_can("list_users"));
+        return Resolved { view: u.map(View::Author).unwrap_or(View::NotFound), paged, feed };
     }
     if let Some(m) = g.get("m") {
         let y = m.get(0..4).and_then(|x| x.parse().ok()).unwrap_or(0);
@@ -152,7 +154,7 @@ fn resolve_core(app: &App, req: &Req) -> Resolved {
         return Resolved { view: View::Date(y, mo, d), paged, feed };
     }
     if let Some(pt) = g.get("post_type") {
-        if app.post_type(pt).is_some() {
+        if app.post_type(pt).is_some_and(|t| t.public) {
             return Resolved { view: View::TypeArchive(pt.to_string()), paged, feed };
         }
     }
@@ -199,7 +201,8 @@ fn resolve_core(app: &App, req: &Req) -> Resolved {
         return Resolved { view: app.get_term_by("slug", &segs[1], "post_tag").map(View::Term).unwrap_or(View::NotFound), paged, feed };
     }
     if segs[0] == "author" && segs.len() == 2 {
-        return Resolved { view: app.get_user_by("slug", &segs[1]).map(View::Author).unwrap_or(View::NotFound), paged, feed };
+        let u = app.get_user_by("slug", &segs[1]).filter(|u| app.user_post_count(u.id) > 0 || app.current_user_can("list_users"));
+        return Resolved { view: u.map(View::Author).unwrap_or(View::NotFound), paged, feed };
     }
     if segs[0] == "search" && segs.len() == 2 {
         return Resolved { view: View::Search(segs[1].clone()), paged, feed };
@@ -313,6 +316,10 @@ pub fn visible(app: &App, p: &Post) -> bool {
 }
 
 fn visible_at(app: &App, p: &Post, depth: u8) -> bool {
+    // A type that isn't public has no public pages (as WordPress's publicly_queryable).
+    if !app.post_type(&p.post_type).is_some_and(|t| t.public || t.name == "attachment") {
+        return false;
+    }
     match p.status.as_str() {
         "publish" => p.post_type != "revision",
         "private" => app.current_user_can_for("read_post", p.id),
