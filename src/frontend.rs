@@ -1255,6 +1255,32 @@ mod tests {
     }
 
     #[test]
+    fn hidden_types_loops_authors_and_comment_limits() {
+        let app = crate::testsite::site("fe-wpsurface");
+        crate::app::set_current_user(0);
+        // A plugin type that isn't public: no public page, archive or REST list for visitors.
+        let pt: crate::app::PostType = serde_json::from_value(serde_json::json!({"name": "zz_order", "label": "Orders", "public": false, "rest_base": "zz_order"})).unwrap();
+        app.registry.write().post_types.push(pt);
+        let order = app.save_post(PostInput { post_type: Some("zz_order".into()), title: Some("Order 1".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        assert_eq!(get(&app, &format!("/?p={order}"), "").status, 404);
+        assert!(!visible(&app, &app.get_post(order).unwrap()));
+        // An attachment can't be its own parent (reading it recursed until the process crashed).
+        let m = app.save_post(PostInput { post_type: Some("attachment".into()), title: Some("m".into()), status: Some("inherit".into()), mime_type: Some("image/png".into()), ..Default::default() }).unwrap();
+        assert!(app.save_post(PostInput { id: m, parent: Some(m), ..Default::default() }).is_err());
+        // Author pages only for people with published posts.
+        let quiet = crate::testsite::user(&app, "quiet", "subscriber");
+        assert_eq!(get(&app, &format!("/?author={quiet}"), "").status, 404);
+        // Comments: a reply's parent must be on the same post; a flood is refused.
+        let a = app.save_post(PostInput { title: Some("A".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        let b = app.save_post(PostInput { title: Some("B".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        let c = |post: i64, parent: i64, text: &str, ip: &str| app.submit_comment(crate::comments::NewComment { post_id: post, author: "V".into(), email: "v@example.com".into(), content: text.into(), parent, ip: ip.into(), ..Default::default() });
+        let first = c(a, 0, "hello", "203.0.113.50").unwrap();
+        assert!(c(b, first, "reply elsewhere", "203.0.113.51").is_err());
+        let flood: Vec<bool> = (0..8).map(|i| c(a, 0, &format!("spam {i}"), "203.0.113.52").is_ok()).collect();
+        assert!(flood.iter().filter(|ok| **ok).count() <= 5, "{flood:?}");
+    }
+
+    #[test]
     fn held_comments_only_for_the_browser_that_sent_them() {
         let app = crate::testsite::site("fe-held");
         crate::app::set_current_user(0);

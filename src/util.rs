@@ -749,6 +749,11 @@ mod admin_page_tests {
         let h = super::kses_admin_page(r#"<form method="post" action="https://evil.test/"><input name="a" onfocus="x()"><button formaction="//evil">Go</button></form><script>steal()</script><img src=x onerror=alert(1)>"#);
         assert!(h.contains("<form method=\"post\">") && h.contains("<input name=\"a\">") && !h.contains("script") && !h.contains("onerror") && !h.contains("evil"), "{h}");
         assert!(super::kses_admin_page(r#"<form action="?page=x"></form>"#).contains("action=\"?page=x\""));
+        for bad in [" //evil.test/x", "\t//evil.test/x", "/\\evil.test/", "/\\/evil.test"] {
+            let h = super::kses_admin_page(&format!("<form action=\"{bad}\"></form>"));
+            assert!(!h.contains("evil"), "{bad:?}: {h}");
+        }
+        assert_eq!(super::script_safe("a</SCRIPT>b<!--c"), "a<\\/SCRIPT>b<\\!--c");
     }
 }
 

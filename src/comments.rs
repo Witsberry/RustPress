@@ -63,6 +63,7 @@ pub struct CommentQuery {
     pub public_only: bool,
 }
 
+#[derive(Default)]
 pub struct NewComment {
     pub post_id: i64,
     pub author: String,

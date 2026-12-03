@@ -1,6 +1,31 @@
 # Findings ledger
 One line per fixed finding: date · boundary or class · what · fix commit · regression test. Newest first. Check these still hold when touching the area.
 
+- 2026-12 · 04 · plugin file ops checked a path then reopened it (symlink swap: read rp-config.toml, write anywhere); opcache chmod followed links · 64fe93a · handle-relative O_NOFOLLOW opens; tests `links_in_plugin_files_are_refused`, `private_dir_refuses_links`
+- 2026-12 · 04 · wp_dashboard_setup output printed raw without the admin permission · 64fe93a · in `admin_output_hook`; test `sensitive_hooks_need_permissions`
+- 2026-12 · 04 · register_meta let a plugin read/write any post meta key and evict another's registration · 64fe93a · only own-named keys free, first registration kept; test `plugin_claims_stay_within_its_own_names`
+- 2026-12 · 04 · option and post hooks gave every plugin all option values (other plugins' secrets) and whole posts with passwords; batch filters skipped hook permissions · 64fe93a · `options`/`content:read` required, secrets never sent, passwords blanked unless full; test `sensitive_hooks_need_permissions`
+- 2026-12 · 06 · a plugin whose slug extends another's owned its names · 64fe93a · such installs refused (except a same-package add-on); test `a_longer_slug_owns_its_names`
+- 2026-12 · 04 · plugin programs could setsid/setpgid and outlive deactivation · 64fe93a · seccomp refuses both; test `no_new_session_or_group`
+- 2026-12 · 04 · routes in another plugin's REST namespace or a catch-all public address · 64fe93a · refused; test `rest_namespaces_belong_to_their_plugin`
+- 2026-12 · 04 · uploads with a plugin token skipped the never list (php, html, js) · 64fe93a · `never_type` enforced; test `plugin_claims_stay_within_its_own_names`
+- 2026-12 · 06 · updates could empty or extend a plugin's network hosts or leave wasm unseen (also for active-listed plugins that failed to load) · 64fe93a · `widened_manifest`; test `widened_manifest_counts_network_and_runtime`
+- 2026-12 · access · non-public plugin post types (orders, entries, coupons) readable by visitors through REST and `?p=`/`?post_type=`/`?name=` · this commit · public types only, REST lists for editors
+- 2026-12 · abuse-dos · a self-parented attachment made REST `can_read` recurse until the process crashed · 9af0b2b, this commit · `parent_loops` refuses loops (REST, importer), `can_read` capped at 4 levels
+- 2026-12 · access · `[gallery ids=]` and `featured_media` showed images of private posts and hidden agent media · this commit · only images the reader may see
+- 2026-12 · disclosure · `?author=N` and `/author/slug` listed every account · this commit · authors with published posts only
+- 2026-12 · auth · registration had no limit or same-site check; default_role administrator applied · this commit · same-site, per-network limit, never administrator
+- 2026-12 · access · post caps: contributors edited, deleted or untrashed scheduled and trashed-published posts; a date change published a scheduled post · c3a4fbf · `future` and `_wp_trash_meta_status` map to published caps; test `contributor_scheduled_and_trashed_published_posts`
+- 2026-12 · disclosure · media of drafts and private posts public on the front end; media re-parented to any post · c3a4fbf · parent visibility, edit_post on a new parent; test `media_of_unpublished_posts_hidden`
+- 2026-12 · disclosure · held comments readable by anyone using the victim's email · c3a4fbf · signed cookie of this browser's comment ids; test `held_comments_only_for_the_browser_that_sent_them`
+- 2026-12 · auth · login racing logout or a password change could bring back a destroyed session · c3a4fbf · per-user session lock; test `sessions_changed_together_are_not_lost_or_resurrected`
+- 2026-12 · csrf · Origin `null` fell back to the Referer · c3a4fbf · token required; test `null_origin_is_cross_site`
+- 2026-12 · 09 · `rp serve` believed X-Forwarded-Proto/Host from any peer · c3a4fbf · dropped unless a trusted proxy; test `forwarding_headers_only_from_trusted_proxies`
+- 2026-12 · correctness · a non-ASCII Location replaced the response with "200 bad response" · c3a4fbf · `encode_location`; tests `redirect_location_is_encoded`, `bad_header_does_not_lose_the_response`
+- 2026-12 · xss · templates not named .html/.htm/.xml rendered unescaped (`parts/x.twig` printing a comment author) · 9af0b2b · auto-escape for every template except css/js/json
+- 2026-12 · xss · plugin admin forms could post off-site (` //evil`, `/\evil`); plugin site link and theme colour values unescaped; edited comments skipped kses; editor media JSON and inline scripts escaped only `</` in one case · 9af0b2b
+- 2026-12 · ai-agents · log text (visitor-controlled) prefilled as the owner's words vouched for addresses · 9af0b2b · addresses defused, text quoted as the log's
+- 2026-12 · abuse · comments: no flood limit, parent unchecked (deep chains), moderation/disallowed words and link limit never applied, earlier approval by email alone; avatar colour an unsalted email hash; imported authors made Authors · 9af0b2b
 - 2026-12 · abuse-dos · search split every word into 3 LIKE clauses without limit (300 words = 5.8 s per anonymous search) · 8525b4f · words deduplicated, 200 chars, more than 9 words searched as one phrase; test `long_searches_stay_bounded`
 - 2026-12 · abuse-dos · unclosed shortcodes and `[[` escapes rescanned the rest of the text (quadratic: 43 s for 180 KB) · 8525b4f · positions found once, at most 1000 shortcodes per text; test `unclosed_shortcodes_are_linear`
 - 2026-12 · abuse-dos · anonymous REST users list and author sitemap ran one query per registered user · 8525b4f · `published_authors` (one paged EXISTS query), sitemap paged; test `anonymous_users_list_is_published_authors_paged_and_huge_pages_dont_overflow`
