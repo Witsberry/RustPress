@@ -1,3 +1,7 @@
+## What's new in 0.1.20
+
+**Faster cached pages.** The page cache keeps a gzip and a brotli copy of each text page of 1 KB or more, made once when the page is stored, so a cached page is no longer compressed again for every visitor. Visitors get the copy their browser asks for (`Accept-Encoding`, with q-values), with `Vary: Accept-Encoding`. The copies count toward the 64 MB limit. When many visitors ask for the same page while it isn't cached yet, it is rendered once and the others wait for it (up to 10 seconds); a page that can't be shared, or a render that fails, lets each of them render their own.
+
 ## What's new in 0.1.19
 
 **New license: AGPL-3.0-only with a plugin and theme exception.** RustPress itself, and changed versions of it offered over a network, stay open under the GNU AGPL v3. Plugins and themes that use RustPress's plugin protocol, hooks, REST/MCP, templates and SDKs may use any license, including proprietary (see `LICENSE-EXCEPTION.md`). A commercial license from Witsberry is available for modifying RustPress and offering it as a service without publishing the changes. Earlier releases remain available under GPL-2.0-or-later.

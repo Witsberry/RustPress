@@ -757,9 +757,20 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
     // Plugins' host calls get their own port and threads: a page waiting on a plugin can't use
     // up the threads the plugin needs to call back (set first, so it is the address plugins get).
     start_local_host_api(app.clone());
+    let router = router(app.clone());
+    #[cfg(unix)]
+    if let Some(path) = listen.strip_prefix("unix:") {
+        return serve_unix(app, router, std::path::Path::new(path)).await;
+    }
+    serve_router(app, router, listen, explicit).await
+}
+
+/// The site's routes and layers.
+fn router(app: AppRef) -> axum::Router {
     // gzip/brotli for clients that accept it (HTML, CSS, JS, JSON, SVG…; not already-compressed
-    // images or archives).
-    let router = axum::Router::new()
+    // images or archives). Responses that already carry Content-Encoding (cached pages, which
+    // keep their own gzip and brotli copies) are sent as they are.
+    axum::Router::new()
         .route("/rp-ws/app/{key}", axum::routing::get(ws_route))
         .route("/rp-ws/client.js", axum::routing::get(rt_client))
         .route("/rp-ws/apps/{id}/events", axum::routing::post(rt_publish_route))
@@ -767,7 +778,7 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
         // anything else is the site as usual.
         .route("/apps/{id}/events", axum::routing::post(rt_publish_root))
         .fallback(handler)
-        .with_state(app.clone())
+        .with_state(app)
         .layer(axum::middleware::from_fn(proxy_gate))
         // Not partial responses (their byte ranges are of the file as stored), video or audio.
         .layer(tower_http::compression::CompressionLayer::new().compress_when({
@@ -776,11 +787,10 @@ pub async fn serve(app: AppRef, listen: &str, explicit: bool) -> std::io::Result
                 .and(tower_http::compression::predicate::NotForContentType::const_new("video/"))
                 .and(tower_http::compression::predicate::NotForContentType::const_new("audio/"))
                 .and(|status: axum::http::StatusCode, _: axum::http::Version, _: &axum::http::HeaderMap, _: &axum::http::Extensions| status != axum::http::StatusCode::PARTIAL_CONTENT)
-        }));
-    #[cfg(unix)]
-    if let Some(path) = listen.strip_prefix("unix:") {
-        return serve_unix(app, router, std::path::Path::new(path)).await;
-    }
+        }))
+}
+
+async fn serve_router(app: AppRef, router: axum::Router, listen: &str, explicit: bool) -> std::io::Result<()> {
     let handed_over = inherited_listener();
     let resumed = handed_over.is_some();
     let listener = match handed_over {
@@ -955,5 +965,124 @@ mod header_tests {
         assert_eq!(a.status(), 404);
         assert!(a.headers().get("x-bad").is_none());
         assert_eq!(a.headers().get("location").unwrap(), "/%E6%97%A5%E6%9C%AC");
+    }
+}
+
+/// Through the whole server (routes, layers, compression) over a real socket.
+#[cfg(test)]
+pub(crate) mod e2e {
+    use std::io::{Read, Write};
+
+    /// The site served on a free local port, on its own runtime (keep the runtime while testing).
+    pub(crate) fn start(app: crate::app::AppRef) -> (std::net::SocketAddr, tokio::runtime::Runtime) {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = super::router(app);
+        rt.spawn(async move { axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await });
+        (addr, rt)
+    }
+
+    /// One request (HTTP/1.1, connection closed after): status line, headers (lowercase names),
+    /// body as sent (chunked transfer undone, content encoding kept).
+    pub(crate) fn request(addr: std::net::SocketAddr, method: &str, path: &str, headers: &[(&str, &str)]) -> (String, Vec<(String, String)>, Vec<u8>) {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        let mut out = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+        for (k, v) in headers {
+            out.push_str(&format!("{k}: {v}\r\n"));
+        }
+        out.push_str("\r\n");
+        s.write_all(out.as_bytes()).unwrap();
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).unwrap();
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&raw[..split]).to_string();
+        let mut lines = head.split("\r\n");
+        let status = lines.next().unwrap().to_string();
+        let hs: Vec<(String, String)> = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
+        let mut body = raw[split + 4..].to_vec();
+        if hs.iter().any(|(k, v)| k == "transfer-encoding" && v.contains("chunked")) {
+            let (mut plain, mut rest) = (Vec::new(), &body[..]);
+            while let Some(eol) = rest.windows(2).position(|w| w == b"\r\n") {
+                let n = usize::from_str_radix(String::from_utf8_lossy(&rest[..eol]).split(';').next().unwrap().trim(), 16).unwrap();
+                if n == 0 {
+                    break;
+                }
+                plain.extend_from_slice(&rest[eol + 2..eol + 2 + n]);
+                rest = &rest[eol + 4 + n..];
+            }
+            body = plain;
+        }
+        (status, hs, body)
+    }
+
+    pub(crate) fn all<'a>(hs: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+        hs.iter().filter(|(k, _)| k == name).map(|(_, v)| v.as_str()).collect()
+    }
+
+    /// Cached pages go out in the encoding the visitor takes, compressed once (the compression
+    /// layer leaves them alone), with Vary, and HEAD gives the size the GET sends.
+    #[test]
+    fn cached_pages_are_compressed_once() {
+        let app = crate::testsite::site("e2e-encoding");
+        let (addr, _rt) = start(app);
+        let send = |method: &str, enc: &str| request(addr, method, "/", &[("Host", "encoding.test"), ("Accept-Encoding", enc)]);
+        let hit = |method: &str, enc: &str| {
+            // Asked again until it comes from the cache (other tests may empty it meanwhile).
+            (0..50).map(|_| send(method, enc)).find(|r| all(&r.1, "x-cache") == ["HIT"]).expect("served from the cache")
+        };
+        let text = |enc: &str, body: &[u8]| {
+            let mut out = Vec::new();
+            match enc {
+                "br" => brotli::Decompressor::new(body, 4096).read_to_end(&mut out).unwrap(),
+                "gzip" => flate2::read::GzDecoder::new(body).read_to_end(&mut out).unwrap(),
+                _ => {
+                    out = body.to_vec();
+                    0
+                }
+            };
+            String::from_utf8(out).unwrap().to_ascii_lowercase()
+        };
+        let mut br_len = 0;
+        for enc in ["br", "gzip"] {
+            let (status, hs, body) = hit("GET", enc);
+            assert!(status.contains(" 200"), "{status}");
+            assert_eq!(all(&hs, "content-encoding"), [enc]);
+            assert!(all(&hs, "vary").iter().any(|v| v.to_ascii_lowercase().contains("accept-encoding")));
+            assert_eq!(all(&hs, "content-length"), [body.len().to_string().as_str()]);
+            assert!(text(enc, &body).contains("<html"), "decoded once");
+            if enc == "br" {
+                br_len = body.len();
+            }
+        }
+        let (_, hs, body) = hit("GET", "br;q=0, gzip;q=0");
+        assert!(all(&hs, "content-encoding").is_empty());
+        assert!(text("", &body).contains("<html"));
+        let (_, hs, body) = hit("HEAD", "br");
+        assert!(body.is_empty());
+        assert_eq!(all(&hs, "content-encoding"), ["br"]);
+        assert_eq!(all(&hs, "content-length"), [br_len.to_string().as_str()]);
+    }
+
+    mod pagecache {
+        /// Hit latency through the whole server: `cargo test pagecache::bench -- --ignored --nocapture`.
+        #[test]
+        #[ignore]
+        fn bench_e2e() {
+            let app = crate::testsite::site("pagecache-bench-e2e");
+            let (addr, _rt) = super::start(app);
+            for enc in ["br", "gzip", "identity"] {
+                let h = [("Host", "bench-e2e.local"), ("Accept-Encoding", enc)];
+                let (_, hs, body) = super::request(addr, "GET", "/", &h);
+                let mut times = Vec::new();
+                for _ in 0..2000 {
+                    let t = std::time::Instant::now();
+                    std::hint::black_box(super::request(addr, "GET", "/", &h));
+                    times.push(t.elapsed().as_micros() as u64);
+                }
+                times.sort();
+                println!("BENCH e2e accept={enc} sent={}B encoding={:?} x-cache={:?} p50={}us p99={}us", body.len(), super::all(&hs, "content-encoding"), super::all(&hs, "x-cache"), times[times.len() / 2], times[times.len() * 99 / 100]);
+            }
+        }
     }
 }

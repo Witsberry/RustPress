@@ -636,7 +636,8 @@ programs while compiling. Without the sandbox, nothing is built.
   one-time setup key.
 * **Self-updates** (Dashboard › Updates, `rp update`): signed, verified, without downtime.
 * **Speed:** a full-page cache for logged-out visitors (emptied the moment content, comments,
-  users or public settings change; off with option `rp_page_cache` = 0; `X-Cache` header),
+  users or public settings change; off with option `rp_page_cache` = 0; `X-Cache` header; pages
+  kept with ready gzip and brotli copies; one render when many visitors ask for the same page),
   templates compiled once and reused, gzip/brotli compression, safe HTML and CSS minification
   (option `rp_minify` = 0 turns it off; JavaScript is left as it is), per-request caching of posts,
   users, terms and meta (lists load theirs together; plugin processes' calls share the page's),

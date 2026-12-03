@@ -40,6 +40,7 @@ toml = "0.8"
 hex = "0.4"
 libc = "0.2"
 flate2 = "1"
+brotli = "9"
 tar = { version = "0.4", default-features = false }
 ring = "0.17"
 ammonia = "4"
