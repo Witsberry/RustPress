@@ -1,6 +1,8 @@
 # Findings ledger
 One line per fixed finding: date · boundary or class · what · fix commit · regression test. Newest first. Check these still hold when touching the area.
 
+- 2026-12 · 06 · (unreleased) signed packages skipped `__MACOSX…` by prefix on unpack and signature from different roots: an unsigned `__MACOSXevil.php` became the entry of a "signed" update · this commit · one component-based `archive::junk`; signed downgrades refused; test `signatures_cover_every_unpacked_file_and_refuse_downgrades`
+- 2026-12 · 04 · (unreleased) a security plugin that failed to load had no hooks registered, so its checks were skipped and auto-off could turn it off · this commit · `rp_plugin_guards` kept at registration, strict filters refuse while a guard is down; test `a_security_plugin_that_fails_to_load_still_refuses`
 - 2026-12 · auth · a plugin erroring or timing out on `authenticate` (form and app sign-in), `user_has_cap`, `rest_authentication_errors`, `registration_errors` or `wp_handle_upload_prefilter` was skipped (fail open: no second factor, capability kept) · this commit · `apply_filters_strict`, refused; test `security_hooks_fail_closed`
 - 2026-12 · 06 · a zip holding the same file twice installed whichever copy came last · this commit · refused; test `signed_packages_pin_their_key`
 - 2026-12 · abuse-dos · block parsing quadratic: an unclosed `<!-- wp:x {` before each block kept the regex scanning to the end (400 KB post: 5 s per parse) (found by property tests) · this commit · attributes can't contain `-->`; tests `unclosed_attributes_are_linear`, `proptests::blocks_are_linear`

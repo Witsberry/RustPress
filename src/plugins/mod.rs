@@ -564,6 +564,7 @@ impl PluginManager {
                 let loaded = Arc::new(Loaded { token: host_token(app, &slug), info, runtime });
                 self.active.write().insert(slug.clone(), loaded);
                 register(app, &slug, d);
+                health::remember_guards(app, &slug);
                 self.errors.write().remove(&slug);
                 return Ok(());
             }
@@ -586,6 +587,7 @@ impl PluginManager {
             write_describe_cache(app, &slug, stamp, &raw);
         }
         register(app, &slug, d);
+        health::remember_guards(app, &slug);
         self.errors.write().remove(&slug);
         Ok(())
     }
@@ -802,6 +804,7 @@ impl PluginManager {
         let mut list = active_slugs(app);
         list.retain(|s| s != slug);
         app.update_option_json("active_plugins", &json!(list));
+        health::forget_guards(app, slug);
         hooks::do_action(app, "deactivated_plugin", &[json!(slug)]);
         crate::cgi::bump_state(app);
     }

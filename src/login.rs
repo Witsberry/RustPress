@@ -168,7 +168,7 @@ fn login(app: &App, req: &Req) -> Resp {
         // authenticate: plugins may add a second factor or a policy once the password is right.
         // They get the other form fields (a code from login_form), never the password.
         let result = result.and_then(|user| {
-            if !app.hooks.has("authenticate") {
+            if !crate::hooks::checks(app, "authenticate") {
                 return Ok(user);
             }
             // A plugin that fails here (an error, a time-out, not running) refuses the sign-in:
@@ -264,7 +264,7 @@ fn register(app: &App, req: &Req) -> Resp {
         crate::throttle::failed("register", &req.remote, "");
         let pass = req.post.str("user_pass");
         // registration_errors: plugins may refuse a sign-up (captcha, domains, invitations…).
-        let plugin_errors: Vec<String> = if app.hooks.has("registration_errors") {
+        let plugin_errors: Vec<String> = if crate::hooks::checks(app, "registration_errors") {
             // A captcha or policy plugin that fails refuses the sign-up.
             match hooks::apply_filters_strict(app, "registration_errors", json!([]), &[json!(login), json!(email), form_fields(req, &["user_pass"])]) {
                 Ok(v) => v.as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect()).unwrap_or_default(),

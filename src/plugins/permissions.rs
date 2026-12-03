@@ -173,7 +173,7 @@ const PUBLIC_OPTIONS: &[&str] = &["blogname", "blogdescription", "home", "siteur
 /// Options no plugin can touch, whatever it declares: AI providers and keys, and mail (a plugin
 /// could otherwise redirect password-reset mail).
 pub fn secret_option(name: &str) -> bool {
-    name.starts_with("rp_ai") || name == "rp_realtime_apps" || name == "rp_mail" || name == "rp_mail_queue" || name == "rp_headless" || name == "rp_cdn" || name == "rp_plugin_signers" || name == super::sandbox::UNSANDBOXED_OPTION
+    name.starts_with("rp_ai") || name == "rp_realtime_apps" || name == "rp_mail" || name == "rp_mail_queue" || name == "rp_headless" || name == "rp_cdn" || name == "rp_plugin_signers" || name == super::health::GUARDS_OPTION || name == super::sandbox::UNSANDBOXED_OPTION
 }
 
 /// Options that control who can do what or what code runs: changing them needs "site".

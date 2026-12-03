@@ -4,6 +4,12 @@
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+/// Files every unpack leaves out: macOS archive litter. A whole path component, never a prefix,
+/// so `__MACOSXevil.php` is kept (and signed); the plugin signature skips exactly the same paths.
+pub fn junk(rel: &std::path::Path) -> bool {
+    rel.components().any(|c| c.as_os_str() == "__MACOSX") || rel.file_name().is_some_and(|n| n == ".DS_Store")
+}
+
 pub const MAX_FILES: usize = 20_000;
 pub const MAX_UNPACKED: u64 = 512 << 20;
 
@@ -88,7 +94,7 @@ pub fn unpack(data: &[u8], dest: &Path) -> Result<(PathBuf, Option<String>), Str
             return Err(format!("The archive contains an unsafe path: {}", f.name().unwrap_or_default()));
         };
         let name = rel.to_string_lossy().to_string();
-        if name.starts_with("__MACOSX") || name.ends_with(".DS_Store") {
+        if junk(std::path::Path::new(&name)) {
             continue;
         }
         let mut comps = rel.components();

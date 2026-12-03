@@ -23,6 +23,78 @@ use std::sync::LazyLock;
 /// Breaker trips: `{slug: {hook: {"error", "at", "until", "trips"}}}`.
 pub const NOTICES_OPTION: &str = "rp_plugin_notices";
 /// Plugins turned off after failing to start: `{slug: {"reason", "error", "at"}}`.
+/// Active plugins' security hooks, kept when they register: { slug: [hook…] }. A plugin that is
+/// active but didn't load (start or describe failed, bad update, missing interpreter) has no
+/// hooks registered, so without this list its checks would silently disappear.
+pub const GUARDS_OPTION: &str = "rp_plugin_guards";
+
+/// The parsed guard list, re-read only when the stored value changes (checked on every
+/// security-hook call, such as each capability check).
+static GUARDS: LazyLock<Mutex<(String, std::sync::Arc<Vec<(String, Vec<String>)>>)>> = LazyLock::new(|| Mutex::new((String::new(), Default::default())));
+
+/// After a plugin registered its hooks: remember its security hooks (writes only on a change).
+pub fn remember_guards(app: &App, slug: &str) {
+    let mut hooks: Vec<String> = app.hooks.hooks_of(slug).into_iter().filter(|h| crate::hooks::security_hook(h)).collect();
+    hooks.sort();
+    hooks.dedup();
+    let mut all = app.opt_json(GUARDS_OPTION);
+    if !all.is_object() {
+        all = json!({});
+    }
+    let now = json!(hooks);
+    if all.get(slug) == Some(&now) || (hooks.is_empty() && all.get(slug).is_none()) {
+        return;
+    }
+    let map = all.as_object_mut().unwrap();
+    if hooks.is_empty() {
+        map.remove(slug);
+    } else {
+        map.insert(slug.to_string(), now);
+    }
+    app.update_option_json(GUARDS_OPTION, &all);
+}
+
+/// The plugin was turned off or removed on purpose: its checks go with it.
+pub fn forget_guards(app: &App, slug: &str) {
+    let mut all = app.opt_json(GUARDS_OPTION);
+    if let Some(m) = all.as_object_mut() {
+        if m.remove(slug).is_some() {
+            app.update_option_json(GUARDS_OPTION, &all);
+        }
+    }
+}
+
+fn stored_guards(app: &App) -> std::sync::Arc<Vec<(String, Vec<String>)>> {
+    let raw = app.opt(GUARDS_OPTION);
+    if raw.is_empty() || raw == "a:0:{}" {
+        return Default::default();
+    }
+    let mut g = GUARDS.lock();
+    if g.0 != raw {
+        // Stored serialized like other array options; parsed only when it changed.
+        let parsed = app.opt_json(GUARDS_OPTION).as_object().cloned().unwrap_or_default();
+        g.1 = std::sync::Arc::new(parsed.into_iter().map(|(s, v)| (s, v.as_array().map(|a| a.iter().filter_map(|h| h.as_str().map(String::from)).collect()).unwrap_or_default())).collect());
+        g.0 = raw;
+    }
+    g.1.clone()
+}
+
+/// An active plugin that guards `hook` but isn't running (so its check would be skipped).
+/// Safe mode runs without plugins on purpose (recovery), so nothing is missing there.
+pub fn missing_guard(app: &App, hook: &str) -> Option<String> {
+    let guards = stored_guards(app);
+    if guards.is_empty() || crate::safe_mode::active() {
+        return None;
+    }
+    // Usually every guard is running: a map lookup each, no option parsing.
+    let down: Vec<&String> = guards.iter().filter(|(s, hs)| hs.iter().any(|h| h == hook) && !app.plugins.is_active(s)).map(|(s, _)| s).collect();
+    if down.is_empty() {
+        return None;
+    }
+    let active = super::active_slugs(app);
+    down.into_iter().find(|s| active.contains(s)).cloned()
+}
+
 pub const AUTO_OFF_OPTION: &str = "rp_plugin_auto_off";
 
 /// Start failures within this window...
@@ -190,7 +262,7 @@ pub fn start_failed_in_call(slug: &str, error: &str) {
 
 /// Whether a plugin listens on a hook that decides who gets in or what they may do.
 pub fn guards_security(app: &App, slug: &str) -> bool {
-    app.hooks.hooks_of(slug).iter().any(|h| crate::hooks::security_hook(h))
+    app.hooks.hooks_of(slug).iter().any(|h| crate::hooks::security_hook(h)) || stored_guards(app).iter().any(|(s, hs)| s == slug && !hs.is_empty())
 }
 
 /// Keep why a plugin was turned off (one write, at deactivation).

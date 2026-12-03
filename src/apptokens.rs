@@ -223,7 +223,7 @@ pub fn rest(app: &App, method: &str, rest_of_route: &str, params: &serde_json::M
             // here too; plugins get the other fields (a code), never the password.
             // Err(None): wrong sign-in; Err(Some(message)): a plugin refused it.
             let result = app.authenticate(login, &p("password")).map_err(|_| None).and_then(|user| {
-                if !app.hooks.has("authenticate") {
+                if !crate::hooks::checks(app, "authenticate") {
                     return Ok(user);
                 }
                 let fields: serde_json::Map<String, Value> = params.iter().filter(|(k, _)| k.as_str() != "password").map(|(k, v)| (k.clone(), v.clone())).collect();

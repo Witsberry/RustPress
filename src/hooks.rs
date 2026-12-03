@@ -155,6 +155,12 @@ pub fn security_hook(hook: &str) -> bool {
     )
 }
 
+/// Whether a security hook has anything to check: a listener, or an active plugin guarding it
+/// that isn't running (then the strict filter refuses). Use instead of `has` for these hooks.
+pub fn checks(app: &App, hook: &str) -> bool {
+    app.hooks.has(hook) || crate::plugins::health::missing_guard(app, hook).is_some()
+}
+
 /// What a visitor is told when a security check failed (the details are in the site log).
 pub const SECURITY_CHECK_FAILED: &str = "A security check of this site didn't answer, so this was refused. Try again in a minute; if it keeps happening, tell the site's owner.";
 
@@ -162,6 +168,11 @@ pub const SECURITY_CHECK_FAILED: &str = "A security check of this site didn't an
 /// For `security_hook`s, so a broken, stopped or overloaded security plugin refuses instead of
 /// being skipped.
 pub fn apply_filters_strict(app: &App, hook: &str, value: Value, extra: &[Value]) -> Result<Value, (String, String)> {
+    // An active plugin that checks this but didn't load: refuse rather than skip its check.
+    if let Some(slug) = crate::plugins::health::missing_guard(app, hook) {
+        app.log(&format!("plugin {slug} checks {hook} but isn't running: refused"));
+        return Err((slug, "the plugin isn't running".into()));
+    }
     filters_inner(app, hook, value, extra, None, true).map_err(|(slug, e, _)| {
         app.log(&format!("plugin {slug} failed on {hook}, a security check: refused ({e})"));
         (slug, e)

@@ -30,7 +30,7 @@ pub fn upload(app: &App, filename: &str, data: &[u8], title: Option<&str>, paren
     let by_plugin = crate::app::ctx().plugin.is_some();
     let unfiltered = app.user_can(current_user_id(), "unfiltered_upload", None) || by_plugin;
     // wp_handle_upload_prefilter: plugins may refuse an upload ({"error": "…"}) or rename it.
-    let (_original, stem, ext) = if app.hooks.has("wp_handle_upload_prefilter") {
+    let (_original, stem, ext) = if crate::hooks::checks(app, "wp_handle_upload_prefilter") {
         // A scanning or policy plugin that fails refuses the upload.
         let v = hooks::apply_filters_strict(app, "wp_handle_upload_prefilter", json!({"name": original, "size": data.len(), "type": mime_guess::from_ext(&ext).first_or_octet_stream().to_string()}), &[]).map_err(|_| hooks::SECURITY_CHECK_FAILED.to_string())?;
         if let Some(e) = v["error"].as_str().filter(|e| !e.is_empty()) {

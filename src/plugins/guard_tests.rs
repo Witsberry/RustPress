@@ -252,3 +252,62 @@ fn signed_packages_pin_their_key() {
     assert!(!app.cfg.plugins_dir().join("zz-twice").exists());
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_security_plugin_that_fails_to_load_still_refuses() {
+    let (app, root) = site("unloaded");
+    let app: &App = &app;
+    let dir = app.cfg.plugins_dir().join("zz-2fa");
+    write(&dir, &[
+        ("plugin.json", r#"{"name": "ZZ 2FA", "runtime": "js", "entry": "plugin.js", "permissions": ["full"]}"#),
+        ("plugin.js", "const wp = require('rustpress')();\nwp.addFilter('authenticate', (u) => u);\nwp.run();"),
+    ]);
+    app.plugins.activate(app, "zz-2fa").unwrap();
+    assert!(form_login(app, "10.2.0.1").0, "loaded and passing: sign-in works");
+    // A bad update: the plugin no longer loads, so its hooks are gone.
+    write(&dir, &[("plugin.js", "this is not javascript (")]);
+    assert!(app.plugins.reload(app, "zz-2fa").is_err());
+    assert!(!app.plugins.is_active("zz-2fa") && crate::plugins::active_slugs(app).contains(&"zz-2fa".to_string()));
+    assert!(!form_login(app, "10.2.0.2").0, "its check must not silently disappear");
+    // Failing to start again and again never turns it off.
+    for _ in 0..crate::plugins::health::START_FAILURES + 1 {
+        crate::plugins::health::start_failed(app, "zz-2fa", "the plugin service exited early (exit status: 1)");
+    }
+    assert!(crate::plugins::active_slugs(app).contains(&"zz-2fa".to_string()));
+    // Turned off on purpose (CLI, safe mode): its checks go with it.
+    app.plugins.deactivate(app, "zz-2fa");
+    assert!(form_login(app, "10.2.0.3").0);
+    app.plugins.stop_all();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn signatures_cover_every_unpacked_file_and_refuse_downgrades() {
+    use crate::plugins::signing;
+    let (app, root) = site("sigjunk");
+    let app: &App = &app;
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let key = work.join("k.pem");
+    signing::keygen(&key).unwrap();
+    let k = signing::load_key(&key).unwrap();
+    let src = work.join("zz-junk");
+    write(&src, &[("plugin.json", r#"{"name": "ZZ Junk", "runtime": "none", "version": "2.0.0"}"#)]);
+    signing::sign_dir(&k, &src).unwrap();
+    app.plugins.install_upload(app, "zz-junk.zip", &zip_of("zz-junk", &src), false).unwrap();
+    // A file whose name only starts like macOS litter is unpacked, so it must be signed.
+    write(&src, &[("__MACOSXevil.php", "<?php\n/* Plugin Name: Evil */")]);
+    let e = app.plugins.install_upload(app, "zz-junk.zip", &zip_of("zz-junk", &src), true).unwrap_err();
+    assert!(e.contains("__MACOSXevil.php"), "{e}");
+    assert!(!app.cfg.plugins_dir().join("zz-junk/__MACOSXevil.php").exists());
+    std::fs::remove_file(src.join("__MACOSXevil.php")).unwrap();
+    // Real litter (a __MACOSX folder, .DS_Store) is left out on both sides.
+    write(&src, &[("__MACOSX/._plugin.json", "x"), (".DS_Store", "x")]);
+    assert!(app.plugins.install_upload(app, "zz-junk.zip", &zip_of("zz-junk", &src), true).is_ok());
+    // An older version, even signed by the same key: refused.
+    write(&src, &[("plugin.json", r#"{"name": "ZZ Junk", "runtime": "none", "version": "1.0.0"}"#)]);
+    signing::sign_dir(&k, &src).unwrap();
+    let e = app.plugins.install_upload(app, "zz-junk.zip", &zip_of("zz-junk", &src), true).unwrap_err();
+    assert!(e.contains("older"), "{e}");
+    let _ = std::fs::remove_dir_all(root);
+}

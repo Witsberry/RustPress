@@ -280,7 +280,7 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
     set_ctx(c);
     // rest_authentication_errors: plugins may refuse API requests (a string is the reason). They
     // can deny, never grant: core and plugin permission checks still apply to whatever passes.
-    if app.hooks.has("rest_authentication_errors") {
+    if crate::hooks::checks(app, "rest_authentication_errors") {
         // A plugin that fails here refuses the request (503: try again), never lets it through.
         let v = match crate::hooks::apply_filters_strict(app, "rest_authentication_errors", Value::Null, &[json!({"route": route, "method": req.method, "user": crate::app::current_user_id()})]) {
             Ok(v) => v,

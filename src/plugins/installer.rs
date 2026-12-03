@@ -147,6 +147,9 @@ impl PluginManager {
                 let key = super::signing::verify_dir(dir).map_err(|e| format!("“{slug}”: {e}"))?;
                 let existed = plugins_dir.join(slug).exists();
                 super::signing::check_update(app, slug, existed, key.as_deref()).map_err(|e| format!("{e} Nothing was installed."))?;
+                if existed {
+                    super::signing::check_downgrade(app, slug, dir, &plugins_dir.join(slug)).map_err(|e| format!("{e} Nothing was installed."))?;
+                }
                 keys.insert(slug.clone(), (key, existed));
             }
             // Active plugins are updated in place: their code stops for the swap and loads again
@@ -280,6 +283,9 @@ impl PluginManager {
             let key = super::signing::verify_dir(&root)?;
             let existed = target.exists() || plugins_dir.join(format!("{slug}.php")).exists();
             super::signing::check_update(app, &slug, existed, key.as_deref())?;
+            if target.exists() {
+                super::signing::check_downgrade(app, &slug, &root, &target)?;
+            }
             let signer = key.as_deref().map(super::signing::fingerprint);
             let mut replaced = false;
             if target.exists() && same_files(&root, &target) {
@@ -336,7 +342,7 @@ pub(crate) fn unpack_zip(data: &[u8], dest: &Path) -> Result<(std::collections::
             return Err(format!("The archive contains an unsafe path: {}", f.name().unwrap_or_default()));
         };
         let name = rel.to_string_lossy().to_string();
-        if name.starts_with("__MACOSX") || name.ends_with(".DS_Store") {
+        if crate::archive::junk(&rel) {
             continue;
         }
         let mut comps = rel.components();

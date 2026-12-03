@@ -34,7 +34,7 @@ fn b64() -> base64::engine::GeneralPurpose {
 
 /// Files an install leaves out (archive.rs and installer.rs skip them while unpacking).
 fn skipped(rel: &str) -> bool {
-    rel.starts_with("__MACOSX") || rel.ends_with(".DS_Store")
+    crate::archive::junk(Path::new(rel))
 }
 
 /// Every file of a plugin folder but its signature: (path, sha-256 hex), sorted by path. Links,
@@ -200,6 +200,20 @@ pub fn check_update(app: &App, slug: &str, installed: bool, new_key: Option<&str
             fingerprint(&p)
         )),
     }
+}
+
+/// A signed plugin isn't replaced by an older version, even one its publisher signed: an old
+/// release may have the hole a newer one fixed. Removing the plugin first still allows it.
+pub fn check_downgrade(app: &App, slug: &str, new_dir: &Path, old_dir: &Path) -> Result<(), String> {
+    if pinned(app, slug).is_none() {
+        return Ok(());
+    }
+    let version = |d: &Path| super::read_manifest(d).map(|m| m.version).unwrap_or_default();
+    let (new, old) = (version(new_dir), version(old_dir));
+    if !new.is_empty() && !old.is_empty() && crate::update::is_newer(&old, &new) {
+        return Err(format!("“{slug}” {old} is installed and this is the older {new}. Signed plugins aren't downgraded by an update (an older version may have a fixed security hole); remove the plugin first if you really want {new}."));
+    }
+    Ok(())
 }
 
 /// After an install: pin the key it was signed with. An unsigned fresh install forgets a key
