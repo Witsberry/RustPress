@@ -646,16 +646,36 @@ pub fn add_post_data(app: &App, cards: &mut [Value], where_: &str) {
     }
 }
 
+/// Months with published posts, newest first (at most 24), and how many each has: the sidebar's
+/// and the Archives block's list. Counting them groups every published post, so the answer is
+/// kept until content changes (the page cache's generation), per site, and at most a minute
+/// (read-only mode: another program may be writing the database).
+pub fn monthly_archives(app: &App) -> Vec<(String, i64)> {
+    type Kept = std::collections::HashMap<String, (i64, std::time::Instant, Vec<(String, i64)>)>;
+    static KEPT: std::sync::LazyLock<parking_lot::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
+    let site = format!("{}|{}", app.db.description, app.db.prefix);
+    // Read before the query: a change while it runs leaves the answer under the old generation.
+    let generation = crate::cache::page_generation();
+    if let Some((g, at, months)) = KEPT.lock().get(&site) {
+        if *g == generation && at.elapsed() < std::time::Duration::from_secs(60) {
+            return months.clone();
+        }
+    }
+    let months: Vec<(String, i64)> = app
+        .db
+        .rows("SELECT substr(post_date,1,7) AS m, COUNT(*) FROM {posts} WHERE post_type='post' AND post_status='publish' GROUP BY substr(post_date,1,7) ORDER BY m DESC LIMIT 24", &[])
+        .iter()
+        .map(|r| (r.str(0), r.i64(1)))
+        .collect();
+    KEPT.lock().insert(site, (generation, std::time::Instant::now(), months.clone()));
+    months
+}
+
 fn sidebar(app: &App) -> Value {
     let (recent, _) = app.query_posts(&PostQuery { per_page: 5, light: true, ..Default::default() });
     let (cats, _) = app.get_terms("category", &TermQuery { hide_empty: true, ..Default::default() });
     let (comments, _) = app.query_comments(&CommentQuery { status: "approve".into(), limit: 5, public_only: true, ..Default::default() });
-    let months: Vec<(String, i64)> = app
-        .db
-        .rows("SELECT substr(post_date,1,7) AS m, COUNT(*) FROM {posts} WHERE post_type='post' AND post_status='publish' GROUP BY substr(post_date,1,7) ORDER BY m DESC LIMIT 12", &[])
-        .iter()
-        .map(|r| (r.str(0), r.i64(1)))
-        .collect();
+    let months: Vec<(String, i64)> = monthly_archives(app).into_iter().take(12).collect();
     let pretty = !app.opt("permalink_structure").is_empty();
     json!({
         "recent_posts": recent.iter().map(|p| json!({"title": app.the_title(p), "url": app.permalink(p)})).collect::<Vec<_>>(),
@@ -1247,6 +1267,31 @@ mod tests {
             h.insert("cookie".to_string(), cookie.to_string());
         }
         handle(app, &Req::new("GET", path, h, Vec::new(), "198.51.100.7"))
+    }
+
+    /// The kept monthly list follows every change: a new post, a trashed one, a new date.
+    #[test]
+    fn monthly_archives_follow_changes() {
+        let app = crate::testsite::site("fe-months");
+        crate::app::set_current_user(1);
+        let post = |date: &str| app.save_post(PostInput { title: Some("M".into()), status: Some("publish".into()), date: Some(date.into()), ..Default::default() }).unwrap();
+        let a = post("2021-03-04 10:00:00");
+        post("2021-03-20 10:00:00");
+        let month = |m: &str| monthly_archives(&app).into_iter().find(|(k, _)| k == m).map(|(_, n)| n);
+        assert_eq!(month("2021-03"), Some(2));
+        assert_eq!(monthly_archives(&app), monthly_archives(&app), "kept between calls");
+        let b = post("2019-07-01 10:00:00");
+        assert_eq!(month("2019-07"), Some(1), "a new post shows at once");
+        app.trash_post(a);
+        assert_eq!(month("2021-03"), Some(1), "a trashed post is gone at once");
+        app.save_post(PostInput { id: b, date: Some("2018-01-01 10:00:00".into()), ..Default::default() }).unwrap();
+        assert_eq!((month("2019-07"), month("2018-01")), (None, Some(1)), "a new date moves it");
+        // The sidebar and the Archives block use the same list.
+        assert!(text_of(&get(&app, "/", "")).contains("March 2021"));
+    }
+
+    fn text_of(r: &Resp) -> String {
+        String::from_utf8_lossy(&r.body).to_string()
     }
 
     #[test]

@@ -269,12 +269,7 @@ fn latest_posts_block(app: &App, a: &[Value]) -> Value {
 /// core/archives: monthly archive links.
 fn archives_block(app: &App, a: &[Value]) -> Value {
     let show_counts = a[0].get("showPostCounts").and_then(|v| v.as_bool()).unwrap_or(false);
-    let months: Vec<(String, i64)> = app
-        .db
-        .rows("SELECT substr(post_date,1,7) AS m, COUNT(*) FROM {posts} WHERE post_type='post' AND post_status='publish' GROUP BY substr(post_date,1,7) ORDER BY m DESC LIMIT 24", &[])
-        .iter()
-        .map(|r| (r.str(0), r.i64(1)))
-        .collect();
+    let months = crate::frontend::monthly_archives(app);
     let pretty = !app.opt("permalink_structure").is_empty();
     let items: String = months
         .iter()
