@@ -71,6 +71,7 @@ Always: `prefers-reduced-motion: reduce` turns motion off (content still appears
 - Share image 1200×630, site icon 512×512, hero illustration: SVG from the tokens, saved with make_image (png, webp or cleaned svg); site icon and logo set in Settings › General if the owner agrees.
 
 ## Deliver
+- Licence as the owner chose (any, proprietary included, under RustPress's plugin and theme exception). A theme copied or ported from a GPL theme stays GPL; fonts, icons and libraries must allow the licence. Reusable themes ship a `LICENSE` file and credit third-party assets.
 - AGENTS.md lists every option and the template that uses it.
 - preview_theme the home page, a post, a page, search and 404.
 - In browse, really look (spacing, hierarchy, overflow, contrast, broken images), open the mobile menu, run a search (steps), fix every console or request error. No browser on the server: screenshot_preview falls back to text.

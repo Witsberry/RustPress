@@ -53,6 +53,7 @@ Every option, query, cache or REST call is a round trip: count them on the busie
 - **Live updates** (chat, boards, orders, progress): `realtime_status` shows how; no polling or outside service while it works.
 - **Lifecycle:** tables and defaults on activation; scheduled tasks removed on deactivation; readme lists what it stores (removable in Tools › Database).
 - **Files** ~300 lines, one concern: `plugin.js` wires hooks, work in `lib/` (`require('./lib/orders.js')` works in the sandbox; PHP `require_once __DIR__ . '/inc/…'`, Python packages, Rust modules). Files load once (no speed cost); small files are cheap to find (list_files map, search_files) and change (edit_file), a 50 KB one isn't.
+- **Licence** (owner's choice at the identity gate): any, proprietary included; RustPress's plugin and theme exception covers its protocol, hooks, SDKs and starters. Ported or copied GPL code stays GPL; every library you bundle must allow the plugin's licence (no GPL code in a proprietary plugin); never copy RustPress core source. Reusable plugins ship a `LICENSE` file and list third-party licences in the readme.
 - **AGENTS.md** maps every code file (role, exports, requires) and lists settings, addresses, tables, hooks, AI tools; update with each change.
 
 ## A package, not a monolith

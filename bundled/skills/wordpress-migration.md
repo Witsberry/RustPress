@@ -4,7 +4,7 @@ description: Mapping WordPress themes, plugins and concepts to RustPress. Load w
 ---
 # WordPress → RustPress
 
-Before building, tell the owner what can't be carried over.
+Before building, tell the owner what can't be carried over, and that a converted or ported WordPress theme or plugin keeps its own licence (usually GPL): it can't become proprietary.
 
 ## Themes
 - Start with convert_import, then fix what CONVERSION.md lists. Block themes (theme.json, `templates/*.html` with `<!-- wp:` markup) convert fully: styles, templates, parts, patterns. Classic (PHP) themes keep their CSS and assets on starter templates; rebuild the templates in MiniJinja:
