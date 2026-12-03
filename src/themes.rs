@@ -134,9 +134,29 @@ pub fn preview_project(app: &App) -> Option<String> {
     Some(c)
 }
 
+/// A preview of a proposed install is named `@<change id>`: it shows the copy frozen when the
+/// change was proposed (exactly what approving installs), not the workspace, which an agent may
+/// still be editing.
+pub fn pending_change(key: &str) -> Option<&str> {
+    key.strip_prefix('@').filter(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// The folder a preview key's files live in, relative to the content folder.
+pub fn preview_rel(key: &str) -> Option<String> {
+    match pending_change(key) {
+        Some(id) => Some(format!("ai/changes/{id}.payload")),
+        None if key.starts_with('@') => None,
+        None => Some(format!("ai-workspace/{key}")),
+    }
+}
+
 fn preview_theme(app: &App) -> Option<ThemeInfo> {
     let p = preview_project(app)?;
-    let dir = crate::ai::workspace::project_dir(app, &p).ok()?;
+    let dir = match pending_change(&p) {
+        Some(id) => Some(crate::ai::changes::payload_dir(app, id)).filter(|d| d.is_dir())?,
+        None if p.starts_with('@') => return None,
+        None => crate::ai::workspace::project_dir(app, &p).ok()?,
+    };
     read_theme(dir, p)
 }
 

@@ -383,7 +383,8 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     let via_signature = rel.starts_with("ai-preview/");
     let (rel, workspace) = match rel.strip_prefix("ai-preview/").and_then(|r| crate::themes::preview_path(app, r)) {
         Some(p) => {
-            signed = format!("ai-workspace/{p}");
+            let (key, file) = p.split_once('/').unwrap_or((p.as_str(), ""));
+            signed = format!("{}/{file}", crate::themes::preview_rel(key)?);
             (signed.as_str(), true)
         }
         // A previewed child theme's relative links (`@import "../parent/style.css"`, its fonts)

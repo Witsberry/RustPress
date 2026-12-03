@@ -781,7 +781,8 @@ pub fn changes_screen(s: &Screen) -> Resp {
     let mut body = format!("<h1>AI changes</h1><p>Everything agents asked to change on the live site. Approving keeps a snapshot; roll back any time. <a href=\"{}\">Back to chat</a></p><div id=\"rp-chg-msg\" role=\"status\" aria-live=\"polite\">{msg}</div>", esc_attr(&s.url("ai")));
     if let Some(c) = changes::get(app, &view) {
         let preview = if c["kind"] == "install" && c["project_kind"] == "theme" {
-            format!(" <a class=\"button\" target=\"_blank\" href=\"{}\">Preview theme</a>", esc_attr(&s.url(&format!("ai/preview?project={}&_wpnonce={}", c["args"]["project"].as_str().unwrap_or(""), s.nonce("rp-ai-preview")))))
+            // The frozen copy this approval installs, not the workspace.
+            format!(" <a class=\"button\" target=\"_blank\" href=\"{}\">Preview theme</a>", esc_attr(&s.url(&format!("ai/preview?project=@{}&_wpnonce={}", c["id"].as_str().unwrap_or(""), s.nonce("rp-ai-preview")))))
         } else {
             String::new()
         };
@@ -905,7 +906,12 @@ pub fn preview(s: &Screen) -> Resp {
         );
         return page(s, "Preview", "ai", &body);
     }
-    match workspace::project_dir(app, &project) {
+    let dir = match crate::themes::pending_change(&project) {
+        Some(id) => changes::get(app, id).filter(|c| c["status"] == "pending" && c["kind"] == "install" && c["project_kind"] == "theme").map(|_| changes::payload_dir(app, id)).ok_or_else(|| "no such change".to_string()),
+        None if project.starts_with('@') => Err("no such change".into()),
+        None => workspace::project_dir(app, &project),
+    };
+    match dir {
         Ok(d) if d.is_dir() && workspace::project_kind(&d) == "theme" => Resp::redirect(&app.home_url("/")).cookie(&format!("{}={}; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax{secure}", crate::themes::PREVIEW_COOKIE, project)),
         _ => crate::login::die(app, "Preview", "<p>No such theme in the AI workspace.</p>", 404),
     }

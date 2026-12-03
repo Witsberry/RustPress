@@ -127,6 +127,17 @@ fn languages(app: &App) {
     assert_eq!(r.body, b".p{color:blue}".to_vec());
     assert!(r.headers.iter().any(|(k, v)| k == "Access-Control-Allow-Origin" && v == "*"));
     assert!(crate::media::serve_static(app, &format!("/rp-content/ai-preview/{tok}/wsparent/../../database.sqlite")).is_none());
+    // Previewing a proposed install shows its frozen copy, not the workspace an agent may still edit.
+    let frozen = crate::ai::changes::payload_dir(app, "cfrozen1");
+    std::fs::create_dir_all(&frozen).unwrap();
+    std::fs::write(frozen.join("style.css"), ".frozen{}").unwrap();
+    let tok = crate::themes::preview_token(app, "@cfrozen1", 0);
+    let r = crate::media::serve_static(app, &format!("/rp-content/ai-preview/{tok}/@cfrozen1/style.css")).expect("frozen preview file");
+    assert_eq!(r.body, b".frozen{}".to_vec());
+    let bad = crate::themes::preview_token(app, "@../x", 0);
+    assert!(crate::media::serve_static(app, &format!("/rp-content/ai-preview/{bad}/@../x/style.css")).is_none());
+    assert_eq!(crate::themes::pending_change("@c1/../x"), None);
+    let _ = std::fs::remove_dir_all(&frozen);
     // The agents' browser previews a workspace theme as a visitor with a signed, expiring cookie.
     let c = crate::ai::browser::preview_cookie(app, "wsprev", 600);
     assert_eq!(crate::ai::browser::verify_preview_cookie(app, &c).as_deref(), Some("wsprev"));

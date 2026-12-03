@@ -445,7 +445,7 @@ fn preview_banner(app: &App, html: String) -> String {
     let Some(p) = crate::themes::preview_project(app) else { return html };
     let bar = format!(
         "<div style=\"position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:100000;background:#1d2327;color:#fff;font:14px/1.4 system-ui,sans-serif;padding:10px 16px;border-radius:999px;box-shadow:0 4px 16px rgba(0,0,0,.3)\">Previewing AI draft theme <b>{}</b> · only you see this · <a style=\"color:#72aee6\" href=\"{}\">Exit preview</a></div>",
-        esc_html(&p),
+        esc_html(&crate::themes::pending_change(&p).map(|id| format!("{id} (as proposed for approval)")).unwrap_or(p)),
         esc_attr(&app.admin_url("ai/preview?project=off"))
     );
     match html.rfind("</body>") {

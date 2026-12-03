@@ -1,6 +1,8 @@
 # Findings ledger
 One line per fixed finding: date · boundary or class · what · fix commit · regression test. Newest first. Check these still hold when touching the area.
 
+- 2026-12 · 08 · theme preview from the approval screen showed the workspace (still editable by the agent), not the frozen copy approving installs · this commit · `@<change id>` previews serve the payload; test in `runtime_tests`
+- 2026-12 · 10 · workflow actions and build tools by moving tag (`@v7`, unpinned pip/cargo installs) · this commit · commit SHAs, pinned versions (Dependabot keeps them current)
 - 2026-12 · 09 · plain CGI: sign-in limits kept in memory, so every request started at zero (unlimited password guessing); IPv6 counted per address · this commit · counters in the shared cache under CGI (`throttle:{key}:{slot}`), IPv6 per /64; test `ipv6_counts_per_64`
 - 2026-12 · auth · large-upload credential check counted failures against the proxy's address (any visitor could lock the site's own proxy, or never be counted) · this commit · visitor address through trusted proxies (`client_ip`, CGI same)
 - 2026-12 · auth · password-reset key in the reset link leaked through visitor stats (query and Referer) · this commit · `visitor.rs` drops `key`/`rp_key` on the login page and the login page's Referer query
@@ -47,4 +49,4 @@ One line per fixed finding: date · boundary or class · what · fix commit · r
 - 2026-12 · webhooks · outside requests not through the public-address client · 59acf11
 - 2026-11 · auth · login CSRF; account enumeration by answer and timing; app passwords over http · 296b58b
 
-Known open: theme preview of a pending install shows the workspace copy, not the frozen payload (install itself is checked against the payload). Accepted, documented in SECURITY.md: no header timeout under bare `rp serve` (proxy covers it); Landlock network rules port-only; system prompt in argv for the Claude Code provider.
+Known open: none. Accepted, documented in SECURITY.md: no header timeout under bare `rp serve` (proxy covers it); Landlock network rules port-only; system prompt in argv for the Claude Code provider.
