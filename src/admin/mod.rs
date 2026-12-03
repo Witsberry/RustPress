@@ -1335,7 +1335,7 @@ mod menu_tests {
             "plugins.php", "plugin-install.php", "users.php", "user-new.php", "profile.php", "tools.php", "logs.php", "database.php", "cron.php", "redirects.php", "import.php", "export-content.php",
             "export-personal-data.php", "erase-personal-data.php", "options-general.php", "options-writing.php", "options-reading.php", "options-discussion.php", "options-media.php",
             "options-permalink.php", "options-seo.php", "options-speed.php", "options-mail.php", "options-headless.php", "options-realtime.php", "update-core.php", "ai", "ai/agents", "ai/skills",
-            "ai/memory", "ai/changes", "ai/workspace", "ai/tools", "ai/browser",
+            "ai/memory", "ai/changes", "ai/workspace", "ai/tools", "ai/browser", "tools/migrate-wordpress",
         ];
         let mut bad = Vec::new();
         for s in screens {

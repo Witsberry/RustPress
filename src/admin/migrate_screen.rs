@@ -26,12 +26,12 @@ fn v(x: &Value) -> String {
 
 fn chip(text: &str, tone: &str) -> String {
     let (bg, fg) = match tone {
-        "good" => ("#edfaef", "#00661b"),
-        "warn" => ("#fcf9e8", "#8a6100"),
-        "bad" => ("#fcf0f1", "#8a2424"),
-        _ => ("#f0f0f1", "#3c434a"),
+        "good" => ("var(--rp-success-tint)", "var(--rp-success)"),
+        "warn" => ("var(--rp-warning-tint)", "var(--rp-warning)"),
+        "bad" => ("var(--rp-error-tint)", "var(--rp-error)"),
+        _ => ("var(--rp-surface-2)", "var(--rp-text-muted)"),
     };
-    format!("<span class=\"chip\" style=\"background:{bg};color:{fg};padding:1px 8px;border-radius:10px;font-size:12px;white-space:nowrap\">{}</span>", esc_html(text))
+    format!("<span class=\"chip\" style=\"background:{bg};color:{fg};padding:1px 8px;border-radius:var(--rp-radius-pill);font-size:var(--rp-text-sm);white-space:nowrap\">{}</span>", esc_html(text))
 }
 
 const PROMPT: &str = "Migrate this site from WordPress to RustPress. Load the wordpress-migration skill, start with wp_inventory, and plan it with me before building anything.";
@@ -225,13 +225,38 @@ pub fn screen(s: &Screen) -> Resp {
         }
     };
 
+    // What the WordPress themes carry inside them (content types, builders, options…), each with
+    // a button that asks an agent to rebuild just that.
+    let features: String = th["wordpress_themes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let lines = t["features"]["summary"].as_array().filter(|a| !a.is_empty())?;
+            let slug = v(&t["slug"]);
+            let items: String = lines
+                .iter()
+                .take(30)
+                .map(|l| {
+                    let label = v(&l["label"]);
+                    let prompt = format!("Rebuild this feature of the WordPress theme “{slug}” natively, following the wordpress-migration skill (theme features are migrated like plugins): {label}. Keep the data where it is.");
+                    format!("<li>{} {}</li>", esc_html(&label), button(s, "Rebuild this feature", &prompt, false))
+                })
+                .collect();
+            Some(format!("<h3>{} <code>{}</code></h3><ul>{items}</ul>", esc_html(&v(&t["name"])), esc_html(&slug)))
+        })
+        .collect();
+    let features = if features.is_empty() { String::new() } else { format!("<h2>Built-in features</h2><p class=\"description\">Plugin features these themes carry inside them. They are migrated like plugins: rebuild the ones you use.</p>{features}") };
+
     let body = format!(
         r#"<div class="wrap"><h1 class="wp-heading-inline">Migrate from WordPress</h1> <a class="page-title-action" href="{refresh}">Refresh</a><hr class="wp-header-end">{msg}
 <p class="description">What this site brought from WordPress (content folder <code>{dir}</code>). <strong>Your data is kept as it is:</strong> every table and row stays in place; new themes and plugins read it where it is, and changes to it are proposed for your approval.</p>
 <p>{migrate} <span class="description">An agent studies the site, recommends a light rebuild of what you actually use, and asks you before building.</span></p>
+<p class="description">{secrets}</p>
 <h2>Site</h2><table class="widefat striped" style="max-width:1000px">{identity}</table>
 <h2>Theme</h2><p>Active: <code>{stylesheet}</code> {active_note}</p>
 <div style="overflow-x:auto"><table class="widefat striped" style="max-width:1200px"><thead><tr><th>WordPress theme</th><th>Status</th><th>Activate</th><th></th></tr></thead><tbody>{theme_rows}</tbody></table></div>
+{features}
 <h2>Plugins</h2><div style="overflow-x:auto"><table class="widefat striped" style="max-width:1400px"><thead><tr><th>WordPress plugin</th><th>Status</th><th>RustPress</th><th>In use on this site</th><th></th></tr></thead><tbody>{plugin_rows}</tbody></table></div>
 <h2>Page builders</h2><table class="widefat striped" style="max-width:1200px"><tbody>{builders}</tbody></table>
 <h2>Shortcodes in content</h2><p class="description">From {scanned} posts{more}.</p><table class="widefat striped" style="max-width:900px"><thead><tr><th>Shortcode</th><th>Uses</th><th>Posts</th><th>From</th></tr></thead><tbody>{shortcodes}</tbody></table>
@@ -243,6 +268,7 @@ pub fn screen(s: &Screen) -> Resp {
         refresh = esc_attr(&s.url("wp-migrate.php?refresh=1")),
         dir = esc_html(&v(&inv["content_dir"])),
         migrate = button(s, "Migrate with AI", PROMPT, true),
+        secrets = esc_html(crate::wpmigrate::SECRETS_NOTE),
         stylesheet = esc_html(&v(&active["stylesheet"])),
         theme_rows = if theme_rows.is_empty() { "<tr><td colspan=\"4\">No WordPress themes in the themes folder.</td></tr>".to_string() } else { theme_rows },
         plugin_rows = if plugin_rows.is_empty() { "<tr><td colspan=\"5\">No WordPress plugins found.</td></tr>".to_string() } else { plugin_rows },

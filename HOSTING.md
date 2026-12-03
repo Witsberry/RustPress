@@ -655,12 +655,17 @@ WordPress database and `content_dir` to the `wp-content` folder.
 1. **Tools › Migrate from WordPress** lists what came along: the site's name, address,
    permalinks and menus, the active theme and its Customizer settings, each plugin (active in
    WordPress, files present, how RustPress covers it, its tables, settings, shortcodes and
-   content types in use), page builder pages (Elementor, Divi, WPBakery, Beaver Builder) and
-   every extra table with its row count. Nothing there changes your data.
+   content types in use), page builder pages (Elementor and its theme-builder templates, Divi,
+   WPBakery, Beaver Builder, Bricks, Oxygen and theme builders such as Avada) with the widget
+   types in use, what themes carry inside them, mu-plugins, drop-ins, subsites and every extra
+   table with its row count. Nothing there changes your data. Secret keys, passwords and tokens
+   in the WordPress settings are hidden from AI agents; enter them yourself in the settings
+   screens.
 2. **Migrate with AI** starts a chat with the migration agent. It recommends rebuilding only what
    the site uses (or full parity, your choice), rebuilds the theme and plugins natively, keeps
    every address and reads the old plugin tables where they are. Each change waits for your
-   approval. WordPress PHP themes can't be activated as they are (they would show broken);
+   approval, including converting SEO titles and descriptions and importing redirects from
+   the SEO and redirect plugins (their data is kept). WordPress PHP themes can't be activated as they are (they would show broken);
    PHP plugins keep running through the PHP compatibility layer until they are replaced.
 3. When the new site looks and works like the old one, **Finish migration** (on that screen, or
    proposed by the agent) moves the site into `rp-content`:
@@ -668,15 +673,17 @@ WordPress database and `content_dir` to the `wp-content` folder.
      and `rp-content/plugins` through the normal install checks;
    - **copies** uploads and RustPress's own data (agent chats, workspaces, plugin files,
      languages, logs) into `rp-content`. Files already there with the same size and hash are
-     skipped, links are refused. It runs in the background a slice at a time and picks up where
-     it stopped after an interruption;
+     skipped, links are refused, files it can't read are listed and skipped. It runs in the
+     background a slice at a time and picks up where it stopped after an interruption (Resume
+     on the screen if the server stopped mid-run);
    - copies a SQLite database that lives in the old folder with SQLite's backup API, holding its
      write lock until the restart so nothing written meanwhile is lost (MySQL, MariaDB and
      Postgres stay where they are);
    - sets `content_dir = "rp-content"` (and `database_url`) in `rp-config.toml` and restarts.
    It refuses when the two folders are the same or one is inside the other, when the disk lacks
    the space, in read-only mode, with `disallow_file_mods`, or while the active theme is still a
-   WordPress one. `/wp-content/…` links in old content keep working.
+   WordPress one. A SQLite database in the old folder is copied by the running site, not by
+   `rp cron run`; more than 2 million files is left to the host's tools (rsync). `/wp-content/…` links in old content keep working.
 4. The old `wp-content` folder is left exactly as it was, as a backup. Delete it yourself once
    you are happy with the new site.
 

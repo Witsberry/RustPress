@@ -150,6 +150,9 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
         "skill" | "update_content" | "publish_content" => {
             c["diff"] = json!(live_diff(app, kind, &args)?);
         }
+        "wp_conversion" => {
+            c["diff"] = json!(crate::wpmigrate::convert::plan_text(app, args["what"].as_str().unwrap_or(""))?);
+        }
         // Checked now, so the owner only sees a move that can run; checked again on approval.
         "finish_migration" => {
             c["diff"] = json!(crate::wpmigrate::finish::plan(app, true)?.text());
@@ -457,6 +460,7 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
             Ok((format!("Saved redirect #{id}: {} → {}.", args["source"].as_str().unwrap_or(""), args["target"].as_str().unwrap_or("")), json!({"prev": undo["prev"], "id": id})))
         }
         "finish_migration" => Ok((crate::wpmigrate::finish::start(app, user)?, json!({}))),
+        "wp_conversion" => crate::wpmigrate::convert::apply(app, c["args"]["what"].as_str().unwrap_or("")),
         "plugin_tool" => {
             let (slug, tool) = (args["slug"].as_str().unwrap_or(""), args["tool"].as_str().unwrap_or(""));
             if !app.registry.read().ai_tools.iter().any(|t| t.source == slug && t.tool == tool) {
@@ -710,6 +714,7 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
                 }
             }
         }
+        "wp_conversion" => crate::wpmigrate::convert::undo(app, &undo),
         "activate_theme" => {
             crate::themes::switch(app, undo["prev_theme"].as_str().unwrap_or(crate::themes::DEFAULT_THEME))?;
             Ok("Switched back to the previous theme.".into())
