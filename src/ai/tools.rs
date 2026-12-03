@@ -453,7 +453,7 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Outpu
 }
 
 /// Was this address in the conversation from someone other than the agent: the owner's messages
-/// (there the site alone is enough), or exactly, in web search results and pages already fetched?
+/// (there the site alone is enough), or exactly, in web search results? (Not links in fetched pages.)
 fn url_known(app: &App, conversation: &str, url: &str) -> bool {
     let Some(c) = crate::ai::agent::load(app, conversation) else { return false };
     let Ok(parsed) = url::Url::parse(url) else { return false };
@@ -474,7 +474,9 @@ fn url_known(app: &App, conversation: &str, url: &str) -> bool {
             }
             Some("tool") => {
                 for r in m["results"].as_array().into_iter().flatten() {
-                    if matches!(r["name"].as_str(), Some("web_search" | "fetch_url")) && r["is_error"] != true {
+                    // Search results only: a fetched page could list many addresses and let the
+                    // agent pick one per character of a secret (each pick a request to that host).
+                    if r["name"].as_str() == Some("web_search") && r["is_error"] != true {
                         seen.push_str(r["content"].as_str().unwrap_or(""));
                     }
                 }
@@ -482,7 +484,7 @@ fn url_known(app: &App, conversation: &str, url: &str) -> bool {
             Some("assistant") => {
                 // The provider's own web search and fetch results (not the agent's words).
                 for b in m["raw"].as_array().into_iter().flatten() {
-                    if b["type"].as_str().is_some_and(|t| t.ends_with("_tool_result")) {
+                    if b["type"].as_str().is_some_and(|t| t.ends_with("_tool_result") && t.contains("search")) {
                         seen.push_str(&b.to_string());
                     }
                 }
@@ -769,6 +771,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             if name.is_empty() || body.trim().is_empty() || a_str(args, "description").trim().is_empty() {
                 return Err("A skill needs a name, a description and a body.".into());
             }
+            crate::ai::skills::check_description(&a_str(args, "description"))?;
             let exists = crate::ai::skills::get(app, &name).is_some();
             let c = changes::propose(app, "skill", json!({"name": name, "description": a_str(args, "description"), "body": body}), format!("{} skill “{name}”", if exists { "Update" } else { "Add" }), &a_str(args, "reason"), &rc.conversation, &rc.agent, rc.user)?;
             Ok(pending_msg(&c))
@@ -1064,12 +1067,16 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             if !app.current_user_can(if ty == "page" { "edit_pages" } else { "edit_posts" }) {
                 return Err("Not allowed.".into());
             }
+            // Agents never get unfiltered HTML (no scripts or event handlers in content).
+            let content = crate::util::kses(&a_str(args, "content"));
+            let excerpt = args.get("excerpt").and_then(|v| v.as_str()).map(crate::util::kses);
+            outside_loads(app, &content)?;
+            outside_loads(app, excerpt.as_deref().unwrap_or(""))?;
             let id = app.save_post(PostInput {
                 post_type: Some(ty.into()),
-                // Agents never get unfiltered HTML (no scripts or event handlers in content).
                 title: Some(crate::util::kses_title(&a_str(args, "title"))),
-                content: Some(crate::util::kses(&a_str(args, "content"))),
-                excerpt: args.get("excerpt").and_then(|v| v.as_str()).map(crate::util::kses),
+                content: Some(content),
+                excerpt,
                 name: args.get("slug").and_then(|v| v.as_str()).map(crate::util::sanitize_title).filter(|s| !s.is_empty()),
                 status: Some("draft".into()),
                 author: Some(rc.user),
@@ -1086,7 +1093,11 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             let mut a = json!({"id": id});
             for k in ["title", "content", "excerpt"] {
                 if let Some(v) = args.get(k).and_then(|v| v.as_str()) {
-                    a[k] = json!(if k == "title" { crate::util::kses_title(v) } else { crate::util::kses(v) });
+                    let clean = if k == "title" { crate::util::kses_title(v) } else { crate::util::kses(v) };
+                    if k != "title" {
+                        outside_loads(app, &clean)?;
+                    }
+                    a[k] = json!(clean);
                 }
             }
             if let Some(slug) = args.get("slug").and_then(|v| v.as_str()) {
@@ -1651,6 +1662,30 @@ Sections (omit empty ones):
 ## Templates        (themes) templates/parts, context vars they rely on.
 ## Decisions        why things are this way; constraints; gotchas; known limits.
 ## Changelog        `version: change` (newest first, short)."#;
+
+
+/// Images, video and audio in content agents write load only from this site. An outside address
+/// (`<img src="https://x/?d=…">`) would send whatever the agent put in it to that host the moment
+/// the owner opens the draft: a way to leak what a prompt-injected agent read.
+pub fn outside_loads(app: &App, html: &str) -> Result<(), String> {
+    static ATTR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"(?i)\s(?:src|srcset|poster)="([^"]*)""#).unwrap());
+    let ours: Vec<String> = [app.home_url("/"), app.site_url("/")].iter().filter_map(|u| url::Url::parse(u).ok()).filter_map(|u| u.host_str().map(|h| h.to_ascii_lowercase())).collect();
+    for cap in ATTR.captures_iter(html) {
+        for part in cap[1].split(',') {
+            let u = part.trim().split_whitespace().next().unwrap_or("").replace("&amp;", "&");
+            let lower = u.to_ascii_lowercase();
+            if !(lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("//")) {
+                continue;
+            }
+            let full = if lower.starts_with("//") { format!("https:{u}") } else { u.clone() };
+            let host = url::Url::parse(&full).ok().and_then(|x| x.host_str().map(|h| h.to_ascii_lowercase()));
+            if !host.as_ref().is_some_and(|h| ours.contains(h)) {
+                return Err(format!("Content can only show images, video and audio from this site; “{u}” is elsewhere. Save it to the media library first (save_media_from_url) and use that address."));
+            }
+        }
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod docs_tests {

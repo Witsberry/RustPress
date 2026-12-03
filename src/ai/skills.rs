@@ -104,15 +104,29 @@ pub fn render(name: &str, description: &str, body: &str) -> String {
     format!("---\nname: {}\ndescription: {}\n---\n{}\n", slug(name), description.replace('\n', " ").trim(), body.trim())
 }
 
+/// A skill's description goes into every agent's system prompt: one short line of plain text,
+/// shown in full when approving.
+pub fn check_description(description: &str) -> Result<(), String> {
+    let d = description.trim();
+    if d.is_empty() {
+        return Err("Describe when agents should use this skill.".into());
+    }
+    if d.chars().count() > 300 || d.contains(['\n', '\r']) {
+        return Err("A skill's description is one line of at most 300 characters.".into());
+    }
+    if d.chars().any(crate::util::hidden_char) {
+        return Err("A skill's description can't contain invisible or direction-changing characters.".into());
+    }
+    Ok(())
+}
+
 /// Create or replace a custom skill. Returns the previous custom text, if any (for undo).
 pub fn save(app: &App, name: &str, description: &str, body: &str) -> Result<Option<String>, String> {
     let n = slug(name);
     if n.is_empty() {
         return Err("A skill needs a name (letters, digits, dashes).".into());
     }
-    if description.trim().is_empty() {
-        return Err("Describe when agents should use this skill.".into());
-    }
+    check_description(description)?;
     if body.trim().is_empty() || body.len() > 100_000 {
         return Err("The skill text must be between 1 and 100,000 characters.".into());
     }

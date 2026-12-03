@@ -201,8 +201,11 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
 fn live_diff(app: &App, kind: &str, args: &Value) -> Result<String, String> {
     match kind {
         "skill" => {
-            let old = crate::ai::skills::get(app, args["name"].as_str().unwrap_or("")).map(|s| s.body).unwrap_or_default();
-            return Ok(format!("--- skill {}\n{}", args["name"].as_str().unwrap_or(""), line_diff(&old, args["body"].as_str().unwrap_or(""))));
+            // The description goes into every agent's system prompt: always shown, changed or not.
+            let (old_desc, old) = crate::ai::skills::get(app, args["name"].as_str().unwrap_or("")).map(|s| (s.description, s.body)).unwrap_or_default();
+            let desc = args["description"].as_str().unwrap_or("");
+            let desc_diff = if old_desc == desc { format!("  {desc}\n") } else { format!("- {old_desc}\n+ {desc}\n") };
+            return Ok(format!("--- skill {} description (in every agent's instructions)\n{desc_diff}--- skill {} text\n{}", args["name"].as_str().unwrap_or(""), args["name"].as_str().unwrap_or(""), line_diff(&old, args["body"].as_str().unwrap_or(""))));
         }
         "update_content" => {
             let id = args["id"].as_i64().unwrap_or(0);

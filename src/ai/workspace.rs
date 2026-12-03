@@ -729,7 +729,10 @@ pub fn agent_visible(rel: &str) -> bool {
     // A file named like credentials, whatever its kind: config.php, secrets.js, api-keys.json,
     // service-account.json, private.pem, keys.php. (Not settings.php or auth.php: those are code.)
     static CREDENTIALS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(wp-)?(config|secrets?|credentials?|keys?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?|tokens?)(\.[a-z0-9]+)+$|(^|[-_.])(secrets?|credentials?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?)([-_.])").unwrap());
-    let rel = rel.trim_start_matches("./");
+    // Judge the path the file is actually read from (` config.php` reads `config.php`).
+    let Ok(cleaned) = clean_rel(rel) else { return false };
+    let cleaned = cleaned.to_string_lossy().replace('\\', "/");
+    let rel = cleaned.as_str();
     let segs: Vec<&str> = rel.split('/').collect();
     if rel.is_empty() || rel.starts_with('/') || segs.iter().any(|seg| seg.is_empty() || *seg == ".." || seg.starts_with('.') || *seg == "node_modules") || segs.first() == Some(&"vendor") {
         return false;

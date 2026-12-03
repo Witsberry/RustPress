@@ -1,6 +1,11 @@
 # Findings ledger
 One line per fixed finding: date · boundary or class · what · fix commit · regression test. Newest first. Check these still hold when touching the area.
 
+- 2026-12 · 08 · skill description (in every agent's system prompt) not shown on approval, no length cap · this commit · description in the diff and base; one line, 300 chars, no hidden characters; test in `runtime_tests`
+- 2026-12 · 03 · read_installed_file read `config.php` when the path started with a space or tab · this commit · `agent_visible` judges the cleaned path; test in `runtime_tests`
+- 2026-12 · 01 · agent drafts with outside image/video addresses leaked data when the owner opened them · this commit · `tools::outside_loads` in create_draft and content updates; test in `runtime_tests`
+- 2026-12 · 01 · a fetched page could list addresses for the agent to pick from (one request per leaked character) · this commit · only search results and the owner's words vouch for addresses
+- 2026-12 · 02 · read-only connections ran tools that copy or build code · this commit · `connections::BUILDS` refused in read mode; test in `runtime_tests`
 - 2026-12 · 08 · theme preview from the approval screen showed the workspace (still editable by the agent), not the frozen copy approving installs · this commit · `@<change id>` previews serve the payload; test in `runtime_tests`
 - 2026-12 · 10 · workflow actions and build tools by moving tag (`@v7`, unpinned pip/cargo installs) · this commit · commit SHAs, pinned versions (Dependabot keeps them current)
 - 2026-12 · 09 · plain CGI: sign-in limits kept in memory, so every request started at zero (unlimited password guessing); IPv6 counted per address · this commit · counters in the shared cache under CGI (`throttle:{key}:{slot}`), IPv6 per /64; test `ipv6_counts_per_64`

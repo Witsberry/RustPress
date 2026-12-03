@@ -158,6 +158,10 @@ pub const MEMORY_WRITE: &[&str] = &["remember", "forget"];
 
 const OUTBOUND: &[&str] = &["fetch_url", "save_media_from_url"];
 
+/// "Read" tools that still write: they copy installed code into the workspace or build it
+/// (Tailwind, WASM) before reading. Not on read-only connections.
+const BUILDS: &[&str] = &["check_project", "preview_theme", "screenshot_preview", "compare_installed", "browse"];
+
 /// MCP for a caller outside a connection (the REST route): the same tool rules as a full-access
 /// connection (nothing chat-only, no memory writes).
 pub fn handle_unscoped(app: &App, rc: &RunCtx, msg: &Value) -> Option<Value> {
@@ -178,7 +182,7 @@ pub fn handle_unscoped(app: &App, rc: &RunCtx, msg: &Value) -> Option<Value> {
 }
 
 /// Is this tool allowed for the connection (mode and allow-list)?
-fn tool_allowed(app: &App, c: &Value, name: &str) -> bool {
+pub(crate) fn tool_allowed(app: &App, c: &Value, name: &str) -> bool {
     let allow: Vec<&str> = c["tools"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).collect();
     if !allow.is_empty() && !allow.contains(&name) {
         return false;
@@ -199,6 +203,9 @@ fn tool_allowed(app: &App, c: &Value, name: &str) -> bool {
     // An outside service's tool the owner lets run at once can still write or send data there:
     // only on full-access connections.
     if name.starts_with("mcp__") && c["mode"].as_str().unwrap_or("full") != "full" {
+        return false;
+    }
+    if BUILDS.contains(&name) && c["mode"].as_str().unwrap_or("full") == "read" {
         return false;
     }
     let risk = tools::risk_of(app, name).unwrap_or_else(|| "ask".into());
