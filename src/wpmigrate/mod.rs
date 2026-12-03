@@ -83,6 +83,10 @@ pub fn is_wordpress_plugin(path: &Path) -> bool {
     } else {
         return false;
     };
+    // A regular file only: a FIFO named like the entry must not hang detection.
+    if !std::fs::symlink_metadata(&main).map(|m| m.file_type().is_file()).unwrap_or(false) {
+        return false;
+    }
     let Ok(bytes) = std::fs::read(&main) else { return false };
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(8192)]).to_string();
     let field = |n: &str| crate::util::header_field(&head, n).is_some();
@@ -432,7 +436,7 @@ fn themes(app: &App, post_types: &[(String, i64)], taxonomies: &[(String, i64)],
         // What the theme carries inside it (content types, shortcodes, builders, options
         // frameworks, required plugins): the active ones and the first others.
         if active || parent_of_active || list.len() < 20 {
-            item["features"] = theme_features::features(app, &t.slug, &t.dir, post_types, taxonomies, &|tag| scan.shortcodes.get(tag).map(|s| s.uses).unwrap_or(0));
+            item["features"] = theme_features::features(app, &t.slug, &t.dir, post_types, taxonomies, &|tag| scan.shortcodes.get(tag).map(|s| s.uses).unwrap_or(0), active || parent_of_active);
         }
         if active || parent_of_active {
             let mods = crate::util::maybe_unserialize(&app.opt(&format!("theme_mods_{}", t.slug)));
@@ -1208,7 +1212,8 @@ pub fn read_confined(base: &Path, rel: &str, max: usize) -> Result<(Vec<u8>, u64
         for seg in &segs[..segs.len() - 1] {
             dir = at::subdir(&dir, seg, false).map_err(link)?;
         }
-        let f = at::open(&dir, &segs[segs.len() - 1], libc::O_RDONLY).map_err(link)?;
+        // Non-blocking open: a FIFO or device planted in a theme must not hang the read.
+        let f = at::open(&dir, &segs[segs.len() - 1], libc::O_RDONLY | libc::O_NONBLOCK).map_err(link)?;
         let meta = f.metadata().map_err(|e| e.to_string())?;
         if !meta.is_file() {
             return Err(format!("No such file: {shown}"));

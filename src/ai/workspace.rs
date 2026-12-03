@@ -779,6 +779,9 @@ pub fn walk_visible(dir: &Path, limit: usize) -> Result<Vec<String>, String> {
             let p = e.path();
             if ft.is_dir() {
                 stack.push(p);
+            } else if !ft.is_file() {
+                // FIFOs, sockets and devices are never listed (reading one could hang).
+                continue;
             } else if let Ok(rel) = p.strip_prefix(dir) {
                 let rel = rel.to_string_lossy().replace('\\', "/");
                 if agent_visible(&rel) {

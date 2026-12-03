@@ -5,7 +5,7 @@
 use crate::app::App;
 use crate::db::params;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most pages or redirects one conversion writes.
 pub const MAX_ITEMS: usize = 20_000;
@@ -274,6 +274,18 @@ pub fn seo_writes(app: &App) -> (Vec<(i64, String, String)>, BTreeMap<&'static s
     (writes, unmapped, more)
 }
 
+/// The host of a redirect target that leaves this site (`redirects_found` has already made this
+/// site's own addresses relative), lowercased; None for a path on this site.
+pub fn off_site_host(to: &str) -> Option<String> {
+    let t = to.trim();
+    let lower = t.to_ascii_lowercase();
+    let rest = ["https://", "http://", "//"].iter().find_map(|p| lower.strip_prefix(p))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    let host = if host.starts_with('[') { host.split_inclusive(']').next().unwrap_or("") } else { host.split(':').next().unwrap_or("") };
+    Some(if host.is_empty() { "(no host)".to_string() } else { host.to_string() })
+}
+
 /// A redirect found in WordPress: (old path, target, code, from).
 pub type Found = (String, String, i64, &'static str);
 
@@ -393,6 +405,16 @@ pub fn plan_text(app: &App, what: &str) -> Result<String, String> {
                 return Err("No WordPress redirects to import.".into());
             }
             let mut s = format!("Add {} redirect(s) to Tools › Redirects. Old addresses that already redirect are left alone; the plugin's data is kept.\n", found.len());
+            // The whole list in numbers, so what is approved is clear past the first 40 lines.
+            let hosts: Vec<String> = found.iter().filter_map(|(_, to, _, _)| off_site_host(to)).collect();
+            let mut distinct: Vec<&String> = hosts.iter().collect::<BTreeSet<_>>().into_iter().collect();
+            distinct.truncate(20);
+            s.push_str(&format!("{} in all: {} to this site, {} to other sites", found.len(), found.len() - hosts.len(), hosts.len()));
+            if !distinct.is_empty() {
+                let n = hosts.iter().collect::<BTreeSet<_>>().len();
+                s.push_str(&format!(" ({}{})", distinct.iter().map(|h| super::finish::quoted(h)).collect::<Vec<_>>().join(", "), if n > 20 { format!(", and {} more host(s)", n - 20) } else { String::new() }));
+            }
+            s.push_str(".\n");
             for (from, to, code, src) in found.iter().take(40) {
                 s.push_str(&format!("+ {} → {} ({code}, {src})\n", super::finish::quoted(from), super::finish::quoted(to)));
             }

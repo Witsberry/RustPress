@@ -202,7 +202,7 @@ pub fn scan(dir: &Path) -> Value {
 
 /// A theme's features with what the site uses of them (counts), its options-framework values
 /// (secrets hidden) and its KNOWN_THEMES entry; plus a short list for the panel.
-pub fn features(app: &App, slug: &str, dir: &Path, post_types: &[(String, i64)], taxonomies: &[(String, i64)], shortcodes: &dyn Fn(&str) -> i64) -> Value {
+pub fn features(app: &App, slug: &str, dir: &Path, post_types: &[(String, i64)], taxonomies: &[(String, i64)], shortcodes: &dyn Fn(&str) -> i64, read_options: bool) -> Value {
     let mut v = scan(dir);
     let k = known_theme(slug);
     let count = |list: &[(String, i64)], n: &str| list.iter().find(|(t, _)| t == n).map(|(_, c)| *c).unwrap_or(0);
@@ -239,12 +239,15 @@ pub fn features(app: &App, slug: &str, dir: &Path, post_types: &[(String, i64)],
     }
     let mut options = Vec::new();
     for fw in v["options_frameworks"].as_array().into_iter().flatten() {
+        // The theme's own PHP names the option: only an options panel's own name is read, and only
+        // for the active theme (or its parent); never core, RustPress or credential options.
         let opt = fw["option"].as_str().unwrap_or("");
         let raw = app.opt(opt);
         let set = !raw.is_empty();
         lines.push(json!({"kind": "options", "name": opt, "label": format!("{} options ({opt}){}", fw["framework"].as_str().unwrap_or(""), if set { "" } else { ", not saved" }), "count": set as i64}));
-        if set {
-            options.push(json!({"framework": fw["framework"], "option": opt, "values": super::compact(&crate::util::maybe_unserialize(&raw), 8000)}));
+        if set && read_options {
+            let values = if option_readable(opt) { super::compact(&super::redact_named(opt, &raw), 8000) } else { json!(super::HIDDEN) };
+            options.push(json!({"framework": fw["framework"], "option": opt, "values": values}));
         }
     }
     let req: Vec<String> = v["required_plugins"].as_array().into_iter().flatten().map(|p| format!("{}{}", p["name"].as_str().unwrap_or(""), if p["required"] == true { " (required)" } else { "" })).collect();
@@ -255,6 +258,31 @@ pub fn features(app: &App, slug: &str, dir: &Path, post_types: &[(String, i64)],
     v["options_values"] = Value::Array(options);
     v["summary"] = Value::Array(lines);
     v
+}
+
+/// Options WordPress itself keeps (credentials, keys, roles, internals): a theme's options panel
+/// never has one of these names, so a theme naming one is not read.
+const CORE_OPTIONS: &[&str] = &[
+    "mailserver_url", "mailserver_login", "mailserver_pass", "mailserver_port", "admin_email", "new_admin_email", "recovery_keys", "recovery_mode_email_last_sent",
+    "auth_key", "auth_salt", "secure_auth_key", "secure_auth_salt", "logged_in_key", "logged_in_salt", "nonce_key", "nonce_salt",
+    "user_roles", "wp_user_roles", "cron", "rewrite_rules", "active_plugins", "active_sitewide_plugins", "recently_activated", "uninstall_plugins", "auto_plugin_theme_update_emails",
+    "siteurl", "home", "blogname", "blogdescription", "users_can_register", "default_role", "db_version", "initial_db_version", "db_upgraded", "fresh_site", "can_compress_scripts",
+    "template", "stylesheet", "sidebars_widgets", "widget_text", "theme_switched", "finished_splitting_shared_terms", "site_icon", "wp_page_for_privacy_policy", "upload_path", "upload_url_path",
+    "secret", "secret_key", "wordpress_api_key", "akismet_strictness", "https_detection_errors", "admin_email_lifespan", "WPLANG", "permalink_structure",
+];
+
+/// Whether a theme-named option may be read (its values still go through `redact_named`).
+pub fn option_readable(opt: &str) -> bool {
+    let l = opt.trim().to_ascii_lowercase();
+    !(l.is_empty()
+        || super::denied(&l)
+        || l.starts_with("rp_")
+        || l.starts_with("_transient")
+        || l.starts_with("_site_transient")
+        || l.ends_with("_salt")
+        || l.ends_with("_key")
+        || l.ends_with("user_roles")
+        || CORE_OPTIONS.iter().any(|c| c.eq_ignore_ascii_case(&l)))
 }
 
 fn title_case(s: &str) -> String {
