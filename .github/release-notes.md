@@ -6,6 +6,10 @@ writing goes on, and one going round in circles still pauses. It pauses after 30
 row, and after 120 steps in all for one message. A pause shows a **Keep going** button. The
 per-agent "Max steps" setting is gone.
 
+**Switching a chat from DeepSeek to Claude works.** DeepSeek's Claude-style API signs its own
+thinking blocks, and Claude refused them ("Invalid `signature` in `thinking` block") once the
+chat moved over. A reply's raw blocks now go back only to the service that wrote them.
+
 **Moving a file lists what still points at the old place.** After `move_file`, the agent gets
 every `require`/`import`/include path and manifest entry that named the old location, and
 the moved file's own relative paths that no longer reach their targets, each with the

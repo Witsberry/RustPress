@@ -6,7 +6,7 @@
 //!
 //! Each adapter turns that into its API's format. `raw` keeps the provider's own reply (for
 //! example Claude's thinking blocks or Gemini's thought signatures), replayed unchanged when the
-//! next request goes to the same kind of provider.
+//! next request goes to the same kind of provider (for Claude-style APIs, the same address).
 
 use crate::ai::Provider;
 use serde_json::{json, Value};
@@ -335,7 +335,9 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
                 }
             }
             Some("assistant") => {
-                if m["raw"]["kind"] == "anthropic" {
+                // Another service's reply (DeepSeek's Claude-style API, then Claude): its
+                // thinking signatures are refused, so it goes back as plain text and calls.
+                if m["raw"]["kind"] == "anthropic" && m["raw"]["endpoint"].as_str() == Some(base(p).as_str()) {
                     messages.push(json!({"role": "assistant", "content": m["raw"]["content"]}));
                 } else {
                     let mut content = Vec::new();
@@ -468,7 +470,8 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
     if stop == "refusal" && text.is_empty() {
         text = format!("(The model declined this request{}.)", v.pointer("/stop_details/explanation").and_then(|e| e.as_str()).map(|e| format!(": {e}")).unwrap_or_default());
     }
-    let raw = if had_fallback || stop == "refusal" { Value::Null } else { json!({"kind": "anthropic", "content": content}) };
+    // Thinking blocks are signed by the service that wrote them: replayed only to that one.
+    let raw = if had_fallback || stop == "refusal" { Value::Null } else { json!({"kind": "anthropic", "content": content, "endpoint": base(p)}) };
     Ok(Reply {
         text,
         calls,
