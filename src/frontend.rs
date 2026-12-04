@@ -1555,6 +1555,13 @@ mod tests {
         crate::cache::get().incr_ttl(&key, 1, 60);
         assert!(!crate::posts::due_check_turn(&other, t + 2 * w));
         assert!(crate::posts::due_check_turn(&other, t + 3 * w));
+        // Two sites sharing one content folder (different table prefixes) each get a turn.
+        let mut db = app.due_site();
+        assert!(db.ends_with(&format!("|{}", app.db.prefix)), "{db}");
+        db.push('x'); // the other prefix
+        let (s1, s2) = (app.due_site(), db);
+        assert!(crate::posts::due_check_turn(&s1, t + 5 * w));
+        assert!(crate::posts::due_check_turn(&s2, t + 5 * w));
     }
 
     /// The REST posts list counts revisions for the whole page in one query; every item is the

@@ -859,9 +859,15 @@ impl App {
         if self.read_only() {
             return;
         }
-        if due_check_turn(&self.cfg.content_path().to_string_lossy(), chrono::Utc::now().timestamp()) {
+        if due_check_turn(&self.due_site(), chrono::Utc::now().timestamp()) {
             self.publish_due_posts();
         }
+    }
+
+    /// The site the due-post throttle counts for: its database and table prefix, so two sites
+    /// sharing a content folder each get their own turn.
+    pub(crate) fn due_site(&self) -> String {
+        format!("{}|{}", self.db.description, self.db.prefix)
     }
 
     /// Publish scheduled posts whose time has come (wp-cron's publish_future_post).
