@@ -65,6 +65,38 @@ pub struct CommentQuery {
     pub no_total: bool,
 }
 
+/// The MySQL index a comment list is steered to (see query_comments), if any: a post's
+/// comments by post; recent public comments by date, only when nothing narrower (a parent, an
+/// author, a search) is asked, which has its own better index.
+fn hint_index(q: &CommentQuery) -> Option<&'static str> {
+    if q.post_id.is_some() {
+        Some("comment_post_ID")
+    } else if q.public_only && q.limit > 0 && q.parent.is_none() && q.user_id.is_none() && q.author_email.is_none() && q.search.as_deref().unwrap_or("").is_empty() {
+        Some("comment_approved_date_gmt")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    #[test]
+    fn date_index_only_for_plain_recent_lists() {
+        let recent = super::CommentQuery { public_only: true, limit: 5, ..Default::default() };
+        assert_eq!(super::hint_index(&recent), Some("comment_approved_date_gmt"));
+        assert_eq!(super::hint_index(&super::CommentQuery { post_id: Some(1), ..Default::default() }), Some("comment_post_ID"));
+        for narrower in [
+            super::CommentQuery { parent: Some(3), ..super::CommentQuery { public_only: true, limit: 5, ..Default::default() } },
+            super::CommentQuery { user_id: Some(3), public_only: true, limit: 5, ..Default::default() },
+            super::CommentQuery { author_email: Some("a@b.c".into()), public_only: true, limit: 5, ..Default::default() },
+            super::CommentQuery { search: Some("x".into()), public_only: true, limit: 5, ..Default::default() },
+            super::CommentQuery { public_only: false, limit: 5, ..Default::default() },
+        ] {
+            assert_eq!(super::hint_index(&narrower), None);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct NewComment {
     pub post_id: i64,
@@ -144,16 +176,10 @@ impl App {
         let limit = if q.limit <= 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.limit, q.offset.max(0)) };
         // One post's comments: MySQL would otherwise walk the approved/date index (it matches the
         // order) through most comments on the site, instead of the post's few.
-        // Recent public comments (widget, comments feed): MySQL would join every published post's
+        // Recent public comments (widget, comments feed), nothing narrower asked: MySQL would join every published post's
         // comments and sort them all (about 0.9 s at 200k comments) instead of walking the date
         // index newest first and checking each comment's post (under 1 ms).
-        let hint = if q.post_id.is_some() {
-            self.db.force_index("comments", "comment_post_ID")
-        } else if q.public_only && q.limit > 0 {
-            self.db.force_index("comments", "comment_approved_date_gmt")
-        } else {
-            String::new()
-        };
+        let hint = hint_index(q).map(|i| self.db.force_index("comments", i)).unwrap_or_default();
         let sql = format!("SELECT {COLS} FROM {}{hint} WHERE {w} ORDER BY comment_date_gmt {order}, comment_ID {order}{limit}", self.db.t("comments"));
         let list = self.db.rows(&sql, &args).iter().map(row).collect();
         (list, total)

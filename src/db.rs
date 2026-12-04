@@ -1102,7 +1102,18 @@ impl Db {
         // request is a start.
         let version = crate::util::sha256_hex(format!("{schema}{MYSQL_EXTRA_INDEXES:?}").as_bytes())[..16].to_string();
         let opts = self.t("options");
-        if self.query_string(&format!("SELECT option_value FROM {opts} WHERE option_name='rp_schema_version'"), &[]).as_deref() == Some(version.as_str()) {
+        // Skipped only while every table is there (a restore or a partial dump may lack one).
+        let names: Vec<Val> = TABLES.iter().map(|t| Val::Text(self.t(t))).collect();
+        let marks = (1..=names.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+        let count = match self.dialect {
+            Dialect::Sqlite => format!("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ({marks})"),
+            Dialect::Mysql => format!("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ({marks})"),
+            Dialect::Postgres => format!("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_name IN ({marks})"),
+        };
+        let complete = self.try_rows(&count, &names).ok().and_then(|r| r.first().map(|r| r.i64(0))) == Some(names.len() as i64);
+        let current = complete
+            && self.try_rows(&format!("SELECT option_value FROM {opts} WHERE option_name='rp_schema_version'"), &[]).ok().and_then(|r| r.first().map(|r| r.str(0))).as_deref() == Some(version.as_str());
+        if current {
             return self.ensure_search_index();
         }
         for stmt in self.sql(schema).split(';').map(str::trim).filter(|s| !s.is_empty()) {
@@ -1122,13 +1133,22 @@ impl Db {
             for (table, name, cols) in MYSQL_EXTRA_INDEXES {
                 let t = self.t(table);
                 if self.rows(&format!("SHOW INDEX FROM {} WHERE Key_name = ?1", self.ident(&t)), &params![*name]).is_empty() {
-                    self.execute(&format!("ALTER TABLE {} ADD INDEX {} ({cols})", self.ident(&t), self.ident(name)), &[])?;
+                    match self.execute(&format!("ALTER TABLE {} ADD INDEX {} ({cols})", self.ident(&t), self.ident(name)), &[]) {
+                        // Another process starting at the same time added it first.
+                        Err(e) if e.contains("1061") || e.contains("Duplicate key name") => {}
+                        r => {
+                            r?;
+                        }
+                    }
                 }
             }
         }
-        if self.execute(&format!("UPDATE {opts} SET option_value=?1 WHERE option_name='rp_schema_version'"), &params![version.as_str()])? == 0 {
-            self.execute(&format!("INSERT INTO {opts} (option_name, option_value, autoload) VALUES ('rp_schema_version', ?1, 'no')"), &params![version.as_str()])?;
-        }
+        // One statement: processes starting at the same time don't collide on the option's key.
+        let upsert = match self.dialect {
+            Dialect::Mysql => "ON DUPLICATE KEY UPDATE option_value=VALUES(option_value)",
+            _ => "ON CONFLICT (option_name) DO UPDATE SET option_value=excluded.option_value",
+        };
+        self.execute(&format!("INSERT INTO {opts} (option_name, option_value, autoload) VALUES ('rp_schema_version', ?1, 'no') {upsert}"), &params![version.as_str()])?;
         self.ensure_search_index()
     }
 
@@ -1147,8 +1167,8 @@ impl Db {
             return Ok(());
         }
         let (t, p) = (self.t("posts_search"), self.t("posts"));
-        let off = self.query_string(&format!("SELECT option_value FROM {} WHERE option_name='rp_search_index'", self.t("options")), &[]).as_deref() == Some("0");
-        let state = self.query_string(&format!("SELECT upto FROM {t}_state"), &[]).is_some();
+        let off = self.try_rows(&format!("SELECT option_value FROM {} WHERE option_name='rp_search_index'", self.t("options")), &[]).ok().and_then(|r| r.first().map(|r| r.str(0))).as_deref() == Some("0");
+        let state = self.table_exists("posts_search_state");
         if (!off && state) || (off && !state && !self.table_exists("posts_search")) {
             return Ok(());
         }
@@ -1157,11 +1177,10 @@ impl Db {
         let upto = format!("(SELECT upto FROM {t}_state)");
         let drop = format!("DROP TRIGGER IF EXISTS {t}_ai; DROP TRIGGER IF EXISTS {t}_ad; DROP TRIGGER IF EXISTS {t}_au; DROP TABLE IF EXISTS {t}; DROP TABLE IF EXISTS {t}_state;");
         let sql = if off {
-            format!("BEGIN IMMEDIATE; {drop} COMMIT;")
+            drop
         } else {
             format!(
-                "BEGIN IMMEDIATE;
-                {drop}
+                "{drop}
                 CREATE VIRTUAL TABLE {t} USING fts5({cols}, content='{p}', content_rowid='ID', tokenize='trigram');
                 CREATE TABLE {t}_state (id INTEGER PRIMARY KEY CHECK (id = 1), upto INTEGER NOT NULL);
                 INSERT INTO {t}_state VALUES (1, 0);
@@ -1170,22 +1189,26 @@ impl Db {
                 CREATE TRIGGER {t}_au AFTER UPDATE OF ID, {cols} ON {p} BEGIN
                   INSERT INTO {t}({t}, rowid, {cols}) SELECT 'delete', old.ID, {old} WHERE old.ID <= {upto};
                   INSERT INTO {t}(rowid, {cols}) SELECT new.ID, {new} WHERE new.ID <= {upto};
-                END;
-                COMMIT;"
+                END;"
             )
         };
-        // Another process may have done it meanwhile: check again under the write lock.
+        // Checked again and changed in one transaction: another process may have done it meanwhile.
         let r = self.with_sqlite(|c| {
             c.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
-            let again = c.query_row(&format!("SELECT 1 FROM {t}_state"), [], |_| Ok(())).is_ok();
-            c.execute_batch("COMMIT").map_err(|e| e.to_string())?;
-            if !off && again {
-                return Ok(());
+            let r = (|| {
+                let again = c.query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1", [format!("{t}_state")], |_| Ok(())).is_ok();
+                if !off && again {
+                    return Ok(());
+                }
+                c.execute_batch(&sql)
+            })();
+            match r {
+                Ok(()) => c.execute_batch("COMMIT").map_err(|e| e.to_string()),
+                Err(e) => {
+                    let _ = c.execute_batch("ROLLBACK");
+                    Err(e.to_string())
+                }
             }
-            c.execute_batch(&sql).map_err(|e| {
-                let _ = c.execute_batch("ROLLBACK");
-                e.to_string()
-            })
         });
         SEARCH_INDEX.lock().remove(&self.index_key());
         match r {
@@ -1265,19 +1288,19 @@ impl Db {
         format!("{}|{}", self.description, self.prefix)
     }
 
-    /// Whether the posts' search index is complete (SQLite). Known once complete; until then
-    /// looked up again at most every 10 seconds (another process may finish it).
+    /// Whether the posts' search index is complete (SQLite), looked up again at most every 10
+    /// seconds (another process may finish, remove or rebuild it).
     pub fn has_search_index(&self) -> bool {
         if self.dialect != Dialect::Sqlite {
             return false;
         }
         let key = self.index_key();
         if let Some((v, at)) = SEARCH_INDEX.lock().get(&key) {
-            if *v || at.elapsed() < std::time::Duration::from_secs(10) {
+            if at.elapsed() < std::time::Duration::from_secs(10) {
                 return *v;
             }
         }
-        let v = self.query_string(&format!("SELECT upto FROM {}_state", self.t("posts_search")), &[]).is_some_and(|u| u == i64::MAX.to_string());
+        let v = self.try_rows(&format!("SELECT upto FROM {}_state", self.t("posts_search")), &[]).ok().and_then(|r| r.first().map(|r| r.i64(0))) == Some(i64::MAX);
         SEARCH_INDEX.lock().insert(key, (v, std::time::Instant::now()));
         v
     }
@@ -1864,9 +1887,19 @@ mod plan_tests {
         app.db.execute(&drop, &[]).unwrap();
         app.db.create_schema().unwrap();
         assert!(!has("status_gmt"), "unchanged schema: not run again");
+        // Many processes starting at once after an update: none fails.
         app.db.execute("UPDATE {options} SET option_value='older' WHERE option_name='rp_schema_version'", &[]).unwrap();
-        app.db.create_schema().unwrap();
+        std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..6).map(|_| sc.spawn(|| app.db.create_schema())).collect();
+            for h in hs {
+                h.join().unwrap().unwrap();
+            }
+        });
         assert!(has("status_gmt"), "changed schema: applied");
+        // A table gone (a partial restore): the schema runs again and brings it back.
+        app.db.execute(&format!("DROP TABLE {}", app.db.t("rp_redirects")), &[]).unwrap();
+        app.db.create_schema().unwrap();
+        assert!(app.db.table_exists("rp_redirects"));
     }
 
     /// The three schemas index the same columns (MySQL may have more: WordPress's own), so a
