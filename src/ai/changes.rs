@@ -244,6 +244,21 @@ fn live_diff(app: &App, kind: &str, args: &Value) -> Result<String, String> {
             if let Some(t) = args["excerpt"].as_str() {
                 d.push_str(&format!("--- excerpt\n- {}\n+ {}\n", p.excerpt, t));
             }
+            if let Some(m) = args["meta"].as_object() {
+                for (k, v) in m {
+                    let label = match k.as_str() {
+                        crate::seo::META_TITLE => "search title",
+                        crate::seo::META_DESCRIPTION => "search description",
+                        crate::seo::META_NOINDEX => "noindex",
+                        other => other,
+                    };
+                    d.push_str(&format!("--- {label}\n- {}\n+ {}\n", app.post_meta(id, k), v.as_str().unwrap_or("")));
+                }
+            }
+            if let Some(f) = args["featured_image"].as_i64() {
+                let show = |i: i64| if i > 0 { app.get_post(i).map(|m| format!("#{i} {}", crate::media::attachment_url(app, &m))).unwrap_or(format!("#{i}")) } else { "none".into() };
+                d.push_str(&format!("--- featured image\n- {}\n+ {}\n", show(app.post_meta(id, "_thumbnail_id").parse().unwrap_or(0)), show(f)));
+            }
             if let Some(slug) = args["slug"].as_str() {
                 let old_url = app.permalink(&p);
                 d.push_str(&format!("--- address\n- {old_url}  (slug {})\n+ slug {slug}\n", p.name));
@@ -449,7 +464,21 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
         "update_content" | "publish_content" => {
             let pid = args["id"].as_i64().unwrap_or(0);
             let p = app.get_post(pid).ok_or("The post no longer exists.")?;
-            let undo = json!({"id": pid, "title": p.title, "content": p.content, "excerpt": p.excerpt, "status": p.status, "slug": p.name});
+            let mut undo = json!({"id": pid, "title": p.title, "content": p.content, "excerpt": p.excerpt, "status": p.status, "slug": p.name});
+            // Only the page's own search and share fields, as checked when proposed.
+            let meta: Vec<(String, String)> = args["meta"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(k, _)| [crate::seo::META_TITLE, crate::seo::META_DESCRIPTION, crate::seo::META_NOINDEX].contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+                .collect();
+            for (k, _) in &meta {
+                undo["meta"][k] = json!(app.post_meta(pid, k));
+            }
+            if args["featured_image"].is_i64() {
+                undo["featured_image"] = json!(app.post_meta(pid, "_thumbnail_id").parse::<i64>().unwrap_or(0));
+            }
             let mut input = PostInput { id: pid, ..Default::default() };
             if c["kind"] == "publish_content" {
                 input.status = Some("publish".into());
@@ -458,6 +487,8 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
                 input.content = args["content"].as_str().map(String::from);
                 input.excerpt = args["excerpt"].as_str().map(String::from);
                 input.name = args["slug"].as_str().map(String::from);
+                input.meta = meta;
+                input.featured_media = args["featured_image"].as_i64();
             }
             crate::app::set_current_user(user);
             app.save_post(input)?;
@@ -771,6 +802,8 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
                 excerpt: undo["excerpt"].as_str().map(String::from),
                 status: undo["status"].as_str().map(String::from),
                 name: undo["slug"].as_str().filter(|_| c["args"]["slug"].is_string()).map(String::from),
+                meta: undo["meta"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect(),
+                featured_media: undo["featured_image"].as_i64(),
                 ..Default::default()
             })?;
             Ok("Restored the previous version.".into())

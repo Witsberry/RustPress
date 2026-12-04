@@ -6,7 +6,7 @@ description: Search optimisation for content and templates, and what the core al
 
 ## Content
 - One topic per page; match search intent (answer first, details after).
-- Title ≤ 60 chars, primary phrase early, unique. Meta description 140–160 chars, a reason to click (set per page in its "Search & sharing" box).
+- Title ≤ 60 chars, primary phrase early, unique. Meta description 140–160 chars, a reason to click. Set them with `seo_title`, `seo_description`, `noindex` and `featured_image` (the share image, 1200×630) on create_draft or propose_content_update; read_content shows the current ones. Site-wide defaults (description, share image, X account) are `seo.*` in get_settings.
 - One `h1` = page topic; `h2/h3` outline the answer. Short paragraphs, descriptive subheads.
 - Slugs: short, lowercase, hyphenated; no dates or stop-words unless meaningful.
 - Internal links with descriptive anchors (never "click here"); link new posts from older relevant ones.

@@ -87,7 +87,42 @@ const CORE: &[(&str, &str, &str, K)] = &[
     ("media", "medium_size_h", "Medium height", K::Int(0, 4096)),
     ("media", "large_size_w", "Large width", K::Int(0, 4096)),
     ("media", "large_size_h", "Large height", K::Int(0, 4096)),
+    ("seo", "seo.description", "Default search and share description, for pages without their own", K::Text(300)),
+    ("seo", "seo.og_image", "Default share image (image ID, 1200×630 best; 0 for none: the featured image or the logo)", K::Image),
+    ("seo", "seo.twitter", "X/Twitter account, e.g. @site", K::Text(30)),
+    ("seo", "seo.noindex_search", "Keep search result pages out of search engines", K::Bool),
 ];
+
+/// A core setting as text. `seo.*` keys live in Settings › SEO (one JSON option).
+fn core_opt(app: &App, key: &str) -> String {
+    match key.strip_prefix("seo.") {
+        Some(sub) => match &crate::seo::settings(app)[sub] {
+            Value::String(s) => s.clone(),
+            Value::Bool(b) => if *b { "1".into() } else { "0".into() },
+            Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        },
+        None => app.opt(key),
+    }
+}
+
+fn set_core(app: &App, key: &str, v: &str) {
+    match key.strip_prefix("seo.") {
+        Some(sub) => {
+            let mut s = app.opt_json(crate::seo::OPTION);
+            if !s.is_object() {
+                s = json!({});
+            }
+            s[sub] = match sub {
+                "og_image" => json!(v.parse::<i64>().unwrap_or(0)),
+                "noindex_search" => json!(v == "1"),
+                _ => json!(v),
+            };
+            app.update_option_json(crate::seo::OPTION, &s);
+        }
+        None => app.update_option(key, v),
+    }
+}
 
 /// Settings that are off limits, with where the owner changes them.
 const BLOCKED: &[(&str, &str)] = &[
@@ -537,7 +572,7 @@ fn get_settings(app: &App, page: &str) -> Result<String, String> {
                 group = g;
                 out.push_str(&format!("\n## Core: {g}\n"));
             }
-            out.push_str(&format!("- {key} ({}): {label} = {}\n", kind_hint(*k), clip(&app.opt(key), 200)));
+            out.push_str(&format!("- {key} ({}): {label} = {}\n", kind_hint(*k), clip(&core_opt(app, key), 200)));
         }
         out.push_str(&format!("\nNot changeable by agents: {}.\n", BLOCKED.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(", ")));
     }
@@ -605,7 +640,8 @@ fn propose_settings(app: &App, rc: &RunCtx, args: &Value) -> Result<String, Stri
         }
         title = format!("{} settings", p.title);
     }
-    let changed: Map<String, Value> = clean.into_iter().filter(|(k, v)| app.opt(k) != v.as_str().unwrap_or("")).collect();
+    let now = |k: &str| if page.is_empty() { core_opt(app, k) } else { app.opt(k) };
+    let changed: Map<String, Value> = clean.into_iter().filter(|(k, v)| now(k) != v.as_str().unwrap_or("")).collect();
     if changed.is_empty() {
         return Ok("Nothing would change: those settings already have these values.".into());
     }
@@ -1147,8 +1183,10 @@ pub fn diff(app: &App, kind: &str, a: &Value) -> Option<String> {
     match kind {
         // Whole values, every line marked, so what is approved is exactly what is shown.
         "settings" => {
+            let core = a["page"].as_str().unwrap_or("").is_empty();
             for (k, v) in a["values"].as_object()? {
-                d.push_str(&format!("{k}:\n{}{}", marked('-', &app.opt(k)), marked('+', v.as_str().unwrap_or(""))));
+                let was = if core { core_opt(app, k) } else { app.opt(k) };
+                d.push_str(&format!("{k}:\n{}{}", marked('-', &was), marked('+', v.as_str().unwrap_or(""))));
             }
         }
         "theme_options" => {
@@ -1279,11 +1317,14 @@ fn apply_settings(app: &App, a: &Value) -> Result<(String, Value), String> {
     if !page.is_empty() {
         find_page(app, page)?;
     }
-    let prev: Map<String, Value> = values.keys().map(|k| (k.clone(), app.option(k).map(Value::String).unwrap_or(Value::Null))).collect();
+    let prev: Map<String, Value> = values
+        .keys()
+        .map(|k| (k.clone(), if page.is_empty() && k.starts_with("seo.") { Value::String(core_opt(app, k)) } else { app.option(k).map(Value::String).unwrap_or(Value::Null) }))
+        .collect();
     for (k, v) in &values {
         let v = v.as_str().unwrap_or("");
         if page.is_empty() {
-            app.update_option(k, v);
+            set_core(app, k, v);
         } else {
             write_option(app, k, Some(v));
         }
@@ -1366,7 +1407,7 @@ pub fn undo(app: &App, c: &Value, undo: &Value) -> Option<Result<String, String>
             for (k, v) in &prev {
                 // Core settings keep their row (even when empty); plugin settings absent before are removed.
                 match (page.is_empty(), v.as_str()) {
-                    (true, Some(old)) => app.update_option(k, old),
+                    (true, Some(old)) => set_core(app, k, old),
                     _ => write_option(app, k, v.as_str()),
                 }
             }

@@ -4,6 +4,14 @@
 
 **Kept answers stay small and fresh.** Kept search results and counts are filed under a short fingerprint of the query, so a request with thousands of ids can't make the server hold its whole text. A post or comment added on its own, or saved in a transaction, marks pages and kept answers stale once more after the database has it, so nothing built from the old rows in between is served.
 
+### New
+
+**Ready-made agents on setup.** The first AI provider you add on a site now brings every ready-made agent with it, so the team is there without adding each one. This happens once per site: agents you delete don't come back, and sites that already have agents get none added.
+
+**Agents set search and sharing.** AI agents and outside MCP clients can now set a page's search title, description, noindex and featured (share) image when they draft or propose a change, and see them in read_content. The site-wide description, default share image and X account are in the settings tool. Changes to published pages still wait for the owner's approval and can be rolled back.
+
+**Agents build for speed.** The agents' skills now say plainly how to keep the site fast: no database writes on visitors' page views (they empty the page cache), only the hooks a plugin needs, core search instead of scanning posts, indexes and limits on plugin tables, one batch instead of a query per item, and scripts only on the pages that use them. The Theme Designer now has the web performance skill too.
+
 ### Faster
 
 **Permission checks.** The roles are read once per change instead of on every permission check (on a WordPress database they are a large stored PHP array), and each user's capabilities once per request. Admin screens and the REST API do far less work: the dashboard serves about 3.5 times as many requests.
