@@ -14,7 +14,9 @@ description: Plugin work in any language: runtime and call costs, declarative fe
   - Program started per call (`stdio`, no server mode): 10-50 ms. Never on the page path; rare admin or scheduled work only.
   - SDKs keep an object's meta for the call and reuse the core connection; fewer calls still wins.
 - Not in sdk-* or the plugins cheat sheet = doesn't exist: say so, report_core_issue; don't work around the core.
-- **Declare before code:** settings pages (`addSettingsPage`), meta boxes and registered meta, block types with attributes for anything in content, plugin templates for your content types, dashboard widgets, AI tools. Hand-written screens only when nothing fits.
+- **Declare before code:** settings pages (`addSettingsPage`), meta boxes and registered meta, block types with attributes for anything in content, plugin templates (`page_templates` for owner-picked layouts), post statuses, list columns and bulk actions, dashboard widgets, AI tools. Hand-written screens only when nothing fits.
+- **Shops:** orders = post type + statuses (`wc-processing`); stock, carts, lines in own tables, transactions, `{"+": -n}`, cents; moved WooCommerce tables via `tables` (data-access). Webhooks: HMAC (secure-plugins). Mail: HTML + invoice attachment. `loginUser`: checkout's new account only.
+- **Page builders:** layout = registered meta `revisions: true`; output saved as `<!-- rp:raw -->` content; per-page CSS = public file; Blank canvas or own `page_templates`; colours/fonts `designTokens`; user HTML `rp.kses`.
 - **Register at load,** top level of the plugin file, never inside a hook callback: post types, taxonomies, hooks, routes, pages. Built from saved settings (attribute taxonomies): `await` the read at load, then register; the core waits for it. Post types: `show_ui: false` hides from the admin menu only; REST follows `show_in_rest` (default: `public` or `show_ui`), so a shop's variations or coupons take `show_ui: false, show_in_rest: true`.
 - **Speed and caches:** follow web-performance (hooks, assets) and data-access (no writes on visitor pages, indexes, batches).
 - Test every address and screen as administrator, editor and visitor.

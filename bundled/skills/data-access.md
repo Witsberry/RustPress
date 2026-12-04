@@ -10,6 +10,8 @@ description: Code that stores or reads data: visitor-page writes, storage, queri
 
 ## Storage
 - Content: post types, taxonomies, meta. Settings: options. Growing records (orders, logs, votes, form entries): the plugin's own tables (`db_create_table`); never a growing list in one option or meta value.
+- Money: int cents, never float.
+- Existing tables (moved WooCommerce `wc_orders`): `"tables"` + `tables` permission, `$wpdb`; never copy.
 - Test with realistic volumes (thousands of rows), not three.
 
 ## Portable: SQLite, MySQL, PostgreSQL
@@ -31,7 +33,8 @@ description: Code that stores or reads data: visitor-page writes, storage, queri
 ## Transactions
 Writes that must agree (order + items + stock; transfer; booking + slot; refund + ledger line) are one unit:
 - `rp.db.transaction([...])` (JS) / `rp_db_transaction()` (PHP) / `wp.db.transaction()` (Python): `db_insert`, `db_update`, `db_delete`, `db_select`, `db_count` on the plugin's own tables.
-- Counters: compare-and-set. Update `where` the value is still what you read (`{"sku": "a", "qty": 3}`) with `"expect": 1`; lost the race → nothing saved, `{"error", "failed_op"}` returned: re-read and retry once, or tell the visitor it's sold out. Never check-stock-then-insert as two calls.
+- Stock, counters: `set: {qty: {"+": -2}}, where: {sku, qty: {">=": 2}}, expect: 1`; no read first.
+- Read-dependent values: compare-and-set. Update `where` the value is still what you read (`{"sku": "a", "qty": 3}`) with `"expect": 1`; lost the race → nothing saved, `{"error", "failed_op"}` returned: re-read and retry once, or tell the visitor it's sold out. Never check-stock-then-insert as two calls.
 - Ops: `{op: "db_insert", table, row}`, `{op: "db_update", table, set, where, expect}`, `{op: "db_delete", table, where, expect}`. `"$N.id"` = id inserted by operation N. Returns `{results}`.
 - `expect` counts changed rows: guards must always change a value (stock 3 → 2, pending → paid) so all three databases count alike (MySQL skips rows set to their existing value).
 - Nothing slow inside (HTTP, email): after commit or scheduled.

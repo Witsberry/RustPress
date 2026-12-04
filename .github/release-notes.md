@@ -34,6 +34,8 @@
 
 ### Fixed
 
+**Plugin numbers past the limit.** On SQLite, adding to a whole number in a plugin table past its 64-bit limit quietly turned it into a decimal; it is now an error, as on MySQL and PostgreSQL. Dates read as text from PostgreSQL no longer follow the server's date format setting. On CGI hosting, queued email is sent by a separate process after the response, so a message can't go out twice.
+
 **Post types hidden from the admin menu.** A plugin's post type with `show_ui: false` (a shop's variations or coupons) was left out of the REST API. Post types now take `show_in_rest` (unset, it stays on for types that are public or in the menu, as before), and a type kept out of the menu can still have its REST routes. A type with `show_in_rest: false` is no longer listed in `/wp/v2/types`.
 
 **Registrations after a read at load.** A sandboxed JavaScript plugin that read a setting while loading and then registered taxonomies, post types, hooks or routes from it could lose them: the core asked what the plugin registered before that work finished. It now finishes first.

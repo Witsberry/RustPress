@@ -19,7 +19,22 @@ pub fn site_with(tag: &str, change: impl FnOnce(&mut crate::config::Config)) -> 
     let mut cfg = crate::config::Config::load_or_create(&root).unwrap();
     database(&mut cfg);
     change(&mut cfg);
-    let app = crate::app::App::new(cfg).unwrap();
+    // Many test sites start at once against one MySQL/Postgres server: a busy server can refuse
+    // a start, so try a few times and name the cause if it keeps failing.
+    let app = {
+        let mut tries = 0;
+        loop {
+            match crate::app::App::new(cfg.clone()) {
+                Ok(a) => break a,
+                Err(e) if tries < 4 => {
+                    tries += 1;
+                    eprintln!("test site {tag}: start failed ({e}), retrying");
+                    std::thread::sleep(std::time::Duration::from_millis(300 * tries));
+                }
+                Err(e) => panic!("test site {tag} couldn't start: {e}"),
+            }
+        }
+    };
     crate::install::install(
         &app,
         &crate::install::InstallInput {

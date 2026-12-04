@@ -258,7 +258,11 @@ pub struct PgConn {
 }
 
 impl From<postgres::Client> for PgConn {
-    fn from(client: postgres::Client) -> Self {
+    fn from(mut client: postgres::Client) -> Self {
+        // Dates as text in one form whatever the server's settings ('2026-03-04 10:00:00'), so
+        // plugins' DATE()/YEAR() on native timestamp columns read the same as everywhere else.
+        // Once per new connection.
+        let _ = client.batch_execute("SET DateStyle TO ISO, YMD");
         PgConn { client, statements: std::collections::HashMap::new() }
     }
 }
@@ -1675,6 +1679,20 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
+    /// Postgres dates read as text are ISO whatever the server's DateStyle (plugins' DATE()).
+    #[test]
+    fn postgres_dates_as_iso_text() {
+        let app = crate::testsite::site("db-pg-datestyle");
+        if app.db.dialect != Dialect::Postgres {
+            return;
+        }
+        let _ = app.db.execute("ALTER DATABASE CURRENT SET DateStyle TO 'SQL, DMY'", &[]);
+        for _ in 0..3 {
+            assert_eq!(app.db.rows("SELECT CAST(TIMESTAMP '2026-03-04 10:00:00' AS TEXT)", &[])[0].str(0), "2026-03-04 10:00:00");
+        }
+        let _ = app.db.execute("ALTER DATABASE CURRENT RESET DateStyle", &[]);
+    }
+
     /// Postgres NUMERIC (SUM of integers, DECIMAL columns) read exactly.
     #[test]
     fn numeric_text_decodes() {

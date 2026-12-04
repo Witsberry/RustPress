@@ -674,8 +674,26 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
                 })
                 .collect();
             for (c, sign, n) in adds {
-                params.push(n);
-                set.push(format!("{0} = COALESCE({0}, 0) {sign} ?", db.ident(&c)));
+                // SQLite turns a whole number that passes the 64-bit limit into a decimal without
+                // a word (MySQL and Postgres refuse): there, the limit is checked and abs() of the
+                // smallest number raises SQLite's "integer overflow" so the update fails too.
+                let delta = match (&n, sign) {
+                    (Val::Int(v), "+") => Some(*v),
+                    (Val::Int(v), _) => v.checked_neg(),
+                    _ => None,
+                };
+                match delta.filter(|d| db.dialect == Dialect::Sqlite && *d != 0) {
+                    Some(d) => {
+                        let (cmp, limit) = if d > 0 { (">", i64::MAX - d) } else { ("<", i64::MIN - d) };
+                        params.push(Val::Int(limit));
+                        params.push(Val::Int(d));
+                        set.push(format!("{0} = CASE WHEN COALESCE({0}, 0) {cmp} ? THEN abs(-9223372036854775807 - 1) ELSE COALESCE({0}, 0) + ? END", db.ident(&c)));
+                    }
+                    None => {
+                        params.push(n);
+                        set.push(format!("{0} = COALESCE({0}, 0) {sign} ?", db.ident(&c)));
+                    }
+                }
             }
             let set = set.join(", ");
             let w = where_clause(app, &cols, &op["where"], &mut params)?;

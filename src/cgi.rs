@@ -230,6 +230,12 @@ fn touch(path: &std::path::Path) {
     let _ = std::fs::write(path, b"");
 }
 
+/// Work was just queued (an email): this request's end starts the detached tick even if one ran
+/// in the last minute, so it goes out now in a process that outlives the request.
+pub fn wake_soon(app: &App) {
+    let _ = std::fs::remove_file(stamp(app, "pseudo-cron.stamp"));
+}
+
 /// Under CGI without a cron job: at most once a minute, after a response, run what's due.
 fn pseudo_cron(app: &App) {
     if app.read_only() || !app.is_installed() || app.opt("rp_pseudo_cron") == "0" {

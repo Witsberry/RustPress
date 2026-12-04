@@ -152,6 +152,12 @@ fn html_to_text(html: &str) -> String {
 
 /// Start a worker now so queued mail goes out at once (the resident workers and cron also run it).
 fn kick(app: &App) {
+    // A process that ends with the request (CGI): a worker thread would be cut off mid-send and
+    // the message sent again after the timeout. The detached tick after this response sends it.
+    if crate::cgi::is_cgi() {
+        crate::cgi::wake_soon(app);
+        return;
+    }
     match crate::ai::app_ref() {
         Some(a) => {
             std::thread::spawn(move || {

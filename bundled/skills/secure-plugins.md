@@ -10,7 +10,8 @@ Writing rules. Auditing finished code for exploitable weaknesses: the security-a
 - Prefer sandboxed JS (`"runtime": "js"`): no files or processes; network only via the core's `http` with the `network` permission and host list.
 
 ## Output (XSS)
-- PHP `esc_html()` text, `esc_attr()` attributes, `esc_url()` URLs, `wp_kses_post()` trusted rich text; JS SDK `rp.esc(value)`.
+- PHP `esc_html()` text, `esc_attr()` attributes, `esc_url()` URLs; JS SDK `rp.esc(value)`.
+- User-typed HTML (builder text, form messages): `wp_kses_post()` / `rp.kses()` / `kses()` on save; never own regex.
 - Browser scripts: `textContent` and DOM APIs, never `innerHTML`/`insertAdjacentHTML` with data; page JSON in an escaped `data-` attribute.
 - Templates: never `|safe` on visitor-controlled values (search terms, comment fields, query strings).
 
@@ -22,6 +23,8 @@ Writing rules. Auditing finished code for exploitable weaknesses: the security-a
 ## CSRF and capabilities
 - The core returns 419 for cross-site POST/PUT/PATCH/DELETE with the visitor's cookies to your addresses, admin-ajax actions and REST routes; own forms and `fetch` pass. Still a nonce on every form and action (`wp_nonce_field` + `check_admin_referer`, `check_ajax_referer`, `rp.createNonce` / `rp.verifyNonce`, `create_nonce` / `verify_nonce`); nothing changes on GET.
 - Opt out only for another site posting through the visitor's browser (payment return): `rp_register_page( $path, $cb, array( 'POST' ), array( 'csrf' => false ) )`, `registerPage(path, cb, ['POST'], {csrf: false})`, `'csrf' => false` on a REST route, `rp_csrf_except_ajax( $action )`; then verify the gateway's signature. Server-to-server webhooks need no exception.
+- Webhooks: HMAC of raw body (`rp.hmac`, `hash_hmac`), compare `rp.safeEqual` / `hash_equals`, never `==`; reject stale timestamps; idempotent.
+- `loginUser` / `wp_set_auth_cookie`: only the account this checkout created; never an id from input.
 - Apps used by people: core app sign-in (api-builder); servers: application passwords; site browsers: login cookie + REST nonce. Never a password or token in a URL.
 - Capability (`manage_options` for settings) checked inside the handler, not only the menu.
 

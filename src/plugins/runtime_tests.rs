@@ -622,6 +622,15 @@ fn transactions(app: &App) {
         plugin_op(app, "zz-tx", &json!({"op": "db_update", "table": "stock", "set": {"qty": {"+": 1.5}}, "where": {"sku": "many"}})).get("error").is_some(),
         "a fraction isn't added to a whole number"
     );
+    // Past the 64-bit limit: an error on every database, the stored number unchanged.
+    ok(plugin_op(app, "zz-tx", &json!({"op": "db_update", "table": "stock", "set": {"qty": i64::MAX - 1}, "where": {"sku": "many"}})));
+    assert!(plugin_op(app, "zz-tx", &json!({"op": "db_update", "table": "stock", "set": {"qty": {"+": 5}}, "where": {"sku": "many"}})).get("error").is_some(), "overflow refused");
+    ok(plugin_op(app, "zz-tx", &json!({"op": "db_update", "table": "stock", "set": {"qty": {"+": 1}}, "where": {"sku": "many"}})));
+    let top = ok(plugin_op(app, "zz-tx", &json!({"op": "db_select", "table": "stock", "where": {"sku": "many"}})));
+    assert_eq!(top["rows"][0]["qty"], json!(i64::MAX), "{top}");
+    ok(plugin_op(app, "zz-tx", &json!({"op": "db_update", "table": "stock", "set": {"qty": i64::MIN + 1}, "where": {"sku": "many"}})));
+    assert!(plugin_op(app, "zz-tx", &json!({"op": "db_update", "table": "stock", "set": {"qty": {"-": 2}}, "where": {"sku": "many"}})).get("error").is_some(), "underflow refused");
+    ok(plugin_op(app, "zz-tx", &json!({"op": "db_update", "table": "stock", "set": {"qty": 0}, "where": {"sku": "many"}})));
     // Sales by day and month in plugin SQL, the same on every database.
     let wpdb = |sql: String| crate::wpdb::op(app, "zz-tx", &None, &json!({"op": "wpdb", "sql": sql}));
     let t = "rp_p_zz_tx_sales";
