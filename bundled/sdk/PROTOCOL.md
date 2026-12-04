@@ -530,7 +530,9 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   * `{"op": "db_insert", "table": "orders", "row": {…}}` → `{"id"}`
   * `{"op": "db_select", "table": "orders", "where": {…}, "order_by": "id", "order": "desc", "limit": 100, "offset": 0}` → `{"rows"}` (limit ≤ 1000)
   * `{"op": "db_count", "table": "orders", "where": {…}}` → `{"value"}`
-  * `{"op": "db_update", "table": "orders", "where": {…}, "set": {…}}` → `{"updated"}`
+  * `{"op": "db_update", "table": "orders", "where": {…}, "set": {…}}` → `{"updated"}`. A number column
+    can be added to in the same statement: `"set": {"qty": {"+": -2}}` (also `"-"`), so two buyers never
+    both read the old value; guard with the `where` (`"qty": {">=": 2}`) and check `updated`.
   * `{"op": "db_delete", "table": "orders", "where": {…}}` → `{"deleted"}`
   * `{"op": "db_drop_table", "table": "orders"}`
 

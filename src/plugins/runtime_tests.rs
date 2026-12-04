@@ -498,6 +498,32 @@ fn transactions(app: &App) {
     });
     assert_eq!(wins, 1, "exactly one buyer gets the last item");
     assert_eq!(plugin_op(app, "zz-tx", &json!({"op": "db_count", "table": "orders", "where": {"sku": "last"}}))["value"], json!(1));
+    // Stock taken in one statement, never below zero (the where clause guards, expect checks).
+    ok(plugin_op(app, "zz-tx", &json!({"op": "db_insert", "table": "stock", "row": {"sku": "many", "qty": 5}})));
+    let take = |n: i64| {
+        plugin_op(app, "zz-tx", &json!({"op": "db_transaction", "ops": [{"op": "db_update", "table": "stock", "set": {"qty": {"+": -n}}, "where": {"sku": "many", "qty": {">=": n}}, "expect": 1}]}))
+    };
+    assert!(take(2).get("error").is_none());
+    assert!(take(4).get("error").is_some(), "not enough left");
+    let wins = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..6).map(|_| sc.spawn(|| take(1).get("error").is_none())).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).filter(|w| *w).count()
+    });
+    assert_eq!(wins, 3, "three left, three buyers served");
+    let left = ok(plugin_op(app, "zz-tx", &json!({"op": "db_select", "table": "stock", "where": {"sku": "many"}})));
+    assert_eq!(left["rows"][0]["qty"], json!(0), "{left}");
+    assert!(plugin_op(app, "zz-tx", &json!({"op": "db_update", "table": "stock", "set": {"sku": {"+": 1}}, "where": {"sku": "many"}})).get("error").is_some(), "text can't be added to");
+    // Sales by day and month in plugin SQL, the same on every database.
+    let wpdb = |sql: String| crate::wpdb::op(app, "zz-tx", &None, &json!({"op": "wpdb", "sql": sql}));
+    let t = "rp_p_zz_tx_sales";
+    ok(wpdb(format!("CREATE TABLE {t} (id bigint(20) unsigned NOT NULL AUTO_INCREMENT, total int NOT NULL, at datetime NOT NULL, PRIMARY KEY (id))")));
+    for (n, at) in [(5, "2026-03-04 10:00:00"), (7, "2026-03-04 18:30:00"), (11, "2026-04-01 09:00:00")] {
+        ok(wpdb(format!("INSERT INTO {t} (total, at) VALUES ({n}, '{at}')")));
+    }
+    let by_day = wpdb(format!("SELECT DATE(at) AS d, SUM(total) AS n FROM {t} GROUP BY DATE(at) ORDER BY d"));
+    assert_eq!(by_day["rows"], json!([["2026-03-04", "12"], ["2026-04-01", "11"]]), "{by_day}");
+    let by_month = wpdb(format!("SELECT YEAR(at) AS y, MONTH(at) AS m, DAY(at) AS dd FROM {t} WHERE total = 11"));
+    assert_eq!(by_month["rows"], json!([["2026", "4", "1"]]), "{by_month}");
     // A reference to an operation that inserted nothing, or a malformed expect: an error, nothing saved.
     let bad = plugin_op(
         app,

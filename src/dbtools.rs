@@ -631,12 +631,33 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
             if op["where"].as_object().is_none_or(|o| o.is_empty()) {
                 return Err("db_update needs a `where` (to change every row, say so with {\"id\": {\">\": 0}}).".into());
             }
-            let vals = row_values(&cols, &op["set"])?;
-            if vals.is_empty() {
+            // `{"qty": {"+": -2}}` adds to the stored number in the same statement (stock, counters):
+            // no read first, so two buyers can't both see the old value.
+            let set_obj = op["set"].as_object().ok_or("`set` must be an object of column: value.")?;
+            let mut plain = Map::new();
+            let mut adds = Vec::new();
+            for (c, v) in set_obj {
+                match v.as_object().filter(|o| o.len() == 1 && (o.contains_key("+") || o.contains_key("-"))) {
+                    Some(o) => {
+                        let (sign, n) = o.iter().next().unwrap();
+                        let kind = col_type(&cols, c)?;
+                        if kind != "int" && kind != "float" {
+                            return Err(format!("{c}: only int and float columns can be added to."));
+                        }
+                        let n = to_val(kind, n).map_err(|e| format!("{c}: {e}"))?.ok_or_else(|| format!("{c}: a number to add"))?;
+                        adds.push((c.clone(), if sign == "+" { "+" } else { "-" }, n));
+                    }
+                    None => {
+                        plain.insert(c.clone(), v.clone());
+                    }
+                }
+            }
+            let vals = row_values(&cols, &Value::Object(plain))?;
+            if vals.is_empty() && adds.is_empty() {
                 return Err("Nothing to change.".into());
             }
             let mut params = Vec::new();
-            let set = vals
+            let mut set: Vec<String> = vals
                 .into_iter()
                 .map(|(c, v)| match v {
                     Some(v) => {
@@ -645,8 +666,12 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
                     }
                     None => format!("{} = NULL", db.ident(&c)),
                 })
-                .collect::<Vec<_>>()
-                .join(", ");
+                .collect();
+            for (c, sign, n) in adds {
+                params.push(n);
+                set.push(format!("{0} = COALESCE({0}, 0) {sign} ?", db.ident(&c)));
+            }
+            let set = set.join(", ");
             let w = where_clause(app, &cols, &op["where"], &mut params)?;
             let n = db.execute(&format!("UPDATE {t} SET {set}{w}"), &params)?;
             touched();

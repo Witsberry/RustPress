@@ -11,7 +11,7 @@
 //!   commentmeta) with the `content:read` permission. Never users, usermeta or options;
 //!   `post_password` and commenters' emails and IP addresses are never read (`*` leaves them out);
 //! * only portable functions (COUNT, SUM, AVG, MIN, MAX, LOWER, UPPER, COALESCE/IFNULL, ABS,
-//!   ROUND, LENGTH, CONCAT; NOW()/CURDATE() are filled in by the core);
+//!   ROUND, LENGTH, CONCAT, DATE, YEAR, MONTH, DAY; NOW()/CURDATE() are filled in by the core);
 //! * every string literal becomes a bound parameter, so the SQL that runs contains no text from
 //!   the plugin's values, and identifiers are written the way this database reads them.
 //!
@@ -104,8 +104,30 @@ const CORE_NUMERIC: &[&str] = &[
 /// Columns no plugin reads through SQL.
 pub const SECRET_COLUMNS: &[&str] = &["post_password", "comment_author_email", "comment_author_ip", "comment_agent", "user_pass", "user_activation_key", "user_email", "option_value"];
 
-const FUNCTIONS: &[&str] =
-    &["count", "sum", "avg", "min", "max", "lower", "upper", "coalesce", "ifnull", "abs", "round", "length", "char_length", "concat", "now", "curdate", "current_date", "current_timestamp"];
+const FUNCTIONS: &[&str] = &[
+    "count",
+    "sum",
+    "avg",
+    "min",
+    "max",
+    "lower",
+    "upper",
+    "coalesce",
+    "ifnull",
+    "abs",
+    "round",
+    "length",
+    "char_length",
+    "concat",
+    "now",
+    "curdate",
+    "current_date",
+    "current_timestamp",
+    "date",
+    "year",
+    "month",
+    "day",
+];
 
 #[derive(Clone)]
 enum Owner {
@@ -488,6 +510,31 @@ fn run_dml(app: &App, slug: &str, perms: &Option<Vec<String>>, mut stmt: Stateme
                     "now" | "current_timestamp" => *e = Expr::Value(SqlValue::SingleQuotedString(now.clone()).into()),
                     "curdate" | "current_date" => *e = Expr::Value(SqlValue::SingleQuotedString(today.clone()).into()),
                     "ifnull" => f.name = ObjectName::from(vec![Ident::new("COALESCE")]),
+                    // Sales by day or month: dates are 'YYYY-MM-DD HH:MM:SS' (text on SQLite and in
+                    // plugin tables), so the parts are cut from the text on every database.
+                    "date" | "year" | "month" | "day" if app.db.dialect != Dialect::Mysql => {
+                        let arg = match &f.args {
+                            ast::FunctionArguments::List(l) if l.args.len() == 1 => l.args[0].to_string(),
+                            _ => {
+                                problem = Some(format!("{}() takes one date.", fname.to_uppercase()));
+                                return ControlFlow::Break(());
+                            }
+                        };
+                        let text = if app.db.dialect == Dialect::Postgres { format!("CAST({arg} AS TEXT)") } else { arg };
+                        let snippet = match fname.as_str() {
+                            "date" => format!("SUBSTR({text}, 1, 10)"),
+                            "year" => format!("CAST(SUBSTR({text}, 1, 4) AS INTEGER)"),
+                            "month" => format!("CAST(SUBSTR({text}, 6, 2) AS INTEGER)"),
+                            _ => format!("CAST(SUBSTR({text}, 9, 2) AS INTEGER)"),
+                        };
+                        match Parser::new(&MySqlDialect {}).try_with_sql(&snippet).and_then(|mut p| p.parse_expr()) {
+                            Ok(x) => *e = x,
+                            Err(_) => {
+                                problem = Some(format!("{}() takes a column or a date.", fname.to_uppercase()));
+                                return ControlFlow::Break(());
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
