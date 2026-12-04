@@ -2090,6 +2090,7 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             other_meta_op(app, slug, &perms, op)
         }
         "set_cookie" => crate::visitor::set_cookie_op(slug, op),
+        "login_user" => crate::visitor::login_op(app, slug, &perms, op),
         "add_role" | "remove_role" | "add_cap" | "remove_cap" | "get_role" | "get_roles" | "set_user_role" => roles_op(app, slug, &perms, op),
         "user_can" => {
             let uid = op["user_id"].as_i64().unwrap_or(0);

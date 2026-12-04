@@ -378,6 +378,12 @@ def api(method, path, body=None):
     return r and r.get("data")
 
 
+def login_user(user_id, remember=False):
+    """Sign the visitor in as a customer the plugin just made (needs "users"; never staff accounts)."""
+    r = host({"op": "login_user", "request": request().get("id"), "user_id": user_id, "remember": bool(remember)})
+    return bool(r and r.get("ok"))
+
+
 def send_mail(to, subject, message, reply_to=None, html=None, attachments=()):
     """Send email via the site (needs the "mail" permission); queued with retries. html adds an HTML
     part; attachments are paths in the plugin's private files."""

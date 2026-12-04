@@ -299,6 +299,42 @@ pub fn for_plugin(slug: &str) -> Value {
 /// The host op: `{"op": "set_cookie", "request": "<id>", "name", "value", "max_age": seconds
 /// (0 = until the browser closes, negative = delete), "path": "/", "http_only": true,
 /// "same_site": "Lax"|"Strict"|"None"}`.
+/// `{"op": "login_user", "user_id", "remember": false, "request"}`: sign the visitor in as a user
+/// the plugin just made (a customer after checkout), with the "users" permission. Only accounts
+/// that can't edit content or manage the site: never an author, editor or administrator. One
+/// sign-in per request; a fresh session, like a normal sign-in.
+pub fn login_op(app: &crate::app::App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Value {
+    if !crate::plugins::permissions::has(perms, "users") {
+        return json!({"error": crate::plugins::permissions::denied(slug, "users", "sign a visitor in")});
+    }
+    let uid = op["user_id"].as_i64().unwrap_or(0);
+    let Some(user) = app.get_user(uid).filter(|_| uid > 0) else {
+        return json!({"error": "No such user."});
+    };
+    const STAFF: &[&str] =
+        &["edit_posts", "upload_files", "moderate_comments", "list_users", "edit_users", "promote_users", "manage_options", "activate_plugins", "edit_theme_options", "manage_categories"];
+    if STAFF.iter().any(|c| app.user_can(uid, c, None)) {
+        return json!({"error": "Plugins sign in only accounts that can't change the site (customers, members), never staff."});
+    }
+    let id = op["request"].as_str().map(String::from).filter(|s| !s.is_empty()).or_else(|| CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())));
+    let Some(id) = id.filter(|i| live(i)) else {
+        return json!({"error": "There's no visitor request to sign in (scheduled tasks and the command line have none)."});
+    };
+    let (ip, ua) = CURRENT.with(|c| c.borrow().as_ref().filter(|i| i.id == id).map(|i| (i.ip.clone(), i.user_agent.clone()))).unwrap_or_default();
+    let name = app.logged_in_cookie_name();
+    {
+        let pending = PENDING.lock();
+        if pending.get(&id).is_some_and(|l| l.iter().any(|c| c.starts_with(&format!("{name}=")))) {
+            return json!({"error": "This request already signed someone in."});
+        }
+    }
+    let cookie = app.create_session(uid, op["remember"] == true, &ip, &ua);
+    PENDING.lock().entry(id).or_default().push(cookie);
+    crate::hooks::do_action(app, "wp_login", &[json!(user.login), json!({"ID": uid})]);
+    app.log(&format!("plugin {slug} signed in user {} ({uid})", user.login));
+    json!({"ok": true})
+}
+
 pub fn set_cookie_op(slug: &str, op: &Value) -> Value {
     let name = op["name"].as_str().unwrap_or("");
     if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') || name.contains("__") || name.starts_with('_') {
@@ -339,4 +375,32 @@ pub fn set_cookie_op(slug: &str, op: &Value) -> Value {
         list.push(c);
     }
     json!({"ok": true})
+}
+
+#[cfg(test)]
+mod login_tests {
+    use serde_json::json;
+
+    /// A plugin signs in a customer it made (a fresh session the core accepts); never staff, never
+    /// twice in one request, never outside a visitor's request, never without "users".
+    #[test]
+    fn plugins_sign_in_customers_only() {
+        let app = crate::testsite::site("visitor-login");
+        let customer = app.insert_user("buyer", "buyer@example.com", &crate::util::random_token(16), "subscriber", "Buyer").unwrap();
+        let users = Some(vec!["users".to_string()]);
+        let op = |uid: i64| json!({"op": "login_user", "user_id": uid});
+        assert!(super::login_op(&app, "shop", &users, &op(customer))["error"].is_string(), "no request");
+        let req = crate::http::Req::new("POST", "/checkout", Default::default(), Vec::new(), "198.51.100.7");
+        let _g = super::begin(&req);
+        assert!(super::login_op(&app, "shop", &Some(vec![]), &op(customer))["error"].as_str().unwrap().contains("users"));
+        assert!(super::login_op(&app, "shop", &users, &op(1))["error"].is_string(), "never the administrator");
+        assert_eq!(super::login_op(&app, "shop", &users, &op(customer))["ok"], true);
+        assert!(super::login_op(&app, "shop", &users, &op(customer))["error"].is_string(), "once per request");
+        let cookies = super::end();
+        let name = app.logged_in_cookie_name();
+        let c = cookies.iter().find(|c| c.starts_with(&format!("{name}="))).expect("session cookie").split(';').next().unwrap().to_string();
+        let mut h = std::collections::HashMap::new();
+        h.insert("cookie".to_string(), c);
+        assert_eq!(app.validate_cookie(&crate::http::Req::new("GET", "/", h, Vec::new(), "198.51.100.7")).map(|x| x.0), Some(customer));
+    }
 }

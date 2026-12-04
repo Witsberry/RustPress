@@ -1136,6 +1136,12 @@ function rp_db_count( $table, $where = array() ) {
  * '$0.id' in a value is the id operation 0 inserted. Returns the results, or a WP_Error-style
  * array( 'error' => …, 'failed_op' => n ) when it was rolled back.
  */
+/** Sign the visitor in as a customer the plugin just made (needs "users"; never staff accounts). */
+function wp_set_auth_cookie( $user_id, $remember = false, $secure = '', $token = '' ) {
+	$r = __wprs_host( array( 'op' => 'login_user', 'request' => __wprs_ctx( 'request.id', '' ), 'user_id' => (int) $user_id, 'remember' => (bool) $remember ) );
+	return ! empty( $r['ok'] );
+}
+
 function rp_db_transaction( $ops ) {
 	return __wprs_host( array( 'op' => 'db_transaction', 'ops' => array_values( $ops ) ) );
 }

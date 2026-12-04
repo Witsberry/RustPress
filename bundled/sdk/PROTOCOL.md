@@ -602,6 +602,10 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   `rp.sendMail(to, subject, text, replyTo, {html, attachments})`, `wp_mail()` (a `Content-Type: text/html`
   header or the `wp_mail_content_type` filter sends HTML; attachments as paths in the private files),
   `send_mail(..., html=, attachments=)`.
+* Sign a customer in (the `users` permission): `{"op": "login_user", "request", "user_id", "remember": false}`
+  during a visitor's request (after checkout made their account). Only accounts that can't change the
+  site (customers, members): never authors, editors or administrators. A fresh session, one per request;
+  `wp_login` fires. SDKs: `rp.loginUser(id, {remember})`, `wp_set_auth_cookie( $id, $remember )`, `login_user(id)`.
 * Webhook signatures (no permission needed): `{"op": "hmac", "alg": "sha256"|"sha512", "key", "key_encoding":
   "utf8"|"hex"|"base64", "data", "output": "hex"|"base64"}` → `{"value"}`; `{"op": "hash", "alg", "data",
   "output"}`; `{"op": "equal", "a", "b"}` → `{"value": bool}`, compared in constant time (use it for

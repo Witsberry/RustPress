@@ -431,6 +431,8 @@ module.exports = function createPlugin() {
     // A cookie for this visitor, stored as rp_<plugin>__<name> (only this plugin sees it; pages for
     // visitors carrying it aren't shared by caches). o: { maxAge: seconds (0 = session, -1 = delete),
     // path, httpOnly (default true), sameSite ('Lax') }.
+    // Sign the visitor in as a customer the plugin just made (needs "users"; never staff accounts).
+    loginUser: async (userId, o = {}) => { const r = await host({ op: 'login_user', request: ((ctx && ctx.request) || {}).id, user_id: userId, remember: !!o.remember }); if (r && r.error) throw new Error(r.error); return true; },
     setCookie: (name, value, o = {}) => host({ op: 'set_cookie', request: ((ctx && ctx.request) || {}).id, name, value: String(value), max_age: o.maxAge || 0, path: o.path || '/', http_only: o.httpOnly !== false, same_site: o.sameSite || 'Lax' }),
     // Nonces for your own forms and AJAX (namespaced to this plugin): put createNonce('save-cart')
     // in the form or script, check it with verifyNonce(value, 'save-cart') when it comes back.

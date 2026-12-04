@@ -14,6 +14,8 @@
 
 **Email with HTML and attachments.** Plugins can send HTML email with a plain-text part, and attach their own private files such as invoices. Queued mail now lives in the background job queue instead of one stored list, so a mail server outage with many waiting messages no longer slows the site; waiting messages are stored encrypted, because they can hold password-reset links. Messages queued by an older version move over on their own.
 
+**Customers signed in after checkout.** A plugin with the users permission can sign a visitor in to the customer account it just created (`rp.loginUser`, `wp_set_auth_cookie`). Staff accounts can never be signed in this way.
+
 ### Fixed
 
 **Post types hidden from the admin menu.** A plugin's post type with `show_ui: false` (a shop's variations or coupons) was left out of the REST API. Post types now take `show_in_rest` as in WordPress: on by default when the type is public or in the menu, and a type kept out of the menu can still have its REST routes. A type with `show_in_rest: false` is no longer listed in `/wp/v2/types`.
