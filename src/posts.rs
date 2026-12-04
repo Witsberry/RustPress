@@ -211,6 +211,29 @@ fn search_keep(key: String, generation: i64, ids: Vec<i64>, total: i64) {
     kept.insert(key, (generation, std::time::Instant::now(), ids, total));
 }
 
+type TotalKept = std::collections::HashMap<String, (i64, std::time::Instant, i64)>;
+static TOTALS: std::sync::LazyLock<parking_lot::Mutex<TotalKept>> = std::sync::LazyLock::new(Default::default);
+
+/// A kept post count still good: same content generation, under a minute old.
+fn total_kept(key: &str) -> Option<i64> {
+    let generation = crate::cache::page_generation();
+    let kept = TOTALS.lock();
+    let (g, at, n) = kept.get(key)?;
+    (*g == generation && at.elapsed() < std::time::Duration::from_secs(60)).then_some(*n)
+}
+
+/// Keep a count under the generation read before it ran (see `search_keep`).
+fn total_keep(key: String, generation: i64, n: i64) {
+    let mut kept = TOTALS.lock();
+    if kept.len() >= 2000 {
+        kept.retain(|_, v| v.0 == generation && v.1.elapsed() < std::time::Duration::from_secs(60));
+        if kept.len() >= 2000 {
+            kept.clear();
+        }
+    }
+    kept.insert(key, (generation, std::time::Instant::now(), n));
+}
+
 /// The highest page number a listing goes to (bigger ones are treated as this one).
 pub const MAX_PAGE: i64 = 1_000_000;
 
@@ -523,7 +546,21 @@ impl App {
         let (posts, total): (Vec<Post>, i64) = match kept {
             Some(hit) => hit,
             None => {
-                let total: i64 = if q.no_total { 0 } else { self.db.query_i64(&format!("SELECT COUNT(*) FROM {} p WHERE {where_sql}", self.db.t("posts")), &args) };
+                let total: i64 = if q.no_total {
+                    0
+                } else {
+                    // Counting reads every matching row (each listing page, the REST API's
+                    // X-WP-Total): kept per finished query until content changes.
+                    let key = format!("{}|{}|{where_sql}|{args:?}", self.db.description, self.db.prefix);
+                    match total_kept(&key) {
+                        Some(n) => n,
+                        None => {
+                            let n = self.db.query_i64(&format!("SELECT COUNT(*) FROM {} p WHERE {where_sql}", self.db.t("posts")), &args);
+                            total_keep(key, generation, n);
+                            n
+                        }
+                    }
+                };
                 let sql = format!("SELECT {cols} FROM {} p WHERE {where_sql} ORDER BY {order_sql}{limit}", self.db.t("posts"));
                 let mut all_args = args.clone();
                 all_args.extend(order_args);
