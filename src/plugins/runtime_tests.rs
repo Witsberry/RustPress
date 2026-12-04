@@ -497,7 +497,10 @@ fn adopted_tables(app: &App) {
     app.db.execute(&format!("INSERT INTO {t} (id, status, total_amount) VALUES (7, 'wc-processing', 19.5)"), &[]).unwrap();
     let plugins = app.cfg.plugins_dir();
     let manifest = |perms: &str, tables: &str| format!(r#"{{"name": "X", "runtime": "js", "entry": "plugin.js", "permissions": [{perms}], "tables": [{tables}]}}"#);
-    write(&plugins.join("zz-wc"), &[("plugin.json", &manifest(r#""tables""#, r#""wc_*", "posts", "posts_fts", "p_zz_tx_sales""#)), ("plugin.js", "require('rustpress')().run();")]);
+    write(
+        &plugins.join("zz-wc"),
+        &[("plugin.json", &manifest(r#""tables""#, r#""wc_*", "posts", "posts_fts", "p_zz_tx_sales", "shop_*", "2_options""#)), ("plugin.js", "require('rustpress')().run();")],
+    );
     write(&plugins.join("zz-wc-noperm"), &[("plugin.json", &manifest("", r#""wc_orders""#)), ("plugin.js", "require('rustpress')().run();")]);
     let sql = |slug: &str, q: &str| crate::wpdb::op(app, slug, &app.plugins.find(app, slug).and_then(|p| p.manifest.permissions), &json!({"op": "wpdb", "sql": q}));
     let rows = sql("zz-wc", &format!("SELECT id, status FROM {t} WHERE status = 'wc-processing'"));
@@ -508,6 +511,41 @@ fn adopted_tables(app: &App) {
     assert!(sql("zz-wc", &format!("SELECT * FROM {}", app.db.t("p_zz_tx_sales"))).get("error").is_some(), "another plugin's table");
     assert!(sql("zz-wc", &format!("DELETE FROM {}", app.db.t("posts"))).get("error").is_some(), "core tables keep their own rules");
     assert!(sql("zz-wc", &format!("SELECT * FROM {}", app.db.t("posts_fts"))).get("error").is_some());
+    // Another install sharing the database under a longer prefix (wp_shop_, multisite's wp_2_):
+    // its core tables and its plugins' tables stay out of reach.
+    for (name, cols) in [
+        ("shop_usermeta", "umeta_id BIGINT PRIMARY KEY, meta_value TEXT"),
+        ("2_options", "option_id BIGINT PRIMARY KEY, option_value TEXT"),
+        ("shop_options", "option_id BIGINT PRIMARY KEY, option_value TEXT"),
+        ("shop_wc_orders", "id BIGINT PRIMARY KEY, status VARCHAR(20)"),
+    ] {
+        app.db.batch(&format!("CREATE TABLE {} ({cols})", app.db.t(name))).unwrap();
+    }
+    for name in ["shop_usermeta", "2_options", "shop_wc_orders"] {
+        let full = app.db.t(name);
+        assert!(sql("zz-wc", &format!("SELECT * FROM {full}")).get("error").is_some(), "{name} readable");
+        assert!(
+            sql(
+                "zz-wc",
+                &format!(
+                    "UPDATE {full} SET {} = 'x'",
+                    if name == "shop_wc_orders" {
+                        "status"
+                    } else if name == "2_options" {
+                        "option_value"
+                    } else {
+                        "meta_value"
+                    }
+                )
+            )
+            .get("error")
+            .is_some(),
+            "{name} writable"
+        );
+    }
+    for name in ["shop_usermeta", "2_options", "shop_options", "shop_wc_orders"] {
+        let _ = app.db.batch(&format!("DROP TABLE {}", app.db.t(name)));
+    }
     let _ = app.db.batch(&format!("DROP TABLE {t}"));
     let _ = std::fs::remove_dir_all(plugins.join("zz-wc"));
     let _ = std::fs::remove_dir_all(plugins.join("zz-wc-noperm"));
@@ -575,6 +613,12 @@ fn transactions(app: &App) {
     assert_eq!(by_day["rows"], json!([["2026-03-04", "12"], ["2026-04-01", "11"]]), "{by_day}");
     let by_month = wpdb(format!("SELECT YEAR(at) AS y, MONTH(at) AS m, DAY(at) AS dd FROM {t} WHERE total = 11"));
     assert_eq!(by_month["rows"], json!([["2026", "4", "1"]]), "{by_month}");
+    // A date argument keeps its meaning: quotes in it can't open a subquery on secret columns.
+    let users = app.db.t("users");
+    let sneaky = wpdb(format!(r"SELECT DATE('a\'' || (SELECT user_pass FROM {users}) || ''') AS d FROM {t} LIMIT 1"));
+    assert!(!sneaky.to_string().contains("$P$") && !sneaky.to_string().contains("$wp$") && !sneaky.to_string().contains("$2y$"), "{sneaky}");
+    let lit = wpdb(format!("SELECT DATE('2026-01-02 03:04:05') AS d FROM {t} LIMIT 1"));
+    assert_eq!(lit["rows"], json!([["2026-01-02"]]), "{lit}");
     // A reference to an operation that inserted nothing, or a malformed expect: an error, nothing saved.
     let bad = plugin_op(
         app,

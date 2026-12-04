@@ -198,6 +198,11 @@ fn adopted(app: &App, slug: &str, logical: &str) -> Option<Result<Owner, String>
     {
         return Some(Err(format!("“{logical}” belongs to the core or another plugin.")));
     }
+    // Another install sharing the database under a longer prefix (`wp_shop_`, multisite's
+    // `wp_2_`): its core tables look like plugin tables from here (`shop_usermeta`).
+    if WP_CORE_TABLES.iter().any(|t| logical.ends_with(&format!("_{t}")) || logical.contains(&format!("_{t}_"))) {
+        return Some(Err(format!("“{logical}” looks like another site's core table.")));
+    }
     let key = (slug.to_string(), logical.to_string());
     if let Some((at, v)) = KEPT.lock().get(&key) {
         if at.elapsed() < std::time::Duration::from_secs(60) {
@@ -206,16 +211,17 @@ fn adopted(app: &App, slug: &str, logical: &str) -> Option<Result<Owner, String>
     }
     let full = app.db.t(logical);
     let db = &app.db;
-    let rows = match db.dialect {
-        Dialect::Sqlite => db.try_rows(&format!("SELECT name, type FROM pragma_table_info('{}')", full.replace('\'', "")), &[]),
-        Dialect::Mysql => {
-            db.try_rows("SELECT column_name, data_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=?1 ORDER BY ordinal_position", &[Val::Text(full.clone())])
-        }
-        Dialect::Postgres => {
-            db.try_rows("SELECT column_name, data_type FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?1 ORDER BY ordinal_position", &[Val::Text(full.clone())])
-        }
+    let rows = columns_of(db, &full);
+    // Any `<stem>_` of the name that is another site's prefix (it has an options table): its
+    // plugins' tables are that site's too.
+    let other_site = !rows.is_empty()
+        && logical.match_indices('_').any(|(i, _)| {
+            let options = app.db.t(&format!("{}options", &logical[..=i]));
+            !columns_of(db, &options).is_empty()
+        });
+    if other_site {
+        return Some(Err(format!("“{logical}” belongs to another site in this database.")));
     }
-    .unwrap_or_default();
     let found = (!rows.is_empty()).then(|| {
         let cols: Vec<String> = rows.iter().map(|r| r.str(0)).collect();
         let numeric = rows.iter().filter(|r| ["int", "dec", "num", "float", "double", "real", "bool"].iter().any(|k| r.str(1).to_ascii_lowercase().contains(k))).map(|r| r.str(0)).collect();
@@ -227,6 +233,43 @@ fn adopted(app: &App, slug: &str, logical: &str) -> Option<Result<Owner, String>
     }
     kept.insert(key, (std::time::Instant::now(), found.clone()));
     Some(found.map(|(f, c, n)| Owner::Plugin(f, c, n)).ok_or_else(|| format!("There's no table “{logical}” in the database.")))
+}
+
+/// WordPress's core tables, multisite's included: never adoptable under any prefix.
+const WP_CORE_TABLES: &[&str] = &[
+    "posts",
+    "postmeta",
+    "users",
+    "usermeta",
+    "terms",
+    "term_taxonomy",
+    "term_relationships",
+    "termmeta",
+    "comments",
+    "commentmeta",
+    "options",
+    "links",
+    "sitemeta",
+    "site",
+    "blogs",
+    "blogmeta",
+    "signups",
+    "registration_log",
+    "blog_versions",
+];
+
+/// A table's columns (name, type) as the database reports them; empty: no such table.
+fn columns_of(db: &crate::db::Db, full: &str) -> Vec<crate::db::Row> {
+    match db.dialect {
+        Dialect::Sqlite => db.try_rows(&format!("SELECT name, type FROM pragma_table_info('{}')", full.replace('\'', "")), &[]),
+        Dialect::Mysql => {
+            db.try_rows("SELECT column_name, data_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=?1 ORDER BY ordinal_position", &[Val::Text(full.to_string())])
+        }
+        Dialect::Postgres => {
+            db.try_rows("SELECT column_name, data_type FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?1 ORDER BY ordinal_position", &[Val::Text(full.to_string())])
+        }
+    }
+    .unwrap_or_default()
 }
 
 /// Run one statement from the plugin.
@@ -573,27 +616,39 @@ fn run_dml(app: &App, slug: &str, perms: &Option<Vec<String>>, mut stmt: Stateme
                     // Sales by day or month: dates are 'YYYY-MM-DD HH:MM:SS' (text on SQLite and in
                     // plugin tables), so the parts are cut from the text on every database.
                     "date" | "year" | "month" | "day" if app.db.dialect != Dialect::Mysql => {
+                        // The checked argument is put into a fixed template as a tree, never
+                        // printed and parsed again (its text can't change meaning).
                         let arg = match &f.args {
-                            ast::FunctionArguments::List(l) if l.args.len() == 1 => l.args[0].to_string(),
+                            ast::FunctionArguments::List(l) if l.args.len() == 1 => match &l.args[0] {
+                                ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(x)) => x.clone(),
+                                _ => {
+                                    problem = Some(format!("{}() takes a column or a date.", fname.to_uppercase()));
+                                    return ControlFlow::Break(());
+                                }
+                            },
                             _ => {
                                 problem = Some(format!("{}() takes one date.", fname.to_uppercase()));
                                 return ControlFlow::Break(());
                             }
                         };
-                        let text = if app.db.dialect == Dialect::Postgres { format!("CAST({arg} AS TEXT)") } else { arg };
+                        let text = if app.db.dialect == Dialect::Postgres { "CAST(rp_date_arg AS TEXT)" } else { "rp_date_arg" };
                         let snippet = match fname.as_str() {
                             "date" => format!("SUBSTR({text}, 1, 10)"),
                             "year" => format!("CAST(SUBSTR({text}, 1, 4) AS INTEGER)"),
                             "month" => format!("CAST(SUBSTR({text}, 6, 2) AS INTEGER)"),
                             _ => format!("CAST(SUBSTR({text}, 9, 2) AS INTEGER)"),
                         };
-                        match Parser::new(&MySqlDialect {}).try_with_sql(&snippet).and_then(|mut p| p.parse_expr()) {
-                            Ok(x) => *e = x,
-                            Err(_) => {
-                                problem = Some(format!("{}() takes a column or a date.", fname.to_uppercase()));
-                                return ControlFlow::Break(());
+                        let Ok(mut x) = Parser::new(&MySqlDialect {}).try_with_sql(&snippet).and_then(|mut p| p.parse_expr()) else {
+                            problem = Some(format!("{}() takes a column or a date.", fname.to_uppercase()));
+                            return ControlFlow::Break(());
+                        };
+                        let _ = sqlparser::ast::visit_expressions_mut(&mut x, |inner| {
+                            if matches!(inner, Expr::Identifier(i) if i.value == "rp_date_arg") {
+                                *inner = arg.clone();
                             }
-                        }
+                            ControlFlow::<()>::Continue(())
+                        });
+                        *e = x;
                     }
                     _ => {}
                 }
