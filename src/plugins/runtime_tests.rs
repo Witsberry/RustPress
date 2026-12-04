@@ -618,6 +618,10 @@ fn transactions(app: &App) {
     let left = ok(plugin_op(app, "zz-tx", &json!({"op": "db_select", "table": "stock", "where": {"sku": "many"}})));
     assert_eq!(left["rows"][0]["qty"], json!(0), "{left}");
     assert!(plugin_op(app, "zz-tx", &json!({"op": "db_update", "table": "stock", "set": {"sku": {"+": 1}}, "where": {"sku": "many"}})).get("error").is_some(), "text can't be added to");
+    assert!(
+        plugin_op(app, "zz-tx", &json!({"op": "db_update", "table": "stock", "set": {"qty": {"+": 1.5}}, "where": {"sku": "many"}})).get("error").is_some(),
+        "a fraction isn't added to a whole number"
+    );
     // Sales by day and month in plugin SQL, the same on every database.
     let wpdb = |sql: String| crate::wpdb::op(app, "zz-tx", &None, &json!({"op": "wpdb", "sql": sql}));
     let t = "rp_p_zz_tx_sales";

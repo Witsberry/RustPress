@@ -4,6 +4,8 @@
 
 **Moved shop tables stay within the site.** A plugin allowed to use existing tables could also reach the tables of another site sharing the same database under a longer prefix (shared hosting, multisite), including its users. Those are now refused.
 
+**Plugin scripts stay off sensitive screens.** Plugins' admin scripts no longer load on the Plugins, code editor, Users and Profile screens, so a plugin's script can't approve its own update or change someone's role.
+
 **Plugins clean HTML with the core's sanitizer.** The PHP SDK's `wp_kses_post` was a short pattern that let some script tricks through (`<svg/onload=…>`, `javascript:` links); it now uses the core's sanitizer, the one post content goes through, and JavaScript and Python plugins get it too (`rp.kses`, `kses`). Page builders and form plugins use it on HTML typed by users who may not post scripts.
 
 ### New

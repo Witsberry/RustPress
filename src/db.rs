@@ -1401,6 +1401,52 @@ fn pg_params(params: &[Val]) -> Vec<Box<dyn postgres::types::ToSql + Sync>> {
         .collect()
 }
 
+/// A Postgres NUMERIC as its exact decimal text.
+struct PgNumeric(String);
+
+impl<'a> postgres::types::FromSql<'a> for PgNumeric {
+    fn from_sql(_: &postgres::types::Type, raw: &'a [u8]) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(PgNumeric(numeric_text(raw).ok_or("bad numeric")?))
+    }
+    fn accepts(t: &postgres::types::Type) -> bool {
+        *t == postgres::types::Type::NUMERIC
+    }
+}
+
+/// Postgres's binary NUMERIC (base-10000 digits, weight, sign, scale) as decimal text.
+fn numeric_text(raw: &[u8]) -> Option<String> {
+    let word = |i: usize| raw.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    let (ndigits, weight, sign, dscale) = (word(0)? as usize, word(2)? as i16 as i32, word(4)?, word(6)? as usize);
+    if sign == 0xC000 {
+        return Some("NaN".into());
+    }
+    let digits: Vec<u16> = (0..ndigits).map(|k| word(8 + 2 * k)).collect::<Option<_>>()?;
+    let mut int = String::new();
+    for k in 0..=weight.max(-1) {
+        let d = digits.get(k as usize).copied().unwrap_or(0);
+        if int.is_empty() {
+            if d != 0 {
+                int = d.to_string();
+            }
+        } else {
+            int.push_str(&format!("{d:04}"));
+        }
+    }
+    if int.is_empty() {
+        int.push('0');
+    }
+    let mut frac = String::new();
+    let mut k = weight + 1;
+    while frac.len() < dscale {
+        let d = if k < 0 { 0 } else { digits.get(k as usize).copied().unwrap_or(0) };
+        frac.push_str(&format!("{d:04}"));
+        k += 1;
+    }
+    frac.truncate(dscale);
+    let neg = sign == 0x4000 && (int != "0" || frac.chars().any(|c| c != '0'));
+    Some(format!("{}{int}{}{frac}", if neg { "-" } else { "" }, if dscale > 0 { "." } else { "" }))
+}
+
 fn from_pg(r: &postgres::Row) -> Row {
     use postgres::types::Type;
     let mut v = Vec::with_capacity(r.len());
@@ -1418,6 +1464,9 @@ fn from_pg(r: &postgres::Row) -> Row {
             r.try_get::<_, Option<f64>>(i).ok().flatten().map(Val::Real)
         } else if *t == Type::FLOAT4 {
             r.try_get::<_, Option<f32>>(i).ok().flatten().map(|x| Val::Real(x as f64))
+        } else if *t == Type::NUMERIC {
+            // SUM() of integers and DECIMAL columns: exact, as text (as MySQL gives them).
+            r.try_get::<_, Option<PgNumeric>>(i).ok().flatten().map(|n| Val::Text(n.0))
         } else {
             r.try_get::<_, Option<String>>(i).ok().flatten().map(Val::Text)
         };
@@ -1626,6 +1675,28 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
+    /// Postgres NUMERIC (SUM of integers, DECIMAL columns) read exactly.
+    #[test]
+    fn numeric_text_decodes() {
+        let enc = |weight: i16, sign: u16, dscale: u16, digits: &[u16]| {
+            let mut b = Vec::new();
+            for w in [digits.len() as u16, weight as u16, sign, dscale] {
+                b.extend(w.to_be_bytes());
+            }
+            for d in digits {
+                b.extend(d.to_be_bytes());
+            }
+            super::numeric_text(&b).unwrap()
+        };
+        assert_eq!(enc(0, 0, 0, &[12]), "12");
+        assert_eq!(enc(0, 0, 2, &[19, 5000]), "19.50");
+        assert_eq!(enc(1, 0, 0, &[1234, 5678]), "12345678");
+        assert_eq!(enc(2, 0, 0, &[1]), "100000000");
+        assert_eq!(enc(-1, 0x4000, 4, &[1]), "-0.0001");
+        assert_eq!(enc(-2, 0, 8, &[12]), "0.00000012");
+        assert_eq!(enc(0, 0, 0, &[]), "0");
+        assert_eq!(enc(0, 0x4000, 8, &[26, 1234, 5000]), "-26.12345000");
+    }
     use super::*;
     #[test]
     fn placeholders() {

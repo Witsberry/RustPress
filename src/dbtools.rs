@@ -413,7 +413,13 @@ fn to_val(ty: &str, v: &Value) -> Result<Option<Val>, String> {
         return Ok(None);
     }
     Ok(Some(match ty {
-        "int" => Val::Int(v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).or_else(|| v.as_f64().map(|f| f as i64)).ok_or_else(|| format!("{v} isn't a whole number"))?),
+        // 1.0 is whole; 1.5 isn't (it was cut to 1).
+        "int" => Val::Int(
+            v.as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && f.abs() < 9.0e15).map(|f| f as i64))
+                .ok_or_else(|| format!("{v} isn't a whole number"))?,
+        ),
         "bool" => Val::Int(match v {
             Value::Bool(b) => *b as i64,
             other => (other.as_i64().unwrap_or(0) != 0 || other.as_str().is_some_and(|s| s == "true" || s == "1")) as i64,

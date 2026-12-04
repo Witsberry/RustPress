@@ -203,7 +203,8 @@ fn adopted(app: &App, slug: &str, logical: &str) -> Option<Result<Owner, String>
     if WP_CORE_TABLES.iter().any(|t| logical.ends_with(&format!("_{t}")) || logical.contains(&format!("_{t}_"))) {
         return Some(Err(format!("“{logical}” looks like another site's core table.")));
     }
-    let key = (slug.to_string(), logical.to_string());
+    // Per database and prefix too: one process may serve several sites.
+    let key = (format!("{}|{}|{slug}", app.db.description, app.db.t("")), logical.to_string());
     if let Some((at, v)) = KEPT.lock().get(&key) {
         if at.elapsed() < std::time::Duration::from_secs(60) {
             return Some(v.clone().map(|(f, c, n)| Owner::Plugin(f, c, n)).ok_or_else(|| format!("There's no table “{logical}” in the database.")));
@@ -211,13 +212,17 @@ fn adopted(app: &App, slug: &str, logical: &str) -> Option<Result<Owner, String>
     }
     let full = app.db.t(logical);
     let db = &app.db;
-    let rows = columns_of(db, &full);
+    // A failed lookup isn't kept (the next statement asks again).
+    let rows = match columns_of(db, &full) {
+        Ok(r) => r,
+        Err(e) => return Some(Err(format!("Couldn't read the table “{logical}”: {e}"))),
+    };
     // Any `<stem>_` of the name that is another site's prefix (it has an options table): its
     // plugins' tables are that site's too.
     let other_site = !rows.is_empty()
         && logical.match_indices('_').any(|(i, _)| {
             let options = app.db.t(&format!("{}options", &logical[..=i]));
-            !columns_of(db, &options).is_empty()
+            columns_of(db, &options).map(|r| !r.is_empty()).unwrap_or(true)
         });
     if other_site {
         return Some(Err(format!("“{logical}” belongs to another site in this database.")));
@@ -259,7 +264,7 @@ const WP_CORE_TABLES: &[&str] = &[
 ];
 
 /// A table's columns (name, type) as the database reports them; empty: no such table.
-fn columns_of(db: &crate::db::Db, full: &str) -> Vec<crate::db::Row> {
+fn columns_of(db: &crate::db::Db, full: &str) -> Result<Vec<crate::db::Row>, String> {
     match db.dialect {
         Dialect::Sqlite => db.try_rows(&format!("SELECT name, type FROM pragma_table_info('{}')", full.replace('\'', "")), &[]),
         Dialect::Mysql => {
@@ -269,7 +274,6 @@ fn columns_of(db: &crate::db::Db, full: &str) -> Vec<crate::db::Row> {
             db.try_rows("SELECT column_name, data_type FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?1 ORDER BY ordinal_position", &[Val::Text(full.to_string())])
         }
     }
-    .unwrap_or_default()
 }
 
 /// Run one statement from the plugin.
@@ -615,7 +619,8 @@ fn run_dml(app: &App, slug: &str, perms: &Option<Vec<String>>, mut stmt: Stateme
                     "ifnull" => f.name = ObjectName::from(vec![Ident::new("COALESCE")]),
                     // Sales by day or month: dates are 'YYYY-MM-DD HH:MM:SS' (text on SQLite and in
                     // plugin tables), so the parts are cut from the text on every database.
-                    "date" | "year" | "month" | "day" if app.db.dialect != Dialect::Mysql => {
+                    // MySQL hands DATE() back as a date value (read as 'Y-m-d 00:00:00'): text instead.
+                    "date" | "year" | "month" | "day" if app.db.dialect != Dialect::Mysql || fname == "date" => {
                         // The checked argument is put into a fixed template as a tree, never
                         // printed and parsed again (its text can't change meaning).
                         let arg = match &f.args {
@@ -633,6 +638,7 @@ fn run_dml(app: &App, slug: &str, perms: &Option<Vec<String>>, mut stmt: Stateme
                         };
                         let text = if app.db.dialect == Dialect::Postgres { "CAST(rp_date_arg AS TEXT)" } else { "rp_date_arg" };
                         let snippet = match fname.as_str() {
+                            "date" if app.db.dialect == Dialect::Mysql => "DATE_FORMAT(rp_date_arg, '%Y-%m-%d')".to_string(),
                             "date" => format!("SUBSTR({text}, 1, 10)"),
                             "year" => format!("CAST(SUBSTR({text}, 1, 4) AS INTEGER)"),
                             "month" => format!("CAST(SUBSTR({text}, 6, 2) AS INTEGER)"),

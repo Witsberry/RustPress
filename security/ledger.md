@@ -139,6 +139,7 @@ One line per fixed finding: date · boundary or class · what · fix commit · r
 - 2026-12 · webhooks · outside requests not through the public-address client · 59acf11
 - 2026-12 · 04 · PHP SDK wp_kses_post was a regex (`<svg/onload>`, `javascript:` links, lone `<iframe>` passed); JS/Python had no sanitizer · now the core's kses through a host op · runtime_tests kses_contract
 - 2026-12 · 07 · adopted tables (`tables` permission) reached another install's core tables under a longer prefix in the same database (`wp_shop_usermeta` as `shop_usermeta`, multisite `wp_2_options`) and its plugins' tables · refuse WordPress core table names as suffixes and names under another site's prefix; DATE()/YEAR() rewrite substitutes the checked expression instead of reparsing its text · runtime_tests adopted_tables, transactions
+- 2026-12 · 04 · hardening: plugin admin scripts ("admin" permission) loaded on the plugins, code editor and account screens, where a script could approve its own wider update or change a role · not loaded there · admin asset_screen_tests
 - 2026-11 · auth · login CSRF; account enumeration by answer and timing; app passwords over http · 296b58b
 
 Phase 49 (attack chains) re-checked 2026-12-03: visitor→comment→admin XSS, plugin→hook→admin, fetched page→agent→exfiltration, CGI brute force→admin, upload→same-origin script, Host→cache poisoning; each chain broken by at least one fix above. Phase 50: every line above has a fix in code and a test or check.

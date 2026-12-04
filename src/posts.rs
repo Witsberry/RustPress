@@ -1089,9 +1089,12 @@ impl App {
         // Keep the newest 25 revisions.
         // (Selected first: MySQL can't LIMIT inside an IN subquery on the same table.)
         let old = self.db.col_i64("SELECT ID FROM {posts} WHERE post_type='revision' AND post_parent=?1 ORDER BY ID DESC LIMIT 1000 OFFSET 25", &params![prev.id]);
-        for id in old {
-            self.db.delete_all_meta(MetaType::Post, id);
-            let _ = self.db.execute("DELETE FROM {posts} WHERE ID=?1", &params![id]);
+        // In batches: a post with many old revisions trims them in a few statements.
+        for chunk in old.chunks(200) {
+            let ph = vec!["?"; chunk.len()].join(",");
+            let ids: Vec<Val> = chunk.iter().map(|i| Val::Int(*i)).collect();
+            let _ = self.db.execute(&format!("DELETE FROM {{postmeta}} WHERE post_id IN ({ph})"), &ids);
+            let _ = self.db.execute(&format!("DELETE FROM {{posts}} WHERE ID IN ({ph})"), &ids);
         }
         rev.ok()
     }

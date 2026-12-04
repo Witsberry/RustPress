@@ -573,6 +573,13 @@ fn menu_current(items: &[MenuItem], current: &str, parent: &str) -> (Option<usiz
     (best.map(|(_, g)| g), None)
 }
 
+/// Screens where no plugin script runs.
+pub(crate) fn sensitive_screen(path: &str) -> bool {
+    let (file, _) = crate::routes::admin_screen(path.trim_start_matches(crate::routes::ADMIN));
+    let file = file.as_str();
+    ["plugins.php", "plugin-install.php", "plugin-editor.php", "theme-editor.php", "users.php", "user-new.php", "user-edit.php", "profile.php"].contains(&file)
+}
+
 /// A whole-window admin screen for a plugin (page builders): the admin's styles, scripts and API
 /// settings and the plugin's assets, but no menu or toolbar (rpAdmin.dashboard links back).
 pub fn bare_page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
@@ -648,8 +655,12 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
             &notice("warning", &format!("<b>Safe mode is on.</b> Plugins are off and the default theme is used{}. {off}", if crate::safe_mode::global() { "" } else { " — only for you" })),
         );
     }
-    // Plugins' scripts and styles (admin_enqueue_scripts) before the page is assembled.
-    crate::assets::collect(app, "admin", &[json!(active)]);
+    // Plugins' scripts and styles (admin_enqueue_scripts) before the page is assembled; never on
+    // the screens that approve plugins, edit code or change accounts (a script there could
+    // approve its own wider update or make an admin).
+    if !sensitive_screen(&s.req.path) {
+        crate::assets::collect(app, "admin", &[json!(active)]);
+    }
     let head_assets = crate::assets::print(app, false);
     let css = admin_css();
     let html = format!(
@@ -1613,5 +1624,39 @@ mod glance_tests {
         assert_eq!(super::glance_counts(&app), [posts + 1, pages, comments, held + 1]);
         assert!(app.set_comment_status(c, "approve"));
         assert_eq!(super::glance_counts(&app), [posts + 1, pages, comments + 1, held]);
+    }
+}
+
+#[cfg(test)]
+mod asset_screen_tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Plugins' admin scripts load on their screens and the content lists, never on the plugin,
+    /// code editor or account screens.
+    #[test]
+    fn no_plugin_scripts_on_sensitive_screens() {
+        let app = crate::testsite::site("admin-sensitive");
+        static FIRED: AtomicUsize = AtomicUsize::new(0);
+        app.hooks.add_native("admin_enqueue_scripts", 10, "t", |_, _| {
+            FIRED.fetch_add(1, Ordering::SeqCst);
+            serde_json::Value::Null
+        });
+        let get = |path: &str| {
+            let mut h = HashMap::new();
+            h.insert("host".to_string(), "localhost".to_string());
+            crate::app::set_current_user(1);
+            let before = FIRED.load(Ordering::SeqCst);
+            let r = super::handle(&app, &crate::http::Req::new("GET", &format!("{}{path}", crate::routes::ADMIN), h, Vec::new(), "192.0.2.9"));
+            crate::app::set_current_user(0);
+            (r.status, FIRED.load(Ordering::SeqCst) > before)
+        };
+        for p in ["/plugins", "/users", "/profile"] {
+            let (status, fired) = get(p);
+            assert!(status == 200 && !fired, "{p}: {status} {fired}");
+            assert!(super::sensitive_screen(&format!("{}{p}", crate::routes::ADMIN)));
+        }
+        let (status, fired) = get("/posts");
+        assert!(status == 200 && fired, "content list: {status} {fired}");
     }
 }
