@@ -418,6 +418,9 @@ impl App {
             self.load_options();
         }
         let v = self.options.read().as_ref().and_then(|m| m.get(name).cloned());
+        if !self.hooks.may_filter_options() {
+            return v;
+        }
         let hook = format!("option_{name}");
         if self.hooks.has(&hook) {
             return match hooks::apply_filters(self, &hook, v.map(Value::String).unwrap_or(Value::Null), &[Value::String(name.into())]) {

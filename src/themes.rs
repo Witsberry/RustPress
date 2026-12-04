@@ -76,12 +76,17 @@ pub fn forget_list() {
 }
 
 pub fn list(app: &App) -> Vec<ThemeInfo> {
-    if let Some(v) = LIST.with(|l| l.borrow().as_ref().filter(|(t, _)| t.elapsed() < std::time::Duration::from_secs(2)).map(|(_, v)| v.clone())) {
-        return v;
+    with_list(app, |v| v.to_vec())
+}
+
+/// The installed themes (read again at most every 2 seconds), without copying them all.
+fn with_list<T>(app: &App, f: impl FnOnce(&[ThemeInfo]) -> T) -> T {
+    let fresh = LIST.with(|l| l.borrow().as_ref().is_some_and(|(t, _)| t.elapsed() < std::time::Duration::from_secs(2)));
+    if !fresh {
+        let v = read_list(app);
+        LIST.with(|l| *l.borrow_mut() = Some((std::time::Instant::now(), v)));
     }
-    let v = read_list(app);
-    LIST.with(|l| *l.borrow_mut() = Some((std::time::Instant::now(), v.clone())));
-    v
+    LIST.with(|l| f(l.borrow().as_ref().map(|(_, v)| v.as_slice()).unwrap_or_default()))
 }
 
 fn read_list(app: &App) -> Vec<ThemeInfo> {
@@ -177,7 +182,7 @@ fn preview_theme(app: &App) -> Option<ThemeInfo> {
 
 pub fn active(app: &App) -> Option<ThemeInfo> {
     if crate::safe_mode::active() {
-        if let Some(t) = list(app).into_iter().find(|t| t.slug == DEFAULT_THEME) {
+        if let Some(t) = with_list(app, |all| all.iter().find(|t| t.slug == DEFAULT_THEME).cloned()) {
             return Some(t);
         }
     }
@@ -185,8 +190,7 @@ pub fn active(app: &App) -> Option<ThemeInfo> {
         return Some(t);
     }
     let slug = app.opt("stylesheet");
-    let all = list(app);
-    all.iter().find(|t| t.slug == slug).cloned().or_else(|| all.iter().find(|t| t.slug == DEFAULT_THEME).cloned())
+    with_list(app, |all| all.iter().find(|t| t.slug == slug).or_else(|| all.iter().find(|t| t.slug == DEFAULT_THEME)).cloned())
 }
 
 /// The active theme folder, then its parent (child themes inherit what they don't override).

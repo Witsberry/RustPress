@@ -33,6 +33,9 @@ pub struct Handler {
 #[derive(Default)]
 pub struct Hooks {
     table: RwLock<HashMap<String, Vec<Handler>>>,
+    /// Whether any `option_{name}` filter is registered: reading a setting (a hundred times a
+    /// page) skips the lookup when none is.
+    option_filters: std::sync::atomic::AtomicBool,
 }
 
 /// The lifecycle actions only the core fires: a plugin "firing" one would run every other plugin's
@@ -103,6 +106,14 @@ impl Hooks {
         list.push(Handler { priority, accepted_args: accepted_args.max(1), callback, source: source.into(), label: label.into() });
         // Stable sort keeps insertion order inside one priority, as WordPress does.
         list.sort_by_key(|h| h.priority);
+        if hook.starts_with("option_") {
+            self.option_filters.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Whether `option_{name}` may have a filter (false: it has none).
+    pub fn may_filter_options(&self) -> bool {
+        self.option_filters.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn add_native<F>(&self, hook: &str, priority: i32, label: &str, f: F)
@@ -118,6 +129,8 @@ impl Hooks {
         for list in t.values_mut() {
             list.retain(|h| h.source != source);
         }
+        let any = t.iter().any(|(k, l)| k.starts_with("option_") && !l.is_empty());
+        self.option_filters.store(any, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn has(&self, hook: &str) -> bool {
@@ -478,5 +491,23 @@ pub fn request_init(app: &App, admin: bool) {
     }
     if admin && app.hooks.has("admin_init") {
         let _ = do_action(app, "admin_init", &[]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Settings skip the `option_{name}` lookup only while no such filter exists: one added is
+    /// applied at once, and removing it (a plugin turned off) goes back to the stored value.
+    #[test]
+    fn option_filters_follow_registration() {
+        let app = crate::testsite::site("hooks-option-filter");
+        let stored = app.opt("blogname");
+        app.hooks.add("option_blogname", 10, 1, Callback::Native(Arc::new(|_, _| Value::String("Filtered".into()))), "zz-opt", "t");
+        assert!(app.hooks.may_filter_options());
+        assert_eq!(app.opt("blogname"), "Filtered");
+        app.hooks.remove_source("zz-opt");
+        assert_eq!(app.opt("blogname"), stored);
     }
 }
