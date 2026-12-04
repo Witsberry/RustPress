@@ -295,7 +295,8 @@ wp.run();"#,
     let order = save("zz_hidden", "wc-processing").expect("a plugin status on its type");
     assert!(save("post", "wc-processing").is_err(), "only on the types it names");
     assert!(save("post", "bogus").is_err());
-    let held = save("post", "zz-js_hold").expect("no types named: any type");
+    assert!(save("post", "zz-js_hold").is_err(), "no types named: only the plugin's own types");
+    let held = save("zz_hidden", "zz-js_hold").expect("no types named: the plugin's own types");
     assert_eq!(crate::posts::status_label(&app, "wc-processing"), "Processing ");
     // The admin list: the plugin's column, cells (one call, cleaned), bulk action and filters.
     let list = |method: &str, body: String| {
@@ -319,6 +320,14 @@ wp.run();"#,
     assert!(seen, "registered after the refresh");
     assert!(app.registry.read().post_types.iter().any(|t| t.name == "zz_hidden"), "the rest stays registered");
     assert!(app.hooks.has("zz_sig"), "hooks too");
+    // A second change inside the rate window is applied when the window passes, not dropped.
+    app.update_option("zz_js_attrs", "color,size");
+    assert_eq!(crate::hooks::apply_filters(&app, "zz_refresh", json!(""), &[]), json!("asked"));
+    let seen = (0..150).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        app.registry.read().taxonomies.iter().any(|t| t.name == "pa_size")
+    });
+    assert!(seen, "the later change registered too");
     kses_contract(&app, "zz-js");
     let sig = crate::hooks::apply_filters(&app, "zz_sig", json!(""), &[]);
     assert_eq!(sig, json!("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843,true,false"), "webhook signatures in the sandbox");
@@ -341,7 +350,7 @@ wp.run();"#,
     assert_eq!(rest("/wp-json/wp/v2/types/zz_norest").0, 404);
     // Never public: a visitor can't read posts in a plugin's status.
     assert_ne!(rest(&format!("/wp-json/wp/v2/zz_hidden/{order}")).0, 200);
-    assert_ne!(rest(&format!("/wp-json/wp/v2/posts/{held}")).0, 200);
+    assert_ne!(rest(&format!("/wp-json/wp/v2/zz_hidden/{held}")).0, 200);
     assert!(rest("/wp-json/wp/v2/statuses").1.contains("wc-processing"));
     let _ = app.delete_post(held, true);
     let _ = app.delete_post(order, true);
@@ -366,12 +375,19 @@ add_filter( 'zz_batch', function ( $v ) { return $v . '!'; } );
 add_filter( 'zz_kses', function ( $v ) { return wp_kses_post( $v ); } );
 add_filter( 'zz_meta', function () { return get_post_meta( 1, 'zz_a', true ) . ',' . get_post_meta( 1, 'zz_b', true ); } );
 add_filter( 'zz_peek', function () { return false === @file_get_contents( __DIR__ . '/../../../zz-secret.txt' ) ? 'blocked' : 'read'; } );
+add_action( 'manage_post_posts_custom_column', function ( $col, $id ) { if ( 'zz_price' === $col ) { echo '<b>$' . (int) $id . '</b>'; } }, 10, 2 );
+add_action( 'restrict_manage_posts', function ( $type ) { echo '<select name="zz_f"><option>' . esc_html( $type ) . '</option></select>'; } );
 "#,
             )],
         );
         app.plugins.activate(&app, "zz-php").unwrap();
         check(&app, "zz-php");
         kses_contract(&app, "zz-php");
+        // WordPress list hooks are actions that print: their output is the cell and the dropdowns.
+        let cells = crate::hooks::apply_filters_batch(&app, "manage_post_posts_custom_column", vec![(json!(""), vec![json!("zz_price"), json!(7)]), (json!(""), vec![json!("other"), json!(8)])]);
+        assert_eq!(cells, vec![json!("<b>$7</b>"), json!("")]);
+        let f = crate::hooks::apply_filters(&app, "restrict_manage_posts", json!(""), &[json!("post"), json!("top")]);
+        assert_eq!(f, json!("<select name=\"zz_f\"><option>post</option></select>"));
         app.plugins.deactivate(&app, "zz-php");
     } else {
         eprintln!("PHP not installed: skipped");

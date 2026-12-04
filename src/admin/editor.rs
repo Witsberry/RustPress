@@ -54,8 +54,11 @@ pub fn list(s: &Screen) -> Resp {
             if offered.iter().any(|(k, _)| *k == action) {
                 let mine: Vec<i64> = ids.iter().copied().filter(|id| s.can_for("edit_post", *id) && app.get_post(*id).is_some_and(|p| p.post_type == pt.name)).take(500).collect();
                 let reply = crate::hooks::apply_filters(app, &format!("handle_bulk_actions-edit-{}", pt.name), json!(""), &[json!(action), json!(mine)]);
+                // WordPress handlers return the address to go back to (with their own query
+                // arguments): that isn't a message, so the count is shown.
                 message = reply
                     .as_str()
+                    .filter(|m| !(m.starts_with("http://") || m.starts_with("https://") || m.starts_with('/') || m.starts_with('?') || m.contains(".php?")))
                     .map(|m| util::strip_tags(m).chars().take(300).collect())
                     .filter(|m: &String| !m.trim().is_empty())
                     .unwrap_or_else(|| format!("{} item{} updated.", mine.len(), if mine.len() == 1 { "" } else { "s" }));
@@ -86,7 +89,7 @@ pub fn list(s: &Screen) -> Resp {
     let paged = s.req.get.i64("paged").max(1);
     let per = 20;
     let search = s.req.get.str("s");
-    let plugin_statuses: Vec<crate::app::PostStatus> = app.registry.read().post_statuses.iter().filter(|x| x.post_types.is_empty() || x.post_types.contains(&pt.name)).cloned().collect();
+    let plugin_statuses: Vec<crate::app::PostStatus> = app.registry.read().statuses_for(&pt.name).into_iter().cloned().collect();
     let hidden: Vec<String> = plugin_statuses.iter().filter(|x| !x.show_in_admin_all_list).map(|x| x.name.clone()).collect();
     let mut query = PostQuery {
         post_type: vec![pt.name.clone()],
@@ -140,19 +143,32 @@ pub fn list(s: &Screen) -> Resp {
     let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)).cloned().collect();
     // Columns (manage_<type>_posts_columns): a plugin adds its own (price, stock) or drops the
     // author, comments, date or a taxonomy; the title stays. Its cells come from one batch call.
+    // Keys as WordPress names them: `categories`, `tags`, `taxonomy-<name>`.
+    let tax_col = |name: &str| match name {
+        "category" => "categories".to_string(),
+        "post_tag" => "tags".to_string(),
+        n => format!("taxonomy-{n}"),
+    };
     let mut core_cols: Vec<(String, String)> = vec![("author".into(), "Author".into())];
-    core_cols.extend(taxes.iter().map(|t| (t.name.clone(), t.label.clone())));
+    core_cols.extend(taxes.iter().map(|t| (tax_col(&t.name), t.label.clone())));
     core_cols.push(("comments".into(), "Comments".into()));
     core_cols.push(("date".into(), "Date".into()));
+    // manage_<type>_posts_columns, then the screen's manage_edit-<type>_columns (WooCommerce's).
     let col_hook = format!("manage_{}_posts_columns", pt.name);
-    let (shown, custom): (Vec<String>, Vec<(String, String)>) = if app.hooks.has(&col_hook) {
+    let screen_hook = format!("manage_edit-{}_columns", pt.name);
+    let (shown, custom): (Vec<String>, Vec<(String, String)>) = if app.hooks.has(&col_hook) || app.hooks.has(&screen_hook) {
         let mut have = serde_json::Map::new();
         have.insert("cb".into(), json!("<input type=\"checkbox\" />"));
         have.insert("title".into(), json!("Title"));
         for (k, l) in &core_cols {
             have.insert(k.clone(), json!(l));
         }
-        let out = crate::hooks::apply_filters(app, &col_hook, serde_json::Value::Object(have), &[]);
+        let mut out = serde_json::Value::Object(have);
+        for hook in [&col_hook, &screen_hook] {
+            if app.hooks.has(hook) {
+                out = crate::hooks::apply_filters(app, hook, out, &[]);
+            }
+        }
         let out = out.as_object().cloned().unwrap_or_default();
         let shown = core_cols.iter().filter(|(k, _)| out.contains_key(k)).map(|(k, _)| k.clone()).collect();
         let custom = out
@@ -177,7 +193,7 @@ pub fn list(s: &Screen) -> Resp {
     let show = |k: &str| shown.iter().any(|x| x == k);
     let list_nonce = s.nonce("bulk-posts");
     let mut rows = String::new();
-    for p in &posts {
+    for (row_index, p) in posts.iter().enumerate() {
         let author = app.get_user(p.author).map(|u| u.display_name).unwrap_or_default();
         let title = if p.title.is_empty() { "(no title)".to_string() } else { p.title.clone() };
         let depth = if pt.hierarchical { app.post_ancestors(p).len() } else { 0 };
@@ -259,7 +275,7 @@ pub fn list(s: &Screen) -> Resp {
             }
         }
         let mut cols = String::new();
-        for t in taxes.iter().filter(|t| show(&t.name)) {
+        for t in taxes.iter().filter(|t| show(&tax_col(&t.name))) {
             let names: Vec<String> = app
                 .object_terms(p.id, &t.name)
                 .iter()
@@ -282,7 +298,6 @@ pub fn list(s: &Screen) -> Resp {
                 )
             })
             .unwrap_or_default();
-        let row_index = posts.iter().position(|x| x.id == p.id).unwrap_or(0);
         for (ci, (k, _)) in custom.iter().enumerate() {
             let html = cells.get(row_index * custom.len() + ci).and_then(|v| v.as_str().map(str::to_string).or_else(|| (v.is_number()).then(|| v.to_string()))).unwrap_or_default();
             cols.push_str(&format!("<td class=\"column-{k}\">{}</td>", util::kses(&html)));
@@ -303,7 +318,7 @@ pub fn list(s: &Screen) -> Resp {
     if rows.is_empty() {
         rows = format!("<tr><td colspan=\"{}\">No {} found.</td></tr>", 2 + shown.len() + custom.len(), esc_html(&pt.label.to_lowercase()));
     }
-    let mut tax_heads: String = taxes.iter().filter(|t| show(&t.name)).map(|t| format!("<th class=\"column-categories\">{}</th>", esc_html(&t.label))).collect();
+    let mut tax_heads: String = taxes.iter().filter(|t| show(&tax_col(&t.name))).map(|t| format!("<th class=\"column-categories\">{}</th>", esc_html(&t.label))).collect();
     tax_heads.extend(custom.iter().map(|(k, l)| format!("<th class=\"column-{k}\">{}</th>", esc_html(l))));
     let author_head = if show("author") { "<th class=\"column-author\">Author</th>".to_string() } else { String::new() };
     let comments_head =
@@ -567,7 +582,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         .collect();
     let can_publish = s.can(if is_page { "publish_pages" } else { "publish_posts" });
     // A plugin's status (an order's "Processing") is kept by Update and offered in the list.
-    let plugin_statuses: Vec<crate::app::PostStatus> = app.registry.read().post_statuses.iter().filter(|x| x.post_types.is_empty() || x.post_types.contains(&p.post_type)).cloned().collect();
+    let plugin_statuses: Vec<crate::app::PostStatus> = app.registry.read().statuses_for(&p.post_type).into_iter().cloned().collect();
     let custom_status = plugin_statuses.iter().any(|x| x.name == p.status);
     let plugin_opts: String = plugin_statuses
         .iter()
@@ -616,8 +631,13 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         preview = if id > 0 { format!("<a class=\"button\" href=\"{}\" target=\"_blank\">{}</a>", esc_attr(&if p.status == "publish" { app.permalink(&p) } else { crate::headless::preview_url(app, &p).unwrap_or_else(|| app.home_url(&format!("/?p={id}&preview=true"))) }), if p.status == "publish" { "View" } else { "Preview" }) } else { String::new() },
         primary_status = if custom_status { esc_attr(&p.status) } else if can_publish { "publish".to_string() } else { "pending".to_string() },
         plugin_opts = plugin_opts,
-        // With a plugin status, Update saves the status chosen in the list.
-        primary_click = if custom_status { "$refs.status.value = document.getElementById('post_status_select').value".to_string() } else { format!("$refs.status.value = '{}'", if can_publish { "publish" } else { "pending" }) },
+        // With a plugin status, Update saves the status chosen in the list; a plugin status
+        // chosen in the list is saved by Publish too.
+        primary_click = if custom_status {
+            "$refs.status.value = document.getElementById('post_status_select').value".to_string()
+        } else {
+            format!("const v = document.getElementById('post_status_select').value; $refs.status.value = ['draft', 'pending', 'publish'].includes(v) ? '{0}' : v", if can_publish { "publish" } else { "pending" })
+        },
     ));
     if id > 0 {
         side.push_str(&format!(

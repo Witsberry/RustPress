@@ -365,15 +365,26 @@ impl WasmPlugin {
 /// is parsed as a function body and never run. The error and its line (0: unknown), or None when
 /// it parses.
 pub fn check_js_syntax(source: &str) -> Option<(usize, String)> {
+    // A `#!/usr/bin/env node` first line is fine for Node, not inside a function: blanked (the
+    // line count stays the same).
+    let unshebanged;
+    let source = if source.starts_with("#!") {
+        unshebanged = format!("//{}", &source[2..]);
+        unshebanged.as_str()
+    } else {
+        source
+    };
     static ENGINE: std::sync::LazyLock<Engine> = std::sync::LazyLock::new(engine);
     let run = || -> Result<String, String> {
+        // Its own copy: the plugins' kept module (JS_MODULE) stays theirs.
+        static MODULE: parking_lot::Mutex<Option<Module>> = parking_lot::Mutex::new(None);
         let module = {
-            let mut cached = JS_MODULE.lock();
-            match cached.as_ref().filter(|(e, _)| Engine::same(e, &ENGINE)) {
-                Some((_, m)) => m.clone(),
+            let mut cached = MODULE.lock();
+            match cached.as_ref() {
+                Some(m) => m.clone(),
                 None => {
                     let m = compile_cached(&ENGINE, JS_RUNTIME).map_err(|e| format!("JavaScript runtime: {e}"))?;
-                    *cached = Some((ENGINE.clone(), m.clone()));
+                    *cached = Some(m.clone());
                     m
                 }
             }
@@ -684,6 +695,8 @@ mod load_tests {
         assert_eq!(check_js_syntax("const wp = require('rustpress')();\nwp.run();\n"), None);
         // Never run: an endless loop parses fine and returns at once.
         assert_eq!(check_js_syntax("while (true) {}"), None);
+        assert_eq!(check_js_syntax("#!/usr/bin/env node\nwp.run();\n"), None, "a shebang line is fine");
+        assert_eq!(check_js_syntax("#!/usr/bin/env node\nlet = ;\n").map(|(l, _)| l), Some(2), "line numbers kept");
         // The closing brace sits inside a line comment: the block never ends.
         let (line, e) = check_js_syntax("function f() {\n  // a comment }\n  return 1;\n").expect("unterminated block");
         assert!(e.contains("end of the file") && line == 3, "{line} {e}");

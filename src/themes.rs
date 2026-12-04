@@ -927,36 +927,59 @@ pub fn design_tokens(app: &App) -> serde_json::Value {
     })
 }
 
-/// `--name: value` pairs declared in `:root { … }` and `@theme { … }` blocks (at most 300).
+/// `--name: value` pairs declared in top-level `:root { … }` and `@theme { … }` blocks (at most
+/// 300). Rules inside `@media` (dark mode) or with other selectors (`:root.dark`) are skipped.
 fn root_variables(css: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
+    // Comments out first, so a brace in one can't shift the nesting.
+    let mut clean = String::with_capacity(css.len());
     let mut rest = css;
-    while let Some(i) = [":root", "@theme"].iter().filter_map(|m| rest.find(m)).min() {
-        let after = &rest[i..];
-        let Some(open) = after.find('{') else { break };
-        let body_start = &after[open + 1..];
-        let Some(close) = body_start.find('}') else { break };
-        for decl in body_start[..close].split(';') {
-            let decl = decl.trim();
-            // Comments between declarations.
-            let decl = decl.rsplit("*/").next().unwrap_or(decl).trim();
-            if let Some((k, v)) = decl.split_once(':') {
-                let (k, v) = (k.trim(), v.trim());
-                if k.starts_with("--")
-                    && k.len() <= 80
-                    && k[2..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                    && !v.is_empty()
-                    && v.len() <= 300
-                    && !v.contains(['<', '>', '{', '}'])
-                {
-                    out.push((k.to_string(), v.to_string()));
+    while let Some(i) = rest.find("/*") {
+        clean.push_str(&rest[..i]);
+        rest = rest[i + 2..].find("*/").map(|j| &rest[i + 2 + j + 2..]).unwrap_or("");
+    }
+    clean.push_str(rest);
+    let mut out = Vec::new();
+    let (mut depth, mut start, mut sel_start) = (0usize, 0usize, 0usize);
+    let mut take = false;
+    for (i, ch) in clean.char_indices() {
+        match ch {
+            '{' => {
+                if depth == 0 {
+                    let sel = clean[sel_start..i].trim();
+                    take = sel == ":root" || sel == "@theme" || sel == "html:root";
+                    start = i + 1;
+                }
+                depth += 1;
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    if take {
+                        for decl in clean[start..i].split(';') {
+                            if let Some((k, v)) = decl.split_once(':') {
+                                let (k, v) = (k.trim(), v.trim());
+                                if k.starts_with("--")
+                                    && k.len() <= 80
+                                    && k[2..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                                    && !v.is_empty()
+                                    && v.len() <= 300
+                                    && !v.contains(['<', '>', '{', '}'])
+                                {
+                                    out.push((k.to_string(), v.to_string()));
+                                    if out.len() >= 300 {
+                                        return out;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    take = false;
+                    sel_start = i + 1;
                 }
             }
-            if out.len() >= 300 {
-                return out;
-            }
+            ';' if depth == 0 => sel_start = i + 1,
+            _ => {}
         }
-        rest = &body_start[close + 1..];
     }
     out
 }
@@ -974,5 +997,10 @@ mod token_tests {
         assert!(!colors.iter().any(|c| c["name"] == "--radius"));
         let v = super::root_variables("/* x */ :root { --a: #fff; /* c */ --b: 1px; --bad: </style>; color: red } body{--no: 1} @theme { --color-x: oklch(1 0 0); }");
         assert_eq!(v, vec![("--a".into(), "#fff".into()), ("--b".into(), "1px".into()), ("--color-x".into(), "oklch(1 0 0)".into())]);
+        // Dark mode and variant selectors don't replace the base values.
+        let v = super::root_variables(
+            "@import url(x.css); :root{--accent:#b7410e} @media (prefers-color-scheme: dark){:root{--accent:#ffb38a}} :root.dark{--accent:#000} [data-theme=dark]{--accent:#111}",
+        );
+        assert_eq!(v, vec![("--accent".into(), "#b7410e".into())]);
     }
 }

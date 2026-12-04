@@ -130,6 +130,26 @@ pub fn queue_mail(app: &App, m: Mail) {
     kick(app);
 }
 
+/// The plain-text part of an HTML message: tags gone, entities decoded, at most one blank line.
+fn html_to_text(html: &str) -> String {
+    let t = crate::util::decode_entities(&crate::util::strip_tags(html));
+    let mut out = String::new();
+    let mut blank = 0;
+    for line in t.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")) {
+        if line.is_empty() {
+            blank += 1;
+            if blank > 1 || out.is_empty() {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.trim_end().to_string()
+}
+
 /// Start a worker now so queued mail goes out at once (the resident workers and cron also run it).
 fn kick(app: &App) {
     match crate::ai::app_ref() {
@@ -222,7 +242,7 @@ fn build_message(app: &App, s: &Value, m: &Mail) -> Result<Message, String> {
         }
     }
     // Plain text alone, or text and HTML as alternatives, with any attachments around them.
-    let text = if body.is_empty() { m.html.as_deref().map(crate::util::strip_tags).unwrap_or_default() } else { body.to_string() };
+    let text = if body.is_empty() { m.html.as_deref().map(html_to_text).unwrap_or_default() } else { body.to_string() };
     let msg = if m.html.is_none() && m.attachments.is_empty() {
         b.header(ContentType::TEXT_PLAIN).body(text).map_err(|e| e.to_string())?
     } else {
@@ -366,6 +386,11 @@ mod tests {
         crate::queue::work(&app);
         assert!(app.opt_json("rp_mail_queue").is_null() || app.opt_json("rp_mail_queue").as_array().is_none_or(|a| a.is_empty()));
         assert!(app.opt_json("rp_mail_log").to_string().contains("Old"));
+        // A large HTML message (a shop's order email) still waits in the queue, not in the request.
+        let before = app.db.query_i64("SELECT COUNT(*) FROM {job_queue} WHERE hook = 'mail'", &[]);
+        queue_mail(&app, Mail { to: "d@example.com".into(), subject: "Big".into(), html: Some(format!("<table>{}</table>", "<tr><td>Item &amp; more</td></tr>".repeat(4000))), ..Default::default() });
+        assert_eq!(app.db.query_i64("SELECT COUNT(*) FROM {job_queue} WHERE hook = 'mail'", &[]), before + 1, "queued");
+        assert_eq!(html_to_text("<p>Tom &amp; Jerry&#8217;s</p>\n\n\n\n<p>  two   words </p>"), "Tom & Jerry\u{2019}s\n\ntwo words");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -276,7 +276,16 @@ impl Registry {
     }
     /// A plugin's status that posts of this type may have.
     pub fn post_status(&self, name: &str, post_type: &str) -> Option<&PostStatus> {
-        self.post_statuses.iter().find(|s| s.name == name && (s.post_types.is_empty() || s.post_types.iter().any(|t| t == post_type)))
+        self.statuses_for(post_type).into_iter().find(|s| s.name == name)
+    }
+    /// Plugin statuses posts of this type may have: those naming the type, and those naming no
+    /// type for the types their own plugin registered (WooCommerce's statuses on its orders, not
+    /// on every page).
+    pub fn statuses_for(&self, post_type: &str) -> Vec<&PostStatus> {
+        self.post_statuses
+            .iter()
+            .filter(|s| if s.post_types.is_empty() { self.post_types.iter().any(|t| t.name == post_type && t.source == s.source) } else { s.post_types.iter().any(|t| t == post_type) })
+            .collect()
     }
     pub fn remove_source(&mut self, source: &str) {
         self.post_statuses.retain(|p| p.source != source);

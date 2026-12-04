@@ -438,14 +438,15 @@ Post statuses: `"post_statuses": [{"name": "wc-processing", "label": "Processing
 "show_in_admin_all_list": true}]` (SDKs: `rp.registerPostStatus(name, {label, postTypes, showInAdminAllList})`,
 `register_post_status( $name, $args )`, `register_post_status(name, label=, post_types=)`). Names: at most 20
 characters (a-z, 0-9, _, -), starting with the plugin's name (`shop_`, `shop-`) or `wc-` (shops moved from
-WooCommerce); core statuses and another plugin's are refused (logged). No `post_types`: any type. Never
+WooCommerce); core statuses and another plugin's are refused (logged). No `post_types`: the types the same plugin registers. Never
 public: posts in them are seen only by people who may edit them, as drafts. The admin list gets a view per
 status, the editor keeps the status on Update and offers the others, and `/wp/v2/statuses` lists them.
 
 Registrations built from settings (attribute taxonomies the owner adds): after saving the setting,
 `{"op": "refresh_registrations"}` (`rp.refreshRegistrations()`, `rp_refresh_registrations()`,
 `refresh_registrations()`) makes the core load the plugin's code again after the current call and swap
-in what it registers now (a plugin program is restarted). At most once every 10 seconds per plugin.
+in what it registers now (a plugin program is restarted). At most once every 10 seconds per plugin:
+asks inside that window are joined into one refresh when it passes.
 
 Register post types, taxonomies, hooks and routes while the plugin loads. In the JavaScript
 sandbox, work started at load that awaits host calls (reading a setting, then registering

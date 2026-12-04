@@ -404,7 +404,7 @@ module.exports = function createPlugin() {
     registerMeta: (postType, key, o = {}) => { state.meta.push({ post_type: postType || '*', key, type: o.type || 'string', default: o.default === undefined ? null : o.default, show_in_rest: !!o.showInRest, description: o.description || '', revisions: !!(o.revisions || o.revisionsEnabled) }); },
     // The active theme's colours and fonts ({colors: [{name, value, css}], fonts, variables}): store css (var(--accent)).
     designTokens: async () => host({ op: 'design_tokens' }),
-    // Revisions of a post, newest first ({id, author, date, title}); content:read.
+    // Revisions of a post, newest first ({id, author, date, title, content, excerpt}); content:read.
     revisions: async (postId) => { const r = await host({ op: 'revisions', id: postId }); if (r && r.error) throw new Error(r.error); return r.revisions; },
     // Put a revision back, with meta registered with {revisions: true}; content:write.
     restoreRevision: async (revisionId) => { const r = await host({ op: 'restore_revision', id: revisionId }); if (r && r.error) throw new Error(r.error); return r.post_id; },

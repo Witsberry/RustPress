@@ -69,7 +69,9 @@ pub fn push(app: &App, j: NewJob) -> Result<i64, String> {
         return Err("A queue name is letters, digits, _ - . / : (at most 40).".into());
     }
     let args = serde_json::to_string(&j.args).unwrap_or_else(|_| "[]".into());
-    if args.len() > 64 * 1024 {
+    // The core's own jobs (queued mail: an HTML message, encrypted) may be larger.
+    let max = if j.source == crate::wpmigrate::finish::JOB_SOURCE { 4 << 20 } else { 64 * 1024 };
+    if args.len() > max {
         return Err("Job arguments are limited to 64 KB: store the data (a table, an option) and pass its id.".into());
     }
     let unique: String = j.unique.chars().take(190).collect();

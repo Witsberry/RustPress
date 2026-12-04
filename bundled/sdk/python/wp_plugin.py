@@ -501,7 +501,7 @@ def design_tokens():
 
 
 def post_revisions(post_id):
-    """Revisions of a post, newest first ({id, author, date, title}); needs content:read."""
+    """Revisions of a post, newest first ({id, author, date, title, content, excerpt}); needs content:read."""
     return (host({"op": "revisions", "id": post_id}) or {}).get("revisions", [])
 
 

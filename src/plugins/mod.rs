@@ -1197,7 +1197,9 @@ fn register(app: &App, slug: &str, d: Describe) {
     let mut seen: std::collections::HashMap<(String, i32), (usize, &str)> = std::collections::HashMap::new();
     for (f, kind) in d.filters.iter().map(|f| (f, "filter")).chain(d.actions.iter().map(|a| (a, "action"))) {
         let e = seen.entry((f.hook.clone(), f.priority)).or_insert((0, kind));
-        e.0 = e.0.max(f.accepted_args.max(1));
+        // An action asked as a filter (WordPress's printing list hooks) gets the value first, so
+        // one more argument reaches it.
+        e.0 = e.0.max(f.accepted_args.max(1) + usize::from(kind == "action"));
         if e.1 != kind {
             e.1 = "filter and action";
         }
@@ -2175,7 +2177,7 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
                     Err(e) => json!({"error": e}),
                 }
             } else {
-                json!({"revisions": app.revisions(parent).iter().rev().map(|r| json!({"id": r.id, "author": r.author, "date": r.date, "title": r.title})).collect::<Vec<_>>()})
+                json!({"revisions": app.revisions(parent).iter().rev().map(|r| json!({"id": r.id, "author": r.author, "date": r.date, "title": r.title, "content": r.content, "excerpt": r.excerpt})).collect::<Vec<_>>()})
             }
         }
         "http" => http_op(app, slug, &perms, op),
@@ -2186,19 +2188,35 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         // `{"op": "refresh_registrations"}`: describe the plugin again after this call (new
         // attribute taxonomies from a saved setting). At most once per 10 seconds per plugin.
         "refresh_registrations" => {
-            static LAST: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
-            {
+            // slug → (last refresh, one already waiting for the window to pass).
+            static LAST: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, (std::time::Instant, bool)>>> = std::sync::LazyLock::new(Default::default);
+            const WINDOW: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+            // A process that ends with the request (CGI) reads the registrations fresh next time.
+            let _ = std::fs::remove_file(describe_cache_path(app, slug));
+            crate::cgi::bump_state(app);
+            let Some(a) = crate::ai::app_ref() else { return json!({"ok": true}) };
+            let wait = {
                 let mut last = LAST.lock();
-                if last.get(slug).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) {
-                    return json!({"error": "Registrations were refreshed less than 10 seconds ago."});
+                match last.get(slug).copied() {
+                    // One refresh already waiting covers this change too.
+                    Some((_, true)) => return json!({"ok": true, "scheduled": true}),
+                    Some((t, false)) if t.elapsed() < WINDOW => {
+                        last.insert(slug.to_string(), (t, true));
+                        WINDOW - t.elapsed()
+                    }
+                    _ => {
+                        last.insert(slug.to_string(), (std::time::Instant::now(), false));
+                        std::time::Duration::ZERO
+                    }
                 }
-                last.insert(slug.to_string(), std::time::Instant::now());
-            }
-            let Some(a) = crate::ai::app_ref() else { return json!({"error": "Not available here."}) };
+            };
             let slug = slug.to_string();
             // After the plugin's current call: a plugin program answers one call at a time.
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(wait + std::time::Duration::from_millis(50));
+                if !wait.is_zero() {
+                    LAST.lock().insert(slug.clone(), (std::time::Instant::now(), false));
+                }
                 if let Err(e) = a.plugins.refresh(&a, &slug) {
                     crate::logs::warning(&format!("plugin:{slug}"), &format!("refreshing registrations failed: {e}"));
                 }

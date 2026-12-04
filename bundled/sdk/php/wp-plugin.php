@@ -667,10 +667,28 @@ function register_post_meta( $post_type, $meta_key, $args = array() ) {
 function rp_design_tokens() {
 	return __wprs_host( array( 'op' => 'design_tokens' ) );
 }
-/* Revisions of a post, newest first (needs content:read): array of array( 'id', 'author', 'date', 'title' ). */
+/* Revisions of a post, newest first, as WordPress: post objects keyed by ID (needs content:read). */
 function wp_get_post_revisions( $post_id, $args = array() ) {
-	$r = __wprs_host( array( 'op' => 'revisions', 'id' => (int) ( is_object( $post_id ) ? $post_id->ID : $post_id ) ) );
-	return $r['revisions'] ?? array();
+	$id  = (int) ( is_object( $post_id ) ? $post_id->ID : $post_id );
+	$r   = __wprs_host( array( 'op' => 'revisions', 'id' => $id ) );
+	$out = array();
+	foreach ( (array) ( $r['revisions'] ?? array() ) as $rev ) {
+		$out[ (int) $rev['id'] ] = (object) array(
+			'ID'           => (int) $rev['id'],
+			'post_author'  => (string) $rev['author'],
+			'post_date'    => (string) $rev['date'],
+			'post_title'   => (string) $rev['title'],
+			'post_content' => (string) ( $rev['content'] ?? '' ),
+			'post_excerpt' => (string) ( $rev['excerpt'] ?? '' ),
+			'post_parent'  => $id,
+			'post_type'    => 'revision',
+			'post_status'  => 'inherit',
+		);
+	}
+	if ( ! empty( $args['posts_per_page'] ) && (int) $args['posts_per_page'] > 0 ) {
+		$out = array_slice( $out, 0, (int) $args['posts_per_page'], true );
+	}
+	return ! empty( $args['fields'] ) && 'ids' === $args['fields'] ? array_keys( $out ) : $out;
 }
 /* Put a revision back, with the meta registered with revisions_enabled (needs content:write). */
 function wp_restore_post_revision( $revision_id, $fields = null ) {
@@ -3438,6 +3456,31 @@ function __wprs_bootstrap( $more = array() ) {
 	return $done;
 }
 
+/*
+ * Hooks WordPress fires as actions that print (manage_<type>_posts_custom_column,
+ * restrict_manage_posts) and the core asks as filters returning HTML: what add_action handlers
+ * echo is added to the value.
+ */
+function __wprs_echo_actions( $hook, $req, $value, $rest ) {
+	$printed = '';
+	foreach ( __wprs_sorted( $hook ) as $h ) {
+		if ( 'action' !== $h['type'] || ( isset( $req['priority'] ) && (int) $h['priority'] !== (int) $req['priority'] ) ) {
+			continue;
+		}
+		ob_start();
+		try {
+			call_user_func_array( $h['cb'], array_slice( $rest, 0, max( 0, $h['args'] ) ) );
+		} catch ( Throwable $e ) {
+			error_log_rs( "$hook: " . get_class( $e ) . ': ' . $e->getMessage() );
+		}
+		$printed .= ob_get_clean();
+	}
+	if ( '' === $printed ) {
+		return $value;
+	}
+	return ( is_string( $value ) || null === $value ) ? (string) $value . $printed : $value;
+}
+
 function __wprs_handle( $req ) {
 	$kind = $req['kind'] ?? 'describe';
 	$hook = $req['hook'] ?? '';
@@ -3479,7 +3522,7 @@ function __wprs_handle( $req ) {
 				$call  = array_slice( array_merge( array( $value ), array_slice( $args, 1 ) ), 0, max( 1, $h['args'] ) );
 				$value = call_user_func_array( $h['cb'], $call );
 			}
-			return array( 'result' => $value );
+			return array( 'result' => __wprs_echo_actions( $hook, $req, $value, array_slice( $args, 1 ) ) );
 
 		case 'filter_batch':
 			// The same filter over many values in one call (the links of a list).
@@ -3493,7 +3536,7 @@ function __wprs_handle( $req ) {
 					}
 					$value = call_user_func_array( $h['cb'], array_slice( array_merge( array( $value ), array_slice( $a, 1 ) ), 0, max( 1, $h['args'] ) ) );
 				}
-				$out[] = $value;
+				$out[] = __wprs_echo_actions( $hook, $req, $value, array_slice( $a, 1 ) );
 			}
 			return array( 'result' => $out );
 
