@@ -470,6 +470,9 @@ module.exports = function createPlugin() {
     locale: () => locale(),
     isRtl: () => !!(ctx && ctx.site && ctx.site.rtl),
     sprintf: (fmt, ...args) => { let i = 0; return String(fmt).replace(/%(?:(\d)\$)?[sd]/g, (_, p) => String(args[p ? +p - 1 : i++] ?? '')); },
+    // The core's HTML sanitizer (as for post content): await rp.kses(html); mode 'form' keeps form
+    // controls, 'title' only inline formatting. Use it on HTML typed by users without unfiltered_html.
+    kses: async (html, mode = 'post') => { const s = String(html ?? ''); if (!/[<&]/.test(s)) return s; const r = await host({ op: 'kses', html: s, mode }); if (r && r.error) throw new Error(r.error); return r.value; },
     // Webhook signatures: await rp.hmac('sha256', secret, body) → hex (o: {keyEncoding: 'hex'|'base64',
     // output: 'base64'}); rp.hash('sha256', text); await rp.safeEqual(a, b) compares in constant time.
     hmac: async (alg, key, data, o = {}) => { const r = await host({ op: 'hmac', alg, key, data: String(data), key_encoding: o.keyEncoding || 'utf8', output: o.output || 'hex' }); if (r && r.error) throw new Error(r.error); return r.value; },

@@ -611,6 +611,12 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   during a visitor's request (after checkout made their account). Only accounts that can't change the
   site (customers, members): never authors, editors or administrators. A fresh session, one per request;
   `wp_login` fires. SDKs: `rp.loginUser(id, {remember})`, `wp_set_auth_cookie( $id, $remember )`, `login_user(id)`.
+* HTML sanitizer (no permission needed): `{"op": "kses", "html", "mode": "post" | "form" | "title"}` →
+  `{"value"}`: the core's cleaner, the one post content goes through (no scripts, event handlers,
+  `javascript:` links, frames or SVG). Plugin output on the front end isn't cleaned by the core, so a
+  plugin that shows HTML typed by users without `unfiltered_html` (a builder's text and HTML widgets,
+  form answers) runs it through this first. SDKs: `await rp.kses(html)`, `wp_kses_post()` / `wp_kses()`
+  (PHP), `kses(html)` (Python).
 * Webhook signatures (no permission needed): `{"op": "hmac", "alg": "sha256"|"sha512", "key", "key_encoding":
   "utf8"|"hex"|"base64", "data", "output": "hex"|"base64"}` → `{"value"}`; `{"op": "hash", "alg", "data",
   "output"}`; `{"op": "equal", "a", "b"}` → `{"value": bool}`, compared in constant time (use it for

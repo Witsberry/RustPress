@@ -1965,6 +1965,21 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         // "key_encoding": "utf8"|"hex"|"base64", "data", "output": "hex"|"base64"}; {"op": "hash",
         // "alg", "data", "output"}; {"op": "equal", "a", "b"}: compared in constant time.
         "hmac" | "hash" | "equal" => crypto_op(op),
+        // The core's HTML sanitizer, the one post content goes through: `{"op": "kses", "html",
+        // "mode": "post" | "form" | "title"}`. Builders clean what editors without
+        // unfiltered_html type into text and HTML widgets.
+        "kses" => {
+            let html = op["html"].as_str().unwrap_or("");
+            if html.len() > 4 << 20 {
+                return json!({"error": "At most 4 MB of HTML per call."});
+            }
+            let out = match op["mode"].as_str().unwrap_or("post") {
+                "form" => crate::util::kses_form(html),
+                "title" => crate::util::kses_title(html),
+                _ => crate::util::kses(html),
+            };
+            json!({"value": out})
+        }
         // $wpdb for ported WordPress code: checked SQL on the plugin's tables (see wpdb.rs).
         "wpdb" => crate::wpdb::op(app, slug, &perms, op),
         // WP_Query: {"op": "query_posts", "args": {post_type, post_status, meta_query, tax_query,

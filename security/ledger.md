@@ -137,6 +137,7 @@ One line per fixed finding: date · boundary or class · what · fix commit · r
 - 2026-12 · 01 · Claude Code prompt could be read as flags · 59acf11 · after `--`
 - 2026-12 · auth · app sign-in skipped `authenticate` filter; session race; stale token on refresh · 9f84cfe
 - 2026-12 · webhooks · outside requests not through the public-address client · 59acf11
+- 2026-12 · 04 · PHP SDK wp_kses_post was a regex (`<svg/onload>`, `javascript:` links, lone `<iframe>` passed); JS/Python had no sanitizer · now the core's kses through a host op · runtime_tests kses_contract
 - 2026-11 · auth · login CSRF; account enumeration by answer and timing; app passwords over http · 296b58b
 
 Phase 49 (attack chains) re-checked 2026-12-03: visitor→comment→admin XSS, plugin→hook→admin, fetched page→agent→exfiltration, CGI brute force→admin, upload→same-origin script, Host→cache poisoning; each chain broken by at least one fix above. Phase 50: every line above has a fix in code and a test or check.

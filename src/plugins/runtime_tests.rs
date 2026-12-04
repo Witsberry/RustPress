@@ -262,6 +262,7 @@ wp.registerPostStatus('publish', {});
   if (name) { wp.registerTaxonomy('zz_late_tax', ['post']); wp.registerPostType('zz_late', {}); }
   for (const a of String((await wp.getOption('zz_js_attrs')) || '').split(',').filter(Boolean)) wp.registerTaxonomy('pa_' + a, ['zz_hidden']);
 })();
+wp.addFilter('zz_kses', (v) => wp.kses(v));
 wp.addFilter('zz_refresh', async () => { await wp.refreshRegistrations(); return 'asked'; });
 wp.run();"#,
             ),
@@ -318,6 +319,7 @@ wp.run();"#,
     assert!(seen, "registered after the refresh");
     assert!(app.registry.read().post_types.iter().any(|t| t.name == "zz_hidden"), "the rest stays registered");
     assert!(app.hooks.has("zz_sig"), "hooks too");
+    kses_contract(&app, "zz-js");
     let sig = crate::hooks::apply_filters(&app, "zz_sig", json!(""), &[]);
     assert_eq!(sig, json!("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843,true,false"), "webhook signatures in the sandbox");
     let (page, nonce) = list("GET", String::new());
@@ -361,6 +363,7 @@ add_filter( 'zz_title', function ( $v ) { return $v . '+a'; }, 10 );
 add_filter( 'zz_title', function ( $v ) { return $v . '+b'; }, 10 );
 add_filter( 'zz_title', function ( $v ) { return $v . '+c:' . get_option( 'blogname' ); }, 20 );
 add_filter( 'zz_batch', function ( $v ) { return $v . '!'; } );
+add_filter( 'zz_kses', function ( $v ) { return wp_kses_post( $v ); } );
 add_filter( 'zz_meta', function () { return get_post_meta( 1, 'zz_a', true ) . ',' . get_post_meta( 1, 'zz_b', true ); } );
 add_filter( 'zz_peek', function () { return false === @file_get_contents( __DIR__ . '/../../../zz-secret.txt' ) ? 'blocked' : 'read'; } );
 "#,
@@ -368,6 +371,7 @@ add_filter( 'zz_peek', function () { return false === @file_get_contents( __DIR_
         );
         app.plugins.activate(&app, "zz-php").unwrap();
         check(&app, "zz-php");
+        kses_contract(&app, "zz-php");
         app.plugins.deactivate(&app, "zz-php");
     } else {
         eprintln!("PHP not installed: skipped");
@@ -473,6 +477,16 @@ fn packages(app: &App) {
     app.plugins.deactivate(app, "zz-shop-pay");
     app.plugins.deactivate(app, "zz-shop");
     let _ = std::fs::remove_dir_all(&src);
+}
+
+/// The SDKs' sanitizer is the core's: what post content loses, plugin HTML loses too.
+fn kses_contract(app: &App, slug: &str) {
+    for bad in [r#"<svg/onload=alert(1)>"#, r#"<a href="javascript:alert(1)">x</a>"#, r#"<iframe src="//evil.example"></iframe>"#, r#"<img src=x onerror=alert(1)>"#, "<script>alert(1)</script>"] {
+        let out = crate::hooks::apply_filters(app, "zz_kses", json!(bad), &[]);
+        let out = out.as_str().unwrap_or("").to_ascii_lowercase();
+        assert!(!out.contains("onload") && !out.contains("javascript:") && !out.contains("<iframe") && !out.contains("onerror") && !out.contains("<script"), "{slug}: {bad} → {out}");
+    }
+    assert_eq!(crate::hooks::apply_filters(app, "zz_kses", json!("<p><strong>Hi</strong></p>"), &[]), json!("<p><strong>Hi</strong></p>"), "{slug}");
 }
 
 /// Tables a moved site already has (WooCommerce's wc_orders): a plugin that names them and has

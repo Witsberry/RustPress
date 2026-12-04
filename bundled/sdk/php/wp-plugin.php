@@ -2258,8 +2258,14 @@ function wp_strip_all_tags( $text, $remove_breaks = false ) {
 	$text = trim( strip_tags( preg_replace( '@<(script|style)[^>]*?>.*?</\\1>@si', '', (string) $text ) ) );
 	return $remove_breaks ? preg_replace( '/[\r\n\t ]+/', ' ', $text ) : $text;
 }
+/** The core's sanitizer, the one post content goes through (no scripts, handlers or bad links). */
 function wp_kses_post( $html ) {
-	return preg_replace( array( '@<(script|style|iframe)[^>]*?>.*?</\\1>@si', '/\son\w+\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)/i' ), '', (string) $html );
+	$html = (string) $html;
+	if ( '' === $html || ! preg_match( '/[<&]/', $html ) ) {
+		return $html;
+	}
+	$r = __wprs_host( array( 'op' => 'kses', 'html' => $html ) );
+	return isset( $r['value'] ) ? (string) $r['value'] : esc_html( $html );
 }
 function wp_trim_words( $text, $num_words = 55, $more = null ) {
 	$more  = null === $more ? '&hellip;' : $more;
@@ -3085,7 +3091,8 @@ function sanitize_hex_color( $color ) {
 	return preg_match( '/^#([A-Fa-f0-9]{3}){1,2}$/', (string) $color ) ? (string) $color : null;
 }
 function wp_kses( $content, $allowed_html = array(), $allowed_protocols = array() ) {
-	// The core's sanitizer for post content (scripts, handlers and bad URLs never survive).
+	// The core's sanitizer for post content (scripts, handlers and bad URLs never survive); a
+	// narrower $allowed_html list isn't applied on top.
 	return wp_kses_post( $content );
 }
 function wp_kses_data( $content ) {

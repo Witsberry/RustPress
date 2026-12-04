@@ -378,6 +378,14 @@ def api(method, path, body=None):
     return r and r.get("data")
 
 
+def kses(html, mode="post"):
+    """The core's HTML sanitizer, as for post content ("form" keeps form controls, "title" inline formatting)."""
+    if not html or ("<" not in html and "&" not in html):
+        return html or ""
+    r = host({"op": "kses", "html": html, "mode": mode})
+    return (r or {}).get("value", "")
+
+
 def refresh_registrations():
     """Registrations built from settings: ask the core to describe the plugin again (at most every 10 seconds)."""
     r = host({"op": "refresh_registrations"})

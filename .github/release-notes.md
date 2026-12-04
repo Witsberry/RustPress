@@ -1,5 +1,9 @@
 ## What's new in 0.1.22
 
+### Security
+
+**Plugins clean HTML with the core's sanitizer.** The PHP SDK's `wp_kses_post` was a short pattern that let some script tricks through (`<svg/onload=…>`, `javascript:` links); it now uses the core's sanitizer, the one post content goes through, and JavaScript and Python plugins get it too (`rp.kses`, `kses`). Page builders and form plugins use it on HTML typed by users who may not post scripts.
+
 ### New
 
 **Plugin post statuses.** Plugins can add statuses for their own types, such as an order's Processing or On hold (`registerPostStatus`, `register_post_status`), including WooCommerce's `wc-` names so moved shops keep their orders. Posts in them are never public; the admin list has a view for each, and the editor keeps the status when you update.
