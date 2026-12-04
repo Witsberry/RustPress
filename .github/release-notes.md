@@ -8,6 +8,8 @@
 
 **Webhook signatures in sandboxed plugins.** JavaScript plugins can check payment providers' signed webhooks: HMAC with SHA-256 or SHA-512, hashes, and a constant-time compare (`rp.hmac`, `rp.hash`, `rp.safeEqual`).
 
+**Plugin tables for shops.** A number in a plugin's table can be added to in the same statement (`{"qty": {"+": -1}}`), so stock can't be sold twice without a read first. Plugin SQL can group by `DATE()`, `YEAR()`, `MONTH()` and `DAY()` on every database, and transactions are now documented for plugin authors.
+
 ### Fixed
 
 **Post types hidden from the admin menu.** A plugin's post type with `show_ui: false` (a shop's variations or coupons) was left out of the REST API. Post types now take `show_in_rest` as in WordPress: on by default when the type is public or in the menu, and a type kept out of the menu can still have its REST routes. A type with `show_in_rest: false` is no longer listed in `/wp/v2/types`.

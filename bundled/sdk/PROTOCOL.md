@@ -543,6 +543,18 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   (JavaScript), `rp_db_create_table / rp_db_insert / rp_db_select / rp_db_count / rp_db_update /
   rp_db_delete / rp_db_drop_table` (PHP).
 
+  * `{"op": "db_transaction", "ops": [{"op": "db_insert", "table": "orders", "row": {…}}, {"op": "db_update",
+    "table": "stock", "set": {"qty": {"+": -1}}, "where": {"sku": "a", "qty": {">=": 1}}, "expect": 1},
+    {"op": "db_insert", "table": "items", "row": {"order_id": "$0.id"}}]}` → `{"results": [...]}`: 1 to 100
+    operations (insert, update, delete, select, count), all saved or none. `expect` is the rows an update
+    or delete must change (a number or `{"min": n}`), else everything is rolled back (`{"error",
+    "failed_op"}`); `"$N.id"` is the id the N-th operation inserted. SDKs: `rp.db.transaction(ops)`,
+    `rp_db_transaction( $ops )`, `db.transaction(ops)`.
+
+  Money: keep amounts as whole cents in `int` columns (`float` rounds); format them when shown.
+  `$wpdb` SQL on the plugin's tables also has `DATE()`, `YEAR()`, `MONTH()` and `DAY()` on every
+  database (sales by day: `SELECT DATE(at) d, SUM(total) FROM … GROUP BY DATE(at)`).
+
 * Private files (invoices, digital downloads, exports, generated images), in the plugin's own
   folder `rp-content/plugin-files/<slug>/`, which is never served directly:
   `{"op": "file_put", "path": "invoices/42.pdf", "data": "…" | "data_base64": "…"}` → `{"size"}`,
