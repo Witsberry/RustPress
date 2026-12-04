@@ -126,10 +126,43 @@ pub fn save(app: &App, sidebar: &str, contents: &[String]) {
 
 /// dynamic_sidebar(): each widget wrapped like WordPress does.
 pub fn render(app: &App, sidebar: &str) -> String {
-    widgets(app, sidebar)
+    // A sidebar looks the same on every page for visitors (latest posts, categories, archives):
+    // kept until content or settings change, at most a minute. Only when it ran no plugin
+    // code, which could depend on the page or the visitor.
+    let key = (crate::app::current_user_id() == 0 && crate::themes::preview_project(app).is_none())
+        .then(|| format!("{}|{}|{}|{}|{}|{sidebar}", app.db.description, app.db.prefix, app.home_url("/"), app.opt("stylesheet"), crate::safe_mode::active()));
+    if let Some(html) = key.as_deref().and_then(kept) {
+        return html;
+    }
+    let generation = crate::cache::page_generation();
+    let calls = crate::plugins::calls_so_far();
+    let html: String = widgets(app, sidebar)
         .iter()
         .map(|(id, content)| format!("<section id=\"{}\" class=\"widget widget_block\">{}</section>", crate::util::esc_attr(id), crate::blocks::do_blocks(app, content)))
-        .collect()
+        .collect();
+    if let Some(key) = key.filter(|_| crate::plugins::calls_so_far() == calls) {
+        keep(key, generation, &html);
+    }
+    html
+}
+
+type Kept = std::collections::HashMap<String, (i64, std::time::Instant, String)>;
+static KEPT: std::sync::LazyLock<parking_lot::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
+
+fn kept(key: &str) -> Option<String> {
+    let generation = crate::cache::page_generation();
+    let kept = KEPT.lock();
+    let (g, at, html) = kept.get(key)?;
+    (*g == generation && at.elapsed() < std::time::Duration::from_secs(60)).then(|| html.clone())
+}
+
+/// Kept under the generation read before it was rendered: a change meanwhile leaves it stale.
+fn keep(key: String, generation: i64, html: &str) {
+    let mut kept = KEPT.lock();
+    if kept.len() >= 64 {
+        kept.clear();
+    }
+    kept.insert(key, (generation, std::time::Instant::now(), html.to_string()));
 }
 
 /// The default sidebar of a fresh site (the same widgets the theme showed before).
@@ -150,5 +183,45 @@ mod tests {
         crate::app::set_current_user(0);
         let html = super::render(&app, "sidebar-1");
         assert!(html.contains("Hi") && !html.contains("<script"), "{html}");
+    }
+
+    /// A visitor's sidebar is kept until content changes, never for a signed-in user, and shows
+    /// a new post at once.
+    #[test]
+    fn sidebar_kept_for_visitors_until_content_changes() {
+        let app = crate::testsite::site("widgets-kept");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        crate::app::set_current_user(admin);
+        super::save(&app, "sidebar-1", &["<!-- wp:latest-posts /-->".to_string()]);
+        crate::app::set_current_user(0);
+        let first = super::render(&app, "sidebar-1");
+        let key = format!("{}|{}|{}|{}|{}|sidebar-1", app.db.description, app.db.prefix, app.home_url("/"), app.opt("stylesheet"), crate::safe_mode::active());
+        // Kept (other tests' writes move the generation meanwhile: try a few times).
+        let kept = (0..50).any(|_| {
+            super::render(&app, "sidebar-1");
+            super::kept(&key).is_some_and(|h| h == first)
+        });
+        assert!(kept, "a visitor's sidebar is kept");
+        app.save_post(crate::posts::PostInput { title: Some("Brand New Widget Post".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        let after = super::render(&app, "sidebar-1");
+        assert!(after.contains("Brand New Widget Post"), "a new post shows at once: {after}");
+        // A sidebar that ran plugin code (a plugin's shortcode) isn't kept.
+        // A sidebar that ran plugin code (here a title filter) isn't kept: it could depend on
+        // the page or the visitor.
+        let dir = app.cfg.plugins_dir().join("zz-widget-title");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin.json"), r#"{"name": "ZZ Widget Title", "runtime": "js", "entry": "plugin.js"}"#).unwrap();
+        std::fs::write(dir.join("plugin.js"), "const wp = require('rustpress')();\nwp.addFilter('the_title', (v) => v + '!', 10);\nwp.run();").unwrap();
+        app.plugins.activate(&app, "zz-widget-title").unwrap();
+        let calls = crate::plugins::calls_so_far();
+        let html = super::render(&app, "sidebar-1");
+        assert!(crate::plugins::calls_so_far() > calls && html.contains("Brand New Widget Post!"), "{html}");
+        assert!(super::kept(&key).is_none(), "not kept");
+        app.plugins.deactivate(&app, "zz-widget-title");
+        // Signed in: rendered for the user, never from the store.
+        super::keep(key.clone(), crate::cache::page_generation(), "KEPT");
+        crate::app::set_current_user(admin);
+        assert_ne!(super::render(&app, "sidebar-1"), "KEPT");
+        crate::app::set_current_user(0);
     }
 }

@@ -14,6 +14,10 @@
 
 **Categories and tags.** On SQLite, loading the categories and tags of a list of posts starts from those posts instead of from every tag on the site, and a category or tag page finds its term through the slug index. Links to posts work out only the parts the permalink structure uses (no category or author lookup for `/%postname%/`), the Latest Posts widget no longer counts every post or loads tags it doesn't show, and terms found in a list are remembered for the rest of the request at little cost. Search, single posts, archives and the REST API's post list use 15 to 23% less processor time, and far less on sites with thousands of tags.
 
+**SQLite statements compiled once.** A query whose plan looked at the values given to it (`LIMIT ?`, a search, any query once `rp db optimize` gathered statistics) was compiled again on every use; on a rendered page that was about a fifth of the processor time. Plans no longer depend on those values, so each query is compiled once per connection. Rendered pages and REST lists use 15 to 36% less processor time.
+
+**Sidebars.** A visitor's sidebar (latest posts, comments, categories, archives) is the same on every page, so it is kept until content or settings change (at most a minute). A sidebar that runs plugin code, which could depend on the page or the visitor, is still rendered every time, and signed-in users always get theirs fresh.
+
 **Memory allocator.** Every build now uses mimalloc (before: only the static Linux build), and it takes memory from the system as it's used. Pages are 10 to 35% faster than with the system allocator, and peak memory stays about the same (about 75 MB in `rp bench`; before, the static Linux build reached about 175 MB).
 
 ## What's new in 0.1.20

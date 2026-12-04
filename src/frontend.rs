@@ -1414,8 +1414,13 @@ mod tests {
         };
         let first = c(a, 0, "hello", "203.0.113.50").unwrap();
         assert!(c(b, first, "reply elsewhere", "203.0.113.51").is_err());
-        let flood: Vec<bool> = (0..8).map(|i| c(a, 0, &format!("spam {i}"), "203.0.113.52").is_ok()).collect();
-        assert!(flood.iter().filter(|ok| **ok).count() <= 5, "{flood:?}");
+        // The count lives in the shared cache per minute: a new minute or another test emptying
+        // the cache meanwhile starts it over, so a few rounds from fresh addresses.
+        let refused = (0..3).any(|round| {
+            let flood: Vec<bool> = (0..8).map(|i| c(a, 0, &format!("spam {round} {i}"), &format!("203.0.113.{}", 60 + round)).is_ok()).collect();
+            flood.iter().filter(|ok| **ok).count() <= 5
+        });
+        assert!(refused, "a flood is refused");
     }
 
     #[test]

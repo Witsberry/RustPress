@@ -699,6 +699,11 @@ impl Db {
         })?;
         c.busy_timeout(std::time::Duration::from_secs(10)).ok();
         c.set_prepared_statement_cache_capacity(128);
+        // Plans don't depend on the values bound. Otherwise a statement whose plan looked at one
+        // (`LIMIT ?`, `LIKE ?`, any `=?` once ANALYZE has gathered samples) is marked stale when
+        // its parameters are cleared on its way back to the cache, and compiled again on every
+        // use: on a page that was about a fifth of the processor time.
+        c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true).ok();
         Ok(c)
     }
 
@@ -1426,6 +1431,22 @@ mod plan_tests {
             .collect();
         let index = format!("{}comments_post_approved", app.db.prefix);
         assert!(plan.iter().any(|d| d.contains(&index) && d.contains("comment_post_ID=?")), "plan: {plan:?}");
+    }
+
+    /// A cached statement is compiled once, not again each time it is used with new values.
+    #[test]
+    fn cached_statements_are_not_compiled_again() {
+        let app = crate::testsite::site("db-reprepare");
+        if app.db.dialect != Dialect::Sqlite {
+            return;
+        }
+        let q = "SELECT ID FROM {posts} WHERE post_title LIKE ?1 AND ID > ?2 ORDER BY ID LIMIT ?3";
+        for i in 0..5i64 {
+            app.db.rows(q, &params![format!("a{i}%"), i, i + 1]);
+        }
+        let (sql, _) = app.db.translate(q, &[]);
+        let n = app.db.with_sqlite(|c| Ok(c.prepare_cached(&sql).map_err(|e| e.to_string())?.get_status(rusqlite::StatementStatus::RePrepare))).unwrap();
+        assert_eq!(n, 0, "compiled again {n} times");
     }
 
     fn plan(app: &crate::app::App, q: &str, p: &[Val]) -> String {

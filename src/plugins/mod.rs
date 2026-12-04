@@ -74,6 +74,11 @@ pub fn take_call_breakdown() -> Vec<(String, u32, std::time::Duration)> {
     CALL_BY_PLUGIN.with(|m| std::mem::take(&mut *m.borrow_mut())).into_iter().map(|(k, (n, t))| (k, n, t)).collect()
 }
 
+/// Plugin calls made on this thread since the count was last taken (not reset).
+pub fn calls_so_far() -> u32 {
+    CALL_STATS.with(|s| s.get().0)
+}
+
 pub fn take_call_stats() -> (u32, std::time::Duration) {
     CALL_STATS.with(|s| s.replace((0, std::time::Duration::ZERO)))
 }
