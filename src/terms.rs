@@ -42,7 +42,21 @@ pub struct TermQuery {
 
 impl App {
     fn term_query(&self, sql: &str, p: &[Val]) -> Vec<Term> {
-        crate::reqcache::term_query(format!("{sql}|{p:?}"), || {
+        self.term_query_keyed(format!("{sql}|{p:?}"), sql, p)
+    }
+
+    /// Per-request keys of the lookups by id: short, so filing a whole list of terms under
+    /// them costs little.
+    fn by_id_key(term_id: i64) -> String {
+        format!("id|{term_id}")
+    }
+
+    fn by_id_in_key(term_id: i64, taxonomy: &str) -> String {
+        format!("in|{term_id}|{taxonomy}")
+    }
+
+    fn term_query_keyed(&self, key: String, sql: &str, p: &[Val]) -> Vec<Term> {
+        crate::reqcache::term_query(key, || {
             let terms: Vec<Term> = self.db.rows(sql, p).iter().map(row).collect();
             self.remember_terms(&terms);
             terms
@@ -57,10 +71,8 @@ impl App {
         }
         crate::reqcache::remember_term_list(terms.iter().map(|t| (t.term_id, t.taxonomy.clone())).collect());
         for t in terms {
-            let by_id_in = (format!("{SELECT} WHERE t.term_id=?1 AND tt.taxonomy=?2"), params![t.term_id, t.taxonomy.clone()]);
-            crate::reqcache::put_term_query(format!("{}|{:?}", by_id_in.0, by_id_in.1), vec![t.clone()]);
-            let by_id = (format!("{SELECT} WHERE t.term_id=?1 ORDER BY tt.term_taxonomy_id LIMIT 1"), params![t.term_id]);
-            crate::reqcache::put_term_query(format!("{}|{:?}", by_id.0, by_id.1), vec![t.clone()]);
+            crate::reqcache::put_term_query(Self::by_id_in_key(t.term_id, &t.taxonomy), vec![t.clone()]);
+            crate::reqcache::put_term_query(Self::by_id_key(t.term_id), vec![t.clone()]);
         }
         let mut ids: Vec<i64> = terms.iter().map(|t| t.term_id).collect();
         ids.sort_unstable();
@@ -69,11 +81,11 @@ impl App {
     }
 
     pub fn get_term(&self, term_id: i64) -> Option<Term> {
-        self.term_query(&format!("{SELECT} WHERE t.term_id=?1 ORDER BY tt.term_taxonomy_id LIMIT 1"), &params![term_id]).into_iter().next()
+        self.term_query_keyed(Self::by_id_key(term_id), &format!("{SELECT} WHERE t.term_id=?1 ORDER BY tt.term_taxonomy_id LIMIT 1"), &params![term_id]).into_iter().next()
     }
 
     pub fn get_term_in(&self, term_id: i64, taxonomy: &str) -> Option<Term> {
-        self.term_query(&format!("{SELECT} WHERE t.term_id=?1 AND tt.taxonomy=?2"), &params![term_id, taxonomy]).into_iter().next()
+        self.term_query_keyed(Self::by_id_in_key(term_id, taxonomy), &format!("{SELECT} WHERE t.term_id=?1 AND tt.taxonomy=?2"), &params![term_id, taxonomy]).into_iter().next()
     }
 
     /// get_term_by(): `slug`, `name` or `id`.

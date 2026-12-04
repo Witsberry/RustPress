@@ -198,6 +198,29 @@ fn key_hash(key: &str) -> KeyHash {
     out
 }
 
+/// A permalink structure with its `%tag%`s filled in by `value` (None: the tag stays as written).
+/// One pass: a value is never searched for tags itself.
+fn fill_structure(structure: &str, mut value: impl FnMut(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(structure.len() + 32);
+    let mut rest = structure;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match after.find('%').and_then(|j| value(&after[..j]).map(|v| (j, v))) {
+            Some((j, v)) => {
+                out.push_str(&v);
+                rest = &after[j + 1..];
+            }
+            None => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 type SearchKept = std::collections::HashMap<KeyHash, (i64, std::time::Instant, Vec<i64>, i64)>;
 static SEARCHES: std::sync::LazyLock<parking_lot::Mutex<SearchKept>> = std::sync::LazyLock::new(Default::default);
 
@@ -324,6 +347,25 @@ mod search_tests {
         );
         assert_eq!(loads, 1);
         assert_eq!(kept_count(format!("{key}x"), || 9), 9, "another key isn't confused with it");
+    }
+
+    /// Tags are filled in one pass, unknown ones stay, and a value isn't searched for tags.
+    #[test]
+    fn permalink_structure_filled_once() {
+        let v = |t: &str| match t {
+            "year" => Some("2026".to_string()),
+            "postname" => Some("a%year%b".to_string()),
+            _ => None,
+        };
+        assert_eq!(fill_structure("/%year%/%postname%/", v), "/2026/a%year%b/");
+        assert_eq!(fill_structure("/%foo%bar%year%/", v), "/%foo%bar2026/");
+        assert_eq!(fill_structure("/100%/%year", v), "/100%/%year");
+        let mut asked = Vec::new();
+        fill_structure("/%postname%/", |t| {
+            asked.push(t.to_string());
+            Some(String::new())
+        });
+        assert_eq!(asked, ["postname"], "only the tags used are worked out");
     }
 
     /// Case is ignored for A-Z on every database (SQLite compares the columns without LOWER());
@@ -1142,19 +1184,22 @@ impl App {
             "post" => {
                 if pretty && !p.name.is_empty() && !["draft", "pending", "auto-draft"].contains(&p.status.as_str()) {
                     let d = util::parse_mysql(&p.date).unwrap_or_else(util::now_gmt);
-                    let cat = self.object_terms(p.id, "category").first().map(|t| t.slug.clone()).unwrap_or_else(|| "uncategorized".into());
-                    let author = self.get_user(p.author).map(|u| u.nicename).unwrap_or_default();
-                    let path = structure
-                        .replace("%year%", &util::php_date("Y", &d))
-                        .replace("%monthnum%", &util::php_date("m", &d))
-                        .replace("%day%", &util::php_date("d", &d))
-                        .replace("%hour%", &util::php_date("H", &d))
-                        .replace("%minute%", &util::php_date("i", &d))
-                        .replace("%second%", &util::php_date("s", &d))
-                        .replace("%postname%", &p.name)
-                        .replace("%post_id%", &p.id.to_string())
-                        .replace("%category%", &cat)
-                        .replace("%author%", &author);
+                    // Only the tags the structure uses are worked out (a category or author is a lookup).
+                    let path = fill_structure(&structure, |tag| {
+                        Some(match tag {
+                            "year" => util::php_date("Y", &d),
+                            "monthnum" => util::php_date("m", &d),
+                            "day" => util::php_date("d", &d),
+                            "hour" => util::php_date("H", &d),
+                            "minute" => util::php_date("i", &d),
+                            "second" => util::php_date("s", &d),
+                            "postname" => p.name.clone(),
+                            "post_id" => p.id.to_string(),
+                            "category" => self.object_terms(p.id, "category").first().map(|t| t.slug.clone()).unwrap_or_else(|| "uncategorized".into()),
+                            "author" => self.get_user(p.author).map(|u| u.nicename).unwrap_or_default(),
+                            _ => return None,
+                        })
+                    });
                     self.home_url(&path)
                 } else {
                     self.home_url(&format!("/?p={}", p.id))

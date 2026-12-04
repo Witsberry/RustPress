@@ -257,7 +257,9 @@ fn media_shortcode(kind: &str, a: &[Value]) -> Value {
 fn latest_posts_block(app: &App, a: &[Value]) -> Value {
     let n = a[0].get("postsToShow").and_then(|v| v.as_i64()).unwrap_or(5);
     let show_excerpt = a[0].get("displayPostContent").and_then(|v| v.as_bool()).unwrap_or(false);
-    let (posts, _) = app.query_posts(&PostQuery { per_page: n, ..Default::default() });
+    // Titles and links: terms are loaded ahead only when links name the category.
+    let light = !app.opt("permalink_structure").contains("%category%");
+    let (posts, _) = app.query_posts(&PostQuery { per_page: n, light, no_total: true, ..Default::default() });
     let items: String = posts
         .iter()
         .map(|p| {
