@@ -41,7 +41,14 @@ pub fn store(app: &App, conversation: &str, filename: &str, data: &[u8]) -> Resu
     if data.len() > MAX_BYTES {
         return Err(format!("{filename} is larger than 20 MB."));
     }
-    let name: String = std::path::Path::new(filename).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().chars().filter(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ')).take(100).collect();
+    let name: String = std::path::Path::new(filename)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '))
+        .take(100)
+        .collect();
     let (kind, mime) = kind_of(&name, data).ok_or_else(|| format!("{filename}: attach images (PNG, JPEG, WebP, GIF), PDFs, text files or theme/plugin zips."))?;
     if kind == "zip" {
         let (slug, n) = crate::ai::workspace::import_zip(app, &name, data)?;

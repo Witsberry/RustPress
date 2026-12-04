@@ -74,7 +74,8 @@ pub fn push(app: &App, j: NewJob) -> Result<i64, String> {
     }
     let unique: String = j.unique.chars().take(190).collect();
     if !unique.is_empty() {
-        let existing = app.db.query_i64("SELECT id FROM {job_queue} WHERE source = ? AND unique_key = ? AND status IN ('pending', 'running') LIMIT 1", &[Val::Text(j.source.clone()), Val::Text(unique.clone())]);
+        let existing =
+            app.db.query_i64("SELECT id FROM {job_queue} WHERE source = ? AND unique_key = ? AND status IN ('pending', 'running') LIMIT 1", &[Val::Text(j.source.clone()), Val::Text(unique.clone())]);
         if existing > 0 {
             return Ok(existing);
         }
@@ -202,10 +203,15 @@ fn note_at(source: &str, hook: &str, ok: bool, t: i64) -> Option<Trip> {
 /// Hooks resting after repeated failures: (plugin, hook, until).
 pub fn resting_list() -> Vec<(String, String, i64)> {
     let t = now();
-    BREAKERS.lock().iter().filter(|(_, b)| b.open_until > t).map(|(k, b)| {
-        let (s, h) = k.split_once('\u{1}').unwrap_or((k, ""));
-        (s.to_string(), h.to_string(), b.open_until)
-    }).collect()
+    BREAKERS
+        .lock()
+        .iter()
+        .filter(|(_, b)| b.open_until > t)
+        .map(|(k, b)| {
+            let (s, h) = k.split_once('\u{1}').unwrap_or((k, ""));
+            (s.to_string(), h.to_string(), b.open_until)
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------ workers
@@ -263,7 +269,10 @@ fn release_stuck(app: &App) {
     let limit = app.cfg.plugin_timeout_secs as i64;
     let stuck = "status = 'running' AND reserved_at > 0 AND reserved_at + (CASE WHEN timeout > ? THEN timeout ELSE ? END) + 60 < ?";
     let p = |extra: Val| -> Vec<Val> { vec![extra, Val::Int(limit), Val::Int(limit), Val::Int(now())] };
-    let _ = app.db.execute(&format!("UPDATE {{job_queue}} SET status = 'failed', finished_at = ?, error = 'The worker stopped before the job finished, on every attempt.' WHERE attempts >= max_attempts AND {stuck}"), &p(Val::Int(now())));
+    let _ = app.db.execute(
+        &format!("UPDATE {{job_queue}} SET status = 'failed', finished_at = ?, error = 'The worker stopped before the job finished, on every attempt.' WHERE attempts >= max_attempts AND {stuck}"),
+        &p(Val::Int(now())),
+    );
     let _ = app.db.execute(&format!("UPDATE {{job_queue}} SET status = 'pending', reserved_at = 0, reserved_by = '', available_at = ?, error = 'The worker stopped before the job finished.' WHERE attempts < max_attempts AND {stuck}"), &p(Val::Int(now() + 60)));
 }
 
@@ -313,14 +322,22 @@ struct Job {
 fn claim(app: &App, me: &str) -> Option<Job> {
     static TURN: AtomicUsize = AtomicUsize::new(0);
     let t = now();
-    let sources: Vec<String> = app.db.rows("SELECT source FROM {job_queue} WHERE status = 'pending' AND available_at <= ? GROUP BY source ORDER BY MIN(available_at) LIMIT 100", &[Val::Int(t)]).into_iter().map(|r| r.str(0)).collect();
+    let sources: Vec<String> = app
+        .db
+        .rows("SELECT source FROM {job_queue} WHERE status = 'pending' AND available_at <= ? GROUP BY source ORDER BY MIN(available_at) LIMIT 100", &[Val::Int(t)])
+        .into_iter()
+        .map(|r| r.str(0))
+        .collect();
     if sources.is_empty() {
         return None;
     }
     let start = TURN.fetch_add(1, Ordering::Relaxed) % sources.len();
     let mut rows = Vec::new();
     for source in sources[start..].iter().chain(sources[..start].iter()) {
-        rows.extend(app.db.rows("SELECT id, source, hook FROM {job_queue} WHERE status = 'pending' AND available_at <= ? AND source = ? ORDER BY available_at, id LIMIT 10", &[Val::Int(t), Val::Text(source.clone())]));
+        rows.extend(app.db.rows(
+            "SELECT id, source, hook FROM {job_queue} WHERE status = 'pending' AND available_at <= ? AND source = ? ORDER BY available_at, id LIMIT 10",
+            &[Val::Int(t), Val::Text(source.clone())],
+        ));
         if rows.len() >= 10 {
             break;
         }
@@ -331,7 +348,14 @@ fn claim(app: &App, me: &str) -> Option<Job> {
             continue;
         }
         // Only one worker (in any process, on any server) wins this.
-        let won = app.db.execute("UPDATE {job_queue} SET status = 'running', reserved_at = ?, reserved_by = ?, attempts = attempts + 1 WHERE id = ? AND status = 'pending'", &[Val::Int(t), Val::Text(me.into()), Val::Int(id)]).unwrap_or(0) == 1;
+        let won = app
+            .db
+            .execute(
+                "UPDATE {job_queue} SET status = 'running', reserved_at = ?, reserved_by = ?, attempts = attempts + 1 WHERE id = ? AND status = 'pending'",
+                &[Val::Int(t), Val::Text(me.into()), Val::Int(id)],
+            )
+            .unwrap_or(0)
+            == 1;
         if !won {
             continue;
         }
@@ -374,30 +398,57 @@ fn run_one(app: &App, job: &Job, me: &str) {
     if let Some(trip) = note_at(&job.source, &job.hook, result.is_ok(), t) {
         let until = trip.until;
         let error = result.as_ref().err().map(String::as_str).unwrap_or("");
-        crate::logs::warning(&format!("plugin:{}", job.source), &format!("job {} failed {TRIP_AFTER} times in a row; resting {} before trying again", job.hook, crate::cron::relative(until).trim_start_matches("in ")));
+        crate::logs::warning(
+            &format!("plugin:{}", job.source),
+            &format!("job {} failed {TRIP_AFTER} times in a row; resting {} before trying again", job.hook, crate::cron::relative(until).trim_start_matches("in ")),
+        );
         // The owner sees it on the Plugins screen (one write per trip, never per job).
         crate::plugins::health::record_trip(app, &job.source, &job.hook, error, until, trip.trips);
         // The hook rests: its waiting jobs step aside instead of filling every worker's view.
-        let _ = app.db.execute("UPDATE {job_queue} SET available_at = ? WHERE source = ? AND hook = ? AND status = 'pending' AND available_at < ?", &[Val::Int(until), Val::Text(job.source.clone()), Val::Text(job.hook.clone()), Val::Int(until)]);
+        let _ = app.db.execute(
+            "UPDATE {job_queue} SET available_at = ? WHERE source = ? AND hook = ? AND status = 'pending' AND available_at < ?",
+            &[Val::Int(until), Val::Text(job.source.clone()), Val::Text(job.hook.clone()), Val::Int(until)],
+        );
     }
     // Only while this worker still holds the job (one presumed stopped may have lost it).
     let mine = [Val::Int(job.id), Val::Text(me.to_string())];
     match result {
         Ok(()) => {
-            let _ = app.db.execute("UPDATE {job_queue} SET status = 'done', finished_at = ?, error = '' WHERE id = ? AND reserved_by = ? AND status = 'running'", &[Val::Int(t), mine[0].clone(), mine[1].clone()]);
+            let _ = app.db.execute(
+                "UPDATE {job_queue} SET status = 'done', finished_at = ?, error = '' WHERE id = ? AND reserved_by = ? AND status = 'running'",
+                &[Val::Int(t), mine[0].clone(), mine[1].clone()],
+            );
         }
         Err(e) => {
             let e: String = e.chars().take(2000).collect();
             if job.attempts < job.max_attempts {
                 let at = t + backoff_for(&job.backoff, job.attempts);
-                let _ = app.db.execute("UPDATE {job_queue} SET status = 'pending', reserved_at = 0, reserved_by = '', available_at = ?, error = ? WHERE id = ? AND reserved_by = ? AND status = 'running'", &[Val::Int(at), Val::Text(e), mine[0].clone(), mine[1].clone()]);
+                let _ = app.db.execute(
+                    "UPDATE {job_queue} SET status = 'pending', reserved_at = 0, reserved_by = '', available_at = ?, error = ? WHERE id = ? AND reserved_by = ? AND status = 'running'",
+                    &[Val::Int(at), Val::Text(e), mine[0].clone(), mine[1].clone()],
+                );
             } else {
-                if app.db.execute("UPDATE {job_queue} SET status = 'failed', finished_at = ?, error = ? WHERE id = ? AND reserved_by = ? AND status = 'running'", &[Val::Int(t), Val::Text(e.clone()), mine[0].clone(), mine[1].clone()]).unwrap_or(0) == 0 {
+                if app
+                    .db
+                    .execute(
+                        "UPDATE {job_queue} SET status = 'failed', finished_at = ?, error = ? WHERE id = ? AND reserved_by = ? AND status = 'running'",
+                        &[Val::Int(t), Val::Text(e.clone()), mine[0].clone(), mine[1].clone()],
+                    )
+                    .unwrap_or(0)
+                    == 0
+                {
                     return;
                 }
                 crate::logs::error(&format!("plugin:{}", job.source), &format!("job {} (#{}) failed after {} attempts: {e}", job.hook, job.id, job.attempts));
                 crate::hooks::do_action(app, "rp_job_failed", &[json!({"id": job.id, "plugin": job.source, "hook": job.hook, "args": job.args, "attempts": job.attempts, "error": e})]);
-                crate::notify::push_admins(app, "error", &format!("A background job of {} failed", job.source), &format!("{} failed after {} attempts: {}", job.hook, job.attempts, e.chars().take(200).collect::<String>()), &app.admin_url("cron.php"), &format!("job-failed-{}", job.source));
+                crate::notify::push_admins(
+                    app,
+                    "error",
+                    &format!("A background job of {} failed", job.source),
+                    &format!("{} failed after {} attempts: {}", job.hook, job.attempts, e.chars().take(200).collect::<String>()),
+                    &app.admin_url("cron.php"),
+                    &format!("job-failed-{}", job.source),
+                );
             }
         }
     }

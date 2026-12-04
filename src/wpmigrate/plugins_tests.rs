@@ -65,7 +65,19 @@ fn meta_keys_lists_fields_with_owners_and_hides_secrets() {
 
 #[test]
 fn secret_denylist_holds() {
-    for name in ["woocommerce_stripe_settings", "woocommerce_ppcp-gateway_settings", "wp_mail_smtp", "mc4wp", "edd_settings_license_key", "some_api_key", "x_secret", "auth_token", "smtp_password", "theme_license", "user_pass"] {
+    for name in [
+        "woocommerce_stripe_settings",
+        "woocommerce_ppcp-gateway_settings",
+        "wp_mail_smtp",
+        "mc4wp",
+        "edd_settings_license_key",
+        "some_api_key",
+        "x_secret",
+        "auth_token",
+        "smtp_password",
+        "theme_license",
+        "user_pass",
+    ] {
         assert_eq!(redact_named(name, r#"{"a":"b"}"#), json!(HIDDEN), "{name}");
     }
     assert_eq!(redact_named("blogname", "Hello"), json!("Hello"));
@@ -81,7 +93,10 @@ fn secret_denylist_holds() {
 fn mail_plugins_show_only_host_port_and_sender() {
     let app = crate::testsite::site("wpm-mail");
     app.update_option("wp_mail_smtp", &php(&json!({"mail": {"from_email": "hi@example.com", "from_name": "Shop", "mailer": "smtp"}, "smtp": {"host": "smtp.example.com", "port": 587, "encryption": "tls", "auth": true, "user": "hi@example.com", "pass": "SECRET3"}})));
-    app.update_option("postman_options", &php(&json!({"hostname": "mail.example.org", "port": 465, "enc_type": "ssl", "sender_email": "a@example.org", "basic_auth_password": "SECRET4", "mandrill_api_key": "SECRET5"})));
+    app.update_option(
+        "postman_options",
+        &php(&json!({"hostname": "mail.example.org", "port": 465, "enc_type": "ssl", "sender_email": "a@example.org", "basic_auth_password": "SECRET4", "mandrill_api_key": "SECRET5"})),
+    );
     let m = mail_settings(&app);
     let s = m.to_string();
     for secret in ["SECRET3", "SECRET4", "SECRET5", "\"user\""] {
@@ -95,16 +110,32 @@ fn mail_plugins_show_only_host_port_and_sender() {
 fn field_definitions_from_every_field_plugin() {
     let app = crate::testsite::site("wpm-fields");
     // ACF: a group with a select, a repeater with a sub-field, and a relation.
-    let g = raw_post(&app, "acf-field-group", "Book details", "group_book", "book-details", 0, &php(&json!({"location": [[{"param": "post_type", "operator": "==", "value": "book"}]], "position": "normal"})));
+    let g = raw_post(
+        &app,
+        "acf-field-group",
+        "Book details",
+        "group_book",
+        "book-details",
+        0,
+        &php(&json!({"location": [[{"param": "post_type", "operator": "==", "value": "book"}]], "position": "normal"})),
+    );
     raw_post(&app, "acf-field", "Format", "field_fmt", "format", g, &php(&json!({"type": "select", "choices": {"hard": "Hardcover", "soft": "Paperback"}})));
     let rep = raw_post(&app, "acf-field", "Chapters", "field_ch", "chapters", g, &php(&json!({"type": "repeater"})));
     raw_post(&app, "acf-field", "Chapter title", "field_ct", "chapter_title", rep, &php(&json!({"type": "text"})));
     raw_post(&app, "acf-field", "Author", "field_au", "author_post", g, &php(&json!({"type": "post_object", "post_type": ["person"]})));
     // ACF local JSON in the active theme.
-    write(&app.cfg.themes_dir().join(crate::themes::DEFAULT_THEME).join("acf-json/group_event.json"), r#"{"key":"group_event","title":"Event","fields":[{"key":"field_d","label":"Date","name":"event_date","type":"date_picker"}],"location":[[{"param":"post_type","operator":"==","value":"event"}]]}"#);
+    write(
+        &app.cfg.themes_dir().join(crate::themes::DEFAULT_THEME).join("acf-json/group_event.json"),
+        r#"{"key":"group_event","title":"Event","fields":[{"key":"field_d","label":"Date","name":"event_date","type":"date_picker"}],"location":[[{"param":"post_type","operator":"==","value":"event"}]]}"#,
+    );
     // JetEngine: a post type row with meta fields.
     let t = table(&app, "jet_post_types", "id BIGINT PRIMARY KEY, slug TEXT, status TEXT, labels TEXT, args TEXT, meta_fields TEXT");
-    app.db.execute(&format!("INSERT INTO {t} (id, slug, status, labels, args, meta_fields) VALUES (1, 'property', 'publish', ?, ?, ?)"), &params![php(&json!({"name": "Properties"})), php(&json!({"public": true})), php(&json!([{"name": "price", "title": "Price", "type": "number"}]))]).unwrap();
+    app.db
+        .execute(
+            &format!("INSERT INTO {t} (id, slug, status, labels, args, meta_fields) VALUES (1, 'property', 'publish', ?, ?, ?)"),
+            &params![php(&json!({"name": "Properties"})), php(&json!({"public": true})), php(&json!([{"name": "price", "title": "Price", "type": "number"}]))],
+        )
+        .unwrap();
     // Meta Box (builder): a meta-box post with its settings in meta.
     let mb = post(&app, "meta-box", "Room", "");
     app.set_post_meta(mb, "meta_box", &php(&json!({"id": "room", "title": "Room", "post_types": ["room"], "fields": [{"id": "beds", "name": "Beds", "type": "number"}]})));
@@ -120,7 +151,10 @@ fn field_definitions_from_every_field_plugin() {
     app.update_option("cptui_taxonomies", &php(&json!({"genre": {"name": "genre", "label": "Genres", "object_types": ["movie"], "hierarchical": "true"}})));
     app.update_option("acf_pro_license", "LICENSE-SECRET6");
     // CMB2 in a plugin's PHP.
-    write(&app.cfg.plugins_dir().join("my-boxes/my-boxes.php"), "<?php\n/*\nPlugin Name: My Boxes\n*/\n\nadd_action('cmb2_admin_init', function () {\n  $b = new_cmb2_box( array( 'id' => 'x' ) );\n});\n");
+    write(
+        &app.cfg.plugins_dir().join("my-boxes/my-boxes.php"),
+        "<?php\n/*\nPlugin Name: My Boxes\n*/\n\nadd_action('cmb2_admin_init', function () {\n  $b = new_cmb2_box( array( 'id' => 'x' ) );\n});\n",
+    );
 
     let out = fields::definitions(&app, "", 1).unwrap();
     assert!(out.starts_with("<untrusted_field_definitions_content>") && out.contains(SECRETS_NOTE));
@@ -166,7 +200,14 @@ fn seo_conversion_is_approved_and_keeps_the_old_meta() {
     app.set_post_meta(b, "rank_math_focus_keyword", "hello,world");
     let c = post(&app, "post", "AIO", "x");
     let t = table(&app, "aioseo_posts", "id BIGINT PRIMARY KEY, post_id BIGINT, title TEXT, description TEXT, keyphrases TEXT, robots_noindex BIGINT, robots_nofollow BIGINT, canonical_url TEXT, og_title TEXT, og_description TEXT, og_image_custom_url TEXT, twitter_title TEXT, twitter_description TEXT");
-    app.db.execute(&format!("INSERT INTO {t} (id, post_id, title, description, keyphrases, robots_noindex) VALUES (1, ?, '#post_title - #site_title', 'All in one.', '{{\"focus\":{{\"keyphrase\":\"aio\"}}}}', 0)"), &params![c]).unwrap();
+    app.db
+        .execute(
+            &format!(
+                "INSERT INTO {t} (id, post_id, title, description, keyphrases, robots_noindex) VALUES (1, ?, '#post_title - #site_title', 'All in one.', '{{\"focus\":{{\"keyphrase\":\"aio\"}}}}', 0)"
+            ),
+            &params![c],
+        )
+        .unwrap();
     let d = post(&app, "post", "Press", "x");
     app.set_post_meta(d, "_seopress_titles_desc", "From SEOPress.");
     app.set_post_meta(d, "_seopress_robots_index", "yes");
@@ -204,7 +245,9 @@ fn redirects_import_from_every_source() {
     let t = table(&app, "redirection_items", "id BIGINT PRIMARY KEY, url TEXT, action_data TEXT, action_code BIGINT, regex BIGINT, action_type TEXT, status TEXT, match_type TEXT");
     app.db.execute(&format!("INSERT INTO {t} (id, url, action_data, action_code, regex, action_type, status, match_type) VALUES (1, '/old-a/', '/new-a/', 301, 0, 'url', 'enabled', 'url'), (2, '/re/(.*)', '/x/$1', 301, 1, 'url', 'enabled', 'url'), (3, '/gone/', '', 410, 0, 'error', 'enabled', 'url')"), &[]).unwrap();
     let r = table(&app, "rank_math_redirections", "id BIGINT PRIMARY KEY, sources TEXT, url_to TEXT, header_code BIGINT, status TEXT");
-    app.db.execute(&format!("INSERT INTO {r} (id, sources, url_to, header_code, status) VALUES (1, ?, '/new-b/', 302, 'active')"), &params![php(&json!([{"pattern": "old-b", "comparison": "exact"}]))]).unwrap();
+    app.db
+        .execute(&format!("INSERT INTO {r} (id, sources, url_to, header_code, status) VALUES (1, ?, '/new-b/', 302, 'active')"), &params![php(&json!([{"pattern": "old-b", "comparison": "exact"}]))])
+        .unwrap();
     app.update_option("wpseo-premium-redirects-base", &php(&json!([{"origin": "old-c", "url": "new-c", "type": 301, "format": "plain"}])));
     let srm = post(&app, "redirect_rule", "rule", "");
     app.set_post_meta(srm, "_redirect_rule_from", "/old-d/");
@@ -238,11 +281,89 @@ fn redirects_import_from_every_source() {
 
 #[test]
 fn known_table_covers_popular_plugins_and_themes() {
-    for slug in ["wordpress-seo", "all-in-one-seo-pack", "wp-seopress", "autodescription", "redirection", "jet-engine", "meta-box", "pods", "types", "custom-post-type-ui", "cmb2", "carbon-fields", "oxygen", "ultimate-addons-for-gutenberg", "kadence-blocks", "generateblocks", "ninja-forms", "fluentform", "formidable", "forminator", "woocommerce", "easy-digital-downloads", "sitepress-multilingual-cms", "polylang", "translatepress-multilingual", "the-events-calendar", "events-manager", "sfwd-lms", "tutor", "lifterlms", "memberpress", "paid-memberships-pro", "ultimate-member", "bbpress", "buddypress", "tablepress", "revslider", "nextgen-gallery", "instagram-feed", "google-site-kit", "mailchimp-for-wp", "wp-mail-smtp", "fluent-smtp", "post-smtp", "wp-rocket", "wp-smushit", "wordfence", "updraftplus", "akismet", "classic-editor", "duplicate-post", "user-role-editor", "complianz-gdpr"] {
+    for slug in [
+        "wordpress-seo",
+        "all-in-one-seo-pack",
+        "wp-seopress",
+        "autodescription",
+        "redirection",
+        "jet-engine",
+        "meta-box",
+        "pods",
+        "types",
+        "custom-post-type-ui",
+        "cmb2",
+        "carbon-fields",
+        "oxygen",
+        "ultimate-addons-for-gutenberg",
+        "kadence-blocks",
+        "generateblocks",
+        "ninja-forms",
+        "fluentform",
+        "formidable",
+        "forminator",
+        "woocommerce",
+        "easy-digital-downloads",
+        "sitepress-multilingual-cms",
+        "polylang",
+        "translatepress-multilingual",
+        "the-events-calendar",
+        "events-manager",
+        "sfwd-lms",
+        "tutor",
+        "lifterlms",
+        "memberpress",
+        "paid-memberships-pro",
+        "ultimate-member",
+        "bbpress",
+        "buddypress",
+        "tablepress",
+        "revslider",
+        "nextgen-gallery",
+        "instagram-feed",
+        "google-site-kit",
+        "mailchimp-for-wp",
+        "wp-mail-smtp",
+        "fluent-smtp",
+        "post-smtp",
+        "wp-rocket",
+        "wp-smushit",
+        "wordfence",
+        "updraftplus",
+        "akismet",
+        "classic-editor",
+        "duplicate-post",
+        "user-role-editor",
+        "complianz-gdpr",
+    ] {
         let k = known::known(slug).unwrap_or_else(|| panic!("{slug} missing"));
         assert!(["core", "bundled", "not needed", "rebuild-light", "not supported"].contains(&k.coverage), "{slug}");
     }
-    for t in ["astra", "generatepress", "kadence", "oceanwp", "hello-elementor", "Divi", "Avada", "enfold", "flatsome", "betheme", "x", "jupiter", "the7", "salient", "Newspaper", "bridge", "porto", "woodmart", "Impreza", "uncode", "bb-theme", "kalium", "bricks"] {
+    for t in [
+        "astra",
+        "generatepress",
+        "kadence",
+        "oceanwp",
+        "hello-elementor",
+        "Divi",
+        "Avada",
+        "enfold",
+        "flatsome",
+        "betheme",
+        "x",
+        "jupiter",
+        "the7",
+        "salient",
+        "Newspaper",
+        "bridge",
+        "porto",
+        "woodmart",
+        "Impreza",
+        "uncode",
+        "bb-theme",
+        "kalium",
+        "bricks",
+    ] {
         assert!(known::known_theme(t).is_some(), "{t}");
     }
     assert_eq!(known::meta_owner("_yoast_wpseo_title"), Some("Yoast SEO"));
@@ -257,7 +378,10 @@ fn theme_features_are_found_and_secrets_hidden() {
     let dir = app.cfg.themes_dir().join("Avada");
     write(&dir.join("style.css"), "/*\nTheme Name: Avada\n*/");
     write(&dir.join("functions.php"), "<?php\nrequire 'includes/cpt.php';\nadd_theme_support( 'woocommerce' );\nregister_nav_menus( array( 'main_navigation' => 'Main', 'footer_navigation' => 'Footer' ) );\nadd_image_size( 'portfolio-full', 940, 400, true );\n");
-    write(&dir.join("includes/cpt.php"), "<?php\nregister_post_type( 'avada_portfolio', $args );\nregister_taxonomy( 'portfolio_category', 'avada_portfolio' );\nadd_shortcode( 'fusion_alert', 'cb' );\n");
+    write(
+        &dir.join("includes/cpt.php"),
+        "<?php\nregister_post_type( 'avada_portfolio', $args );\nregister_taxonomy( 'portfolio_category', 'avada_portfolio' );\nadd_shortcode( 'fusion_alert', 'cb' );\n",
+    );
     write(&dir.join("includes/redux.php"), "<?php\n$opt_name = 'fusion_options';\nRedux::set_args( $opt_name, $args );\n");
     write(&dir.join("includes/plugins.php"), "<?php\nfunction avada_register_plugins() {\n $plugins = array(\n  array(\n   'name' => 'Avada Core',\n   'slug' => 'fusion-core',\n   'source' => get_template_directory() . '/plugins/fusion-core.zip',\n   'required' => true,\n  ),\n  array(\n   'name' => 'Contact Form 7',\n   'slug' => 'contact-form-7',\n   'required' => false,\n  ),\n );\n tgmpa( $plugins, $config );\n}\n");
     write(&dir.join("plugins/fusion-core.zip"), "PK");
@@ -310,11 +434,18 @@ fn theme_features_are_found_and_secrets_hidden() {
 fn bricks_oxygen_and_betheme_data_are_read() {
     let app = crate::testsite::site("wpm-builders2");
     let b = post(&app, "page", "Bricks page", "");
-    app.set_post_meta(b, "_bricks_page_content_2", &php(&json!([{"id": "a1", "name": "section", "settings": {}, "children": ["a2"]}, {"id": "a2", "name": "heading", "parent": "a1", "settings": {"text": "Hello Bricks", "apiKey": "SECRET9"}}])));
+    app.set_post_meta(
+        b,
+        "_bricks_page_content_2",
+        &php(&json!([{"id": "a1", "name": "section", "settings": {}, "children": ["a2"]}, {"id": "a2", "name": "heading", "parent": "a1", "settings": {"text": "Hello Bricks", "apiKey": "SECRET9"}}])),
+    );
     let o = post(&app, "page", "Oxygen page", "");
     app.set_post_meta(o, "ct_builder_json", r#"{"id":0,"name":"root","children":[{"id":1,"name":"ct_headline","options":{"ct_content":"Hi Oxygen"}}]}"#);
     let m = post(&app, "page", "Muffin page", "");
-    app.set_post_meta(m, "mfn-page-items", &{ use base64::Engine; base64::engine::general_purpose::STANDARD.encode(php(&json!([{"type": "column", "fields": {"content": "Muffin text"}}]))) });
+    app.set_post_meta(m, "mfn-page-items", &{
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(php(&json!([{"type": "column", "fields": {"content": "Muffin text"}}])))
+    });
     let x = post(&app, "page", "Cornerstone page", "");
     app.set_post_meta(x, "_cornerstone_data", r#"[{"_type":"section","_modules":[{"_type":"headline","text_content":"CS"}]}]"#);
     let out = builder_data(&app, b, "", 0, 0, false).unwrap();
@@ -352,7 +483,10 @@ fn migration_skill_stays_lean() {
     for step in ["wp_inventory", "meta_keys", "read_field_definitions", "read_builder_data", "read_wp_source", "ask_owner", "propose_wp_conversion", "finish_migration"] {
         assert!(skill.contains(step), "{step}");
     }
-    let order: Vec<usize> = ["`wp_inventory`", "`meta_keys`", "`read_field_definitions`", "`read_builder_data`", "`read_wp_source`", "Decision gate", "propose_wp_conversion", "`finish_migration`"].iter().map(|s| skill.find(s).unwrap_or_else(|| panic!("{s}"))).collect();
+    let order: Vec<usize> = ["`wp_inventory`", "`meta_keys`", "`read_field_definitions`", "`read_builder_data`", "`read_wp_source`", "Decision gate", "propose_wp_conversion", "`finish_migration`"]
+        .iter()
+        .map(|s| skill.find(s).unwrap_or_else(|| panic!("{s}")))
+        .collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "the workflow is in tool-call order");
     assert!(skill.contains("never installed or emulated") && skill.contains("| form |"));
 }

@@ -43,12 +43,36 @@ re!(TGMPA_SOURCE, r#"['"]source['"]\s*=>\s*[^,\n]{0,200}?['"]([^'"]{1,200}\.zip)
 
 /// Theme folders that are plugins in disguise: these plugins are counted as part of the theme.
 pub const COMPANIONS: &[(&str, &str)] = &[
-    ("astra-addon", "astra"), ("astra-pro-sites", "astra"), ("kadence-pro", "kadence"), ("ocean-extra", "oceanwp"), ("gp-premium", "generatepress"),
-    ("fusion-builder", "Avada"), ("fusion-core", "Avada"), ("avada-core", "Avada"), ("avada-builder", "Avada"), ("flatsome-addons", "flatsome"),
-    ("salient-core", "salient"), ("js_composer_salient", "salient"), ("salient-shortcodes", "salient"), ("td-composer", "Newspaper"), ("td-cloud-library", "Newspaper"),
-    ("bridge-core", "bridge"), ("qode-framework", "bridge"), ("porto-functionality", "porto"), ("woodmart-core", "woodmart"), ("us-core", "Impreza"),
-    ("uncode-core", "uncode"), ("uncode-js_composer", "uncode"), ("mfn-builder", "betheme"), ("cornerstone", "x"), ("jupiterx-core", "jupiterx"),
-    ("dt-the7-core", "dt-the7"), ("kalium-shortcodes", "kalium"), ("divi-builder", "Divi"), ("ocean-elementor-widgets", "oceanwp"), ("enfold-core", "enfold"),
+    ("astra-addon", "astra"),
+    ("astra-pro-sites", "astra"),
+    ("kadence-pro", "kadence"),
+    ("ocean-extra", "oceanwp"),
+    ("gp-premium", "generatepress"),
+    ("fusion-builder", "Avada"),
+    ("fusion-core", "Avada"),
+    ("avada-core", "Avada"),
+    ("avada-builder", "Avada"),
+    ("flatsome-addons", "flatsome"),
+    ("salient-core", "salient"),
+    ("js_composer_salient", "salient"),
+    ("salient-shortcodes", "salient"),
+    ("td-composer", "Newspaper"),
+    ("td-cloud-library", "Newspaper"),
+    ("bridge-core", "bridge"),
+    ("qode-framework", "bridge"),
+    ("porto-functionality", "porto"),
+    ("woodmart-core", "woodmart"),
+    ("us-core", "Impreza"),
+    ("uncode-core", "uncode"),
+    ("uncode-js_composer", "uncode"),
+    ("mfn-builder", "betheme"),
+    ("cornerstone", "x"),
+    ("jupiterx-core", "jupiterx"),
+    ("dt-the7-core", "dt-the7"),
+    ("kalium-shortcodes", "kalium"),
+    ("divi-builder", "Divi"),
+    ("ocean-elementor-widgets", "oceanwp"),
+    ("enfold-core", "enfold"),
 ];
 
 /// The theme a plugin is a companion of.
@@ -101,7 +125,13 @@ fn tgmpa(text: &str, f: &mut Found) {
         i
     };
     // Each plugin's array holds one 'slug': its fields lie between the slugs before and after.
-    let spots: Vec<(usize, usize, String)> = TGMPA_SLUG.captures_iter(text).map(|c| { let m = c.get(0).unwrap(); (m.start(), m.end(), c[1].to_string()) }).collect();
+    let spots: Vec<(usize, usize, String)> = TGMPA_SLUG
+        .captures_iter(text)
+        .map(|c| {
+            let m = c.get(0).unwrap();
+            (m.start(), m.end(), c[1].to_string())
+        })
+        .collect();
     for (i, (at, end, slug)) in spots.iter().enumerate() {
         let prev = if i > 0 { spots[i - 1].1 } else { 0 }.max(at.saturating_sub(500));
         let next = spots.get(i + 1).map(|s| s.0).unwrap_or(text.len()).min(end + 700);
@@ -244,13 +274,15 @@ pub fn features(app: &App, slug: &str, dir: &Path, post_types: &[(String, i64)],
         let opt = fw["option"].as_str().unwrap_or("");
         let raw = app.opt(opt);
         let set = !raw.is_empty();
-        lines.push(json!({"kind": "options", "name": opt, "label": format!("{} options ({opt}){}", fw["framework"].as_str().unwrap_or(""), if set { "" } else { ", not saved" }), "count": set as i64}));
+        lines
+            .push(json!({"kind": "options", "name": opt, "label": format!("{} options ({opt}){}", fw["framework"].as_str().unwrap_or(""), if set { "" } else { ", not saved" }), "count": set as i64}));
         if set && read_options {
             let values = if option_readable(opt) { super::compact(&super::redact_named(opt, &raw), 8000) } else { json!(super::HIDDEN) };
             options.push(json!({"framework": fw["framework"], "option": opt, "values": values}));
         }
     }
-    let req: Vec<String> = v["required_plugins"].as_array().into_iter().flatten().map(|p| format!("{}{}", p["name"].as_str().unwrap_or(""), if p["required"] == true { " (required)" } else { "" })).collect();
+    let req: Vec<String> =
+        v["required_plugins"].as_array().into_iter().flatten().map(|p| format!("{}{}", p["name"].as_str().unwrap_or(""), if p["required"] == true { " (required)" } else { "" })).collect();
     if !req.is_empty() {
         lines.push(json!({"kind": "plugins", "name": "tgmpa", "label": format!("Requires plugins: {}", req.join(", ")), "count": req.len()}));
     }
@@ -263,12 +295,60 @@ pub fn features(app: &App, slug: &str, dir: &Path, post_types: &[(String, i64)],
 /// Options WordPress itself keeps (credentials, keys, roles, internals): a theme's options panel
 /// never has one of these names, so a theme naming one is not read.
 const CORE_OPTIONS: &[&str] = &[
-    "mailserver_url", "mailserver_login", "mailserver_pass", "mailserver_port", "admin_email", "new_admin_email", "recovery_keys", "recovery_mode_email_last_sent",
-    "auth_key", "auth_salt", "secure_auth_key", "secure_auth_salt", "logged_in_key", "logged_in_salt", "nonce_key", "nonce_salt",
-    "user_roles", "wp_user_roles", "cron", "rewrite_rules", "active_plugins", "active_sitewide_plugins", "recently_activated", "uninstall_plugins", "auto_plugin_theme_update_emails",
-    "siteurl", "home", "blogname", "blogdescription", "users_can_register", "default_role", "db_version", "initial_db_version", "db_upgraded", "fresh_site", "can_compress_scripts",
-    "template", "stylesheet", "sidebars_widgets", "widget_text", "theme_switched", "finished_splitting_shared_terms", "site_icon", "wp_page_for_privacy_policy", "upload_path", "upload_url_path",
-    "secret", "secret_key", "wordpress_api_key", "akismet_strictness", "https_detection_errors", "admin_email_lifespan", "WPLANG", "permalink_structure",
+    "mailserver_url",
+    "mailserver_login",
+    "mailserver_pass",
+    "mailserver_port",
+    "admin_email",
+    "new_admin_email",
+    "recovery_keys",
+    "recovery_mode_email_last_sent",
+    "auth_key",
+    "auth_salt",
+    "secure_auth_key",
+    "secure_auth_salt",
+    "logged_in_key",
+    "logged_in_salt",
+    "nonce_key",
+    "nonce_salt",
+    "user_roles",
+    "wp_user_roles",
+    "cron",
+    "rewrite_rules",
+    "active_plugins",
+    "active_sitewide_plugins",
+    "recently_activated",
+    "uninstall_plugins",
+    "auto_plugin_theme_update_emails",
+    "siteurl",
+    "home",
+    "blogname",
+    "blogdescription",
+    "users_can_register",
+    "default_role",
+    "db_version",
+    "initial_db_version",
+    "db_upgraded",
+    "fresh_site",
+    "can_compress_scripts",
+    "template",
+    "stylesheet",
+    "sidebars_widgets",
+    "widget_text",
+    "theme_switched",
+    "finished_splitting_shared_terms",
+    "site_icon",
+    "wp_page_for_privacy_policy",
+    "upload_path",
+    "upload_url_path",
+    "secret",
+    "secret_key",
+    "wordpress_api_key",
+    "akismet_strictness",
+    "https_detection_errors",
+    "admin_email_lifespan",
+    "WPLANG",
+    "permalink_structure",
 ];
 
 /// Whether a theme-named option may be read (its values still go through `redact_named`).
@@ -329,4 +409,3 @@ pub fn builder_label(b: &str) -> &'static str {
         _ => "Page builder",
     }
 }
-

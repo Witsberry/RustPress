@@ -204,13 +204,18 @@ fn take_lease(app: &App, seconds: i64) -> Option<String> {
     if app.db.query_i64("SELECT COUNT(*) FROM {options} WHERE option_name = ?", &[Val::Text(LEASE.into())]) == 0 {
         let _ = app.db.execute("INSERT INTO {options} (option_name, option_value, autoload) VALUES (?, '000000000000', 'no')", &[Val::Text(LEASE.into())]);
     }
-    let won = app.db.execute("UPDATE {options} SET option_value = ? WHERE option_name = ? AND option_value < ?", &[Val::Text(mine.clone()), Val::Text(LEASE.into()), Val::Text(format!("{t:012}"))]).unwrap_or(0) == 1;
+    let won = app
+        .db
+        .execute("UPDATE {options} SET option_value = ? WHERE option_name = ? AND option_value < ?", &[Val::Text(mine.clone()), Val::Text(LEASE.into()), Val::Text(format!("{t:012}"))])
+        .unwrap_or(0)
+        == 1;
     won.then_some(mine)
 }
 
 fn release_lease(app: &App, mine: &str) {
     use crate::db::Val;
-    let _ = app.db.execute("UPDATE {options} SET option_value = ? WHERE option_name = ? AND option_value = ?", &[Val::Text(format!("{:012}", now() - 1)), Val::Text(LEASE.into()), Val::Text(mine.into())]);
+    let _ =
+        app.db.execute("UPDATE {options} SET option_value = ? WHERE option_name = ? AND option_value = ?", &[Val::Text(format!("{:012}", now() - 1)), Val::Text(LEASE.into()), Val::Text(mine.into())]);
 }
 
 /// Note a failed event (shown under Tools › Scheduled Tasks; the last 50).
@@ -279,7 +284,19 @@ pub fn run_due(app: &App) -> usize {
                     // A one-off event would be lost: the plugin's part runs again as a job (with
                     // backoff). A recurring one simply runs at its next time.
                     let retried = e.schedule.is_none()
-                        && crate::queue::push(app, crate::queue::NewJob { source: plugin.clone(), hook: e.hook.clone(), args: args.clone(), delay: crate::queue::backoff_for(&[], 1), attempts: 3, unique: format!("cron:{}:{}", e.hook, key(&e.args)), ..Default::default() }).is_ok();
+                        && crate::queue::push(
+                            app,
+                            crate::queue::NewJob {
+                                source: plugin.clone(),
+                                hook: e.hook.clone(),
+                                args: args.clone(),
+                                delay: crate::queue::backoff_for(&[], 1),
+                                attempts: 3,
+                                unique: format!("cron:{}:{}", e.hook, key(&e.args)),
+                                ..Default::default()
+                            },
+                        )
+                        .is_ok();
                     note_failure(app, &e.hook, &plugin, &error, retried);
                 }
             }
@@ -363,22 +380,22 @@ pub fn start(app: crate::app::AppRef) {
                 crate::queue::start(app.clone());
             }
             loop {
-            std::thread::sleep(std::time::Duration::from_secs(30));
-            if !app.is_installed() {
-                continue;
-            }
-            crate::app::set_ctx(crate::app::RequestCtx::default());
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                // Off when a system cron job runs `rp cron run` instead (background_cron = false).
-                if app.cfg.background_cron {
-                    run_due(&app);
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                if !app.is_installed() {
+                    continue;
                 }
-                crate::queue::prune(&app);
-                app.plugins.check_memory(&app);
-                crate::housekeeping::daily(&app);
-                crate::update::background_check(&app);
-                crate::server::fire_purged(&app);
-            }));
+                crate::app::set_ctx(crate::app::RequestCtx::default());
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // Off when a system cron job runs `rp cron run` instead (background_cron = false).
+                    if app.cfg.background_cron {
+                        run_due(&app);
+                    }
+                    crate::queue::prune(&app);
+                    app.plugins.check_memory(&app);
+                    crate::housekeeping::daily(&app);
+                    crate::update::background_check(&app);
+                    crate::server::fire_purged(&app);
+                }));
             }
         })
         .ok();
@@ -397,7 +414,11 @@ pub fn relative(ts: i64) -> String {
     } else {
         format!("{} days", a / 86400)
     };
-    if d >= 0 { format!("in {s}") } else { format!("{s} overdue") }
+    if d >= 0 {
+        format!("in {s}")
+    } else {
+        format!("{s} overdue")
+    }
 }
 
 #[cfg(test)]

@@ -370,8 +370,27 @@ pub fn clear_all(app: &App, who: &str) -> String {
 
 /// Option writes that never change what visitors see (bookkeeping) don't empty the cache.
 pub fn option_is_internal(name: &str) -> bool {
-    name.starts_with("_transient") || name.starts_with("_site_transient") || name == "cron" || name == "rewrite_rules"
-        || ["rp_cron", "rp_mail", "rp_update", "rp_housekeeping", "rp_plugin_memory", "rp_plugin_notices", "rp_plugin_auto_off", "rp_plugin_signers", "rp_ai", "rp_import", "rp_browser_logs", "rp_page_cache", "rp_cdn"].iter().any(|p| name.starts_with(p))
+    name.starts_with("_transient")
+        || name.starts_with("_site_transient")
+        || name == "cron"
+        || name == "rewrite_rules"
+        || [
+            "rp_cron",
+            "rp_mail",
+            "rp_update",
+            "rp_housekeeping",
+            "rp_plugin_memory",
+            "rp_plugin_notices",
+            "rp_plugin_auto_off",
+            "rp_plugin_signers",
+            "rp_ai",
+            "rp_import",
+            "rp_browser_logs",
+            "rp_page_cache",
+            "rp_cdn",
+        ]
+        .iter()
+        .any(|p| name.starts_with(p))
 }
 
 thread_local! {
@@ -458,7 +477,9 @@ fn shareable_headers(status: u16, headers: &[(String, String)]) -> bool {
     let ctype = headers.iter().find(|(h, _)| h.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
     status == 200
         && (ctype.starts_with("text/html") || ctype.contains("xml") || ctype.starts_with("text/markdown"))
-        && !headers.iter().any(|(h, v)| h.eq_ignore_ascii_case("set-cookie") || h.eq_ignore_ascii_case("content-encoding") || (h.eq_ignore_ascii_case("cache-control") && (v.contains("no-store") || v.contains("private"))))
+        && !headers.iter().any(|(h, v)| {
+            h.eq_ignore_ascii_case("set-cookie") || h.eq_ignore_ascii_case("content-encoding") || (h.eq_ignore_ascii_case("cache-control") && (v.contains("no-store") || v.contains("private")))
+        })
 }
 
 fn remote_key(generation: u64, key: &str) -> String {
@@ -591,7 +612,8 @@ pub fn serve(app: &App, req: &Req, render: impl FnOnce() -> Resp) -> Resp {
         return private(render());
     }
     let k = key(app, req);
-    let ttl = crate::hooks::apply_filters(app, "rp_page_cache_ttl", serde_json::json!(app.opt_i64("rp_page_cache_ttl", 600)), &[serde_json::json!(req.path)]).as_i64().unwrap_or(600).clamp(10, 86_400) as u64;
+    let ttl = crate::hooks::apply_filters(app, "rp_page_cache_ttl", serde_json::json!(app.opt_i64("rp_page_cache_ttl", 600)), &[serde_json::json!(req.path)]).as_i64().unwrap_or(600).clamp(10, 86_400)
+        as u64;
     let generation = crate::cache::page_generation() as u64;
     let hit = shard(&k).lock().get(&k, generation, ttl);
     if let Some(e) = hit {
@@ -1046,7 +1068,13 @@ mod bench {
             });
             let el = t.elapsed();
             let total = (threads * per) as f64;
-            println!("BENCH threads={threads} page={}B misses={} hits/s={:.0} ns/hit(per thread)={:.0}", page.len(), super::MISSES.load(std::sync::atomic::Ordering::Relaxed) - misses, total / el.as_secs_f64(), el.as_nanos() as f64 * threads as f64 / total);
+            println!(
+                "BENCH threads={threads} page={}B misses={} hits/s={:.0} ns/hit(per thread)={:.0}",
+                page.len(),
+                super::MISSES.load(std::sync::atomic::Ordering::Relaxed) - misses,
+                total / el.as_secs_f64(),
+                el.as_nanos() as f64 * threads as f64 / total
+            );
             // The cache lock alone (lookup and Arc clone), to tell whether it is worth sharding.
             let keys: Vec<String> = (0..64).map(|n| super::key(&app, &mk(n))).collect();
             let generation = crate::cache::page_generation() as u64;

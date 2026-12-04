@@ -79,7 +79,11 @@ fn spawn_probe(args: &[&str]) -> Result<(std::process::Child, String), String> {
 fn read_ok(mut s: impl Read) -> Result<(), String> {
     let mut b = [0u8; 2];
     s.read_exact(&mut b).map_err(|e| e.to_string())?;
-    if &b == b"ok" { Ok(()) } else { Err("unexpected answer".into()) }
+    if &b == b"ok" {
+        Ok(())
+    } else {
+        Err("unexpected answer".into())
+    }
 }
 
 /// Local TCP between two processes (what plugin programs use to reach RustPress).
@@ -112,7 +116,12 @@ pub fn local_tcp_ok() -> bool {
     *OK.get_or_init(|| match tcp_between_processes() {
         Ok(()) => true,
         Err(e) => {
-            crate::logs::warning("core", &format!("This host refuses local TCP connections between programs ({e}): PHP and Python plugins run per call, and service plugins (runtime \"http\" with a serve command) can't run here."));
+            crate::logs::warning(
+                "core",
+                &format!(
+                    "This host refuses local TCP connections between programs ({e}): PHP and Python plugins run per call, and service plugins (runtime \"http\" with a serve command) can't run here."
+                ),
+            );
             false
         }
     })
@@ -205,11 +214,7 @@ pub fn under_node_app() -> bool {
 pub fn run(root: &std::path::Path, online: bool, cron_url: Option<String>) -> Vec<Check> {
     let human = crate::housekeeping::human;
     let mut v = Vec::new();
-    v.push(check(
-        "Runs as",
-        None,
-        if under_node_app() { "Node.js app (server.js starts RustPress and passes requests over a private socket)".to_string() } else { "its own server".to_string() },
-    ));
+    v.push(check("Runs as", None, if under_node_app() { "Node.js app (server.js starts RustPress and passes requests over a private socket)".to_string() } else { "its own server".to_string() }));
     v.push(match crate::threads::headroom() {
         Some(n) if n < 32 => check("Threads", Some(false), format!("only {n} more threads or processes allowed for this account: plugins, PHP and agents may fail to start. Ask the host for a higher process limit, or set fewer threads (`RP_THREADS=2`).")),
         Some(n) => check("Threads", Some(true), format!("{n} more threads or processes allowed (RustPress sizes itself to fit)")),

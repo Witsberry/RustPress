@@ -41,7 +41,14 @@ fn wordpress_site(tag: &str) -> crate::app::AppRef {
     let landing = app.save_post(PostInput { post_type: Some("page".into()), title: Some("Landing".into()), status: Some("publish".into()), content: Some("hi".into()), ..Default::default() }).unwrap();
     app.set_post_meta(landing, "_elementor_edit_mode", "builder");
     app.set_post_meta(landing, "_elementor_data", r##"[{"id":"a1","elType":"section","settings":{"background_color":"#123456"},"elements":[{"id":"b1","elType":"widget","widgetType":"html","settings":{"html":"<script>steal()</script>"}},{"id":"b2","elType":"widget","widgetType":"heading","settings":{"title":"Welcome home"}}]}]"##);
-    app.save_post(PostInput { post_type: Some("page".into()), title: Some("Contact".into()), status: Some("publish".into()), content: Some("Write to us: [my_form id=\"3\"] and [gallery ids=\"1,2\"]".into()), ..Default::default() }).unwrap();
+    app.save_post(PostInput {
+        post_type: Some("page".into()),
+        title: Some("Contact".into()),
+        status: Some("publish".into()),
+        content: Some("Write to us: [my_form id=\"3\"] and [gallery ids=\"1,2\"]".into()),
+        ..Default::default()
+    })
+    .unwrap();
     let table = format!("{}my_forms_entries", app.db.prefix);
     app.db.batch(&format!("CREATE TABLE {table} (id BIGINT PRIMARY KEY, body TEXT)")).unwrap();
     for i in 0..3 {
@@ -106,7 +113,8 @@ fn inventory_finds_what_wordpress_left() {
 fn caps_hold_on_big_data() {
     let app = crate::testsite::site("wpm-caps");
     crate::app::set_current_user(0);
-    let big: String = format!("[{}]", (0..4000).map(|i| format!(r#"{{"id":"e{i}","elType":"widget","widgetType":"text-editor","settings":{{"editor":"{}"}}}}"#, "x".repeat(40))).collect::<Vec<_>>().join(","));
+    let big: String =
+        format!("[{}]", (0..4000).map(|i| format!(r#"{{"id":"e{i}","elType":"widget","widgetType":"text-editor","settings":{{"editor":"{}"}}}}"#, "x".repeat(40))).collect::<Vec<_>>().join(","));
     assert!(big.len() > 200_000);
     let id = app.save_post(PostInput { post_type: Some("page".into()), title: Some("Big".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
     app.set_post_meta(id, "_elementor_data", &big);

@@ -38,7 +38,9 @@ pub fn why(path: &str, data: &[u8], size: u64) -> Option<String> {
 }
 
 fn obfuscated(text: &str) -> bool {
-    static EVAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\b(eval|assert|create_function)\s*\(\s*(?:@?\s*)?(base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|strrev|hex2bin|convert_uudecode)\s*\(").unwrap());
+    static EVAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(eval|assert|create_function)\s*\(\s*(?:@?\s*)?(base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|strrev|hex2bin|convert_uudecode)\s*\(").unwrap()
+    });
     static BLOB: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"[A-Za-z0-9+/=]{2000,}").unwrap());
     EVAL.is_match(text) || (BLOB.is_match(text) && (text.contains("eval") || text.contains("base64_decode") || text.contains("gzinflate")))
 }

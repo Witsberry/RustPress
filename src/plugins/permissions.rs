@@ -34,7 +34,28 @@ pub const ALL: &[(&str, &str)] = &[
 /// Hooks whose output (or enqueued assets) lands on admin or login screens, where it runs with the
 /// owner's session: a plugin needs "admin" to be called on them.
 pub fn admin_output_hook(hook: &str) -> bool {
-    matches!(hook, "admin_head" | "admin_footer" | "admin_notices" | "all_admin_notices" | "admin_print_scripts" | "admin_print_styles" | "admin_print_footer_scripts" | "admin_enqueue_scripts" | "login_enqueue_scripts" | "login_head" | "login_footer" | "login_form" | "login_message" | "register_form" | "lostpassword_form" | "enqueue_block_editor_assets" | "in_admin_header" | "in_admin_footer" | "wp_dashboard_setup")
+    matches!(
+        hook,
+        "admin_head"
+            | "admin_footer"
+            | "admin_notices"
+            | "all_admin_notices"
+            | "admin_print_scripts"
+            | "admin_print_styles"
+            | "admin_print_footer_scripts"
+            | "admin_enqueue_scripts"
+            | "login_enqueue_scripts"
+            | "login_head"
+            | "login_footer"
+            | "login_form"
+            | "login_message"
+            | "register_form"
+            | "lostpassword_form"
+            | "enqueue_block_editor_assets"
+            | "in_admin_header"
+            | "in_admin_footer"
+            | "wp_dashboard_setup"
+    )
 }
 
 /// The option an option hook reads or changes (`option_x`, `pre_option_x`, `update_option_x`…).
@@ -50,13 +71,19 @@ fn generic_option_hook(hook: &str) -> bool {
 /// Hooks that hand listeners a whole post (draft text, password): `save_post`, `save_post_<type>`,
 /// `wp_insert_post`, `transition_post_status`, `post_updated` and `<status>_<type>` (`publish_post`).
 pub fn post_data_hook(hook: &str) -> bool {
-    matches!(hook, "save_post" | "wp_insert_post" | "transition_post_status" | "post_updated") || ["save_post_", "publish_", "private_", "draft_", "pending_", "future_"].iter().any(|p| hook.starts_with(p))
+    matches!(hook, "save_post" | "wp_insert_post" | "transition_post_status" | "post_updated")
+        || ["save_post_", "publish_", "private_", "draft_", "pending_", "future_"].iter().any(|p| hook.starts_with(p))
 }
 
 /// Hooks that hand a listener secrets or powers beyond what it declared: checked before a
 /// plugin is called on them (cheap test first, so other hooks cost nothing).
 pub fn sensitive_hook(hook: &str) -> bool {
-    admin_output_hook(hook) || matches!(hook, "user_has_cap" | "retrieve_password_key" | "wp_mail" | "realtime_authorize") || option_hook(hook).is_some() || generic_option_hook(hook) || post_data_hook(hook) || privacy_hook(hook)
+    admin_output_hook(hook)
+        || matches!(hook, "user_has_cap" | "retrieve_password_key" | "wp_mail" | "realtime_authorize")
+        || option_hook(hook).is_some()
+        || generic_option_hook(hook)
+        || post_data_hook(hook)
+        || privacy_hook(hook)
 }
 
 /// Personal data exporters and erasers (privacy.rs): they are handed a person's email address and
@@ -156,10 +183,77 @@ pub fn widened_manifest(old: &super::Manifest, new: &super::Manifest) -> Vec<Str
 /// Slugs that would make core options or hooks look like the plugin's own (`blogname`,
 /// `page_on_front`, `wp_…` cron hooks): such a plugin gets no "own" options or hooks.
 const RESERVED: &[&str] = &[
-    "admin", "active", "auth", "auto", "avatar", "blacklist", "blog", "blogname", "blogdescription", "can", "category", "close", "comment", "comments", "core", "cron", "date", "db", "default", "disallowed", "embed",
-    "fresh", "gmt", "hack", "home", "html", "image", "initial", "large", "links", "logged", "mailserver", "medium", "menu", "moderation", "nav", "nonce", "options", "page", "permalink", "ping", "posts", "recently",
-    "require", "role", "rp", "rss", "secret", "show", "sidebars", "site", "siteurl", "start", "sticky", "stylesheet", "tag", "template", "theme", "thread", "thumbnail", "time", "timezone", "upload", "uploads", "use",
-    "user", "users", "widget", "wordpress", "wp", "wplang",
+    "admin",
+    "active",
+    "auth",
+    "auto",
+    "avatar",
+    "blacklist",
+    "blog",
+    "blogname",
+    "blogdescription",
+    "can",
+    "category",
+    "close",
+    "comment",
+    "comments",
+    "core",
+    "cron",
+    "date",
+    "db",
+    "default",
+    "disallowed",
+    "embed",
+    "fresh",
+    "gmt",
+    "hack",
+    "home",
+    "html",
+    "image",
+    "initial",
+    "large",
+    "links",
+    "logged",
+    "mailserver",
+    "medium",
+    "menu",
+    "moderation",
+    "nav",
+    "nonce",
+    "options",
+    "page",
+    "permalink",
+    "ping",
+    "posts",
+    "recently",
+    "require",
+    "role",
+    "rp",
+    "rss",
+    "secret",
+    "show",
+    "sidebars",
+    "site",
+    "siteurl",
+    "start",
+    "sticky",
+    "stylesheet",
+    "tag",
+    "template",
+    "theme",
+    "thread",
+    "thumbnail",
+    "time",
+    "timezone",
+    "upload",
+    "uploads",
+    "use",
+    "user",
+    "users",
+    "widget",
+    "wordpress",
+    "wp",
+    "wplang",
 ];
 
 pub fn reserved_slug(slug: &str) -> bool {
@@ -168,7 +262,26 @@ pub fn reserved_slug(slug: &str) -> bool {
 }
 
 /// Public settings any plugin may read.
-const PUBLIC_OPTIONS: &[&str] = &["blogname", "blogdescription", "home", "siteurl", "date_format", "time_format", "timezone_string", "gmt_offset", "start_of_week", "posts_per_page", "permalink_structure", "show_on_front", "page_on_front", "page_for_posts", "stylesheet", "template", "WPLANG", "blog_charset"];
+const PUBLIC_OPTIONS: &[&str] = &[
+    "blogname",
+    "blogdescription",
+    "home",
+    "siteurl",
+    "date_format",
+    "time_format",
+    "timezone_string",
+    "gmt_offset",
+    "start_of_week",
+    "posts_per_page",
+    "permalink_structure",
+    "show_on_front",
+    "page_on_front",
+    "page_for_posts",
+    "stylesheet",
+    "template",
+    "WPLANG",
+    "blog_charset",
+];
 
 /// Shown on its own line when the owner approves a plugin that may read any option: what
 /// `secret_option` keeps from it, and what it doesn't (other plugins' keys).
@@ -177,7 +290,15 @@ pub const OPTIONS_NOTE: &str = "Can read and change other plugins' settings, inc
 /// Options no plugin can touch, whatever it declares: AI providers and keys, and mail (a plugin
 /// could otherwise redirect password-reset mail).
 pub fn secret_option(name: &str) -> bool {
-    name.starts_with("rp_ai") || name == "rp_realtime_apps" || name == "rp_mail" || name == "rp_mail_queue" || name == "rp_headless" || name == "rp_cdn" || name == "rp_plugin_signers" || name == super::health::GUARDS_OPTION || name == super::sandbox::UNSANDBOXED_OPTION
+    name.starts_with("rp_ai")
+        || name == "rp_realtime_apps"
+        || name == "rp_mail"
+        || name == "rp_mail_queue"
+        || name == "rp_headless"
+        || name == "rp_cdn"
+        || name == "rp_plugin_signers"
+        || name == super::health::GUARDS_OPTION
+        || name == super::sandbox::UNSANDBOXED_OPTION
 }
 
 /// Options that control who can do what or what code runs: changing them needs "site".
@@ -224,10 +345,13 @@ fn named_after(slug: &str, name: &str) -> bool {
 pub fn slug_clash<'a>(slug: &str, others: impl IntoIterator<Item = &'a String>) -> Option<String> {
     let u = |s: &str| s.to_ascii_lowercase().replace('-', "_");
     let me = u(slug);
-    others.into_iter().find(|o| {
-        let o = u(o);
-        o != me && (o.starts_with(&format!("{me}_")) || me.starts_with(&format!("{o}_")))
-    }).cloned()
+    others
+        .into_iter()
+        .find(|o| {
+            let o = u(o);
+            o != me && (o.starts_with(&format!("{me}_")) || me.starts_with(&format!("{o}_")))
+        })
+        .cloned()
 }
 
 pub fn clash_message(slug: &str, other: &str) -> String {
@@ -378,7 +502,12 @@ mod tests {
     /// sandbox (audit 2026-12).
     #[test]
     fn widened_manifest_counts_network_and_runtime() {
-        let m = |runtime: &str, net: &[&str]| super::super::Manifest { runtime: runtime.into(), network: net.iter().map(|x| x.to_string()).collect(), permissions: Some(vec!["network".into()]), ..Default::default() };
+        let m = |runtime: &str, net: &[&str]| super::super::Manifest {
+            runtime: runtime.into(),
+            network: net.iter().map(|x| x.to_string()).collect(),
+            permissions: Some(vec!["network".into()]),
+            ..Default::default()
+        };
         assert!(widened_manifest(&m("wasm", &["api.stripe.com"]), &m("wasm", &["api.stripe.com"])).is_empty());
         assert!(widened_manifest(&m("wasm", &["api.stripe.com"]), &m("js", &[])).contains(&"network: any host".to_string()));
         assert_eq!(widened_manifest(&m("wasm", &["a.com"]), &m("wasm", &["a.com", "evil.com"])), vec!["network: evil.com"]);
@@ -435,7 +564,7 @@ mod tests {
         }
         let mut args = vec![json!(5), json!({"id": 5, "password": "hunter2", "content": "draft"}), json!(true)];
         redact_hook_args(&reader, "save_post", &mut args);
-        assert_eq!(args[1]["password"], "" );
+        assert_eq!(args[1]["password"], "");
         assert_eq!(args[1]["content"], "draft");
         let mut args = vec![json!(5), json!({"password": "hunter2"})];
         redact_hook_args(&full, "save_post", &mut args);

@@ -22,7 +22,11 @@ pub fn enabled(app: &App) -> bool {
 /// The app's colour (title bar, splash screen): a #rrggbb value, white when unset.
 pub fn color(app: &App) -> String {
     let c = app.opt(COLOR_OPTION);
-    if valid_color(&c) { c } else { "#ffffff".into() }
+    if valid_color(&c) {
+        c
+    } else {
+        "#ffffff".into()
+    }
 }
 
 pub fn valid_color(c: &str) -> bool {

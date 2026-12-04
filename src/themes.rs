@@ -43,11 +43,26 @@ fn read_theme(dir: PathBuf, slug: String) -> Option<ThemeInfo> {
     if name.is_empty() {
         return None;
     }
-    Some(ThemeInfo { slug, name, description: header(head, "Description"), version: header(head, "Version"), author: header(head, "Author"), template: {
-        // A parent theme is named by its folder slug; anything else (paths) is ignored.
-        let t = header(head, "Template");
-        if !t.is_empty() && t.len() <= 100 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { t } else { String::new() }
-    }, converted: header(head, "RustPress Converted"), requires: header(head, "Requires Plugins").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(), requires_rustpress: header(head, "Requires RustPress"), dir })
+    Some(ThemeInfo {
+        slug,
+        name,
+        description: header(head, "Description"),
+        version: header(head, "Version"),
+        author: header(head, "Author"),
+        template: {
+            // A parent theme is named by its folder slug; anything else (paths) is ignored.
+            let t = header(head, "Template");
+            if !t.is_empty() && t.len() <= 100 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                t
+            } else {
+                String::new()
+            }
+        },
+        converted: header(head, "RustPress Converted"),
+        requires: header(head, "Requires Plugins").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+        requires_rustpress: header(head, "Requires RustPress"),
+        dir,
+    })
 }
 
 thread_local! {
@@ -196,7 +211,8 @@ pub fn active_chain(app: &App) -> Vec<ThemeInfo> {
 }
 
 /// switch_theme()
-pub const WP_THEME_REFUSED: &str = "This is a WordPress theme (PHP or block templates), which would show broken here. Convert it (Appearance › Add New Theme) or recreate it with Tools › Migrate from WordPress first.";
+pub const WP_THEME_REFUSED: &str =
+    "This is a WordPress theme (PHP or block templates), which would show broken here. Convert it (Appearance › Add New Theme) or recreate it with Tools › Migrate from WordPress first.";
 
 pub fn switch(app: &App, slug: &str) -> Result<(), String> {
     let all = list(app);
@@ -206,7 +222,11 @@ pub fn switch(app: &App, slug: &str) -> Result<(), String> {
         return Err(WP_THEME_REFUSED.into());
     }
     // A child theme needs its parent, and both their plugins.
-    let parent = if t.template.is_empty() || t.template == t.slug { None } else { Some(all.iter().find(|p| p.slug == t.template).cloned().ok_or_else(|| format!("This theme is a child of “{}”, which isn't installed. Install it first.", t.template))?) };
+    let parent = if t.template.is_empty() || t.template == t.slug {
+        None
+    } else {
+        Some(all.iter().find(|p| p.slug == t.template).cloned().ok_or_else(|| format!("This theme is a child of “{}”, which isn't installed. Install it first.", t.template))?)
+    };
     let mut requires = t.requires.clone();
     let mut core = t.requires_rustpress.clone();
     if let Some(p) = &parent {
@@ -440,7 +460,11 @@ pub fn templates_mention(app: &App, word: &str) -> bool {
             let name = name.to_string_lossy();
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                if depth < 6 && !name.starts_with('.') && !matches!(name.as_ref(), "node_modules" | "vendor" | "dist" | "build" | "fonts" | "images" | "img" | "media") && walk(&e.path(), depth + 1, word, budget) {
+                if depth < 6
+                    && !name.starts_with('.')
+                    && !matches!(name.as_ref(), "node_modules" | "vendor" | "dist" | "build" | "fonts" | "images" | "img" | "media")
+                    && walk(&e.path(), depth + 1, word, budget)
+                {
                     return true;
                 }
             } else if ft.is_file() && name.ends_with(".html") && std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains(word)) {
@@ -469,16 +493,19 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
     let split = key.iter().position(|p| p.as_os_str() == "\0plugins");
     let dirs: Vec<PathBuf> = key[..split.unwrap_or(key.len())].to_vec();
     // plugins/<slug>/templates → that folder.
-    let plugin_dirs: Vec<(String, PathBuf)> = split
-        .map(|i| key[i + 1..].iter().filter_map(|d| Some((d.parent()?.file_name()?.to_string_lossy().to_string(), d.clone()))).collect())
-        .unwrap_or_default();
+    let plugin_dirs: Vec<(String, PathBuf)> =
+        split.map(|i| key[i + 1..].iter().filter_map(|d| Some((d.parent()?.file_name()?.to_string_lossy().to_string(), d.clone()))).collect()).unwrap_or_default();
     let mut env = minijinja::Environment::new();
     // Escape HTML in every template, whatever it is named (minijinja's default only escapes
     // .html/.htm/.xml, so a `parts/x.twig` would print a comment author's tags as they are).
     // Stylesheets and scripts are output as they are.
     env.set_auto_escape_callback(|name| {
         let n = name.to_ascii_lowercase();
-        if n.ends_with(".css") || n.ends_with(".js") || n.ends_with(".json") { minijinja::AutoEscape::None } else { minijinja::AutoEscape::Html }
+        if n.ends_with(".css") || n.ends_with(".js") || n.ends_with(".json") {
+            minijinja::AutoEscape::None
+        } else {
+            minijinja::AutoEscape::Html
+        }
     });
     // Auto-escaping that leaves entities alone: titles, blog names and imported text already hold
     // `&#39;` or `&amp;`, and escaping them again showed visitors the entity itself. Tags and
@@ -536,7 +563,10 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
         let domain: Option<String> = kwargs.get("domain")?;
         kwargs.assert_all_used()?;
         let Some(app) = crate::ai::app_ref() else { return Ok(crate::i18n::fill_args(&text, &args.iter().map(|v| v.to_string()).collect::<Vec<_>>())) };
-        let domains = match &domain { Some(d) => vec![d.clone()], None => vec![app.opt("stylesheet"), app.opt("template"), crate::i18n::CORE.to_string()] };
+        let domains = match &domain {
+            Some(d) => vec![d.clone()],
+            None => vec![app.opt("stylesheet"), app.opt("template"), crate::i18n::CORE.to_string()],
+        };
         let locale = crate::i18n::current(&app);
         let t = domains.iter().filter(|d| !d.is_empty()).find_map(|d| crate::i18n::dict(&app, d, &locale).get(&text)).unwrap_or(text);
         Ok(crate::i18n::fill_args(&t, &args.iter().map(|v| v.to_string()).collect::<Vec<_>>()))
@@ -547,7 +577,11 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
     env.add_filter("striptags", |v: String| crate::util::strip_tags(&v).split_whitespace().collect::<Vec<_>>().join(" "));
     env.add_filter("truncate", |v: String, n: Option<usize>| {
         let n = n.unwrap_or(255);
-        if v.chars().count() <= n { v } else { format!("{}…", v.chars().take(n).collect::<String>().trim_end()) }
+        if v.chars().count() <= n {
+            v
+        } else {
+            format!("{}…", v.chars().take(n).collect::<String>().trim_end())
+        }
     });
     env
 }

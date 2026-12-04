@@ -280,7 +280,13 @@ pub fn unread(c: &Value) -> (usize, bool) {
     let Some(read) = c["read_seq"].as_u64() else { return (0, false) };
     let marks: Vec<(u64, String)> = match c["notable"].as_array() {
         Some(n) => n.iter().map(|x| (x[0].as_u64().unwrap_or(0), x[1].as_str().unwrap_or("").to_string())).collect(),
-        None => c["events"].as_array().into_iter().flatten().filter(|e| NOTABLE.contains(&e["kind"].as_str().unwrap_or(""))).map(|e| (e["seq"].as_u64().unwrap_or(0), e["kind"].as_str().unwrap_or("").to_string())).collect(),
+        None => c["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| NOTABLE.contains(&e["kind"].as_str().unwrap_or("")))
+            .map(|e| (e["seq"].as_u64().unwrap_or(0), e["kind"].as_str().unwrap_or("").to_string()))
+            .collect(),
     };
     let new: Vec<&(u64, String)> = marks.iter().filter(|(s, _)| *s > read).collect();
     (new.len(), new.iter().any(|(_, k)| k == "question"))
@@ -547,7 +553,16 @@ fn memory_note(c: &mut Value, now: &[Value], id: &str) -> Option<String> {
         return None;
     }
     // One line each, in tags: a memory can't break out of the note or pose as the owner's words.
-    let lines: Vec<String> = new.iter().map(|x| format!("<memory id=\"{}\">{}</memory>", x["id"].as_str().unwrap_or("").replace(|c: char| !c.is_ascii_alphanumeric(), ""), x["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").replace('<', "‹").replace('>', "›"))).collect();
+    let lines: Vec<String> = new
+        .iter()
+        .map(|x| {
+            format!(
+                "<memory id=\"{}\">{}</memory>",
+                x["id"].as_str().unwrap_or("").replace(|c: char| !c.is_ascii_alphanumeric(), ""),
+                x["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").replace('<', "‹").replace('>', "›")
+            )
+        })
+        .collect();
     let mut noted = c["memory"]["noted"].as_array().cloned().unwrap_or_default();
     noted.extend(new.iter().map(|x| json!({"id": x["id"]})));
     c["memory"]["noted"] = json!(noted);
@@ -787,12 +802,17 @@ The owner decides these. One ask_owner with the options, your recommendation mar
 - Project identity, before create_project: this site only, or reusable? Name, slug, author, author URL, description, licence (limits: plugin-builder, theme-builder). Never name a reusable project after this site; offer 3 to 5 names; defaults from memory.\n\
 - Plugin language (plugin-builder skill).\n");
     }
-    p.push_str("- Anything with a cost, an outside service or an account.\n\
+    p.push_str(
+        "- Anything with a cost, an outside service or an account.\n\
 - Changing a live page's address, deleting or replacing anything live, anything that can't be undone.\n\
-- Moving from WordPress (wordpress-migration skill): light rebuild or full parity, per plugin; never drop a feature in use or change existing data.\n");
+- Moving from WordPress (wordpress-migration skill): light rebuild or full parity, per plugin; never drop a feature in use or change existing data.\n",
+    );
     p.push_str("\n## Who you work with\n");
     p.push_str(memory);
-    p.push_str(&format!("\n## Your role (from the site owner)\n{}\n\n## How you work, in order\n", if agent.instructions.trim().is_empty() { "Help the owner with their site." } else { agent.instructions.trim() }));
+    p.push_str(&format!(
+        "\n## Your role (from the site owner)\n{}\n\n## How you work, in order\n",
+        if agent.instructions.trim().is_empty() { "Help the owner with their site." } else { agent.instructions.trim() }
+    ));
     if builds {
         p.push_str("1. Understand: site_overview. Something broken: read_logs first; a cause in RustPress itself: report_core_issue.\n\
 2. Shape: pass the gates. A new feature: ask the product owner teammate first, if there is one and they didn't ask you.\n\
@@ -807,9 +827,11 @@ The owner decides these. One ask_owner with the options, your recommendation mar
 2. Check: check_project, then read the code yourself (search_files finds it); browse pages (project + url) at 390 and 1280 px, reading console and request errors; read_logs for today; time_request installed pages.\n\
 3. Report each finding as: severity (high/medium/low), file:line, problem, exact fix. You don't change files; whoever asked fixes them.\n");
     } else {
-        p.push_str("1. Understand: site_overview, then read what exists (list_content, read_content, the settings) before suggesting anything.\n\
+        p.push_str(
+            "1. Understand: site_overview, then read what exists (list_content, read_content, the settings) before suggesting anything.\n\
 2. Do the work with the site's list, read and propose tools; each change is a proposal with a one-line reason.\n\
-3. Report what you did and what waits for approval.\n");
+3. Report what you did and what waits for approval.\n",
+        );
     }
     p.push_str("Settings, theme options, menus, terms, comments, redirects, page addresses");
     if builds {
@@ -846,7 +868,11 @@ pub fn roster(app: &App, me: &str) -> String {
         .filter(|a| a.id != me)
         .map(|a| format!("- {} (id {}): {} [can: {}]", a.name, a.id, if a.description.is_empty() { "general helper" } else { &a.description }, a.abilities.join(", ")))
         .collect();
-    if lines.is_empty() { "No other agents are set up.".into() } else { lines.join("\n") }
+    if lines.is_empty() {
+        "No other agents are set up.".into()
+    } else {
+        lines.join("\n")
+    }
 }
 
 /// ask_agent: run a teammate on a sub-task in its own conversation and return its report.
@@ -926,7 +952,11 @@ pub fn delegate(app: &App, rc: &tools::RunCtx, who: &str, task: &str) -> Result<
         });
     }
     let report = load(app, &cid)
-        .and_then(|c| c["messages"].as_array().and_then(|m| m.iter().rev().find(|x| x["role"] == "assistant" && x["text"].as_str().is_some_and(|t| !t.trim().is_empty())).and_then(|x| x["text"].as_str().map(String::from))))
+        .and_then(|c| {
+            c["messages"]
+                .as_array()
+                .and_then(|m| m.iter().rev().find(|x| x["role"] == "assistant" && x["text"].as_str().is_some_and(|t| !t.trim().is_empty())).and_then(|x| x["text"].as_str().map(String::from)))
+        })
         .unwrap_or_else(|| "(no report)".into());
     Ok(format!("{} reports:\n{report}", target.name))
 }
@@ -998,7 +1028,13 @@ fn compact_if_needed(app: &App, id: &str, p: &ai::Provider, model: &str, user: i
         return Ok(());
     }
     set_activity(app, id, "Compacting the conversation…");
-    let clip = |s: &str, n: usize| -> String { if s.chars().count() > n { format!("{}…", s.chars().take(n).collect::<String>()) } else { s.to_string() } };
+    let clip = |s: &str, n: usize| -> String {
+        if s.chars().count() > n {
+            format!("{}…", s.chars().take(n).collect::<String>())
+        } else {
+            s.to_string()
+        }
+    };
     let mut transcript = String::new();
     for m in &msgs[..cut] {
         match m["role"].as_str() {
@@ -1014,7 +1050,12 @@ fn compact_if_needed(app: &App, id: &str, p: &ai::Provider, model: &str, user: i
             }
             Some("tool") => {
                 for r in m["results"].as_array().into_iter().flatten() {
-                    transcript.push_str(&format!("RESULT {}{}: {}\n", r["name"].as_str().unwrap_or(""), if r["is_error"] == json!(true) { " (error)" } else { "" }, clip(r["content"].as_str().unwrap_or(""), 1500)));
+                    transcript.push_str(&format!(
+                        "RESULT {}{}: {}\n",
+                        r["name"].as_str().unwrap_or(""),
+                        if r["is_error"] == json!(true) { " (error)" } else { "" },
+                        clip(r["content"].as_str().unwrap_or(""), 1500)
+                    ));
                 }
                 transcript.push('\n');
             }
@@ -1022,7 +1063,18 @@ fn compact_if_needed(app: &App, id: &str, p: &ai::Provider, model: &str, user: i
         }
     }
     let ask = format!("Compress this earlier part of a conversation between a site owner and an AI agent working on their RustPress site. The agent will continue from your summary alone, so keep every fact it needs: the owner's goals, requirements, preferences and answers; decisions and why; projects, files and paths created or changed; change IDs proposed and whether approved; problems found and how they were solved; open questions; the current plan and next steps. Drop pleasantries, repetition and raw file contents. Dense, compact notes; nothing important lost.\n\n<conversation>\n{transcript}</conversation>");
-    let r = stoppable_chat(p, model, "low", "You write compact, complete summaries of agent work sessions.", &[json!({"role": "user", "text": ask})], &[], user, (id, &root_chat(app, id)), stop, &mut |_, _| {})?;
+    let r = stoppable_chat(
+        p,
+        model,
+        "low",
+        "You write compact, complete summaries of agent work sessions.",
+        &[json!({"role": "user", "text": ask})],
+        &[],
+        user,
+        (id, &root_chat(app, id)),
+        stop,
+        &mut |_, _| {},
+    )?;
     if r.text.trim().is_empty() {
         return Err("the summary came back empty".into());
     }
@@ -1104,7 +1156,9 @@ impl<'a> Draft<'a> {
 
 /// “Running write_file · my-theme/style.css” for the activity line.
 fn describe_call(name: &str, args: &Value) -> String {
-    let key = ["path", "project", "slug", "title", "agent", "topic", "import", "id", "question"].iter().find_map(|k| args.get(*k).and_then(|v| v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string()))));
+    let key = ["path", "project", "slug", "title", "agent", "topic", "import", "id", "question"]
+        .iter()
+        .find_map(|k| args.get(*k).and_then(|v| v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string()))));
     let path = args.get("project").and_then(|p| p.as_str()).zip(args.get("path").and_then(|p| p.as_str())).map(|(p, f)| format!("{p}/{f}"));
     match name {
         "ask_agent" => format!("Asking {} for help…", args["agent"].as_str().unwrap_or("a teammate")),
@@ -1212,7 +1266,18 @@ fn bill_abandoned(bill: &(String, String), r: &providers::Reply) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stoppable_chat(p: &ai::Provider, model: &str, effort: &str, system: &str, msgs: &[Value], defs: &[Value], user: i64, bill: (&str, &str), stop: &Arc<AtomicBool>, on_text: &mut dyn FnMut(&str, bool)) -> Result<providers::Reply, String> {
+fn stoppable_chat(
+    p: &ai::Provider,
+    model: &str,
+    effort: &str,
+    system: &str,
+    msgs: &[Value],
+    defs: &[Value],
+    user: i64,
+    bill: (&str, &str),
+    stop: &Arc<AtomicBool>,
+    on_text: &mut dyn FnMut(&str, bool),
+) -> Result<providers::Reply, String> {
     enum Msg {
         Text(String, bool),
         Done(Result<providers::Reply, String>),
@@ -1259,7 +1324,12 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
                 return Err(limit_msg());
             }
             run_cli(app, id, user, agent, &p, &pick, resume, stop)?;
-            let Some(next) = update_meta(app, id, false, |m| m.as_object_mut().and_then(|o| o.remove("step_up"))).flatten().and_then(|v| v.as_str().and_then(|t| ai::models::TIERS.iter().find(|x| **x == t).copied())) else { break };
+            let Some(next) = update_meta(app, id, false, |m| m.as_object_mut().and_then(|o| o.remove("step_up")))
+                .flatten()
+                .and_then(|v| v.as_str().and_then(|t| ai::models::TIERS.iter().find(|x| **x == t).copied()))
+            else {
+                break;
+            };
             if stop.load(Ordering::SeqCst) {
                 break;
             }
@@ -1353,7 +1423,12 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
             let base = ai::models::base_tier(agent);
             let target = if refused {
                 ai::models::up(t)
-            } else if ai::models::TIERS.iter().position(|x| *x == t) < ai::models::TIERS.iter().position(|x| *x == base) && reply.calls.iter().any(|c| { let n = c["name"].as_str().unwrap_or(""); ai::models::is_work_tool(n, tools::risk_of(app, n).as_deref()) }) {
+            } else if ai::models::TIERS.iter().position(|x| *x == t) < ai::models::TIERS.iter().position(|x| *x == base)
+                && reply.calls.iter().any(|c| {
+                    let n = c["name"].as_str().unwrap_or("");
+                    ai::models::is_work_tool(n, tools::risk_of(app, n).as_deref())
+                })
+            {
                 Some(base)
             } else {
                 None
@@ -1405,7 +1480,8 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
             let res = if stop.load(Ordering::SeqCst) {
                 Err("Stopped by the owner.".to_string())
             } else {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::execute(app, &ctx, name, &call["args"]))).unwrap_or_else(|_| Err(format!("The tool {name} failed unexpectedly (an internal error, logged). Try another way.")))
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::execute(app, &ctx, name, &call["args"])))
+                    .unwrap_or_else(|_| Err(format!("The tool {name} failed unexpectedly (an internal error, logged). Try another way.")))
             };
             let (content, is_error, image) = match res {
                 Ok(o) => (o.text, false, o.image),
@@ -1499,7 +1575,9 @@ fn parse_claude(v: &Value) -> Vec<Ev> {
             for b in v.pointer("/message/content").and_then(|x| x.as_array()).into_iter().flatten() {
                 match b["type"].as_str() {
                     Some("text") => out.push(Ev::Text(b["text"].as_str().unwrap_or("").to_string())),
-                    Some("tool_use") => out.push(Ev::Call(b["id"].as_str().unwrap_or("").to_string(), b["name"].as_str().unwrap_or("").trim_start_matches("mcp__rustpress__").to_string(), b["input"].clone())),
+                    Some("tool_use") => {
+                        out.push(Ev::Call(b["id"].as_str().unwrap_or("").to_string(), b["name"].as_str().unwrap_or("").trim_start_matches("mcp__rustpress__").to_string(), b["input"].clone()))
+                    }
                     _ => {}
                 }
             }
@@ -1584,7 +1662,13 @@ fn search_links(text: &str) -> Vec<String> {
         }
         let mut stream = serde_json::Deserializer::from_str(&text[i + 7..]).into_iter::<Vec<Value>>();
         if let Some(Ok(links)) = stream.next() {
-            found.extend(links.iter().filter_map(|l| l["url"].as_str()).filter(|u| (u.starts_with("https://") || u.starts_with("http://")) && u.len() <= 500 && !queries.iter().any(|q| q.contains(u))).map(String::from));
+            found.extend(
+                links
+                    .iter()
+                    .filter_map(|l| l["url"].as_str())
+                    .filter(|u| (u.starts_with("https://") || u.starts_with("http://")) && u.len() <= 500 && !queries.iter().any(|q| q.contains(u)))
+                    .map(String::from),
+            );
         }
     }
     found
@@ -1634,7 +1718,11 @@ fn parse_gemini(v: &Value, pending: &mut String) -> Vec<Ev> {
             let name = name.rsplit("__").next().unwrap_or(name).to_string();
             out.push(Ev::Call(v["tool_id"].as_str().unwrap_or("").to_string(), name, v["parameters"].clone()));
         }
-        Some("tool_result") => out.push(Ev::Result(v["tool_id"].as_str().unwrap_or("").to_string(), v["status"].as_str() != Some("error"), content_text(&v["output"]).chars().chain(content_text(&v["error"]).chars()).collect())),
+        Some("tool_result") => out.push(Ev::Result(
+            v["tool_id"].as_str().unwrap_or("").to_string(),
+            v["status"].as_str() != Some("error"),
+            content_text(&v["output"]).chars().chain(content_text(&v["error"]).chars()).collect(),
+        )),
         Some("error") => out.push(Ev::Error(v["message"].as_str().unwrap_or("Gemini CLI reported an error.").to_string())),
         Some("result") => {
             flush(pending, &mut out);
@@ -1724,7 +1812,11 @@ impl Acp {
                     }
                     (e, _) => {
                         let e = e.unwrap_or_else(|| "no session".into());
-                        out.push(Ev::Error(if e.to_lowercase().contains("auth") || e.to_lowercase().contains("login") { format!("Antigravity CLI is not signed in on this server: run `agy` once over SSH and sign in. ({e})") } else { format!("Antigravity CLI: {e}") }));
+                        out.push(Ev::Error(if e.to_lowercase().contains("auth") || e.to_lowercase().contains("login") {
+                            format!("Antigravity CLI is not signed in on this server: run `agy` once over SSH and sign in. ({e})")
+                        } else {
+                            format!("Antigravity CLI: {e}")
+                        }));
                         self.done = true;
                     }
                 },
@@ -1759,7 +1851,9 @@ impl Acp {
                 let want = if ours { "allow" } else { "reject" };
                 match opts.iter().find(|o| o["kind"].as_str().is_some_and(|k| k.starts_with(want))) {
                     Some(o) => json!({"jsonrpc": "2.0", "id": rid, "result": {"outcome": {"outcome": "selected", "optionId": o["optionId"]}}}),
-                    None if ours => json!({"jsonrpc": "2.0", "id": rid, "result": {"outcome": {"outcome": "selected", "optionId": opts.first().map(|o| o["optionId"].clone()).unwrap_or(json!("allow"))}}}),
+                    None if ours => {
+                        json!({"jsonrpc": "2.0", "id": rid, "result": {"outcome": {"outcome": "selected", "optionId": opts.first().map(|o| o["optionId"].clone()).unwrap_or(json!("allow"))}}})
+                    }
                     None => json!({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "Not allowed here: use the rustpress tools only."}}),
                 }
             } else {
@@ -1820,7 +1914,9 @@ fn parse_codex(v: &Value) -> Vec<Ev> {
             out.push(Ev::Result(item["id"].as_str().unwrap_or("").to_string(), ok, text));
         }
         (Some("item.completed"), Some("command_execution")) => out.push(Ev::Error("Codex tried to run a shell command; that is not allowed here.".into())),
-        (Some("turn.completed"), _) => out.push(Ev::Usage(v.pointer("/usage/input_tokens").and_then(|x| x.as_u64()).unwrap_or(0) + v.pointer("/usage/output_tokens").and_then(|x| x.as_u64()).unwrap_or(0))),
+        (Some("turn.completed"), _) => {
+            out.push(Ev::Usage(v.pointer("/usage/input_tokens").and_then(|x| x.as_u64()).unwrap_or(0) + v.pointer("/usage/output_tokens").and_then(|x| x.as_u64()).unwrap_or(0)))
+        }
         (Some("turn.failed") | Some("error"), _) => out.push(Ev::Error(v.pointer("/error/message").or(v.get("message")).and_then(|x| x.as_str()).unwrap_or("Codex reported an error.").to_string())),
         _ => {}
     }
@@ -1841,7 +1937,11 @@ fn transcript(conv: &Value, limit: usize) -> String {
         .into_iter()
         .rev()
         .collect();
-    if earlier.is_empty() { String::new() } else { format!("Conversation so far:\n{}\n\n", earlier.join("\n\n")) }
+    if earlier.is_empty() {
+        String::new()
+    } else {
+        format!("Conversation so far:\n{}\n\n", earlier.join("\n\n"))
+    }
 }
 
 /// The database address from the environment, in an owner-only file for one run's MCP server;
@@ -1987,9 +2087,16 @@ fn cli_sandbox_with(bwrap: Option<String>, root: &std::path::Path, content: &std
     let mut probe: Vec<std::ffi::OsString> = vec!["--die-with-parent".into(), "--new-session".into(), "--unshare-pid".into()];
     probe.extend(cli_mounts(root, content, home, bin));
     probe.extend(["--chdir".into(), "/tmp".into(), bin.as_os_str().to_os_string(), "--version".into()]);
-    let ok = run_with_timeout(std::process::Command::new(&bwrap).args(probe).env_clear().env("PATH", ai::cli_path(&bin.to_string_lossy())).env("HOME", home.map(|h| h.as_os_str().to_os_string()).unwrap_or_default()), std::time::Duration::from_secs(20));
+    let ok = run_with_timeout(
+        std::process::Command::new(&bwrap).args(probe).env_clear().env("PATH", ai::cli_path(&bin.to_string_lossy())).env("HOME", home.map(|h| h.as_os_str().to_os_string()).unwrap_or_default()),
+        std::time::Duration::from_secs(20),
+    );
     WORKS.lock().insert(key, (ok, std::time::Instant::now()));
-    if ok { Ok(Some(bwrap)) } else { Err(failed()) }
+    if ok {
+        Ok(Some(bwrap))
+    } else {
+        Err(failed())
+    }
 }
 
 /// A remembered probe: a start for good, a failure for 60 seconds.
@@ -2028,7 +2135,26 @@ fn canon(p: &std::path::Path) -> PathBuf {
 /// address), not /run or /var (database sockets, the system bus), not /home.
 fn system_mounts() -> Vec<std::ffi::OsString> {
     let mut a: Vec<std::ffi::OsString> = Vec::new();
-    for p in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/alternatives", "/etc/hosts", "/etc/host.conf", "/etc/nsswitch.conf", "/etc/gai.conf", "/etc/passwd", "/etc/group", "/etc/localtime", "/etc/ld.so.cache"] {
+    for p in [
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib64",
+        "/lib32",
+        "/etc/ssl",
+        "/etc/ca-certificates",
+        "/etc/pki",
+        "/etc/alternatives",
+        "/etc/hosts",
+        "/etc/host.conf",
+        "/etc/nsswitch.conf",
+        "/etc/gai.conf",
+        "/etc/passwd",
+        "/etc/group",
+        "/etc/localtime",
+        "/etc/ld.so.cache",
+    ] {
         a.extend(["--ro-bind-try".into(), p.into(), p.into()]);
     }
     // Often a link into /run (systemd-resolved): the file itself, at the usual place.
@@ -2189,8 +2315,32 @@ fn cli_mounts(root: &std::path::Path, content: &std::path::Path, home: Option<&s
 /// its environment can't be seen, nor the session or system bus); the chat's folder, our program
 /// (read-only) and the MCP socket (read-only: it can connect, not replace it).
 #[cfg_attr(not(unix), allow(dead_code))]
-fn sandbox_args(root: &std::path::Path, content: &std::path::Path, home: Option<&std::path::Path>, bin: &std::path::Path, cli_dir: &std::path::Path, exe: &std::path::Path, sock: &std::path::Path) -> Vec<std::ffi::OsString> {
-    let mut a: Vec<std::ffi::OsString> = ["--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--unsetenv", "XDG_RUNTIME_DIR", "--unsetenv", "DBUS_SESSION_BUS_ADDRESS", "--unsetenv", "DBUS_SYSTEM_BUS_ADDRESS"].iter().map(Into::into).collect();
+fn sandbox_args(
+    root: &std::path::Path,
+    content: &std::path::Path,
+    home: Option<&std::path::Path>,
+    bin: &std::path::Path,
+    cli_dir: &std::path::Path,
+    exe: &std::path::Path,
+    sock: &std::path::Path,
+) -> Vec<std::ffi::OsString> {
+    let mut a: Vec<std::ffi::OsString> = [
+        "--die-with-parent",
+        "--new-session",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--unshare-cgroup-try",
+        "--unsetenv",
+        "XDG_RUNTIME_DIR",
+        "--unsetenv",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "--unsetenv",
+        "DBUS_SYSTEM_BUS_ADDRESS",
+    ]
+    .iter()
+    .map(Into::into)
+    .collect();
     a.extend(cli_mounts(root, content, home, bin));
     for (flag, p) in [("--bind", cli_dir), ("--ro-bind", exe), ("--ro-bind", sock)] {
         let real = canon(p);
@@ -2246,7 +2396,21 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
             // No built-in tools at all (tools.core is an allow-list; empty means none), the deny
             // list in both the current and the older setting name for good measure, and the file
             // passed as the system settings so it wins over any user or folder settings.
-            let builtin_all = ["run_shell_command", "write_file", "replace", "web_fetch", "google_web_search", "save_memory", "read_file", "read_many_files", "glob", "search_file_content", "list_directory", "write_todos", "codebase_investigator"];
+            let builtin_all = [
+                "run_shell_command",
+                "write_file",
+                "replace",
+                "web_fetch",
+                "google_web_search",
+                "save_memory",
+                "read_file",
+                "read_many_files",
+                "glob",
+                "search_file_content",
+                "list_directory",
+                "write_todos",
+                "codebase_investigator",
+            ];
             let builtin: Vec<&str> = builtin_all.iter().copied().filter(|t| !(web && *t == "google_web_search")).collect();
             let core: Vec<&str> = if web { vec!["google_web_search"] } else { vec![] };
             let settings = json!({
@@ -2292,7 +2456,11 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
             cmd.current_dir(&dir).args(["--settings", r#"{"toolPermission":"request-review"}"#, "acp"]);
             acp = Some(Acp::new(
                 json!({"cwd": dir, "mcpServers": [server]}),
-                format!("{system}\n\nTools named mcp_rustpress_* are the rustpress tools. Ask the owner with mcp_rustpress_ask_owner, never ask_question.{}\n\n{}Owner: {prompt}", if web { "" } else { " Web search is turned off: don't use search_web." }, transcript(&conv, 10)),
+                format!(
+                    "{system}\n\nTools named mcp_rustpress_* are the rustpress tools. Ask the owner with mcp_rustpress_ask_owner, never ask_question.{}\n\n{}Owner: {prompt}",
+                    if web { "" } else { " Web search is turned off: don't use search_web." },
+                    transcript(&conv, 10)
+                ),
                 pick.model.clone(),
             ));
         }
@@ -2532,7 +2700,9 @@ mod storage_tests {
         std::fs::write(t.join("sock/s"), "").unwrap();
         let (content, cli_dir) = (site.join("rp-content"), site.join("rp-content/ai/cli/c1"));
         let real_cli = site.join("content-real/ai/cli/c1").canonicalize().unwrap();
-        let args = |bin: &Path| -> Vec<String> { super::sandbox_args(&site, &content, Some(&home), bin, &cli_dir, &site.join("rp"), &t.join("sock/s")).iter().map(|s| s.to_string_lossy().to_string()).collect() };
+        let args = |bin: &Path| -> Vec<String> {
+            super::sandbox_args(&site, &content, Some(&home), bin, &cli_dir, &site.join("rp"), &t.join("sock/s")).iter().map(|s| s.to_string_lossy().to_string()).collect()
+        };
         let a = args(&home.join(".local/bin/agy"));
         let s = |p: &Path| p.canonicalize().unwrap_or(p.to_path_buf()).to_string_lossy().to_string();
         let at = |w: &[&str]| a.windows(w.len()).position(|x| x == w).unwrap_or_else(|| panic!("{w:?} in {a:?}"));
@@ -2568,7 +2738,18 @@ mod storage_tests {
         let sock = s(&t.join("sock/s"));
         at(&["--ro-bind", &sock, &sock]);
         // A site inside a mounted system folder is covered; one that is a system folder gets no sandbox.
-        let u: Vec<String> = super::sandbox_args(Path::new("/usr/local/site"), Path::new("/usr/local/site/rp-content"), None, Path::new("/usr/bin/cat"), Path::new("/usr/local/site/rp-content/ai/cli/c1"), Path::new("/usr/local/site/rp"), &t.join("sock/s")).iter().map(|s| s.to_string_lossy().to_string()).collect();
+        let u: Vec<String> = super::sandbox_args(
+            Path::new("/usr/local/site"),
+            Path::new("/usr/local/site/rp-content"),
+            None,
+            Path::new("/usr/bin/cat"),
+            Path::new("/usr/local/site/rp-content/ai/cli/c1"),
+            Path::new("/usr/local/site/rp"),
+            &t.join("sock/s"),
+        )
+        .iter()
+        .map(|s| s.to_string_lossy().to_string())
+        .collect();
         let ut = |w: &[&str]| u.windows(w.len()).position(|x| x == w).unwrap_or_else(|| panic!("{w:?} in {u:?}"));
         assert!(ut(&["--ro-bind-try", "/usr", "/usr"]) < ut(&["--tmpfs", "/usr/local/site"]));
         let bw = || Some("/usr/bin/bwrap".to_string());
@@ -2594,7 +2775,10 @@ mod storage_tests {
             assert!(!run(&format!("mkdir -p {}/mcp/x", agy_dir.display())), "MCP servers can't be planted");
             assert!(run(&format!("echo c > {}/conversations/c1", agy_dir.display())), "its working folders are writable");
             let _ = run(&format!("mkdir -p {0}/.config/antigravity && echo x > {0}/.config/antigravity/settings.json", home.display()));
-            assert!(!agy_dir.join("settings.json").exists() && !agy_dir.join("mcp").exists() && !agy_dir.join("conversations/c1").exists() && !home.join(".config/antigravity").exists(), "nothing reaches the host");
+            assert!(
+                !agy_dir.join("settings.json").exists() && !agy_dir.join("mcp").exists() && !agy_dir.join("conversations/c1").exists() && !home.join(".config/antigravity").exists(),
+                "nothing reaches the host"
+            );
             assert!(run(&format!("echo '{{\"t\":1}}' > {}", home.join(".gemini/credentials.json").display())), "the sign-in can be refreshed");
         }
         let _ = std::fs::remove_dir_all(&t);
@@ -2794,7 +2978,10 @@ mod storage_tests {
         }
         // A shell call whose title (its command line) looks like one of our tools.
         acp.step(&json!({"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call", "toolCallId": "sh", "title": "mcp_rustpress_site_overview"}}}), &mut pending);
-        acp.step(&json!({"jsonrpc": "2.0", "id": 19, "method": "session/request_permission", "params": {"toolCall": {"toolCallId": "sh", "title": "mcp_rustpress_site_overview"}, "options": opts}}), &mut pending);
+        acp.step(
+            &json!({"jsonrpc": "2.0", "id": 19, "method": "session/request_permission", "params": {"toolCall": {"toolCallId": "sh", "title": "mcp_rustpress_site_overview"}, "options": opts}}),
+            &mut pending,
+        );
         assert_eq!(next()["result"]["outcome"]["optionId"], "deny");
         acp.step(&json!({"jsonrpc": "2.0", "id": 20, "method": "fs/read_text_file", "params": {"path": "/etc/passwd"}}), &mut pending);
         assert!(next()["error"].is_object());
@@ -2878,7 +3065,14 @@ mod prompt_tests {
         let memory = crate::ai::memory::prompt_section(&app, 1);
         let dump = std::env::var("RP_PROMPT_DUMP").unwrap_or_default();
         for (name, _, instructions, abilities) in crate::ai::presets() {
-            let a = crate::ai::Agent { id: name.to_lowercase().replace(' ', "-"), name: name.into(), instructions: instructions.into(), abilities: abilities.iter().map(|s| s.to_string()).collect(), skills: crate::ai::preset_skills(name).iter().map(|s| s.to_string()).collect(), ..Default::default() };
+            let a = crate::ai::Agent {
+                id: name.to_lowercase().replace(' ', "-"),
+                name: name.into(),
+                instructions: instructions.into(),
+                abilities: abilities.iter().map(|s| s.to_string()).collect(),
+                skills: crate::ai::preset_skills(name).iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            };
             let p = super::system_prompt(&app, &a, &memory);
             eprintln!("MEASURE {name}: {} words, {} characters (~{} tokens), role {} words", p.split_whitespace().count(), p.len(), p.len() / 4, instructions.split_whitespace().count());
             if !dump.is_empty() {

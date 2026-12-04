@@ -136,12 +136,22 @@ pub fn clean_orphans(app: &App, dry: bool) -> Report {
     count_or_delete(app, dry, "{commentmeta}", "comment_id NOT IN (SELECT comment_ID FROM {comments})", "metadata row(s) of deleted comments", &mut r);
     count_or_delete(app, dry, "{termmeta}", "term_id NOT IN (SELECT term_id FROM {terms})", "metadata row(s) of deleted terms", &mut r);
     count_or_delete(app, dry, "{usermeta}", "user_id NOT IN (SELECT ID FROM {users})", "metadata row(s) of deleted users", &mut r);
-    count_or_delete(app, dry, "{term_relationships}", "term_taxonomy_id NOT IN (SELECT term_taxonomy_id FROM {term_taxonomy}) OR (object_id NOT IN (SELECT ID FROM {posts}) AND object_id NOT IN (SELECT link_id FROM {links}))", "category/tag link(s) to deleted items", &mut r);
+    count_or_delete(
+        app,
+        dry,
+        "{term_relationships}",
+        "term_taxonomy_id NOT IN (SELECT term_taxonomy_id FROM {term_taxonomy}) OR (object_id NOT IN (SELECT ID FROM {posts}) AND object_id NOT IN (SELECT link_id FROM {links}))",
+        "category/tag link(s) to deleted items",
+        &mut r,
+    );
     // Transients whose time is up (compared here: the column is text).
     let now = chrono::Utc::now().timestamp();
     let expired: Vec<String> = app
         .db
-        .rows("SELECT option_name, option_value FROM {options} WHERE option_name LIKE ?1 ESCAPE '!' OR option_name LIKE ?2 ESCAPE '!'", &crate::db::params![format!("{}%", like_escape("_transient_timeout_")), format!("{}%", like_escape("_site_transient_timeout_"))])
+        .rows(
+            "SELECT option_name, option_value FROM {options} WHERE option_name LIKE ?1 ESCAPE '!' OR option_name LIKE ?2 ESCAPE '!'",
+            &crate::db::params![format!("{}%", like_escape("_transient_timeout_")), format!("{}%", like_escape("_site_transient_timeout_"))],
+        )
         .iter()
         .filter(|row| row.str(1).trim().parse::<i64>().is_ok_and(|t| t < now))
         .map(|row| row.str(0))
@@ -701,7 +711,11 @@ impl PluginData {
         if self.files > 0 {
             p.push(format!("{} of files", crate::util::size_format(self.files)));
         }
-        if p.is_empty() { "no data".into() } else { p.join(", ") }
+        if p.is_empty() {
+            "no data".into()
+        } else {
+            p.join(", ")
+        }
     }
 }
 
@@ -718,7 +732,13 @@ pub fn plugin_data(app: &App, slug: &str) -> PluginData {
     let pat = format!("%{}%", like_escape(&slug.replace('-', "_")));
     let pat2 = format!("%{}%", like_escape(slug));
     let like = "(option_name LIKE ?1 ESCAPE '!' OR option_name LIKE ?2 ESCAPE '!')";
-    d.options = app.db.rows(&format!("SELECT option_name FROM {{options}} WHERE {like}"), &crate::db::params![pat, pat2]).iter().map(|r| r.str(0)).filter(|n| own_option(slug, n.trim_start_matches('_'))).collect();
+    d.options = app
+        .db
+        .rows(&format!("SELECT option_name FROM {{options}} WHERE {like}"), &crate::db::params![pat, pat2])
+        .iter()
+        .map(|r| r.str(0))
+        .filter(|n| own_option(slug, n.trim_start_matches('_')))
+        .collect();
     let reg = app.opt_json(REGISTRY);
     for (short, e) in reg.as_object().into_iter().flatten() {
         if e["slug"] == slug && app.db.table_exists(short) {

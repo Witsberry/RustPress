@@ -248,10 +248,26 @@ fn identity(app: &App, post_types: &[(String, i64)], taxonomies: &[(String, i64)
     let mut roles: BTreeMap<String, i64> = BTreeMap::new();
     for r in app.db.rows("SELECT meta_value, COUNT(*) FROM {usermeta} WHERE meta_key = ? GROUP BY meta_value", &params![users_key]).into_iter().take(500) {
         let caps = crate::util::maybe_unserialize(&r.str(0));
-        let role = caps.as_object().and_then(|m| m.iter().find(|(_, v)| v.as_bool().unwrap_or(false) || **v == json!(1) || **v == json!("1")).map(|(k, _)| k.clone())).unwrap_or_else(|| "(none)".into());
+        let role =
+            caps.as_object().and_then(|m| m.iter().find(|(_, v)| v.as_bool().unwrap_or(false) || **v == json!(1) || **v == json!("1")).map(|(k, _)| k.clone())).unwrap_or_else(|| "(none)".into());
         *roles.entry(role).or_default() += r.i64(1);
     }
-    let comments: Map<String, Value> = app.db.rows("SELECT comment_approved, COUNT(*) FROM {comments} GROUP BY comment_approved", &[]).into_iter().take(20).map(|r| (match r.str(0).as_str() { "1" => "approved".to_string(), "0" => "pending".into(), other => other.to_string() }, json!(r.i64(1)))).collect();
+    let comments: Map<String, Value> = app
+        .db
+        .rows("SELECT comment_approved, COUNT(*) FROM {comments} GROUP BY comment_approved", &[])
+        .into_iter()
+        .take(20)
+        .map(|r| {
+            (
+                match r.str(0).as_str() {
+                    "1" => "approved".to_string(),
+                    "0" => "pending".into(),
+                    other => other.to_string(),
+                },
+                json!(r.i64(1)),
+            )
+        })
+        .collect();
     let menus: Vec<Value> = app
         .db
         .rows("SELECT t.term_id, t.name, tt.count FROM {terms} t JOIN {term_taxonomy} tt ON tt.term_id = t.term_id WHERE tt.taxonomy = 'nav_menu' ORDER BY t.name", &[])
@@ -310,7 +326,13 @@ fn secret_url(s: &str) -> bool {
     }
     let Ok(u) = url::Url::parse(s.trim()) else { return false };
     let host = u.host_str().unwrap_or("");
-    host.starts_with("hooks.") || host.contains("webhook") || l.contains("/webhook") || l.contains("/hooks/") || u.username() != "" || u.password().is_some() || u.query_pairs().any(|(k, _)| crate::ai::site_tools::secretish(&k, ""))
+    host.starts_with("hooks.")
+        || host.contains("webhook")
+        || l.contains("/webhook")
+        || l.contains("/hooks/")
+        || u.username() != ""
+        || u.password().is_some()
+        || u.query_pairs().any(|(k, _)| crate::ai::site_tools::secretish(&k, ""))
 }
 
 /// `v` with every secret replaced by HIDDEN: values under keys named like secrets (api_key,
@@ -340,13 +362,59 @@ pub fn redact(v: &Value) -> Value {
 /// (payment gateways, mail senders, newsletter and backup services): never shown, only that a
 /// value is set. Exact names, or a prefix ending in `_` or `-`.
 pub const DENY: &[&str] = &[
-    "woocommerce_stripe_settings", "woocommerce_stripe_", "woocommerce_ppcp-", "woocommerce_paypal_", "woocommerce-ppcp-", "woocommerce_square_", "woocommerce_braintree_", "woocommerce_authorize_", "woocommerce_mollie_", "woocommerce_razorpay_", "woocommerce_klarna_",
-    "wc_stripe_", "wcpay_", "edd_settings", "give_settings", "pmpro_stripe_", "mepr_options",
-    "wp_mail_smtp", "wp_mail_smtp_", "postman_options", "fluentmail-settings", "swpsmtp_options", "mailster_options", "newsletter_main",
-    "mc4wp", "mc4wp_", "mailchimp_", "yikes_", "sendinblue_", "klaviyo_", "convertkit_",
-    "updraft_", "backwpup_", "ai1wm_", "duplicator_",
-    "googlesitekit_credentials", "googlesitekit_", "rank_math_google_", "sbi_", "sb_instagram_settings", "cff_", "ctf_",
-    "jetpack_private_options", "wordpress_api_key", "akismet_", "auth_key", "secure_auth_key", "logged_in_key", "nonce_key", "auth_salt", "secure_auth_salt", "logged_in_salt", "nonce_salt",
+    "woocommerce_stripe_settings",
+    "woocommerce_stripe_",
+    "woocommerce_ppcp-",
+    "woocommerce_paypal_",
+    "woocommerce-ppcp-",
+    "woocommerce_square_",
+    "woocommerce_braintree_",
+    "woocommerce_authorize_",
+    "woocommerce_mollie_",
+    "woocommerce_razorpay_",
+    "woocommerce_klarna_",
+    "wc_stripe_",
+    "wcpay_",
+    "edd_settings",
+    "give_settings",
+    "pmpro_stripe_",
+    "mepr_options",
+    "wp_mail_smtp",
+    "wp_mail_smtp_",
+    "postman_options",
+    "fluentmail-settings",
+    "swpsmtp_options",
+    "mailster_options",
+    "newsletter_main",
+    "mc4wp",
+    "mc4wp_",
+    "mailchimp_",
+    "yikes_",
+    "sendinblue_",
+    "klaviyo_",
+    "convertkit_",
+    "updraft_",
+    "backwpup_",
+    "ai1wm_",
+    "duplicator_",
+    "googlesitekit_credentials",
+    "googlesitekit_",
+    "rank_math_google_",
+    "sbi_",
+    "sb_instagram_settings",
+    "cff_",
+    "ctf_",
+    "jetpack_private_options",
+    "wordpress_api_key",
+    "akismet_",
+    "auth_key",
+    "secure_auth_key",
+    "logged_in_key",
+    "nonce_key",
+    "auth_salt",
+    "secure_auth_salt",
+    "logged_in_salt",
+    "nonce_salt",
 ];
 
 /// Whether the whole option `name` is kept from agents.
@@ -420,7 +488,13 @@ pub(crate) fn compact(v: &Value, max: usize) -> Value {
 fn themes(app: &App, post_types: &[(String, i64)], taxonomies: &[(String, i64)], scan: &Scan) -> Value {
     let stylesheet = app.opt("stylesheet");
     let template = app.opt("template");
-    let menus: BTreeMap<i64, String> = app.db.rows("SELECT t.term_id, t.name FROM {terms} t JOIN {term_taxonomy} tt ON tt.term_id = t.term_id WHERE tt.taxonomy = 'nav_menu'", &[]).into_iter().take(200).map(|r| (r.i64(0), r.str(1))).collect();
+    let menus: BTreeMap<i64, String> = app
+        .db
+        .rows("SELECT t.term_id, t.name FROM {terms} t JOIN {term_taxonomy} tt ON tt.term_id = t.term_id WHERE tt.taxonomy = 'nav_menu'", &[])
+        .into_iter()
+        .take(200)
+        .map(|r| (r.i64(0), r.str(1)))
+        .collect();
     let mut list = Vec::new();
     for t in crate::themes::list(app).into_iter().take(200) {
         if !crate::themes::is_wordpress_theme(&t.dir) {
@@ -451,7 +525,16 @@ fn themes(app: &App, post_types: &[(String, i64)], taxonomies: &[(String, i64)],
     }
     let found = list.iter().any(|t| t["active"] == true) || crate::themes::list(app).iter().any(|t| t.slug == stylesheet);
     let widgets = crate::util::maybe_unserialize(&app.opt("sidebars_widgets"));
-    let widgets: Map<String, Value> = widgets.as_object().map(|m| m.iter().filter(|(k, v)| *k != "wp_inactive_widgets" && *k != "array_version" && v.as_array().is_some_and(|a| !a.is_empty())).take(50).map(|(k, v)| (k.clone(), json!(v.as_array().map(|a| a.iter().take(50).cloned().collect::<Vec<_>>()).unwrap_or_default()))).collect()).unwrap_or_default();
+    let widgets: Map<String, Value> = widgets
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .filter(|(k, v)| *k != "wp_inactive_widgets" && *k != "array_version" && v.as_array().is_some_and(|a| !a.is_empty()))
+                .take(50)
+                .map(|(k, v)| (k.clone(), json!(v.as_array().map(|a| a.iter().take(50).cloned().collect::<Vec<_>>()).unwrap_or_default())))
+                .collect()
+        })
+        .unwrap_or_default();
     json!({
         "active": {"stylesheet": stylesheet, "template": template, "files_present": found, "wordpress": list.iter().any(|t| t["active"] == true)},
         "wordpress_themes": list,
@@ -535,8 +618,18 @@ fn table_rows(app: &App) -> Vec<(String, i64, bool)> {
     let prefix = &app.db.prefix;
     let raw: Vec<(String, Option<i64>)> = match app.db.dialect {
         crate::db::Dialect::Sqlite => app.db.rows("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", &[]).into_iter().map(|r| (r.str(0), None)).collect(),
-        crate::db::Dialect::Mysql => app.db.rows("SELECT table_name, table_rows FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY table_name", &[]).into_iter().map(|r| (r.str(0), Some(r.i64(1)))).collect(),
-        crate::db::Dialect::Postgres => app.db.rows("SELECT c.relname, c.reltuples::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind = 'r' ORDER BY c.relname", &[]).into_iter().map(|r| (r.str(0), Some(r.i64(1)))).collect(),
+        crate::db::Dialect::Mysql => app
+            .db
+            .rows("SELECT table_name, table_rows FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY table_name", &[])
+            .into_iter()
+            .map(|r| (r.str(0), Some(r.i64(1))))
+            .collect(),
+        crate::db::Dialect::Postgres => app
+            .db
+            .rows("SELECT c.relname, c.reltuples::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind = 'r' ORDER BY c.relname", &[])
+            .into_iter()
+            .map(|r| (r.str(0), Some(r.i64(1))))
+            .collect(),
     };
     raw.into_iter()
         .filter(|(n, _)| n.starts_with(prefix.as_str()))
@@ -672,7 +765,10 @@ fn plugins(app: &App, scan: &Scan, tables: &[(String, i64, String, bool)], post_
         let (option_count, option_sample): (i64, BTreeSet<String>) = if cond.is_empty() {
             (0, BTreeSet::new())
         } else {
-            (app.db.query_i64(&format!("SELECT COUNT(*) FROM {{options}} WHERE {cond}"), &vals), app.db.rows(&format!("SELECT option_name FROM {{options}} WHERE {cond} ORDER BY option_name LIMIT 15"), &vals).into_iter().map(|r| r.str(0)).collect())
+            (
+                app.db.query_i64(&format!("SELECT COUNT(*) FROM {{options}} WHERE {cond}"), &vals),
+                app.db.rows(&format!("SELECT option_name FROM {{options}} WHERE {cond} ORDER BY option_name LIMIT 15"), &vals).into_iter().map(|r| r.str(0)).collect(),
+            )
         };
         let table_patterns: Vec<String> = k.map(|k| k.tables.iter().map(|s| s.to_string()).collect()).unwrap_or_else(|| if slug.len() >= 3 { vec![format!("{under}_")] } else { Vec::new() });
         let prefix = &app.db.prefix;
@@ -683,10 +779,20 @@ fn plugins(app: &App, scan: &Scan, tables: &[(String, i64, String, bool)], post_
             .collect();
         let (src_sc, src_pt, src_tx) = found.get(&slug).map(|(p, _)| registered(p)).unwrap_or_default();
         let sc_patterns: Vec<&str> = k.map(|k| k.shortcodes.to_vec()).unwrap_or_default();
-        let my_sc: Vec<Value> = scan.shortcodes.iter().filter(|(tag, _)| src_sc.contains(*tag) || matches_any(tag, &sc_patterns)).take(100).map(|(tag, u)| json!({"tag": tag, "uses": u.uses, "posts": u.posts, "sample_posts": u.sample})).collect();
+        let my_sc: Vec<Value> = scan
+            .shortcodes
+            .iter()
+            .filter(|(tag, _)| src_sc.contains(*tag) || matches_any(tag, &sc_patterns))
+            .take(100)
+            .map(|(tag, u)| json!({"tag": tag, "uses": u.uses, "posts": u.posts, "sample_posts": u.sample}))
+            .collect();
         let pt_patterns: Vec<&str> = k.map(|k| k.post_types.to_vec()).unwrap_or_default();
         let my_pt: Vec<Value> = post_types.iter().filter(|(t, _)| src_pt.contains(t) || matches_any(t, &pt_patterns)).map(|(t, c)| json!({"name": t, "count": c})).collect();
-        let my_tx: Vec<Value> = taxonomies.iter().filter(|(t, _)| src_tx.contains(t) || (slug == "woocommerce" && (t.starts_with("product_") || t.starts_with("pa_")))).map(|(t, c)| json!({"name": t, "count": c})).collect();
+        let my_tx: Vec<Value> = taxonomies
+            .iter()
+            .filter(|(t, _)| src_tx.contains(t) || (slug == "woocommerce" && (t.starts_with("product_") || t.starts_with("pa_"))))
+            .map(|(t, c)| json!({"name": t, "count": c}))
+            .collect();
         let (name, version, description, present) = match found.get(&slug) {
             Some((_, m)) => (m.name.clone(), m.version.clone(), m.description.clone(), true),
             None => (k.map(|k| k.name.to_string()).unwrap_or_else(|| slug.clone()), String::new(), String::new(), false),
@@ -761,7 +867,10 @@ fn builder_pages(app: &App, join_cond: &str, content_cond: Option<(&str, i64)>) 
         Some((c, _)) => (String::new(), format!("SELECT p.ID, p.post_title, p.post_type, p.post_status FROM {{posts}} p WHERE {c} AND {filter} ORDER BY p.ID LIMIT {}", PAGE_LIST_CAP + 1)),
         None => (
             format!("SELECT COUNT(DISTINCT p.ID) FROM {{posts}} p JOIN {{postmeta}} m ON m.post_id = p.ID WHERE ({join_cond}) AND {filter}"),
-            format!("SELECT DISTINCT p.ID, p.post_title, p.post_type, p.post_status FROM {{posts}} p JOIN {{postmeta}} m ON m.post_id = p.ID WHERE ({join_cond}) AND {filter} ORDER BY p.ID LIMIT {}", PAGE_LIST_CAP + 1),
+            format!(
+                "SELECT DISTINCT p.ID, p.post_title, p.post_type, p.post_status FROM {{posts}} p JOIN {{postmeta}} m ON m.post_id = p.ID WHERE ({join_cond}) AND {filter} ORDER BY p.ID LIMIT {}",
+                PAGE_LIST_CAP + 1
+            ),
         ),
     };
     let rows = app.db.rows(&list_sql, &[]);
@@ -943,11 +1052,36 @@ fn shortcode_outline(content: &str) -> Vec<String> {
 /// sender only (an allowlist: users, passwords and API keys are never read).
 pub fn mail_settings(app: &App) -> Value {
     let pick = |v: &Value, fields: &[(&str, &str)]| -> Map<String, Value> {
-        fields.iter().filter_map(|(path, name)| v.pointer(path).filter(|x| !x.is_null() && *x != "").map(|x| (name.to_string(), match x { Value::String(s) => json!(s.chars().take(200).collect::<String>()), Value::Number(_) | Value::Bool(_) => x.clone(), _ => json!("(set)") }))).collect()
+        fields
+            .iter()
+            .filter_map(|(path, name)| {
+                v.pointer(path).filter(|x| !x.is_null() && *x != "").map(|x| {
+                    (
+                        name.to_string(),
+                        match x {
+                            Value::String(s) => json!(s.chars().take(200).collect::<String>()),
+                            Value::Number(_) | Value::Bool(_) => x.clone(),
+                            _ => json!("(set)"),
+                        },
+                    )
+                })
+            })
+            .collect()
     };
     let mut out = Map::new();
     let wms = crate::util::maybe_unserialize(&app.opt("wp_mail_smtp"));
-    let m = pick(&wms, &[("/mail/mailer", "mailer"), ("/mail/from_email", "from_email"), ("/mail/from_name", "from_name"), ("/smtp/host", "host"), ("/smtp/port", "port"), ("/smtp/encryption", "encryption"), ("/smtp/auth", "auth")]);
+    let m = pick(
+        &wms,
+        &[
+            ("/mail/mailer", "mailer"),
+            ("/mail/from_email", "from_email"),
+            ("/mail/from_name", "from_name"),
+            ("/smtp/host", "host"),
+            ("/smtp/port", "port"),
+            ("/smtp/encryption", "encryption"),
+            ("/smtp/auth", "auth"),
+        ],
+    );
     if !m.is_empty() {
         out.insert("WP Mail SMTP".into(), Value::Object(m));
     }
@@ -958,13 +1092,19 @@ pub fn mail_settings(app: &App) -> Value {
     }
     let fluent = crate::util::maybe_unserialize(&app.opt("fluentmail-settings"));
     for (i, (_, c)) in fluent["connections"].as_object().into_iter().flatten().take(5).enumerate() {
-        let m = pick(&c["provider_settings"], &[("/provider", "mailer"), ("/host", "host"), ("/port", "port"), ("/encryption", "encryption"), ("/sender_email", "from_email"), ("/sender_name", "from_name")]);
+        let m = pick(
+            &c["provider_settings"],
+            &[("/provider", "mailer"), ("/host", "host"), ("/port", "port"), ("/encryption", "encryption"), ("/sender_email", "from_email"), ("/sender_name", "from_name")],
+        );
         if !m.is_empty() {
             out.insert(format!("FluentSMTP {}", i + 1), Value::Object(m));
         }
     }
     let easy = crate::util::maybe_unserialize(&app.opt("swpsmtp_options"));
-    let m = pick(&easy, &[("/from_email_field", "from_email"), ("/from_name_field", "from_name"), ("/smtp_settings/host", "host"), ("/smtp_settings/port", "port"), ("/smtp_settings/type_encryption", "encryption")]);
+    let m = pick(
+        &easy,
+        &[("/from_email_field", "from_email"), ("/from_name_field", "from_name"), ("/smtp_settings/host", "host"), ("/smtp_settings/port", "port"), ("/smtp_settings/type_encryption", "encryption")],
+    );
     if !m.is_empty() {
         out.insert("Easy WP SMTP".into(), Value::Object(m));
     }
@@ -1100,7 +1240,12 @@ pub fn inventory_text(app: &App, section: &str, page: usize, refresh: bool) -> S
         "identity" => serde_json::to_string(&inv["identity"]).unwrap_or_default(),
         "themes" => serde_json::to_string(&inv["themes"]).unwrap_or_default(),
         "plugins" => paged("plugins", &inv["plugins"]),
-        "shortcodes" => format!("{} (scanned {} posts{})", paged("shortcodes", &inv["shortcodes"]), inv["scan"]["posts_scanned"], if inv["scan"]["more"] == true { format!(", the first {SCAN_CAP}; more exist") } else { String::new() }),
+        "shortcodes" => format!(
+            "{} (scanned {} posts{})",
+            paged("shortcodes", &inv["shortcodes"]),
+            inv["scan"]["posts_scanned"],
+            if inv["scan"]["more"] == true { format!(", the first {SCAN_CAP}; more exist") } else { String::new() }
+        ),
         "tables" => paged("tables", &inv["tables"]),
         "content_types" => format!("{}\n{}", paged("post_types", &inv["post_types"]), paged("taxonomies", &inv["taxonomies"])),
         "builder_pages" => {
@@ -1153,7 +1298,10 @@ pub fn inventory_text(app: &App, section: &str, page: usize, refresh: bool) -> S
             format!("{s}\nSections (section, page): identity, themes, plugins, shortcodes, tables, content_types, builder_pages, meta_keys.")
         }
     };
-    crate::ai::tools::untrusted("wordpress_inventory", &format!("{SECRETS_NOTE}\nWordPress inventory of {} (built {}; data stays as it is).\n{body}", inv["identity"]["url"].as_str().unwrap_or(""), inv["generated"].as_str().unwrap_or("")))
+    crate::ai::tools::untrusted(
+        "wordpress_inventory",
+        &format!("{SECRETS_NOTE}\nWordPress inventory of {} (built {}; data stays as it is).\n{body}", inv["identity"]["url"].as_str().unwrap_or(""), inv["generated"].as_str().unwrap_or("")),
+    )
 }
 
 /// The folder (or single file) of a detected WordPress theme or plugin, never through a link.
@@ -1190,7 +1338,13 @@ pub(crate) fn private_name(rel: &str) -> bool {
     let Ok(clean) = crate::ai::workspace::clean_rel_depth(rel, 32) else { return true };
     let clean = clean.to_string_lossy().replace('\\', "/");
     let file = clean.rsplit('/').next().unwrap_or(&clean).to_ascii_lowercase();
-    file.starts_with("wp-config") || file.starts_with(".env") || file.starts_with(".htpasswd") || file.starts_with("id_rsa") || file.starts_with("id_ed25519") || file.contains("credential") || file.contains("secret")
+    file.starts_with("wp-config")
+        || file.starts_with(".env")
+        || file.starts_with(".htpasswd")
+        || file.starts_with("id_rsa")
+        || file.starts_with("id_ed25519")
+        || file.contains("credential")
+        || file.contains("secret")
         || [".sql", ".log", ".bak", ".key", ".pem", ".p12", ".pfx", ".keystore"].iter().any(|e| file.ends_with(e))
 }
 
@@ -1244,7 +1398,11 @@ pub fn read_source(app: &App, kind: &str, slug: &str, path: &str, from_line: usi
             "plugin" => active_wp_plugins(app).iter().any(|a| a == slug),
             _ => app.opt("stylesheet") == slug || app.opt("template") == slug,
         };
-        if active && e.starts_with("No WordPress") { unreadable::missing(kind, slug) } else { e }
+        if active && e.starts_with("No WordPress") {
+            unreadable::missing(kind, slug)
+        } else {
+            e
+        }
     })?;
     let path = path.trim();
     if path.is_empty() {
@@ -1306,7 +1464,13 @@ fn elementor_outline(v: &Value, depth: usize, out: &mut Vec<String>) {
         }
         let widget = el["widgetType"].as_str().map(|w| format!(":{w}")).unwrap_or_default();
         let risky = if matches!(el["widgetType"].as_str(), Some("html" | "shortcode" | "code-highlight")) { " [raw HTML/JS: sanitize]" } else { "" };
-        out.push(format!("{}{}{widget} #{}{risky}{}", "  ".repeat(depth), el["elType"].as_str().unwrap_or("?"), el["id"].as_str().unwrap_or(""), if bits.is_empty() { String::new() } else { format!(" — {}", bits.join("; ")) }));
+        out.push(format!(
+            "{}{}{widget} #{}{risky}{}",
+            "  ".repeat(depth),
+            el["elType"].as_str().unwrap_or("?"),
+            el["id"].as_str().unwrap_or(""),
+            if bits.is_empty() { String::new() } else { format!(" — {}", bits.join("; ")) }
+        ));
         elementor_outline(&el["elements"], depth + 1, out);
     }
 }
@@ -1389,8 +1553,19 @@ pub fn builder_data(app: &App, id: i64, builder: &str, offset: usize, max: usize
         end -= 1;
     }
     let next = if end < data.len() { format!(" Next part: offset {end}.") } else { String::new() };
-    let body = format!("Post #{id} “{}” ({}, {}) {}\nBuilder: {builder}. {} bytes; showing {start}–{end}.{next}\n{extra}\n{}", p.title, p.post_type, p.status, app.permalink(&p), data.len(), &data[start..end]);
-    Ok(format!("{}\nIt may hold HTML, scripts, tracking codes and links from the old site: never copy scripts or raw HTML; rebuild with sanitized blocks.", crate::ai::tools::untrusted("builder_data", &body)))
+    let body = format!(
+        "Post #{id} “{}” ({}, {}) {}\nBuilder: {builder}. {} bytes; showing {start}–{end}.{next}\n{extra}\n{}",
+        p.title,
+        p.post_type,
+        p.status,
+        app.permalink(&p),
+        data.len(),
+        &data[start..end]
+    );
+    Ok(format!(
+        "{}\nIt may hold HTML, scripts, tracking codes and links from the old site: never copy scripts or raw HTML; rebuild with sanitized blocks.",
+        crate::ai::tools::untrusted("builder_data", &body)
+    ))
 }
 
 /// `elementor_kit`: the active Elementor kit's global colours, fonts and layout settings.
@@ -1407,14 +1582,17 @@ pub fn elementor_kit(app: &App) -> Result<String, String> {
     if text.len() > 30_000 {
         text = format!("{} …[cut at 30,000 characters]", cut(&text, 30_000));
     }
-    Ok(crate::ai::tools::untrusted("builder_data", &format!("Elementor kit #{kit}: global colours (system_colors, custom_colors), fonts (system_typography, custom_typography) and layout. Map them to theme options.\n{text}")))
+    Ok(crate::ai::tools::untrusted(
+        "builder_data",
+        &format!("Elementor kit #{kit}: global colours (system_colors, custom_colors), fonts (system_typography, custom_typography) and layout. Map them to theme options.\n{text}"),
+    ))
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod security_tests;
+mod plugins_tests;
 #[cfg(test)]
 mod qa_tests;
 #[cfg(test)]
-mod plugins_tests;
+mod security_tests;
+#[cfg(test)]
+mod tests;

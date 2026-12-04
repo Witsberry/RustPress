@@ -19,7 +19,10 @@ fn theme_mods_secrets_are_hidden() {
     write(&app.cfg.themes_dir().join("wpclassic/index.php"), "<?php");
     app.update_option("stylesheet", "wpclassic");
     app.update_option("template", "wpclassic");
-    app.update_option("theme_mods_wpclassic", r#"{"google_maps_api_key":"AIzaSECRETMAPS","header_text":"Hi","mc":{"mailchimp_list":"L1","mailchimp_token":"tok-SECRET2"},"footer_link":"https://hooks.slack.com/services/T0/B0/SECRET3"}"#);
+    app.update_option(
+        "theme_mods_wpclassic",
+        r#"{"google_maps_api_key":"AIzaSECRETMAPS","header_text":"Hi","mc":{"mailchimp_list":"L1","mailchimp_token":"tok-SECRET2"},"footer_link":"https://hooks.slack.com/services/T0/B0/SECRET3"}"#,
+    );
     crate::themes::forget_list();
     for section in ["summary", "themes"] {
         let t = inventory_text(&app, section, 1, true);
@@ -69,7 +72,11 @@ fn builder_secrets_are_hidden_in_every_part() {
     // The kit is an elementor_library post (a type Elementor registered, not RustPress).
     let kit = page(&app, "Kit", "");
     app.db.execute("UPDATE {posts} SET post_type = 'elementor_library' WHERE ID = ?", &params![kit]).unwrap();
-    app.set_post_meta(kit, "_elementor_page_settings", r##"{"system_colors":[{"_id":"primary","title":"Primary","color":"#112233"}],"google_maps_api_key":"SECRET11","recaptcha_secret_key":"SECRET12"}"##);
+    app.set_post_meta(
+        kit,
+        "_elementor_page_settings",
+        r##"{"system_colors":[{"_id":"primary","title":"Primary","color":"#112233"}],"google_maps_api_key":"SECRET11","recaptcha_secret_key":"SECRET12"}"##,
+    );
     app.update_option("elementor_active_kit", &kit.to_string());
     let k = elementor_kit(&app).unwrap();
     assert!(!k.contains("SECRET11") && !k.contains("SECRET12") && k.contains("#112233"), "{k}");

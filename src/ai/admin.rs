@@ -416,7 +416,16 @@ pub fn agents_screen(s: &Screen) -> Resp {
         }
         match p.str("do").as_str() {
             "add_provider" | "add_cli" => {
-                let kind = if p.str("do") == "add_cli" { let k = p.str("kind"); if crate::ai::is_cli(&k) { k } else { "claude-cli".to_string() } } else { p.str("kind") };
+                let kind = if p.str("do") == "add_cli" {
+                    let k = p.str("kind");
+                    if crate::ai::is_cli(&k) {
+                        k
+                    } else {
+                        "claude-cli".to_string()
+                    }
+                } else {
+                    p.str("kind")
+                };
                 if !PROVIDER_KINDS.iter().any(|(k, _)| *k == kind) {
                     msg = notice("error", "Choose a provider type.");
                 } else {
@@ -581,7 +590,11 @@ pub fn agents_screen(s: &Screen) -> Resp {
     let clis = ai::detect_clis();
     let mut cli_rows = String::new();
     for (cli_name, kind, install) in [
-        ("Claude Code", "claude-cli", "Install over SSH as this site's user (<code>curl -fsSL https://claude.ai/install.sh | bash</code>), then run <code>claude</code> once to sign in with your Claude plan."),
+        (
+            "Claude Code",
+            "claude-cli",
+            "Install over SSH as this site's user (<code>curl -fsSL https://claude.ai/install.sh | bash</code>), then run <code>claude</code> once to sign in with your Claude plan.",
+        ),
         ("Antigravity CLI", "antigravity-cli", "Google's agent (replaces Gemini CLI). Install it over SSH as this site's user, then run <code>agy</code> once to sign in with your Google account."),
     ] {
         let found = clis.iter().find(|(n, _)| *n == cli_name).map(|(_, p)| p.clone());
@@ -604,14 +617,21 @@ pub fn agents_screen(s: &Screen) -> Resp {
     let ollama = if clis.iter().any(|(n, _)| *n == "Ollama") { " Ollama is installed here: use <code>http://127.0.0.1:11434/v1</code> for fully local models." } else { "" };
     let api_rows: String = [("anthropic", "Claude (Anthropic)"), ("openai", "OpenAI"), ("gemini", "Google Gemini"), ("compatible", "OpenAI-compatible: OpenRouter, Groq, Ollama, LM Studio…")]
         .iter()
-        .map(|(k, l)| format!("<li style=\"margin:0 0 8px\"><a href=\"#rp-add\" data-kind=\"{k}\">{}</a>{}</li>", esc_html(l), if providers.iter().any(|p| p.kind == *k) { " <span class=\"chip\">Added</span>" } else { "" }))
+        .map(|(k, l)| {
+            format!(
+                "<li style=\"margin:0 0 8px\"><a href=\"#rp-add\" data-kind=\"{k}\">{}</a>{}</li>",
+                esc_html(l),
+                if providers.iter().any(|p| p.kind == *k) { " <span class=\"chip\">Added</span>" } else { "" }
+            )
+        })
         .collect();
     body.push_str(&format!(
         "<h2>Connect a model</h2><div class=\"cards\" style=\"grid-template-columns:repeat(auto-fit,minmax(300px,1fr));max-width:900px\"><div class=\"card\"><h3>Command-line agent</h3><p>No API key: a program on this server signed in with your own plan or account. It runs with RustPress's tools only.</p><ul style=\"margin:8px 0 0;padding:0;list-style:none\">{cli_rows}</ul></div><div class=\"card\"><h3>API key</h3><p>Pay per use with a key from the provider. Works on any host.{ollama}</p><ul style=\"margin:8px 0 0;padding:0;list-style:none\">{api_rows}</ul></div></div>"
     ));
     let group = |cli: bool| -> String { PROVIDER_KINDS.iter().filter(|(k, _)| ai::is_cli(k) == cli).map(|(k, l)| format!("<option value=\"{k}\">{}</option>", esc_html(l))).collect() };
     let kinds = format!("<optgroup label=\"API key\">{}</optgroup><optgroup label=\"Command-line agent (no API key)\">{}</optgroup>", group(false), group(true));
-    let defaults = json!(PROVIDER_KINDS.iter().map(|(k, _)| (k.to_string(), json!({"models": ai::default_models(k).join(", "), "url": ai::default_base_url(k)}))).collect::<serde_json::Map<String, Value>>());
+    let defaults =
+        json!(PROVIDER_KINDS.iter().map(|(k, _)| (k.to_string(), json!({"models": ai::default_models(k).join(", "), "url": ai::default_base_url(k)}))).collect::<serde_json::Map<String, Value>>());
     body.push_str(&format!(
         r#"<details class="panel" id="rp-add" style="scroll-margin-top:48px"{open}><summary style="cursor:pointer;font-weight:600;font-size:15px">Add a provider</summary><form method="post" style="margin-top:14px">{nonce}<input type="hidden" name="do" value="add_provider">
 <div class="grid2"><label class="f"><span>Type</span><select name="kind" id="rp-kind">{kinds}</select></label><label class="f"><span>Name <small>(optional)</small></span><input type="text" name="name" placeholder="e.g. Claude"></label></div>
@@ -658,13 +678,27 @@ pub fn agents_screen(s: &Screen) -> Resp {
         body.push_str("</div>");
     }
     if !providers.is_empty() {
-        let a = agents.iter().find(|a| a.id == editing).cloned().unwrap_or_else(|| ai::Agent { abilities: vec!["site".into(), "content".into(), "code".into(), "deploy".into()], provider: providers[0].id.clone(), ..Default::default() });
+        let a = agents.iter().find(|a| a.id == editing).cloned().unwrap_or_else(|| ai::Agent {
+            abilities: vec!["site".into(), "content".into(), "code".into(), "deploy".into()],
+            provider: providers[0].id.clone(),
+            ..Default::default()
+        });
         let models: String = std::iter::once(ai::models::AUTO.to_string()).chain(providers.iter().flat_map(|p| p.models.clone())).map(|m| format!("<option value=\"{}\">", esc_attr(&m))).collect();
         let abilities: String = ABILITIES
             .iter()
-            .map(|(k, l, d)| format!("<label><input type=\"checkbox\" name=\"ab_{k}\" value=\"1\"{}><span><b>{}</b><small>{}</small></span></label>", if a.abilities.iter().any(|x| x == k) { " checked" } else { "" }, esc_html(l), esc_html(d)))
+            .map(|(k, l, d)| {
+                format!(
+                    "<label><input type=\"checkbox\" name=\"ab_{k}\" value=\"1\"{}><span><b>{}</b><small>{}</small></span></label>",
+                    if a.abilities.iter().any(|x| x == k) { " checked" } else { "" },
+                    esc_html(l),
+                    esc_html(d)
+                )
+            })
             .collect();
-        let effort: String = ["", "low", "medium", "high", "xhigh", "max"].iter().map(|e| format!("<option value=\"{e}\"{}>{}</option>", if a.effort == *e { " selected" } else { "" }, if e.is_empty() { "Model default" } else { e })).collect();
+        let effort: String = ["", "low", "medium", "high", "xhigh", "max"]
+            .iter()
+            .map(|e| format!("<option value=\"{e}\"{}>{}</option>", if a.effort == *e { " selected" } else { "" }, if e.is_empty() { "Model default" } else { e }))
+            .collect();
         body.push_str(&format!(
             r#"<details class="panel" id="agent-form"{open}><summary style="cursor:pointer;font-weight:600;font-size:15px">{title}</summary><form method="post" style="margin-top:14px">{nonce}<input type="hidden" name="do" value="save_agent"><input type="hidden" name="id" value="{id}">
 <div class="grid2"><label class="f"><span>Name</span><input type="text" name="name" value="{name}" required></label><label class="f"><span>Short description</span><input type="text" name="description" value="{desc}"></label>
@@ -722,8 +756,19 @@ pub fn agents_screen(s: &Screen) -> Resp {
             .iter()
             .map(|t| {
                 let on = !off.as_array().is_some_and(|a| a.iter().any(|x| x == t.name.as_str()));
-                let risk = match t.risk.as_str() { "read" => "reads only", "draft" => "drafts and plugin data", _ => "changes the site; asks first" };
-                format!("<label style=\"display:block;margin:6px 0\"><input type=\"checkbox\" name=\"on_{n}\" value=\"1\"{c}> <code>{n}</code> ({src}, {risk}, needs “{ab}”): {d}</label>", n = esc_html(&t.name), c = if on { " checked" } else { "" }, src = esc_html(&t.source), ab = esc_html(&t.ability), d = esc_html(&t.description))
+                let risk = match t.risk.as_str() {
+                    "read" => "reads only",
+                    "draft" => "drafts and plugin data",
+                    _ => "changes the site; asks first",
+                };
+                format!(
+                    "<label style=\"display:block;margin:6px 0\"><input type=\"checkbox\" name=\"on_{n}\" value=\"1\"{c}> <code>{n}</code> ({src}, {risk}, needs “{ab}”): {d}</label>",
+                    n = esc_html(&t.name),
+                    c = if on { " checked" } else { "" },
+                    src = esc_html(&t.source),
+                    ab = esc_html(&t.ability),
+                    d = esc_html(&t.description)
+                )
             })
             .collect();
         body.push_str(&format!(r#"<h2>Tools from plugins</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="plugin_tools"><p>Active plugins offer these to your agents and MCP clients. Untick to turn one off.</p>{rows}<button class="button">Save</button></form>"#));
@@ -772,13 +817,21 @@ pub fn changes_screen(s: &Screen) -> Resp {
         // Answered in place by the page's script: the row's new status, result and buttons.
         if ajax {
             let nonce = s.nonce_field("rp-ai-changes");
-            return Resp::json(200, &match &r {
-                Ok(c) => json!({"ok": c["status"] != "failed", "id": id, "message": format!("{} — {}", c["summary"].as_str().unwrap_or(""), c["result"].as_str().unwrap_or(c["status"].as_str().unwrap_or(""))), "chip": status_chip(c["status"].as_str().unwrap_or("")), "result": c["result"].as_str().unwrap_or(""), "actions": actions(&nonce, c), "pending": changes::pending_count(app)}),
-                Err(e) => json!({"ok": false, "id": id, "message": e}),
-            });
+            return Resp::json(
+                200,
+                &match &r {
+                    Ok(c) => {
+                        json!({"ok": c["status"] != "failed", "id": id, "message": format!("{} — {}", c["summary"].as_str().unwrap_or(""), c["result"].as_str().unwrap_or(c["status"].as_str().unwrap_or(""))), "chip": status_chip(c["status"].as_str().unwrap_or("")), "result": c["result"].as_str().unwrap_or(""), "actions": actions(&nonce, c), "pending": changes::pending_count(app)})
+                    }
+                    Err(e) => json!({"ok": false, "id": id, "message": e}),
+                },
+            );
         }
         msg = match r {
-            Ok(c) => notice(if c["status"] == "failed" { "error" } else { "success" }, &format!("{} — {}", esc_html(c["summary"].as_str().unwrap_or("")), esc_html(c["result"].as_str().unwrap_or(c["status"].as_str().unwrap_or(""))))),
+            Ok(c) => notice(
+                if c["status"] == "failed" { "error" } else { "success" },
+                &format!("{} — {}", esc_html(c["summary"].as_str().unwrap_or("")), esc_html(c["result"].as_str().unwrap_or(c["status"].as_str().unwrap_or("")))),
+            ),
             Err(e) => notice("error", &esc_html(&e)),
         };
     }
@@ -788,7 +841,10 @@ pub fn changes_screen(s: &Screen) -> Resp {
     if let Some(c) = changes::get(app, &view) {
         let preview = if c["kind"] == "install" && c["project_kind"] == "theme" {
             // The frozen copy this approval installs, not the workspace.
-            format!(" <a class=\"button\" target=\"_blank\" href=\"{}\">Preview theme</a>", esc_attr(&s.url(&format!("ai/preview?project=@{}&_wpnonce={}", c["id"].as_str().unwrap_or(""), s.nonce("rp-ai-preview")))))
+            format!(
+                " <a class=\"button\" target=\"_blank\" href=\"{}\">Preview theme</a>",
+                esc_attr(&s.url(&format!("ai/preview?project=@{}&_wpnonce={}", c["id"].as_str().unwrap_or(""), s.nonce("rp-ai-preview"))))
+            )
         } else {
             String::new()
         };
@@ -796,7 +852,8 @@ pub fn changes_screen(s: &Screen) -> Resp {
             "<div class=\"panel\" style=\"max-width:1100px\"><h2>{}</h2>{}{}<pre class=\"diff\">{}</pre><div data-chg-actions=\"{}\">{}</div></div>",
             esc_html(c["summary"].as_str().unwrap_or("")),
             c["reason"].as_str().filter(|r| !r.is_empty()).map(|r| format!("<p><b>Why:</b> {}</p>", esc_html(r))).unwrap_or_default(),
-            c["warning"].as_str().map(|w| notice("warning", &esc_html(w))).unwrap_or_default() + &c["access_note"].as_str().map(|w| notice("info", &format!("<b>{}</b>", esc_html(w)))).unwrap_or_default(),
+            c["warning"].as_str().map(|w| notice("warning", &esc_html(w))).unwrap_or_default()
+                + &c["access_note"].as_str().map(|w| notice("info", &format!("<b>{}</b>", esc_html(w)))).unwrap_or_default(),
             diff_html(c["diff"].as_str().unwrap_or("(no diff)")),
             esc_attr(c["id"].as_str().unwrap_or("")),
             actions(&nonce, &c) + &preview,
@@ -827,10 +884,17 @@ pub fn changes_screen(s: &Screen) -> Resp {
         body.push_str("<h2 style=\"margin-top:28px\">Workspace projects</h2><p>What agents are building. Download a project as a .zip to keep it, or to install it on another site.</p><table class=\"list\"><tbody>");
         for p in &projects {
             let name = p["project"].as_str().unwrap_or("");
-            let preview = if p["kind"] == "theme" { format!(" <a class=\"button\" target=\"_blank\" href=\"{}\">Preview</a>", esc_attr(&s.url(&format!("ai/preview?_wpnonce={}&project={name}", s.nonce("rp-ai-preview"))))) } else { String::new() };
+            let preview = if p["kind"] == "theme" {
+                format!(" <a class=\"button\" target=\"_blank\" href=\"{}\">Preview</a>", esc_attr(&s.url(&format!("ai/preview?_wpnonce={}&project={name}", s.nonce("rp-ai-preview")))))
+            } else {
+                String::new()
+            };
             body.push_str(&format!(
                 "<tr><td><b>{}</b> <span class=\"chip\">{}</span></td><td>{} files</td><td><a class=\"button\" href=\"{}\">Download .zip</a>{preview}</td></tr>",
-                esc_html(name), esc_html(p["kind"].as_str().unwrap_or("")), p["files"], esc_attr(&crate::admin::packages::export_url(s, "project", name))
+                esc_html(name),
+                esc_html(p["kind"].as_str().unwrap_or("")),
+                p["files"],
+                esc_attr(&crate::admin::packages::export_url(s, "project", name))
             ));
         }
         body.push_str("</tbody></table>");
@@ -840,10 +904,18 @@ pub fn changes_screen(s: &Screen) -> Resp {
         body.push_str("<h2 style=\"margin-top:28px\">Activity log</h2><table class=\"list\"><tbody>");
         for e in log.iter().rev() {
             let what = match e["event"].as_str().unwrap_or("") {
-                "tool" => format!("{} <code>{}</code> {}", if e["ok"] == json!(true) { "✓" } else { "✗" }, esc_html(e["tool"].as_str().unwrap_or("")), esc_html(&e["args"].to_string().chars().take(140).collect::<String>())),
+                "tool" => format!(
+                    "{} <code>{}</code> {}",
+                    if e["ok"] == json!(true) { "✓" } else { "✗" },
+                    esc_html(e["tool"].as_str().unwrap_or("")),
+                    esc_html(&e["args"].to_string().chars().take(140).collect::<String>())
+                ),
                 other => format!("{} {}", esc_html(&other.replace('_', " ")), esc_html(e["summary"].as_str().or(e["change"].as_str()).unwrap_or(""))),
             };
-            body.push_str(&format!("<tr><td style=\"white-space:nowrap;color:var(--rp-text-muted)\">{}</td><td>{what}</td></tr>", esc_html(&e["time"].as_str().unwrap_or("").replace('T', " ").replace('Z', ""))));
+            body.push_str(&format!(
+                "<tr><td style=\"white-space:nowrap;color:var(--rp-text-muted)\">{}</td><td>{what}</td></tr>",
+                esc_html(&e["time"].as_str().unwrap_or("").replace('T', " ").replace('Z', ""))
+            ));
         }
         body.push_str("</tbody></table>");
     }
@@ -880,7 +952,9 @@ fn status_chip(st: &str) -> String {
 
 fn actions(nonce: &str, c: &Value) -> String {
     let id = esc_attr(c["id"].as_str().unwrap_or(""));
-    let form = |act: &str, label: &str, primary: bool| format!("<form method=\"post\" data-chg-form style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"{act}\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button{}\">{label}</button></form> ", if primary { " button-primary" } else { "" });
+    let form = |act: &str, label: &str, primary: bool| {
+        format!("<form method=\"post\" data-chg-form style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"{act}\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button{}\">{label}</button></form> ", if primary { " button-primary" } else { "" })
+    };
     match c["status"].as_str() {
         Some("pending") => form("approve", "Approve", true) + &form("reject", "Reject", false),
         Some("applied") if crate::ai::changes::can_roll_back(c) => form("rollback", "Roll back", false),
@@ -913,12 +987,17 @@ pub fn preview(s: &Screen) -> Resp {
         return page(s, "Preview", "ai", &body);
     }
     let dir = match crate::themes::pending_change(&project) {
-        Some(id) => changes::get(app, id).filter(|c| c["status"] == "pending" && c["kind"] == "install" && c["project_kind"] == "theme").map(|_| changes::payload_dir(app, id)).ok_or_else(|| "no such change".to_string()),
+        Some(id) => changes::get(app, id)
+            .filter(|c| c["status"] == "pending" && c["kind"] == "install" && c["project_kind"] == "theme")
+            .map(|_| changes::payload_dir(app, id))
+            .ok_or_else(|| "no such change".to_string()),
         None if project.starts_with('@') => Err("no such change".into()),
         None => workspace::project_dir(app, &project),
     };
     match dir {
-        Ok(d) if d.is_dir() && workspace::project_kind(&d) == "theme" => Resp::redirect(&app.home_url("/")).cookie(&format!("{}={}; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax{secure}", crate::themes::PREVIEW_COOKIE, project)),
+        Ok(d) if d.is_dir() && workspace::project_kind(&d) == "theme" => {
+            Resp::redirect(&app.home_url("/")).cookie(&format!("{}={}; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax{secure}", crate::themes::PREVIEW_COOKIE, project))
+        }
         _ => crate::login::die(app, "Preview", "<p>No such theme in the AI workspace.</p>", 404),
     }
 }
@@ -946,7 +1025,14 @@ pub fn skills_screen(s: &Screen) -> Resp {
                 Ok(_) => {
                     let refs = skills::install_refs(app, &p.str("name"), &p.str("pending"));
                     ai::audit(app, json!({"event": "skill_saved", "skill": skills::slug(&p.str("name")), "user": s.uid, "source": p.str("source"), "files": refs}));
-                    msg = notice("success", &format!("Saved skill “{}”{}.", esc_html(&skills::slug(&p.str("name"))), if refs > 0 { format!(" with {refs} reference files agents open when they need them") } else { String::new() }));
+                    msg = notice(
+                        "success",
+                        &format!(
+                            "Saved skill “{}”{}.",
+                            esc_html(&skills::slug(&p.str("name"))),
+                            if refs > 0 { format!(" with {refs} reference files agents open when they need them") } else { String::new() }
+                        ),
+                    );
                 }
                 Err(e) => msg = notice("error", &esc_html(&e)),
             },
@@ -1058,12 +1144,10 @@ pub fn external_tools_screen(s: &Screen) -> Resp {
             notice("error", &format!("The sign-in was cancelled or refused: {}", esc_html(&why.chars().take(200).collect::<String>())))
         } else {
             match mc::finish_oauth(app, s.uid, &g.str("state"), &g.str("code"), g.get("iss")) {
-                Ok((server, name)) => {
-                    match mc::refresh_tools(app, &server) {
-                        Ok(n) => notice("success", &format!("Signed in to <b>{}</b>; {n} tools found. Each asks before it runs until you change that below.", esc_html(&name))),
-                        Err(e) => notice("warning", &format!("Signed in to <b>{}</b>, but its tools couldn't be read: {}", esc_html(&name), esc_html(&e))),
-                    }
-                }
+                Ok((server, name)) => match mc::refresh_tools(app, &server) {
+                    Ok(n) => notice("success", &format!("Signed in to <b>{}</b>; {n} tools found. Each asks before it runs until you change that below.", esc_html(&name))),
+                    Err(e) => notice("warning", &format!("Signed in to <b>{}</b>, but its tools couldn't be read: {}", esc_html(&name), esc_html(&e))),
+                },
                 Err(e) => notice("error", &esc_html(&e)),
             }
         };
@@ -1075,23 +1159,25 @@ pub fn external_tools_screen(s: &Screen) -> Resp {
         let p = &s.req.post;
         let id = p.str("id");
         match p.str("do").as_str() {
-            "add" => match mc::add(app, &p.str("name"), &p.str("url"), &p.str("auth"), &p.str("header_name"), &p.str("header_value"), &p.str("client_id"), &p.str("client_secret"), &p.str("ability")) {
-                Ok(new_id) => {
-                    ai::audit(app, json!({"event": "mcp_server_added", "server": new_id, "user": s.uid}));
-                    if p.str("auth") == "oauth" {
-                        match mc::start_oauth(app, &new_id, s.uid, &redirect_uri) {
-                            Ok(to) => return Resp::redirect(&to),
-                            Err(e) => msg = notice("error", &format!("Added, but signing in couldn't start: {}", esc_html(&e))),
+            "add" => {
+                match mc::add(app, &p.str("name"), &p.str("url"), &p.str("auth"), &p.str("header_name"), &p.str("header_value"), &p.str("client_id"), &p.str("client_secret"), &p.str("ability")) {
+                    Ok(new_id) => {
+                        ai::audit(app, json!({"event": "mcp_server_added", "server": new_id, "user": s.uid}));
+                        if p.str("auth") == "oauth" {
+                            match mc::start_oauth(app, &new_id, s.uid, &redirect_uri) {
+                                Ok(to) => return Resp::redirect(&to),
+                                Err(e) => msg = notice("error", &format!("Added, but signing in couldn't start: {}", esc_html(&e))),
+                            }
+                        } else {
+                            msg = match mc::refresh_tools(app, &new_id) {
+                                Ok(n) => notice("success", &format!("Connected; {n} tools found. Each asks before it runs until you change that below.")),
+                                Err(e) => notice("error", &format!("Added, but the server couldn't be used: {}", esc_html(&e))),
+                            };
                         }
-                    } else {
-                        msg = match mc::refresh_tools(app, &new_id) {
-                            Ok(n) => notice("success", &format!("Connected; {n} tools found. Each asks before it runs until you change that below.")),
-                            Err(e) => notice("error", &format!("Added, but the server couldn't be used: {}", esc_html(&e))),
-                        };
                     }
+                    Err(e) => msg = notice("error", &esc_html(&e)),
                 }
-                Err(e) => msg = notice("error", &esc_html(&e)),
-            },
+            }
             "connect" => match mc::start_oauth(app, &id, s.uid, &redirect_uri) {
                 Ok(to) => return Resp::redirect(&to),
                 Err(e) => msg = notice("error", &esc_html(&e)),
@@ -1273,7 +1359,11 @@ pub fn memory_screen(s: &Screen) -> Resp {
         checked = if on { " checked" } else { "" },
         empty = if items.is_empty() { "<p>Nothing remembered yet.</p>" } else { "" },
         new_kinds = kind_opts("preference"),
-        clear = if items.is_empty() { String::new() } else { format!("<form method=\"post\" onsubmit=\"return confirm('Forget everything?')\">{nonce}<input type=\"hidden\" name=\"do\" value=\"clear\"><button class=\"button button-link-delete\">Forget everything</button></form>") },
+        clear = if items.is_empty() {
+            String::new()
+        } else {
+            format!("<form method=\"post\" onsubmit=\"return confirm('Forget everything?')\">{nonce}<input type=\"hidden\" name=\"do\" value=\"clear\"><button class=\"button button-link-delete\">Forget everything</button></form>")
+        },
     );
     wrap(s, "Memory", "ai/memory", &body)
 }
@@ -1296,7 +1386,10 @@ pub fn workspace_screen(s: &Screen) -> Resp {
                 Ok(()) => notice("success", &format!("Deleted “{}” from the workspace.", esc_html(&project))),
                 Err(e) => notice("error", &esc_html(&e)),
             },
-            "refresh" => match workspace::project_dir(app, &project).and_then(|_| if changes::pending_for_project(app, &project) { Err(format!("“{project}” has a change waiting for approval; approve or reject it first.")) } else { Ok(()) }).and_then(|_| workspace::copy_installed(app, &project, true)) {
+            "refresh" => match workspace::project_dir(app, &project)
+                .and_then(|_| if changes::pending_for_project(app, &project) { Err(format!("“{project}” has a change waiting for approval; approve or reject it first.")) } else { Ok(()) })
+                .and_then(|_| workspace::copy_installed(app, &project, true))
+            {
                 Ok(m) => notice("success", &esc_html(&m)),
                 Err(e) => notice("error", &esc_html(&e)),
             },
@@ -1321,7 +1414,11 @@ pub fn workspace_screen(s: &Screen) -> Resp {
     for p in &projects {
         let name = p["project"].as_str().unwrap_or("");
         let dir = workspace::project_dir(app, name).ok();
-        let modified = dir.as_ref().and_then(|d| workspace::walk(d, 400).iter().filter_map(|(f, _)| std::fs::metadata(d.join(f)).and_then(|m| m.modified()).ok()).max()).map(|t| chrono::DateTime::<chrono::Utc>::from(t).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
+        let modified = dir
+            .as_ref()
+            .and_then(|d| workspace::walk(d, 400).iter().filter_map(|(f, _)| std::fs::metadata(d.join(f)).and_then(|m| m.modified()).ok()).max())
+            .map(|t| chrono::DateTime::<chrono::Utc>::from(t).format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_default();
         let live = workspace::installed(app, name);
         let live_txt = match &live {
             Some((kind, d)) => {
@@ -1386,7 +1483,13 @@ pub fn browser_screen(s: &Screen) -> Resp {
             "toggle" => {
                 app.update_option(browser::OPTION, if p.has("enabled") { "1" } else { "0" });
                 app.update_option(browser::NO_SANDBOX_OPTION, if p.has("no_sandbox") { "1" } else { "0" });
-                let hosts: Vec<String> = p.str("hosts").lines().map(|l| l.trim().trim_end_matches('.').to_ascii_lowercase()).filter(|h| !h.is_empty() && h.contains('.') && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')).take(50).collect();
+                let hosts: Vec<String> = p
+                    .str("hosts")
+                    .lines()
+                    .map(|l| l.trim().trim_end_matches('.').to_ascii_lowercase())
+                    .filter(|h| !h.is_empty() && h.contains('.') && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+                    .take(50)
+                    .collect();
                 app.update_option(browser::HOSTS_OPTION, &hosts.join("\n"));
                 msg = notice("success", if p.has("enabled") { "Saved. Agents may use the browser." } else { "Saved. Agents can't use the browser now." });
             }
@@ -1396,9 +1499,20 @@ pub fn browser_screen(s: &Screen) -> Resp {
                 match browser::version(app).and_then(|v| browser::visit(app, &visit).map(|o| (v, o))) {
                     Ok((v, o)) => {
                         use base64::Engine;
-                        let img = o.jpeg.map(|j| format!("<p><img src=\"data:image/jpeg;base64,{}\" alt=\"The home page as the agents' browser sees it\" style=\"max-width:100%;border:1px solid #dcdcde\"></p>", base64::engine::general_purpose::STANDARD.encode(j))).unwrap_or_default();
+                        let img = o
+                            .jpeg
+                            .map(|j| {
+                                format!(
+                                    "<p><img src=\"data:image/jpeg;base64,{}\" alt=\"The home page as the agents' browser sees it\" style=\"max-width:100%;border:1px solid #dcdcde\"></p>",
+                                    base64::engine::general_purpose::STANDARD.encode(j)
+                                )
+                            })
+                            .unwrap_or_default();
                         msg = notice("success", &format!("The browser works: {}.", esc_html(&v)));
-                        result = format!("<div class=\"panel\" style=\"max-width:1000px\"><h2>What an agent gets</h2>{img}<pre style=\"white-space:pre-wrap;font-size:12px\">{}</pre></div>", esc_html(&o.report));
+                        result = format!(
+                            "<div class=\"panel\" style=\"max-width:1000px\"><h2>What an agent gets</h2>{img}<pre style=\"white-space:pre-wrap;font-size:12px\">{}</pre></div>",
+                            esc_html(&o.report)
+                        );
                     }
                     Err(e) => msg = notice("error", &esc_html(&e)),
                 }
@@ -1447,7 +1561,11 @@ fn tier_form(p: &ai::Provider, nonce: &str) -> String {
         .enumerate()
         .map(|(i, t)| {
             let opts: String = p.models.iter().map(|m| format!("<option{}>{}</option>", if *m == cur[i] { " selected" } else { "" }, esc_html(m))).collect();
-            format!("<label class=\"f\" style=\"margin:0\"><span>{} <small>({})</small></span><select name=\"{t}\">{opts}</select></label>", esc_html(&format!("{}{}", t[..1].to_uppercase(), &t[1..])), help[i])
+            format!(
+                "<label class=\"f\" style=\"margin:0\"><span>{} <small>({})</small></span><select name=\"{t}\">{opts}</select></label>",
+                esc_html(&format!("{}{}", t[..1].to_uppercase(), &t[1..])),
+                help[i]
+            )
         })
         .collect();
     format!("<details style=\"margin:8px 0\"><summary style=\"cursor:pointer\">Auto models</summary><form method=\"post\" style=\"display:grid;gap:6px;margin-top:8px\">{nonce}<input type=\"hidden\" name=\"do\" value=\"provider_tiers\"><input type=\"hidden\" name=\"id\" value=\"{}\">{selects}<button class=\"button\">Save</button></form></details>", esc_attr(&p.id))

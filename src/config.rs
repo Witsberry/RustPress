@@ -177,10 +177,7 @@ impl Config {
                 prefix_from_default: false,
             };
             std::fs::create_dir_all(root)?;
-            let text = format!(
-                "# RustPress configuration.\n{}",
-                toml::to_string_pretty(&cfg).unwrap()
-            );
+            let text = format!("# RustPress configuration.\n{}", toml::to_string_pretty(&cfg).unwrap());
             write_private(&file, text.as_bytes())?;
             cfg
         };
@@ -214,7 +211,11 @@ impl Config {
 
     /// The config file in use (rp-config.toml, or an older wp-config.toml).
     pub fn file(&self) -> PathBuf {
-        if !self.root.join("rp-config.toml").exists() && self.root.join("wp-config.toml").exists() { self.root.join("wp-config.toml") } else { self.root.join("rp-config.toml") }
+        if !self.root.join("rp-config.toml").exists() && self.root.join("wp-config.toml").exists() {
+            self.root.join("wp-config.toml")
+        } else {
+            self.root.join("rp-config.toml")
+        }
     }
 
     /// Change top-level settings in the config file, keeping the owner's comments and layout.

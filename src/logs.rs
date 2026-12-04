@@ -47,7 +47,11 @@ pub fn dir() -> Option<PathBuf> {
 }
 
 fn part_path(dir: &Path, date: &str, part: u32) -> PathBuf {
-    if part <= 1 { dir.join(format!("{date}.log")) } else { dir.join(format!("{date}.{part}.log")) }
+    if part <= 1 {
+        dir.join(format!("{date}.log"))
+    } else {
+        dir.join(format!("{date}.{part}.log"))
+    }
 }
 
 /// Mask secrets: passwords in URLs, `name=value` / `"name": "value"` where the name holds a
@@ -97,12 +101,14 @@ fn mask_auth_headers(s: &str, keep: &[&str]) -> String {
     let header = HEADER.get_or_init(|| regex::Regex::new(r#"(?i)\b((?:proxy-)?authorization["']?\s*[:=]\s*["']?)((?:bearer|basic|token|digest|apikey|key)\s+)?([^\s"',;]+)"#).unwrap());
     let bare = BARE.get_or_init(|| regex::Regex::new(r"(?i)\b(bearer|basic)\s+([a-z0-9._~+/=-]{8,})").unwrap());
     let kept = |v: &str| v == "***" || keep.iter().any(|k| v.starts_with(k));
-    let s = header.replace_all(s, |c: &regex::Captures| {
-        if kept(&c[3]) { c[0].to_string() } else { format!("{}{}***", &c[1], c.get(2).map_or("", |m| m.as_str())) }
-    });
+    let s = header.replace_all(s, |c: &regex::Captures| if kept(&c[3]) { c[0].to_string() } else { format!("{}{}***", &c[1], c.get(2).map_or("", |m| m.as_str())) });
     bare.replace_all(&s, |c: &regex::Captures| {
         let v = &c[2];
-        if kept(v) || !v.chars().any(|ch| ch.is_ascii_digit() || "._~+/=-".contains(ch)) { c[0].to_string() } else { format!("{} ***", &c[1]) }
+        if kept(v) || !v.chars().any(|ch| ch.is_ascii_digit() || "._~+/=-".contains(ch)) {
+            c[0].to_string()
+        } else {
+            format!("{} ***", &c[1])
+        }
     })
     .into_owned()
 }
@@ -437,12 +443,31 @@ mod tests {
         }
         assert_eq!(super::redact("line one\nCookie: a=1; b=2\nline three"), "line one\nCookie: ***\nline three");
         // Names ending in "key", salts, signatures, cookies and sessions.
-        for (input, secret) in [("license_key=LK-1234-5678", "LK-1234"), ("APP_KEY=base64:abcd", "base64:abcd"), ("encryption_key: e9k2", "e9k2"), ("mailgun_key=mg1x", "mg1x"), ("AUTH_SALT=s4lt", "s4lt"), ("hmac=ab12", "ab12"), ("X-Signature: sig99", "sig99"), ("Set-Cookie: wordpress_logged_in=c00k", "c00k"), ("session_id=s355", "s355")] {
+        for (input, secret) in [
+            ("license_key=LK-1234-5678", "LK-1234"),
+            ("APP_KEY=base64:abcd", "base64:abcd"),
+            ("encryption_key: e9k2", "e9k2"),
+            ("mailgun_key=mg1x", "mg1x"),
+            ("AUTH_SALT=s4lt", "s4lt"),
+            ("hmac=ab12", "ab12"),
+            ("X-Signature: sig99", "sig99"),
+            ("Set-Cookie: wordpress_logged_in=c00k", "c00k"),
+            ("session_id=s355", "s355"),
+        ] {
             let out = super::redact(input);
             assert!(!out.contains(secret), "{input} → {out}");
         }
         assert!(super::redact("recaptcha_site_key=6Lc-public publishable_key=pk1").contains("6Lc-public"), "public keys stay");
-        for plain in ["author=Bob", "max_tokens=4096", "basic information about the site", "Bearer tokens are short-lived", "pk_live_51HxPublicKey", "token_type: bearer", "https://example.com/wp-content/uploads/2024/05/photo.jpg", "level: error"] {
+        for plain in [
+            "author=Bob",
+            "max_tokens=4096",
+            "basic information about the site",
+            "Bearer tokens are short-lived",
+            "pk_live_51HxPublicKey",
+            "token_type: bearer",
+            "https://example.com/wp-content/uploads/2024/05/photo.jpg",
+            "level: error",
+        ] {
             assert_eq!(super::redact(plain), plain);
         }
         assert!(super::redact(r#"{"access_token":"rpat_7.s1.99.sig","refresh_token":"rprt_7.s1.x","other_token":"zz9"}"#).contains("***"));
@@ -452,13 +477,7 @@ mod tests {
 
     #[test]
     fn redact_is_linear_on_hostile_input() {
-        let inputs = [
-            "a=".repeat(200_000),
-            format!("-----BEGIN PRIVATE KEY-----{}", "x".repeat(400_000)),
-            "token:".repeat(100_000),
-            "a".repeat(400_000),
-            "Authorization: ".repeat(30_000),
-        ];
+        let inputs = ["a=".repeat(200_000), format!("-----BEGIN PRIVATE KEY-----{}", "x".repeat(400_000)), "token:".repeat(100_000), "a".repeat(400_000), "Authorization: ".repeat(30_000)];
         for s in inputs {
             let t = std::time::Instant::now();
             let _ = super::redact(&s);

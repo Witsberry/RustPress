@@ -46,7 +46,8 @@ pub fn pack(items: &[(String, PathBuf)]) -> Result<Vec<u8>, String> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     use chrono::{Datelike, Timelike};
     let now = chrono::Local::now();
-    let stamp = zip::DateTime::from_date_and_time(now.year().clamp(1980, 2107) as u16, now.month() as u8, now.day() as u8, now.hour() as u8, now.minute() as u8, now.second() as u8).unwrap_or_default();
+    let stamp =
+        zip::DateTime::from_date_and_time(now.year().clamp(1980, 2107) as u16, now.month() as u8, now.day() as u8, now.hour() as u8, now.minute() as u8, now.second() as u8).unwrap_or_default();
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).unix_permissions(0o644).last_modified_time(stamp);
     for (name, dir) in items {
         if dir.is_file() {
@@ -98,7 +99,11 @@ pub fn clean_path(p: &Path) -> Option<PathBuf> {
             _ => return None,
         }
     }
-    if out.as_os_str().is_empty() { None } else { Some(out) }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 /// Unpack a zip into `dest` safely. Returns the folder holding the package: the single top

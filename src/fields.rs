@@ -200,7 +200,15 @@ pub fn registered_for(app: &App, post_type: &str) -> Vec<RegisteredMeta> {
     for b in reg.meta_boxes.iter().filter(|b| b.object == "post" && b.post_types.iter().any(|t| t == post_type || t == "*")) {
         for f in &b.fields {
             if !out.iter().any(|m| m.key == f.key) {
-                out.push(RegisteredMeta { post_type: post_type.into(), key: f.key.clone(), kind: rest_type(&f.kind).into(), default: f.default.clone(), show_in_rest: f.show_in_rest.unwrap_or(!f.key.starts_with('_')), description: f.label.clone(), source: b.source.clone() });
+                out.push(RegisteredMeta {
+                    post_type: post_type.into(),
+                    key: f.key.clone(),
+                    kind: rest_type(&f.kind).into(),
+                    default: f.default.clone(),
+                    show_in_rest: f.show_in_rest.unwrap_or(!f.key.starts_with('_')),
+                    description: f.label.clone(),
+                    source: b.source.clone(),
+                });
             }
         }
     }
@@ -224,7 +232,13 @@ pub fn untyped(kind: &str, v: &Value) -> Result<String, String> {
     Ok(match kind {
         "integer" => v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).ok_or("must be a whole number")?.to_string(),
         "number" => v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).ok_or("must be a number")?.to_string(),
-        "boolean" => if v.as_bool().unwrap_or(false) || v == "1" || v == "true" { "1".into() } else { String::new() },
+        "boolean" => {
+            if v.as_bool().unwrap_or(false) || v == "1" || v == "true" {
+                "1".into()
+            } else {
+                String::new()
+            }
+        }
         "array" if v.is_array() => v.to_string(),
         "object" if v.is_object() => v.to_string(),
         "array" | "object" => return Err(format!("must be {}", if kind == "array" { "a list" } else { "an object" })),
@@ -344,25 +358,48 @@ fn input(app: &App, f: &Field, name: &str, value: &str, id: &str) -> String {
     let num = |k: &str, v: Option<f64>| v.map(|x| format!(" {k}=\"{x}\"")).unwrap_or_default();
     match f.kind.as_str() {
         "textarea" | "html" => format!("<textarea name=\"{n}\" id=\"{i}\" rows=\"{}\" class=\"large-text\"{req}{ph}>{}</textarea>", if f.kind == "html" { 6 } else { 3 }, esc_html(value)),
-        "number" => format!("<input type=\"number\" name=\"{n}\" id=\"{i}\" value=\"{v}\"{}{}{}{req}{ph}>", num("min", f.min), num("max", f.max), f.step.map(|s| format!(" step=\"{s}\"")).unwrap_or_else(|| " step=\"any\"".into())),
+        "number" => format!(
+            "<input type=\"number\" name=\"{n}\" id=\"{i}\" value=\"{v}\"{}{}{}{req}{ph}>",
+            num("min", f.min),
+            num("max", f.max),
+            f.step.map(|s| format!(" step=\"{s}\"")).unwrap_or_else(|| " step=\"any\"".into())
+        ),
         "url" | "email" | "date" | "time" | "color" => format!("<input type=\"{}\" name=\"{n}\" id=\"{i}\" value=\"{v}\" class=\"regular-text\"{req}{ph}>", f.kind),
         "datetime" => format!("<input type=\"datetime-local\" name=\"{n}\" id=\"{i}\" value=\"{v}\"{req}>"),
-        "checkbox" => format!("<input type=\"hidden\" name=\"{n}\" value=\"\"><label><input type=\"checkbox\" name=\"{n}\" id=\"{i}\" value=\"1\"{}> {}</label>", if value == "1" { " checked" } else { "" }, esc_html(&f.label)),
+        "checkbox" => format!(
+            "<input type=\"hidden\" name=\"{n}\" value=\"\"><label><input type=\"checkbox\" name=\"{n}\" id=\"{i}\" value=\"1\"{}> {}</label>",
+            if value == "1" { " checked" } else { "" },
+            esc_html(&f.label)
+        ),
         "select" => format!(
             "<select name=\"{n}\" id=\"{i}\"{req}><option value=\"\">—</option>{}</select>",
             options(f).iter().map(|(ov, ol)| format!("<option value=\"{}\"{}>{}</option>", esc_attr(ov), if ov == value { " selected" } else { "" }, esc_html(ol))).collect::<String>()
         ),
-        "radio" => options(f).iter().map(|(ov, ol)| format!("<label style=\"margin-right:12px\"><input type=\"radio\" name=\"{n}\" value=\"{}\"{}> {}</label>", esc_attr(ov), if ov == value { " checked" } else { "" }, esc_html(ol))).collect(),
+        "radio" => options(f)
+            .iter()
+            .map(|(ov, ol)| {
+                format!("<label style=\"margin-right:12px\"><input type=\"radio\" name=\"{n}\" value=\"{}\"{}> {}</label>", esc_attr(ov), if ov == value { " checked" } else { "" }, esc_html(ol))
+            })
+            .collect(),
         // The media library dialog (choose or upload); the stored value is the attachment id.
         "image" | "file" => crate::media::field_html(app, name, id, value.parse().unwrap_or(0), &f.kind, &f.label),
         "post" => {
             let pt = if f.post_type.is_empty() { "post" } else { f.post_type.as_str() };
-            let items = app.db.rows("SELECT ID, post_title FROM {posts} WHERE post_type=?1 AND post_status IN ('publish','draft','pending','private','future') ORDER BY post_title LIMIT 500", &crate::db::params![pt]);
-            format!("<select name=\"{n}\" id=\"{i}\"{req}><option value=\"\">—</option>{}</select>", items.iter().map(|r| format!("<option value=\"{}\"{}>{}</option>", r.i64(0), if r.i64(0).to_string() == value { " selected" } else { "" }, esc_html(&r.str(1)))).collect::<String>())
+            let items = app.db.rows(
+                "SELECT ID, post_title FROM {posts} WHERE post_type=?1 AND post_status IN ('publish','draft','pending','private','future') ORDER BY post_title LIMIT 500",
+                &crate::db::params![pt],
+            );
+            format!(
+                "<select name=\"{n}\" id=\"{i}\"{req}><option value=\"\">—</option>{}</select>",
+                items.iter().map(|r| format!("<option value=\"{}\"{}>{}</option>", r.i64(0), if r.i64(0).to_string() == value { " selected" } else { "" }, esc_html(&r.str(1)))).collect::<String>()
+            )
         }
         "user" => {
             let users = app.db.rows("SELECT ID, display_name FROM {users} ORDER BY display_name LIMIT 500", &[]);
-            format!("<select name=\"{n}\" id=\"{i}\"{req}><option value=\"\">—</option>{}</select>", users.iter().map(|r| format!("<option value=\"{}\"{}>{}</option>", r.i64(0), if r.i64(0).to_string() == value { " selected" } else { "" }, esc_html(&r.str(1)))).collect::<String>())
+            format!(
+                "<select name=\"{n}\" id=\"{i}\"{req}><option value=\"\">—</option>{}</select>",
+                users.iter().map(|r| format!("<option value=\"{}\"{}>{}</option>", r.i64(0), if r.i64(0).to_string() == value { " selected" } else { "" }, esc_html(&r.str(1)))).collect::<String>()
+            )
         }
         _ => format!("<input type=\"text\" name=\"{n}\" id=\"{i}\" value=\"{v}\" class=\"regular-text\"{req}{ph}>"),
     }
@@ -374,7 +411,11 @@ fn field_row(app: &App, f: &Field, value: &str) -> String {
     if f.kind == "repeater" {
         return repeater(app, f, value);
     }
-    let label = if f.kind == "checkbox" { String::new() } else { format!("<label for=\"{}\" class=\"rpf-label\">{}{}</label>", esc_attr(&id), esc_html(&f.label), if f.required { " <span style=\"color:var(--rp-error)\">*</span>" } else { "" }) };
+    let label = if f.kind == "checkbox" {
+        String::new()
+    } else {
+        format!("<label for=\"{}\" class=\"rpf-label\">{}{}</label>", esc_attr(&id), esc_html(&f.label), if f.required { " <span style=\"color:var(--rp-error)\">*</span>" } else { "" })
+    };
     format!("<div class=\"rpf-field\">{label}{}{help}</div>", input(app, f, &format!("rpfield[{}]", f.key), value, &id))
 }
 
@@ -466,7 +507,9 @@ fn clean(app: &App, f: &Field, raw: &str) -> Result<String, String> {
             raw.to_string()
         }
         "date" => chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").map(|_| raw.to_string()).map_err(|_| format!("{label} must be a date"))?,
-        "time" => chrono::NaiveTime::parse_from_str(raw, "%H:%M").or_else(|_| chrono::NaiveTime::parse_from_str(raw, "%H:%M:%S")).map(|_| raw.to_string()).map_err(|_| format!("{label} must be a time"))?,
+        "time" => {
+            chrono::NaiveTime::parse_from_str(raw, "%H:%M").or_else(|_| chrono::NaiveTime::parse_from_str(raw, "%H:%M:%S")).map(|_| raw.to_string()).map_err(|_| format!("{label} must be a time"))?
+        }
         "datetime" => chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M").map(|_| raw.to_string()).map_err(|_| format!("{label} must be a date and time"))?,
         "color" => {
             if !(raw.len() == 7 && raw.starts_with('#') && raw[1..].chars().all(|c| c.is_ascii_hexdigit())) {
@@ -474,7 +517,13 @@ fn clean(app: &App, f: &Field, raw: &str) -> Result<String, String> {
             }
             raw.to_ascii_lowercase()
         }
-        "checkbox" => if raw == "1" { "1".into() } else { String::new() },
+        "checkbox" => {
+            if raw == "1" {
+                "1".into()
+            } else {
+                String::new()
+            }
+        }
         "select" | "radio" => {
             if !options(f).iter().any(|(v, _)| v == raw) {
                 return Err(format!("{label}: “{raw}” isn't one of the choices"));
@@ -483,7 +532,9 @@ fn clean(app: &App, f: &Field, raw: &str) -> Result<String, String> {
         }
         "image" | "file" => {
             let id: i64 = raw.parse().map_err(|_| format!("{label} must be a media item"))?;
-            app.get_post(id).filter(|p| p.post_type == "attachment" && (f.kind == "file" || p.mime_type.starts_with("image/"))).ok_or(format!("{label}: no such {}", if f.kind == "image" { "image" } else { "file" }))?;
+            app.get_post(id)
+                .filter(|p| p.post_type == "attachment" && (f.kind == "file" || p.mime_type.starts_with("image/")))
+                .ok_or(format!("{label}: no such {}", if f.kind == "image" { "image" } else { "file" }))?;
             id.to_string()
         }
         "post" => {
@@ -517,12 +568,15 @@ fn clean_repeater(app: &App, f: &Field, form: &crate::http::Params) -> Result<St
         let row = rows.entry(i.to_string()).or_default();
         // A checkbox sends a hidden "" then "1": keep the last.
         let val = clean(app, sf, v).map_err(|e| format!("{} (row {}): {e}", f.label, order.len()))?;
-        row.insert(sub.to_string(), match sf.kind.as_str() {
-            "number" => val.parse::<f64>().ok().and_then(|n| serde_json::Number::from_f64(n).map(Value::Number)).unwrap_or(Value::Null),
-            "checkbox" => json!(val == "1"),
-            "image" | "file" | "post" | "user" => val.parse::<i64>().map(Value::from).unwrap_or(Value::Null),
-            _ => json!(val),
-        });
+        row.insert(
+            sub.to_string(),
+            match sf.kind.as_str() {
+                "number" => val.parse::<f64>().ok().and_then(|n| serde_json::Number::from_f64(n).map(Value::Number)).unwrap_or(Value::Null),
+                "checkbox" => json!(val == "1"),
+                "image" | "file" | "post" | "user" => val.parse::<i64>().map(Value::from).unwrap_or(Value::Null),
+                _ => json!(val),
+            },
+        );
     }
     let list: Vec<Value> = order.iter().filter_map(|i| rows.remove(i)).filter(|r| r.values().any(|v| !v.is_null() && v != "" && v != &json!(false))).map(Value::Object).take(500).collect();
     Ok(if list.is_empty() { String::new() } else { Value::Array(list).to_string() })
@@ -560,12 +614,17 @@ fn collect_boxes(app: &App, boxes: &[MetaBox], form: &crate::http::Params) -> Re
             }
         }
     }
-    if errors.is_empty() { Ok(out) } else { Err(errors) }
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(errors)
+    }
 }
 
 /// The editor's form as plain fields for plugins' save_post (core fields and the nonce left out).
 pub fn submitted_for_plugins(form: &crate::http::Params) -> Value {
-    let core = ["_wpnonce", "_wp_http_referer", "action", "post", "post_type", "post_status", "post_title", "content", "excerpt", "post_name", "post_password", "visibility", "post_date", "post_author"];
+    let core =
+        ["_wpnonce", "_wp_http_referer", "action", "post", "post_type", "post_status", "post_title", "content", "excerpt", "post_name", "post_password", "visibility", "post_date", "post_author"];
     let mut m = Map::new();
     for (k, v) in &form.0 {
         if core.contains(&k.as_str()) || k.starts_with("rpfield[") || k == "meta_key[]" || k == "meta_value[]" {

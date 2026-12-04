@@ -36,7 +36,8 @@ pub struct Rule {
 }
 
 /// Query arguments the core understands (they choose what a page shows).
-const CORE_VARS: &[&str] = &["p", "page_id", "pagename", "name", "post_type", "cat", "category_name", "tag", "s", "paged", "author", "author_name", "m", "year", "monthnum", "day", "attachment_id", "feed"];
+const CORE_VARS: &[&str] =
+    &["p", "page_id", "pagename", "name", "post_type", "cat", "category_name", "tag", "s", "paged", "author", "author_name", "m", "year", "monthnum", "day", "attachment_id", "feed"];
 
 thread_local! {
     static VARS: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
@@ -152,7 +153,8 @@ mod tests {
     use super::*;
     #[test]
     fn rules_expand() {
-        let r = check("shop", vec![RuleDecl { regex: "^events/([0-9]{4})/([a-z-]+)/?$".into(), query: "index.php?post_type=event&year=$matches[1]&event_slug=$matches[2]".into(), after: "top".into() }]);
+        let r =
+            check("shop", vec![RuleDecl { regex: "^events/([0-9]{4})/([a-z-]+)/?$".into(), query: "index.php?post_type=event&year=$matches[1]&event_slug=$matches[2]".into(), after: "top".into() }]);
         assert_eq!(r.len(), 1);
         assert_eq!(expand(&r[0], "events/2026/rust-conf/").unwrap(), vec![("post_type".into(), "event".into()), ("year".into(), "2026".into()), ("event_slug".into(), "rust-conf".into())]);
         assert!(expand(&r[0], "events/20x6/a/").is_none());

@@ -65,7 +65,13 @@ fn can_read_at(app: &App, p: &Post, depth: u8) -> bool {
         "publish" => true,
         // Attachments and revisions are as visible as what they belong to (unattached media is
         // public). A few levels at most: a parent loop must not recurse forever.
-        "inherit" => if p.parent == 0 { crate::media::unattached_public(app, p) } else { depth < 4 && app.get_post(p.parent).is_some_and(|pp| can_read_at(app, &pp, depth + 1)) },
+        "inherit" => {
+            if p.parent == 0 {
+                crate::media::unattached_public(app, p)
+            } else {
+                depth < 4 && app.get_post(p.parent).is_some_and(|pp| can_read_at(app, &pp, depth + 1))
+            }
+        }
         "private" => app.current_user_can_for("read_post", p.id),
         _ => app.current_user_can_for("edit_post", p.id),
     }
@@ -109,7 +115,10 @@ pub fn post_json(app: &App, p: &Post, edit: bool, embed: bool) -> Value {
             sizes.insert(name.clone(), s);
         }
         if !sizes.is_empty() {
-            sizes.insert("full".into(), json!({"file": meta.get("file"), "width": meta.get("width"), "height": meta.get("height"), "mime_type": p.mime_type, "source_url": crate::media::attachment_url(app, p)}));
+            sizes.insert(
+                "full".into(),
+                json!({"file": meta.get("file"), "width": meta.get("width"), "height": meta.get("height"), "mime_type": p.mime_type, "source_url": crate::media::attachment_url(app, p)}),
+            );
         }
         v["media_details"] = json!({"width": meta.get("width"), "height": meta.get("height"), "file": meta.get("file"), "filesize": meta.get("filesize"), "sizes": sizes});
         v["post"] = if p.parent > 0 { json!(p.parent) } else { Value::Null };
@@ -125,14 +134,8 @@ pub fn post_json(app: &App, p: &Post, edit: bool, embed: bool) -> Value {
             v["sticky"] = json!(app.is_sticky(p.id));
             v["format"] = json!("standard");
         }
-        let taxes: Vec<crate::app::Taxonomy> = app
-            .registry
-            .read()
-            .taxonomies
-            .iter()
-            .filter(|t| t.object_types.contains(&p.post_type) || pt.as_ref().map(|x| x.taxonomies.contains(&t.name)).unwrap_or(false))
-            .cloned()
-            .collect();
+        let taxes: Vec<crate::app::Taxonomy> =
+            app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&p.post_type) || pt.as_ref().map(|x| x.taxonomies.contains(&t.name)).unwrap_or(false)).cloned().collect();
         for t in &taxes {
             v[&t.rest_base] = json!(app.object_terms(p.id, &t.name).iter().map(|x| x.term_id).collect::<Vec<_>>());
         }
@@ -188,7 +191,8 @@ fn q_needs_own(app: &App, status: &[String], post_type: &str) -> bool {
 fn list_posts(app: &App, r: &RestReq, post_type: &str) -> Result {
     let (page, per) = r.page();
     let mut q = PostQuery { post_type: vec![post_type.into()], per_page: per, page, ..Default::default() };
-    let status: Vec<String> = r.s("status").map(|s| s.split(',').map(|x| x.trim().to_string()).collect()).unwrap_or_else(|| vec![if post_type == "attachment" { "inherit".into() } else { "publish".into() }]);
+    let status: Vec<String> =
+        r.s("status").map(|s| s.split(',').map(|x| x.trim().to_string()).collect()).unwrap_or_else(|| vec![if post_type == "attachment" { "inherit".into() } else { "publish".into() }]);
     if status.iter().any(|s| s != "publish" && s != "inherit") && !app.current_user_can(if post_type == "page" { "edit_pages" } else { "edit_posts" }) {
         return Err(err(if current_user_id() > 0 { 403 } else { 400 }, "rest_invalid_param", "Status is forbidden."));
     }

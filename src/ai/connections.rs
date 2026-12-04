@@ -82,12 +82,14 @@ pub fn create(app: &App, name: &str, user: i64, abilities: &[String], mode: &str
         "draft" | "full" => mode,
         _ => "read",
     };
-    edit_list(app, |l| l.push(json!({
-        "id": id, "name": name.chars().take(80).collect::<String>(), "user": user, "abilities": abilities, "mode": mode,
-        "tools": tools_allow, "expires": if expires_days > 0 { now() + expires_days * 86_400 } else { 0 },
-        "ips": ips, "rate": rate.clamp(1, 600), "created": now(), "secret": hash(&secret), "client": client,
-        "last_used": 0, "last_ip": "", "calls": 0,
-    })));
+    edit_list(app, |l| {
+        l.push(json!({
+            "id": id, "name": name.chars().take(80).collect::<String>(), "user": user, "abilities": abilities, "mode": mode,
+            "tools": tools_allow, "expires": if expires_days > 0 { now() + expires_days * 86_400 } else { 0 },
+            "ips": ips, "rate": rate.clamp(1, 600), "created": now(), "secret": hash(&secret), "client": client,
+            "last_used": 0, "last_ip": "", "calls": 0,
+        }))
+    });
     crate::ai::audit(app, json!({"event": "mcp_connection_created", "connection": id, "name": name, "abilities": abilities, "mode": mode, "user": user, "client": client}));
     (id.clone(), format!("rpmcp_{id}_{secret}"))
 }
@@ -257,7 +259,10 @@ pub fn mcp_endpoint(app: &App, req: &Req) -> Resp {
     if method == "tools/call" {
         let name = msg.pointer("/params/name").and_then(|n| n.as_str()).unwrap_or("");
         if !tool_allowed(app, &c, name) {
-            return Resp::json(200, &json!({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": format!("This connection may not use {name} (mode “{}”). The owner can change it under AI › Connections.", c["mode"].as_str().unwrap_or(""))}], "isError": true}}));
+            return Resp::json(
+                200,
+                &json!({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": format!("This connection may not use {name} (mode “{}”). The owner can change it under AI › Connections.", c["mode"].as_str().unwrap_or(""))}], "isError": true}}),
+            );
         }
     }
     match crate::ai::mcp::handle(app, &rc, &msg) {
@@ -276,22 +281,29 @@ pub fn mcp_endpoint(app: &App, req: &Req) -> Resp {
 // ------------------------------------------------------------------ OAuth 2.1
 
 pub fn protected_resource(app: &App) -> Resp {
-    Resp::json(200, &json!({"resource": endpoint_url(app), "authorization_servers": [app.home_url("/").trim_end_matches('/')], "bearer_methods_supported": ["header"], "resource_name": app.blogname()})).header("Cache-Control", "public, max-age=3600")
+    Resp::json(
+        200,
+        &json!({"resource": endpoint_url(app), "authorization_servers": [app.home_url("/").trim_end_matches('/')], "bearer_methods_supported": ["header"], "resource_name": app.blogname()}),
+    )
+    .header("Cache-Control", "public, max-age=3600")
 }
 
 pub fn authorization_server(app: &App) -> Resp {
     let base = app.home_url("/").trim_end_matches('/').to_string();
-    Resp::json(200, &json!({
-        "issuer": base,
-        "authorization_endpoint": format!("{base}/rp-oauth/authorize"),
-        "token_endpoint": format!("{base}/rp-oauth/token"),
-        "registration_endpoint": format!("{base}/rp-oauth/register"),
-        "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code", "refresh_token"],
-        "code_challenge_methods_supported": ["S256"],
-        "token_endpoint_auth_methods_supported": ["none"],
-        "scopes_supported": ABILITIES,
-    }))
+    Resp::json(
+        200,
+        &json!({
+            "issuer": base,
+            "authorization_endpoint": format!("{base}/rp-oauth/authorize"),
+            "token_endpoint": format!("{base}/rp-oauth/token"),
+            "registration_endpoint": format!("{base}/rp-oauth/register"),
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["none"],
+            "scopes_supported": ABILITIES,
+        }),
+    )
     .header("Cache-Control", "public, max-age=3600")
 }
 
@@ -320,7 +332,15 @@ fn redirect_ok(u: &str) -> bool {
 
 /// The host a redirect address goes to, as the browser will see it.
 fn redirect_host(u: &str) -> String {
-    url::Url::parse(u).ok().and_then(|p| p.host_str().map(|h| match p.port() { Some(port) => format!("{h}:{port}"), None => h.to_string() })).unwrap_or_default()
+    url::Url::parse(u)
+        .ok()
+        .and_then(|p| {
+            p.host_str().map(|h| match p.port() {
+                Some(port) => format!("{h}:{port}"),
+                None => h.to_string(),
+            })
+        })
+        .unwrap_or_default()
 }
 
 /// RFC 7591 dynamic client registration (public clients with PKCE).
@@ -405,7 +425,10 @@ pub fn authorize(app: &App, req: &Req) -> Resp {
         let code = crate::util::random_token(32);
         edit_map(app, CODES, |codes| {
             codes.retain(|_, c| c["expires"].as_i64().unwrap_or(0) > now());
-            codes.insert(hash(&code), json!({"client_id": client_id, "redirect_uri": redirect, "challenge": q.str("code_challenge"), "connection": conn_id, "key": crate::ai::encrypt(app, &key), "expires": now() + 600}));
+            codes.insert(
+                hash(&code),
+                json!({"client_id": client_id, "redirect_uri": redirect, "challenge": q.str("code_challenge"), "connection": conn_id, "key": crate::ai::encrypt(app, &key), "expires": now() + 600}),
+            );
         });
         edit_map(app, CLIENTS, |clients| {
             if let Some(c) = clients.get_mut(&client_id) {
@@ -415,12 +438,25 @@ pub fn authorize(app: &App, req: &Req) -> Resp {
         return back(&[("code", &code), ("state", &state)]);
     }
     let host = redirect_host(&redirect);
-    let hidden: String = ["client_id", "redirect_uri", "state", "response_type", "code_challenge", "code_challenge_method", "scope", "resource"].iter().map(|k| format!("<input type=\"hidden\" name=\"{k}\" value=\"{}\">", esc_attr(&q.str(k)))).collect();
-    let asked: Vec<String> = q.str("scope").split_whitespace().map(String::from).collect();
-    let boxes: String = [("content", "Read and edit content (drafts; publishing waits for your approval)"), ("site", "Look at the site: settings, plugins, themes, logs, database structure"), ("code", "Write themes and plugins in the agent workspace"), ("deploy", "Propose installing themes and plugins (you approve each one)")]
+    let hidden: String = ["client_id", "redirect_uri", "state", "response_type", "code_challenge", "code_challenge_method", "scope", "resource"]
         .iter()
-        .map(|(k, l)| format!("<label style=\"display:block;margin:6px 0\"><input type=\"checkbox\" name=\"abilities[]\" value=\"{k}\"{}> <b>{k}</b>: {l}</label>", if asked.is_empty() && *k == "content" || asked.iter().any(|a| a == k) { " checked" } else { "" }))
+        .map(|k| format!("<input type=\"hidden\" name=\"{k}\" value=\"{}\">", esc_attr(&q.str(k))))
         .collect();
+    let asked: Vec<String> = q.str("scope").split_whitespace().map(String::from).collect();
+    let boxes: String = [
+        ("content", "Read and edit content (drafts; publishing waits for your approval)"),
+        ("site", "Look at the site: settings, plugins, themes, logs, database structure"),
+        ("code", "Write themes and plugins in the agent workspace"),
+        ("deploy", "Propose installing themes and plugins (you approve each one)"),
+    ]
+    .iter()
+    .map(|(k, l)| {
+        format!(
+            "<label style=\"display:block;margin:6px 0\"><input type=\"checkbox\" name=\"abilities[]\" value=\"{k}\"{}> <b>{k}</b>: {l}</label>",
+            if asked.is_empty() && *k == "content" || asked.iter().any(|a| a == k) { " checked" } else { "" }
+        )
+    })
+    .collect();
     let body = format!(
         "<p><b>{name}</b> wants to use this site's tools through MCP. It will return to <code>{host}</code>.</p><form method=\"post\">{hidden}<input type=\"hidden\" name=\"_wpnonce\" value=\"{nonce}\"><h3>What it may do</h3>{boxes}<h3>Mode</h3><label style=\"display:block\"><input type=\"radio\" name=\"mode\" value=\"read\" checked> Read only (it can look, not change)</label><label style=\"display:block\"><input type=\"radio\" name=\"mode\" value=\"draft\"> Drafts (drafts and workspace files, nothing live)</label><label style=\"display:block\"><input type=\"radio\" name=\"mode\" value=\"full\"> Full (live changes still wait for your approval)</label><h3>For how long</h3><select name=\"expires\"><option value=\"30\">30 days</option><option value=\"90\" selected>90 days</option><option value=\"365\">1 year</option><option value=\"0\">Until I revoke it</option></select><p style=\"margin-top:18px\"><button class=\"button button-primary\" name=\"decision\" value=\"allow\">Allow</button> <button class=\"button\" name=\"decision\" value=\"deny\">Deny</button></p><p style=\"color:var(--rp-text-muted)\">You can revoke it any time under AI › Connections.</p></form>",
         name = esc_html(client["name"].as_str().unwrap_or("An app")),
@@ -459,7 +495,11 @@ pub fn token(app: &App, req: &Req) -> Resp {
             }
             let Some(key) = c["key"].as_str().and_then(|k| crate::ai::decrypt(app, k)) else { return oauth_error(500, "server_error", "The connection is gone.") };
             let refresh = issue_refresh(app, c["connection"].as_str().unwrap_or(""));
-            Resp::json(200, &json!({"access_token": key, "token_type": "Bearer", "expires_in": ACCESS_SECONDS, "refresh_token": refresh, "scope": connection_scope(app, c["connection"].as_str().unwrap_or(""))})).header("Cache-Control", "no-store")
+            Resp::json(
+                200,
+                &json!({"access_token": key, "token_type": "Bearer", "expires_in": ACCESS_SECONDS, "refresh_token": refresh, "scope": connection_scope(app, c["connection"].as_str().unwrap_or(""))}),
+            )
+            .header("Cache-Control", "no-store")
         }
         "refresh_token" => {
             let r = p.str("refresh_token");
@@ -500,7 +540,8 @@ pub fn token(app: &App, req: &Req) -> Resp {
                 Out::Ok(format!("rpmcp_{id}_{secret}"), refresh, scope)
             });
             match out {
-                Out::Ok(access, refresh, scope) => Resp::json(200, &json!({"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_SECONDS, "refresh_token": refresh, "scope": scope})).header("Cache-Control", "no-store"),
+                Out::Ok(access, refresh, scope) => Resp::json(200, &json!({"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_SECONDS, "refresh_token": refresh, "scope": scope}))
+                    .header("Cache-Control", "no-store"),
                 Out::Err(why) => oauth_error(400, "invalid_grant", why),
                 Out::Reused => {
                     revoke(app, &id, 0);
@@ -552,7 +593,10 @@ pub fn screen(s: &crate::admin::Screen) -> Resp {
                     let tools_allow: Vec<String> = p.str("tools").split([',', ' ', '\n']).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).take(100).collect();
                     let ips: Vec<String> = p.str("ips").split([',', ' ', '\n']).map(|t| t.trim().to_string()).filter(|t| t.parse::<std::net::IpAddr>().is_ok()).take(20).collect();
                     let (_, key) = create(app, name.trim(), s.uid, &abilities, &p.str("mode"), &tools_allow, p.i64("expires"), &ips, p.str("rate").parse().unwrap_or(60), "manual");
-                    msg = crate::admin::notice("success", &format!("Connection created. Copy its key now; it won't be shown again:<br><code style=\"user-select:all;font-size:13px\">{}</code>", esc_html(&key)));
+                    msg = crate::admin::notice(
+                        "success",
+                        &format!("Connection created. Copy its key now; it won't be shown again:<br><code style=\"user-select:all;font-size:13px\">{}</code>", esc_html(&key)),
+                    );
                 }
             }
             "revoke" => {
@@ -588,7 +632,15 @@ pub fn screen(s: &crate::admin::Screen) -> Resp {
         .filter(|e| e["agent"].as_str().is_some_and(|a| a.starts_with("mcp")) || e["event"].as_str().is_some_and(|ev| ev.starts_with("mcp_")))
         .rev()
         .take(30)
-        .map(|e| format!("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>", esc_html(&e["time"].to_string().trim_matches('"').to_string()), esc_html(e["agent"].as_str().or(e["name"].as_str()).unwrap_or("")), esc_html(e["tool"].as_str().or(e["event"].as_str()).unwrap_or("")), if e["ok"] == false { "<span style=\"color:var(--rp-error)\">failed</span>" } else { "ok" }))
+        .map(|e| {
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                esc_html(&e["time"].to_string().trim_matches('"').to_string()),
+                esc_html(e["agent"].as_str().or(e["name"].as_str()).unwrap_or("")),
+                esc_html(e["tool"].as_str().or(e["event"].as_str()).unwrap_or("")),
+                if e["ok"] == false { "<span style=\"color:var(--rp-error)\">failed</span>" } else { "ok" }
+            )
+        })
         .collect();
     let nonce = s.nonce_field("rp-mcp-connections");
     let body = format!(
@@ -650,7 +702,26 @@ mod parity_tests {
         for c in super::CHAT_ONLY {
             assert!(names.contains(c), "{c} is listed as chat-only but isn't a tool");
         }
-        for must in ["propose_content_update", "list_redirects", "propose_redirect", "list_media", "screenshot_preview", "get_settings", "propose_settings", "get_theme_options", "propose_theme_options", "list_menus", "propose_menu", "list_terms", "propose_term", "list_comments", "propose_comment_moderation", "time_request", "get_plugin_scopes", "propose_plugin_scope"] {
+        for must in [
+            "propose_content_update",
+            "list_redirects",
+            "propose_redirect",
+            "list_media",
+            "screenshot_preview",
+            "get_settings",
+            "propose_settings",
+            "get_theme_options",
+            "propose_theme_options",
+            "list_menus",
+            "propose_menu",
+            "list_terms",
+            "propose_term",
+            "list_comments",
+            "propose_comment_moderation",
+            "time_request",
+            "get_plugin_scopes",
+            "propose_plugin_scope",
+        ] {
             assert!(names.contains(&must), "{must} missing");
         }
     }

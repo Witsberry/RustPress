@@ -5,7 +5,8 @@ use crate::http::Resp;
 use crate::plugins::scope::{self, Scope};
 use crate::util::{esc_attr, esc_html};
 
-const PAGES: &[(&str, &str)] = &[("front_page", "Front page"), ("home", "Blog home"), ("single", "Single posts"), ("page", "Pages"), ("archive", "Archives"), ("search", "Search results"), ("404", "Not found")];
+const PAGES: &[(&str, &str)] =
+    &[("front_page", "Front page"), ("home", "Blog home"), ("single", "Single posts"), ("page", "Pages"), ("archive", "Archives"), ("search", "Search results"), ("404", "Not found")];
 
 pub fn screen(s: &Screen) -> Resp {
     let app = s.app;
@@ -41,9 +42,33 @@ pub fn screen(s: &Screen) -> Resp {
     let owner = scope::owner_scope(app, &slug);
     let own = info.manifest.scope.clone().unwrap_or_default();
     let cur = owner.clone().unwrap_or_else(|| own.clone());
-    let area = |a: &str, label: &str| format!("<label style=\"margin-right:14px\"><input type=\"checkbox\" name=\"area_{a}\" value=\"1\"{}> {label}</label>", if cur.areas.is_empty() || cur.areas.iter().any(|x| x == a) { " checked" } else { "" });
-    let types: String = app.registry.read().post_types.iter().filter(|t| t.public && t.name != "attachment").map(|t| format!("<label style=\"margin-right:14px\"><input type=\"checkbox\" name=\"post_types[]\" value=\"{}\"{}> {}</label>", esc_attr(&t.name), if cur.post_types.contains(&t.name) { " checked" } else { "" }, esc_html(&t.label))).collect();
-    let pages: String = PAGES.iter().map(|(k, label)| format!("<label style=\"margin-right:14px\"><input type=\"checkbox\" name=\"pages[]\" value=\"{k}\"{}> {label}</label>", if cur.pages.iter().any(|x| x == k) { " checked" } else { "" })).collect();
+    let area = |a: &str, label: &str| {
+        format!(
+            "<label style=\"margin-right:14px\"><input type=\"checkbox\" name=\"area_{a}\" value=\"1\"{}> {label}</label>",
+            if cur.areas.is_empty() || cur.areas.iter().any(|x| x == a) { " checked" } else { "" }
+        )
+    };
+    let types: String = app
+        .registry
+        .read()
+        .post_types
+        .iter()
+        .filter(|t| t.public && t.name != "attachment")
+        .map(|t| {
+            format!(
+                "<label style=\"margin-right:14px\"><input type=\"checkbox\" name=\"post_types[]\" value=\"{}\"{}> {}</label>",
+                esc_attr(&t.name),
+                if cur.post_types.contains(&t.name) { " checked" } else { "" },
+                esc_html(&t.label)
+            )
+        })
+        .collect();
+    let pages: String = PAGES
+        .iter()
+        .map(|(k, label)| {
+            format!("<label style=\"margin-right:14px\"><input type=\"checkbox\" name=\"pages[]\" value=\"{k}\"{}> {label}</label>", if cur.pages.iter().any(|x| x == k) { " checked" } else { "" })
+        })
+        .collect();
     let body = format!(
         r#"<div class="wrap"><h1>Where “{name}” runs</h1>{msg}
 <p>Its filters and actions (content changes, things added to every page's head or footer) run only where you allow, so pages that don't need it don't pay for it. Its shortcodes, blocks, REST routes, admin pages and scheduled tasks still work wherever they're used.</p>

@@ -46,84 +46,84 @@ mod admin;
 mod ai;
 mod app;
 mod apptokens;
-mod pwa;
-#[cfg(test)]
-mod proptests;
-mod hostcheck;
 mod archive;
+mod assets;
 mod auth;
 mod bench;
 mod blocks;
+mod brand;
+mod cache;
+mod cdn;
+mod cgi;
 mod comments;
+mod config;
 mod convert;
 mod cron;
-mod config;
+mod csrf;
 mod db;
+mod dbtools;
 mod defaults;
 mod export;
 mod feed;
+mod fields;
+mod fingerprint;
 mod frontend;
+mod graphics;
+mod headless;
 mod hooks;
-mod importer;
+mod hostcheck;
+mod housekeeping;
 mod http;
+mod i18n;
+mod importer;
 mod install;
 mod login;
+mod logs;
 mod mail;
 mod media;
 mod menus;
+mod minify;
+mod nodeapp;
+mod notify;
+mod pagecache;
+mod password;
+mod permalinks;
 mod plugins;
 mod posts;
 mod privacy;
+#[cfg(test)]
+mod proptests;
+mod pwa;
+mod query;
+mod queue;
+mod readonly;
+mod realtime;
+mod redirects;
+mod reqcache;
+mod rest;
+mod rewrite;
 mod routes;
 mod safe_mode;
-mod rest;
+mod seo;
 mod server;
 mod shortcodes;
+mod siteicon;
 mod tailwind;
 mod terms;
-mod theme_options;
-mod themes;
-mod users;
-mod wxr;
-mod wpmigrate;
 #[cfg(test)]
 mod testsite;
-mod widgets;
-mod util;
-mod update;
-mod housekeeping;
-mod logs;
-mod throttle;
-mod reqcache;
-mod pagecache;
-mod queue;
-mod minify;
-mod headless;
-mod dbtools;
-mod cache;
-mod brand;
+mod theme_options;
+mod themes;
 mod threads;
-mod nodeapp;
-mod i18n;
-mod siteicon;
-mod fingerprint;
-mod seo;
-mod query;
-mod csrf;
-mod rewrite;
-mod wpdb;
-mod graphics;
-mod cdn;
-mod fields;
-mod readonly;
-mod redirects;
-mod permalinks;
-mod realtime;
-mod notify;
-mod assets;
+mod throttle;
+mod update;
+mod users;
+mod util;
 mod visitor;
-mod cgi;
-mod password;
+mod widgets;
+mod wpdb;
+mod wpmigrate;
+mod wxr;
 
 use std::path::PathBuf;
 
@@ -144,7 +144,24 @@ fn positional(args: &[String]) -> Vec<String> {
             continue;
         }
         if a.starts_with("--") {
-            skip = !matches!(a.as_str(), "--no-sample" | "--private" | "--help" | "--check" | "--version" | "--dry-run" | "--allow-local-attachments" | "--replace" | "--activate" | "--safe-mode" | "--read-only" | "--convert" | "--no-attachments" | "--create-users" | "--json");
+            skip = !matches!(
+                a.as_str(),
+                "--no-sample"
+                    | "--private"
+                    | "--help"
+                    | "--check"
+                    | "--version"
+                    | "--dry-run"
+                    | "--allow-local-attachments"
+                    | "--replace"
+                    | "--activate"
+                    | "--safe-mode"
+                    | "--read-only"
+                    | "--convert"
+                    | "--no-attachments"
+                    | "--create-users"
+                    | "--json"
+            );
             continue;
         }
         out.push(a.clone());
@@ -183,7 +200,11 @@ fn main() {
     if cmd == "doctor" {
         let _ = std::fs::create_dir_all(&root);
         for c in hostcheck::run(&root, true, None) {
-            let mark = match c.ok { Some(true) => "ok  ", Some(false) => "FAIL", None => "    " };
+            let mark = match c.ok {
+                Some(true) => "ok  ",
+                Some(false) => "FAIL",
+                None => "    ",
+            };
             println!("{mark} {}: {}", c.name, c.detail);
         }
         return;
@@ -332,7 +353,9 @@ fn main() {
                     for l in lines {
                         println!("{l}");
                     }
-                    println!("Next: deploy that folder as a Node.js (Express) app (entry server.js), or run `npm install && npm start` there. Details: HOSTING.md › Shared hosting › As a Node.js app.");
+                    println!(
+                        "Next: deploy that folder as a Node.js (Express) app (entry server.js), or run `npm install && npm start` there. Details: HOSTING.md › Shared hosting › As a Node.js app."
+                    );
                 }
                 Err(e) => fail(&e),
             }
@@ -378,7 +401,11 @@ fn main() {
             ai::init(&app);
             headless::register(&app);
             cron::start(app.clone());
-            if let Err(e) = rt.block_on(server::serve(app.clone(), &listen, flag(&args, "--listen").is_some() || flag(&args, "--port").is_some() || std::env::var_os("RP_LISTEN").is_some() || std::env::var_os("PORT").is_some())) {
+            if let Err(e) = rt.block_on(server::serve(
+                app.clone(),
+                &listen,
+                flag(&args, "--listen").is_some() || flag(&args, "--port").is_some() || std::env::var_os("RP_LISTEN").is_some() || std::env::var_os("PORT").is_some(),
+            )) {
                 fail(&format!("server error: {e}"));
             }
         }
@@ -396,7 +423,10 @@ fn main() {
                         line.trim_end_matches(['\r', '\n']).to_string()
                     }
                     Some(p) => p.to_string(),
-                    None => std::env::var("RP_ADMIN_PASSWORD").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| fail("a password is required (at least 8 characters): set RP_ADMIN_PASSWORD, or pass --password - and type it")),
+                    None => std::env::var("RP_ADMIN_PASSWORD")
+                        .ok()
+                        .filter(|p| !p.is_empty())
+                        .unwrap_or_else(|| fail("a password is required (at least 8 characters): set RP_ADMIN_PASSWORD, or pass --password - and type it")),
                 },
                 admin_email: flag(&args, "--email").unwrap_or_else(|| "admin@example.com".into()),
                 public: !has(&args, "--private"),
@@ -505,7 +535,16 @@ fn main() {
             let assign = flag(&args, "--author").map(|l| app.get_user_by("login", &l).map(|u| u.id).unwrap_or_else(|| fail(&format!("no user “{l}”"))));
             let admin = rest::plugin_acting_user(&app);
             app::set_current_user(assign.unwrap_or(admin));
-            let r = importer::import(&app, &nodes, &importer::Options { assign_to: assign, create_users: has(&args, "--create-users") || assign.is_none(), fetch_attachments: !has(&args, "--no-attachments"), allow_local: has(&args, "--allow-local-attachments") });
+            let r = importer::import(
+                &app,
+                &nodes,
+                &importer::Options {
+                    assign_to: assign,
+                    create_users: has(&args, "--create-users") || assign.is_none(),
+                    fetch_attachments: !has(&args, "--no-attachments"),
+                    allow_local: has(&args, "--allow-local-attachments"),
+                },
+            );
             println!("{}{}", r.summary(), if base.is_empty() { String::new() } else { format!(" (from {base})") });
             for n in r.notes {
                 println!("  - {n}");
@@ -521,7 +560,12 @@ fn main() {
         }
         "media" => match pos.get(1).map(|s| s.as_str()) {
             Some("regenerate") => {
-                let (all, _) = app.query_posts(&posts::PostQuery { post_type: vec!["attachment".into()], status: vec!["inherit".into(), "publish".into(), "private".into()], per_page: 1_000_000, ..Default::default() });
+                let (all, _) = app.query_posts(&posts::PostQuery {
+                    post_type: vec!["attachment".into()],
+                    status: vec!["inherit".into(), "publish".into(), "private".into()],
+                    per_page: 1_000_000,
+                    ..Default::default()
+                });
                 let images: Vec<_> = all.into_iter().filter(|p| p.mime_type.starts_with("image/")).collect();
                 let mut made = 0;
                 for p in &images {

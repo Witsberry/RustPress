@@ -49,12 +49,24 @@ impl Status {
                 n => format!("isolated: own folders only (Landlock ABI {n})"),
             },
         )];
-        v.push(("Network".into(), if self.landlock >= 4 { "only to RustPress (Landlock TCP rules)".into() } else if self.landlock >= 1 { "NOT limited: plugin programs can open TCP connections to any address, including this server's local services (UDP and local sockets are blocked; Linux 6.7+ limits TCP)".into() } else { "not limited".into() }));
+        v.push((
+            "Network".into(),
+            if self.landlock >= 4 {
+                "only to RustPress (Landlock TCP rules)".into()
+            } else if self.landlock >= 1 {
+                "NOT limited: plugin programs can open TCP connections to any address, including this server's local services (UDP and local sockets are blocked; Linux 6.7+ limits TCP)".into()
+            } else {
+                "not limited".into()
+            },
+        ));
         v.push(("System calls".into(), if self.seccomp { "dangerous ones blocked (seccomp)".into() } else { "not filtered".into() }));
-        v.push(("CPU, memory, processes".into(), match &self.cgroups {
-            Some(_) => "limited per plugin (cgroups)".into(),
-            None => format!("memory watched, no hard limits ({})", self.cgroup_note),
-        }));
+        v.push((
+            "CPU, memory, processes".into(),
+            match &self.cgroups {
+                Some(_) => "limited per plugin (cgroups)".into(),
+                None => format!("memory watched, no hard limits ({})", self.cgroup_note),
+            },
+        ));
         v
     }
 }
@@ -273,9 +285,55 @@ pub fn failed_message(slug: &str) -> String {
 }
 
 const ETC: &[&str] = &[
-    "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "ld.so.preload", "alternatives", "ssl/certs", "ssl/cert.pem", "ssl/openssl.cnf", "ca-certificates", "ca-certificates.conf", "pki/tls/certs", "pki/tls/cert.pem", "pki/tls/openssl.cnf", "pki/ca-trust/extracted", "crypto-policies", "localtime", "timezone", "zoneinfo",
-    "passwd", "group", "nsswitch.conf", "hosts", "host.conf", "resolv.conf", "gai.conf", "os-release", "lsb-release", "debian_version", "mime.types", "locale.alias", "locale.conf", "default/locale",
-    "php", "php.ini", "php.d", "php-fpm.d", "python3", "python3.10", "python3.11", "python3.12", "python3.13", "python3.14", "node", "nodejs", "fonts", "ImageMagick-6", "ImageMagick-7", "gss", "selinux/config",
+    "ld.so.cache",
+    "ld.so.conf",
+    "ld.so.conf.d",
+    "ld.so.preload",
+    "alternatives",
+    "ssl/certs",
+    "ssl/cert.pem",
+    "ssl/openssl.cnf",
+    "ca-certificates",
+    "ca-certificates.conf",
+    "pki/tls/certs",
+    "pki/tls/cert.pem",
+    "pki/tls/openssl.cnf",
+    "pki/ca-trust/extracted",
+    "crypto-policies",
+    "localtime",
+    "timezone",
+    "zoneinfo",
+    "passwd",
+    "group",
+    "nsswitch.conf",
+    "hosts",
+    "host.conf",
+    "resolv.conf",
+    "gai.conf",
+    "os-release",
+    "lsb-release",
+    "debian_version",
+    "mime.types",
+    "locale.alias",
+    "locale.conf",
+    "default/locale",
+    "php",
+    "php.ini",
+    "php.d",
+    "php-fpm.d",
+    "python3",
+    "python3.10",
+    "python3.11",
+    "python3.12",
+    "python3.13",
+    "python3.14",
+    "node",
+    "nodejs",
+    "fonts",
+    "ImageMagick-6",
+    "ImageMagick-7",
+    "gss",
+    "selinux/config",
 ];
 
 #[derive(Default)]
@@ -294,7 +352,9 @@ fn interpreter(program: &str) -> Interp {
     let base = Path::new(program).file_name().and_then(|n| n.to_str()).unwrap_or(program).to_string();
     // The site's own folders: a program there is the plugin's (or another's) code, never run to
     // ask it anything (that would run it outside the sandbox), and never granted as a prefix.
-    let site: Vec<PathBuf> = crate::ai::app_ref().map(|a| vec![std::fs::canonicalize(&a.cfg.root).unwrap_or(a.cfg.root.clone()), std::fs::canonicalize(a.cfg.content_path()).unwrap_or(a.cfg.content_path())]).unwrap_or_default();
+    let site: Vec<PathBuf> = crate::ai::app_ref()
+        .map(|a| vec![std::fs::canonicalize(&a.cfg.root).unwrap_or(a.cfg.root.clone()), std::fs::canonicalize(a.cfg.content_path()).unwrap_or(a.cfg.content_path())])
+        .unwrap_or_default();
     let inside_site = |p: &Path| site.iter().any(|s| p.starts_with(s) || s.starts_with(p));
     let target = which(program).and_then(|p| std::fs::canonicalize(p).ok());
     // Only a program found on the server's PATH or given as an absolute path outside the site.
@@ -304,7 +364,15 @@ fn interpreter(program: &str) -> Interp {
     }
     let target = target.unwrap_or_default();
     let ask = |args: &[&str]| -> Vec<String> {
-        std::process::Command::new(&target).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
+        std::process::Command::new(&target)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+            .unwrap_or_default()
     };
     let lines: Vec<String> = if base.starts_with("node") {
         ask(&["-p", "process.execPath"])
@@ -421,8 +489,14 @@ mod landlock {
     const FILE_ONLY: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV;
 
     pub fn abi() -> i32 {
-        let v = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<RulesetAttr>(), 0usize, 1u32 /* VERSION */) };
-        if v < 0 { 0 } else { v as i32 }
+        let v = unsafe {
+            libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<RulesetAttr>(), 0usize, 1u32 /* VERSION */)
+        };
+        if v < 0 {
+            0
+        } else {
+            v as i32
+        }
     }
 
     fn fs_rights(abi: i32) -> u64 {
@@ -442,7 +516,13 @@ mod landlock {
     pub fn ruleset(abi: i32, read: &[PathBuf], write: &[PathBuf], devices: &[PathBuf], connect: Option<u16>, bind: Option<u16>) -> Result<OwnedFd, String> {
         let handled = fs_rights(abi);
         let attr = RulesetAttr { fs: handled, net: if abi >= 4 { 3 } else { 0 }, scoped: if abi >= 6 { 3 } else { 0 } };
-        let size = if abi >= 6 { 24 } else if abi >= 4 { 16 } else { 8 };
+        let size = if abi >= 6 {
+            24
+        } else if abi >= 4 {
+            16
+        } else {
+            8
+        };
         let fd = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, &attr as *const RulesetAttr, size as usize, 0u32) };
         if fd < 0 {
             return Err(std::io::Error::last_os_error().to_string());
@@ -459,9 +539,15 @@ mod landlock {
             let is_dir = std::fs::metadata(p).is_ok_and(|m| m.is_dir());
             let allowed = (if is_dir { rights } else { rights & FILE_ONLY }) & handled;
             let rule = PathBeneath { allowed, fd: pfd };
-            let r = unsafe { libc::syscall(libc::SYS_landlock_add_rule, fd, 1u32 /* PATH_BENEATH */, &rule as *const PathBeneath, 0u32) };
+            let r = unsafe {
+                libc::syscall(libc::SYS_landlock_add_rule, fd, 1u32 /* PATH_BENEATH */, &rule as *const PathBeneath, 0u32)
+            };
             unsafe { libc::close(pfd) };
-            if r < 0 { Err(format!("{}: {}", p.display(), std::io::Error::last_os_error())) } else { Ok(()) }
+            if r < 0 {
+                Err(format!("{}: {}", p.display(), std::io::Error::last_os_error()))
+            } else {
+                Ok(())
+            }
         };
         for p in read {
             add_path(p, EXECUTE | READ_FILE | READ_DIR)?;
@@ -476,7 +562,10 @@ mod landlock {
             for (port, access) in [(connect, 2u64 /* CONNECT_TCP */), (bind, 1u64 /* BIND_TCP */)] {
                 if let Some(port) = port {
                     let rule = NetPort { allowed: access, port: port as u64 };
-                    if unsafe { libc::syscall(libc::SYS_landlock_add_rule, fd, 2u32 /* NET_PORT */, &rule as *const NetPort, 0u32) } < 0 {
+                    if unsafe {
+                        libc::syscall(libc::SYS_landlock_add_rule, fd, 2u32 /* NET_PORT */, &rule as *const NetPort, 0u32)
+                    } < 0
+                    {
                         return Err(format!("port {port}: {}", std::io::Error::last_os_error()));
                     }
                 }
@@ -523,12 +612,47 @@ mod seccomp {
     /// System calls a plugin never needs.
     pub(super) fn denied() -> Vec<i64> {
         let mut v: Vec<i64> = vec![
-            libc::SYS_ptrace, libc::SYS_process_vm_readv, libc::SYS_process_vm_writev, libc::SYS_mount, libc::SYS_umount2, libc::SYS_pivot_root, libc::SYS_chroot,
-            libc::SYS_kexec_load, SYS_KEXEC_FILE_LOAD, libc::SYS_init_module, libc::SYS_finit_module, libc::SYS_delete_module, libc::SYS_bpf, libc::SYS_perf_event_open,
-            libc::SYS_keyctl, libc::SYS_add_key, libc::SYS_request_key, libc::SYS_userfaultfd, libc::SYS_unshare, libc::SYS_setns, libc::SYS_swapon, libc::SYS_swapoff,
-            libc::SYS_reboot, libc::SYS_acct, libc::SYS_io_uring_setup, libc::SYS_io_uring_enter, libc::SYS_io_uring_register, libc::SYS_open_by_handle_at, libc::SYS_name_to_handle_at,
-            libc::SYS_fanotify_init, libc::SYS_quotactl, libc::SYS_settimeofday, libc::SYS_clock_settime, libc::SYS_fsopen, libc::SYS_fsmount, libc::SYS_move_mount, libc::SYS_open_tree,
-            libc::SYS_mount_setattr, libc::SYS_personality, libc::SYS_vhangup, libc::SYS_lookup_dcookie,
+            libc::SYS_ptrace,
+            libc::SYS_process_vm_readv,
+            libc::SYS_process_vm_writev,
+            libc::SYS_mount,
+            libc::SYS_umount2,
+            libc::SYS_pivot_root,
+            libc::SYS_chroot,
+            libc::SYS_kexec_load,
+            SYS_KEXEC_FILE_LOAD,
+            libc::SYS_init_module,
+            libc::SYS_finit_module,
+            libc::SYS_delete_module,
+            libc::SYS_bpf,
+            libc::SYS_perf_event_open,
+            libc::SYS_keyctl,
+            libc::SYS_add_key,
+            libc::SYS_request_key,
+            libc::SYS_userfaultfd,
+            libc::SYS_unshare,
+            libc::SYS_setns,
+            libc::SYS_swapon,
+            libc::SYS_swapoff,
+            libc::SYS_reboot,
+            libc::SYS_acct,
+            libc::SYS_io_uring_setup,
+            libc::SYS_io_uring_enter,
+            libc::SYS_io_uring_register,
+            libc::SYS_open_by_handle_at,
+            libc::SYS_name_to_handle_at,
+            libc::SYS_fanotify_init,
+            libc::SYS_quotactl,
+            libc::SYS_settimeofday,
+            libc::SYS_clock_settime,
+            libc::SYS_fsopen,
+            libc::SYS_fsmount,
+            libc::SYS_move_mount,
+            libc::SYS_open_tree,
+            libc::SYS_mount_setattr,
+            libc::SYS_personality,
+            libc::SYS_vhangup,
+            libc::SYS_lookup_dcookie,
             // Truncating a file by path: Landlock before ABI 3 (Linux 6.2) doesn't govern it, so a
             // plugin could empty rp-config.toml or the database. ftruncate on a file it opened for
             // writing (which Landlock does govern) still works.
@@ -641,7 +765,8 @@ mod cgroups {
                 return Err(format!("the {c} controller isn't delegated to RustPress (systemd: Delegate=yes)"));
             }
         }
-        let others: Vec<i32> = std::fs::read_to_string(base.join("cgroup.procs")).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).filter(|p| *p != std::process::id() as i32).collect();
+        let others: Vec<i32> =
+            std::fs::read_to_string(base.join("cgroup.procs")).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).filter(|p| *p != std::process::id() as i32).collect();
         if !others.is_empty() {
             return Err("other programs share RustPress's cgroup (run it as its own systemd service with Delegate=yes)".into());
         }

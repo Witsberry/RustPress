@@ -311,7 +311,17 @@ impl App {
             }
         }
         let plugins = PluginManager::new(&cfg);
-        let app = Arc::new(App { cfg, db, hooks: Hooks::default(), registry: RwLock::new(Registry::default()), plugins, options: RwLock::new(None), installed: Default::default(), options_at: parking_lot::Mutex::new(None), missing_tables: OnceLock::new() });
+        let app = Arc::new(App {
+            cfg,
+            db,
+            hooks: Hooks::default(),
+            registry: RwLock::new(Registry::default()),
+            plugins,
+            options: RwLock::new(None),
+            installed: Default::default(),
+            options_at: parking_lot::Mutex::new(None),
+            missing_tables: OnceLock::new(),
+        });
         crate::defaults::register_core(&app);
         if !ro {
             crate::plugins::ensure_bundled(&app);

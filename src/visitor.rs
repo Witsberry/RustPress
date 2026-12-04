@@ -169,7 +169,14 @@ pub fn begin(req: &crate::http::Req) -> RequestGuard {
         cookies: req.cookies().clone(),
         ip: req.remote.clone(),
         user_agent: req.header("user-agent").chars().take(300).collect(),
-        referer: { let r = req.header("referer"); if login_path(r.split("://").nth(1).and_then(|x| x.find('/').map(|i| &x[i..])).unwrap_or(r)) { r.split('?').next().unwrap_or("").chars().take(500).collect() } else { r.chars().take(500).collect() } },
+        referer: {
+            let r = req.header("referer");
+            if login_path(r.split("://").nth(1).and_then(|x| x.find('/').map(|i| &x[i..])).unwrap_or(r)) {
+                r.split('?').next().unwrap_or("").chars().take(500).collect()
+            } else {
+                r.chars().take(500).collect()
+            }
+        },
         https: req.header("x-forwarded-proto") == "https",
         post: post_fields(req),
     };
@@ -303,7 +310,9 @@ pub fn set_cookie_op(slug: &str, op: &Value) -> Value {
     }
     // The request this belongs to: the id from the context (other processes), or this thread's.
     let id = op["request"].as_str().map(String::from).filter(|s| !s.is_empty()).or_else(|| CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())));
-    let Some(id) = id.filter(|i| live(i)) else { return json!({"error": "There's no visitor request to set a cookie on (scheduled tasks and the command line have none, and an answered request takes no more)."}) };
+    let Some(id) = id.filter(|i| live(i)) else {
+        return json!({"error": "There's no visitor request to set a cookie on (scheduled tasks and the command line have none, and an answered request takes no more)."});
+    };
     let https = CURRENT.with(|c| c.borrow().as_ref().map(|i| i.https)).unwrap_or(false) || op["secure"] == true;
     let path = op["path"].as_str().filter(|p| p.starts_with('/') && !p.contains([';', ',', ' ', '\r', '\n'])).unwrap_or("/");
     let same = match op["same_site"].as_str().unwrap_or("Lax") {

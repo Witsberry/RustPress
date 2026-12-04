@@ -534,16 +534,27 @@ fn render_static_inner(b: &Block, cx: &mut Ctx) -> String {
 
 fn nav_link(b: &Block) -> String {
     match b.name.as_deref() {
-        Some("core/home-link") => format!("<li class=\"wp-block-navigation-item wp-block-home-link\"><a class=\"wp-block-navigation-item__content\" href=\"{{{{ site.home }}}}\">{}</a></li>", esc_html(b.attrs["label"].as_str().unwrap_or("Home"))),
+        Some("core/home-link") => format!(
+            "<li class=\"wp-block-navigation-item wp-block-home-link\"><a class=\"wp-block-navigation-item__content\" href=\"{{{{ site.home }}}}\">{}</a></li>",
+            esc_html(b.attrs["label"].as_str().unwrap_or("Home"))
+        ),
         Some("core/navigation-submenu") => {
             let kids: String = b.inner_blocks.iter().map(nav_link).collect();
             format!("<li class=\"wp-block-navigation-item has-child wp-block-navigation-submenu\"><a class=\"wp-block-navigation-item__content\" href=\"{}\">{}</a><ul class=\"wp-block-navigation__submenu-container\">{kids}</ul></li>", esc_attr(&nav_url(b)), esc_html(b.attrs["label"].as_str().unwrap_or("")))
         }
-        _ => format!("<li class=\"wp-block-navigation-item\"><a class=\"wp-block-navigation-item__content\" href=\"{}\">{}</a></li>", esc_attr(&nav_url(b)), esc_html(&crate::util::strip_tags(b.attrs["label"].as_str().unwrap_or("")))),
+        _ => format!(
+            "<li class=\"wp-block-navigation-item\"><a class=\"wp-block-navigation-item__content\" href=\"{}\">{}</a></li>",
+            esc_attr(&nav_url(b)),
+            esc_html(&crate::util::strip_tags(b.attrs["label"].as_str().unwrap_or("")))
+        ),
     }
 }
 
 fn nav_url(b: &Block) -> String {
     let u = b.attrs["url"].as_str().unwrap_or("#");
-    if u.starts_with("http") || u.starts_with('/') || u.starts_with('#') || u.starts_with("mailto:") { u.to_string() } else { "#".into() }
+    if u.starts_with("http") || u.starts_with('/') || u.starts_with('#') || u.starts_with("mailto:") {
+        u.to_string()
+    } else {
+        "#".into()
+    }
 }

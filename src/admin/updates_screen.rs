@@ -16,7 +16,10 @@ fn can_replace() -> Result<(), String> {
             let _ = std::fs::remove_file(&probe);
             Ok(())
         }
-        Err(_) => Err(format!("The program file ({}) belongs to another user, so the site can't replace it. Update on the server with <code>sudo rp update</code>; the site switches over the same way.", esc_html(&exe.display().to_string()))),
+        Err(_) => Err(format!(
+            "The program file ({}) belongs to another user, so the site can't replace it. Update on the server with <code>sudo rp update</code>; the site switches over the same way.",
+            esc_html(&exe.display().to_string())
+        )),
     }
 }
 
@@ -86,7 +89,11 @@ pub fn screen(s: &Screen) -> Resp {
                 Some(w) => format!("It is {}; it switches by itself after that.", esc_html(w)),
                 None => "It wasn't told to switch (it may be run by supervisor or another service).".to_string(),
             },
-            if why.as_deref() == Some("switching now") { String::new() } else { format!("<form method=\"post\">{}<input type=\"hidden\" name=\"do\" value=\"switch\"><p><button class=\"button button-primary\">Switch to the new version now</button> <span class=\"description\">No downtime. On the server, <code>sudo rp update</code> does the same for every site and tells you about each one.</span></p></form>", s.nonce_field("rp-update")) }
+            if why.as_deref() == Some("switching now") {
+                String::new()
+            } else {
+                format!("<form method=\"post\">{}<input type=\"hidden\" name=\"do\" value=\"switch\"><p><button class=\"button button-primary\">Switch to the new version now</button> <span class=\"description\">No downtime. On the server, <code>sudo rp update</code> does the same for every site and tells you about each one.</span></p></form>", s.nonce_field("rp-update"))
+            }
         )
     } else {
         String::new()

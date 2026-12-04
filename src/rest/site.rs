@@ -105,12 +105,18 @@ pub fn site_route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
         ("taxonomies", "GET", 3) => ok(Value::Object(app.registry.read().taxonomies.iter().map(|t| (t.name.clone(), tax_json(t))).collect())),
         ("taxonomies", "GET", 4) => app.taxonomy(seg[3]).map(|t| ok(tax_json(&t))).unwrap_or_else(|| Err(err(404, "rest_taxonomy_invalid", "Invalid taxonomy."))),
         ("statuses", "GET", 3) => ok(Value::Object(
-            crate::posts::STATUSES.iter().filter(|(s, _)| *s != "trash").map(|(s, n)| (s.to_string(), json!({"name": n, "slug": s, "public": *s == "publish", "queryable": *s == "publish"}))).collect(),
+            crate::posts::STATUSES
+                .iter()
+                .filter(|(s, _)| *s != "trash")
+                .map(|(s, n)| (s.to_string(), json!({"name": n, "slug": s, "public": *s == "publish", "queryable": *s == "publish"})))
+                .collect(),
         )),
         ("search", "GET", 3) => search(app, r),
         ("plugins", "GET", 3) => list_plugins(app),
         ("plugins", "POST", 3) => install_plugin(app, r),
-        ("plugins", "GET", n) if n >= 4 => app.plugins.find(app, seg[3].trim_end_matches(".php")).map(|p| ok(plugin_json(app, &p))).unwrap_or_else(|| Err(err(404, "rest_plugin_not_found", "Plugin not found."))),
+        ("plugins", "GET", n) if n >= 4 => {
+            app.plugins.find(app, seg[3].trim_end_matches(".php")).map(|p| ok(plugin_json(app, &p))).unwrap_or_else(|| Err(err(404, "rest_plugin_not_found", "Plugin not found.")))
+        }
         ("plugins", "POST" | "PUT" | "PATCH", n) if n >= 4 => update_plugin(app, r, seg[3]),
         ("plugins", "DELETE", n) if n >= 4 => delete_plugin(app, seg[3]),
         ("themes", "GET", 3) => list_themes(app, r),
@@ -119,10 +125,15 @@ pub fn site_route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
                 return Err(forbidden("Sorry, you are not allowed to view menu locations."));
             }
             let assigned = crate::menus::assigned(app);
-            ok(Value::Object(crate::menus::locations(app).into_iter().map(|(k, label)| {
-                let menu = assigned.iter().find(|(l, _)| *l == k).map(|(_, id)| *id).unwrap_or(0);
-                (k.clone(), json!({"name": k, "description": label, "menu": menu}))
-            }).collect()))
+            ok(Value::Object(
+                crate::menus::locations(app)
+                    .into_iter()
+                    .map(|(k, label)| {
+                        let menu = assigned.iter().find(|(l, _)| *l == k).map(|(_, id)| *id).unwrap_or(0);
+                        (k.clone(), json!({"name": k, "description": label, "menu": menu}))
+                    })
+                    .collect(),
+            ))
         }
         _ => Err(no_route()),
     }
@@ -317,12 +328,8 @@ pub fn rustpress_routes(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             if !app.current_user_can("manage_options") {
                 return Err(forbidden("Sorry, you are not allowed to do that."));
             }
-            let hooks: Map<String, Value> = app
-                .hooks
-                .snapshot()
-                .into_iter()
-                .map(|(k, hs)| (k, json!(hs.iter().map(|h| json!({"priority": h.priority, "source": h.source, "callback": h.label})).collect::<Vec<_>>())))
-                .collect();
+            let hooks: Map<String, Value> =
+                app.hooks.snapshot().into_iter().map(|(k, hs)| (k, json!(hs.iter().map(|h| json!({"priority": h.priority, "source": h.source, "callback": h.label})).collect::<Vec<_>>()))).collect();
             ok(Value::Object(hooks))
         }
         ("POST", ["themes", slug, "activate"]) => {
@@ -339,7 +346,9 @@ pub fn rustpress_routes(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             }
             let items = crate::notify::list(app, uid);
             let unread = items.iter().filter(|n| n["read"] != true).count();
-            ok(json!({"unread": unread, "notifications": items.into_iter().take(50).collect::<Vec<_>>(), "pending_changes": if app.current_user_can("manage_options") { crate::ai::changes::pending_count(app) } else { 0 }}))
+            ok(
+                json!({"unread": unread, "notifications": items.into_iter().take(50).collect::<Vec<_>>(), "pending_changes": if app.current_user_can("manage_options") { crate::ai::changes::pending_count(app) } else { 0 }}),
+            )
         }
         ("POST", ["notifications", "read"]) => {
             let uid = crate::app::current_user_id();
@@ -361,14 +370,18 @@ pub fn rustpress_routes(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             if crate::app::ctx().plugin.is_some() {
                 return Err(forbidden("Plugins sign channels with their app secret."));
             }
-            let res = crate::realtime::authorize(app, &r.s("app").unwrap_or_else(|| crate::realtime::ADMIN_KEY.into()), &r.s("socket_id").unwrap_or_default(), &r.s("channel_name").unwrap_or_default());
+            let res =
+                crate::realtime::authorize(app, &r.s("app").unwrap_or_else(|| crate::realtime::ADMIN_KEY.into()), &r.s("socket_id").unwrap_or_default(), &r.s("channel_name").unwrap_or_default());
             match res {
                 Ok(v) => ok(v),
                 Err(e) => Err(err(403, "rest_forbidden", &e)),
             }
         }
         (m, ["redirects", rest @ ..]) if rest.len() <= 1 => {
-            if !app.current_user_can("manage_options") || crate::app::ctx().plugin.is_some() && !app.plugins.find(app, &crate::app::ctx().plugin.unwrap_or_default()).is_some_and(|p| p.manifest.permissions.as_ref().is_none_or(|v| v.iter().any(|x| x == "redirects"))) {
+            if !app.current_user_can("manage_options")
+                || crate::app::ctx().plugin.is_some()
+                    && !app.plugins.find(app, &crate::app::ctx().plugin.unwrap_or_default()).is_some_and(|p| p.manifest.permissions.as_ref().is_none_or(|v| v.iter().any(|x| x == "redirects")))
+            {
                 return Err(forbidden("Sorry, you are not allowed to manage redirects."));
             }
             let id: i64 = rest.first().and_then(|i| i.parse().ok()).unwrap_or(0);

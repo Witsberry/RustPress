@@ -69,7 +69,13 @@ fn is_entity_at(s: &str) -> bool {
     let start = i;
     while i < b.len() && i - start < 32 {
         let ch = b[i];
-        let ok = if hex { ch.is_ascii_hexdigit() } else if numeric { ch.is_ascii_digit() } else { ch.is_ascii_alphanumeric() };
+        let ok = if hex {
+            ch.is_ascii_hexdigit()
+        } else if numeric {
+            ch.is_ascii_digit()
+        } else {
+            ch.is_ascii_alphanumeric()
+        };
         if !ok {
             break;
         }
@@ -131,7 +137,30 @@ pub fn kses_form(html: &str) -> String {
         b.add_tags(["input", "select", "option", "optgroup", "textarea", "label", "fieldset", "legend", "button", "details", "summary", "section", "figure", "figcaption", "output", "datalist"])
             .add_generic_attributes(["class", "id", "style", "title", "role", "hidden"])
             .add_generic_attribute_prefixes(["data-", "aria-"])
-            .add_tag_attributes("input", ["type", "name", "value", "checked", "placeholder", "min", "max", "step", "required", "maxlength", "minlength", "pattern", "readonly", "disabled", "size", "list", "autocomplete", "multiple", "accept"])
+            .add_tag_attributes(
+                "input",
+                [
+                    "type",
+                    "name",
+                    "value",
+                    "checked",
+                    "placeholder",
+                    "min",
+                    "max",
+                    "step",
+                    "required",
+                    "maxlength",
+                    "minlength",
+                    "pattern",
+                    "readonly",
+                    "disabled",
+                    "size",
+                    "list",
+                    "autocomplete",
+                    "multiple",
+                    "accept",
+                ],
+            )
             .add_tag_attributes("select", ["name", "multiple", "required", "disabled", "size"])
             .add_tag_attributes("option", ["value", "selected", "disabled", "label"])
             .add_tag_attributes("optgroup", ["label", "disabled"])
@@ -167,44 +196,92 @@ pub fn kses_form(html: &str) -> String {
 pub fn kses_admin_page(html: &str) -> String {
     static CLEANER: LazyLock<ammonia::Builder<'static>> = LazyLock::new(|| {
         let mut b = ammonia::Builder::default();
-        b.add_tags(["form", "input", "select", "option", "optgroup", "textarea", "label", "fieldset", "legend", "button", "details", "summary", "section", "figure", "figcaption", "output", "datalist", "main", "nav", "header", "footer"])
-            .add_generic_attributes(["class", "id", "style", "title", "role", "hidden"])
-            .add_generic_attribute_prefixes(["data-", "aria-"])
-            .add_tag_attributes("form", ["method", "action", "enctype"])
-            .add_tag_attributes("input", ["type", "name", "value", "checked", "placeholder", "min", "max", "step", "required", "maxlength", "minlength", "pattern", "readonly", "disabled", "size", "list", "autocomplete", "multiple", "accept"])
-            .add_tag_attributes("select", ["name", "multiple", "required", "disabled", "size"])
-            .add_tag_attributes("option", ["value", "selected", "disabled", "label"])
-            .add_tag_attributes("optgroup", ["label", "disabled"])
-            .add_tag_attributes("textarea", ["name", "rows", "cols", "placeholder", "required", "readonly", "disabled", "maxlength"])
-            .add_tag_attributes("label", ["for"])
-            .add_tag_attributes("button", ["type", "name", "value", "disabled"])
-            .add_tag_attributes("img", ["width", "height", "loading"])
-            .add_tag_attributes("a", ["target"])
-            .add_tag_attributes("td", ["colspan", "rowspan"])
-            .add_tag_attributes("th", ["colspan", "rowspan", "scope"])
-            .url_schemes(["http", "https", "mailto", "tel"].into_iter().collect())
-            .attribute_filter(|el, attr, value| {
-                // Forms post to this site only; no per-button redirects.
-                // Browsers trim spaces and control characters and read `\` as `/`: judge it as they do.
-                if el == "form" && attr == "action" {
-                    let v = value.trim_matches(|c: char| c.is_whitespace() || c.is_control());
-                    let ok = !v.contains(':') && !v.contains('\\') && !v.chars().any(|c| c.is_control()) && (v.is_empty() || v.starts_with('?') || v.starts_with('#') || (v.starts_with('/') && !v[1..].starts_with('/')));
-                    if !ok {
-                        return None;
-                    }
-                }
-                if matches!(attr, "formaction" | "formtarget") {
+        b.add_tags([
+            "form",
+            "input",
+            "select",
+            "option",
+            "optgroup",
+            "textarea",
+            "label",
+            "fieldset",
+            "legend",
+            "button",
+            "details",
+            "summary",
+            "section",
+            "figure",
+            "figcaption",
+            "output",
+            "datalist",
+            "main",
+            "nav",
+            "header",
+            "footer",
+        ])
+        .add_generic_attributes(["class", "id", "style", "title", "role", "hidden"])
+        .add_generic_attribute_prefixes(["data-", "aria-"])
+        .add_tag_attributes("form", ["method", "action", "enctype"])
+        .add_tag_attributes(
+            "input",
+            [
+                "type",
+                "name",
+                "value",
+                "checked",
+                "placeholder",
+                "min",
+                "max",
+                "step",
+                "required",
+                "maxlength",
+                "minlength",
+                "pattern",
+                "readonly",
+                "disabled",
+                "size",
+                "list",
+                "autocomplete",
+                "multiple",
+                "accept",
+            ],
+        )
+        .add_tag_attributes("select", ["name", "multiple", "required", "disabled", "size"])
+        .add_tag_attributes("option", ["value", "selected", "disabled", "label"])
+        .add_tag_attributes("optgroup", ["label", "disabled"])
+        .add_tag_attributes("textarea", ["name", "rows", "cols", "placeholder", "required", "readonly", "disabled", "maxlength"])
+        .add_tag_attributes("label", ["for"])
+        .add_tag_attributes("button", ["type", "name", "value", "disabled"])
+        .add_tag_attributes("img", ["width", "height", "loading"])
+        .add_tag_attributes("a", ["target"])
+        .add_tag_attributes("td", ["colspan", "rowspan"])
+        .add_tag_attributes("th", ["colspan", "rowspan", "scope"])
+        .url_schemes(["http", "https", "mailto", "tel"].into_iter().collect())
+        .attribute_filter(|el, attr, value| {
+            // Forms post to this site only; no per-button redirects.
+            // Browsers trim spaces and control characters and read `\` as `/`: judge it as they do.
+            if el == "form" && attr == "action" {
+                let v = value.trim_matches(|c: char| c.is_whitespace() || c.is_control());
+                let ok = !v.contains(':')
+                    && !v.contains('\\')
+                    && !v.chars().any(|c| c.is_control())
+                    && (v.is_empty() || v.starts_with('?') || v.starts_with('#') || (v.starts_with('/') && !v[1..].starts_with('/')));
+                if !ok {
                     return None;
                 }
-                if attr == "style" {
-                    // CSS escapes (`u\72l(`) could spell any of these: no backslashes at all.
-                    let v = value.to_ascii_lowercase().replace([' ', '\t', '\n'], "");
-                    if v.contains('\\') || ["expression(", "url(", "javascript:", "behavior:", "-moz-binding", "@import"].iter().any(|bad| v.contains(bad)) {
-                        return None;
-                    }
+            }
+            if matches!(attr, "formaction" | "formtarget") {
+                return None;
+            }
+            if attr == "style" {
+                // CSS escapes (`u\72l(`) could spell any of these: no backslashes at all.
+                let v = value.to_ascii_lowercase().replace([' ', '\t', '\n'], "");
+                if v.contains('\\') || ["expression(", "url(", "javascript:", "behavior:", "-moz-binding", "@import"].iter().any(|bad| v.contains(bad)) {
+                    return None;
                 }
-                Some(value.into())
-            });
+            }
+            Some(value.into())
+        });
         b
     });
     CLEANER.clean(html).to_string()
@@ -349,12 +426,7 @@ fn remove_accent(c: char) -> char {
 
 /// sanitize_user(): letters, digits, space, `_ . - @`.
 pub fn sanitize_user(s: &str) -> String {
-    strip_tags(s)
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || " _.-@".contains(*c))
-        .collect::<String>()
-        .trim()
-        .to_string()
+    strip_tags(s).chars().filter(|c| c.is_ascii_alphanumeric() || " _.-@".contains(*c)).collect::<String>().trim().to_string()
 }
 
 pub fn is_email(s: &str) -> bool {
@@ -553,11 +625,7 @@ pub fn php_date(format: &str, dt: &NaiveDateTime) -> String {
             'm' => out.push_str(&format!("{:02}", dt.month())),
             'n' => out.push_str(&dt.month().to_string()),
             't' => {
-                let next = if dt.month() == 12 {
-                    chrono::NaiveDate::from_ymd_opt(dt.year() + 1, 1, 1)
-                } else {
-                    chrono::NaiveDate::from_ymd_opt(dt.year(), dt.month() + 1, 1)
-                };
+                let next = if dt.month() == 12 { chrono::NaiveDate::from_ymd_opt(dt.year() + 1, 1, 1) } else { chrono::NaiveDate::from_ymd_opt(dt.year(), dt.month() + 1, 1) };
                 out.push_str(&next.map(|n| n.pred_opt().unwrap().day()).unwrap_or(30).to_string())
             }
             'L' => out.push_str(if chrono::NaiveDate::from_ymd_opt(dt.year(), 2, 29).is_some() { "1" } else { "0" }),
@@ -746,7 +814,9 @@ fn php_value(b: &[u8], pos: &mut usize, depth: usize) -> Option<serde_json::Valu
 mod admin_page_tests {
     #[test]
     fn plugin_admin_html_cleaned() {
-        let h = super::kses_admin_page(r#"<form method="post" action="https://evil.test/"><input name="a" onfocus="x()"><button formaction="//evil">Go</button></form><script>steal()</script><img src=x onerror=alert(1)>"#);
+        let h = super::kses_admin_page(
+            r#"<form method="post" action="https://evil.test/"><input name="a" onfocus="x()"><button formaction="//evil">Go</button></form><script>steal()</script><img src=x onerror=alert(1)>"#,
+        );
         assert!(h.contains("<form method=\"post\">") && h.contains("<input name=\"a\">") && !h.contains("script") && !h.contains("onerror") && !h.contains("evil"), "{h}");
         assert!(super::kses_admin_page(r#"<form action="?page=x"></form>"#).contains("action=\"?page=x\""));
         for bad in [" //evil.test/x", "\t//evil.test/x", "/\\evil.test/", "/\\/evil.test"] {
@@ -830,7 +900,17 @@ mod kses_tests {
             "<div onclick=\"alert(1)\">x</div>",
         ] {
             let out = super::kses(bad).to_lowercase();
-            assert!(!out.contains("javascript") && !out.contains("onload") && !out.contains("onerror") && !out.contains("onclick") && !out.contains("<script") && !out.contains("<svg") && !out.contains("<iframe") && !out.contains("formaction"), "{bad} -> {out}");
+            assert!(
+                !out.contains("javascript")
+                    && !out.contains("onload")
+                    && !out.contains("onerror")
+                    && !out.contains("onclick")
+                    && !out.contains("<script")
+                    && !out.contains("<svg")
+                    && !out.contains("<iframe")
+                    && !out.contains("formaction"),
+                "{bad} -> {out}"
+            );
         }
     }
 
@@ -873,7 +953,18 @@ pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
             let o = v.octets();
-            !(v.is_loopback() || v.is_private() || v.is_link_local() || v.is_broadcast() || v.is_unspecified() || v.is_multicast() || v.is_documentation() || o[0] == 0 || (o[0] == 100 && (64..128).contains(&o[1])) || o[0] >= 240 || (o[0] == 192 && o[1] == 0 && o[2] == 0) || (o[0] == 198 && (o[1] == 18 || o[1] == 19)))
+            !(v.is_loopback()
+                || v.is_private()
+                || v.is_link_local()
+                || v.is_broadcast()
+                || v.is_unspecified()
+                || v.is_multicast()
+                || v.is_documentation()
+                || o[0] == 0
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+                || o[0] >= 240
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19)))
         }
         IpAddr::V6(v) => {
             if let Some(v4) = v.to_ipv4_mapped() {
@@ -904,12 +995,7 @@ pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
 /// - 4 redirects followed, 30 s to connect, and idle connections kept (100, 1 per host), as
 ///   RustPress always had.
 pub fn http_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
-    ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(4)
-        .timeout_connect(Some(std::time::Duration::from_secs(30)))
-        .max_idle_connections(100)
-        .max_idle_connections_per_host(1)
+    ureq::Agent::config_builder().proxy(None).max_redirects(4).timeout_connect(Some(std::time::Duration::from_secs(30))).max_idle_connections(100).max_idle_connections_per_host(1)
 }
 
 /// An HTTP client for addresses RustPress itself chose (GitHub releases, a service it
@@ -944,7 +1030,12 @@ struct GuardedResolver {
 }
 
 impl ureq::unversioned::resolver::Resolver for GuardedResolver {
-    fn resolve(&self, uri: &ureq::http::Uri, config: &ureq::config::Config, timeout: ureq::unversioned::transport::NextTimeout) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
         let all = self.inner.resolve(uri, config, timeout)?;
         let mut kept = self.empty();
         for a in all.iter().filter(|a| (self.allow)(a.ip())) {
@@ -1030,7 +1121,19 @@ mod net_tests {
     fn public_http_refuses_local_and_private_hosts() {
         let agent = super::public_http(5);
         // 2130706433 and 0x7f.1 are 127.0.0.1 written as one number and in hex.
-        for url in ["http://127.0.0.1/", "http://localhost/", "http://10.1.2.3/", "http://192.168.0.1/", "http://169.254.169.254/latest/meta-data/", "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://0.0.0.0/", "http://2130706433/", "http://0x7f.1/", "https://127.0.0.1/"] {
+        for url in [
+            "http://127.0.0.1/",
+            "http://localhost/",
+            "http://10.1.2.3/",
+            "http://192.168.0.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://0.0.0.0/",
+            "http://2130706433/",
+            "http://0x7f.1/",
+            "https://127.0.0.1/",
+        ] {
             assert!(refused(agent.get(url).call()), "{url}");
         }
         assert!(refused(super::public_http_with(5, 0).post("http://172.16.0.1/").send("x")));
@@ -1093,7 +1196,13 @@ mod net_tests {
     #[test]
     fn error_statuses_are_errors_and_bodies_are_capped() {
         let big = (10 << 20) + 1;
-        let (p, _) = serve("127.0.0.1", move |n, _| if n == 0 { "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope".into() } else { format!("HTTP/1.1 200 OK\r\nContent-Length: {big}\r\nConnection: close\r\n\r\n{}", "a".repeat(big)) });
+        let (p, _) = serve("127.0.0.1", move |n, _| {
+            if n == 0 {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope".into()
+            } else {
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {big}\r\nConnection: close\r\n\r\n{}", "a".repeat(big))
+            }
+        });
         let agent = test_agent(4);
         assert!(matches!(agent.get(&format!("http://127.0.0.1:{p}/")).call(), Err(ureq::Error::StatusCode(404))));
         let mut resp = agent.get(&format!("http://127.0.0.1:{p}/")).call().unwrap();

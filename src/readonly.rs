@@ -32,7 +32,9 @@ pub fn gate(app: &App, req: &mut Req) -> Option<Resp> {
 }
 
 fn is_host_call(req: &Req) -> bool {
-    req.method == "POST" && (req.path == format!("{}/rp/v1/host", crate::routes::REST) || req.path == "/wp-json/rp/v1/host") && req.header("authorization").strip_prefix("Bearer ").is_some_and(|t| t.contains(':'))
+    req.method == "POST"
+        && (req.path == format!("{}/rp/v1/host", crate::routes::REST) || req.path == "/wp-json/rp/v1/host")
+        && req.header("authorization").strip_prefix("Bearer ").is_some_and(|t| t.contains(':'))
 }
 
 fn is_rest(req: &Req) -> bool {
@@ -123,7 +125,13 @@ mod tests {
         let site = crate::testsite::site_with("ro-shadow", |c| c.database_url = "sqlite://rp-content/database.sqlite".into());
         crate::app::set_current_user(0);
         let id = site
-            .save_post(PostInput { title: Some("Shadow post".into()), content: Some("Hello from the copy.".into()), status: Some("publish".into()), comment_status: Some("open".into()), ..Default::default() })
+            .save_post(PostInput {
+                title: Some("Shadow post".into()),
+                content: Some("Hello from the copy.".into()),
+                status: Some("publish".into()),
+                comment_status: Some("open".into()),
+                ..Default::default()
+            })
             .unwrap();
         let post = site.get_post(id).unwrap();
         let link = site.permalink(&post);

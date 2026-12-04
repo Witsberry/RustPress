@@ -243,7 +243,7 @@ mod search_tests {
     }
 }
 
-pub const STATUSES: &[(&str, &str)] =&[("publish", "Published"), ("future", "Scheduled"), ("draft", "Draft"), ("pending", "Pending"), ("private", "Private"), ("trash", "Trash")];
+pub const STATUSES: &[(&str, &str)] = &[("publish", "Published"), ("future", "Scheduled"), ("draft", "Draft"), ("pending", "Pending"), ("private", "Private"), ("trash", "Trash")];
 
 /// The filter a post type's links go through.
 fn link_hook(post_type: &str) -> &'static str {
@@ -264,7 +264,10 @@ impl App {
 
     pub fn get_post_by_name(&self, name: &str, post_type: &str) -> Option<Post> {
         self.db
-            .row(&format!("SELECT {COLS} FROM {{posts}} WHERE post_name=?1 AND post_type=?2 AND post_status<>'trash' ORDER BY CASE WHEN post_status='publish' THEN 0 ELSE 1 END, ID LIMIT 1"), &params![name, post_type])
+            .row(
+                &format!("SELECT {COLS} FROM {{posts}} WHERE post_name=?1 AND post_type=?2 AND post_status<>'trash' ORDER BY CASE WHEN post_status='publish' THEN 0 ELSE 1 END, ID LIMIT 1"),
+                &params![name, post_type],
+            )
             .map(|r| row(&r))
     }
 
@@ -371,11 +374,7 @@ impl App {
                 continue;
             }
             push(
-                format!(
-                    "p.ID IN (SELECT object_id FROM {} WHERE term_taxonomy_id IN ({}))",
-                    self.db.t("term_relationships"),
-                    group.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
-                ),
+                format!("p.ID IN (SELECT object_id FROM {} WHERE term_taxonomy_id IN ({}))", self.db.t("term_relationships"), group.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")),
                 vec![],
                 &mut wh,
             );
@@ -394,11 +393,7 @@ impl App {
         }
         if let Some((k, v)) = &q.meta_key {
             match v {
-                Some(v) => push(
-                    format!("p.ID IN (SELECT post_id FROM {} WHERE meta_key=? AND meta_value=?)", self.db.t("postmeta")),
-                    vec![Val::Text(k.clone()), Val::Text(v.clone())],
-                    &mut wh,
-                ),
+                Some(v) => push(format!("p.ID IN (SELECT post_id FROM {} WHERE meta_key=? AND meta_value=?)", self.db.t("postmeta")), vec![Val::Text(k.clone()), Val::Text(v.clone())], &mut wh),
                 None => push(format!("p.ID IN (SELECT post_id FROM {} WHERE meta_key=?)", self.db.t("postmeta")), vec![Val::Text(k.clone())], &mut wh),
             }
         }
@@ -436,7 +431,8 @@ impl App {
         }
         let total: i64 = if q.no_total { 0 } else { self.db.query_i64(&format!("SELECT COUNT(*) FROM {} p WHERE {where_sql}", self.db.t("posts")), &args) };
         // A huge `page` (`?paged=9223372036854775807`) must not overflow: clamp it, multiply saturating.
-        let limit = if q.per_page < 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.per_page, q.offset.unwrap_or_else(|| (q.page.clamp(1, MAX_PAGE) - 1).saturating_mul(q.per_page)).max(0)) };
+        let limit =
+            if q.per_page < 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.per_page, q.offset.unwrap_or_else(|| (q.page.clamp(1, MAX_PAGE) - 1).saturating_mul(q.per_page)).max(0)) };
         let sql = format!("SELECT {} FROM {} p WHERE {where_sql} ORDER BY {order_sql}{limit}", COLS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>().join(", "), self.db.t("posts"));
         let mut all_args = args.clone();
         all_args.extend(order_args);
@@ -453,7 +449,13 @@ impl App {
             {
                 let reg = self.registry.read();
                 for p in &posts {
-                    for t in reg.taxonomies.iter().filter(|t| t.object_types.contains(&p.post_type)).map(|t| &t.name).chain(reg.post_types.iter().filter(|x| x.name == p.post_type).flat_map(|x| x.taxonomies.iter())) {
+                    for t in reg
+                        .taxonomies
+                        .iter()
+                        .filter(|t| t.object_types.contains(&p.post_type))
+                        .map(|t| &t.name)
+                        .chain(reg.post_types.iter().filter(|x| x.name == p.post_type).flat_map(|x| x.taxonomies.iter()))
+                    {
                         if !taxes.contains(t) && taxes.len() < 20 {
                             taxes.push(t.clone());
                         }
@@ -464,7 +466,8 @@ impl App {
         }
         // Their featured images (attachments are posts too), in one query with their meta.
         if posts.len() > 1 && posts.iter().any(|p| p.post_type != "attachment") {
-            let thumbs: Vec<i64> = posts.iter().filter_map(|p| self.db.get_meta(crate::db::MetaType::Post, p.id, "_thumbnail_id")).filter_map(|v| v.trim().parse::<i64>().ok()).filter(|id| *id > 0).collect();
+            let thumbs: Vec<i64> =
+                posts.iter().filter_map(|p| self.db.get_meta(crate::db::MetaType::Post, p.id, "_thumbnail_id")).filter_map(|v| v.trim().parse::<i64>().ok()).filter(|id| *id > 0).collect();
             self.prime_posts(&thumbs);
         }
         (posts, total)
@@ -510,7 +513,27 @@ impl App {
     /// wp_unique_post_slug()
     pub fn unique_slug(&self, slug: &str, id: i64, post_type: &str, parent: i64) -> String {
         let base = if slug.is_empty() { "untitled".to_string() } else { slug.to_string() };
-        let reserved = ["rp-admin", "rp-json", "rp-content", "rp-login", "rp-comments", "rp-cron", "wp-admin", "wp-json", "wp-content", "wp-includes", "sitemap.xml", "feed", "page", "embed", "category", "tag", "author", "search", "comments"];
+        let reserved = [
+            "rp-admin",
+            "rp-json",
+            "rp-content",
+            "rp-login",
+            "rp-comments",
+            "rp-cron",
+            "wp-admin",
+            "wp-json",
+            "wp-content",
+            "wp-includes",
+            "sitemap.xml",
+            "feed",
+            "page",
+            "embed",
+            "category",
+            "tag",
+            "author",
+            "search",
+            "comments",
+        ];
         let hierarchical = self.post_type(post_type).map(|p| p.hierarchical).unwrap_or(false);
         let mut candidate = base.clone();
         let mut n = 2;
@@ -521,10 +544,7 @@ impl App {
                     &params![candidate, post_type, id, parent],
                 )
             } else {
-                self.db.query_i64(
-                    "SELECT COUNT(*) FROM {posts} WHERE post_name=?1 AND post_type=?2 AND ID<>?3 AND post_status NOT IN ('trash','auto-draft')",
-                    &params![candidate, post_type, id],
-                )
+                self.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_name=?1 AND post_type=?2 AND ID<>?3 AND post_status NOT IN ('trash','auto-draft')", &params![candidate, post_type, id])
             };
             if taken == 0 && !reserved.contains(&candidate.as_str()) && !(candidate.len() == 4 && candidate.chars().all(|c| c.is_ascii_digit()) && post_type == "post") {
                 return candidate;
@@ -606,7 +626,12 @@ impl App {
             p.title = util::kses_title(&p.title);
             p.excerpt = util::kses(&p.excerpt);
         }
-        let data = hooks::apply_filters(self, "wp_insert_post_data", json!({"post_title": p.title, "post_content": p.content, "post_excerpt": p.excerpt, "post_status": p.status, "post_type": p.post_type}), &[]);
+        let data = hooks::apply_filters(
+            self,
+            "wp_insert_post_data",
+            json!({"post_title": p.title, "post_content": p.content, "post_excerpt": p.excerpt, "post_status": p.status, "post_type": p.post_type}),
+            &[],
+        );
         if let Some(o) = data.as_object() {
             p.title = o.get("post_title").and_then(|v| v.as_str()).unwrap_or(&p.title).to_string();
             p.content = o.get("post_content").and_then(|v| v.as_str()).unwrap_or(&p.content).to_string();
@@ -643,7 +668,10 @@ impl App {
 
         let old_status = existing.as_ref().map(|e| e.status.clone()).unwrap_or_else(|| "new".into());
         // A published page whose address changes keeps its old address working (redirects.rs).
-        let old_link = existing.as_ref().filter(|e| e.status == "publish" && !["attachment", "revision", "nav_menu_item"].contains(&e.post_type.as_str()) && (e.name != p.name || e.parent != p.parent)).map(|e| self.permalink(e));
+        let old_link = existing
+            .as_ref()
+            .filter(|e| e.status == "publish" && !["attachment", "revision", "nav_menu_item"].contains(&e.post_type.as_str()) && (e.name != p.name || e.parent != p.parent))
+            .map(|e| self.permalink(e));
         let id = if let Some(e) = &existing {
             // Keep a revision of the previous version (wp_save_post_revision).
             if (e.content != p.content || e.title != p.title || e.excerpt != p.excerpt) && !["attachment", "revision"].contains(&p.post_type.as_str()) && e.status != "auto-draft" {
@@ -883,7 +911,8 @@ impl App {
             if let Some(ids) = crate::reqcache::post_list_of(p.id) {
                 let posts: Vec<Post> = ids.iter().filter_map(|id| if *id == p.id { Some(p.clone()) } else { self.get_post(*id) }).filter(|x| link_hook(&x.post_type) == hook).collect();
                 let raws: Vec<String> = posts.iter().map(|x| crate::permalinks::map_link(self, &self.permalink_raw(x))).collect();
-                let items: Vec<(Value, Vec<Value>)> = posts.iter().zip(&raws).map(|(x, l)| (json!(l), vec![json!({"id": x.id, "type": x.post_type, "slug": x.name, "status": x.status, "parent": x.parent})])).collect();
+                let items: Vec<(Value, Vec<Value>)> =
+                    posts.iter().zip(&raws).map(|(x, l)| (json!(l), vec![json!({"id": x.id, "type": x.post_type, "slug": x.name, "status": x.status, "parent": x.parent})])).collect();
                 let outs = hooks::apply_filters_batch(self, hook, items);
                 for ((x, l), v) in posts.iter().zip(&raws).zip(outs) {
                     let s = match v {

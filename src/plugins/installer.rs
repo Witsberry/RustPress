@@ -64,7 +64,11 @@ pub fn same_files(upload: &Path, installed: &Path) -> bool {
 fn safe_slug(s: &str) -> String {
     let slug: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' }).collect();
     let slug = slug.trim_matches('-').to_string();
-    if slug.is_empty() { "plugin".into() } else { slug }
+    if slug.is_empty() {
+        "plugin".into()
+    } else {
+        slug
+    }
 }
 
 /// A relative path inside the archive with no `..`, root or drive parts (no "zip slip").
@@ -77,7 +81,11 @@ fn clean_path(p: &Path) -> Option<PathBuf> {
             _ => return None,
         }
     }
-    if out.as_os_str().is_empty() { None } else { Some(out) }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 impl PluginManager {
@@ -100,7 +108,11 @@ impl PluginManager {
             let (tops, _) = unpack_zip(data, &unpacked)?;
             // A package's plugins sit in its top-level folders (or under plugins/, as exports have them).
             let base = if unpacked.join("plugins").is_dir() && super::read_manifest(&unpacked.join("plugins")).is_none() { unpacked.join("plugins") } else { unpacked.clone() };
-            let names: Vec<String> = if base == unpacked { tops.into_iter().filter(|t| unpacked.join(t).is_dir()).collect() } else { std::fs::read_dir(&base).map_err(|e| e.to_string())?.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).collect() };
+            let names: Vec<String> = if base == unpacked {
+                tops.into_iter().filter(|t| unpacked.join(t).is_dir()).collect()
+            } else {
+                std::fs::read_dir(&base).map_err(|e| e.to_string())?.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).collect()
+            };
             let mut found = Vec::new();
             for n in names {
                 let dir = base.join(&n);
@@ -163,7 +175,10 @@ impl PluginManager {
                 let Some(old) = self.find(app, slug).map(|p| p.manifest) else { continue };
                 let more = super::permissions::widened_manifest(&old, m);
                 if !more.is_empty() {
-                    return Err(format!("The new “{slug}” asks for more permissions ({}). Deactivate it, install the package, then activate it to accept them. Nothing was installed.", more.join(", ")));
+                    return Err(format!(
+                        "The new “{slug}” asks for more permissions ({}). Deactivate it, install the package, then activate it to accept them. Nothing was installed.",
+                        more.join(", ")
+                    ));
                 }
             }
             for s in activation_order(app, &was_active).iter().rev() {
@@ -434,7 +449,8 @@ pub fn activate_package(app: &App, installed: &[Installed], was_active: &[String
 
 /// Plugins in the order they can be turned on: each after the plugins it requires.
 pub fn activation_order(app: &App, slugs: &[String]) -> Vec<String> {
-    let requires: std::collections::HashMap<String, Vec<String>> = slugs.iter().map(|s| (s.clone(), app.plugins.find(app, s).map(|p| p.manifest.requires.iter().map(|r| super::deps::parse(r).0).collect()).unwrap_or_default())).collect();
+    let requires: std::collections::HashMap<String, Vec<String>> =
+        slugs.iter().map(|s| (s.clone(), app.plugins.find(app, s).map(|p| p.manifest.requires.iter().map(|r| super::deps::parse(r).0).collect()).unwrap_or_default())).collect();
     let mut out: Vec<String> = Vec::new();
     fn visit(s: &str, req: &std::collections::HashMap<String, Vec<String>>, out: &mut Vec<String>, depth: usize) {
         if out.iter().any(|x| x == s) || depth > 20 {

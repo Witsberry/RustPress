@@ -53,7 +53,10 @@ pub fn run(app: &App, id: &str) -> Result<String, String> {
     let c = ai::agent::create(app, user, t["agent"].as_str().unwrap_or(""))?;
     let cid = c["id"].as_str().unwrap_or("").to_string();
     let name = t["name"].as_str().unwrap_or("").to_string();
-    let prompt = format!("[Scheduled task “{name}”, run automatically — the owner is not watching. Do the work, leave live changes as proposals, and finish with a short report.]\n\n{}", t["prompt"].as_str().unwrap_or(""));
+    let prompt = format!(
+        "[Scheduled task “{name}”, run automatically — the owner is not watching. Do the work, leave live changes as proposals, and finish with a short report.]\n\n{}",
+        t["prompt"].as_str().unwrap_or("")
+    );
     t["runs"] = json!(t["runs"].as_u64().unwrap_or(0) + 1);
     t["last_run"] = json!(ai::now());
     t["last_chat"] = json!(cid);

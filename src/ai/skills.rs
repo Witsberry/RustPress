@@ -237,9 +237,18 @@ pub fn install_refs(app: &App, name: &str, token: &str) -> usize {
 
 /// What the installer found at an address.
 pub enum Found {
-    One { name: String, description: String, body: String, source: String, files: Vec<(String, String)> },
+    One {
+        name: String,
+        description: String,
+        body: String,
+        source: String,
+        files: Vec<(String, String)>,
+    },
     /// A repository with several skills: (name, description, path), to pick from.
-    Many { repo: String, skills: Vec<(String, String, String)> },
+    Many {
+        repo: String,
+        skills: Vec<(String, String, String)>,
+    },
 }
 
 /// Read what people paste: `npx skills add <repo> --skill <name>`, `https://github.com/o/r`,
@@ -285,7 +294,8 @@ pub fn parse_source(input: &str, skill: &str) -> Option<(String, String, String,
     if parts.get(2) == Some(&"blob") {
         return None;
     }
-    let (branch, folder) = if parts.get(2) == Some(&"tree") { (parts.get(3).copied().unwrap_or("").to_string(), parts.get(4..).map(|p| p.join("/")).unwrap_or_default()) } else { (String::new(), String::new()) };
+    let (branch, folder) =
+        if parts.get(2) == Some(&"tree") { (parts.get(3).copied().unwrap_or("").to_string(), parts.get(4..).map(|p| p.join("/")).unwrap_or_default()) } else { (String::new(), String::new()) };
     Some((format!("{owner}/{repo}"), branch, folder, skill))
 }
 
@@ -309,10 +319,15 @@ fn get_text(url: &str, limit: u64) -> Result<String, String> {
 /// or by its `name`), and add the other Markdown files of that skill's folder as references.
 pub fn fetch_github(repo: &str, branch: &str, folder: &str, skill: &str) -> Result<Found, String> {
     let r = if branch.is_empty() { "HEAD".to_string() } else { branch.to_string() };
-    let tree: serde_json::Value = serde_json::from_str(&get_text(&format!("https://api.github.com/repos/{repo}/git/trees/{}?recursive=1", crate::util::url_encode(&r)), 8 << 20)?).map_err(|_| "GitHub sent something unexpected.".to_string())?;
+    let tree: serde_json::Value = serde_json::from_str(&get_text(&format!("https://api.github.com/repos/{repo}/git/trees/{}?recursive=1", crate::util::url_encode(&r)), 8 << 20)?)
+        .map_err(|_| "GitHub sent something unexpected.".to_string())?;
     let paths: Vec<String> = tree["tree"].as_array().into_iter().flatten().filter(|e| e["type"] == "blob").filter_map(|e| e["path"].as_str().map(String::from)).collect();
     let folder = folder.trim_matches('/');
-    let skill_files: Vec<&String> = paths.iter().filter(|p| (p.ends_with("/SKILL.md") || p.as_str() == "SKILL.md") && (folder.is_empty() || p.starts_with(&format!("{folder}/")) || p.as_str() == format!("{folder}/SKILL.md"))).take(200).collect();
+    let skill_files: Vec<&String> = paths
+        .iter()
+        .filter(|p| (p.ends_with("/SKILL.md") || p.as_str() == "SKILL.md") && (folder.is_empty() || p.starts_with(&format!("{folder}/")) || p.as_str() == format!("{folder}/SKILL.md")))
+        .take(200)
+        .collect();
     if skill_files.is_empty() {
         return Err(format!("No SKILL.md found in {repo}{}.", if folder.is_empty() { String::new() } else { format!("/{folder}") }));
     }
@@ -483,7 +498,10 @@ mod source_tests {
     use super::parse_source;
     #[test]
     fn sources() {
-        assert_eq!(parse_source("npx skills add https://github.com/leonxlnx/taste-skill --skill design-taste-frontend", ""), Some(("leonxlnx/taste-skill".into(), String::new(), String::new(), "design-taste-frontend".into())));
+        assert_eq!(
+            parse_source("npx skills add https://github.com/leonxlnx/taste-skill --skill design-taste-frontend", ""),
+            Some(("leonxlnx/taste-skill".into(), String::new(), String::new(), "design-taste-frontend".into()))
+        );
         assert_eq!(parse_source("vercel-labs/agent-skills", "").unwrap().0, "vercel-labs/agent-skills");
         assert_eq!(parse_source("owner/repo@x", "").unwrap().3, "x");
         let t = parse_source("https://github.com/o/r/tree/main/skills/web", "").unwrap();

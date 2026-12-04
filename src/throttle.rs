@@ -72,20 +72,28 @@ fn known(kind: &str, ip: &str, login: &str) -> bool {
 pub fn blocked(kind: &str, ip: &str, login: &str) -> Option<u64> {
     if shared() {
         let trusted = known(kind, ip, login);
-        return keys(kind, ip, login).iter().filter(|(k, _)| !(trusted && k.ends_with(":all"))).filter_map(|(k, max)| {
-            let (n, wait) = shared_count(k);
-            (n >= *max).then_some(wait)
-        }).max();
+        return keys(kind, ip, login)
+            .iter()
+            .filter(|(k, _)| !(trusted && k.ends_with(":all")))
+            .filter_map(|(k, max)| {
+                let (n, wait) = shared_count(k);
+                (n >= *max).then_some(wait)
+            })
+            .max();
     }
     let mut g = FAILS.lock();
     let map = g.get_or_insert_with(HashMap::new);
     let t = now();
     let trusted = known(kind, ip, login);
-    keys(kind, ip, login).iter().filter(|(k, _)| !(trusted && k.ends_with(":all"))).filter_map(|(k, max)| {
-        let v = map.get_mut(k)?;
-        v.retain(|x| t - *x < WINDOW);
-        (v.len() >= *max).then(|| WINDOW - (t - v[0]))
-    }).max()
+    keys(kind, ip, login)
+        .iter()
+        .filter(|(k, _)| !(trusted && k.ends_with(":all")))
+        .filter_map(|(k, max)| {
+            let v = map.get_mut(k)?;
+            v.retain(|x| t - *x < WINDOW);
+            (v.len() >= *max).then(|| WINDOW - (t - v[0]))
+        })
+        .max()
 }
 
 pub fn failed(kind: &str, ip: &str, login: &str) {

@@ -146,7 +146,11 @@ pub fn verify_dir(root: &Path) -> Result<Option<String>, String> {
     let files = file_list(root)?;
     let ok = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &key).verify(&message(&files), &sig).is_ok();
     if !ok {
-        return Err(format!("The plugin's signature (key {}) doesn't match its files{}. It was changed after it was signed; nothing was installed.", fingerprint(&key_b64), differences(&files, &v["files"])));
+        return Err(format!(
+            "The plugin's signature (key {}) doesn't match its files{}. It was changed after it was signed; nothing was installed.",
+            fingerprint(&key_b64),
+            differences(&files, &v["files"])
+        ));
     }
     Ok(Some(b64().encode(&key)))
 }
@@ -303,7 +307,9 @@ fn plugin_roots(dir: &Path) -> Vec<PathBuf> {
 /// Sign a plugin folder or zip (or each plugin of a package). A zip is unpacked as an install
 /// would, signed, and written back in place. Returns (plugin folder, fingerprint) per plugin.
 pub fn sign_package(key: &Ed25519KeyPair, target: &Path) -> Result<Vec<(String, String)>, String> {
-    let name_of = |p: &Path, base: &Path| p.strip_prefix(base).ok().map(|r| r.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+    let name_of = |p: &Path, base: &Path| {
+        p.strip_prefix(base).ok().map(|r| r.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())
+    };
     if target.is_dir() {
         let roots = plugin_roots(target);
         if roots.is_empty() {
@@ -317,11 +323,7 @@ pub fn sign_package(key: &Ed25519KeyPair, target: &Path) -> Result<Vec<(String, 
         let unpacked = work.join("unpacked");
         let (tops, top_level_files) = super::installer::unpack_zip(&data, &unpacked)?;
         let filename = target.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
-        let roots = if !super::installer::is_package(&filename, &data) && tops.len() == 1 && !top_level_files {
-            vec![unpacked.join(tops.iter().next().unwrap())]
-        } else {
-            plugin_roots(&unpacked)
-        };
+        let roots = if !super::installer::is_package(&filename, &data) && tops.len() == 1 && !top_level_files { vec![unpacked.join(tops.iter().next().unwrap())] } else { plugin_roots(&unpacked) };
         if roots.is_empty() {
             return Err("No plugin in the zip (it needs a plugin.json, a PHP plugin header or a plugin.wasm).".into());
         }

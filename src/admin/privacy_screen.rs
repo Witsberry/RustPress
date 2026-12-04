@@ -81,7 +81,12 @@ pub fn screen(s: &Screen, action: &str) -> Resp {
                                 app,
                                 &r.email,
                                 &format!("[{}] Erasure Request Fulfilled", app.blogname()),
-                                &format!("Howdy,\n\nYour request to erase your personal data on {} has been completed.\n\nRegards,\nAll at {}\n{}\n", app.blogname(), app.blogname(), app.home_url("/")),
+                                &format!(
+                                    "Howdy,\n\nYour request to erase your personal data on {} has been completed.\n\nRegards,\nAll at {}\n{}\n",
+                                    app.blogname(),
+                                    app.blogname(),
+                                    app.home_url("/")
+                                ),
                                 None,
                             );
                         }

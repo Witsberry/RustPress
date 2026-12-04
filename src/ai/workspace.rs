@@ -319,7 +319,11 @@ fn rel_from(from_dir: &str, target: &str) -> String {
     let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let ups = a.len() - common;
     let rest = b[common..].join("/");
-    if ups == 0 { format!("./{rest}") } else { format!("{}{rest}", "../".repeat(ups)) }
+    if ups == 0 {
+        format!("./{rest}")
+    } else {
+        format!("{}{rest}", "../".repeat(ups))
+    }
 }
 
 fn parent_of(rel: &str) -> &str {
@@ -562,7 +566,11 @@ pub fn create_project(app: &App, kind: &str, project: &str, id: Identity, from_t
                 std::fs::write(dir.join("plugin.js"), "const rp = require('rustpress')();\n\n// rp.addFilter('the_content', (content) => content);\n\nrp.run();\n").map_err(|e| e.to_string())?;
             }
             std::fs::write(dir.join("plugin.json"), serde_json::to_string_pretty(&m).unwrap_or_default() + "\n").map_err(|e| e.to_string())?;
-            let (files, made) = if runtime == "none" { ("- `plugin.json`: header (`runtime: none`: no code)\n- `languages/`: <domain>-<locale>.json packs", "plugin.json") } else { ("- `plugin.json`: header, runtime js, permissions\n- `plugin.js`: entry: wiring only; logic in small files under lib/", "plugin.json and plugin.js") };
+            let (files, made) = if runtime == "none" {
+                ("- `plugin.json`: header (`runtime: none`: no code)\n- `languages/`: <domain>-<locale>.json packs", "plugin.json")
+            } else {
+                ("- `plugin.json`: header, runtime js, permissions\n- `plugin.js`: entry: wiring only; logic in small files under lib/", "plugin.json and plugin.js")
+            };
             std::fs::write(dir.join("AGENTS.md"), format!("# {name}: <purpose>\n\n## Files\n{files}\n\n## Hooks & routes\n<none yet>\n\n## Data\n<options/meta/tables>\n\n## Permissions\n<declared + why>\n\n## Decisions\n{scope_note}\n\n## Changelog\n- 1.0.0: created\n")).map_err(|e| e.to_string())?;
             Ok(format!("Created plugin project “{project}” with {made}"))
         }
@@ -712,11 +720,14 @@ mod tests {
         move_in(&dir, "lib/client/index.js", "assets/client/index.js").unwrap();
         let mut got = stale_paths(&dir, "lib/client/index.js", "assets/client/index.js");
         got.sort();
-        assert_eq!(got, vec![
-            "assets/client/index.js:1: \"./core\" → \"../../lib/client/core\"".to_string(),
-            "lib/view.js:1: \"./client/index.js\" → \"../assets/client/index.js\"".to_string(),
-            "plugin.json:1: \"lib/client/index.js\" → \"assets/client/index.js\"".to_string(),
-        ]);
+        assert_eq!(
+            got,
+            vec![
+                "assets/client/index.js:1: \"./core\" → \"../../lib/client/core\"".to_string(),
+                "lib/view.js:1: \"./client/index.js\" → \"../assets/client/index.js\"".to_string(),
+                "plugin.json:1: \"lib/client/index.js\" → \"assets/client/index.js\"".to_string(),
+            ]
+        );
         assert_eq!(rel_from("", "a/b.js"), "./a/b.js");
         assert_eq!(norm_rel("a/../../x"), None);
         let _ = std::fs::remove_dir_all(&dir);
@@ -733,7 +744,9 @@ mod tests {
 pub fn agent_visible(rel: &str) -> bool {
     // A file named like credentials, whatever its kind: config.php, secrets.js, api-keys.json,
     // service-account.json, private.pem, keys.php. (Not settings.php or auth.php: those are code.)
-    static CREDENTIALS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(wp-)?(config|secrets?|credentials?|keys?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?|tokens?)(\.[a-z0-9]+)+$|(^|[-_.])(secrets?|credentials?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?)([-_.])|(secrets?|credentials?)[-_.]").unwrap());
+    static CREDENTIALS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(wp-)?(config|secrets?|credentials?|keys?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?|tokens?)(\.[a-z0-9]+)+$|(^|[-_.])(secrets?|credentials?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?)([-_.])|(secrets?|credentials?)[-_.]").unwrap()
+    });
     // Judge the path the file is actually read from (` config.php` reads `config.php`).
     let Ok(cleaned) = clean_rel_depth(rel, 32) else { return false };
     let cleaned = cleaned.to_string_lossy().replace('\\', "/");
@@ -744,7 +757,23 @@ pub fn agent_visible(rel: &str) -> bool {
     }
     let file = segs.last().copied().unwrap_or(rel).to_ascii_lowercase();
     let ext = file.rsplit('.').next().unwrap_or("");
-    let manifests = ["plugin.json", "theme.json", "package.json", "package-lock.json", "composer.json", "composer.lock", "block.json", "theme-options.json", "cargo.toml", "cargo.lock", "requirements.txt", "readme.txt", "license.txt", "license", "tsconfig.json"];
+    let manifests = [
+        "plugin.json",
+        "theme.json",
+        "package.json",
+        "package-lock.json",
+        "composer.json",
+        "composer.lock",
+        "block.json",
+        "theme-options.json",
+        "cargo.toml",
+        "cargo.lock",
+        "requirements.txt",
+        "readme.txt",
+        "license.txt",
+        "license",
+        "tsconfig.json",
+    ];
     if manifests.contains(&file.as_str()) {
         return true;
     }
@@ -880,7 +909,11 @@ pub fn copy_installed(app: &App, project: &str, replace: bool) -> Result<String,
     write_origin(&dest, kind, &version, &file_hashes(&src).unwrap_or_default(), &[])?;
     let mut msg = format!("Copied the installed {kind} “{project}”{} into the workspace ({} files).", if version.is_empty() { String::new() } else { format!(" {version}") }, files.len());
     if !kept.is_empty() {
-        msg.push_str(&format!(" {} settings, data or dependency entries stay with the installed copy and are kept when you install: {}.", kept.len(), kept.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
+        msg.push_str(&format!(
+            " {} settings, data or dependency entries stay with the installed copy and are kept when you install: {}.",
+            kept.len(),
+            kept.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
+        ));
     }
     Ok(msg)
 }
@@ -962,7 +995,11 @@ pub fn sync(app: &App, project: &str) -> Option<String> {
         return (!differ.is_empty()).then(|| format!("Note: the workspace copy of “{project}” differs from the installed one in {} (there's no record of which side changed). If those differences are the owner's edits to the installed version, bring them in (read_installed_file, then write_file) before proposing an install.", differ.iter().take(10).map(|f| f.as_str()).collect::<Vec<_>>().join(", ")));
     };
     // Names from the record are checked like any path an agent gives.
-    let mut base: std::collections::BTreeMap<String, String> = serde_json::from_value::<std::collections::BTreeMap<String, String>>(origin["files"].clone()).unwrap_or_default().into_iter().filter(|(k, _)| clean_rel(k).is_ok() && agent_visible(k)).collect();
+    let mut base: std::collections::BTreeMap<String, String> = serde_json::from_value::<std::collections::BTreeMap<String, String>>(origin["files"].clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(k, _)| clean_rel(k).is_ok() && agent_visible(k))
+        .collect();
     let mut conflicts: Vec<String> = serde_json::from_value::<Vec<String>>(origin["conflicts"].clone()).unwrap_or_default().into_iter().filter(|k| clean_rel(k).is_ok()).collect();
     let (Some(live), Some(ws)) = (file_hashes(&src), file_hashes(&dest)) else {
         return Some(format!("Note: “{project}” has too many files to compare the workspace copy with the installed one."));
@@ -1009,7 +1046,10 @@ pub fn sync(app: &App, project: &str) -> Option<String> {
         let was = origin["version"].as_str().unwrap_or("");
         let now = installed_version(kind, &src);
         let versions = if !was.is_empty() && !now.is_empty() && was != now { format!(" ({was} → {now})") } else { String::new() };
-        out.push(format!("Note: the installed “{project}” was changed outside the workspace{versions}; brought those changes into your copy: {}.", pulled.iter().take(15).cloned().collect::<Vec<_>>().join(", ")));
+        out.push(format!(
+            "Note: the installed “{project}” was changed outside the workspace{versions}; brought those changes into your copy: {}.",
+            pulled.iter().take(15).cloned().collect::<Vec<_>>().join(", ")
+        ));
     }
     if !conflicts.is_empty() {
         out.push(format!("Warning: changed both on the installed “{project}” and in your copy: {}. Read the installed version (read_installed_file) and merge your changes into it with write_file before proposing an install; installing as it is would undo the installed changes.", conflicts.join(", ")));
@@ -1113,8 +1153,10 @@ pub fn delete_project(app: &App, project: &str) -> Result<(), String> {
 /// Text a theme or plugin marks for translation: `__('…')`, `_e`, `_x`, `_n`, `esc_html__` and
 /// friends in PHP, `wp.__('…')` in JavaScript, `{{ __("…") }}` in templates, `__("…")` in Python.
 pub fn translatable_strings(dir: &Path) -> std::collections::BTreeSet<String> {
-    static SQ: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\b(?:__|_e|_x|_n|esc_html__|esc_html_e|esc_attr__|esc_attr_e|esc_html_x|esc_attr_x)\(\s*'((?:\\.|[^'\\])*)'"#).unwrap());
-    static DQ: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\b(?:__|_e|_x|_n|esc_html__|esc_html_e|esc_attr__|esc_attr_e|esc_html_x|esc_attr_x)\(\s*"((?:\\.|[^"\\])*)""#).unwrap());
+    static SQ: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"\b(?:__|_e|_x|_n|esc_html__|esc_html_e|esc_attr__|esc_attr_e|esc_html_x|esc_attr_x)\(\s*'((?:\\.|[^'\\])*)'"#).unwrap());
+    static DQ: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"\b(?:__|_e|_x|_n|esc_html__|esc_html_e|esc_attr__|esc_attr_e|esc_html_x|esc_attr_x)\(\s*"((?:\\.|[^"\\])*)""#).unwrap());
     let mut out = std::collections::BTreeSet::new();
     for rel in walk_visible(dir, 5000).unwrap_or_default() {
         if !["php", "js", "mjs", "cjs", "ts", "html", "htm", "twig", "py"].iter().any(|e| rel.ends_with(&format!(".{e}"))) {

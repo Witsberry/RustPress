@@ -36,7 +36,11 @@ pub fn posts_rss(app: &App, posts: &[Post], title: &str, link: &str) -> Resp {
         let author = app.get_user(p.author).map(|u| u.display_name).unwrap_or_default();
         let cats: String = app.object_terms(p.id, "category").iter().chain(app.object_terms(p.id, "post_tag").iter()).map(|t| format!("<category>{}</category>", cdata(&t.name))).collect();
         let permalink = app.permalink(p);
-        let content = if full && p.password.is_empty() { format!("<content:encoded>{}</content:encoded>", cdata(&crate::hooks::filter_str(app, "the_content_feed", &app.the_content(p), &[]))) } else { String::new() };
+        let content = if full && p.password.is_empty() {
+            format!("<content:encoded>{}</content:encoded>", cdata(&crate::hooks::filter_str(app, "the_content_feed", &app.the_content(p), &[])))
+        } else {
+            String::new()
+        };
         // rss2_item: plugins add elements to each item (media:content, custom fields…).
         let content = format!("{content}{}", crate::hooks::do_action(app, "rss2_item", &[serde_json::json!(p.id)]));
         items.push_str(&format!(
@@ -64,7 +68,8 @@ pub fn posts_rss(app: &App, posts: &[Post], title: &str, link: &str) -> Resp {
 }
 
 pub fn comments_rss(app: &App, post: Option<&Post>) -> Resp {
-    let (comments, _) = app.query_comments(&CommentQuery { post_id: post.map(|p| p.id), status: "approve".into(), limit: app.opt_i64("posts_per_rss", 10), public_only: true, no_total: true, ..Default::default() });
+    let (comments, _) =
+        app.query_comments(&CommentQuery { post_id: post.map(|p| p.id), status: "approve".into(), limit: app.opt_i64("posts_per_rss", 10), public_only: true, no_total: true, ..Default::default() });
     let mut items = String::new();
     for c in &comments {
         let Some(p) = app.get_post(c.post_id) else { continue };
@@ -159,10 +164,8 @@ pub fn sitemap_page(app: &App, path: &str) -> Resp {
     // Plugins may add, drop or change entries: [{"loc", "lastmod"}], with the sitemap's kind and subtype.
     let list = serde_json::json!(urls.iter().map(|(u, m)| serde_json::json!({"loc": u, "lastmod": m})).collect::<Vec<_>>());
     let list = crate::hooks::apply_filters(app, "wp_sitemaps_urls", list.clone(), &[serde_json::json!(kind), serde_json::json!(sub)]);
-    let urls: Vec<(String, Option<String>)> = list.as_array().map(|a| a.iter().filter_map(|e| Some((e["loc"].as_str()?.to_string(), e["lastmod"].as_str().map(String::from)))).collect()).unwrap_or(urls);
-    let body: String = urls
-        .iter()
-        .map(|(u, m)| format!("<url><loc>{}</loc>{}</url>", esc_html(u), m.as_ref().map(|m| format!("<lastmod>{m}</lastmod>")).unwrap_or_default()))
-        .collect();
+    let urls: Vec<(String, Option<String>)> =
+        list.as_array().map(|a| a.iter().filter_map(|e| Some((e["loc"].as_str()?.to_string(), e["lastmod"].as_str().map(String::from)))).collect()).unwrap_or(urls);
+    let body: String = urls.iter().map(|(u, m)| format!("<url><loc>{}</loc>{}</url>", esc_html(u), m.as_ref().map(|m| format!("<lastmod>{m}</lastmod>")).unwrap_or_default())).collect();
     Resp::new(200, "application/xml; charset=UTF-8", format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">{body}</urlset>\n"))
 }

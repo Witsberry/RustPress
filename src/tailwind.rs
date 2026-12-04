@@ -100,7 +100,15 @@ fn download(app: &App) -> Result<PathBuf, String> {
     let expected = expected.ok_or("The Tailwind release has no checksum for this system.")?;
     let mut data = Vec::new();
     use std::io::Read;
-    agent.get(&format!("{base}/{asset}")).call().map_err(|e| format!("Could not download Tailwind: {e}"))?.into_body().into_reader().take(300 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    agent
+        .get(&format!("{base}/{asset}"))
+        .call()
+        .map_err(|e| format!("Could not download Tailwind: {e}"))?
+        .into_body()
+        .into_reader()
+        .take(300 << 20)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
     if crate::util::sha256_hex(&data) != expected {
         return Err("The downloaded Tailwind CLI failed its checksum and was discarded.".into());
     }
@@ -136,9 +144,31 @@ fn newest_source(dir: &Path, input: &Path) -> (SystemTime, PathBuf) {
 /// At-rules theme CSS may use. Anything else (`@plugin`, `@config`, `@reference`, unknown or
 /// escaped names) is refused: Tailwind can load JavaScript or read files through those.
 const ALLOWED_AT_RULES: &[&str] = &[
-    "import", "source", "theme", "layer", "apply", "utility", "variant", "custom-variant", "media", "supports", "font-face", "keyframes",
-    "-webkit-keyframes", "container", "property", "page", "charset", "starting-style", "scope", "counter-style", "font-feature-values", "font-palette-values",
-    "view-transition", "position-try", "tailwind",
+    "import",
+    "source",
+    "theme",
+    "layer",
+    "apply",
+    "utility",
+    "variant",
+    "custom-variant",
+    "media",
+    "supports",
+    "font-face",
+    "keyframes",
+    "-webkit-keyframes",
+    "container",
+    "property",
+    "page",
+    "charset",
+    "starting-style",
+    "scope",
+    "counter-style",
+    "font-feature-values",
+    "font-palette-values",
+    "view-transition",
+    "position-try",
+    "tailwind",
 ];
 
 /// A small CSS lexer: the at-rules in `css`, each with its prelude (the text up to `{` or `;`),
@@ -421,7 +451,15 @@ mod css_tests {
     fn refuses_escapes_out_of_the_theme() {
         let d = std::env::temp_dir().join(format!("rp-css-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        for bad in [r#".a{content:"/*"} @plugin "./x.js"; .b{content:"*/"}"#, r"@\70lugin './x.js';", "@import 'tailwindcss' source('/');", "@import 'tailwindcss/../../x.css';", "@source '../../';", "@config './t.js';", "@import url(https://x.y/a.css);"] {
+        for bad in [
+            r#".a{content:"/*"} @plugin "./x.js"; .b{content:"*/"}"#,
+            r"@\70lugin './x.js';",
+            "@import 'tailwindcss' source('/');",
+            "@import 'tailwindcss/../../x.css';",
+            "@source '../../';",
+            "@config './t.js';",
+            "@import url(https://x.y/a.css);",
+        ] {
             std::fs::write(d.join("t.css"), bad).unwrap();
             assert!(super::check_css(&d).is_err(), "not caught: {bad}");
         }
@@ -451,7 +489,10 @@ fn build_with(cli: &Path, dir: &Path, input: &Path) -> Result<String, String> {
     let output = match sandbox(cli, dir, &out) {
         Some(c) => run_cli(c, dir, input, &out)?,
         None => {
-            crate::logs::warning("tailwind", &format!("Building {} without the bubblewrap sandbox (not installed in a system folder, or not allowed on this host): only RustPress's CSS check protects this build.", dir.display()));
+            crate::logs::warning(
+                "tailwind",
+                &format!("Building {} without the bubblewrap sandbox (not installed in a system folder, or not allowed on this host): only RustPress's CSS check protects this build.", dir.display()),
+            );
             run_cli(std::process::Command::new(cli), dir, input, &out)?
         }
     };

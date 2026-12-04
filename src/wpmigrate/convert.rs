@@ -41,7 +41,8 @@ fn table_exists(app: &App, short: &str) -> bool {
 /// Template variables of the SEO plugins (%%title%%, %title%, #post_title), filled from the page.
 fn fill(app: &App, template: &str, post: &crate::posts::Post, sep: &str, primary: &str) -> String {
     static VAR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"%%([a-z_]+)%%|%([a-z_]+)%|#([a-z_]+)").unwrap());
-    let excerpt = if post.excerpt.trim().is_empty() { crate::util::strip_tags(&post.content).split_whitespace().take(30).collect::<Vec<_>>().join(" ") } else { crate::util::strip_tags(&post.excerpt) };
+    let excerpt =
+        if post.excerpt.trim().is_empty() { crate::util::strip_tags(&post.content).split_whitespace().take(30).collect::<Vec<_>>().join(" ") } else { crate::util::strip_tags(&post.excerpt) };
     let out = VAR.replace_all(template, |c: &regex::Captures| {
         let v = c.get(1).or(c.get(2)).or(c.get(3)).map(|m| m.as_str()).unwrap_or("");
         match v {
@@ -80,11 +81,65 @@ fn yoast_sep(app: &App) -> String {
 
 /// The meta keys the SEO plugins use, by plugin.
 const SEO_KEYS: &[(&str, &str)] = &[
-    ("_yoast_wpseo_title", "yoast"), ("_yoast_wpseo_metadesc", "yoast"), ("_yoast_wpseo_meta-robots-noindex", "yoast"), ("_yoast_wpseo_meta-robots-nofollow", "yoast"), ("_yoast_wpseo_canonical", "yoast"), ("_yoast_wpseo_opengraph-title", "yoast"), ("_yoast_wpseo_opengraph-description", "yoast"), ("_yoast_wpseo_opengraph-image", "yoast"), ("_yoast_wpseo_twitter-title", "yoast"), ("_yoast_wpseo_twitter-description", "yoast"), ("_yoast_wpseo_twitter-image", "yoast"), ("_yoast_wpseo_focuskw", "yoast"), ("_yoast_wpseo_primary_category", "yoast"),
-    ("rank_math_title", "rankmath"), ("rank_math_description", "rankmath"), ("rank_math_robots", "rankmath"), ("rank_math_canonical_url", "rankmath"), ("rank_math_facebook_title", "rankmath"), ("rank_math_facebook_description", "rankmath"), ("rank_math_facebook_image", "rankmath"), ("rank_math_twitter_title", "rankmath"), ("rank_math_twitter_description", "rankmath"), ("rank_math_twitter_image", "rankmath"), ("rank_math_focus_keyword", "rankmath"), ("rank_math_primary_category", "rankmath"),
-    ("_aioseo_title", "aioseo"), ("_aioseo_description", "aioseo"), ("_aioseop_title", "aioseo"), ("_aioseop_description", "aioseo"), ("_aioseop_noindex", "aioseo"), ("_aioseop_nofollow", "aioseo"), ("_aioseo_og_title", "aioseo"), ("_aioseo_og_description", "aioseo"), ("_aioseo_twitter_title", "aioseo"), ("_aioseo_twitter_description", "aioseo"), ("_aioseop_keywords", "aioseo"),
-    ("_seopress_titles_title", "seopress"), ("_seopress_titles_desc", "seopress"), ("_seopress_robots_index", "seopress"), ("_seopress_robots_follow", "seopress"), ("_seopress_robots_canonical", "seopress"), ("_seopress_social_fb_title", "seopress"), ("_seopress_social_fb_desc", "seopress"), ("_seopress_social_fb_img", "seopress"), ("_seopress_social_twitter_title", "seopress"), ("_seopress_social_twitter_desc", "seopress"), ("_seopress_social_twitter_img", "seopress"), ("_seopress_analysis_target_kw", "seopress"), ("_seopress_robots_primary_cat", "seopress"),
-    ("_genesis_title", "tsf"), ("_genesis_description", "tsf"), ("_genesis_noindex", "tsf"), ("_genesis_nofollow", "tsf"), ("_genesis_canonical_uri", "tsf"), ("_open_graph_title", "tsf"), ("_open_graph_description", "tsf"), ("_social_image_url", "tsf"), ("_twitter_title", "tsf"), ("_twitter_description", "tsf"),
+    ("_yoast_wpseo_title", "yoast"),
+    ("_yoast_wpseo_metadesc", "yoast"),
+    ("_yoast_wpseo_meta-robots-noindex", "yoast"),
+    ("_yoast_wpseo_meta-robots-nofollow", "yoast"),
+    ("_yoast_wpseo_canonical", "yoast"),
+    ("_yoast_wpseo_opengraph-title", "yoast"),
+    ("_yoast_wpseo_opengraph-description", "yoast"),
+    ("_yoast_wpseo_opengraph-image", "yoast"),
+    ("_yoast_wpseo_twitter-title", "yoast"),
+    ("_yoast_wpseo_twitter-description", "yoast"),
+    ("_yoast_wpseo_twitter-image", "yoast"),
+    ("_yoast_wpseo_focuskw", "yoast"),
+    ("_yoast_wpseo_primary_category", "yoast"),
+    ("rank_math_title", "rankmath"),
+    ("rank_math_description", "rankmath"),
+    ("rank_math_robots", "rankmath"),
+    ("rank_math_canonical_url", "rankmath"),
+    ("rank_math_facebook_title", "rankmath"),
+    ("rank_math_facebook_description", "rankmath"),
+    ("rank_math_facebook_image", "rankmath"),
+    ("rank_math_twitter_title", "rankmath"),
+    ("rank_math_twitter_description", "rankmath"),
+    ("rank_math_twitter_image", "rankmath"),
+    ("rank_math_focus_keyword", "rankmath"),
+    ("rank_math_primary_category", "rankmath"),
+    ("_aioseo_title", "aioseo"),
+    ("_aioseo_description", "aioseo"),
+    ("_aioseop_title", "aioseo"),
+    ("_aioseop_description", "aioseo"),
+    ("_aioseop_noindex", "aioseo"),
+    ("_aioseop_nofollow", "aioseo"),
+    ("_aioseo_og_title", "aioseo"),
+    ("_aioseo_og_description", "aioseo"),
+    ("_aioseo_twitter_title", "aioseo"),
+    ("_aioseo_twitter_description", "aioseo"),
+    ("_aioseop_keywords", "aioseo"),
+    ("_seopress_titles_title", "seopress"),
+    ("_seopress_titles_desc", "seopress"),
+    ("_seopress_robots_index", "seopress"),
+    ("_seopress_robots_follow", "seopress"),
+    ("_seopress_robots_canonical", "seopress"),
+    ("_seopress_social_fb_title", "seopress"),
+    ("_seopress_social_fb_desc", "seopress"),
+    ("_seopress_social_fb_img", "seopress"),
+    ("_seopress_social_twitter_title", "seopress"),
+    ("_seopress_social_twitter_desc", "seopress"),
+    ("_seopress_social_twitter_img", "seopress"),
+    ("_seopress_analysis_target_kw", "seopress"),
+    ("_seopress_robots_primary_cat", "seopress"),
+    ("_genesis_title", "tsf"),
+    ("_genesis_description", "tsf"),
+    ("_genesis_noindex", "tsf"),
+    ("_genesis_nofollow", "tsf"),
+    ("_genesis_canonical_uri", "tsf"),
+    ("_open_graph_title", "tsf"),
+    ("_open_graph_description", "tsf"),
+    ("_social_image_url", "tsf"),
+    ("_twitter_title", "tsf"),
+    ("_twitter_description", "tsf"),
 ];
 
 const ORDER: &[(&str, &str)] = &[("yoast", "Yoast SEO"), ("rankmath", "Rank Math"), ("aioseo", "All in One SEO"), ("seopress", "SEOPress"), ("tsf", "The SEO Framework")];
@@ -265,7 +320,18 @@ pub fn seo_writes(app: &App) -> (Vec<(i64, String, String)>, BTreeMap<&'static s
         if s.noindex {
             put(crate::seo::META_NOINDEX, "1".into());
         }
-        for (name, has) in [("focus keyword", !s.focus_keyword.is_empty()), ("nofollow", s.nofollow), ("canonical URL", !s.canonical.is_empty()), ("Open Graph title", !s.og_title.is_empty()), ("Open Graph description", !s.og_description.is_empty()), ("Open Graph image", !s.og_image.is_empty()), ("Twitter title", !s.twitter_title.is_empty()), ("Twitter description", !s.twitter_description.is_empty()), ("Twitter image", !s.twitter_image.is_empty()), ("primary category", !s.primary_category.is_empty())] {
+        for (name, has) in [
+            ("focus keyword", !s.focus_keyword.is_empty()),
+            ("nofollow", s.nofollow),
+            ("canonical URL", !s.canonical.is_empty()),
+            ("Open Graph title", !s.og_title.is_empty()),
+            ("Open Graph description", !s.og_description.is_empty()),
+            ("Open Graph image", !s.og_image.is_empty()),
+            ("Twitter title", !s.twitter_title.is_empty()),
+            ("Twitter description", !s.twitter_description.is_empty()),
+            ("Twitter image", !s.twitter_image.is_empty()),
+            ("primary category", !s.primary_category.is_empty()),
+        ] {
             if has {
                 *unmapped.entry(name).or_default() += 1;
             }
@@ -298,7 +364,11 @@ pub fn redirects_found(app: &App) -> (Vec<Found>, Vec<String>) {
         let home = app.opt("home");
         let u = u.trim();
         let u = u.strip_prefix(home.trim_end_matches('/')).unwrap_or(u);
-        if u.is_empty() { "/".into() } else { u.to_string() }
+        if u.is_empty() {
+            "/".into()
+        } else {
+            u.to_string()
+        }
     };
     if table_exists(app, "redirection_items") {
         for r in app.db.rows(&format!("SELECT url, action_data, action_code, regex, action_type, status, match_type FROM {} ORDER BY id LIMIT 50000", plugin_table(app, "redirection_items")), &[]) {
@@ -355,7 +425,10 @@ pub fn redirects_found(app: &App) -> (Vec<Found>, Vec<String>) {
         out.push((m("_redirect_rule_from"), site(&m("_redirect_rule_to")), m("_redirect_rule_status_code").parse().unwrap_or(301), "Safe Redirect Manager"));
     }
     // Old addresses WordPress remembered after a slug change.
-    for r in app.db.rows("SELECT m.post_id, m.meta_value FROM {postmeta} m JOIN {posts} p ON p.ID = m.post_id WHERE m.meta_key = '_wp_old_slug' AND p.post_status = 'publish' ORDER BY m.meta_id LIMIT 20000", &[]) {
+    for r in app
+        .db
+        .rows("SELECT m.post_id, m.meta_value FROM {postmeta} m JOIN {posts} p ON p.ID = m.post_id WHERE m.meta_key = '_wp_old_slug' AND p.post_status = 'publish' ORDER BY m.meta_id LIMIT 20000", &[])
+    {
         let Some(p) = app.get_post(r.i64(0)) else { continue };
         let now = site(&app.permalink(&p));
         let old = r.str(1);
@@ -384,7 +457,11 @@ pub fn plan_text(app: &App, what: &str) -> Result<String, String> {
                 return Err("No WordPress SEO data to convert (or every page already has its RustPress SEO fields).".into());
             }
             let pages: std::collections::BTreeSet<i64> = writes.iter().map(|w| w.0).collect();
-            let mut s = format!("Fill the “Search & sharing” fields of {} page(s) from the WordPress SEO plugin's data ({} value(s)). Fields already set in RustPress are left alone; the plugin's meta is kept.\n", pages.len(), writes.len());
+            let mut s = format!(
+                "Fill the “Search & sharing” fields of {} page(s) from the WordPress SEO plugin's data ({} value(s)). Fields already set in RustPress are left alone; the plugin's meta is kept.\n",
+                pages.len(),
+                writes.len()
+            );
             for (id, k, v) in writes.iter().take(40) {
                 s.push_str(&format!("+ #{id} {k} = {}\n", super::finish::quoted(&v.chars().take(100).collect::<String>())));
             }
@@ -395,7 +472,10 @@ pub fn plan_text(app: &App, what: &str) -> Result<String, String> {
                 s.push_str(&format!("Only the first {MAX_ITEMS} pages; run it again for the rest.\n"));
             }
             if !unmapped.is_empty() {
-                s.push_str(&format!("Not converted (RustPress has no per-page field for them yet; kept in the old meta): {}\n", unmapped.iter().map(|(k, n)| format!("{k} ({n})")).collect::<Vec<_>>().join(", ")));
+                s.push_str(&format!(
+                    "Not converted (RustPress has no per-page field for them yet; kept in the old meta): {}\n",
+                    unmapped.iter().map(|(k, n)| format!("{k} ({n})")).collect::<Vec<_>>().join(", ")
+                ));
             }
             Ok(s)
         }
@@ -412,7 +492,11 @@ pub fn plan_text(app: &App, what: &str) -> Result<String, String> {
             s.push_str(&format!("{} in all: {} to this site, {} to other sites", found.len(), found.len() - hosts.len(), hosts.len()));
             if !distinct.is_empty() {
                 let n = hosts.iter().collect::<BTreeSet<_>>().len();
-                s.push_str(&format!(" ({}{})", distinct.iter().map(|h| super::finish::quoted(h)).collect::<Vec<_>>().join(", "), if n > 20 { format!(", and {} more host(s)", n - 20) } else { String::new() }));
+                s.push_str(&format!(
+                    " ({}{})",
+                    distinct.iter().map(|h| super::finish::quoted(h)).collect::<Vec<_>>().join(", "),
+                    if n > 20 { format!(", and {} more host(s)", n - 20) } else { String::new() }
+                ));
             }
             s.push_str(".\n");
             for (from, to, code, src) in found.iter().take(40) {
@@ -422,7 +506,10 @@ pub fn plan_text(app: &App, what: &str) -> Result<String, String> {
                 s.push_str(&format!("…and {} more\n", found.len() - 40));
             }
             if !skipped.is_empty() {
-                s.push_str(&format!("Not imported (regular expressions or conditions: recreate by hand): {}\n", skipped.iter().take(20).map(|x| super::finish::quoted(x)).collect::<Vec<_>>().join(", ")));
+                s.push_str(&format!(
+                    "Not imported (regular expressions or conditions: recreate by hand): {}\n",
+                    skipped.iter().take(20).map(|x| super::finish::quoted(x)).collect::<Vec<_>>().join(", ")
+                ));
             }
             Ok(s)
         }
@@ -454,7 +541,10 @@ pub fn apply(app: &App, what: &str) -> Result<(String, Value), String> {
                     Err(_) => failed += 1,
                 }
             }
-            Ok((format!("Added {} redirect(s){}.", ids.len(), if failed > 0 { format!("; {failed} couldn't be added (invalid, looping or pointing at themselves)") } else { String::new() }), json!({"redirects": ids})))
+            Ok((
+                format!("Added {} redirect(s){}.", ids.len(), if failed > 0 { format!("; {failed} couldn't be added (invalid, looping or pointing at themselves)") } else { String::new() }),
+                json!({"redirects": ids}),
+            ))
         }
         _ => Err("what is seo or redirects.".into()),
     }

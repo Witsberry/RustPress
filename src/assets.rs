@@ -147,7 +147,14 @@ fn declared(app: &App, place: &str) {
 
 /// Fire the enqueue action for this place (front, admin, login) and collect what's queued.
 pub fn collect(app: &App, place: &str, args: &[Value]) {
-    PLACE.with(|p| *p.borrow_mut() = match place { "admin" => "admin", "editor" => "editor", "login" => "login", _ => "front" });
+    PLACE.with(|p| {
+        *p.borrow_mut() = match place {
+            "admin" => "admin",
+            "editor" => "editor",
+            "login" => "login",
+            _ => "front",
+        }
+    });
     declared(app, place);
     let action = match place {
         "admin" => "admin_enqueue_scripts",
@@ -215,7 +222,12 @@ fn style_tag(app: &App, a: &Asset) -> String {
     if !a.inline_only {
         if let Some(url) = resolve(app, &a.source, &a.src) {
             let url = with_ver(&url, &a.version);
-            s.push_str(&format!("<link rel=\"stylesheet\" id=\"{}-css\" href=\"{}\" media=\"{}\">\n", esc_attr(&a.handle), esc_attr(&url), esc_attr(if a.media.is_empty() { "all" } else { &a.media })));
+            s.push_str(&format!(
+                "<link rel=\"stylesheet\" id=\"{}-css\" href=\"{}\" media=\"{}\">\n",
+                esc_attr(&a.handle),
+                esc_attr(&url),
+                esc_attr(if a.media.is_empty() { "all" } else { &a.media })
+            ));
         }
     }
     let inline: Vec<&String> = a.inline_before.iter().chain(a.inline_after.iter()).collect();

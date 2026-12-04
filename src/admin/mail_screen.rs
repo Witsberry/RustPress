@@ -36,7 +36,13 @@ pub fn screen(s: &Screen) -> Resp {
                 let to = p.str("to");
                 let to = if to.trim().is_empty() { app.get_user(s.uid).map(|u| u.email).unwrap_or_default() } else { to };
                 // The test is sent right away (not queued) so you see the result.
-                msg = match crate::mail::send(app, &to, &format!("[{}] Test email", app.blogname()), &format!("This is a test email from {} ({}).\n\nIf you received it, email is working.\n", app.blogname(), app.home_url("/")), None) {
+                msg = match crate::mail::send(
+                    app,
+                    &to,
+                    &format!("[{}] Test email", app.blogname()),
+                    &format!("This is a test email from {} ({}).\n\nIf you received it, email is working.\n", app.blogname(), app.home_url("/")),
+                    None,
+                ) {
                     Ok(()) if crate::mail::mode(app) == "log" => notice("warning", "Email is set to “log only”: the test was written to the server log, not sent."),
                     Ok(()) => notice("success", &format!("Test email sent to {}.", esc_html(&to))),
                     Err(e) => notice("error", &format!("<b>Sending failed:</b> {}", esc_html(&e))),
@@ -66,7 +72,15 @@ pub fn screen(s: &Screen) -> Resp {
     };
     let log_html: String = log
         .iter()
-        .map(|m| format!("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>", esc_html(m["time"].as_str().unwrap_or("")), esc_html(m["to"].as_str().unwrap_or("")), esc_html(m["subject"].as_str().unwrap_or("")), m["error"].as_str().map(|e| format!("<span style=\"color:var(--rp-error)\">{}</span>", esc_html(e))).unwrap_or_else(|| "sent".into())))
+        .map(|m| {
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                esc_html(m["time"].as_str().unwrap_or("")),
+                esc_html(m["to"].as_str().unwrap_or("")),
+                esc_html(m["subject"].as_str().unwrap_or("")),
+                m["error"].as_str().map(|e| format!("<span style=\"color:var(--rp-error)\">{}</span>", esc_html(e))).unwrap_or_else(|| "sent".into())
+            )
+        })
         .collect();
     let body = format!(
         r#"<div class="wrap"><h1>Email</h1><hr class="wp-header-end">{msg}

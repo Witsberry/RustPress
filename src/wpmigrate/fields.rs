@@ -21,7 +21,11 @@ fn sample_value(app: &App, table: &str, key: &str) -> Value {
         Value::String(s) => json!(cut(&s, 80)),
         other => {
             let s = other.to_string();
-            if s.len() > 120 { json!(format!("{}…", cut(&s, 120))) } else { other }
+            if s.len() > 120 {
+                json!(format!("{}…", cut(&s, 120)))
+            } else {
+                other
+            }
         }
     }
 }
@@ -40,7 +44,10 @@ fn window(app: &App, table: &str) -> (i64, i64, bool) {
 /// counts, a short sample and the plugin they probably belong to; `_` keys grouped by owner.
 pub fn meta_keys(app: &App, page: usize) -> Value {
     let (from, total, sampled) = window(app, "postmeta");
-    let rows = app.db.rows("SELECT p.post_type, m.meta_key, COUNT(*) FROM {postmeta} m JOIN {posts} p ON p.ID = m.post_id WHERE m.meta_id > ? GROUP BY p.post_type, m.meta_key ORDER BY 3 DESC LIMIT 3000", &params![from]);
+    let rows = app.db.rows(
+        "SELECT p.post_type, m.meta_key, COUNT(*) FROM {postmeta} m JOIN {posts} p ON p.ID = m.post_id WHERE m.meta_id > ? GROUP BY p.post_type, m.meta_key ORDER BY 3 DESC LIMIT 3000",
+        &params![from],
+    );
     let mut by_type: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
     for r in rows {
         let t = r.str(0);
@@ -132,7 +139,9 @@ pub fn map_type(kind: &str) -> (Option<&'static str>, &'static str) {
         "color_picker" | "color" | "colorpicker" | "rgba" => (Some("color"), ""),
         "post_object" | "relationship" | "post" | "posts" | "relation" => (Some("post"), "a relation to other posts"),
         "user" => (Some("user"), ""),
-        "repeater" | "group" | "fieldset_text" | "repeatable" | "cloneable" => (Some("repeater"), if kind == "group" { "ACF stores group fields as name_sub meta: one box field per sub-field, or a repeater" } else { "" }),
+        "repeater" | "group" | "fieldset_text" | "repeatable" | "cloneable" => {
+            (Some("repeater"), if kind == "group" { "ACF stores group fields as name_sub meta: one box field per sub-field, or a repeater" } else { "" })
+        }
         "flexible_content" => (None, "no flexible content in boxes: a repeater with a layout select, or blocks"),
         "taxonomy" | "taxonomy_select" | "taxonomy_advanced" => (None, "terms are set with the post's taxonomy box"),
         "message" | "tab" | "accordion" | "heading" | "divider" | "html_message" | "custom_html" | "title" => (None, "layout only: nothing stored"),
@@ -143,7 +152,20 @@ pub fn map_type(kind: &str) -> (Option<&'static str>, &'static str) {
 fn choices(v: &Value) -> Value {
     match v {
         Value::Object(m) => Value::Array(m.iter().take(100).map(|(k, l)| json!({"value": k, "label": l.as_str().map(String::from).unwrap_or_else(|| l.to_string())})).collect()),
-        Value::Array(a) => Value::Array(a.iter().take(100).map(|x| if x.is_object() { json!({"value": x.get("value").or(x.get("key")).cloned().unwrap_or(Value::Null), "label": x.get("label").cloned().unwrap_or(Value::Null)}) } else { x.clone() }).collect()),
+        Value::Array(a) => {
+            Value::Array(
+                a.iter()
+                    .take(100)
+                    .map(|x| {
+                        if x.is_object() {
+                            json!({"value": x.get("value").or(x.get("key")).cloned().unwrap_or(Value::Null), "label": x.get("label").cloned().unwrap_or(Value::Null)})
+                        } else {
+                            x.clone()
+                        }
+                    })
+                    .collect(),
+            )
+        }
         Value::String(s) if s.contains('\n') || s.contains(':') => Value::Array(
             s.lines()
                 .take(100)
@@ -239,7 +261,20 @@ fn acf_location(loc: &Value) -> (Vec<String>, String, Vec<String>, Vec<String>) 
 }
 
 fn acf_field_json(f: &Value) -> Value {
-    let subs: Vec<Value> = f["sub_fields"].as_array().into_iter().flatten().map(acf_field_json).chain(f["layouts"].as_array().into_iter().flatten().chain(f["layouts"].as_object().into_iter().flat_map(|m| m.values())).map(|l| json!({"name": l["name"], "label": l["label"], "type": "layout", "sub_fields": l["sub_fields"].as_array().into_iter().flatten().map(acf_field_json).collect::<Vec<_>>()}))).collect();
+    let subs: Vec<Value> = f["sub_fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(acf_field_json)
+        .chain(
+            f["layouts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(f["layouts"].as_object().into_iter().flat_map(|m| m.values()))
+                .map(|l| json!({"name": l["name"], "label": l["label"], "type": "layout", "sub_fields": l["sub_fields"].as_array().into_iter().flatten().map(acf_field_json).collect::<Vec<_>>()})),
+        )
+        .collect();
     let related = f["post_type"].as_array().and_then(|a| a.first()).and_then(|x| x.as_str()).unwrap_or("");
     field(f["name"].as_str().unwrap_or(""), f["key"].as_str().unwrap_or(""), f["label"].as_str().unwrap_or(""), f["type"].as_str().unwrap_or(""), &f["choices"], subs, related)
 }
@@ -256,7 +291,9 @@ fn group_out(source: &str, name: &str, key: &str, loc_rules: Value, fields: Vec<
 
 fn acf(app: &App, out: &mut Defs) {
     // Field groups and fields kept as posts (post_content: the PHP-serialized settings).
-    let groups = app.db.rows("SELECT ID, post_title, post_name, post_content FROM {posts} WHERE post_type = 'acf-field-group' AND post_status IN ('publish', 'acf-disabled') ORDER BY menu_order, ID LIMIT 300", &[]);
+    let groups = app
+        .db
+        .rows("SELECT ID, post_title, post_name, post_content FROM {posts} WHERE post_type = 'acf-field-group' AND post_status IN ('publish', 'acf-disabled') ORDER BY menu_order, ID LIMIT 300", &[]);
     if !groups.is_empty() {
         let all = app.db.rows("SELECT ID, post_parent, post_title, post_excerpt, post_name, post_content FROM {posts} WHERE post_type = 'acf-field' AND post_status IN ('publish', 'acf-disabled') ORDER BY menu_order, ID LIMIT 5000", &[]);
         let mut kids: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
@@ -290,7 +327,14 @@ fn acf(app: &App, out: &mut Defs) {
         if !std::fs::symlink_metadata(&json_dir).map(|m| m.is_dir()).unwrap_or(false) {
             continue;
         }
-        let mut files: Vec<String> = std::fs::read_dir(&json_dir).into_iter().flatten().flatten().filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false) && e.metadata().map(|m| m.len() <= 400_000).unwrap_or(false)).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".json") && !n.starts_with('.')).collect();
+        let mut files: Vec<String> = std::fs::read_dir(&json_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false) && e.metadata().map(|m| m.len() <= 400_000).unwrap_or(false))
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".json") && !n.starts_with('.'))
+            .collect();
         files.sort();
         for f in files.into_iter().take(100) {
             let Ok(data) = crate::archive::read_listed(&dir, &format!("acf-json/{f}")) else { continue };
@@ -307,12 +351,16 @@ fn acf(app: &App, out: &mut Defs) {
             }
         }
     }
-    for r in app.db.rows("SELECT post_type, post_content, post_title FROM {posts} WHERE post_type IN ('acf-post-type', 'acf-taxonomy', 'acf-ui-options-page') AND post_status = 'publish' LIMIT 200", &[]) {
+    for r in
+        app.db.rows("SELECT post_type, post_content, post_title FROM {posts} WHERE post_type IN ('acf-post-type', 'acf-taxonomy', 'acf-ui-options-page') AND post_status = 'publish' LIMIT 200", &[])
+    {
         let s = crate::util::maybe_unserialize(&r.str(1));
         match r.str(0).as_str() {
             "acf-post-type" => out.post_types.push(pt_out("acf", s["post_type"].as_str().unwrap_or(""), &r.str(2), &s)),
             "acf-taxonomy" => out.taxonomies.push(tax_out("acf", s["taxonomy"].as_str().unwrap_or(""), &r.str(2), &s["object_type"], &s)),
-            _ => out.options_pages.push(json!({"source": "acf", "title": r.str(2), "slug": s["menu_slug"], "rustpress": "a settings page (admin_pages settings) reading the options_* values in place"})),
+            _ => {
+                out.options_pages.push(json!({"source": "acf", "title": r.str(2), "slug": s["menu_slug"], "rustpress": "a settings page (admin_pages settings) reading the options_* values in place"}))
+            }
         }
     }
 }
@@ -327,7 +375,15 @@ fn pt_out(source: &str, name: &str, label: &str, args: &Value) -> Value {
 }
 
 fn tax_out(source: &str, name: &str, label: &str, objects: &Value, args: &Value) -> Value {
-    let objs: Vec<Value> = objects.as_array().cloned().or_else(|| objects.as_object().map(|m| m.iter().filter(|(_, v)| **v != json!(false) && **v != json!("0")).map(|(k, v)| v.as_str().filter(|s| *s != "1").map(|s| json!(s)).unwrap_or(json!(k))).collect())).unwrap_or_default();
+    let objs: Vec<Value> = objects
+        .as_array()
+        .cloned()
+        .or_else(|| {
+            objects
+                .as_object()
+                .map(|m| m.iter().filter(|(_, v)| **v != json!(false) && **v != json!("0")).map(|(k, v)| v.as_str().filter(|s| *s != "1").map(|s| json!(s)).unwrap_or(json!(k))).collect())
+        })
+        .unwrap_or_default();
     let hier = args["hierarchical"].as_bool().or_else(|| args["hierarchical"].as_str().map(|s| s == "true" || s == "1")).unwrap_or(false);
     json!({"source": source, "name": name, "label": label, "object_types": objs, "hierarchical": hier, "rustpress": {"register_taxonomy": {"name": name, "label": label, "object_types": objs, "hierarchical": hier}}})
 }
@@ -344,7 +400,15 @@ fn jet_fields(v: &Value) -> Vec<Value> {
         .map(|f| {
             let subs = jet_fields(&f["repeater-fields"]);
             let opts = if f["options"].is_array() { Value::Array(f["options"].as_array().unwrap().iter().map(|o| json!({"value": o["key"], "label": o["value"]})).collect()) } else { Value::Null };
-            field(f["name"].as_str().unwrap_or(""), f["id"].as_str().map(String::from).unwrap_or_else(|| f["id"].to_string()).as_str(), f["title"].as_str().unwrap_or(""), f["type"].as_str().unwrap_or(""), &opts, subs, f["search_post_type"].as_array().and_then(|a| a.first()).and_then(|x| x.as_str()).unwrap_or(""))
+            field(
+                f["name"].as_str().unwrap_or(""),
+                f["id"].as_str().map(String::from).unwrap_or_else(|| f["id"].to_string()).as_str(),
+                f["title"].as_str().unwrap_or(""),
+                f["type"].as_str().unwrap_or(""),
+                &opts,
+                subs,
+                f["search_post_type"].as_array().and_then(|a| a.first()).and_then(|x| x.as_str()).unwrap_or(""),
+            )
         })
         .collect()
 }
@@ -399,7 +463,11 @@ fn jetengine(app: &App, out: &mut Defs) {
         let v = crate::util::maybe_unserialize(&app.opt(opt));
         for x in v.as_array().cloned().or_else(|| v.as_object().map(|m| m.values().cloned().collect())).unwrap_or_default().iter().take(100) {
             let item = json!({"source": "jetengine", "name": x["name"].as_str().or(x["labels"]["name"].as_str()).unwrap_or(""), "args": super::compact(x, 3000)});
-            if list == 0 { out.relations.push(item) } else { out.queries.push(item) }
+            if list == 0 {
+                out.relations.push(item)
+            } else {
+                out.queries.push(item)
+            }
         }
     }
     let listings = app.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_type = 'jet-engine' AND post_status = 'publish'", &[]);
@@ -415,7 +483,15 @@ fn mb_fields(v: &Value) -> Vec<Value> {
         .take(300)
         .map(|f| {
             let id = f["id"].as_str().unwrap_or("");
-            field(id, id, f["name"].as_str().unwrap_or(""), f["type"].as_str().unwrap_or(""), &f["options"], mb_fields(&f["fields"]), f["post_type"].as_str().or(f["post_type"].as_array().and_then(|a| a.first()).and_then(|x| x.as_str())).unwrap_or(""))
+            field(
+                id,
+                id,
+                f["name"].as_str().unwrap_or(""),
+                f["type"].as_str().unwrap_or(""),
+                &f["options"],
+                mb_fields(&f["fields"]),
+                f["post_type"].as_str().or(f["post_type"].as_array().and_then(|a| a.first()).and_then(|x| x.as_str())).unwrap_or(""),
+            )
         })
         .collect()
 }
@@ -480,7 +556,17 @@ fn pods(app: &App, out: &mut Defs) {
                 out.taxonomies.push(t);
             }
             "settings" => out.options_pages.push(json!({"source": "pods", "title": label, "name": name, "fields": fields})),
-            _ => out.groups.push(group_out("pods", &label, &name, json!({"extends": kind, "object": name}), fields, if kind == "user" { vec![] } else { vec![name.clone()] }, if kind == "user" { "user" } else { "post" }, vec![], vec![])),
+            _ => out.groups.push(group_out(
+                "pods",
+                &label,
+                &name,
+                json!({"extends": kind, "object": name}),
+                fields,
+                if kind == "user" { vec![] } else { vec![name.clone()] },
+                if kind == "user" { "user" } else { "post" },
+                vec![],
+                vec![],
+            )),
         }
     }
 }
@@ -497,7 +583,8 @@ fn toolset(app: &App, out: &mut Defs) {
     let defs = crate::util::maybe_unserialize(&app.opt("wpcf-fields"));
     let field_of = |slug: &str| -> Value {
         let f = &defs[slug];
-        let opts = f["data"]["options"].as_object().map(|m| Value::Array(m.values().filter(|o| o.is_object()).map(|o| json!({"value": o["value"], "label": o["title"]})).collect())).unwrap_or(Value::Null);
+        let opts =
+            f["data"]["options"].as_object().map(|m| Value::Array(m.values().filter(|o| o.is_object()).map(|o| json!({"value": o["value"], "label": o["title"]})).collect())).unwrap_or(Value::Null);
         // Toolset stores values as wpcf-<slug> meta.
         field(&format!("wpcf-{slug}"), slug, f["name"].as_str().unwrap_or(slug), f["type"].as_str().unwrap_or(""), &opts, Vec::new(), "")
     };
@@ -529,7 +616,8 @@ fn cptui(app: &App, out: &mut Defs) {
 
 /// CMB2 and Carbon Fields declare fields in PHP: where to read them (file and line).
 fn code_hints(app: &App, out: &mut Defs) {
-    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"new_cmb2_box\s*\(|Container::make\s*\(|carbon_fields_register_fields|->add_field\s*\(\s*array|Field::make\s*\(").unwrap());
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"new_cmb2_box\s*\(|Container::make\s*\(|carbon_fields_register_fields|->add_field\s*\(\s*array|Field::make\s*\(").unwrap());
     let mut budget: u64 = 4 << 20;
     for (kind, slug, dir) in super::wp_source_dirs(app) {
         let Ok(files) = crate::ai::workspace::walk_visible(&dir, 3000) else { continue };
@@ -594,7 +682,8 @@ pub fn definitions(app: &App, source: &str, page: usize) -> Result<String, Strin
     let groups: Vec<Value> = d.groups.into_iter().skip((page - 1) * per).take(per).collect();
     let mut v = Map::new();
     v.insert("field_groups".into(), json!({"total": total, "page": page, "shown": groups.len(), "more": total > page * per, "items": groups}));
-    for (k, list) in [("post_types", d.post_types), ("taxonomies", d.taxonomies), ("relations", d.relations), ("queries", d.queries), ("options_pages", d.options_pages), ("code_hints", d.code_hints)] {
+    for (k, list) in [("post_types", d.post_types), ("taxonomies", d.taxonomies), ("relations", d.relations), ("queries", d.queries), ("options_pages", d.options_pages), ("code_hints", d.code_hints)]
+    {
         if !list.is_empty() {
             v.insert(k.into(), Value::Array(list.into_iter().take(100).collect()));
         }

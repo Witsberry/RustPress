@@ -272,8 +272,15 @@ fn graph(app: &App, q: &Value, desc: &str, image: Option<&Value>) -> Value {
     }
     let url = q["url"].as_str().unwrap_or(&home).to_string();
     let page_id = format!("{url}#webpage");
-    let page_type = if q["is"]["search"] == true { "SearchResultsPage" } else if q["is"]["archive"] == true || q["is"]["home"] == true && q["is"]["front_page"] != true { "CollectionPage" } else { "WebPage" };
-    let mut page = json!({"@type": page_type, "@id": page_id, "url": url, "name": q["title"].as_str().map(strip_tags).unwrap_or_else(|| app.blogname()), "isPartOf": {"@id": site_id}, "inLanguage": "en-US"});
+    let page_type = if q["is"]["search"] == true {
+        "SearchResultsPage"
+    } else if q["is"]["archive"] == true || q["is"]["home"] == true && q["is"]["front_page"] != true {
+        "CollectionPage"
+    } else {
+        "WebPage"
+    };
+    let mut page =
+        json!({"@type": page_type, "@id": page_id, "url": url, "name": q["title"].as_str().map(strip_tags).unwrap_or_else(|| app.blogname()), "isPartOf": {"@id": site_id}, "inLanguage": "en-US"});
     if !desc.is_empty() {
         page["description"] = json!(desc);
     }
@@ -354,7 +361,8 @@ fn graph(app: &App, q: &Value, desc: &str, image: Option<&Value>) -> Value {
 
 /// Crawlers that collect pages to train AI models (not search engines or assistants answering a
 /// person's question).
-const AI_TRAINING_BOTS: &[&str] = &["GPTBot", "Google-Extended", "CCBot", "ClaudeBot", "anthropic-ai", "Applebot-Extended", "Bytespider", "meta-externalagent", "cohere-training-data-crawler", "Diffbot", "Omgilibot"];
+const AI_TRAINING_BOTS: &[&str] =
+    &["GPTBot", "Google-Extended", "CCBot", "ClaudeBot", "anthropic-ai", "Applebot-Extended", "Bytespider", "meta-externalagent", "cohere-training-data-crawler", "Diffbot", "Omgilibot"];
 /// AI search and assistant fetchers (a person asked about the page).
 const AI_ASSISTANT_BOTS: &[&str] = &["OAI-SearchBot", "ChatGPT-User", "Claude-SearchBot", "Claude-User", "PerplexityBot", "Perplexity-User", "MistralAI-User"];
 
@@ -402,7 +410,11 @@ pub fn markdown_of(app: &App, p: &crate::posts::Post) -> String {
     }
     let desc = {
         let own = app.post_meta(p.id, META_DESCRIPTION);
-        if own.trim().is_empty() { clip(&app.the_excerpt(p), 300) } else { clip(&own, 300) }
+        if own.trim().is_empty() {
+            clip(&app.the_excerpt(p), 300)
+        } else {
+            clip(&own, 300)
+        }
     };
     if !desc.is_empty() {
         out.push_str(&format!("\n> {desc}\n"));
@@ -444,7 +456,14 @@ fn listed(app: &App) -> Vec<(String, Vec<crate::posts::Post>)> {
         if !pt.public {
             continue;
         }
-        let (posts, _) = app.query_posts(&crate::posts::PostQuery { post_type: vec![t.clone()], per_page: if t == "page" { 300 } else { 100 }, orderby: if t == "page" { "menu_order".into() } else { "date".into() }, order: if t == "page" { "ASC".into() } else { "DESC".into() }, light: true, ..Default::default() });
+        let (posts, _) = app.query_posts(&crate::posts::PostQuery {
+            post_type: vec![t.clone()],
+            per_page: if t == "page" { 300 } else { 100 },
+            orderby: if t == "page" { "menu_order".into() } else { "date".into() },
+            order: if t == "page" { "ASC".into() } else { "DESC".into() },
+            light: true,
+            ..Default::default()
+        });
         let gated = app.hooks.has("rp_ai_readable");
         let posts: Vec<_> = posts.into_iter().filter(|p| readable(app, p) && (!gated || crate::hooks::filter_bool(app, "rp_ai_readable", true, &[json!(p.id), json!(p.post_type)]))).collect();
         // One call per type, not per page: `rp_llms_posts` (ids, post type) returns the ids to list.

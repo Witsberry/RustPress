@@ -143,14 +143,20 @@ fn resolve(app: &App, f: &Value, raw: Option<&Value>) -> Value {
         }
         "repeater" => {
             let fields = f["fields"].as_array().cloned().unwrap_or_default();
-            json!(raw.as_array().cloned().unwrap_or_default().iter().map(|row| {
-                let mut o = Map::new();
-                for sf in &fields {
-                    let id = sf["id"].as_str().unwrap_or("");
-                    o.insert(id.to_string(), resolve(app, sf, row.get(id)));
-                }
-                Value::Object(o)
-            }).collect::<Vec<_>>())
+            json!(raw
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|row| {
+                    let mut o = Map::new();
+                    for sf in &fields {
+                        let id = sf["id"].as_str().unwrap_or("");
+                        o.insert(id.to_string(), resolve(app, sf, row.get(id)));
+                    }
+                    Value::Object(o)
+                })
+                .collect::<Vec<_>>())
         }
         "url" => json!(stored_url(raw.as_str().unwrap_or(""))),
         // Templates escape text themselves: an entity typed into a value or a default ("&#8217;",
@@ -265,12 +271,20 @@ fn field_from_form(app: &App, f: &Value, form: &crate::http::Params, name: &str)
         "image" | "file" | "page" | "post" => get(name).trim().parse::<i64>().ok().filter(|n| *n > 0).map(|n| json!(n)).unwrap_or(Value::Null),
         "color" => {
             let c = get(name).trim().to_string();
-            if c.starts_with('#') && c.len() <= 9 && c[1..].chars().all(|ch| ch.is_ascii_hexdigit()) { json!(c) } else { Value::Null }
+            if c.starts_with('#') && c.len() <= 9 && c[1..].chars().all(|ch| ch.is_ascii_hexdigit()) {
+                json!(c)
+            } else {
+                Value::Null
+            }
         }
         "url" => json!(crate::util::esc_url_raw(get(name).trim())),
         "select" => {
             let v = get(name);
-            if f["options"].get(&v).is_some() { json!(v) } else { Value::Null }
+            if f["options"].get(&v).is_some() {
+                json!(v)
+            } else {
+                Value::Null
+            }
         }
         "link" => {
             let target = clean_target(&get(&format!("{name}[target]"))).unwrap_or_else(|| "custom".into());
@@ -281,14 +295,17 @@ fn field_from_form(app: &App, f: &Value, form: &crate::http::Params, name: &str)
         "repeater" => {
             let n: usize = get(&format!("{name}[count]")).parse().unwrap_or(0).min(100);
             let subs = f["fields"].as_array().cloned().unwrap_or_default();
-            json!((0..n).filter(|i| form.has(&format!("{name}[{i}][_keep]"))).map(|i| {
-                let mut o = Map::new();
-                for sf in &subs {
-                    let sid = sf["id"].as_str().unwrap_or("");
-                    o.insert(sid.to_string(), field_from_form(app, sf, form, &format!("{name}[{i}][{sid}]")));
-                }
-                Value::Object(o)
-            }).collect::<Vec<_>>())
+            json!((0..n)
+                .filter(|i| form.has(&format!("{name}[{i}][_keep]")))
+                .map(|i| {
+                    let mut o = Map::new();
+                    for sf in &subs {
+                        let sid = sf["id"].as_str().unwrap_or("");
+                        o.insert(sid.to_string(), field_from_form(app, sf, form, &format!("{name}[{i}][{sid}]")));
+                    }
+                    Value::Object(o)
+                })
+                .collect::<Vec<_>>())
         }
         "richtext" => json!(crate::util::kses(&get(name))),
         _ => json!(get(name)),

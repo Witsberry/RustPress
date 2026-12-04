@@ -380,7 +380,8 @@ fn write(dir: &std::path::Path, exe: Option<&std::path::Path>, root: Option<&std
     let js = |p: Option<&std::path::Path>| p.map_or("null".to_string(), |p| serde_json::to_string(&p.display().to_string()).unwrap_or_default());
     let q = |s: &str| serde_json::to_string(s).unwrap_or_default();
     let server = SERVER_JS.replace("__RP__", &js(exe)).replace("__ROOT__", &js(root));
-    let install = INSTALL_JS.replace("__ROOT__", &js(root)).replace("__VERSION__", &q(crate::app::VERSION)).replace("__REPO__", &q(&crate::update::repo())).replace("__KEY__", &q(crate::update::SIGNING_KEY));
+    let install =
+        INSTALL_JS.replace("__ROOT__", &js(root)).replace("__VERSION__", &q(crate::app::VERSION)).replace("__REPO__", &q(&crate::update::repo())).replace("__KEY__", &q(crate::update::SIGNING_KEY));
     let mut done = Vec::new();
     for (name, text) in [("server.js", server.as_str()), ("rp-install.js", install.as_str()), ("package.json", PACKAGE_JSON)] {
         let p = dir.join(name);

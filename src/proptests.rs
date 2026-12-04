@@ -210,8 +210,22 @@ proptest! {
 /// stray brackets, closers without openers.
 fn shortcode_soup() -> impl Strategy<Value = String> {
     let piece = prop_oneof![
-        Just("[caption]"), Just("[caption "), Just("[caption"), Just("[/caption]"), Just("[caption/]"), Just("[caption a=\"]"),
-        Just("[["), Just("]]"), Just("["), Just("]"), Just("[gallery ids=\"1,2\"]"), Just("[/gallery]"), Just("[x]"), Just("é"), Just(" "), Just("a=b"),
+        Just("[caption]"),
+        Just("[caption "),
+        Just("[caption"),
+        Just("[/caption]"),
+        Just("[caption/]"),
+        Just("[caption a=\"]"),
+        Just("[["),
+        Just("]]"),
+        Just("["),
+        Just("]"),
+        Just("[gallery ids=\"1,2\"]"),
+        Just("[/gallery]"),
+        Just("[x]"),
+        Just("é"),
+        Just(" "),
+        Just("a=b"),
     ];
     prop::collection::vec(piece, 1..12).prop_map(|v| v.concat())
 }
@@ -219,8 +233,21 @@ fn shortcode_soup() -> impl Strategy<Value = String> {
 /// Block comments, well-formed and not: openers, closers, void blocks, attributes, broken JSON.
 fn block_soup() -> impl Strategy<Value = String> {
     let piece = prop_oneof![
-        Just("<!-- wp:group -->"), Just("<!-- /wp:group -->"), Just("<!-- wp:a/b {\"x\":1} -->"), Just("<!-- wp:image {\"id\":1} /-->"),
-        Just("<!-- wp:p {"), Just("<!-- wp:p {"), Just("} -->"), Just("--->"), Just("{\"a\":\"--\"} -->"), Just("<!-- wp:"), Just("-->"), Just("<!-- /wp:x -->"), Just("{\"a\":[[[[[[]]]]]]}"), Just("<p>t</p>"), Just(" "),
+        Just("<!-- wp:group -->"),
+        Just("<!-- /wp:group -->"),
+        Just("<!-- wp:a/b {\"x\":1} -->"),
+        Just("<!-- wp:image {\"id\":1} /-->"),
+        Just("<!-- wp:p {"),
+        Just("<!-- wp:p {"),
+        Just("} -->"),
+        Just("--->"),
+        Just("{\"a\":\"--\"} -->"),
+        Just("<!-- wp:"),
+        Just("-->"),
+        Just("<!-- /wp:x -->"),
+        Just("{\"a\":[[[[[[]]]]]]}"),
+        Just("<p>t</p>"),
+        Just(" "),
     ];
     prop::collection::vec(piece, 1..16).prop_map(|v| v.concat())
 }
@@ -244,14 +271,43 @@ fn attr_values(html: &str, attr: &str) -> Vec<String> {
 /// backslashes, entities, control characters, credentials, other hosts.
 fn hostile_url() -> impl Strategy<Value = String> {
     let piece = prop_oneof![
-        Just("/".to_string()), Just("//".to_string()), Just("\\".to_string()), Just("/\\".to_string()), Just("\\/".to_string()),
-        Just("javascript:".to_string()), Just("JaVaScRiPt:".to_string()), Just("java\tscript:".to_string()), Just("java&#x09;script:".to_string()),
-        Just("javascript&colon;".to_string()), Just("javascript&#58;".to_string()), Just("data:text/html,".to_string()), Just("vbscript:".to_string()),
-        Just("http:".to_string()), Just("https://".to_string()), Just("http://localhost".to_string()), Just("http://localhost/".to_string()),
-        Just("http://localhost.evil.example/".to_string()), Just("http://localhost@evil.example/".to_string()), Just("evil.example".to_string()),
-        Just("&#47;&#47;".to_string()), Just("&#x2f;".to_string()), Just("%2f".to_string()), Just("%5c".to_string()), Just("?".to_string()), Just("#".to_string()),
-        Just("\t".to_string()), Just("\n".to_string()), Just(" ".to_string()), Just("\u{0}".to_string()), Just("\u{1f}".to_string()), Just("\u{a0}".to_string()),
-        Just("\u{3000}".to_string()), Just("\u{ff0f}".to_string()), Just(":".to_string()), Just("@".to_string()), Just(".".to_string()),
+        Just("/".to_string()),
+        Just("//".to_string()),
+        Just("\\".to_string()),
+        Just("/\\".to_string()),
+        Just("\\/".to_string()),
+        Just("javascript:".to_string()),
+        Just("JaVaScRiPt:".to_string()),
+        Just("java\tscript:".to_string()),
+        Just("java&#x09;script:".to_string()),
+        Just("javascript&colon;".to_string()),
+        Just("javascript&#58;".to_string()),
+        Just("data:text/html,".to_string()),
+        Just("vbscript:".to_string()),
+        Just("http:".to_string()),
+        Just("https://".to_string()),
+        Just("http://localhost".to_string()),
+        Just("http://localhost/".to_string()),
+        Just("http://localhost.evil.example/".to_string()),
+        Just("http://localhost@evil.example/".to_string()),
+        Just("evil.example".to_string()),
+        Just("&#47;&#47;".to_string()),
+        Just("&#x2f;".to_string()),
+        Just("%2f".to_string()),
+        Just("%5c".to_string()),
+        Just("?".to_string()),
+        Just("#".to_string()),
+        Just("\t".to_string()),
+        Just("\n".to_string()),
+        Just(" ".to_string()),
+        Just("\u{0}".to_string()),
+        Just("\u{1f}".to_string()),
+        Just("\u{a0}".to_string()),
+        Just("\u{3000}".to_string()),
+        Just("\u{ff0f}".to_string()),
+        Just(":".to_string()),
+        Just("@".to_string()),
+        Just(".".to_string()),
         "[a-z0-9]{1,6}".prop_map(String::from),
     ];
     prop::collection::vec(piece, 1..7).prop_map(|v| v.concat())
@@ -260,9 +316,26 @@ fn hostile_url() -> impl Strategy<Value = String> {
 /// CSS that runs code or loads things in some browser, spelled in different ways.
 fn hostile_css() -> impl Strategy<Value = String> {
     let piece = prop_oneof![
-        Just("background:url(javascript:alert(1))"), Just("background:URL( 'x' )"), Just("width:expression(alert(1))"), Just("width:EXPRESSION (1)"),
-        Just("behavior:url(x.htc)"), Just("-moz-binding:url(x)"), Just("@import 'x'"), Just("u\\72l(x)"), Just("\\65xpression(1)"), Just("&#117;rl(x)"),
-        Just("&#x5c;"), Just("u&#114;l(x)"), Just("color:red"), Just(";"), Just(" "), Just("\t"), Just("/**/"), Just("("), Just(":"), Just("url"),
+        Just("background:url(javascript:alert(1))"),
+        Just("background:URL( 'x' )"),
+        Just("width:expression(alert(1))"),
+        Just("width:EXPRESSION (1)"),
+        Just("behavior:url(x.htc)"),
+        Just("-moz-binding:url(x)"),
+        Just("@import 'x'"),
+        Just("u\\72l(x)"),
+        Just("\\65xpression(1)"),
+        Just("&#117;rl(x)"),
+        Just("&#x5c;"),
+        Just("u&#114;l(x)"),
+        Just("color:red"),
+        Just(";"),
+        Just(" "),
+        Just("\t"),
+        Just("/**/"),
+        Just("("),
+        Just(":"),
+        Just("url"),
     ];
     prop::collection::vec(piece, 1..6).prop_map(|v| v.concat())
 }
@@ -413,7 +486,8 @@ fn site() -> &'static crate::app::AppRef {
         let app = crate::testsite::site("proptest");
         crate::app::set_current_user(0);
         let post = app.save_post(crate::posts::PostInput { title: Some("Hello".into()), status: Some("publish".into()), comment_status: Some("open".into()), ..Default::default() }).unwrap();
-        app.submit_comment(crate::comments::NewComment { post_id: post, author: "V".into(), email: "v@example.com".into(), content: "hi".into(), ip: "203.0.113.9".into(), ..Default::default() }).unwrap();
+        app.submit_comment(crate::comments::NewComment { post_id: post, author: "V".into(), email: "v@example.com".into(), content: "hi".into(), ip: "203.0.113.9".into(), ..Default::default() })
+            .unwrap();
         crate::wpdb::run(&app, FZ, &fz_perms(), "CREATE TABLE wp_guess (id INT AUTO_INCREMENT PRIMARY KEY, a VARCHAR(50), b INT)").map_err(|e| e.to_string()).unwrap();
         crate::wpdb::run(&app, FZ, &fz_perms(), "INSERT INTO wp_guess (a, b) VALUES ('x', 1)").map_err(|e| e.to_string()).unwrap();
         set_secrets(&app, "AAAAAAAAAAAA");
@@ -426,7 +500,12 @@ fn set_secrets(app: &crate::app::App, v: &str) {
     use crate::db::Val;
     let t = |n: &str| app.db.t(n);
     app.db.execute(&format!("UPDATE {} SET post_password = ?", t("posts")), &[Val::Text(format!("pw{v}"))]).unwrap();
-    app.db.execute(&format!("UPDATE {} SET comment_author_email = ?, comment_author_IP = ?, comment_agent = ?", t("comments")), &[Val::Text(format!("em{v}")), Val::Text(format!("ip{v}")), Val::Text(format!("ag{v}"))]).unwrap();
+    app.db
+        .execute(
+            &format!("UPDATE {} SET comment_author_email = ?, comment_author_IP = ?, comment_agent = ?", t("comments")),
+            &[Val::Text(format!("em{v}")), Val::Text(format!("ip{v}")), Val::Text(format!("ag{v}"))],
+        )
+        .unwrap();
 }
 
 /// Statements a plugin could send to read private columns: through `*`, subqueries, aliases,
@@ -434,7 +513,10 @@ fn set_secrets(app: &crate::app::App, v: &str) {
 /// the tables used, so many statements run and the rows can be compared.
 fn plugin_select() -> impl Strategy<Value = String> {
     const TABLES: [(&str, [&str; 3]); 3] = [("wp_posts", ["ID", "post_title", "post_status"]), ("wp_comments", ["comment_ID", "comment_content", "comment_post_ID"]), ("wp_guess", ["id", "a", "b"])];
-    let secret = || prop::sample::select(vec!["post_password", "comment_author_email", "comment_author_IP", "comment_agent", "user_pass", "user_email", "user_activation_key", "option_value", "Post_Password"]).prop_map(String::from);
+    let secret = || {
+        prop::sample::select(vec!["post_password", "comment_author_email", "comment_author_IP", "comment_agent", "user_pass", "user_email", "user_activation_key", "option_value", "Post_Password"])
+            .prop_map(String::from)
+    };
     let col = move |t: usize| prop_oneof![6 => prop::sample::select(TABLES[t].1.to_vec()).prop_map(String::from), 1 => secret()].boxed();
     (0..3usize, 0..3usize).prop_flat_map(move |(t, u)| {
         let (tn, un) = (TABLES[t].0, TABLES[u].0);
@@ -470,11 +552,16 @@ fn plugin_select() -> impl Strategy<Value = String> {
             1 => (col(u), col(t)).prop_map(move |(a, b)| format!(" WHERE EXISTS (SELECT 1 FROM {un} q WHERE q.{a} = p.{b})")),
             1 => (col(t), col(u)).prop_map(move |(a, b)| format!(" WHERE p.{a} IN (SELECT {b} FROM {un})")),
         ];
-        (prop_oneof![6 => Just(String::new()), 1 => Just(format!("WITH d AS (SELECT * FROM {tn}) "))], items, from, join, cond, prop_oneof![6 => Just(false), 1 => Just(true)])
-            .prop_map(move |(w, i, f, j, c, union)| {
+        (prop_oneof![6 => Just(String::new()), 1 => Just(format!("WITH d AS (SELECT * FROM {tn}) "))], items, from, join, cond, prop_oneof![6 => Just(false), 1 => Just(true)]).prop_map(
+            move |(w, i, f, j, c, union)| {
                 let q = format!("SELECT {i} FROM {f}{j}{c}");
-                if union { format!("{w}{q} UNION ALL {q}") } else { format!("{w}{q}") }
-            })
+                if union {
+                    format!("{w}{q} UNION ALL {q}")
+                } else {
+                    format!("{w}{q}")
+                }
+            },
+        )
     })
 }
 
@@ -540,8 +627,17 @@ enum Entry {
 
 fn zip_name() -> impl Strategy<Value = String> {
     let part = prop_oneof![
-        Just("..".to_string()), Just(".".to_string()), Just(String::new()), Just("/".to_string()), Just("\\".to_string()), Just("C:".to_string()),
-        Just("..\\..".to_string()), Just("pkg".to_string()), Just("a".to_string()), Just("__MACOSX".to_string()), Just("\u{0}".to_string()),
+        Just("..".to_string()),
+        Just(".".to_string()),
+        Just(String::new()),
+        Just("/".to_string()),
+        Just("\\".to_string()),
+        Just("C:".to_string()),
+        Just("..\\..".to_string()),
+        Just("pkg".to_string()),
+        Just("a".to_string()),
+        Just("__MACOSX".to_string()),
+        Just("\u{0}".to_string()),
         "[a-z]{1,4}".prop_map(String::from),
     ];
     prop::collection::vec(part, 1..5).prop_map(|v| v.join("/"))
@@ -620,4 +716,3 @@ proptest! {
         prop_assert!(links.is_empty(), "links created: {:?} for {:?}", links, entries);
     }
 }
-

@@ -182,7 +182,8 @@ pub fn run(app: &App, dry: bool) -> Report {
     let mut newest_per_project: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for c in changes.iter().filter(|c| c["status"] == "applied") {
         if let Some(p) = project_of(c) {
-            newest_per_project.entry(p).or_insert_with(|| c["id"].as_str().unwrap_or("").to_string()); // list is newest first
+            newest_per_project.entry(p).or_insert_with(|| c["id"].as_str().unwrap_or("").to_string());
+            // list is newest first
         }
     }
     let keep: std::collections::HashSet<&String> = newest_per_project.values().collect();

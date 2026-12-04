@@ -20,20 +20,11 @@ pub struct Term {
     pub count: i64,
 }
 
-const SELECT: &str = "SELECT t.term_id, t.name, t.slug, t.term_group, tt.term_taxonomy_id, tt.taxonomy, tt.description, tt.parent, tt.count FROM {terms} t JOIN {term_taxonomy} tt ON tt.term_id=t.term_id";
+const SELECT: &str =
+    "SELECT t.term_id, t.name, t.slug, t.term_group, tt.term_taxonomy_id, tt.taxonomy, tt.description, tt.parent, tt.count FROM {terms} t JOIN {term_taxonomy} tt ON tt.term_id=t.term_id";
 
 fn row(r: &Row) -> Term {
-    Term {
-        term_id: r.i64(0),
-        name: r.str(1),
-        slug: r.str(2),
-        term_group: r.i64(3),
-        term_taxonomy_id: r.i64(4),
-        taxonomy: r.str(5),
-        description: r.str(6),
-        parent: r.i64(7),
-        count: r.i64(8),
-    }
+    Term { term_id: r.i64(0), name: r.str(1), slug: r.str(2), term_group: r.i64(3), term_taxonomy_id: r.i64(4), taxonomy: r.str(5), description: r.str(6), parent: r.i64(7), count: r.i64(8) }
 }
 
 #[derive(Default, Clone)]
@@ -217,10 +208,7 @@ impl App {
             return Err("A term cannot be its own parent.".into());
         }
         let _ = self.db.execute("UPDATE {terms} SET name=?1, slug=?2 WHERE term_id=?3", &params![name, new_slug, term_id]);
-        let _ = self.db.execute(
-            "UPDATE {term_taxonomy} SET description=?1, parent=?2 WHERE term_id=?3 AND taxonomy=?4",
-            &params![description.unwrap_or(&t.description), parent, term_id, taxonomy],
-        );
+        let _ = self.db.execute("UPDATE {term_taxonomy} SET description=?1, parent=?2 WHERE term_id=?3 AND taxonomy=?4", &params![description.unwrap_or(&t.description), parent, term_id, taxonomy]);
         hooks::do_action(self, "edited_term", &[json!(term_id), json!(taxonomy)]);
         self.get_term_in(term_id, taxonomy).ok_or_else(|| "Term vanished.".into())
     }
@@ -278,7 +266,9 @@ impl App {
         let ph = (0..taxonomies.len()).map(|i| format!("?{}", i + 1)).collect::<Vec<_>>().join(",");
         let args: Vec<crate::db::Val> = taxonomies.iter().map(|t| crate::db::Val::from(t.as_str())).collect();
         let select = SELECT.replacen("tt.count FROM", "tt.count, tr.object_id FROM", 1);
-        let rows = self.db.rows(&format!("{select} JOIN {{term_relationships}} tr ON tr.term_taxonomy_id=tt.term_taxonomy_id WHERE tr.object_id IN ({list}) AND tt.taxonomy IN ({ph}) ORDER BY t.name"), &args);
+        let rows = self
+            .db
+            .rows(&format!("{select} JOIN {{term_relationships}} tr ON tr.term_taxonomy_id=tt.term_taxonomy_id WHERE tr.object_id IN ({list}) AND tt.taxonomy IN ({ph}) ORDER BY t.name"), &args);
         let mut by: std::collections::HashMap<(i64, String), Vec<Term>> = wanted.iter().map(|(id, t)| ((*id, (*t).clone()), Vec::new())).collect();
         let mut all = Vec::new();
         for r in &rows {
@@ -301,10 +291,9 @@ impl App {
     /// wp_set_object_terms() with term ids (replaces the current set).
     pub fn set_object_terms(&self, object_id: i64, taxonomy: &str, term_ids: &[i64]) {
         let old: Vec<i64> = self.object_terms(object_id, taxonomy).iter().map(|t| t.term_taxonomy_id).collect();
-        let _ = self.db.execute(
-            "DELETE FROM {term_relationships} WHERE object_id=?1 AND term_taxonomy_id IN (SELECT term_taxonomy_id FROM {term_taxonomy} WHERE taxonomy=?2)",
-            &params![object_id, taxonomy],
-        );
+        let _ = self
+            .db
+            .execute("DELETE FROM {term_relationships} WHERE object_id=?1 AND term_taxonomy_id IN (SELECT term_taxonomy_id FROM {term_taxonomy} WHERE taxonomy=?2)", &params![object_id, taxonomy]);
         let mut new = Vec::new();
         for id in term_ids {
             if let Some(t) = self.get_term_in(*id, taxonomy) {
@@ -332,10 +321,7 @@ impl App {
 
     /// _update_post_term_count(): published objects only.
     pub fn update_term_count(&self, tt_id: i64) {
-        let n = self.db.query_i64(
-            "SELECT COUNT(*) FROM {term_relationships} tr JOIN {posts} p ON p.ID=tr.object_id WHERE tr.term_taxonomy_id=?1 AND p.post_status='publish'",
-            &params![tt_id],
-        );
+        let n = self.db.query_i64("SELECT COUNT(*) FROM {term_relationships} tr JOIN {posts} p ON p.ID=tr.object_id WHERE tr.term_taxonomy_id=?1 AND p.post_status='publish'", &params![tt_id]);
         let _ = self.db.execute("UPDATE {term_taxonomy} SET count=?1 WHERE term_taxonomy_id=?2", &params![n, tt_id]);
     }
 
@@ -363,7 +349,8 @@ impl App {
             if let Some(list) = crate::reqcache::term_list_of(t.term_id) {
                 let terms: Vec<Term> = list.iter().filter_map(|(id, tax)| if *id == t.term_id { Some(t.clone()) } else { self.get_term_in(*id, tax) }).collect();
                 let raws: Vec<String> = terms.iter().map(|x| crate::permalinks::map_link(self, &self.term_link_raw(x))).collect();
-                let items: Vec<(serde_json::Value, Vec<serde_json::Value>)> = terms.iter().zip(&raws).map(|(x, l)| (json!(l), vec![json!({"id": x.term_id, "taxonomy": x.taxonomy, "slug": x.slug})])).collect();
+                let items: Vec<(serde_json::Value, Vec<serde_json::Value>)> =
+                    terms.iter().zip(&raws).map(|(x, l)| (json!(l), vec![json!({"id": x.term_id, "taxonomy": x.taxonomy, "slug": x.slug})])).collect();
                 let outs = hooks::apply_filters_batch(self, "term_link", items);
                 for ((x, l), v) in terms.iter().zip(&raws).zip(outs) {
                     let s = match v {
@@ -396,11 +383,19 @@ impl App {
         let base = match t.taxonomy.as_str() {
             "category" => {
                 let b = self.opt("category_base");
-                if b.is_empty() { "category".to_string() } else { b.trim_matches('/').to_string() }
+                if b.is_empty() {
+                    "category".to_string()
+                } else {
+                    b.trim_matches('/').to_string()
+                }
             }
             "post_tag" => {
                 let b = self.opt("tag_base");
-                if b.is_empty() { "tag".to_string() } else { b.trim_matches('/').to_string() }
+                if b.is_empty() {
+                    "tag".to_string()
+                } else {
+                    b.trim_matches('/').to_string()
+                }
             }
             _ => tax.map(|x| crate::permalinks::tax_base(self, &x)).unwrap_or_else(|| t.taxonomy.clone()),
         };

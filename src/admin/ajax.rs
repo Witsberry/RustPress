@@ -59,7 +59,9 @@ pub fn handle(app: &App, req: &Req) -> Resp {
                 Ok(id) => {
                     let a = app.get_post(id).unwrap_or_default();
                     let url = crate::media::attachment_url(app, &a);
-                    success(json!({"id": id, "title": a.title, "filename": f.filename, "url": url, "mime": a.mime_type, "is_image": a.mime_type.starts_with("image/"), "edit_link": s.url(&format!("post.php?post={id}&action=edit"))}))
+                    success(
+                        json!({"id": id, "title": a.title, "filename": f.filename, "url": url, "mime": a.mime_type, "is_image": a.mime_type.starts_with("image/"), "edit_link": s.url(&format!("post.php?post={id}&action=edit"))}),
+                    )
                 }
                 Err(e) => failure(400, &e),
             }
@@ -79,7 +81,9 @@ pub fn handle(app: &App, req: &Req) -> Resp {
                         let (on, errors) = crate::plugins::installer::activate_package(app, &list, &was_active, req.post.has("activate"));
                         let names: Vec<String> = list.iter().map(|i| format!("{} ({})", i.name, i.signed_label())).collect();
                         let warnings: Vec<String> = list.iter().filter_map(|i| i.warning.clone()).collect();
-                        success(json!({"package": true, "name": names.join(", "), "count": list.len(), "replaced": list.iter().any(|i| i.replaced), "activated": !on.is_empty() && errors.is_empty(), "activation_error": if errors.is_empty() { Value::Null } else { json!(errors.join("; ")) }, "warning": if warnings.is_empty() { Value::Null } else { json!(warnings.join(" ")) }, "plugins_url": s.url("plugins.php")}))
+                        success(
+                            json!({"package": true, "name": names.join(", "), "count": list.len(), "replaced": list.iter().any(|i| i.replaced), "activated": !on.is_empty() && errors.is_empty(), "activation_error": if errors.is_empty() { Value::Null } else { json!(errors.join("; ")) }, "warning": if warnings.is_empty() { Value::Null } else { json!(warnings.join(" ")) }, "plugins_url": s.url("plugins.php")}),
+                        )
                     }
                 };
             }
@@ -95,7 +99,9 @@ pub fn handle(app: &App, req: &Req) -> Resp {
                         }
                     }
                     let signed = done.signed_label();
-                    success(json!({"slug": done.slug, "name": done.name, "replaced": done.replaced, "warning": done.warning, "signed": signed, "signer": done.signer, "activated": activated, "activation_error": activation_error, "plugins_url": s.url("plugins.php")}))
+                    success(
+                        json!({"slug": done.slug, "name": done.name, "replaced": done.replaced, "warning": done.warning, "signed": signed, "signer": done.signer, "activated": activated, "activation_error": activation_error, "plugins_url": s.url("plugins.php")}),
+                    )
                 }
             }
         }
@@ -167,7 +173,14 @@ pub fn handle(app: &App, req: &Req) -> Resp {
                 return failure(403, "The link you followed has expired.");
             }
             let ids = |v: &serde_json::Value| -> Vec<String> {
-                v.as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|x| !x.is_empty() && x.len() <= 130 && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).take(100).map(String::from).collect()
+                v.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| x.as_str())
+                    .filter(|x| !x.is_empty() && x.len() <= 130 && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                    .take(100)
+                    .map(String::from)
+                    .collect()
             };
             let hidden: serde_json::Value = serde_json::from_str(&req.param("hidden")).unwrap_or(json!([]));
             let order: serde_json::Value = serde_json::from_str(&req.param("order")).unwrap_or(json!({}));
@@ -200,7 +213,9 @@ pub fn handle(app: &App, req: &Req) -> Resp {
                 Ok(id) => {
                     let p = app.get_post(id).unwrap_or_default();
                     let date = util::parse_mysql(&p.date).map(|d| util::php_date("M jS, g:i a", &d)).unwrap_or_default();
-                    success(json!({"id": id, "title": if p.title.is_empty() { "(no title)".to_string() } else { p.title }, "date": date, "edit_link": s.url(&format!("post.php?post={id}&action=edit"))}))
+                    success(
+                        json!({"id": id, "title": if p.title.is_empty() { "(no title)".to_string() } else { p.title }, "date": date, "edit_link": s.url(&format!("post.php?post={id}&action=edit"))}),
+                    )
                 }
                 Err(e) => failure(400, &e),
             }
@@ -238,7 +253,9 @@ pub fn handle(app: &App, req: &Req) -> Resp {
             }
             let tax = req.post.str("taxonomy");
             match app.insert_term(&req.post.str("tag-name"), &tax, &req.post.str("slug"), &req.post.str("description"), req.post.i64("parent").max(0)) {
-                Ok(t) => success(json!({"id": t.term_id, "name": t.name, "slug": t.slug, "description": t.description, "count": t.count, "parent": t.parent, "edit_link": s.url(&format!("term.php?taxonomy={}&tag_ID={}", t.taxonomy, t.term_id)), "view_link": app.term_link(&t)})),
+                Ok(t) => success(
+                    json!({"id": t.term_id, "name": t.name, "slug": t.slug, "description": t.description, "count": t.count, "parent": t.parent, "edit_link": s.url(&format!("term.php?taxonomy={}&tag_ID={}", t.taxonomy, t.term_id)), "view_link": app.term_link(&t)}),
+                ),
                 Err(e) => failure(400, e.split('|').next().unwrap_or("")),
             }
         }
@@ -270,5 +287,8 @@ fn plugin_action(app: &App, req: &Req, hook: &str) -> Resp {
     let ct = if out.trim_start().starts_with('{') || out.trim_start().starts_with('[') { "application/json; charset=UTF-8" } else { "text/html; charset=UTF-8" };
     // Opened directly (a link to admin-ajax.php), a plugin's output must not run as an admin page:
     // sandboxed, no scripts. Scripts that fetch it read the text as before.
-    Resp::new(200, ct, out).header("Cache-Control", "no-store").header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src * data:").header("X-Content-Type-Options", "nosniff")
+    Resp::new(200, ct, out)
+        .header("Cache-Control", "no-store")
+        .header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src * data:")
+        .header("X-Content-Type-Options", "nosniff")
 }

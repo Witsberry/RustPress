@@ -115,10 +115,23 @@ pub fn menus_screen(s: &Screen) -> Resp {
             list.iter().map(|it| json!({"id": it.id, "kind": it.kind, "object": it.object, "object_id": it.object_id, "url": it.url, "link": it.resolved_url, "title": it.label, "type_label": it.type_label, "target": it.target, "classes": it.classes, "depth": depth_of(it)})).collect()
         };
         let source = |pt: &str, n: i64| -> Value {
-            let (posts, _) = app.query_posts(&PostQuery { post_type: vec![pt.into()], per_page: n, orderby: if pt == "page" { "title".into() } else { "date".into() }, order: if pt == "page" { "ASC".into() } else { "DESC".into() }, ..Default::default() });
+            let (posts, _) = app.query_posts(&PostQuery {
+                post_type: vec![pt.into()],
+                per_page: n,
+                orderby: if pt == "page" { "title".into() } else { "date".into() },
+                order: if pt == "page" { "ASC".into() } else { "DESC".into() },
+                ..Default::default()
+            });
             json!(posts.iter().map(|p| json!({"kind": "post_type", "object": pt, "object_id": p.id, "title": crate::util::strip_tags(&app.the_title(p)), "type_label": app.post_type(pt).map(|t| t.singular).unwrap_or_default(), "link": app.permalink(p)})).collect::<Vec<_>>())
         };
-        let terms = |tax: &str, label: &str| json!(app.get_terms(tax, &crate::terms::TermQuery::default()).0.iter().map(|t| json!({"kind": "taxonomy", "object": tax, "object_id": t.term_id, "title": t.name, "type_label": label, "link": app.term_link(t)})).collect::<Vec<_>>());
+        let terms = |tax: &str, label: &str| {
+            json!(app
+                .get_terms(tax, &crate::terms::TermQuery::default())
+                .0
+                .iter()
+                .map(|t| json!({"kind": "taxonomy", "object": tax, "object_id": t.term_id, "title": t.name, "type_label": label, "link": app.term_link(t)}))
+                .collect::<Vec<_>>())
+        };
         let sources = json!([{"group": "Pages", "items": source("page", -1)}, {"group": "Posts", "items": source("post", 50)}, {"group": "Categories", "items": terms("category", "Category")}, {"group": "Tags", "items": terms("post_tag", "Tag")}]);
         let locs: String = if locations.is_empty() {
             "<span class=\"description\">Your theme has no menu locations; it may show menus through blocks or widgets.</span>".into()
@@ -126,7 +139,12 @@ pub fn menus_screen(s: &Screen) -> Resp {
             locations
                 .iter()
                 .map(|(k, label)| {
-                    let other = assigned.iter().find(|(l, id)| l == k && *id != menu_id).and_then(|(_, id)| all.iter().find(|m| m.term_id == *id)).map(|m| format!("<small>now: {}</small>", esc_html(&m.name))).unwrap_or_default();
+                    let other = assigned
+                        .iter()
+                        .find(|(l, id)| l == k && *id != menu_id)
+                        .and_then(|(_, id)| all.iter().find(|m| m.term_id == *id))
+                        .map(|m| format!("<small>now: {}</small>", esc_html(&m.name)))
+                        .unwrap_or_default();
                     format!(
                         "<label class=\"rpm-chip\"><input type=\"checkbox\" name=\"location_{k}\" value=\"1\"{} @change=\"dirty = true\"><span>{}{other}</span></label>",
                         if assigned.iter().any(|(l, id)| l == k && *id == menu_id) { " checked" } else { "" },

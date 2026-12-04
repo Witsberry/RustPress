@@ -191,9 +191,21 @@ pub fn prepare_attrs(bt: &BlockType, attrs: &Value) -> Value {
             "image" | "file" | "post" | "user" => v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).filter(|n| *n >= 0).map(Value::from).unwrap_or_else(fallback),
             "select" | "radio" => {
                 let s = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
-                let ok = f.options.iter().any(|o| o.as_str().map(String::from).or_else(|| o["value"].as_str().map(String::from)).or_else(|| (!o["value"].is_null()).then(|| o["value"].to_string())).or_else(|| (!o.is_object()).then(|| o.to_string())).as_deref() == Some(s.as_str()));
+                let ok = f.options.iter().any(|o| {
+                    o.as_str()
+                        .map(String::from)
+                        .or_else(|| o["value"].as_str().map(String::from))
+                        .or_else(|| (!o["value"].is_null()).then(|| o["value"].to_string()))
+                        .or_else(|| (!o.is_object()).then(|| o.to_string()))
+                        .as_deref()
+                        == Some(s.as_str())
+                });
                 if ok {
-                    if v.is_string() { json!(s) } else { v.clone() }
+                    if v.is_string() {
+                        json!(s)
+                    } else {
+                        v.clone()
+                    }
                 } else {
                     fallback()
                 }
@@ -232,8 +244,7 @@ pub struct Block {
 
 // Attributes never contain `-->` (the editor escapes `--` in them as `\u002d\u002d`). Letting them would keep an
 // unclosed `<!-- wp:x {` alive to the end of the text on every search: quadratic time.
-static TOKEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)<!--\s+(/)?wp:([a-z][a-z0-9_-]*/)?([a-z][a-z0-9_-]*)\s+(\{(?:[^-]|-[^-]|--[^>])*?\}\s+)?(/)?-->").unwrap());
+static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<!--\s+(/)?wp:([a-z][a-z0-9_-]*/)?([a-z][a-z0-9_-]*)\s+(\{(?:[^-]|-[^-]|--[^>])*?\}\s+)?(/)?-->").unwrap());
 
 /// parse_blocks()
 pub fn parse_blocks(content: &str) -> Vec<Block> {

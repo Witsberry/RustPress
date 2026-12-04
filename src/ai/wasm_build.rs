@@ -40,7 +40,11 @@ fn cargo() -> Option<PathBuf> {
 /// Whether Rust plugins can be built here: cargo, the WebAssembly target and the build sandbox.
 pub fn toolchain() -> (bool, bool, bool) {
     let cargo = cargo();
-    let target = cargo.as_ref().and_then(|c| std::process::Command::new(c.with_file_name(if cfg!(windows) { "rustc.exe" } else { "rustc" })).args(["--print", "sysroot"]).output().ok()).map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()).join("lib/rustlib").join(TARGET).is_dir()).unwrap_or(false);
+    let target = cargo
+        .as_ref()
+        .and_then(|c| std::process::Command::new(c.with_file_name(if cfg!(windows) { "rustc.exe" } else { "rustc" })).args(["--print", "sysroot"]).output().ok())
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()).join("lib/rustlib").join(TARGET).is_dir())
+        .unwrap_or(false);
     (cargo.is_some(), target, crate::ai::agent::system_bwrap().is_some())
 }
 
@@ -162,7 +166,24 @@ fn sandbox(cargo: &Path, base: &Path, sdk: &Path, src_dir: &Path) -> Option<Comm
     let _ = std::fs::create_dir_all(base.join("target"));
     let mut c = Command::new(bwrap);
     c.args(["--die-with-parent", "--unshare-all", "--share-net", "--new-session", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
-    for sys in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/passwd", "/etc/group", "/etc/ld.so.cache", "/etc/alternatives"] {
+    for sys in [
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib64",
+        "/lib32",
+        "/etc/ssl",
+        "/etc/ca-certificates",
+        "/etc/pki",
+        "/etc/resolv.conf",
+        "/etc/hosts",
+        "/etc/nsswitch.conf",
+        "/etc/passwd",
+        "/etc/group",
+        "/etc/ld.so.cache",
+        "/etc/alternatives",
+    ] {
         c.args(["--ro-bind-try", sys, sys]);
     }
     // Only cargo's programs and download cache: not its credentials or settings.
@@ -282,7 +303,12 @@ pub fn build(app: &App, dir: &Path) -> Result<String, String> {
     // Always in a sandbox: compiling runs code from crates, so without one nothing is built.
     let (status, log) = match run(true) {
         Ok((st, log)) if !(!st.success() && log.trim_start().starts_with("bwrap:")) => (st, log),
-        Ok((_, log)) => return Err(format!("The build sandbox couldn't start ({}). Allow unprivileged user namespaces for bubblewrap, or build the plugin elsewhere and upload plugin.wasm.", log.lines().next().unwrap_or("").trim())),
+        Ok((_, log)) => {
+            return Err(format!(
+                "The build sandbox couldn't start ({}). Allow unprivileged user namespaces for bubblewrap, or build the plugin elsewhere and upload plugin.wasm.",
+                log.lines().next().unwrap_or("").trim()
+            ))
+        }
         Err(e) if e == "no sandbox" => return Err(format!("Building plugins on the server needs the bubblewrap sandbox (Linux: `sudo apt install bubblewrap`). {INSTALL_HELP}")),
         Err(e) => return Err(e),
     };

@@ -200,14 +200,20 @@ fn network_plugins_subsites_must_use_and_drop_ins_are_listed() {
     let p = app.db.prefix.clone();
     write(&app.cfg.plugins_dir().join("foo-bar/foo-bar.php"), "<?php\n/*\nPlugin Name: Foo Bar\nNetwork: true\n*/\n");
     app.update_option("active_plugins", "a:0:{}");
-    app.db.batch(&format!(
-        "CREATE TABLE {p}sitemeta (meta_id BIGINT PRIMARY KEY, site_id BIGINT, meta_key VARCHAR(255), meta_value TEXT);
+    app.db
+        .batch(&format!(
+            "CREATE TABLE {p}sitemeta (meta_id BIGINT PRIMARY KEY, site_id BIGINT, meta_key VARCHAR(255), meta_value TEXT);
          CREATE TABLE {p}blogs (blog_id BIGINT PRIMARY KEY, domain VARCHAR(200));
          CREATE TABLE {p}2_posts (ID BIGINT PRIMARY KEY);
          CREATE TABLE {p}2_options (option_id BIGINT PRIMARY KEY);"
-    ))
-    .unwrap();
-    app.db.execute(&format!("INSERT INTO {p}sitemeta (meta_id, site_id, meta_key, meta_value) VALUES (1, 1, 'active_sitewide_plugins', ?)"), &params![r#"a:1:{s:19:"foo-bar/foo-bar.php";i:1700000000;}"#]).unwrap();
+        ))
+        .unwrap();
+    app.db
+        .execute(
+            &format!("INSERT INTO {p}sitemeta (meta_id, site_id, meta_key, meta_value) VALUES (1, 1, 'active_sitewide_plugins', ?)"),
+            &params![r#"a:1:{s:19:"foo-bar/foo-bar.php";i:1700000000;}"#],
+        )
+        .unwrap();
     // The plugin's options: exact name, prefix_…; a longer word is someone else's.
     app.update_option("foo_bar", "1");
     app.update_option("foo_bar_settings", "{}");

@@ -3,26 +3,26 @@
 
 mod ajax;
 mod appearance;
-mod editor;
-pub mod icons;
-pub mod packages;
 pub mod cron_screen;
-pub mod import_export;
-pub mod mail_screen;
-pub mod updates_screen;
-pub mod logs_screen;
 pub mod database_screen;
-pub mod speed_screen;
-pub mod seo_screen;
-pub mod plugin_scope;
-pub mod headless_screen;
+mod editor;
 pub mod file_editor;
-pub mod theme_options_screen;
-pub mod redirects_screen;
-pub mod privacy_screen;
+pub mod headless_screen;
+pub mod icons;
+pub mod import_export;
+pub mod logs_screen;
+pub mod mail_screen;
 pub mod migrate_screen;
+pub mod packages;
+pub mod plugin_scope;
+pub mod privacy_screen;
 pub mod realtime_screen;
+pub mod redirects_screen;
 pub(crate) mod screens;
+pub mod seo_screen;
+pub mod speed_screen;
+pub mod theme_options_screen;
+pub mod updates_screen;
 
 pub use icons::svg;
 
@@ -328,10 +328,37 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         m.push(c);
     }
     if s.can("switch_themes") {
-        m.push(item("Appearance", "themes.php", "appearance", vec![("Themes".into(), s.url("themes.php")), ("Theme Options".into(), s.url("theme-options.php")), ("Add New Theme".into(), s.url("theme-install.php")), ("Theme File Editor".into(), s.url("theme-editor.php")), ("Menus".into(), s.url("nav-menus.php")), ("Widgets".into(), s.url("widgets.php"))]));
+        m.push(item(
+            "Appearance",
+            "themes.php",
+            "appearance",
+            vec![
+                ("Themes".into(), s.url("themes.php")),
+                ("Theme Options".into(), s.url("theme-options.php")),
+                ("Add New Theme".into(), s.url("theme-install.php")),
+                ("Theme File Editor".into(), s.url("theme-editor.php")),
+                ("Menus".into(), s.url("nav-menus.php")),
+                ("Widgets".into(), s.url("widgets.php")),
+            ],
+        ));
     }
     if s.can("manage_options") {
-        let mut ai_item = item("AI", "ai", "ai", vec![("Chat".into(), s.url("ai")), ("Agents".into(), s.url("ai/agents")), ("Skills".into(), s.url("ai/skills")), ("Memory".into(), s.url("ai/memory")), ("Changes".into(), s.url("ai/changes")), ("Workspace".into(), s.url("ai/workspace")), ("External tools".into(), s.url("ai/tools")), ("Browser".into(), s.url("ai/browser")), ("Connections".into(), s.url("ai/connections"))]);
+        let mut ai_item = item(
+            "AI",
+            "ai",
+            "ai",
+            vec![
+                ("Chat".into(), s.url("ai")),
+                ("Agents".into(), s.url("ai/agents")),
+                ("Skills".into(), s.url("ai/skills")),
+                ("Memory".into(), s.url("ai/memory")),
+                ("Changes".into(), s.url("ai/changes")),
+                ("Workspace".into(), s.url("ai/workspace")),
+                ("External tools".into(), s.url("ai/tools")),
+                ("Browser".into(), s.url("ai/browser")),
+                ("Connections".into(), s.url("ai/connections")),
+            ],
+        );
         // Changes waiting for approval plus chats with replies the owner hasn't read.
         ai_item.badge = (crate::ai::changes::pending_count(app) + crate::ai::agent::unread_chats(app, crate::app::current_user_id())) as i64;
         m.push(ai_item);
@@ -352,12 +379,43 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         m.push(item("Profile", "profile.php", "user", vec![]));
     }
     if s.can("manage_options") {
-        m.push(item("Tools", "tools.php", "tools", vec![("Site Health".into(), s.url("tools.php")), ("Logs".into(), s.url("logs.php")), ("Database".into(), s.url("database.php")), ("Scheduled tasks".into(), s.url("cron.php")), ("Redirects".into(), s.url("redirects.php")), ("Import".into(), s.url("import.php")), ("Migrate from WordPress".into(), s.url("wp-migrate.php")), ("Export".into(), s.url("export-content.php")), ("Export Personal Data".into(), s.url("export-personal-data.php")), ("Erase Personal Data".into(), s.url("erase-personal-data.php"))]));
+        m.push(item(
+            "Tools",
+            "tools.php",
+            "tools",
+            vec![
+                ("Site Health".into(), s.url("tools.php")),
+                ("Logs".into(), s.url("logs.php")),
+                ("Database".into(), s.url("database.php")),
+                ("Scheduled tasks".into(), s.url("cron.php")),
+                ("Redirects".into(), s.url("redirects.php")),
+                ("Import".into(), s.url("import.php")),
+                ("Migrate from WordPress".into(), s.url("wp-migrate.php")),
+                ("Export".into(), s.url("export-content.php")),
+                ("Export Personal Data".into(), s.url("export-personal-data.php")),
+                ("Erase Personal Data".into(), s.url("erase-personal-data.php")),
+            ],
+        ));
         m.push(item(
             "Settings",
             "options-general.php",
             "settings",
-            ["General", "Writing", "Reading", "Discussion", "Media", "Permalinks", "SEO", "Speed", "Email", "Headless", "Realtime"].iter().map(|n| (n.to_string(), s.url(&format!("options-{}.php", match *n { "Permalinks" => "permalink".to_string(), "Email" => "mail".to_string(), _ => n.to_lowercase() })))).collect(),
+            ["General", "Writing", "Reading", "Discussion", "Media", "Permalinks", "SEO", "Speed", "Email", "Headless", "Realtime"]
+                .iter()
+                .map(|n| {
+                    (
+                        n.to_string(),
+                        s.url(&format!(
+                            "options-{}.php",
+                            match *n {
+                                "Permalinks" => "permalink".to_string(),
+                                "Email" => "mail".to_string(),
+                                _ => n.to_lowercase(),
+                            }
+                        )),
+                    )
+                })
+                .collect(),
         ));
     }
     // WordPress's positions for the core menus; content types keep their place after Pages.
@@ -392,7 +450,14 @@ fn plugin_menus(s: &Screen, m: &mut Vec<MenuItem>) {
     let pages: Vec<crate::app::AdminPage> = s.app.registry.read().admin_pages.iter().filter(|p| s.can(&p.capability)).cloned().collect();
     let link = |slug: &str| s.url(&format!("admin.php?page={slug}"));
     for p in pages.iter().filter(|p| p.top_level) {
-        m.push(MenuItem { title: p.menu_title.clone(), url: link(&p.slug), icon: icons::resolve(&p.icon).unwrap_or_else(|| "plugins".into()), subs: vec![(p.menu_title.clone(), link(&p.slug))], badge: 0, pos: p.position.unwrap_or(99.0) });
+        m.push(MenuItem {
+            title: p.menu_title.clone(),
+            url: link(&p.slug),
+            icon: icons::resolve(&p.icon).unwrap_or_else(|| "plugins".into()),
+            subs: vec![(p.menu_title.clone(), link(&p.slug))],
+            badge: 0,
+            pos: p.position.unwrap_or(99.0),
+        });
     }
     // parent "none": reachable by its address only (a builder opened from "Edit with …" links).
     for p in pages.iter().filter(|p| !p.top_level && p.parent != "none") {
@@ -412,7 +477,14 @@ fn plugin_menus(s: &Screen, m: &mut Vec<MenuItem>) {
                 g.subs.push(entry);
             }
             // The menu it belongs to isn't shown to this user: its own entry.
-            None => m.push(MenuItem { title: p.menu_title.clone(), url: link(&p.slug), icon: icons::resolve(&p.icon).unwrap_or_else(|| "plugins".into()), subs: vec![], badge: 0, pos: p.position.unwrap_or(99.0) }),
+            None => m.push(MenuItem {
+                title: p.menu_title.clone(),
+                url: link(&p.slug),
+                icon: icons::resolve(&p.icon).unwrap_or_else(|| "plugins".into()),
+                subs: vec![],
+                badge: 0,
+                pos: p.position.unwrap_or(99.0),
+            }),
         }
     }
 }
@@ -426,10 +498,14 @@ fn url_parts(u: &str) -> (String, Vec<(String, String)>) {
     };
     let (path, query) = rest.split_once('?').unwrap_or((&rest, ""));
     let path = path.trim_end_matches('/').to_string();
-    let q = query.split('&').filter(|p| !p.is_empty()).map(|p| {
-        let (k, v) = p.split_once('=').unwrap_or((p, ""));
-        (k.to_string(), crate::util::url_decode(v))
-    }).collect();
+    let q = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (k.to_string(), crate::util::url_decode(v))
+        })
+        .collect();
     (path, q)
 }
 
@@ -512,7 +588,7 @@ pub fn bare_page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         title = esc_html(title),
         site = esc_html(&app.blogname()),
         fav = crate::brand::icons_for(app),
-        api =json!({"root": app.rest_url("/"), "nonce": s.nonce("wp_rest"), "versionString": "wp/v2/"}).to_string().replace("</", "<\\/"),
+        api = json!({"root": app.rest_url("/"), "nonce": s.nonce("wp_rest"), "versionString": "wp/v2/"}).to_string().replace("</", "<\\/"),
         admin = admin_config(s, true),
         ajax = json!(s.url("admin-ajax.php")),
         admin_js = esc_attr(&format!("{}?ver={}", s.url("js/admin.js"), asset_ver())),
@@ -535,7 +611,12 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         let is_current = cur_group == Some(gi);
         menu_html.push_str(&format!(
             "<li class=\"{}\"><a href=\"{}\"{}><span class=\"icon\" aria-hidden=\"true\">{}</span><span>{}{}</span></a>",
-            match (is_current, item.subs.is_empty()) { (true, true) => "current", (true, false) => "current has-sub", (false, false) => "has-sub", _ => "" },
+            match (is_current, item.subs.is_empty()) {
+                (true, true) => "current",
+                (true, false) => "current has-sub",
+                (false, false) => "has-sub",
+                _ => "",
+            },
             esc_attr(&item.url),
             if is_current && (item.subs.is_empty() || cur_sub == Some((gi, 0))) { " aria-current=\"page\"" } else { "" },
             icons::menu_svg(&item.icon, 20, "plugins"),
@@ -557,8 +638,15 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         notices.insert_str(0, &notice("success", &esc_html(&app.opt("rp_cache_cleared_note"))));
     }
     if crate::safe_mode::active() {
-        let off = if crate::safe_mode::global() { "Restart without <code>--safe-mode</code> (or set <code>safe_mode = false</code>) to turn it off.".to_string() } else { format!("<a href=\"{}\">Turn off safe mode</a>", esc_attr(&s.url(&format!("safe-mode?on=0&_wpnonce={}", s.nonce("rp-safe-mode"))))) };
-        notices.insert_str(0, &notice("warning", &format!("<b>Safe mode is on.</b> Plugins are off and the default theme is used{}. {off}", if crate::safe_mode::global() { "" } else { " — only for you" })));
+        let off = if crate::safe_mode::global() {
+            "Restart without <code>--safe-mode</code> (or set <code>safe_mode = false</code>) to turn it off.".to_string()
+        } else {
+            format!("<a href=\"{}\">Turn off safe mode</a>", esc_attr(&s.url(&format!("safe-mode?on=0&_wpnonce={}", s.nonce("rp-safe-mode")))))
+        };
+        notices.insert_str(
+            0,
+            &notice("warning", &format!("<b>Safe mode is on.</b> Plugins are off and the default theme is used{}. {off}", if crate::safe_mode::global() { "" } else { " — only for you" })),
+        );
     }
     // Plugins' scripts and styles (admin_enqueue_scripts) before the page is assembled.
     crate::assets::collect(app, "admin", &[json!(active)]);
@@ -696,7 +784,8 @@ fn dashboard(s: &Screen) -> Resp {
             w.column = "normal".into();
         }
     }
-    let toggles: Vec<serde_json::Value> = std::iter::once(json!({"id": "welcome", "title": "Welcome"})).filter(|_| welcome_ok).chain(widgets.iter().map(|w| json!({"id": w.id, "title": w.title}))).collect();
+    let toggles: Vec<serde_json::Value> =
+        std::iter::once(json!({"id": "welcome", "title": "Welcome"})).filter(|_| welcome_ok).chain(widgets.iter().map(|w| json!({"id": w.id, "title": w.title}))).collect();
     html.push_str(&format!(
         r#"<div x-data="dashboardPrefs('{nonce}', {hidden_json})" class="dash-prefs"><button type="button" class="button screen-options-toggle" @click="open = !open" :aria-expanded="open.toString()" aria-controls="dash-screen-options">Screen Options</button>
 <div id="dash-screen-options" class="dash-screen-options" x-show="open" x-cloak><fieldset><legend>Show on the dashboard</legend>{boxes}</fieldset><p class="description">Move a box with its arrow buttons or by dragging its title. Your choices are saved for you only.</p><span class="ajax-error" x-show="error" x-text="error" x-cloak></span></div></div>"#,
@@ -722,7 +811,11 @@ fn dashboard(s: &Screen) -> Resp {
                 Body::Plugin(d) => match app.plugins.call(app, &d.source, "dashboard_widget", &d.id, &[json!({"id": d.id, "title": d.title})]) {
                     Ok(r) => {
                         let h = r.output.or_else(|| r.result.and_then(|v| v.as_str().map(String::from))).unwrap_or_default();
-                        if crate::plugins::plugin_has(app, &d.source, "admin") { h } else { crate::util::kses_admin_page(&h) }
+                        if crate::plugins::plugin_has(app, &d.source, "admin") {
+                            h
+                        } else {
+                            crate::util::kses_admin_page(&h)
+                        }
                     }
                     Err(e) => format!("<p class=\"description\">This widget failed: {}</p>", esc_html(&e)),
                 },
@@ -889,13 +982,23 @@ fn activity_widget(s: &Screen) -> String {
     if !scheduled.is_empty() {
         html.push_str("<div class=\"activity-block\"><h3>Publishing Soon</h3><ul>");
         for p in &scheduled {
-            html.push_str(&format!("<li><span style=\"color:var(--rp-text-muted)\">{}</span> &nbsp;<a href=\"{}\">{}</a></li>", fmt(p), esc_attr(&s.url(&format!("post.php?post={}&action=edit", p.id))), esc_html(&p.title)));
+            html.push_str(&format!(
+                "<li><span style=\"color:var(--rp-text-muted)\">{}</span> &nbsp;<a href=\"{}\">{}</a></li>",
+                fmt(p),
+                esc_attr(&s.url(&format!("post.php?post={}&action=edit", p.id))),
+                esc_html(&p.title)
+            ));
         }
         html.push_str("</ul></div>");
     }
     html.push_str("<div class=\"activity-block\"><h3>Recently Published</h3><ul>");
     for p in &recent {
-        html.push_str(&format!("<li><span style=\"color:var(--rp-text-muted)\">{}</span> &nbsp;<a href=\"{}\">{}</a></li>", fmt(p), esc_attr(&s.url(&format!("post.php?post={}&action=edit", p.id))), esc_html(&p.title)));
+        html.push_str(&format!(
+            "<li><span style=\"color:var(--rp-text-muted)\">{}</span> &nbsp;<a href=\"{}\">{}</a></li>",
+            fmt(p),
+            esc_attr(&s.url(&format!("post.php?post={}&action=edit", p.id))),
+            esc_html(&p.title)
+        ));
     }
     html.push_str("</ul></div><div class=\"activity-block\"><h3>Recent Comments</h3><ul>");
     for c in &rc {
@@ -936,7 +1039,10 @@ fn quick_draft_widget(s: &Screen) -> String {
 
 fn engine_widget(s: &Screen) -> String {
     let app = s.app;
-    let plugins: Vec<String> = crate::plugins::active_slugs(app).iter().map(|slug| format!("{} <span class=\"plugin-runtime {1}\">{1}</span>", esc_html(slug), esc_html(app.plugins.runtime_name(slug).unwrap_or("error")))).collect();
+    let plugins: Vec<String> = crate::plugins::active_slugs(app)
+        .iter()
+        .map(|slug| format!("{} <span class=\"plugin-runtime {1}\">{1}</span>", esc_html(slug), esc_html(app.plugins.runtime_name(slug).unwrap_or("error"))))
+        .collect();
     format!(
         "<p><b>Database:</b> {}<br><b>Server version:</b> {}<br><b>Active plugins:</b> {}<br><b>REST API:</b> <a href=\"{}\">{}</a></p>",
         esc_html(&app.db.description),
@@ -946,7 +1052,6 @@ fn engine_widget(s: &Screen) -> String {
         esc_html(&app.rest_url("/")),
     )
 }
-
 
 /// Step 1 of the installation (wp-admin/setup-config.php): choose the database. The choice is
 /// tested, saved to rp-config.toml, and the server restarts on it. Skipped when the database
@@ -997,7 +1102,11 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
             Err(e) => error = e,
             Ok(url) if url == app.cfg.database_url && prefix == app.cfg.table_prefix => return Some(Resp::redirect("/rp-admin/install?step=site")),
             Ok(url) => match crate::db::Db::open(&url, &app.cfg.root, &prefix).and_then(|db| db.ping().map(|_| db)) {
-                Err(e) => error = format!("Error establishing a database connection. Check the username and password, that the host is right and the database server is running, and that the database exists. ({e})"),
+                Err(e) => {
+                    error = format!(
+                        "Error establishing a database connection. Check the username and password, that the host is right and the database server is running, and that the database exists. ({e})"
+                    )
+                }
                 Ok(db) => {
                     let existing = db.table_exists("users") && db.query_i64("SELECT COUNT(*) FROM {users}", &[]) > 0;
                     if let Err(e) = app.cfg.set_values(&[("database_url", &url), ("table_prefix", &prefix)]) {
@@ -1019,9 +1128,21 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
         }
     }
     let cur = app.cfg.database_url.to_ascii_lowercase();
-    let sel = if !driver.is_empty() { driver.clone() } else if cur.starts_with("mariadb") { "mariadb".into() } else if cur.starts_with("mysql") { "mysql".into() } else if cur.starts_with("postgres") { "postgres".into() } else { "sqlite".into() };
+    let sel = if !driver.is_empty() {
+        driver.clone()
+    } else if cur.starts_with("mariadb") {
+        "mariadb".into()
+    } else if cur.starts_with("mysql") {
+        "mysql".into()
+    } else if cur.starts_with("postgres") {
+        "postgres".into()
+    } else {
+        "sqlite".into()
+    };
     let v = |k: &str, d: &str| esc_attr(&if posted { p.str(k) } else { d.to_string() });
-    let radio = |val: &str, title: &str, desc: &str| format!("<label class=\"rp-db\"><input type=\"radio\" name=\"driver\" value=\"{val}\"{}> <b>{title}</b><span>{desc}</span></label>", if sel == val { " checked" } else { "" });
+    let radio = |val: &str, title: &str, desc: &str| {
+        format!("<label class=\"rp-db\"><input type=\"radio\" name=\"driver\" value=\"{val}\"{}> <b>{title}</b><span>{desc}</span></label>", if sel == val { " checked" } else { "" })
+    };
     let err_html = if error.is_empty() { String::new() } else { format!("<div class=\"notice notice-error\"><p>{}</p></div>", esc_html(&error)) };
     let body = format!(
         r#"<style>.rp-db{{display:block;border:1px solid var(--rp-border);border-radius:6px;padding:10px 12px;margin:0 0 8px;cursor:pointer}}.rp-db span{{display:block;color:var(--rp-text-muted);margin:2px 0 0 24px}}.rp-db:has(input:checked){{border-color:var(--rp-accent);box-shadow:0 0 0 1px var(--rp-accent)}}</style>
@@ -1147,7 +1268,11 @@ pub fn install_page(app: &App, req: &Req) -> Resp {
         user = esc_attr(&p.str("user_name")),
         email = esc_attr(&p.str("admin_email")),
         db = esc_html(&app.db.description),
-        db_change = if crate::config::env("RP_DATABASE_URL", "WP_RS_DATABASE_URL").is_some() { " <p class=\"description\">Set by <code>RP_DATABASE_URL</code>.</p>".to_string() } else { " <a href=\"/rp-admin/install?step=database\">Change</a>".to_string() },
+        db_change = if crate::config::env("RP_DATABASE_URL", "WP_RS_DATABASE_URL").is_some() {
+            " <p class=\"description\">Set by <code>RP_DATABASE_URL</code>.</p>".to_string()
+        } else {
+            " <a href=\"/rp-admin/install?step=database\">Change</a>".to_string()
+        },
     );
     install_frame(&body)
 }
@@ -1181,7 +1306,11 @@ fn safe_mode_toggle(s: &Screen) -> Resp {
         return page(s, "Safe mode", "plugins.php", &body);
     }
     let secure = if s.app.opt("home").starts_with("https://") { "; Secure" } else { "" };
-    let cookie = if on { format!("{}=1; Path=/; HttpOnly; SameSite=Lax{secure}", crate::safe_mode::COOKIE) } else { format!("{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}", crate::safe_mode::COOKIE) };
+    let cookie = if on {
+        format!("{}=1; Path=/; HttpOnly; SameSite=Lax{secure}", crate::safe_mode::COOKIE)
+    } else {
+        format!("{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}", crate::safe_mode::COOKIE)
+    };
     crate::ai::audit(s.app, json!({"event": if on { "safe_mode_on" } else { "safe_mode_off" }, "user": s.uid}));
     Resp::redirect(&s.url(if on { "plugins.php" } else { "" })).cookie(&cookie)
 }
@@ -1191,7 +1320,14 @@ mod menu_tests {
     use super::{menu_current, MenuItem};
 
     fn item(url: &str, subs: &[&str]) -> MenuItem {
-        MenuItem { title: String::new(), url: format!("http://x/rp-admin/{url}"), icon: String::new(), subs: subs.iter().map(|s| (String::new(), format!("http://x/rp-admin/{s}"))).collect(), badge: 0, pos: 0.0 }
+        MenuItem {
+            title: String::new(),
+            url: format!("http://x/rp-admin/{url}"),
+            icon: String::new(),
+            subs: subs.iter().map(|s| (String::new(), format!("http://x/rp-admin/{s}"))).collect(),
+            badge: 0,
+            pos: 0.0,
+        }
     }
 
     #[test]
@@ -1253,7 +1389,11 @@ mod menu_tests {
         let h = if h.len() == 3 { h.chars().flat_map(|c| [c, c]).collect() } else { h.to_string() };
         let ch = |i: usize| {
             let c = u8::from_str_radix(&h[i..i + 2], 16).unwrap() as f64 / 255.0;
-            if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
         };
         0.2126 * ch(0) + 0.7152 * ch(2) + 0.0722 * ch(4)
     }
@@ -1280,7 +1420,17 @@ mod menu_tests {
             }
         }
         for k in ["success", "warning", "error"] {
-            pairs.push((k, if k == "success" { "success-tint" } else if k == "warning" { "warning-tint" } else { "error-tint" }, 4.5));
+            pairs.push((
+                k,
+                if k == "success" {
+                    "success-tint"
+                } else if k == "warning" {
+                    "warning-tint"
+                } else {
+                    "error-tint"
+                },
+                4.5,
+            ));
             pairs.push((k, "surface", 4.5));
         }
         for f in ["menu-text", "menu-text-muted"] {
@@ -1331,11 +1481,52 @@ mod menu_tests {
         app.set_user_meta(admin, "admin_color", "ocean");
         let wide = regex::Regex::new(r#"(?i)<(\w+)[^>]*\bstyle="(?:[^"]*[;\s])?(min-)?width:\s*(\d+)px"#).unwrap();
         let screens = [
-            "", "posts", "post-new.php", "edit.php?post_type=page", "upload.php", "media-new.php", "edit-comments.php", "edit-tags.php?taxonomy=category", "themes.php", "nav-menus.php", "widgets.php",
-            "plugins.php", "plugin-install.php", "users.php", "user-new.php", "profile.php", "tools.php", "logs.php", "database.php", "cron.php", "redirects.php", "import.php", "export-content.php",
-            "export-personal-data.php", "erase-personal-data.php", "options-general.php", "options-writing.php", "options-reading.php", "options-discussion.php", "options-media.php",
-            "options-permalink.php", "options-seo.php", "options-speed.php", "options-mail.php", "options-headless.php", "options-realtime.php", "update-core.php", "ai", "ai/agents", "ai/skills",
-            "ai/memory", "ai/changes", "ai/workspace", "ai/tools", "ai/browser", "tools/migrate-wordpress",
+            "",
+            "posts",
+            "post-new.php",
+            "edit.php?post_type=page",
+            "upload.php",
+            "media-new.php",
+            "edit-comments.php",
+            "edit-tags.php?taxonomy=category",
+            "themes.php",
+            "nav-menus.php",
+            "widgets.php",
+            "plugins.php",
+            "plugin-install.php",
+            "users.php",
+            "user-new.php",
+            "profile.php",
+            "tools.php",
+            "logs.php",
+            "database.php",
+            "cron.php",
+            "redirects.php",
+            "import.php",
+            "export-content.php",
+            "export-personal-data.php",
+            "erase-personal-data.php",
+            "options-general.php",
+            "options-writing.php",
+            "options-reading.php",
+            "options-discussion.php",
+            "options-media.php",
+            "options-permalink.php",
+            "options-seo.php",
+            "options-speed.php",
+            "options-mail.php",
+            "options-headless.php",
+            "options-realtime.php",
+            "update-core.php",
+            "ai",
+            "ai/agents",
+            "ai/skills",
+            "ai/memory",
+            "ai/changes",
+            "ai/workspace",
+            "ai/tools",
+            "ai/browser",
+            "tools/migrate-wordpress",
         ];
         let mut bad = Vec::new();
         for s in screens {

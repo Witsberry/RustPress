@@ -18,7 +18,8 @@ pub fn screen(s: &Screen) -> Resp {
         }
         let p = &s.req.post;
         let line = |k: &str, n: usize| -> String { crate::util::strip_tags(&p.str(k)).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect() };
-        let same_as: Vec<Value> = p.str("same_as").lines().map(|l| crate::util::esc_url_raw(l.trim())).filter(|u| u.starts_with("https://") || u.starts_with("http://")).take(20).map(Value::from).collect();
+        let same_as: Vec<Value> =
+            p.str("same_as").lines().map(|l| crate::util::esc_url_raw(l.trim())).filter(|u| u.starts_with("https://") || u.starts_with("http://")).take(20).map(Value::from).collect();
         let og_image = p.i64("og_image").max(0);
         let types: Vec<Value> = p.all("llms_types").into_iter().filter(|t| app.registry.read().post_type(t).is_some_and(|x| x.public)).map(Value::from).collect();
         let v = json!({
@@ -52,7 +53,11 @@ pub fn screen(s: &Screen) -> Resp {
     let public_types: Vec<(String, String)> = app.registry.read().post_types.iter().filter(|t| t.public && t.name != "attachment").map(|t| (t.name.clone(), t.label.clone())).collect();
     let chosen: Vec<String> = st["llms"]["types"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect();
     let private = app.opt("blog_public") == "0";
-    let links = ["/robots.txt", "/llms.txt", "/llms-full.txt", "/sitemap.xml"].iter().map(|u| format!("<a href=\"{0}\" target=\"_blank\" rel=\"noopener\"><code>{1}</code></a>", esc_attr(&app.home_url(u)), u)).collect::<Vec<_>>().join(" · ");
+    let links = ["/robots.txt", "/llms.txt", "/llms-full.txt", "/sitemap.xml"]
+        .iter()
+        .map(|u| format!("<a href=\"{0}\" target=\"_blank\" rel=\"noopener\"><code>{1}</code></a>", esc_attr(&app.home_url(u)), u))
+        .collect::<Vec<_>>()
+        .join(" · ");
     let body = format!(
         r#"<div class="wrap"><h1>SEO</h1><hr class="wp-header-end">{msg}{private_note}
 <p style="max-width:760px">Every page gets a description, search-engine rules, link previews (Open Graph, X/Twitter cards) and structured data (JSON-LD) from your content. Each page's editor has a <b>Search &amp; sharing</b> box to change its title or description or hide it from search engines. Check: {links}</p>
@@ -86,7 +91,11 @@ pub fn screen(s: &Screen) -> Resp {
 <h2 class="title">Another plugin</h2>
 <table class="form-table"><tr><th>Built-in SEO</th><td><label><input type="checkbox" name="disabled" value="1"{disabled}> Another plugin handles SEO: don't print descriptions, link previews or structured data</label></td></tr></table>
 <p class="submit"><button type="submit" class="button button-primary">Save Changes</button></p></form></div>"#,
-        private_note = if private { notice("warning", "Settings › Reading asks search engines not to index this site, so pages say noindex, robots.txt blocks everything and llms.txt is off.") } else { String::new() },
+        private_note = if private {
+            notice("warning", "Settings › Reading asks search engines not to index this site, so pages say noindex, robots.txt blocks everything and llms.txt is off.")
+        } else {
+            String::new()
+        },
         nonce = s.nonce_field("rp-seo"),
         tagline = esc_attr(&app.opt("blogdescription")),
         description = esc_html(st["description"].as_str().unwrap_or("")),
@@ -111,7 +120,10 @@ pub fn screen(s: &Screen) -> Resp {
         llms_full = chk(st["llms"]["full"] != false),
         llms_summary = esc_html(st["llms"]["summary"].as_str().unwrap_or("")),
         llms_details = esc_html(st["llms"]["details"].as_str().unwrap_or("")),
-        types = public_types.iter().map(|(n, l)| format!("<label style=\"margin-right:14px\"><input type=\"checkbox\" name=\"llms_types[]\" value=\"{}\"{}> {}</label>", esc_attr(n), chk(chosen.contains(n)), esc_html(l))).collect::<String>(),
+        types = public_types
+            .iter()
+            .map(|(n, l)| format!("<label style=\"margin-right:14px\"><input type=\"checkbox\" name=\"llms_types[]\" value=\"{}\"{}> {}</label>", esc_attr(n), chk(chosen.contains(n)), esc_html(l)))
+            .collect::<String>(),
         a_allow = sel(&st["ai_crawlers"], "allow"),
         a_training = sel(&st["ai_crawlers"], "block_training"),
         a_all = sel(&st["ai_crawlers"], "block_all"),

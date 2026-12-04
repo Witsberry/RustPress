@@ -45,7 +45,31 @@ fn php_guard(dir: &Path, sdk: &Path, slug: &str) -> Vec<String> {
 
 /// Environment variables a plugin program keeps from the server's own (the rest, such as
 /// database addresses or keys set for RustPress, isn't passed on).
-const ENV_KEEP: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "NODE_PATH", "PYTHONPATH", "PHPRC", "PHP_INI_SCAN_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR"];
+const ENV_KEEP: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "NODE_PATH",
+    "PYTHONPATH",
+    "PHPRC",
+    "PHP_INI_SCAN_DIR",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
 
 /// Version managers' settings (their `node`/`python`/`php` shims need them).
 const ENV_KEEP_PREFIX: &[&str] = &["LC_", "XDG_", "FNM_", "NVM_", "ASDF_", "VOLTA_", "PYENV_", "RBENV_", "PHPENV_", "MISE_", "LERD_"];
@@ -172,7 +196,10 @@ pub fn init_php(configured: Option<&str>) {
             return c.display().to_string();
         }
         if !skipped.is_empty() {
-            crate::logs::warning("plugins", &format!("PHP: only wrapper scripts found ({}); PHP plugins run one call at a time. Set php_binary in rp-config.toml to a real PHP program for speed.", skipped.join(", ")));
+            crate::logs::warning(
+                "plugins",
+                &format!("PHP: only wrapper scripts found ({}); PHP plugins run one call at a time. Set php_binary in rp-config.toml to a real PHP program for speed.", skipped.join(", ")),
+            );
         }
         "php".to_string()
     });
@@ -233,20 +260,14 @@ fn php_serve_command_in(info: &PluginInfo, sdk: &Path) -> Option<Vec<String>> {
     if !entry.ends_with(".php") {
         return None;
     }
-    Some(vec![
-        php(),
-        "-d".into(),
-        "auto_prepend_file={sdk}/php/wp-plugin.php".into(),
-        "-d".into(),
-        "display_errors=stderr".into(),
-        "-d".into(),
-        PHP_MEMORY.into(),
-    ]
-    .into_iter()
-    .chain(php_guard(&info.dir, sdk, &info.slug))
-    .chain(php_ini(None))
-    .chain(["-S".into(), "127.0.0.1:{port}".into(), entry])
-    .collect())
+    Some(
+        vec![php(), "-d".into(), "auto_prepend_file={sdk}/php/wp-plugin.php".into(), "-d".into(), "display_errors=stderr".into(), "-d".into(), PHP_MEMORY.into()]
+            .into_iter()
+            .chain(php_guard(&info.dir, sdk, &info.slug))
+            .chain(php_ini(None))
+            .chain(["-S".into(), "127.0.0.1:{port}".into(), entry])
+            .collect(),
+    )
 }
 
 pub struct StdioPlugin {
@@ -737,11 +758,8 @@ impl HttpPlugin {
             if !(url.starts_with("https://") || url.starts_with("http://")) {
                 return Err("The plugin's `url` must be an http(s) address.".into());
             }
-            let agent = if crate::config::env("RP_PLUGIN_LOCAL_URLS", "WP_RS_PLUGIN_LOCAL_URLS").is_some_and(|v| v == "1") {
-                agent
-            } else {
-                crate::util::public_http_with(timeout.as_secs().max(1), 0)
-            };
+            let agent =
+                if crate::config::env("RP_PLUGIN_LOCAL_URLS", "WP_RS_PLUGIN_LOCAL_URLS").is_some_and(|v| v == "1") { agent } else { crate::util::public_http_with(timeout.as_secs().max(1), 0) };
             return Ok(HttpPlugin { url: Mutex::new(url), child: Mutex::new(None), agent, spawn: None, sandbox: Mutex::new(None), info: None, pipe: None });
         }
         let serve = info.manifest.serve.clone().filter(|s| !s.is_empty()).ok_or("http plugins need a `url` or a `serve` command")?;
@@ -775,7 +793,15 @@ impl HttpPlugin {
             super::sandbox::allowed(&app)?;
         }
         let pipe = piped.then(|| PipeLink { stdin: Mutex::new(None), pending: Default::default(), next: std::sync::atomic::AtomicU64::new(1), timeout });
-        let plugin = HttpPlugin { url: Mutex::new(format!("http://127.0.0.1:{port}/")), child: Mutex::new(None), agent, spawn: Some((args, info.dir.clone(), env, port)), sandbox: Mutex::new(None), info: Some((info.clone(), sdk.to_path_buf())), pipe };
+        let plugin = HttpPlugin {
+            url: Mutex::new(format!("http://127.0.0.1:{port}/")),
+            child: Mutex::new(None),
+            agent,
+            spawn: Some((args, info.dir.clone(), env, port)),
+            sandbox: Mutex::new(None),
+            info: Some((info.clone(), sdk.to_path_buf())),
+            pipe,
+        };
         plugin.launch()?;
         Ok(plugin)
     }
@@ -911,7 +937,11 @@ impl HttpPlugin {
                 let t = tail.lock();
                 let lines: Vec<&str> = t.lines().filter(|l| !l.trim().is_empty()).collect();
                 let last = lines[lines.len().saturating_sub(3)..].join(" | ");
-                if last.is_empty() { String::new() } else { format!(": {last}") }
+                if last.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {last}")
+                }
             };
             if let Some(s) = exited {
                 self.stop();
@@ -1137,10 +1167,24 @@ pub fn runtimes_report() -> String {
     out.push_str("- js (sandboxed JavaScript): built in, always available. Fastest for page work, fully isolated.\n");
     out.push_str(&format!(
         "- wasm (Rust): runs built in; building here {}\n",
-        if cargo && target && bwrap { "works (cargo, the WebAssembly target and the build sandbox are installed).".to_string() } else { format!("needs {}. {}", [(!cargo).then_some("Rust (cargo)"), (cargo && !target).then_some("the wasm32-unknown-unknown target"), (!bwrap).then_some("bubblewrap (apt install bubblewrap)")].into_iter().flatten().collect::<Vec<_>>().join(", "), crate::ai::wasm_build::INSTALL_HELP) }
+        if cargo && target && bwrap {
+            "works (cargo, the WebAssembly target and the build sandbox are installed).".to_string()
+        } else {
+            format!(
+                "needs {}. {}",
+                [(!cargo).then_some("Rust (cargo)"), (cargo && !target).then_some("the wasm32-unknown-unknown target"), (!bwrap).then_some("bubblewrap (apt install bubblewrap)")]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                crate::ai::wasm_build::INSTALL_HELP
+            )
+        }
     ));
     out.push_str(&match &php_v {
-        Some(v) => format!("- php: {v}{}\n", if php_curl { " (with curl: core calls reuse one connection)" } else { " (no curl extension: each core call opens a connection; install php-curl for speed)" }),
+        Some(v) => {
+            format!("- php: {v}{}\n", if php_curl { " (with curl: core calls reuse one connection)" } else { " (no curl extension: each core call opens a connection; install php-curl for speed)" })
+        }
         None => "- php: not installed. On Debian/Ubuntu the server admin runs `sudo apt install php-cli php-curl`.\n".into(),
     });
     out.push_str(&match &py {
@@ -1165,11 +1209,21 @@ mod tests {
         assert!(agent.config().proxy().is_none());
         assert_eq!(agent.config().timeouts().global, Some(std::time::Duration::from_secs(5)));
         let (port, _) = crate::util::test_server("127.0.0.1", |n, head| match n {
-            0 if head.to_ascii_lowercase().contains("x-wp-rs-token: tok") && head.to_ascii_lowercase().contains("content-type: application/json") => "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}".into(),
+            0 if head.to_ascii_lowercase().contains("x-wp-rs-token: tok") && head.to_ascii_lowercase().contains("content-type: application/json") => {
+                "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}".into()
+            }
             1 => "HTTP/1.1 500 Oops\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope".into(),
             _ => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", (10 << 20) + 1, "a".repeat((10 << 20) + 1)),
         });
-        let p = super::HttpPlugin { url: parking_lot::Mutex::new(format!("http://127.0.0.1:{port}/")), child: parking_lot::Mutex::new(None), agent, spawn: None, sandbox: parking_lot::Mutex::new(None), info: None, pipe: None };
+        let p = super::HttpPlugin {
+            url: parking_lot::Mutex::new(format!("http://127.0.0.1:{port}/")),
+            child: parking_lot::Mutex::new(None),
+            agent,
+            spawn: None,
+            sandbox: parking_lot::Mutex::new(None),
+            info: None,
+            pipe: None,
+        };
         assert_eq!(p.post("{}", "tok").unwrap(), "{\"ok\":true}");
         // An error status is the service answering: no restart.
         let e = p.post("{}", "tok").unwrap_err();

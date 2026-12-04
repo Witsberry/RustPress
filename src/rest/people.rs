@@ -226,13 +226,19 @@ fn create_user(app: &App, r: &RestReq) -> Result {
         return Err(forbidden("A plugin needs the “site” permission to create users with this role."));
     }
     let id = app
-        .insert_user(&{
-            let pw = r.s("password").unwrap_or_default();
-            if let Some(e) = crate::password::problem(&pw, &[&r.s("username").unwrap_or_default(), &r.s("email").unwrap_or_default()]) {
-                return Err(err(400, "rest_user_weak_password", &e));
-            }
-            r.s("username").unwrap_or_default()
-        }, &r.s("email").unwrap_or_default(), &r.s("password").unwrap_or_default(), &role, &r.s("name").unwrap_or_default())
+        .insert_user(
+            &{
+                let pw = r.s("password").unwrap_or_default();
+                if let Some(e) = crate::password::problem(&pw, &[&r.s("username").unwrap_or_default(), &r.s("email").unwrap_or_default()]) {
+                    return Err(err(400, "rest_user_weak_password", &e));
+                }
+                r.s("username").unwrap_or_default()
+            },
+            &r.s("email").unwrap_or_default(),
+            &r.s("password").unwrap_or_default(),
+            &role,
+            &r.s("name").unwrap_or_default(),
+        )
         .map_err(|e| err(400, "existing_user_login", &e))?;
     for k in ["first_name", "last_name", "nickname", "description"] {
         if let Some(v) = r.s(k) {

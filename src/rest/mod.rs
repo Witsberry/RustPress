@@ -9,11 +9,10 @@ mod people;
 mod site;
 
 use crate::app::{ctx, set_ctx, App};
-use crate::http::{Req, Resp, UploadedFile};
 use crate::hooks;
+use crate::http::{Req, Resp, UploadedFile};
 use base64::Engine;
 use serde_json::{json, Map, Value};
-
 
 pub struct RestReq {
     pub method: String,
@@ -136,7 +135,10 @@ pub fn plugin_acting_user(app: &App) -> i64 {
 fn first_administrator(app: &App) -> i64 {
     let key = format!("{}capabilities", app.db.prefix);
     app.db
-        .col_i64("SELECT u.ID FROM {users} u JOIN {usermeta} m ON m.user_id = u.ID WHERE m.meta_key = ? AND m.meta_value LIKE ? ORDER BY u.ID LIMIT 5", &[crate::db::Val::Text(key), crate::db::Val::Text("%administrator%".into())])
+        .col_i64(
+            "SELECT u.ID FROM {users} u JOIN {usermeta} m ON m.user_id = u.ID WHERE m.meta_key = ? AND m.meta_value LIKE ? ORDER BY u.ID LIMIT 5",
+            &[crate::db::Val::Text(key), crate::db::Val::Text("%administrator%".into())],
+        )
         .into_iter()
         .find(|id| app.user_roles(*id).iter().any(|r| r == "administrator"))
         .or_else(|| app.db.col_i64("SELECT ID FROM {users} ORDER BY ID", &[]).into_iter().find(|id| app.user_roles(*id).iter().any(|r| r == "administrator")))
@@ -184,7 +186,12 @@ pub fn handle(app: &App, req: &Req) -> Resp {
     }
     // Sandboxed pages (theme previews, origin "null") read public data: an anonymous GET answers
     // what anyone can fetch, and `*` never carries cookies.
-    if req.header("origin") == "null" && matches!(req.method.as_str(), "GET" | "HEAD") && crate::app::current_user_id() == 0 && req.header("authorization").is_empty() && !r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("access-control-allow-origin")) {
+    if req.header("origin") == "null"
+        && matches!(req.method.as_str(), "GET" | "HEAD")
+        && crate::app::current_user_id() == 0
+        && req.header("authorization").is_empty()
+        && !r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("access-control-allow-origin"))
+    {
         r = r.header("Access-Control-Allow-Origin", "*");
     }
     r
@@ -270,7 +277,13 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
         }
     } else if c.user_id > 0 {
         // Cookie authentication needs a nonce (CSRF protection), as in WordPress.
-        let nonce = if !req.header("x-rp-nonce").is_empty() { req.header("x-rp-nonce").to_string() } else if !req.header("x-wp-nonce").is_empty() { req.header("x-wp-nonce").to_string() } else { req.param("_wpnonce") };
+        let nonce = if !req.header("x-rp-nonce").is_empty() {
+            req.header("x-rp-nonce").to_string()
+        } else if !req.header("x-wp-nonce").is_empty() {
+            req.header("x-wp-nonce").to_string()
+        } else {
+            req.param("_wpnonce")
+        };
         if nonce.is_empty() {
             c.user_id = 0;
         } else if !app.verify_nonce(&nonce, "wp_rest", c.user_id, &crate::app::session_token()) {
@@ -320,7 +333,11 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
         files: req.files.clone(),
         // A file sent as the raw body (Content-Disposition: attachment; filename=…) is kept
         // whatever content type the client claims.
-        raw_body: if req.header("content-disposition").contains("filename=") || !(ct.starts_with("multipart/") || ct.contains("json") || ct.contains("urlencoded")) { req.body.clone() } else { vec![] },
+        raw_body: if req.header("content-disposition").contains("filename=") || !(ct.starts_with("multipart/") || ct.contains("json") || ct.contains("urlencoded")) {
+            req.body.clone()
+        } else {
+            vec![]
+        },
     };
     if let Some(rest) = rr.route.strip_prefix("/rp/v1/token").filter(|r| r.is_empty() || r.starts_with('/')) {
         let bearer = auth.strip_prefix("Bearer ").map(str::trim).filter(|t| t.starts_with("rpat_"));
@@ -475,7 +492,12 @@ fn route_request(app: &App, r: &RestReq) -> Result {
                     .get("headers")
                     .and_then(|h| h.as_object())
                     // Plugins can't set cookies on the site's origin or break header framing.
-                    .map(|h| h.iter().filter(|(k, _)| !k.to_ascii_lowercase().starts_with("set-cookie") && !k.eq_ignore_ascii_case(RAW_BODY) && !k.contains(['\r', '\n', ':'])).map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()).replace(['\r', '\n'], " "))).collect())
+                    .map(|h| {
+                        h.iter()
+                            .filter(|(k, _)| !k.to_ascii_lowercase().starts_with("set-cookie") && !k.eq_ignore_ascii_case(RAW_BODY) && !k.contains(['\r', '\n', ':']))
+                            .map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()).replace(['\r', '\n'], " ")))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 // A file from the plugin's private folder, or bytes: sent as they are.
                 if let Some(o) = res.as_object().filter(|o| o.get("file").is_some_and(|f| f.is_string())) {

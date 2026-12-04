@@ -302,7 +302,13 @@ mod tests {
         // A flood can cause these: never counted.
         let s2 = "health-test-transient";
         for i in 0..10 {
-            for e in ["Resource temporarily unavailable (os error 11)", "Cannot allocate memory (os error 12)", "the plugin service did not start listening on port 1", "the plugin service exited early (signal: 9 (SIGKILL))", "describe failed: timed out"] {
+            for e in [
+                "Resource temporarily unavailable (os error 11)",
+                "Cannot allocate memory (os error 12)",
+                "the plugin service did not start listening on port 1",
+                "the plugin service exited early (signal: 9 (SIGKILL))",
+                "describe failed: timed out",
+            ] {
                 assert!(!count_start_failure(s2, e, t + i), "{e}");
             }
         }

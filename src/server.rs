@@ -115,7 +115,8 @@ pub fn dispatch(app: &App, mut req: Req) -> Resp {
         // older browsers still allow them, so a preview is safe to open only for a theme whose
         // code was reviewed. DNS prefetch to data-bearing names is switched off.
         let mut resp = resp;
-        let html = resp.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/html")) && !resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"));
+        let html =
+            resp.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/html")) && !resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"));
         if html {
             let ok = serde_json::to_string(&crate::ai::browser::site_origins(app)).unwrap_or_else(|_| "[]".into());
             let guard = format!("<script>(function(){{var ok={ok};ok.push(location.protocol+'//'+location.host);if(window.navigation)navigation.addEventListener('navigate',function(e){{var o='';try{{o=new URL(e.destination.url).origin}}catch(_){{}}if(ok.indexOf(o)<0&&e.cancelable)e.preventDefault()}})}})()</script>");
@@ -155,7 +156,15 @@ pub fn dispatch(app: &App, mut req: Req) -> Resp {
     let resp = if !host_call && (app.cfg.debug || (current_user_id_now() > 0 && app.current_user_can("manage_options"))) {
         let (n, db) = crate::db::take_stats();
         let (pn, pt) = crate::plugins::take_call_stats();
-        resp.header("Server-Timing", &format!("db;desc=\"{n} queries\";dur={:.1}, plugins;desc=\"{pn} plugin calls\";dur={:.1}, app;dur={:.1}", db.as_secs_f64() * 1000.0, pt.as_secs_f64() * 1000.0, started.elapsed().as_secs_f64() * 1000.0))
+        resp.header(
+            "Server-Timing",
+            &format!(
+                "db;desc=\"{n} queries\";dur={:.1}, plugins;desc=\"{pn} plugin calls\";dur={:.1}, app;dur={:.1}",
+                db.as_secs_f64() * 1000.0,
+                pt.as_secs_f64() * 1000.0,
+                started.elapsed().as_secs_f64() * 1000.0
+            ),
+        )
     } else {
         resp
     };
@@ -381,7 +390,13 @@ async fn rt_client() -> Response {
 }
 
 /// `GET /rp-ws/app/<key>`: a realtime WebSocket (realtime.rs).
-async fn ws_route(State(app): State<AppRef>, axum::extract::Path(key): axum::extract::Path<String>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: axum::http::HeaderMap, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+async fn ws_route(
+    State(app): State<AppRef>,
+    axum::extract::Path(key): axum::extract::Path<String>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    ws: axum::extract::ws::WebSocketUpgrade,
+) -> Response {
     let origin = headers.get("origin").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let ip = client_ip(&app, &headers, addr);
     crate::realtime::upgrade(app, key, origin, ip, ws).await
@@ -391,7 +406,11 @@ async fn rt_publish_root(state: State<AppRef>, path: axum::extract::Path<String>
     let app = state.0.clone();
     let id = path.0.clone();
     let known = tokio::task::spawn_blocking(move || crate::realtime::find_by_id(&app, &id).is_some()).await.unwrap_or(false);
-    if known { rt_publish_route(state, path, request).await } else { handler(state, info, request).await }
+    if known {
+        rt_publish_route(state, path, request).await
+    } else {
+        handler(state, info, request).await
+    }
 }
 
 /// `POST /rp-ws/apps/<id>/events`: publish, signed like Pusher's HTTP API.
@@ -978,7 +997,8 @@ mod header_tests {
 
     #[test]
     fn forwarding_headers_only_from_trusted_proxies() {
-        let mk = || -> HashMap<String, String> { ["x-forwarded-proto", "x-forwarded-host", "x-forwarded-for", "forwarded", "x-real-ip", "host"].iter().map(|h| (h.to_string(), "v".to_string())).collect() };
+        let mk =
+            || -> HashMap<String, String> { ["x-forwarded-proto", "x-forwarded-host", "x-forwarded-for", "forwarded", "x-real-ip", "host"].iter().map(|h| (h.to_string(), "v".to_string())).collect() };
         let mut h = mk();
         drop_untrusted_forwarding(&mut h, false);
         assert_eq!(h.keys().collect::<Vec<_>>(), vec!["host"]);
@@ -1127,7 +1147,14 @@ pub(crate) mod e2e {
                     times.push(t.elapsed().as_micros() as u64);
                 }
                 times.sort();
-                println!("BENCH e2e accept={enc} sent={}B encoding={:?} x-cache={:?} p50={}us p99={}us", body.len(), super::all(&hs, "content-encoding"), super::all(&hs, "x-cache"), times[times.len() / 2], times[times.len() * 99 / 100]);
+                println!(
+                    "BENCH e2e accept={enc} sent={}B encoding={:?} x-cache={:?} p50={}us p99={}us",
+                    body.len(),
+                    super::all(&hs, "content-encoding"),
+                    super::all(&hs, "x-cache"),
+                    times[times.len() / 2],
+                    times[times.len() * 99 / 100]
+                );
             }
         }
     }

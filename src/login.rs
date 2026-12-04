@@ -173,7 +173,8 @@ fn login(app: &App, req: &Req) -> Resp {
             }
             // A plugin that fails here (an error, a time-out, not running) refuses the sign-in:
             // a second factor that didn't answer is not a second factor that passed.
-            let v = hooks::apply_filters_strict(app, "authenticate", json!({"user": user.id, "login": user.login}), &[form_fields(req, &["pwd"])]).map_err(|_| format!("<strong>Error:</strong> {}", hooks::SECURITY_CHECK_FAILED))?;
+            let v = hooks::apply_filters_strict(app, "authenticate", json!({"user": user.id, "login": user.login}), &[form_fields(req, &["pwd"])])
+                .map_err(|_| format!("<strong>Error:</strong> {}", hooks::SECURITY_CHECK_FAILED))?;
             match v["error"].as_str().filter(|e| !e.is_empty()) {
                 Some(e) => Err(format!("<strong>Error:</strong> {}", util::esc_html(e))),
                 None => Ok(user),
@@ -211,7 +212,8 @@ fn login(app: &App, req: &Req) -> Resp {
         if crate::mail::mode(app) == "log" {
             messages.push_str("<p class=\"message\">Check the site's server log for your password reset link (email is not set up yet: Settings › Email).</p>");
         } else {
-            messages.push_str("<p class=\"message\">If an account matches what you entered, an email with a link to set a new password is on its way. Check your email, then visit the login page.</p>");
+            messages
+                .push_str("<p class=\"message\">If an account matches what you entered, an email with a link to set a new password is on its way. Check your email, then visit the login page.</p>");
         }
     }
     if !error.is_empty() {
@@ -241,7 +243,12 @@ fn logout(app: &App, req: &Req) -> Resp {
         if !app.verify_nonce(&req.param("_wpnonce"), "log-out", uid, &token) {
             let n = app.create_nonce("log-out", uid, &token);
             let url = app.site_url(&format!("/rp-login?action=logout&_wpnonce={n}"));
-            return page(app, "Log Out", &format!("<p class=\"message\">Do you really want to log out?</p><p><a class=\"button button-primary\" href=\"{}\">Log out</a></p>", crate::util::esc_attr(&url)), 200);
+            return page(
+                app,
+                "Log Out",
+                &format!("<p class=\"message\">Do you really want to log out?</p><p><a class=\"button button-primary\" href=\"{}\">Log out</a></p>", crate::util::esc_attr(&url)),
+                200,
+            );
         }
         r = r.cookie(&app.destroy_session(uid, &token));
         hooks::do_action(app, "wp_logout", &[json!(uid)]);

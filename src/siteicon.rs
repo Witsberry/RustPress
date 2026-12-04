@@ -224,7 +224,11 @@ mod tests {
     use super::*;
     #[test]
     fn svg_renders_square() {
-        let img = render_svg(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10" fill="#ff0000"/><image href="file:///etc/passwd" width="5" height="5"/></svg>"##, 64).unwrap();
+        let img = render_svg(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10" fill="#ff0000"/><image href="file:///etc/passwd" width="5" height="5"/></svg>"##,
+            64,
+        )
+        .unwrap();
         assert_eq!(img.dimensions(), (64, 64));
         // Wider than tall: centred, transparent above and below.
         assert_eq!(img.get_pixel(32, 32).0, [255, 0, 0, 255]);

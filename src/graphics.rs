@@ -25,7 +25,13 @@ static ICONS: LazyLock<BTreeMap<String, Icon>> = LazyLock::new(|| {
     let _ = std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(gz), &mut raw);
     let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
     v.as_object()
-        .map(|o| o.iter().map(|(k, x)| (k.clone(), Icon { shapes: x["s"].as_str().unwrap_or("").to_string(), tags: x["t"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect() })).collect())
+        .map(|o| {
+            o.iter()
+                .map(|(k, x)| {
+                    (k.clone(), Icon { shapes: x["s"].as_str().unwrap_or("").to_string(), tags: x["t"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect() })
+                })
+                .collect()
+        })
         .unwrap_or_default()
 });
 
@@ -217,7 +223,10 @@ mod tests {
         png.extend_from_slice(&100_000u32.to_be_bytes());
         png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
         use base64::Engine;
-        let bomb = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image width="10" height="10" href="data:image/png;base64,{}"/></svg>"#, base64::engine::general_purpose::STANDARD.encode(&png));
+        let bomb = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image width="10" height="10" href="data:image/png;base64,{}"/></svg>"#,
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        );
         assert!(!clean_svg(&bomb).unwrap().contains("<image"));
     }
 }

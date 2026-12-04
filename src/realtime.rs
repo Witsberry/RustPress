@@ -197,7 +197,11 @@ pub fn create_app(app: &App, name: &str, origins: &[String], client_events: bool
 }
 
 pub fn clean_origins(o: &[String]) -> Vec<String> {
-    o.iter().map(|x| x.trim().trim_end_matches('/').to_string()).filter(|x| x.split_once("://").is_some_and(|(scheme, host)| (scheme == "https" || scheme == "http") && !host.is_empty() && !host.contains('/'))).take(20).collect()
+    o.iter()
+        .map(|x| x.trim().trim_end_matches('/').to_string())
+        .filter(|x| x.split_once("://").is_some_and(|(scheme, host)| (scheme == "https" || scheme == "http") && !host.is_empty() && !host.contains('/')))
+        .take(20)
+        .collect()
 }
 
 pub fn update_app(app: &App, id: &str, name: &str, origins: &[String], client_events: bool, new_secret: bool) -> Result<RtApp, String> {
@@ -244,10 +248,14 @@ fn eq_ct(a: &str, b: &str) -> bool {
 
 /// Is a Pusher-style signed HTTP request genuine? `query` is the raw query string.
 pub fn verify_http(a: &RtApp, method: &str, path: &str, query: &str, body: &[u8]) -> Result<(), String> {
-    let mut params: Vec<(String, String)> = query.split('&').filter(|p| !p.is_empty()).map(|p| {
-        let (k, v) = p.split_once('=').unwrap_or((p, ""));
-        (crate::util::url_decode(k), crate::util::url_decode(v))
-    }).collect();
+    let mut params: Vec<(String, String)> = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (crate::util::url_decode(k), crate::util::url_decode(v))
+        })
+        .collect();
     let get = |k: &str| params.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone()).unwrap_or_default();
     let sig = get("auth_signature");
     if get("auth_key") != a.key || sig.is_empty() {
@@ -268,7 +276,11 @@ pub fn verify_http(a: &RtApp, method: &str, path: &str, query: &str, body: &[u8]
     params.sort();
     let q = params.iter().map(|(k, v)| format!("{}={}", k.to_ascii_lowercase(), v)).collect::<Vec<_>>().join("&");
     let want = sign(&a.secret, &format!("{method}\n{path}\n{q}"));
-    if eq_ct(&want, &sig) { Ok(()) } else { Err("Invalid signature.".into()) }
+    if eq_ct(&want, &sig) {
+        Ok(())
+    } else {
+        Err("Invalid signature.".into())
+    }
 }
 
 /// Publish from the HTTP API body: `{name, data, channel | channels, socket_id}`.
@@ -278,7 +290,10 @@ pub fn publish_api(a: &RtApp, body: &Value) -> Result<Value, String> {
         return Err("Give the event a name.".into());
     }
     let data = body["data"].clone();
-    let text = match &data { Value::String(s) => s.clone(), v => v.to_string() };
+    let text = match &data {
+        Value::String(s) => s.clone(),
+        v => v.to_string(),
+    };
     if text.len() > MAX_MESSAGE {
         return Err("The event's data is larger than 10 KB.".into());
     }
@@ -313,7 +328,11 @@ pub async fn upgrade(app: AppRef, key: String, origin: String, ip: IpAddr, ws: W
             let a = find_by_key(&app, &key).ok_or(4001u16)?;
             let site = origin_of(&app.home_url("/"));
             let ok = if a.key == ADMIN_KEY { origin.is_empty() || origin == site || origin == origin_of(&app.admin_url("")) } else { a.origins.is_empty() || a.origins.iter().any(|o| o == &origin) };
-            if ok { Ok(a) } else { Err(4009) }
+            if ok {
+                Ok(a)
+            } else {
+                Err(4009)
+            }
         })
         .await
         .unwrap_or(Err(4000))
@@ -335,7 +354,13 @@ pub async fn upgrade(app: AppRef, key: String, origin: String, ip: IpAddr, ws: W
             Ok(a) => run(app, a, socket).await,
             Err(code) => {
                 let mut socket = socket;
-                let msg = if code == 4001 { "App key not found" } else if code == 4009 { "Origin not allowed" } else { "Error" };
+                let msg = if code == 4001 {
+                    "App key not found"
+                } else if code == 4009 {
+                    "Origin not allowed"
+                } else {
+                    "Error"
+                };
                 let _ = socket.send(Message::Text(frame("pusher:error", None, &json!({"code": code, "message": msg})).into())).await;
                 let _ = socket.send(Message::Close(None)).await;
             }
@@ -450,7 +475,16 @@ async fn run(app: AppRef, a: RtApp, mut socket: WebSocket) {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn subscribe(app: &AppRef, a: &RtApp, socket_id: &Arc<str>, channel: &str, data: &Value, subs: &mut HashMap<String, tokio::task::JoinHandle<()>>, presence_in: &mut Vec<String>, out: &mpsc::Sender<Arc<str>>) -> String {
+async fn subscribe(
+    app: &AppRef,
+    a: &RtApp,
+    socket_id: &Arc<str>,
+    channel: &str,
+    data: &Value,
+    subs: &mut HashMap<String, tokio::task::JoinHandle<()>>,
+    presence_in: &mut Vec<String>,
+    out: &mpsc::Sender<Arc<str>>,
+) -> String {
     let err = |code: u16, msg: &str| frame("pusher:subscription_error", Some(channel), &json!({"type": "AuthError", "error": msg, "status": code}));
     if !valid_channel(channel) {
         return err(400, "Invalid channel name");
@@ -497,7 +531,11 @@ async fn subscribe(app: &AppRef, a: &RtApp, socket_id: &Arc<str>, channel: &str,
     subs.insert(channel.to_string(), h);
     if presence {
         let cd: Value = channel_data.as_deref().and_then(|d| serde_json::from_str(d).ok()).unwrap_or(json!({}));
-        let uid = match &cd["user_id"] { Value::String(s) => s.clone(), Value::Number(n) => n.to_string(), _ => socket_id.to_string() };
+        let uid = match &cd["user_id"] {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => socket_id.to_string(),
+        };
         let info = cd["user_info"].clone();
         let (first, members) = {
             let mut h = HUB.lock().unwrap();

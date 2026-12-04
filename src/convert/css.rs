@@ -243,7 +243,15 @@ pub fn theme_json_css(tj: &Value) -> String {
                 .iter()
                 .map(|u| {
                     let u = u.strip_prefix("file:./").unwrap_or(u);
-                    let fmt = if u.ends_with(".woff2") { " format(\"woff2\")" } else if u.ends_with(".woff") { " format(\"woff\")" } else if u.ends_with(".ttf") { " format(\"truetype\")" } else { "" };
+                    let fmt = if u.ends_with(".woff2") {
+                        " format(\"woff2\")"
+                    } else if u.ends_with(".woff") {
+                        " format(\"woff\")"
+                    } else if u.ends_with(".ttf") {
+                        " format(\"truetype\")"
+                    } else {
+                        ""
+                    };
                     format!("url(\"{u}\"){fmt}")
                 })
                 .collect();

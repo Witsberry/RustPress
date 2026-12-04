@@ -45,7 +45,9 @@ pub fn screen(s: &Screen) -> Resp {
                 match crate::cache::test_url(&url) {
                     Err(e) => msg = notice("error", &format!("Couldn't use that cache server: {}", esc_html(&e))),
                     Ok(how) if p.str("do") == "cache_test" => msg = notice("success", &format!("Connected: {}. Press Save to use it.", esc_html(&how))),
-                    Ok(_) if std::env::var_os("RP_CACHE_URL").is_some() => msg = notice("error", "The cache is set by the RP_CACHE_URL environment variable on this server, which wins over the setting here; change it there."),
+                    Ok(_) if std::env::var_os("RP_CACHE_URL").is_some() => {
+                        msg = notice("error", "The cache is set by the RP_CACHE_URL environment variable on this server, which wins over the setting here; change it there.")
+                    }
                     Ok(_) => match app.cfg.set_values(&[("cache_url", &url)]) {
                         Ok(()) => {
                             app.log(&format!("Cache server set to {}", crate::cache::safe_url(&url)));
@@ -82,7 +84,13 @@ pub fn screen(s: &Screen) -> Resp {
     let now = chrono::Utc::now().timestamp();
     let ago = |t: i64| {
         let d = (now - t).max(0);
-        if d < 60 { format!("{d} s ago") } else if d < 3600 { format!("{} min ago", d / 60) } else { format!("{} h ago", d / 3600) }
+        if d < 60 {
+            format!("{d} s ago")
+        } else if d < 3600 {
+            format!("{} min ago", d / 60)
+        } else {
+            format!("{} h ago", d / 3600)
+        }
     };
     let recent_n = reasons.iter().filter(|(t, _)| now - t < 600).count();
     let mut counts: Vec<(String, usize)> = Vec::new();
@@ -98,7 +106,8 @@ pub fn screen(s: &Screen) -> Resp {
     } else {
         String::new()
     };
-    let rows: String = reasons.iter().rev().take(15).map(|(t, why)| format!("<tr><td style=\"white-space:nowrap;color:var(--rp-text-muted)\">{}</td><td><code>{}</code></td></tr>", ago(*t), esc_html(why))).collect();
+    let rows: String =
+        reasons.iter().rev().take(15).map(|(t, why)| format!("<tr><td style=\"white-space:nowrap;color:var(--rp-text-muted)\">{}</td><td><code>{}</code></td></tr>", ago(*t), esc_html(why))).collect();
     let health = format!(
         "<h2>How well it's working</h2><p>Since the server started: <b>{hits}</b> pages from the cache, <b>{misses}</b> rendered{}.</p>{warn}<details{}><summary>Why pages were re-rendered (latest {})</summary><table class=\"widefat striped\" style=\"max-width:760px;margin-top:8px\"><tbody>{}</tbody></table></details>",
         if hits + misses > 0 { format!(" ({}% from the cache)", hits * 100 / (hits + misses)) } else { String::new() },

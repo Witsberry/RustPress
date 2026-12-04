@@ -15,10 +15,16 @@ pub fn sidebars(app: &App) -> Vec<(String, String)> {
         }
         for text in texts {
             if let Some(line) = text.lines().find(|l| l.trim_start().to_lowercase().starts_with("sidebars:")) {
-                let list: Vec<(String, String)> = line.splitn(2, ':').nth(1).unwrap_or("").split(',').filter_map(|p| {
-                    let (k, v) = p.split_once('=')?;
-                    Some((k.trim().to_string(), v.trim().to_string()))
-                }).collect();
+                let list: Vec<(String, String)> = line
+                    .splitn(2, ':')
+                    .nth(1)
+                    .unwrap_or("")
+                    .split(',')
+                    .filter_map(|p| {
+                        let (k, v) = p.split_once('=')?;
+                        Some((k.trim().to_string(), v.trim().to_string()))
+                    })
+                    .collect();
                 if !list.is_empty() {
                     return list;
                 }
@@ -30,7 +36,9 @@ pub fn sidebars(app: &App) -> Vec<(String, String)> {
 
 /// Ready-made widgets offered in the admin, as block markup.
 pub fn presets() -> Vec<(&'static str, &'static str, String)> {
-    let titled = |title: &str, inner: &str| format!("<!-- wp:heading {{\"level\":2,\"className\":\"widget-title\"}} -->\n<h2 class=\"wp-block-heading widget-title\">{title}</h2>\n<!-- /wp:heading -->\n{inner}");
+    let titled = |title: &str, inner: &str| {
+        format!("<!-- wp:heading {{\"level\":2,\"className\":\"widget-title\"}} -->\n<h2 class=\"wp-block-heading widget-title\">{title}</h2>\n<!-- /wp:heading -->\n{inner}")
+    };
     vec![
         ("search", "Search", "<!-- wp:search /-->".to_string()),
         ("recent-posts", "Recent Posts", titled("Recent Posts", "<!-- wp:latest-posts {\"postsToShow\":5} /-->")),
@@ -68,7 +76,12 @@ pub fn widgets(app: &App, sidebar: &str) -> Vec<(String, String)> {
             a.iter()
                 .filter_map(|w| w.as_str())
                 .map(|w| {
-                    let content = w.strip_prefix("block-").and_then(|n| blocks.get(n)).and_then(|b| b["content"].as_str()).map(String::from).unwrap_or_else(|| format!("<!-- wp:html -->\n<p><em>Classic widget “{w}” isn’t supported; replace it with a block.</em></p>\n<!-- /wp:html -->"));
+                    let content = w
+                        .strip_prefix("block-")
+                        .and_then(|n| blocks.get(n))
+                        .and_then(|b| b["content"].as_str())
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("<!-- wp:html -->\n<p><em>Classic widget “{w}” isn’t supported; replace it with a block.</em></p>\n<!-- /wp:html -->"));
                     (w.to_string(), content)
                 })
                 .collect()

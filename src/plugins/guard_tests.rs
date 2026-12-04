@@ -81,16 +81,22 @@ fn security_hooks_fail_closed() {
     assert_eq!(rest_status(app), 200);
     // A security plugin whose checks fail (an error here; a time-out or a stopped service is the
     // same error to the core).
-    write(&app.cfg.plugins_dir().join("zz-guard"), &[
-        ("plugin.json", r#"{"name": "ZZ Guard", "runtime": "js", "entry": "plugin.js", "permissions": ["full"]}"#),
-        ("plugin.js", r#"const wp = require('rustpress')();
+    write(
+        &app.cfg.plugins_dir().join("zz-guard"),
+        &[
+            ("plugin.json", r#"{"name": "ZZ Guard", "runtime": "js", "entry": "plugin.js", "permissions": ["full"]}"#),
+            (
+                "plugin.js",
+                r#"const wp = require('rustpress')();
 const down = () => { throw new Error('guard is down'); };
 wp.addFilter('authenticate', down);
 wp.addFilter('user_has_cap', down);
 wp.addFilter('rest_authentication_errors', down);
 wp.addFilter('zz_harmless', down);
-wp.run();"#),
-    ]);
+wp.run();"#,
+            ),
+        ],
+    );
     app.plugins.activate(app, "zz-guard").unwrap();
     let (ok, page) = form_login(app, "10.1.0.3");
     assert!(!ok, "the login form must refuse when the second factor fails");
@@ -258,10 +264,13 @@ fn a_security_plugin_that_fails_to_load_still_refuses() {
     let (app, root) = site("unloaded");
     let app: &App = &app;
     let dir = app.cfg.plugins_dir().join("zz-2fa");
-    write(&dir, &[
-        ("plugin.json", r#"{"name": "ZZ 2FA", "runtime": "js", "entry": "plugin.js", "permissions": ["full"]}"#),
-        ("plugin.js", "const wp = require('rustpress')();\nwp.addFilter('authenticate', (u) => u);\nwp.run();"),
-    ]);
+    write(
+        &dir,
+        &[
+            ("plugin.json", r#"{"name": "ZZ 2FA", "runtime": "js", "entry": "plugin.js", "permissions": ["full"]}"#),
+            ("plugin.js", "const wp = require('rustpress')();\nwp.addFilter('authenticate', (u) => u);\nwp.run();"),
+        ],
+    );
     app.plugins.activate(app, "zz-2fa").unwrap();
     assert!(form_login(app, "10.2.0.1").0, "loaded and passing: sign-in works");
     // A bad update: the plugin no longer loads, so its hooks are gone.

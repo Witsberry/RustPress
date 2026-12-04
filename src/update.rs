@@ -60,7 +60,9 @@ pub fn latest() -> Result<Release, String> {
         .map_err(|e| e.to_string())?;
     let tag = v["tag_name"].as_str().ok_or("The latest release has no version tag.")?;
     let assets = v["assets"].as_array().cloned().unwrap_or_default();
-    let find = |pred: &dyn Fn(&str) -> bool| assets.iter().find(|a| pred(a["name"].as_str().unwrap_or(""))).map(|a| (a["name"].as_str().unwrap_or("").to_string(), a["browser_download_url"].as_str().unwrap_or("").to_string()));
+    let find = |pred: &dyn Fn(&str) -> bool| {
+        assets.iter().find(|a| pred(a["name"].as_str().unwrap_or(""))).map(|a| (a["name"].as_str().unwrap_or("").to_string(), a["browser_download_url"].as_str().unwrap_or("").to_string()))
+    };
     let asset = platform().and_then(|p| find(&|n: &str| n.contains(&format!("-{p}.")) && (n.ends_with(".tar.gz") || n.ends_with(".zip"))));
     let sums = find(&|n: &str| n == "SHA256SUMS.txt").map(|(_, u)| u);
     let sig = find(&|n: &str| n == "SHA256SUMS.txt.sig").map(|(_, u)| u);
@@ -84,7 +86,14 @@ pub fn check(app: &App) -> Result<Release, String> {
         app.update_option_json(OPTION, &json!({"checked": chrono::Utc::now().timestamp(), "version": r.version, "url": r.url}));
         // Tell administrators once per new version.
         if is_newer(&r.version, VERSION) && known.as_deref() != Some(r.version.as_str()) {
-            crate::notify::push_admins(app, "update", &format!("RustPress {} is available", r.version), &format!("You have {VERSION}. Update from Dashboard › Updates; running sites switch over without downtime."), &app.admin_url("update-core.php"), "core-update");
+            crate::notify::push_admins(
+                app,
+                "update",
+                &format!("RustPress {} is available", r.version),
+                &format!("You have {VERSION}. Update from Dashboard › Updates; running sites switch over without downtime."),
+                &app.admin_url("update-core.php"),
+                "core-update",
+            );
         }
     }
     Ok(r)
@@ -177,7 +186,9 @@ fn download(r: &Release) -> Result<Vec<u8>, String> {
 fn verify_signature(message: &[u8], sig: &[u8]) -> Result<(), String> {
     use base64::Engine;
     let key = base64::engine::general_purpose::STANDARD.decode(SIGNING_KEY).map_err(|e| e.to_string())?;
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key).verify(message, sig).map_err(|_| "The release's signature doesn't match the RustPress release key; refusing to install it.".to_string())
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+        .verify(message, sig)
+        .map_err(|_| "The release's signature doesn't match the RustPress release key; refusing to install it.".to_string())
 }
 
 /// This program's path (Linux adds " (deleted)" once the file has been replaced).
@@ -208,7 +219,13 @@ fn replace(bytes: &[u8], version: &str) -> Result<PathBuf, String> {
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
     }
     // Make sure it runs here (right architecture, not corrupted) before switching.
-    let ok = std::process::Command::new(&tmp).arg("version").output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim() == format!("{} {version}", crate::app::PRODUCT)).unwrap_or(false);
+    let ok = std::process::Command::new(&tmp)
+        .arg("version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == format!("{} {version}", crate::app::PRODUCT))
+        .unwrap_or(false);
     if !ok {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("The downloaded RustPress {version} didn't start on this system; nothing was changed."));
@@ -339,7 +356,15 @@ fn proc_info(pid: i32) -> (Option<PathBuf>, String) {
     let env: Vec<String> = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default().split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).to_string()).collect();
     let envv = |k: &str| env.iter().find_map(|e| e.strip_prefix(&format!("{k}=")).map(String::from)).filter(|v| !v.is_empty());
     let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok();
-    let root = cmd.iter().position(|a| a == "--root").and_then(|i| cmd.get(i + 1)).map(PathBuf::from).or_else(|| cmd.iter().find_map(|a| a.strip_prefix("--root=").map(PathBuf::from))).or_else(|| envv("RP_ROOT").map(PathBuf::from)).map(|r| if r.is_relative() { cwd.clone().map(|c| c.join(&r)).unwrap_or(r) } else { r }).or(cwd);
+    let root = cmd
+        .iter()
+        .position(|a| a == "--root")
+        .and_then(|i| cmd.get(i + 1))
+        .map(PathBuf::from)
+        .or_else(|| cmd.iter().find_map(|a| a.strip_prefix("--root=").map(PathBuf::from)))
+        .or_else(|| envv("RP_ROOT").map(PathBuf::from))
+        .map(|r| if r.is_relative() { cwd.clone().map(|c| c.join(&r)).unwrap_or(r) } else { r })
+        .or(cwd);
     // supervisord puts the program's name in its children's environment.
     let manager = if let Some(n) = envv("SUPERVISOR_PROCESS_NAME") {
         match envv("SUPERVISOR_GROUP_NAME").filter(|g| *g != n) {
@@ -349,7 +374,10 @@ fn proc_info(pid: i32) -> (Option<PathBuf>, String) {
     } else {
         // systemd: the service's cgroup (…/system.slice/name.service).
         // Only system services: a login session (user@1000.service) doesn't restart anything.
-        std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok().and_then(|c| c.lines().find_map(|l| l.split_once("/system.slice/").and_then(|(_, rest)| rest.split('/').next()).filter(|u| u.ends_with(".service")).map(|u| format!("systemd:{u}")))).unwrap_or_default()
+        std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+            .ok()
+            .and_then(|c| c.lines().find_map(|l| l.split_once("/system.slice/").and_then(|(_, rest)| rest.split('/').next()).filter(|u| u.ends_with(".service")).map(|u| format!("systemd:{u}"))))
+            .unwrap_or_default()
     };
     // Names come from another process's environment: only plain unit/program names, never
     // anything that could become an extra argument or an option.
@@ -371,10 +399,12 @@ fn proc_info(_pid: i32) -> (Option<PathBuf>, String) {
 pub fn find_servers(root: &Path, exe: &Path) -> Vec<ServerProc> {
     let mut pids: Vec<i32> = Vec::new();
     let exe = exe.to_string_lossy().to_string();
-    let runs_exe = |pid: i32| std::fs::read_link(format!("/proc/{pid}/exe")).map(|l| {
-        let l = l.to_string_lossy().to_string();
-        l == exe || l == format!("{exe} (deleted)")
-    });
+    let runs_exe = |pid: i32| {
+        std::fs::read_link(format!("/proc/{pid}/exe")).map(|l| {
+            let l = l.to_string_lossy().to_string();
+            l == exe || l == format!("{exe} (deleted)")
+        })
+    };
     if let Some(pid) = std::fs::read_to_string(pid_file(root)).ok().and_then(|s| s.trim().parse::<i32>().ok()) {
         // A pid file can outlive its server and the number be reused: only if it is still us.
         match runs_exe(pid) {
@@ -400,21 +430,26 @@ pub fn find_servers(root: &Path, exe: &Path) -> Vec<ServerProc> {
     let me = std::process::id() as i32;
     pids.sort();
     pids.dedup();
-    pids.into_iter().filter(|p| *p != me).map(|pid| {
-        let (root, mut manager) = proc_info(pid);
-        // Restart names come from the process's own environment: trust them only from root or
-        // the owner of the site folder, never from another local user's process.
-        if !manager.is_empty() && !trusted_owner(pid, root.as_deref()) {
-            manager.clear();
-        }
-        ServerProc { pid, root, manager }
-    }).collect()
+    pids.into_iter()
+        .filter(|p| *p != me)
+        .map(|pid| {
+            let (root, mut manager) = proc_info(pid);
+            // Restart names come from the process's own environment: trust them only from root or
+            // the owner of the site folder, never from another local user's process.
+            if !manager.is_empty() && !trusted_owner(pid, root.as_deref()) {
+                manager.clear();
+            }
+            ServerProc { pid, root, manager }
+        })
+        .collect()
 }
 
 #[cfg(unix)]
 fn trusted_owner(pid: i32, root: Option<&Path>) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let uid = std::fs::read_to_string(format!("/proc/{pid}/status")).ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("Uid:").and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<u32>().ok())));
+    let uid = std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("Uid:").and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<u32>().ok())));
     match uid {
         Some(0) => true,
         Some(u) => root.and_then(|r| std::fs::metadata(r).ok()).is_some_and(|m| m.uid() == u),

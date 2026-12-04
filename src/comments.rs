@@ -148,7 +148,12 @@ impl App {
     pub fn submit_comment(&self, mut c: NewComment) -> Result<i64, String> {
         // preprocess_comment: plugins may change a comment or refuse it ({"error": "…"}: spam, captcha).
         if self.hooks.has("preprocess_comment") {
-            let v = hooks::apply_filters(self, "preprocess_comment", json!({"post_id": c.post_id, "author": c.author, "email": c.email, "url": c.url, "content": c.content, "parent": c.parent, "ip": c.ip, "agent": c.agent}), &[c.fields.clone()]);
+            let v = hooks::apply_filters(
+                self,
+                "preprocess_comment",
+                json!({"post_id": c.post_id, "author": c.author, "email": c.email, "url": c.url, "content": c.content, "parent": c.parent, "ip": c.ip, "agent": c.agent}),
+                &[c.fields.clone()],
+            );
             if let Some(e) = v["error"].as_str().filter(|e| !e.is_empty()) {
                 return Err(e.to_string());
             }
@@ -234,7 +239,9 @@ impl App {
         }
         let approved = self.comment_approval(uid, &c.author, &c.email);
         // Discussion settings: words that send a comment to the trash or to moderation, and too many links.
-        let approved = if moderator { approved } else {
+        let approved = if moderator {
+            approved
+        } else {
             let hay = format!("{}\n{}\n{}\n{}\n{}\n{}", c.author, c.email, c.url, content, c.ip, c.agent).to_lowercase();
             let hits = |opt: &str| self.opt(opt).lines().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).any(|w| hay.contains(&w));
             let links = content.matches("<a ").count() + content.matches("http://").count().max(content.matches("https://").count());
@@ -263,7 +270,14 @@ impl App {
         crate::mail::comment_notice(self, id);
         if approved == "0" {
             let title = self.get_post(c.post_id).map(|p| util::decode_entities(&p.title)).unwrap_or_default();
-            crate::notify::push_admins(self, "comment", "A comment is waiting for moderation", &format!("{} on “{title}”: {}", c.author.trim(), util::strip_tags(&content).chars().take(140).collect::<String>()), &self.admin_url("edit-comments.php?comment_status=moderated"), "comments-moderation");
+            crate::notify::push_admins(
+                self,
+                "comment",
+                "A comment is waiting for moderation",
+                &format!("{} on “{title}”: {}", c.author.trim(), util::strip_tags(&content).chars().take(140).collect::<String>()),
+                &self.admin_url("edit-comments.php?comment_status=moderated"),
+                "comments-moderation",
+            );
         }
         Ok(id)
     }
@@ -278,7 +292,8 @@ impl App {
         }
         if self.opt_bool("comment_previously_approved") {
             // Name and email together, as WordPress does (an email alone is easy to guess).
-            let ok = !email.is_empty() && self.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_author=?1 AND comment_author_email=?2 AND comment_approved='1'", &params![author.trim(), email.trim()]) > 0;
+            let ok = !email.is_empty()
+                && self.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_author=?1 AND comment_author_email=?2 AND comment_approved='1'", &params![author.trim(), email.trim()]) > 0;
             if !ok && uid == 0 {
                 return "0".into();
             }

@@ -5,7 +5,6 @@ use crate::http::Resp;
 use crate::util::{esc_attr, esc_html};
 use serde_json::Value;
 
-
 /// Choices for what a link points at: the home page, pages, recent posts and other content,
 /// categories and tags, media, or a custom address.
 fn link_targets(app: &crate::app::App, selected: &str) -> String {
@@ -15,7 +14,13 @@ fn link_targets(app: &crate::app::App, selected: &str) -> String {
     out.push_str(&opt("home".into(), "Home page"));
     let types: Vec<(String, String)> = app.registry.read().post_types.iter().filter(|t| t.public && t.name != "attachment").map(|t| (t.name.clone(), t.label.clone())).collect();
     for (name, label) in types {
-        let (items, _) = app.query_posts(&crate::posts::PostQuery { post_type: vec![name.clone()], per_page: if name == "page" { 500 } else { 100 }, orderby: if name == "page" { "title".into() } else { "date".into() }, order: if name == "page" { "ASC".into() } else { "DESC".into() }, ..Default::default() });
+        let (items, _) = app.query_posts(&crate::posts::PostQuery {
+            post_type: vec![name.clone()],
+            per_page: if name == "page" { 500 } else { 100 },
+            orderby: if name == "page" { "title".into() } else { "date".into() },
+            order: if name == "page" { "ASC".into() } else { "DESC".into() },
+            ..Default::default()
+        });
         if items.is_empty() {
             continue;
         }
@@ -68,10 +73,18 @@ fn field(app: &crate::app::App, f: &Value, name: &str, value: &Value) -> String 
         "number" => format!("<input type=\"number\" step=\"any\" name=\"{n}\" value=\"{}\" class=\"small-text\">", esc_attr(&val(&cur))),
         "url" => format!("<input type=\"text\" inputmode=\"url\" spellcheck=\"false\" name=\"{n}\" value=\"{}\" class=\"regular-text\">", esc_attr(&val(&cur))),
         "color" => format!("<input type=\"color\" name=\"{n}\" value=\"{}\"> <code>{}</code>", esc_attr(&val(&cur)), esc_html(&val(&cur))),
-        "toggle" => format!("<label><input type=\"checkbox\" name=\"{n}\" value=\"1\"{}> {}</label>", if crate::util::truthy(&cur) { " checked" } else { "" }, esc_html(f["text"].as_str().unwrap_or("On"))),
+        "toggle" => {
+            format!("<label><input type=\"checkbox\" name=\"{n}\" value=\"1\"{}> {}</label>", if crate::util::truthy(&cur) { " checked" } else { "" }, esc_html(f["text"].as_str().unwrap_or("On")))
+        }
         "select" => format!(
             "<select name=\"{n}\">{}</select>",
-            f["options"].as_object().map(|o| o.iter().map(|(k, l)| format!("<option value=\"{}\"{}>{}</option>", esc_attr(k), if val(&cur) == *k { " selected" } else { "" }, esc_html(l.as_str().unwrap_or(k)))).collect::<String>()).unwrap_or_default()
+            f["options"]
+                .as_object()
+                .map(|o| o
+                    .iter()
+                    .map(|(k, l)| format!("<option value=\"{}\"{}>{}</option>", esc_attr(k), if val(&cur) == *k { " selected" } else { "" }, esc_html(l.as_str().unwrap_or(k))))
+                    .collect::<String>())
+                .unwrap_or_default()
         ),
         "image" => crate::media::field_html(app, name, "", cur.as_i64().or_else(|| cur.as_str().and_then(|s| s.parse().ok())).unwrap_or(0), "image", f["label"].as_str().unwrap_or("")),
         "link" => {
@@ -104,7 +117,8 @@ fn field(app: &crate::app::App, f: &Value, name: &str, value: &Value) -> String 
             let subs = f["fields"].as_array().cloned().unwrap_or_default();
             let rows = cur.as_array().cloned().unwrap_or_default();
             let row_html = |i: &str, row: &Value| -> String {
-                let inner: String = subs.iter().map(|sf| field(app, sf, &format!("{name}[{i}][{}]", sf["id"].as_str().unwrap_or("")), row.get(sf["id"].as_str().unwrap_or("")).unwrap_or(&Value::Null))).collect();
+                let inner: String =
+                    subs.iter().map(|sf| field(app, sf, &format!("{name}[{i}][{}]", sf["id"].as_str().unwrap_or("")), row.get(sf["id"].as_str().unwrap_or("")).unwrap_or(&Value::Null))).collect();
                 format!("<div class=\"rp-row\"><input type=\"hidden\" name=\"{n}[{i}][_keep]\" value=\"1\"><div class=\"rp-row-tools\"><button type=\"button\" class=\"button\" data-up aria-label=\"Move up\">↑</button><button type=\"button\" class=\"button\" data-down aria-label=\"Move down\">↓</button><button type=\"button\" class=\"button-link-delete\" data-remove>Remove</button></div><table class=\"form-table\">{inner}</table></div>")
             };
             format!(
@@ -146,10 +160,15 @@ pub fn screen(s: &Screen) -> Resp {
     let stored = crate::theme_options::stored(app, &theme.slug);
     let mut sections = String::new();
     for sec in schema["sections"].as_array().into_iter().flatten() {
-        let rows: String = sec["fields"].as_array().into_iter().flatten().map(|f| {
-            let id = f["id"].as_str().unwrap_or("");
-            field(app, f, &format!("opt[{id}]"), stored.get(id).unwrap_or(&Value::Null))
-        }).collect();
+        let rows: String = sec["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                let id = f["id"].as_str().unwrap_or("");
+                field(app, f, &format!("opt[{id}]"), stored.get(id).unwrap_or(&Value::Null))
+            })
+            .collect();
         sections.push_str(&format!(
             "<div class=\"postbox\"><h2 class=\"hndle\">{}</h2><div class=\"inside\">{}<table class=\"form-table\">{rows}</table></div></div>",
             esc_html(sec["title"].as_str().unwrap_or("")),

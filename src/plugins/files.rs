@@ -244,7 +244,15 @@ fn place(app: &App, slug: &str, path: &str, create: bool) -> Result<Place, Optio
     if create {
         std::fs::create_dir_all(&base).map_err(|e| Some(e.to_string()))?;
     }
-    let why = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { None } else if at::is_link_error(&e) { Some(NOT_ALLOWED.to_string()) } else { Some(e.to_string()) };
+    let why = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            None
+        } else if at::is_link_error(&e) {
+            Some(NOT_ALLOWED.to_string())
+        } else {
+            Some(e.to_string())
+        }
+    };
     let segs: Vec<String> = rel.split('/').map(String::from).collect();
     let mut dirs = vec![at::open_root(&base).map_err(why)?];
     for seg in &segs[..segs.len() - 1] {
@@ -280,7 +288,15 @@ fn read_file(app: &App, slug: &str, path: &str, max: u64) -> Result<Vec<u8>, Rea
         use std::io::Read;
         let p = place(app, slug, path, false).map_err(|e| e.map(ReadErr::Other).unwrap_or(ReadErr::Missing))?;
         // Non-blocking, so a pipe planted under the name can't hold the server up.
-        let f = at::open(p.parent(), p.name(), libc::O_RDONLY | libc::O_NONBLOCK).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { ReadErr::Missing } else if at::is_link_error(&e) { ReadErr::Other(NOT_ALLOWED.into()) } else { ReadErr::Other(e.to_string()) })?;
+        let f = at::open(p.parent(), p.name(), libc::O_RDONLY | libc::O_NONBLOCK).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                ReadErr::Missing
+            } else if at::is_link_error(&e) {
+                ReadErr::Other(NOT_ALLOWED.into())
+            } else {
+                ReadErr::Other(e.to_string())
+            }
+        })?;
         let m = f.metadata().map_err(|_| ReadErr::Missing)?;
         if !m.is_file() {
             return Err(ReadErr::Missing);

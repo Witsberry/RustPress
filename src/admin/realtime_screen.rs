@@ -26,7 +26,14 @@ fn detect(s: &Screen) -> Vec<(&'static str, &'static str, String)> {
     }
     let via = h("via");
     let server_hint = format!("{via} {}", h("x-forwarded-server"));
-    for (needle, k, l) in [("caddy", "caddy", "Caddy"), ("nginx", "nginx", "nginx"), ("apache", "apache", "Apache"), ("litespeed", "litespeed", "LiteSpeed"), ("traefik", "traefik", "Traefik"), ("haproxy", "haproxy", "HAProxy")] {
+    for (needle, k, l) in [
+        ("caddy", "caddy", "Caddy"),
+        ("nginx", "nginx", "nginx"),
+        ("apache", "apache", "Apache"),
+        ("litespeed", "litespeed", "LiteSpeed"),
+        ("traefik", "traefik", "Traefik"),
+        ("haproxy", "haproxy", "HAProxy"),
+    ] {
         if server_hint.contains(needle) {
             add!(k, l, format!("the proxy names itself in its headers ({})", server_hint.trim()));
         }
@@ -92,7 +99,16 @@ pub fn screen(s: &Screen) -> Resp {
         let p = &s.req.post;
         msg = match p.str("do").as_str() {
             "create" => match crate::realtime::create_app(app, &p.str("name"), &lines(&p.str("origins")), p.has("client_events")) {
-                Ok(a) => notice("success", &format!("App <b>{}</b> created. Copy the secret now: it isn't shown again.<br>App id <code>{}</code> · key <code>{}</code> · secret <code>{}</code>", esc_html(&a.name), esc_html(&a.id), esc_html(&a.key), esc_html(&a.secret))),
+                Ok(a) => notice(
+                    "success",
+                    &format!(
+                        "App <b>{}</b> created. Copy the secret now: it isn't shown again.<br>App id <code>{}</code> · key <code>{}</code> · secret <code>{}</code>",
+                        esc_html(&a.name),
+                        esc_html(&a.id),
+                        esc_html(&a.key),
+                        esc_html(&a.secret)
+                    ),
+                ),
                 Err(e) => notice("error", &esc_html(&e)),
             },
             "update" => match crate::realtime::update_app(app, &p.str("id"), &p.str("name"), &lines(&p.str("origins")), p.has("client_events"), p.has("new_secret")) {
@@ -182,7 +198,19 @@ fn setup_html(s: &Screen) -> String {
     };
     let guides: String = guides(&up, &host)
         .iter()
-        .map(|(k, l, html)| format!("<details data-k=\"{k}\"{} style=\"margin:6px 0\"><summary style=\"cursor:pointer;font-weight:600\">{}{}</summary><div style=\"padding:6px 0 0 14px\">{}</div></details>", if found.iter().any(|(x, _, _)| x == k) { " open" } else { "" }, esc_html(l), if found.iter().any(|(x, _, _)| x == k) { " <span class=\"chip\" style=\"background:#edfaef;border:1px solid #b8e6bf;border-radius:999px;padding:0 8px;font-size:11px;font-weight:400\">detected</span>" } else { "" }, html.replace("<pre>", "<pre style=\"background:#1d2327;color:#e8e8e8;padding:10px;border-radius:6px;overflow:auto\">")))
+        .map(|(k, l, html)| {
+            format!(
+                "<details data-k=\"{k}\"{} style=\"margin:6px 0\"><summary style=\"cursor:pointer;font-weight:600\">{}{}</summary><div style=\"padding:6px 0 0 14px\">{}</div></details>",
+                if found.iter().any(|(x, _, _)| x == k) { " open" } else { "" },
+                esc_html(l),
+                if found.iter().any(|(x, _, _)| x == k) {
+                    " <span class=\"chip\" style=\"background:#edfaef;border:1px solid #b8e6bf;border-radius:999px;padding:0 8px;font-size:11px;font-weight:400\">detected</span>"
+                } else {
+                    ""
+                },
+                html.replace("<pre>", "<pre style=\"background:#1d2327;color:#e8e8e8;padding:10px;border-radius:6px;overflow:auto\">")
+            )
+        })
         .collect();
     format!(
         r#"<div class="postbox" style="padding:12px 16px;max-width:900px"><h2 style="margin-top:0">Connection check</h2>

@@ -12,7 +12,11 @@ use serde_json::{json, Value};
 
 pub fn settings(app: &App) -> Value {
     let v = app.opt_json("rp_mail");
-    if v.is_object() { v } else { json!({"mode": "log"}) }
+    if v.is_object() {
+        v
+    } else {
+        json!({"mode": "log"})
+    }
 }
 
 pub fn mode(app: &App) -> String {
@@ -22,7 +26,11 @@ pub fn mode(app: &App) -> String {
 fn site_host(app: &App) -> String {
     let home = app.opt("home");
     let h = home.split("://").nth(1).unwrap_or(&home).split(['/', ':']).next().unwrap_or("localhost").to_string();
-    if h.is_empty() { "localhost".into() } else { h }
+    if h.is_empty() {
+        "localhost".into()
+    } else {
+        h
+    }
 }
 
 fn record(app: &App, to: &str, subject: &str, result: &Result<(), String>) {
@@ -230,7 +238,13 @@ pub fn comment_notice(app: &App, comment_id: i64) {
                 app,
                 admin,
                 format!("[{}] Please moderate: “{}”", app.blogname(), title),
-                format!("A new comment on “{title}” is waiting for your approval.\n\nAuthor: {} ({})\n\n{}\n\nApprove or delete it: {}\n", c.author, c.author_email, crate::util::strip_tags(&c.content), app.admin_url("edit-comments.php?comment_status=moderated")),
+                format!(
+                    "A new comment on “{title}” is waiting for your approval.\n\nAuthor: {} ({})\n\n{}\n\nApprove or delete it: {}\n",
+                    c.author,
+                    c.author_email,
+                    crate::util::strip_tags(&c.content),
+                    app.admin_url("edit-comments.php?comment_status=moderated")
+                ),
             );
         }
     } else if c.approved == "1" && app.opt("comments_notify") == "1" {
@@ -240,7 +254,12 @@ pub fn comment_notice(app: &App, comment_id: i64) {
                     app,
                     author.email.clone(),
                     format!("[{}] Comment: “{}”", app.blogname(), title),
-                    format!("New comment on your post “{title}”.\n\nAuthor: {}\n\n{}\n\nYou can see all comments on this post here: {}#comments\n", c.author, crate::util::strip_tags(&c.content), app.permalink(&p)),
+                    format!(
+                        "New comment on your post “{title}”.\n\nAuthor: {}\n\n{}\n\nYou can see all comments on this post here: {}#comments\n",
+                        c.author,
+                        crate::util::strip_tags(&c.content),
+                        app.permalink(&p)
+                    ),
                 );
             }
         }

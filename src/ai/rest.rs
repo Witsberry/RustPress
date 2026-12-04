@@ -22,7 +22,14 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
     match (r.method.as_str(), seg) {
         // MCP over HTTP (JSON responses; one message per request).
         ("POST", ["mcp"]) => {
-            let abilities: Vec<String> = r.s("abilities").or_else(|| r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("x-rp-abilities")).map(|(_, v)| v.clone())).unwrap_or_else(|| "content".into()).split(',').map(|s| s.trim().to_string()).filter(|s| ["site", "content"].contains(&s.as_str())).collect();
+            let abilities: Vec<String> = r
+                .s("abilities")
+                .or_else(|| r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("x-rp-abilities")).map(|(_, v)| v.clone()))
+                .unwrap_or_else(|| "content".into())
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| ["site", "content"].contains(&s.as_str()))
+                .collect();
             // Writing code and proposing installs needs a scoped connection (AI › Connections, /rp-mcp).
             let rc = crate::ai::tools::RunCtx { user: uid, agent: "mcp-http".into(), abilities, conversation: String::new() };
             let msg = Value::Object(r.params.iter().filter(|(k, _)| ["jsonrpc", "id", "method", "params"].contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect());
@@ -62,7 +69,9 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
                     (window[start..].to_vec(), more)
                 }
             };
-            ok(json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "tokens_cached": c["tokens_cached"], "parent": c["parent"], "parent_title": c["parent"].as_str().filter(|p| !p.is_empty()).and_then(|p| agent::load_meta(app, p)).map(|p| p["title"].clone()).unwrap_or(Value::Null), "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events, "more": more, "waiting": waiting, "model": model_info(app, &c)}))
+            ok(
+                json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "tokens_cached": c["tokens_cached"], "parent": c["parent"], "parent_title": c["parent"].as_str().filter(|p| !p.is_empty()).and_then(|p| agent::load_meta(app, p)).map(|p| p["title"].clone()).unwrap_or(Value::Null), "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events, "more": more, "waiting": waiting, "model": model_info(app, &c)}),
+            )
         }
         ("DELETE", ["conversations", id]) => {
             own(id)?;
@@ -108,7 +117,8 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
         ("POST", ["conversations", id, "model"]) => {
             let c = own(id)?;
             let m = r.s("model").unwrap_or_default().trim().to_string();
-            let p = crate::ai::agent(app, c["agent"].as_str().unwrap_or("")).and_then(|a| crate::ai::provider(app, &a.provider)).ok_or_else(|| bad("This chat's agent or provider was removed.".into()))?;
+            let p =
+                crate::ai::agent(app, c["agent"].as_str().unwrap_or("")).and_then(|a| crate::ai::provider(app, &a.provider)).ok_or_else(|| bad("This chat's agent or provider was removed.".into()))?;
             if !m.is_empty() && m != crate::ai::models::AUTO && !p.models.contains(&m) {
                 return Err(bad("Pick one of the provider's models.".into()));
             }
@@ -119,10 +129,13 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             own(id)?;
             ok(json!({"stopped": agent::cancel(id)}))
         }
-        ("GET", ["changes"]) => ok(json!(changes::list(app, 100).into_iter().map(|mut c| {
-            c.as_object_mut().map(|o| o.remove("diff"));
-            c
-        }).collect::<Vec<_>>())),
+        ("GET", ["changes"]) => ok(json!(changes::list(app, 100)
+            .into_iter()
+            .map(|mut c| {
+                c.as_object_mut().map(|o| o.remove("diff"));
+                c
+            })
+            .collect::<Vec<_>>())),
         ("GET", ["changes", id]) => ok(changes::get(app, id).ok_or_else(|| err(404, "rp_ai_not_found", "No such change."))?),
         ("POST", ["changes", id, action]) => {
             let c = match *action {

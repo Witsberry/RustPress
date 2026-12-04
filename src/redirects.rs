@@ -181,7 +181,10 @@ pub fn save(app: &App, id: i64, source: &str, target: &str, code: i64, note: &st
         if app.db.query_i64("SELECT COUNT(*) FROM {rp_redirects}", &[]) >= MAX {
             return Err(format!("There are already {MAX} redirects; remove old ones first."));
         }
-        app.db.insert("INSERT INTO {rp_redirects} (source, target, code, hits, last_hit, note, created) VALUES (?, ?, ?, 0, 0, ?, ?)", &[Val::Text(source), Val::Text(target), Val::Int(code), Val::Text(note), Val::Int(now())])?
+        app.db.insert(
+            "INSERT INTO {rp_redirects} (source, target, code, hits, last_hit, note, created) VALUES (?, ?, ?, 0, 0, ?, ?)",
+            &[Val::Text(source), Val::Text(target), Val::Int(code), Val::Text(note), Val::Int(now())],
+        )?
     };
     changed(app);
     Ok(id)

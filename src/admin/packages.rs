@@ -100,7 +100,15 @@ pub fn theme_install(s: &Screen) -> Resp {
         return die_forbidden(app);
     }
     if app.cfg.disallow_file_mods {
-        return page(s, "Add Themes", "themes.php", &format!("<div class=\"wrap\"><h1>Add Themes</h1>{}</div>", notice("warning", "Installing themes is turned off on this site (<code>disallow_file_mods</code> in <code>rp-config.toml</code>).")));
+        return page(
+            s,
+            "Add Themes",
+            "themes.php",
+            &format!(
+                "<div class=\"wrap\"><h1>Add Themes</h1>{}</div>",
+                notice("warning", "Installing themes is turned off on this site (<code>disallow_file_mods</code> in <code>rp-config.toml</code>).")
+            ),
+        );
     }
     let mut msg = String::new();
     if s.req.is_post() {

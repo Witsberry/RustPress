@@ -45,10 +45,15 @@ pub fn tiers(p: &Provider) -> [String; 3] {
 
 /// Guess tiers from names: haiku/mini/nano/flash/-low light, sonnet/-medium standard, opus/pro heavy.
 pub fn infer(models: &[String]) -> [String; 3] {
-    let find = |keys: &[&str], not: &[&str]| models.iter().find(|m| {
-        let l = m.to_ascii_lowercase();
-        keys.iter().any(|k| l.contains(k)) && !not.iter().any(|k| l.contains(k))
-    }).cloned();
+    let find = |keys: &[&str], not: &[&str]| {
+        models
+            .iter()
+            .find(|m| {
+                let l = m.to_ascii_lowercase();
+                keys.iter().any(|k| l.contains(k)) && !not.iter().any(|k| l.contains(k))
+            })
+            .cloned()
+    };
     let first = models.first().cloned().unwrap_or_default();
     let heavy = find(&["opus", "-pro", "pro-", "fable"], &[]).or_else(|| find(&[""], &["-mini", "-nano", "flash", "haiku", "lite"])).unwrap_or(first);
     let standard = find(&["sonnet", "-medium"], &[]).unwrap_or_else(|| heavy.clone());
@@ -74,20 +79,58 @@ pub fn effort_for(tier: &str, agent_effort: &str) -> String {
         "standard" => "medium",
         _ => return agent_effort.to_string(),
     };
-    if effort_rank(want) <= effort_rank(agent_effort) { want.to_string() } else { agent_effort.to_string() }
+    if effort_rank(want) <= effort_rank(agent_effort) {
+        want.to_string()
+    } else {
+        agent_effort.to_string()
+    }
 }
 
 /// The tier an agent's role needs for real work.
 pub fn base_tier(agent: &Agent) -> &'static str {
     let has = |a: &str| agent.abilities.iter().any(|x| x == a);
     let security = agent.skills.iter().any(|s| s == "secure-plugins") && has("review") || agent.name.to_ascii_lowercase().contains("secur");
-    if has("code") || security { "heavy" } else { "standard" }
+    if has("code") || security {
+        "heavy"
+    } else {
+        "standard"
+    }
 }
 
 /// Word starts that mean changing or building something (a request, not a question about it).
 const WORK_STEMS: &[&str] = &[
-    "build", "creat", "design", "redesign", "writ", "fix", "chang", "updat", "edit", "implement", "migrat", "convert", "import", "refactor", "review", "audit", "debug", "error", "bug", "broke",
-    "install", "deploy", "improv", "optimi", "translat", "publish", "renam", "delet", "remov", "replac", "integrat", "setup",
+    "build",
+    "creat",
+    "design",
+    "redesign",
+    "writ",
+    "fix",
+    "chang",
+    "updat",
+    "edit",
+    "implement",
+    "migrat",
+    "convert",
+    "import",
+    "refactor",
+    "review",
+    "audit",
+    "debug",
+    "error",
+    "bug",
+    "broke",
+    "install",
+    "deploy",
+    "improv",
+    "optimi",
+    "translat",
+    "publish",
+    "renam",
+    "delet",
+    "remov",
+    "replac",
+    "integrat",
+    "setup",
 ];
 const WORK_WORDS: &[&str] = &["add", "make", "set"];
 const QUESTION_STARTS: &[&str] = &["what", "how", "why", "where", "which", "who", "when", "is ", "are ", "does", "do ", "can ", "could", "list", "show", "tell me", "explain", "summar"];

@@ -143,7 +143,16 @@ pub fn detect() -> Vec<Found> {
     let mut seen_running = std::collections::HashSet::new();
     let homes = crate::ai::homes();
     let mut sockets: Vec<(Kind, std::path::PathBuf)> = Vec::new();
-    for p in ["/var/run/redis/redis-server.sock", "/var/run/redis/redis.sock", "/run/redis/redis-server.sock", "/run/redis/redis.sock", "/tmp/redis.sock", "/var/run/valkey/valkey.sock", "/run/valkey/valkey.sock", "/tmp/valkey.sock"] {
+    for p in [
+        "/var/run/redis/redis-server.sock",
+        "/var/run/redis/redis.sock",
+        "/run/redis/redis-server.sock",
+        "/run/redis/redis.sock",
+        "/tmp/redis.sock",
+        "/var/run/valkey/valkey.sock",
+        "/run/valkey/valkey.sock",
+        "/tmp/valkey.sock",
+    ] {
         sockets.push((Kind::Redis, p.into()));
     }
     for p in ["/var/run/memcached/memcached.sock", "/run/memcached/memcached.sock", "/tmp/memcached.sock"] {
@@ -462,8 +471,20 @@ impl Cache {
         }
         match &self.remote {
             None => "memory (this server only)".into(),
-            Some(r) if r.socket.is_some() => format!("{} at socket {}{}", if r.kind == Kind::Redis { "Redis/Valkey" } else { "Memcached" }, r.socket.as_ref().unwrap().display(), if r.db > 0 { format!(", database {}", r.db) } else { String::new() }),
-            Some(r) => format!("{} at {}:{}{}{}", if r.kind == Kind::Redis { "Redis/Valkey" } else { "Memcached" }, r.host, r.port, if r.tls { " (TLS)" } else { "" }, if r.db > 0 { format!(", database {}", r.db) } else { String::new() }),
+            Some(r) if r.socket.is_some() => format!(
+                "{} at socket {}{}",
+                if r.kind == Kind::Redis { "Redis/Valkey" } else { "Memcached" },
+                r.socket.as_ref().unwrap().display(),
+                if r.db > 0 { format!(", database {}", r.db) } else { String::new() }
+            ),
+            Some(r) => format!(
+                "{} at {}:{}{}{}",
+                if r.kind == Kind::Redis { "Redis/Valkey" } else { "Memcached" },
+                r.host,
+                r.port,
+                if r.tls { " (TLS)" } else { "" },
+                if r.db > 0 { format!(", database {}", r.db) } else { String::new() }
+            ),
         }
     }
 
@@ -554,7 +575,11 @@ impl Cache {
             _ => {
                 mc_send(c, &format!("set {} 0 {ttl} {}", mc_key(&k), value.len()), Some(value))?;
                 let l = read_line(c)?;
-                if l == "STORED" { Ok(()) } else { Err(l) }
+                if l == "STORED" {
+                    Ok(())
+                } else {
+                    Err(l)
+                }
             }
         });
         res.map_err(|e| self.failed(&e)).is_ok()
@@ -964,7 +989,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // Two processes under CGI: two Cache values over one folder.
-        let mk = || super::Cache { remote: None, files: Some(dir.clone()), prefix: "rp:t:".into(), down_until: AtomicI64::new(0), last_warned: AtomicI64::new(0), memory: parking_lot::Mutex::new(super::Memory::default()) };
+        let mk = || super::Cache {
+            remote: None,
+            files: Some(dir.clone()),
+            prefix: "rp:t:".into(),
+            down_until: AtomicI64::new(0),
+            last_warned: AtomicI64::new(0),
+            memory: parking_lot::Mutex::new(super::Memory::default()),
+        };
         let (a, b) = (mk(), mk());
         let files = || std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().is_ok_and(|e| !e.file_name().to_string_lossy().starts_with('.'))).count();
         for i in 0..50 {

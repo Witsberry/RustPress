@@ -56,14 +56,16 @@ pub fn parse<R: BufRead>(input: R) -> Result<(Vec<Node>, String), String> {
                     if stack.len() >= 64 {
                         return Err("This is not a valid WordPress export file (elements nested too deeply).".into());
                     }
-                    let attrs = e.attributes().flatten().map(|a| (a.key.as_ref().to_string(), a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(|v| v.to_string()).unwrap_or_default())).collect();
+                    let attrs =
+                        e.attributes().flatten().map(|a| (a.key.as_ref().to_string(), a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(|v| v.to_string()).unwrap_or_default())).collect();
                     stack.push(Node { name, attrs, ..Default::default() });
                 }
             }
             Ok(Event::Empty(e)) => {
                 if in_channel {
                     let name = e.name().as_ref().to_string();
-                    let attrs = e.attributes().flatten().map(|a| (a.key.as_ref().to_string(), a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(|v| v.to_string()).unwrap_or_default())).collect();
+                    let attrs =
+                        e.attributes().flatten().map(|a| (a.key.as_ref().to_string(), a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(|v| v.to_string()).unwrap_or_default())).collect();
                     let n = Node { name, attrs, ..Default::default() };
                     match stack.last_mut() {
                         Some(top) => top.children.push(n),
@@ -200,7 +202,8 @@ impl Report {
     }
 }
 
-const SKIP_META: &[&str] = &["_edit_lock", "_edit_last", "_wp_old_slug", "_wp_old_date", "_encloseme", "_pingme", "_wp_attachment_metadata", "_wp_attached_file", "_wp_trash_meta_status", "_wp_trash_meta_time"];
+const SKIP_META: &[&str] =
+    &["_edit_lock", "_edit_last", "_wp_old_slug", "_wp_old_date", "_encloseme", "_pingme", "_wp_attachment_metadata", "_wp_attached_file", "_wp_trash_meta_status", "_wp_trash_meta_time"];
 
 fn download(url: &str, allow_local: bool) -> Result<Vec<u8>, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -254,7 +257,7 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
     // ---- terms
     let mut terms: HashMap<(String, String), i64> = HashMap::new(); // (taxonomy, slug) → term_id
     let mut term_ids: HashMap<i64, i64> = HashMap::new(); // old term_id → new
-    // Parents first: repeat until no category can be placed any more.
+                                                          // Parents first: repeat until no category can be placed any more.
     let mut cats: Vec<&Node> = nodes.iter().filter(|n| n.name == "wp:category").collect();
     for _ in 0..10 {
         let before = cats.len();
@@ -360,9 +363,19 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
             // Imported files get the normal upload rules, whoever runs the import.
             let ext = fname.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
             let allowed = crate::media::ALLOWED.contains(&ext.as_str()) && ext != "svg";
-            match (if allowed { Ok(()) } else { Err(format!("file type .{ext} isn't imported")) }).and_then(|_| download(&url, opts.allow_local)).and_then(|data| crate::media::upload(app, &fname, &data, Some(title.trim()), 0)) {
+            match (if allowed { Ok(()) } else { Err(format!("file type .{ext} isn't imported")) })
+                .and_then(|_| download(&url, opts.allow_local))
+                .and_then(|data| crate::media::upload(app, &fname, &data, Some(title.trim()), 0))
+            {
                 Ok(id) => {
-                    let _ = app.save_post(PostInput { id, author: Some(author), date: Some(date.clone()), excerpt: Some(it.raw("excerpt:encoded")), content: Some(it.raw("content:encoded")), ..Default::default() });
+                    let _ = app.save_post(PostInput {
+                        id,
+                        author: Some(author),
+                        date: Some(date.clone()),
+                        excerpt: Some(it.raw("excerpt:encoded")),
+                        content: Some(it.raw("content:encoded")),
+                        ..Default::default()
+                    });
                     for (k, v) in &meta {
                         if k != "_wp_attachment_image_alt" && k.starts_with('_') {
                             continue;

@@ -422,10 +422,12 @@ mod tests {
             super::begin();
             let before = super::GENERATION.load(std::sync::atomic::Ordering::SeqCst);
             let mut loads = 0;
-            let mut get = || super::meta(1, 7, || {
-                loads += 1;
-                vec![("k".into(), "v".into())]
-            });
+            let mut get = || {
+                super::meta(1, 7, || {
+                    loads += 1;
+                    vec![("k".into(), "v".into())]
+                })
+            };
             assert_eq!(get().unwrap()[0].1, "v");
             get();
             if super::GENERATION.load(std::sync::atomic::Ordering::SeqCst) == before || attempt == 200 {

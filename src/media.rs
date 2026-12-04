@@ -8,14 +8,17 @@ use serde_json::json;
 
 /// File types users may upload (get_allowed_mime_types, without executables or scripts).
 pub const ALLOWED: &[&str] = &[
-    "jpg", "jpeg", "png", "gif", "webp", "avif", "ico", "heic", "svg", "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "ods", "txt", "csv", "rtf",
-    "mp3", "m4a", "ogg", "wav", "flac", "mp4", "m4v", "mov", "webm", "ogv", "zip", "gz", "json", "vtt",
+    "jpg", "jpeg", "png", "gif", "webp", "avif", "ico", "heic", "svg", "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "ods", "txt", "csv", "rtf", "mp3", "m4a", "ogg", "wav", "flac",
+    "mp4", "m4v", "mov", "webm", "ogv", "zip", "gz", "json", "vtt",
 ];
 
 /// Types that run as code on a server or a page: never allowed through a plugin (its own
 /// `upload_mimes` or an upload made with its token), whoever it acts for.
 pub fn never_type(ext: &str) -> bool {
-    const NEVER: &[&str] = &["php", "phtml", "phar", "php3", "php4", "php5", "php7", "php8", "pht", "phps", "cgi", "pl", "py", "sh", "exe", "dll", "jsp", "asp", "aspx", "htaccess", "html", "htm", "xhtml", "shtml", "js", "mjs"];
+    const NEVER: &[&str] = &[
+        "php", "phtml", "phar", "php3", "php4", "php5", "php7", "php8", "pht", "phps", "cgi", "pl", "py", "sh", "exe", "dll", "jsp", "asp", "aspx", "htaccess", "html", "htm", "xhtml", "shtml", "js",
+        "mjs",
+    ];
     NEVER.contains(&ext)
 }
 
@@ -32,7 +35,9 @@ pub fn upload(app: &App, filename: &str, data: &[u8], title: Option<&str>, paren
     // wp_handle_upload_prefilter: plugins may refuse an upload ({"error": "…"}) or rename it.
     let (_original, stem, ext) = if crate::hooks::checks(app, "wp_handle_upload_prefilter") {
         // A scanning or policy plugin that fails refuses the upload.
-        let v = hooks::apply_filters_strict(app, "wp_handle_upload_prefilter", json!({"name": original, "size": data.len(), "type": mime_guess::from_ext(&ext).first_or_octet_stream().to_string()}), &[]).map_err(|_| hooks::SECURITY_CHECK_FAILED.to_string())?;
+        let v =
+            hooks::apply_filters_strict(app, "wp_handle_upload_prefilter", json!({"name": original, "size": data.len(), "type": mime_guess::from_ext(&ext).first_or_octet_stream().to_string()}), &[])
+                .map_err(|_| hooks::SECURITY_CHECK_FAILED.to_string())?;
         if let Some(e) = v["error"].as_str().filter(|e| !e.is_empty()) {
             return Err(e.to_string());
         }
@@ -47,7 +52,10 @@ pub fn upload(app: &App, filename: &str, data: &[u8], title: Option<&str>, paren
     };
     // upload_mimes: plugins may allow more file types, never ones that run as code.
     let extra_types: Vec<String> = if app.hooks.has("upload_mimes") {
-        hooks::apply_filters(app, "upload_mimes", json!([]), &[]).as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim_start_matches('.').to_ascii_lowercase())).collect()).unwrap_or_default()
+        hooks::apply_filters(app, "upload_mimes", json!([]), &[])
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim_start_matches('.').to_ascii_lowercase())).collect())
+            .unwrap_or_default()
     } else {
         vec![]
     };
@@ -177,7 +185,10 @@ pub fn attachment_url(app: &App, p: &Post) -> String {
 }
 
 pub fn metadata(app: &App, id: i64) -> serde_json::Value {
-    match util::maybe_unserialize(&app.post_meta(id, "_wp_attachment_metadata")) { v @ serde_json::Value::Object(_) => v, _ => json!({}) }
+    match util::maybe_unserialize(&app.post_meta(id, "_wp_attachment_metadata")) {
+        v @ serde_json::Value::Object(_) => v,
+        _ => json!({}),
+    }
 }
 
 pub fn delete_files(app: &App, p: &Post) {
@@ -459,7 +470,10 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     }
     let file = app.cfg.content_path().join(rel);
     let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    if ["php", "toml", "sqlite", "db", "json", "wat", "wasm", "py", "rb", "sh", "js"].contains(&ext.as_str()) && !rel.starts_with("uploads/") && !(ext == "js" && (rel.starts_with("themes/") || workspace || plugin_file)) {
+    if ["php", "toml", "sqlite", "db", "json", "wat", "wasm", "py", "rb", "sh", "js"].contains(&ext.as_str())
+        && !rel.starts_with("uploads/")
+        && !(ext == "js" && (rel.starts_with("themes/") || workspace || plugin_file))
+    {
         return None;
     }
     // Never through a link: a link planted in uploads or a theme could point at any file the
@@ -472,7 +486,11 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     let cache = if workspace {
         "no-store"
     } else if let Some(h) = &hashed {
-        if crate::fingerprint::hash(&file).as_deref() == Some(h.as_str()) { "public, max-age=31536000, immutable" } else { "public, max-age=60" }
+        if crate::fingerprint::hash(&file).as_deref() == Some(h.as_str()) {
+            "public, max-age=31536000, immutable"
+        } else {
+            "public, max-age=60"
+        }
     } else if rel.starts_with("uploads/site-icon/") {
         "public, max-age=31536000, immutable"
     } else if rel.starts_with("uploads/") {
@@ -562,7 +580,12 @@ pub fn unattached_public(app: &App, p: &crate::posts::Post) -> bool {
     if app.post_meta(p.id, AGENT_MADE).is_empty() || app.current_user_can_for("edit_post", p.id) {
         return true;
     }
-    !app.db.col_i64("SELECT p.ID FROM {postmeta} m JOIN {posts} p ON p.ID = m.post_id WHERE m.meta_key = '_thumbnail_id' AND m.meta_value = ? AND p.post_status = 'publish' LIMIT 1", &[p.id.to_string().into()]).is_empty()
+    !app.db
+        .col_i64(
+            "SELECT p.ID FROM {postmeta} m JOIN {posts} p ON p.ID = m.post_id WHERE m.meta_key = '_thumbnail_id' AND m.meta_value = ? AND p.post_status = 'publish' LIMIT 1",
+            &[p.id.to_string().into()],
+        )
+        .is_empty()
 }
 
 #[cfg(all(test, unix))]

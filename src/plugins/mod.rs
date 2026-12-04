@@ -84,23 +84,23 @@ static CHANGING: parking_lot::ReentrantMutex<()> = parking_lot::ReentrantMutex::
 
 pub mod deps;
 pub mod files;
+#[cfg(test)]
+mod guard_tests;
 pub mod health;
 pub mod installer;
 pub mod permissions;
+pub mod process;
+#[cfg(test)]
+mod runtime_tests;
 pub mod sandbox;
 pub mod scope;
 pub mod signing;
-#[cfg(test)]
-mod runtime_tests;
-#[cfg(test)]
-mod guard_tests;
-pub mod process;
 pub mod wasm;
 
-use crate::app::{current_user_id, ctx, AdminPage, App, PluginRoute, PostType, Taxonomy};
+use crate::app::{ctx, current_user_id, AdminPage, App, PluginRoute, PostType, Taxonomy};
 use crate::config::Config;
-use base64::Engine;
 use crate::hooks::{self, Callback, HookKind};
+use base64::Engine;
 use parking_lot::RwLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -334,9 +334,28 @@ pub struct PageDecl {
 /// Addresses that belong to the core; plugins can't take them over.
 pub fn reserved_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
-    ["/rp-admin", "/rp-json", "/rp-content", "/rp-login", "/rp-cron", "/rp-comments", "/rp-log", "/rp-mcp", "/rp-oauth", "/rp-csrf", "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server", "/wp-admin", "/wp-json", "/wp-content", "/wp-login.php", "/wp-cron.php", "/xmlrpc.php"]
-        .iter()
-        .any(|r| p == *r || p.starts_with(&format!("{r}/")) || p.starts_with(&format!("{r}?")))
+    [
+        "/rp-admin",
+        "/rp-json",
+        "/rp-content",
+        "/rp-login",
+        "/rp-cron",
+        "/rp-comments",
+        "/rp-log",
+        "/rp-mcp",
+        "/rp-oauth",
+        "/rp-csrf",
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-authorization-server",
+        "/wp-admin",
+        "/wp-json",
+        "/wp-content",
+        "/wp-login.php",
+        "/wp-cron.php",
+        "/xmlrpc.php",
+    ]
+    .iter()
+    .any(|r| p == *r || p.starts_with(&format!("{r}/")) || p.starts_with(&format!("{r}?")))
 }
 
 /// A plugin address whose first part isn't fixed (`/*`, `/{slug}`, `/{x}/*`): it would answer
@@ -456,7 +475,13 @@ impl PluginManager {
             if slug.starts_with('.') {
                 continue;
             }
-            let manifest = if path.is_dir() { read_manifest(&path) } else if path.extension().map(|x| x == "php").unwrap_or(false) { php_header_manifest(&path) } else { None };
+            let manifest = if path.is_dir() {
+                read_manifest(&path)
+            } else if path.extension().map(|x| x == "php").unwrap_or(false) {
+                php_header_manifest(&path)
+            } else {
+                None
+            };
             if let Some(m) = manifest {
                 out.push(PluginInfo {
                     slug: slug.clone(),
@@ -701,7 +726,11 @@ impl PluginManager {
         }
         let in_cycle: Vec<String> = found.iter().filter(|p| needed_by_it.contains(&p.slug)).map(|p| p.manifest.name.clone()).collect();
         let active: Vec<String> = self.dependents(app, slug).into_iter().filter(|(n, a)| *a && !in_cycle.contains(n)).map(|(n, _)| n).collect();
-        if active.is_empty() { Ok(()) } else { Err(format!("This plugin is required by {}. Deactivate {} first.", active.join(", "), if active.len() == 1 { "it" } else { "them" })) }
+        if active.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("This plugin is required by {}. Deactivate {} first.", active.join(", "), if active.len() == 1 { "it" } else { "them" }))
+        }
     }
 
     pub fn activate(&self, app: &App, slug: &str) -> Result<(), String> {
@@ -778,7 +807,14 @@ impl PluginManager {
         }
         if health::guards_security(app, slug) {
             app.log(&format!("plugin {slug} keeps failing to start ({error}); it guards sign-in or permissions, so it stays on and those checks refuse until it is fixed"));
-            crate::notify::push_admins(app, "error", &format!("The plugin {slug} keeps failing to start"), "It guards sign-in or permissions, so it was left on: those checks refuse until it is fixed or turned off.", &app.admin_url("plugins.php"), &format!("plugin-start-{slug}"));
+            crate::notify::push_admins(
+                app,
+                "error",
+                &format!("The plugin {slug} keeps failing to start"),
+                "It guards sign-in or permissions, so it was left on: those checks refuse until it is fixed or turned off.",
+                &app.admin_url("plugins.php"),
+                &format!("plugin-start-{slug}"),
+            );
             return;
         }
         self.unload(app, slug);
@@ -787,8 +823,18 @@ impl PluginManager {
         app.update_option_json("active_plugins", &json!(list));
         health::record_auto_off(app, slug, error);
         self.rediscover();
-        crate::logs::error(&format!("plugin:{slug}"), &format!("turned off: it failed to start {} times within {} minutes ({})", health::START_FAILURES, health::START_WINDOW / 60, health::clean_error(error)));
-        crate::notify::push_admins(app, "error", &format!("The plugin {slug} was turned off"), "It failed to start several times in a row. See Plugins for the error; turn it on again once it is fixed.", &app.admin_url("plugins.php"), &format!("plugin-start-{slug}"));
+        crate::logs::error(
+            &format!("plugin:{slug}"),
+            &format!("turned off: it failed to start {} times within {} minutes ({})", health::START_FAILURES, health::START_WINDOW / 60, health::clean_error(error)),
+        );
+        crate::notify::push_admins(
+            app,
+            "error",
+            &format!("The plugin {slug} was turned off"),
+            "It failed to start several times in a row. See Plugins for the error; turn it on again once it is fixed.",
+            &app.admin_url("plugins.php"),
+            &format!("plugin-start-{slug}"),
+        );
         hooks::do_action(app, "deactivated_plugin", &[json!(slug)]);
         crate::cgi::bump_state(app);
     }
@@ -944,12 +990,25 @@ impl PluginManager {
             Runtime::Wasm(w) => w.call_with_context(app, slug, &base, &ctx_json)?,
             Runtime::Stdio(p) => p.call(app, &body, &loaded.token, &app.plugin_api_base())?,
             Runtime::Http(h) => h.call(&body, &loaded.token)?,
-            Runtime::None => if kind == "describe" { "{\"result\":{}}".to_string() } else { "{\"result\":null}".to_string() },
+            Runtime::None => {
+                if kind == "describe" {
+                    "{\"result\":{}}".to_string()
+                } else {
+                    "{\"result\":null}".to_string()
+                }
+            }
         };
         let t2 = std::time::Instant::now();
         let reply: Reply = serde_json::from_str(text.trim()).map_err(|e| format!("invalid JSON reply ({e}): {}", text.chars().take(300).collect::<String>()))?;
         if log_calls() {
-            eprintln!("[plugin-cost] {slug} {hook} context {:.2}ms {}B, run {:.2}ms, reply {:.2}ms {}B", (t1 - t0).as_secs_f64() * 1000.0, body.len(), (t2 - t1).as_secs_f64() * 1000.0, t2.elapsed().as_secs_f64() * 1000.0, text.len());
+            eprintln!(
+                "[plugin-cost] {slug} {hook} context {:.2}ms {}B, run {:.2}ms, reply {:.2}ms {}B",
+                (t1 - t0).as_secs_f64() * 1000.0,
+                body.len(),
+                (t2 - t1).as_secs_f64() * 1000.0,
+                t2.elapsed().as_secs_f64() * 1000.0,
+                text.len()
+            );
         }
         if let Some(err) = reply.error.clone().filter(|e| !e.is_empty()) {
             return Err(err);
@@ -1142,7 +1201,10 @@ fn register(app: &App, slug: &str, d: Describe) {
             b.fields.retain(|f| {
                 let ok = permissions::option_allowed(&perms, slug, &f.key, true);
                 if !ok {
-                    crate::logs::warning(&format!("plugin:{slug}"), &format!("settings page {}: option “{}” isn't the plugin's own (name it {}_…) and it lacks the options permission; field skipped", p.slug, f.key, slug.replace('-', "_")));
+                    crate::logs::warning(
+                        &format!("plugin:{slug}"),
+                        &format!("settings page {}: option “{}” isn't the plugin's own (name it {}_…) and it lacks the options permission; field skipped", p.slug, f.key, slug.replace('-', "_")),
+                    );
                 }
                 ok
             });
@@ -1154,7 +1216,15 @@ fn register(app: &App, slug: &str, d: Describe) {
             settings,
             description: p.description.chars().take(1000).collect(),
             title: if p.title.is_empty() { p.slug.clone() } else { p.title.clone() },
-            menu_title: if p.menu_title.is_empty() { if p.title.is_empty() { p.slug.clone() } else { p.title.clone() } } else { p.menu_title },
+            menu_title: if p.menu_title.is_empty() {
+                if p.title.is_empty() {
+                    p.slug.clone()
+                } else {
+                    p.title.clone()
+                }
+            } else {
+                p.menu_title
+            },
             capability: if p.capability.is_empty() { "manage_options".into() } else { p.capability },
             parent: p.parent.chars().filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '"' | '\'' | ' ')).take(120).collect(),
             top_level: p.top_level,
@@ -1179,7 +1249,12 @@ fn register(app: &App, slug: &str, d: Describe) {
             crate::logs::warning(&format!("plugin:{slug}"), &format!("public address “{path}” is already taken by {}; ignored", other.source));
             continue;
         }
-        reg.pages.push(crate::app::PluginPage { path, methods: if pg.methods.is_empty() { vec!["GET".into()] } else { pg.methods.iter().map(|m| m.to_uppercase()).collect() }, source: slug.into(), csrf: pg.csrf });
+        reg.pages.push(crate::app::PluginPage {
+            path,
+            methods: if pg.methods.is_empty() { vec!["GET".into()] } else { pg.methods.iter().map(|m| m.to_uppercase()).collect() },
+            source: slug.into(),
+            csrf: pg.csrf,
+        });
     }
     for mut w in d.dashboard_widgets.into_iter().take(20) {
         if w.id.is_empty() || w.id.len() > 60 || !w.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
@@ -1414,7 +1489,8 @@ fn post_meta_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) 
     match name {
         "get_post_meta" if key.is_empty() => {
             // Everything (for plugins allowed to read content), without the core's private keys.
-            let all: serde_json::Map<String, Value> = app.db.get_all_meta(crate::db::MetaType::Post, id).into_iter().filter(|(k, _)| !k.starts_with("_wp_") && !k.starts_with("_rp_")).map(|(k, v)| (k, json!(v))).collect();
+            let all: serde_json::Map<String, Value> =
+                app.db.get_all_meta(crate::db::MetaType::Post, id).into_iter().filter(|(k, _)| !k.starts_with("_wp_") && !k.starts_with("_rp_")).map(|(k, v)| (k, json!(v))).collect();
             json!({"value": all})
         }
         "get_post_meta" => json!({"value": app.db.get_meta(crate::db::MetaType::Post, id, key)}),
@@ -1554,8 +1630,31 @@ fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Va
 
 /// Capabilities that control the whole site: granting them needs the "site" permission too.
 const POWERFUL_CAPS: &[&str] = &[
-    "manage_options", "edit_users", "create_users", "delete_users", "promote_users", "remove_users", "list_users", "install_plugins", "activate_plugins", "edit_plugins", "delete_plugins", "update_plugins",
-    "install_themes", "switch_themes", "edit_themes", "delete_themes", "update_themes", "edit_theme_options", "update_core", "unfiltered_html", "unfiltered_upload", "import", "export", "edit_files", "manage_network",
+    "manage_options",
+    "edit_users",
+    "create_users",
+    "delete_users",
+    "promote_users",
+    "remove_users",
+    "list_users",
+    "install_plugins",
+    "activate_plugins",
+    "edit_plugins",
+    "delete_plugins",
+    "update_plugins",
+    "install_themes",
+    "switch_themes",
+    "edit_themes",
+    "delete_themes",
+    "update_themes",
+    "edit_theme_options",
+    "update_core",
+    "unfiltered_html",
+    "unfiltered_upload",
+    "import",
+    "export",
+    "edit_files",
+    "manage_network",
 ];
 
 /// Whether a role holds a site-wide capability (administrator, or one a plugin built like it).
@@ -1691,7 +1790,18 @@ fn other_meta_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value)
     let prefix = &app.db.prefix;
     let sensitive = |k: &str| {
         let l = k.to_ascii_lowercase();
-        l.starts_with(prefix.as_str()) || l.starts_with("wp_") || l.starts_with("rp_") || l.starts_with("_wp_") || l.starts_with("_rp_") || l.contains("capabilities") || l.contains("user_level") || l.contains("session_tokens") || l.contains("application_password") || l.contains("password") || l == "use_ssl" || l == "rich_editing"
+        l.starts_with(prefix.as_str())
+            || l.starts_with("wp_")
+            || l.starts_with("rp_")
+            || l.starts_with("_wp_")
+            || l.starts_with("_rp_")
+            || l.contains("capabilities")
+            || l.contains("user_level")
+            || l.contains("session_tokens")
+            || l.contains("application_password")
+            || l.contains("password")
+            || l == "use_ssl"
+            || l == "rich_editing"
     };
     if key.is_empty() && !write {
         // Everything readable (with the permission), minus the sensitive keys.
@@ -1815,7 +1925,15 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
                 return json!({"error": permissions::denied(slug, "content:read", "query drafts, private posts or content types that aren't public")});
             }
             let own_prefix = format!("_{}_", slug.replace('-', "_"));
-            let meta_keys: Vec<String> = op["meta_keys"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(String::from)).filter(|k| !k.starts_with('_') || k.starts_with(&own_prefix) || reader).filter(|k| !crate::fields::reserved_key(k) || reader).take(50).collect();
+            let meta_keys: Vec<String> = op["meta_keys"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|k| k.as_str().map(String::from))
+                .filter(|k| !k.starts_with('_') || k.starts_with(&own_prefix) || reader)
+                .filter(|k| !crate::fields::reserved_key(k) || reader)
+                .take(50)
+                .collect();
             let (posts, total) = app.query_posts(&q);
             let per = q.per_page.max(1);
             let list: Vec<Value> = if op["fields"] == "ids" {
@@ -1901,7 +2019,9 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             }
         }
         "cron_next" => json!({"value": crate::cron::next_scheduled(app, op["hook"].as_str().unwrap_or(""), &op.get("args").cloned().filter(|a| a.is_array()).unwrap_or(json!([])))}),
-        "cron_unschedule" => json!({"ok": crate::cron::unschedule(app, op["timestamp"].as_i64().unwrap_or(0), op["hook"].as_str().unwrap_or(""), &op.get("args").cloned().filter(|a| a.is_array()).unwrap_or(json!([])))}),
+        "cron_unschedule" => {
+            json!({"ok": crate::cron::unschedule(app, op["timestamp"].as_i64().unwrap_or(0), op["hook"].as_str().unwrap_or(""), &op.get("args").cloned().filter(|a| a.is_array()).unwrap_or(json!([])))})
+        }
         "cron_clear" => json!({"value": crate::cron::clear_hook(app, op["hook"].as_str().unwrap_or(""), &op.get("args").cloned().unwrap_or(Value::Null))}),
         "cron_schedules" => json!({"value": crate::cron::schedules(app)}),
         // Plugins write to the central log under their own name: level error, warning or info.
@@ -1918,7 +2038,9 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         n if n.starts_with("db_") => crate::dbtools::plugin_op(app, slug, op),
         "get_post_meta" | "update_post_meta" | "delete_post_meta" => post_meta_op(app, slug, &perms, op),
         "http" => http_op(app, slug, &perms, op),
-        "get_user_meta" | "update_user_meta" | "delete_user_meta" | "get_term_meta" | "update_term_meta" | "delete_term_meta" | "get_comment_meta" | "update_comment_meta" | "delete_comment_meta" => other_meta_op(app, slug, &perms, op),
+        "get_user_meta" | "update_user_meta" | "delete_user_meta" | "get_term_meta" | "update_term_meta" | "delete_term_meta" | "get_comment_meta" | "update_comment_meta" | "delete_comment_meta" => {
+            other_meta_op(app, slug, &perms, op)
+        }
         "set_cookie" => crate::visitor::set_cookie_op(slug, op),
         "add_role" | "remove_role" | "add_cap" | "remove_cap" | "get_role" | "get_roles" | "set_user_role" => roles_op(app, slug, &perms, op),
         "user_can" => {
@@ -2009,7 +2131,11 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             let prev = ctx();
             crate::app::set_ctx(crate::app::RequestCtx { user_id: uid, plugin: None, ..prev.clone() });
             let prev_fired = FIRED_BY.with(|f| f.replace(Some(slug.to_string())));
-            let out = if name == "apply_filters" { json!({"value": hooks::apply_filters_except(app, hook, op["value"].clone(), args, skip)}) } else { json!({"output": hooks::do_action_except(app, hook, args, skip)}) };
+            let out = if name == "apply_filters" {
+                json!({"value": hooks::apply_filters_except(app, hook, op["value"].clone(), args, skip)})
+            } else {
+                json!({"output": hooks::do_action_except(app, hook, args, skip)})
+            };
             FIRED_BY.with(|f| *f.borrow_mut() = prev_fired);
             crate::app::set_ctx(prev);
             out
@@ -2061,7 +2187,23 @@ const BUNDLED_PLUGINS: &[(&str, &str)] = bundle!(
 );
 
 /// SDKs plugin authors include (the PHP one is prepended to PHP plugins automatically).
-const BUNDLED_SDK: &[(&str, &str)] = bundle!("sdk/php/wp-plugin.php", "sdk/php/wp-admin/includes/upgrade.php", "sdk/php/wp-admin/includes/plugin.php", "sdk/php/wp-admin/includes/file.php", "sdk/php/wp-admin/includes/media.php", "sdk/php/wp-admin/includes/image.php", "sdk/php/wp-admin/includes/template.php", "sdk/php/wp-includes/pluggable.php", "sdk/php/wp-includes/class-wp-error.php", "sdk/js/wp-plugin.js", "sdk/python/wp_plugin.py", "sdk/rust/Cargo.toml", "sdk/rust/src/lib.rs", "sdk/PROTOCOL.md", "sdk/DESIGN.md",);
+const BUNDLED_SDK: &[(&str, &str)] = bundle!(
+    "sdk/php/wp-plugin.php",
+    "sdk/php/wp-admin/includes/upgrade.php",
+    "sdk/php/wp-admin/includes/plugin.php",
+    "sdk/php/wp-admin/includes/file.php",
+    "sdk/php/wp-admin/includes/media.php",
+    "sdk/php/wp-admin/includes/image.php",
+    "sdk/php/wp-admin/includes/template.php",
+    "sdk/php/wp-includes/pluggable.php",
+    "sdk/php/wp-includes/class-wp-error.php",
+    "sdk/js/wp-plugin.js",
+    "sdk/python/wp_plugin.py",
+    "sdk/rust/Cargo.toml",
+    "sdk/rust/src/lib.rs",
+    "sdk/PROTOCOL.md",
+    "sdk/DESIGN.md",
+);
 
 /// Whether `slug` is one of the example plugins shipped with the core.
 pub fn is_bundled_plugin(slug: &str) -> bool {
@@ -2266,7 +2408,8 @@ mod page_tests {
         });
         let agent = crate::util::http_agent(5);
         let url = format!("http://127.0.0.1:{port}/");
-        let mut r = super::plugin_request(&agent, "POST", &url, "p", &json!({"headers": {"user-agent": "mine", "Content-Type": "text/plain", "X-A": 1, "Host": "evil"}, "body": {"a": 1}}), false).unwrap();
+        let mut r =
+            super::plugin_request(&agent, "POST", &url, "p", &json!({"headers": {"user-agent": "mine", "Content-Type": "text/plain", "X-A": 1, "Host": "evil"}, "body": {"a": 1}}), false).unwrap();
         assert_eq!(r.body_mut().read_to_string().unwrap(), "true");
         let r = super::plugin_request(&agent, "HEAD", &url, "p", &json!({"body": "x"}), false).unwrap();
         assert_eq!(r.status(), 200);
@@ -2316,7 +2459,19 @@ mod page_tests {
         crate::testsite::database(&mut cfg);
         let app = crate::app::App::new(cfg).unwrap();
         let app: &crate::app::App = &app;
-        crate::install::install(app, &crate::install::InstallInput { url: "http://localhost".into(), title: "T".into(), admin_user: "admin".into(), admin_password: crate::util::random_token(16), admin_email: "a@example.com".into(), public: true, sample_content: true }).unwrap();
+        crate::install::install(
+            app,
+            &crate::install::InstallInput {
+                url: "http://localhost".into(),
+                title: "T".into(),
+                admin_user: "admin".into(),
+                admin_password: crate::util::random_token(16),
+                admin_email: "a@example.com".into(),
+                public: true,
+                sample_content: true,
+            },
+        )
+        .unwrap();
         let none: Option<Vec<String>> = Some(vec![]);
         app.set_post_meta(1, "_order_key", "wc_order_secret");
         // Declaring a key someone else uses doesn't make it the plugin's own.

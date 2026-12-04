@@ -124,7 +124,8 @@ pub fn screen(s: &Screen) -> Resp {
     let source_opts: String = sources.iter().map(|x| format!("<option value=\"{0}\"{1}>{0}</option>", esc_attr(x), if *x == source { " selected" } else { "" })).collect();
     let problems = all_today.iter().filter(|e| e.level != "INFO").count();
     let ask_all = if problems > 0 {
-        let sample: Vec<String> = all_today.iter().filter(|e| e.level == "ERROR").take(20).map(|e| format!("{} {} {} | {}", e.time, e.level, e.source, e.message.chars().take(400).collect::<String>())).collect();
+        let sample: Vec<String> =
+            all_today.iter().filter(|e| e.level == "ERROR").take(20).map(|e| format!("{} {} {} | {}", e.time, e.level, e.source, e.message.chars().take(400).collect::<String>())).collect();
         let prompt = format!("The site log for {day} has {problems} problem(s). The latest errors:\n\n{}\n\nUse read_logs to look at them, find the causes and fix what you can (propose changes as usual); tell me about anything you can't fix.", sample.join("\n"));
         format!(" <a class=\"button button-primary\" href=\"{}\">Ask an agent to fix these</a>", esc_attr(&ask(&prompt)))
     } else {

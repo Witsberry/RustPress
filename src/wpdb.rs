@@ -28,23 +28,84 @@ use std::ops::ControlFlow;
 
 /// Content tables plugins may read, with the columns `*` stands for.
 const CORE_TABLES: &[(&str, &[&str])] = &[
-    ("posts", &["ID", "post_author", "post_date", "post_date_gmt", "post_content", "post_title", "post_excerpt", "post_status", "comment_status", "ping_status", "post_name", "post_modified", "post_modified_gmt", "post_parent", "guid", "menu_order", "post_type", "post_mime_type", "comment_count"]),
+    (
+        "posts",
+        &[
+            "ID",
+            "post_author",
+            "post_date",
+            "post_date_gmt",
+            "post_content",
+            "post_title",
+            "post_excerpt",
+            "post_status",
+            "comment_status",
+            "ping_status",
+            "post_name",
+            "post_modified",
+            "post_modified_gmt",
+            "post_parent",
+            "guid",
+            "menu_order",
+            "post_type",
+            "post_mime_type",
+            "comment_count",
+        ],
+    ),
     ("postmeta", &["meta_id", "post_id", "meta_key", "meta_value"]),
     ("terms", &["term_id", "name", "slug", "term_group"]),
     ("term_taxonomy", &["term_taxonomy_id", "term_id", "taxonomy", "description", "parent", "count"]),
     ("term_relationships", &["object_id", "term_taxonomy_id", "term_order"]),
     ("termmeta", &["meta_id", "term_id", "meta_key", "meta_value"]),
-    ("comments", &["comment_ID", "comment_post_ID", "comment_author", "comment_author_url", "comment_date", "comment_date_gmt", "comment_content", "comment_karma", "comment_approved", "comment_type", "comment_parent", "user_id"]),
+    (
+        "comments",
+        &[
+            "comment_ID",
+            "comment_post_ID",
+            "comment_author",
+            "comment_author_url",
+            "comment_date",
+            "comment_date_gmt",
+            "comment_content",
+            "comment_karma",
+            "comment_approved",
+            "comment_type",
+            "comment_parent",
+            "user_id",
+        ],
+    ),
     ("commentmeta", &["meta_id", "comment_id", "meta_key", "meta_value"]),
 ];
 
 /// The content tables' numeric columns.
-const CORE_NUMERIC: &[&str] = &["ID", "post_author", "post_parent", "menu_order", "comment_count", "meta_id", "post_id", "term_id", "term_group", "term_taxonomy_id", "parent", "count", "object_id", "term_order", "comment_ID", "comment_post_ID", "comment_karma", "comment_parent", "user_id", "comment_id"];
+const CORE_NUMERIC: &[&str] = &[
+    "ID",
+    "post_author",
+    "post_parent",
+    "menu_order",
+    "comment_count",
+    "meta_id",
+    "post_id",
+    "term_id",
+    "term_group",
+    "term_taxonomy_id",
+    "parent",
+    "count",
+    "object_id",
+    "term_order",
+    "comment_ID",
+    "comment_post_ID",
+    "comment_karma",
+    "comment_parent",
+    "user_id",
+    "comment_id",
+];
 
 /// Columns no plugin reads through SQL.
 pub const SECRET_COLUMNS: &[&str] = &["post_password", "comment_author_email", "comment_author_ip", "comment_agent", "user_pass", "user_activation_key", "user_email", "option_value"];
 
-const FUNCTIONS: &[&str] = &["count", "sum", "avg", "min", "max", "lower", "upper", "coalesce", "ifnull", "abs", "round", "length", "char_length", "concat", "now", "curdate", "current_date", "current_timestamp"];
+const FUNCTIONS: &[&str] =
+    &["count", "sum", "avg", "min", "max", "lower", "upper", "coalesce", "ifnull", "abs", "round", "length", "char_length", "concat", "now", "curdate", "current_date", "current_timestamp"];
 
 #[derive(Clone)]
 enum Owner {
@@ -205,7 +266,19 @@ fn using_or_natural(joins: &[ast::Join]) -> bool {
     use ast::{JoinConstraint as C, JoinOperator as O};
     joins.iter().any(|j| {
         let c = match &j.join_operator {
-            O::Join(c) | O::Inner(c) | O::Left(c) | O::LeftOuter(c) | O::Right(c) | O::RightOuter(c) | O::FullOuter(c) | O::Semi(c) | O::LeftSemi(c) | O::RightSemi(c) | O::Anti(c) | O::LeftAnti(c) | O::RightAnti(c) => Some(c),
+            O::Join(c)
+            | O::Inner(c)
+            | O::Left(c)
+            | O::LeftOuter(c)
+            | O::Right(c)
+            | O::RightOuter(c)
+            | O::FullOuter(c)
+            | O::Semi(c)
+            | O::LeftSemi(c)
+            | O::RightSemi(c)
+            | O::Anti(c)
+            | O::LeftAnti(c)
+            | O::RightAnti(c) => Some(c),
             _ => None,
         };
         matches!(c, Some(C::Using(_) | C::Natural)) || {
@@ -218,7 +291,15 @@ fn using_or_natural(joins: &[ast::Join]) -> bool {
 fn body_ok(b: &SetExpr) -> bool {
     match b {
         SetExpr::Select(s) => {
-            s.into.is_none() && s.lateral_views.is_empty() && s.named_window.is_empty() && s.qualify.is_none() && s.connect_by.is_none() && s.prewhere.is_none() && s.cluster_by.is_empty() && s.distribute_by.is_empty() && s.sort_by.is_empty()
+            s.into.is_none()
+                && s.lateral_views.is_empty()
+                && s.named_window.is_empty()
+                && s.qualify.is_none()
+                && s.connect_by.is_none()
+                && s.prewhere.is_none()
+                && s.cluster_by.is_empty()
+                && s.distribute_by.is_empty()
+                && s.sort_by.is_empty()
                 && s.projection.iter().all(|p| matches!(p, SelectItem::UnnamedExpr(_) | SelectItem::ExprWithAlias { .. } | SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(..)))
         }
         SetExpr::SetOperation { left, right, .. } => body_ok(left) && body_ok(right),
@@ -292,15 +373,35 @@ impl ast::Visitor for Guard {
             // Names only: no @variables or @@system variables.
             Expr::Identifier(i) => !i.value.contains('@') && !i.value.is_empty(),
             Expr::CompoundIdentifier(parts) => parts.iter().all(|i| !i.value.contains('@') && !i.value.is_empty()),
-            Expr::Value(_) | Expr::Nested(_) | Expr::IsNull(_) | Expr::IsNotNull(_) | Expr::IsTrue(_) | Expr::IsFalse(_) | Expr::IsNotTrue(_) | Expr::IsNotFalse(_) | Expr::InList { .. } | Expr::InSubquery { .. } | Expr::Between { .. } | Expr::Case { .. } | Expr::Exists { .. } | Expr::Subquery(_) => true,
+            Expr::Value(_)
+            | Expr::Nested(_)
+            | Expr::IsNull(_)
+            | Expr::IsNotNull(_)
+            | Expr::IsTrue(_)
+            | Expr::IsFalse(_)
+            | Expr::IsNotTrue(_)
+            | Expr::IsNotFalse(_)
+            | Expr::InList { .. }
+            | Expr::InSubquery { .. }
+            | Expr::Between { .. }
+            | Expr::Case { .. }
+            | Expr::Exists { .. }
+            | Expr::Subquery(_) => true,
             Expr::Like { any: false, .. } => true,
             Expr::UnaryOp { op, .. } => matches!(op, ast::UnaryOperator::Not | ast::UnaryOperator::Minus | ast::UnaryOperator::Plus),
             Expr::BinaryOp { op, .. } => matches!(op, B::Plus | B::Minus | B::Multiply | B::Divide | B::Modulo | B::Gt | B::Lt | B::GtEq | B::LtEq | B::Eq | B::NotEq | B::And | B::Or),
             Expr::Function(f) => {
-                f.over.is_none() && f.filter.is_none() && f.within_group.is_empty() && f.null_treatment.is_none() && matches!(f.parameters, ast::FunctionArguments::None)
+                f.over.is_none()
+                    && f.filter.is_none()
+                    && f.within_group.is_empty()
+                    && f.null_treatment.is_none()
+                    && matches!(f.parameters, ast::FunctionArguments::None)
                     && match &f.args {
                         ast::FunctionArguments::None => true,
-                        ast::FunctionArguments::List(l) => l.clauses.is_empty() && l.args.iter().all(|a| matches!(a, ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(_)) | ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Wildcard))),
+                        ast::FunctionArguments::List(l) => {
+                            l.clauses.is_empty()
+                                && l.args.iter().all(|a| matches!(a, ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Expr(_)) | ast::FunctionArg::Unnamed(ast::FunctionArgExpr::Wildcard)))
+                        }
                         ast::FunctionArguments::Subquery(_) => false,
                     }
             }
@@ -332,7 +433,9 @@ fn run_dml(app: &App, slug: &str, perms: &Option<Vec<String>>, mut stmt: Stateme
     match &stmt {
         Statement::Update { from: Some(_), .. } => return err("UPDATE … FROM isn't allowed in plugin SQL."),
         Statement::Delete(d) if d.using.is_some() || d.tables.len() > 0 => return err("Multi-table DELETE isn't allowed in plugin SQL."),
-        Statement::Insert(i) if i.table_alias.is_some() || i.returning.is_some() || i.partitioned.is_some() || !i.after_columns.is_empty() => return err("That INSERT form isn't allowed in plugin SQL."),
+        Statement::Insert(i) if i.table_alias.is_some() || i.returning.is_some() || i.partitioned.is_some() || !i.after_columns.is_empty() => {
+            return err("That INSERT form isn't allowed in plugin SQL.")
+        }
         _ => {}
     }
     let read_only = matches!(stmt, Statement::Query(_));
@@ -374,7 +477,11 @@ fn run_dml(app: &App, slug: &str, perms: &Option<Vec<String>>, mut stmt: Stateme
             Expr::Function(f) => {
                 let fname = f.name.to_string().to_ascii_lowercase();
                 if !FUNCTIONS.contains(&fname.as_str()) {
-                    problem = Some(format!("The function {}() isn't available; use one of {} (they work on every database).", f.name, FUNCTIONS.iter().take(13).map(|x| x.to_uppercase()).collect::<Vec<_>>().join(", ")));
+                    problem = Some(format!(
+                        "The function {}() isn't available; use one of {} (they work on every database).",
+                        f.name,
+                        FUNCTIONS.iter().take(13).map(|x| x.to_uppercase()).collect::<Vec<_>>().join(", ")
+                    ));
                     return ControlFlow::Break(());
                 }
                 match fname.as_str() {
@@ -548,7 +655,9 @@ fn coerce_numbers(stmt: &mut Statement, numeric: &[String]) {
     }
     let _ = ast::visit_expressions_mut(stmt, |e: &mut Expr| {
         match e {
-            Expr::BinaryOp { left, op, right } if matches!(op, ast::BinaryOperator::Eq | ast::BinaryOperator::NotEq | ast::BinaryOperator::Lt | ast::BinaryOperator::LtEq | ast::BinaryOperator::Gt | ast::BinaryOperator::GtEq) => {
+            Expr::BinaryOp { left, op, right }
+                if matches!(op, ast::BinaryOperator::Eq | ast::BinaryOperator::NotEq | ast::BinaryOperator::Lt | ast::BinaryOperator::LtEq | ast::BinaryOperator::Gt | ast::BinaryOperator::GtEq) =>
+            {
                 if is_num(left) {
                     to_number(right);
                 } else if is_num(right) {
@@ -571,14 +680,38 @@ fn coerce_numbers(stmt: &mut Statement, numeric: &[String]) {
 fn requote(i: &mut Ident, d: &Dialect) {
     let v = i.value.clone();
     let plain = v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !v.chars().next().is_some_and(|c| c.is_ascii_digit());
-    const RESERVED: &[&str] = &["order", "group", "key", "index", "select", "from", "where", "user", "status", "type", "date", "time", "count", "value", "values", "table", "limit", "desc", "asc", "default", "check", "column", "references", "primary", "unique", "end", "case"];
+    const RESERVED: &[&str] = &[
+        "order",
+        "group",
+        "key",
+        "index",
+        "select",
+        "from",
+        "where",
+        "user",
+        "status",
+        "type",
+        "date",
+        "time",
+        "count",
+        "value",
+        "values",
+        "table",
+        "limit",
+        "desc",
+        "asc",
+        "default",
+        "check",
+        "column",
+        "references",
+        "primary",
+        "unique",
+        "end",
+        "case",
+    ];
     // Mixed-case names (ID, comment_ID) are left unquoted: the core created them unquoted, so every
     // database folds them the same way it does for the core's own queries.
-    i.quote_style = if plain && !RESERVED.contains(&v.to_ascii_lowercase().as_str()) {
-        None
-    } else {
-        Some(if *d == Dialect::Mysql { '`' } else { '"' })
-    };
+    i.quote_style = if plain && !RESERVED.contains(&v.to_ascii_lowercase().as_str()) { None } else { Some(if *d == Dialect::Mysql { '`' } else { '"' }) };
 }
 
 /// `*` and `t.*` → the readable columns, so secret ones never come back and names are known.

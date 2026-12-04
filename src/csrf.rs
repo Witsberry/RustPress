@@ -110,7 +110,8 @@ pub fn check_req(app: &App, req: &crate::http::Req) -> bool {
 pub fn rejected(app: &App, wants_json: bool) -> Resp {
     crate::logs::warning("csrf", "Refused a request from another site (no same-origin header and no valid CSRF token).");
     if wants_json {
-        return Resp::json(419, &json!({"code": "rp_csrf", "message": "This request came from another site, or the page is too old. Reload the page and try again.", "data": {"status": 419}})).header("Cache-Control", "no-store");
+        return Resp::json(419, &json!({"code": "rp_csrf", "message": "This request came from another site, or the page is too old. Reload the page and try again.", "data": {"status": 419}}))
+            .header("Cache-Control", "no-store");
     }
     crate::login::die(app, "Page Expired", "<p>This form was sent from another site, or the page was open too long. Go back, reload the page and try again.</p>", 419)
 }
@@ -124,7 +125,11 @@ pub fn issue(app: &App, req: &crate::http::Req) -> Resp {
     let mut r = Resp::json(200, &json!({"token": token, "header": "X-CSRF-Token", "field": FIELD})).header("Cache-Control", "no-store, private");
     if existing.is_none() {
         let secure = req.header("x-forwarded-proto") == "https" || app.home_url("/").starts_with("https://");
-        r = if secure { r.header("Set-Cookie", &format!("{COOKIE_HOST}={token}; Path=/; HttpOnly; SameSite=Strict; Secure")) } else { r.header("Set-Cookie", &format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict")) };
+        r = if secure {
+            r.header("Set-Cookie", &format!("{COOKIE_HOST}={token}; Path=/; HttpOnly; SameSite=Strict; Secure"))
+        } else {
+            r.header("Set-Cookie", &format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict"))
+        };
     }
     r
 }

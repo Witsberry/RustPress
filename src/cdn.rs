@@ -124,7 +124,10 @@ mod tests {
     fn purge_errors_carry_cloudflares_message() {
         let (p, _) = crate::util::test_server("127.0.0.1", |n, _| match n {
             0 => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into(),
-            1 => { let b = r#"{"errors":[{"message":"Authentication error"}]}"#; format!("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()) }
+            1 => {
+                let b = r#"{"errors":[{"message":"Authentication error"}]}"#;
+                format!("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+            }
             _ => "HTTP/1.1 500 Oops\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope".into(),
         });
         let send = || crate::util::http_agent(5).post(&format!("http://127.0.0.1:{p}/")).config().http_status_as_error(false).build().send_json(serde_json::json!({"purge_everything": true}));

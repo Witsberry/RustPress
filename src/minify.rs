@@ -157,7 +157,8 @@ pub fn html_response(app: &crate::app::App, mut r: crate::http::Resp) -> crate::
 
 /// Minified CSS for a stylesheet file, cached until the file changes (`.min.css` files as they are).
 pub fn css_file(path: &std::path::Path, data: Vec<u8>) -> Vec<u8> {
-    static CACHE: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, (std::time::SystemTime, u64, std::sync::Arc<Vec<u8>>)>>> = std::sync::LazyLock::new(Default::default);
+    static CACHE: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, (std::time::SystemTime, u64, std::sync::Arc<Vec<u8>>)>>> =
+        std::sync::LazyLock::new(Default::default);
     if path.to_string_lossy().ends_with(".min.css") {
         return data;
     }

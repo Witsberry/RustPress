@@ -66,28 +66,63 @@ fn rules() -> Vec<(&'static [&'static str], &'static str, &'static str, &'static
         (&["js", "mjs"], r"\.innerHTML\s*=|\.outerHTML\s*=|document\.write\s*\(|insertAdjacentHTML\s*\(", "medium", "Writes raw HTML in the browser (XSS risk); use textContent or escape values."),
         (&["js", "mjs"], r"child_process|\b(execSync|execFile|execFileSync|spawnSync|fork)\s*\(|\bspawn\s*\(", "high", "Runs processes; plugins must not."),
         // Common ways around the rules above (not a security boundary: the sandboxed runtimes are).
-        (&["php"], r"\b(pcntl_exec|pcntl_fork|create_function)\s*\(|\$\w+\s*=\s*['\x22](sys|ex|shell|pass|proc|pop)['\x22]\s*\.|\$\w+\s*\(\s*\$_(GET|POST|REQUEST)|\b(ffi|FFI)::|(?:^|[^\w$>:])(dl|putenv)\s*\(", "high", "Calls functions by name or loads native code (a way around review); call functions directly."),
-        (&["php", "js", "mjs", "py"], r"rp-config\.toml|wp-config\.php|/etc/passwd|\.\./\.\./|RP_DATABASE_URL|process\.env\b|getenv\s*\(|os\.environ", "high", "Reads the server's configuration, environment or files outside the plugin; plugins must use their own options and files."),
+        (
+            &["php"],
+            r"\b(pcntl_exec|pcntl_fork|create_function)\s*\(|\$\w+\s*=\s*['\x22](sys|ex|shell|pass|proc|pop)['\x22]\s*\.|\$\w+\s*\(\s*\$_(GET|POST|REQUEST)|\b(ffi|FFI)::|(?:^|[^\w$>:])(dl|putenv)\s*\(",
+            "high",
+            "Calls functions by name or loads native code (a way around review); call functions directly.",
+        ),
+        (
+            &["php", "js", "mjs", "py"],
+            r"rp-config\.toml|wp-config\.php|/etc/passwd|\.\./\.\./|RP_DATABASE_URL|process\.env\b|getenv\s*\(|os\.environ",
+            "high",
+            "Reads the server's configuration, environment or files outside the plugin; plugins must use their own options and files.",
+        ),
         (&["py"], r"__import__\s*\(|importlib\.import_module\s*\(", "high", "Imports modules by name (a way around review); import them directly."),
         (&["py"], r"\beval\s*\(|\bexec\s*\(", "high", "Runs strings as code; remove it."),
         (&["py"], r"os\.system\s*\(|shell\s*=\s*True|subprocess\.", "high", "Runs shell commands; plugins must not."),
         (&["py"], r"pickle\.loads?\s*\(|yaml\.load\s*\((?![^)]*SafeLoader)", "high", "Unsafe deserialization."),
-        (&["html"], r"\{\{\s*(search_query|c\.author|c\.author_url|archive\.title|comments\.(?:reply_to|user_name))\s*\|\s*safe", "high", "Prints visitor-controlled text unescaped (XSS); drop |safe for this value."),
+        (
+            &["html"],
+            r"\{\{\s*(search_query|c\.author|c\.author_url|archive\.title|comments\.(?:reply_to|user_name))\s*\|\s*safe",
+            "high",
+            "Prints visitor-controlled text unescaped (XSS); drop |safe for this value.",
+        ),
         // OWASP A01/A10: open redirects and server-side request forgery.
-        (&["php"], r#"(?i)(header\s*\(\s*['"]location:[^;]*\$_(GET|POST|REQUEST)|wp_redirect\s*\(\s*\$_(GET|POST|REQUEST))"#, "high", "Redirects to an address from the request (open redirect); allow-list the targets or use wp_safe_redirect."),
-        (&["php"], r"(?i)(curl_init|file_get_contents|fopen|wp_remote_(get|post|request)|fsockopen)\s*\([^;]*\$_(GET|POST|REQUEST|COOKIE)", "high", "Fetches an address taken from the request (SSRF): visitors could reach internal services. Allow-list hosts and schemes."),
+        (
+            &["php"],
+            r#"(?i)(header\s*\(\s*['"]location:[^;]*\$_(GET|POST|REQUEST)|wp_redirect\s*\(\s*\$_(GET|POST|REQUEST))"#,
+            "high",
+            "Redirects to an address from the request (open redirect); allow-list the targets or use wp_safe_redirect.",
+        ),
+        (
+            &["php"],
+            r"(?i)(curl_init|file_get_contents|fopen|wp_remote_(get|post|request)|fsockopen)\s*\([^;]*\$_(GET|POST|REQUEST|COOKIE)",
+            "high",
+            "Fetches an address taken from the request (SSRF): visitors could reach internal services. Allow-list hosts and schemes.",
+        ),
         (&["js", "mjs"], r"fetch\s*\(\s*(req|request)\.(params|body|query)", "high", "Fetches an address taken from the request (SSRF); allow-list hosts and schemes."),
         (&["py"], r"(requests\.(get|post)|urlopen)\s*\([^)]*(request\.|args\[|form\[)", "high", "Fetches an address taken from the request (SSRF); allow-list hosts and schemes."),
         (&["py"], r"open\s*\([^)]*(request\.|args\[|form\[)", "high", "Opens a file path from the request (path traversal)."),
         // OWASP A02: weak randomness and hashing for secrets.
-        (&["php"], r"(?i)(token|nonce|secret|key|password|salt)[^;]*=\s*[^;]*\b(rand|mt_rand|uniqid|md5\s*\(\s*time|lcg_value)\s*\(", "medium", "Weak randomness for a secret; use random_bytes()/bin2hex() or wp_generate_password()."),
+        (
+            &["php"],
+            r"(?i)(token|nonce|secret|key|password|salt)[^;]*=\s*[^;]*\b(rand|mt_rand|uniqid|md5\s*\(\s*time|lcg_value)\s*\(",
+            "medium",
+            "Weak randomness for a secret; use random_bytes()/bin2hex() or wp_generate_password().",
+        ),
         (&["js", "mjs"], r"(?i)(token|nonce|secret|key|password|salt)[^;\n]*Math\.random\s*\(", "medium", "Math.random() is predictable; don't use it for tokens or secrets."),
         // OWASP A03/A08: XML entity expansion, dynamic code paths.
         (&["php"], r"LIBXML_NOENT|LIBXML_DTDLOAD", "high", "Loads XML with external entities enabled (XXE); drop LIBXML_NOENT/LIBXML_DTDLOAD."),
         (&["php"], r"\b(call_user_func(_array)?|\$\w+\s*\()\s*\(?\s*\$_(GET|POST|REQUEST)", "high", "Calls a function named by the request (remote code execution)."),
         (&["php"], r"preg_replace\s*\([^,]*/e['\x22]", "high", "preg_replace with /e runs code; use preg_replace_callback."),
         // OWASP A05: over-broad CORS.
-        (&["php", "js", "mjs", "py"], r"(?i)access-control-allow-origin['\x22]?\s*[:,]\s*['\x22]\*", "medium", "Allows every site to read these responses (CORS *); limit it to the origins that need it, and never with credentials."),
+        (
+            &["php", "js", "mjs", "py"],
+            r"(?i)access-control-allow-origin['\x22]?\s*[:,]\s*['\x22]\*",
+            "medium",
+            "Allows every site to read these responses (CORS *); limit it to the origins that need it, and never with credentials.",
+        ),
     ]
 }
 
@@ -115,7 +150,11 @@ fn leaks(rel: &str, ext: &str, text: &str, kind: &str) -> Vec<Finding> {
     match ext {
         "js" | "mjs" | "cjs" => {
             if text.contains("setInterval(") && !text.contains("clearInterval(") {
-                push("medium", line_of("setInterval("), "setInterval is never cleared. Keep the id and clearInterval it when the work or the page part goes away (one interval per service, never one per request).".into());
+                push(
+                    "medium",
+                    line_of("setInterval("),
+                    "setInterval is never cleared. Keep the id and clearInterval it when the work or the page part goes away (one interval per service, never one per request).".into(),
+                );
             }
             for obs in ["IntersectionObserver", "MutationObserver", "ResizeObserver", "PerformanceObserver"] {
                 if text.contains(&format!("new {obs}")) && !text.contains(".disconnect(") {
@@ -135,7 +174,11 @@ fn leaks(rel: &str, ext: &str, text: &str, kind: &str) -> Vec<Finding> {
                 let reset = Regex::new(&format!(r"\b{n}\s*=[^=>]")).unwrap().find_iter(text).count() > 1;
                 let shrinks = trimmed || reset;
                 if grows && !shrinks {
-                    push(grow_sev, i + 1, format!("`{}` is a module-level collection that only grows. Bound it (a maximum size with eviction, e.g. drop the oldest entry) or keep the data in request scope.", &c[1]));
+                    push(
+                        grow_sev,
+                        i + 1,
+                        format!("`{}` is a module-level collection that only grows. Bound it (a maximum size with eviction, e.g. drop the oldest entry) or keep the data in request scope.", &c[1]),
+                    );
                 }
             }
         }
@@ -144,9 +187,14 @@ fn leaks(rel: &str, ext: &str, text: &str, kind: &str) -> Vec<Finding> {
             for c in decl.captures_iter(text) {
                 let n = &c[1];
                 let grows = Regex::new(&format!(r"\${n}\s*\[[^\]]*\]\s*=[^=>]")).unwrap().is_match(text);
-                let bounded = text.contains(&format!("count(${n})")) || text.contains(&format!("array_shift(${n})")) || text.contains(&format!("unset(${n}")) || text.contains(&format!("array_slice(${n}"));
+                let bounded =
+                    text.contains(&format!("count(${n})")) || text.contains(&format!("array_shift(${n})")) || text.contains(&format!("unset(${n}")) || text.contains(&format!("array_slice(${n}"));
                 if grows && !bounded {
-                    push(grow_sev, line_of(&format!("${n}")), format!("static `${n}` keeps growing. PHP plugins stay loaded between requests, so cap it (`if (count(${n}) > 500) array_shift(${n});`) or don't keep it static."));
+                    push(
+                        grow_sev,
+                        line_of(&format!("${n}")),
+                        format!("static `${n}` keeps growing. PHP plugins stay loaded between requests, so cap it (`if (count(${n}) > 500) array_shift(${n});`) or don't keep it static."),
+                    );
                 }
             }
             if Regex::new(r#"\$GLOBALS\s*\[\s*['"]\w+['"]\s*\]\s*\[\s*\]\s*="#).unwrap().is_match(text) {
@@ -201,7 +249,12 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             findings.push(Finding { severity: "high", file: rel.clone(), line: i + 1, message: "Invisible or direction-changing characters (U+200B–200F, U+202A–202E, U+2066–2069, U+FEFF): code can read differently than it runs. Remove them; write text that needs them as escapes.".into() });
         }
         if lines > 400 && ["php", "js", "py", "html", "css", "rs"].contains(&ext.as_str()) {
-            findings.push(Finding { severity: "low", file: rel.clone(), line: 0, message: format!("{lines} lines: split it into smaller, focused files (one concern each: `require('./lib/orders.js')`, includes, parts), and list them in AGENTS.md.") });
+            findings.push(Finding {
+                severity: "low",
+                file: rel.clone(),
+                line: 0,
+                message: format!("{lines} lines: split it into smaller, focused files (one concern each: `require('./lib/orders.js')`, includes, parts), and list them in AGENTS.md."),
+            });
         }
         // Syntax.
         let syntax = match ext.as_str() {
@@ -245,7 +298,8 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
         }
         // A filter on every link the site builds: a plugin call per link, per page.
         if ["js", "mjs", "php", "py"].contains(&ext.as_str()) {
-            static LINK_FILTER: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"(addFilter|add_filter)\s*\(\s*['"](post_type_link|term_link|post_link|page_link)['"]"#).unwrap());
+            static LINK_FILTER: std::sync::LazyLock<Regex> =
+                std::sync::LazyLock::new(|| Regex::new(r#"(addFilter|add_filter)\s*\(\s*['"](post_type_link|term_link|post_link|page_link)['"]"#).unwrap());
             if let Some(m) = LINK_FILTER.captures(&text) {
                 let line = text[..m.get(0).map(|x| x.start()).unwrap_or(0)].lines().count().max(1);
                 findings.push(Finding { severity: "medium", file: rel.clone(), line, message: format!("A `{}` filter runs for every link the site builds (100+ plugin calls on a shop page). To move addresses, use `rewrite: {{slug}}` on the type or taxonomy, or rp.addLinkRewrite(from, to): no call per link.", &m[2]) });
@@ -255,14 +309,24 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
         let route_calls = text.matches("register_rest_route(").count() + text.matches("registerRestRoute(").count();
         let checks = text.matches("permission_callback").count();
         if route_calls > checks {
-            findings.push(Finding { severity: "high", file: rel.clone(), line: text.lines().position(|l| l.contains("register_rest_route(") || l.contains("registerRestRoute(")).map(|i| i + 1).unwrap_or(0), message: "A REST route has no permission_callback. Add one that checks a capability (or returns true deliberately for public, read-only data).".into() });
+            findings.push(Finding {
+                severity: "high",
+                file: rel.clone(),
+                line: text.lines().position(|l| l.contains("register_rest_route(") || l.contains("registerRestRoute(")).map(|i| i + 1).unwrap_or(0),
+                message: "A REST route has no permission_callback. Add one that checks a capability (or returns true deliberately for public, read-only data).".into(),
+            });
         }
         if ext == "php" && kind == "plugin" && text.contains("Plugin Name:") && !text.contains("Permissions:") {
             findings.push(Finding { severity: "medium", file: rel.clone(), line: 0, message: "No Permissions header: the plugin gets full access. Declare only what it needs.".into() });
         }
     }
     if !dir.join("AGENTS.md").is_file() {
-        findings.push(Finding { severity: "medium", file: "AGENTS.md".into(), line: 0, message: "Missing. Document the project for future agents and developers (see rustpress_docs topic “docs”).".into() });
+        findings.push(Finding {
+            severity: "medium",
+            file: "AGENTS.md".into(),
+            line: 0,
+            message: "Missing. Document the project for future agents and developers (see rustpress_docs topic “docs”).".into(),
+        });
     }
     if kind == "theme" && crate::tailwind::input(dir).is_some() {
         if let Some(app) = crate::ai::app_ref() {
@@ -278,7 +342,9 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             ["add_filter(", "add_action(", "addFilter(", "addAction("].iter().any(|h| t.contains(h))
         });
         let manifest_scope = std::fs::read_to_string(dir.join("plugin.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_some_and(|m| m.get("scope").is_some());
-        let header_scope = files.iter().any(|(rel, _)| rel.ends_with(".php") && std::fs::read_to_string(dir.join(rel)).is_ok_and(|t| crate::util::header_field(&t[..t.floor_char_boundary(8192)], "Load On").is_some()));
+        let header_scope = files
+            .iter()
+            .any(|(rel, _)| rel.ends_with(".php") && std::fs::read_to_string(dir.join(rel)).is_ok_and(|t| crate::util::header_field(&t[..t.floor_char_boundary(8192)], "Load On").is_some()));
         if hooks_used && !manifest_scope && !header_scope {
             findings.push(Finding { severity: "low", file: "plugin.json".into(), line: 0, message: "The plugin's filters and actions run on every request. Declare where it is needed (\"scope\" in plugin.json, or Load On / Load On Paths headers in PHP) so other pages don't pay for it; use an empty scope only if it really applies everywhere.".into() });
         }
@@ -303,7 +369,9 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
         // Declared permissions without "admin": scripts and admin/login output are left out.
         let m: serde_json::Value = std::fs::read_to_string(dir.join("plugin.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         if let Some(perms) = m["permissions"].as_array() {
-            let admin_ui = ["admin_enqueue_scripts", "admin_head", "admin_footer", "admin_notices", "login_enqueue_scripts", "login_head", "enqueue_block_editor_assets", "\"admin\"", "'admin'"].iter().any(|s| all.contains(s))
+            let admin_ui = ["admin_enqueue_scripts", "admin_head", "admin_footer", "admin_notices", "login_enqueue_scripts", "login_head", "enqueue_block_editor_assets", "\"admin\"", "'admin'"]
+                .iter()
+                .any(|s| all.contains(s))
                 || (["addMenuPage(", "addSubmenuPage(", "add_menu_page(", "add_submenu_page(", ".admin_page("].iter().any(|s| all.contains(s)) && all.contains("<script"));
             if admin_ui && !perms.iter().any(|p| p == "admin") {
                 findings.push(Finding { severity: "high", file: "plugin.json".into(), line: 0, message: "The plugin adds scripts or output to admin, login or editor screens, but `permissions` doesn't list \"admin\": RustPress leaves that out (scripts and event handlers are removed from its admin pages). Add \"admin\" if the screens need scripts; the owner sees it at approval.".into() });
@@ -336,7 +404,12 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             Err(e) => findings.push(Finding { severity: "error", file: entry.clone(), line: 0, message: e }),
             Ok(reach) => {
                 for (p, from, line) in reach.missing {
-                    findings.push(Finding { severity: "error", file: from, line, message: format!("require('{p}'): no such file in the plugin (paths are relative to this file; .js, .json and folder/index.js are found).") });
+                    findings.push(Finding {
+                        severity: "error",
+                        file: from,
+                        line,
+                        message: format!("require('{p}'): no such file in the plugin (paths are relative to this file; .js, .json and folder/index.js are found)."),
+                    });
                 }
                 let req = Regex::new(r#"require\(\s*['"]([^'"]+)['"]\s*\)"#).unwrap();
                 for (rel, text) in reach.files.iter().filter(|(f, _)| !f.ends_with(".json")) {
@@ -349,11 +422,24 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
                         }
                         for api in ["fetch(", "setTimeout(", "setInterval(", "XMLHttpRequest", "import("] {
                             if l.contains(api) && !l.trim_start().starts_with("//") {
-                                findings.push(Finding { severity: "error", file: rel.clone(), line: i + 1, message: format!("`{}` isn't available in the sandbox (runtime \"js\"). Each call runs once and ends; use the SDK, options and scheduled events.", api.trim_end_matches('(')) });
+                                findings.push(Finding {
+                                    severity: "error",
+                                    file: rel.clone(),
+                                    line: i + 1,
+                                    message: format!(
+                                        "`{}` isn't available in the sandbox (runtime \"js\"). Each call runs once and ends; use the SDK, options and scheduled events.",
+                                        api.trim_end_matches('(')
+                                    ),
+                                });
                             }
                         }
                         if l.trim_start().starts_with("import ") || l.trim_start().starts_with("export ") {
-                            findings.push(Finding { severity: "error", file: rel.clone(), line: i + 1, message: "ES module syntax (import/export) isn't supported in the sandbox: use require() and module.exports.".into() });
+                            findings.push(Finding {
+                                severity: "error",
+                                file: rel.clone(),
+                                line: i + 1,
+                                message: "ES module syntax (import/export) isn't supported in the sandbox: use require() and module.exports.".into(),
+                            });
                         }
                     }
                 }
@@ -367,14 +453,36 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
     }
     // The file map agents navigate by: every code file of a split project listed in AGENTS.md.
     {
-        let code: Vec<&String> = files.iter().map(|(f, _)| f).filter(|f| [".js", ".php", ".py", ".rs", ".ts"].iter().any(|e| f.ends_with(e)) && !["node_modules/", "vendor/", "assets/", "target/", "dist/", "build/"].iter().any(|d| f.starts_with(d)) && !f.contains("/vendor/") && !f.ends_with(".min.js")).collect();
+        let code: Vec<&String> = files
+            .iter()
+            .map(|(f, _)| f)
+            .filter(|f| {
+                [".js", ".php", ".py", ".rs", ".ts"].iter().any(|e| f.ends_with(e))
+                    && !["node_modules/", "vendor/", "assets/", "target/", "dist/", "build/"].iter().any(|d| f.starts_with(d))
+                    && !f.contains("/vendor/")
+                    && !f.ends_with(".min.js")
+            })
+            .collect();
         if code.len() >= 3 {
             match std::fs::read_to_string(dir.join("AGENTS.md")) {
-                Err(_) => findings.push(Finding { severity: "low", file: "AGENTS.md".into(), line: 0, message: format!("{} code files and no AGENTS.md: add a file map (each file, what it does, what it exports) so the next agent finds things without reading everything.", code.len()) }),
+                Err(_) => findings.push(Finding {
+                    severity: "low",
+                    file: "AGENTS.md".into(),
+                    line: 0,
+                    message: format!(
+                        "{} code files and no AGENTS.md: add a file map (each file, what it does, what it exports) so the next agent finds things without reading everything.",
+                        code.len()
+                    ),
+                }),
                 Ok(map) => {
                     let missing: Vec<&&String> = code.iter().filter(|f| !map.contains(f.as_str()) && !map.contains(f.rsplit('/').next().unwrap_or(f))).collect();
                     if !missing.is_empty() {
-                        findings.push(Finding { severity: "low", file: "AGENTS.md".into(), line: 0, message: format!("The file map leaves out {}: add each with what it does.", missing.iter().take(10).map(|f| f.as_str()).collect::<Vec<_>>().join(", ")) });
+                        findings.push(Finding {
+                            severity: "low",
+                            file: "AGENTS.md".into(),
+                            line: 0,
+                            message: format!("The file map leaves out {}: add each with what it does.", missing.iter().take(10).map(|f| f.as_str()).collect::<Vec<_>>().join(", ")),
+                        });
                     }
                 }
             }
@@ -388,7 +496,9 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
         }
     }
     // A child theme (Template: in style.css) uses its parent's templates.
-    let child = std::fs::read_to_string(dir.join("style.css")).is_ok_and(|css| css.lines().take(40).any(|l| l.trim_start_matches([' ', '*', '\t']).to_ascii_lowercase().starts_with("template:") && !l.split_once(':').map(|x| x.1.trim()).unwrap_or("").is_empty()));
+    let child = std::fs::read_to_string(dir.join("style.css")).is_ok_and(|css| {
+        css.lines().take(40).any(|l| l.trim_start_matches([' ', '*', '\t']).to_ascii_lowercase().starts_with("template:") && !l.split_once(':').map(|x| x.1.trim()).unwrap_or("").is_empty())
+    });
     if kind == "theme" && !child && !dir.join("templates/index.html").is_file() {
         findings.push(Finding { severity: "error", file: "templates/index.html".into(), line: 0, message: "Every theme needs templates/index.html.".into() });
     }
@@ -451,7 +561,10 @@ fn admin_asset_files(dir: &Path, files: &[(String, u64)]) -> Vec<String> {
 /// Admin screens' files: those above, and anything in an `admin/` folder or named `admin…`.
 fn is_admin_asset(rel: &str, listed: &[String]) -> bool {
     let name = rel.rsplit('/').next().unwrap_or(rel);
-    rel.starts_with("admin/") || rel.contains("/admin/") || name.starts_with("admin") || listed.iter().any(|l| l == rel || rel.ends_with(&format!("/{l}")) || l.ends_with(&format!("/{name}")) || l == name)
+    rel.starts_with("admin/")
+        || rel.contains("/admin/")
+        || name.starts_with("admin")
+        || listed.iter().any(|l| l == rel || rel.ends_with(&format!("/{l}")) || l.ends_with(&format!("/{name}")) || l == name)
 }
 
 /// The admin design system (bundled/sdk/DESIGN.md) in a plugin's admin CSS and inline styles:
@@ -461,9 +574,12 @@ fn admin_design_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
     static DECL: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?i)(?:^|[;{\s])([a-z-]+)\s*:\s*([^;{}]+)").unwrap());
     static STYLE_ATTR: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"(?i)\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap());
     static VAR: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"var\([^()]*(\([^()]*\))?[^()]*\)").unwrap());
-    static COLOUR: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?i)#[0-9a-f]{3,8}\b|\b(rgba?|hsla?|oklch|lab)\(|\b(white|black|red|green|blue|gray|grey|orange|purple|yellow|pink|navy|teal|silver|maroon|olive|lime|aqua|fuchsia|brown|gold|indigo|violet|crimson|tomato|coral|salmon)\b").unwrap());
+    static COLOUR: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?i)#[0-9a-f]{3,8}\b|\b(rgba?|hsla?|oklch|lab)\(|\b(white|black|red|green|blue|gray|grey|orange|purple|yellow|pink|navy|teal|silver|maroon|olive|lime|aqua|fuchsia|brown|gold|indigo|violet|crimson|tomato|coral|salmon)\b").unwrap()
+    });
     static WIDE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(\d{3,})px").unwrap());
-    static EXTERNAL: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"(?i)<link[^>]+href=["']?(https?:)?//|@import\s+(url\()?["']?(https?:)?//|fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net"#).unwrap());
+    static EXTERNAL: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r#"(?i)<link[^>]+href=["']?(https?:)?//|@import\s+(url\()?["']?(https?:)?//|fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net"#).unwrap());
     let mut out: Vec<Finding> = Vec::new();
     let mut add = |line: usize, msg: &str| {
         if !out.iter().any(|f| f.message == msg) {
@@ -507,7 +623,11 @@ fn admin_design_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
             if prop == "box-shadow" && !raw.contains("var(--rp-shadow") && !raw.contains("var(--rp-focus") && !matches!(val.trim(), "none" | "") {
                 add(*line, "Own shadow in admin styles: the admin uses var(--rp-shadow), and only for popovers, menus and dialogs; boxes get a 1px border instead.");
             }
-            if matches!(prop.as_str(), "width" | "min-width" | "flex-basis") && WIDE.captures_iter(&val).any(|w| w[1].parse::<u32>().is_ok_and(|n| n > 320)) && !val.contains("min(") && !val.contains("max(") {
+            if matches!(prop.as_str(), "width" | "min-width" | "flex-basis")
+                && WIDE.captures_iter(&val).any(|w| w[1].parse::<u32>().is_ok_and(|n| n > 320))
+                && !val.contains("min(")
+                && !val.contains("max(")
+            {
                 add(*line, "Fixed width over 320px: phones can't fit it. Use max-width, %, min(100%, …) or a grid with minmax(min(20rem, 100%), 1fr).");
             }
             if prop == "white-space" && val.contains("nowrap") {
@@ -522,7 +642,9 @@ fn admin_design_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
 fn ui_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
     static ICON_JS: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"addMenuPage\([^)]*?icon\s*:\s*['"]([^'"]*)['"]"#).unwrap());
     static ICON_PHP: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"add_menu_page\s*\((?:[^,]*,){5}\s*['"]([^'"]*)['"]"#).unwrap());
-    static BARE_BUTTON: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"<button(\s+(type|name|value|id|onclick|disabled|form|aria-[a-z]+|data-[a-z-]+|x-[a-z:.-]+|@[a-z.]+|:[a-z-]+)(=("[^"]*"|'[^']*'|[^\s>]+))?)*\s*>"#).unwrap());
+    static BARE_BUTTON: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"<button(\s+(type|name|value|id|onclick|disabled|form|aria-[a-z]+|data-[a-z-]+|x-[a-z:.-]+|@[a-z.]+|:[a-z-]+)(=("[^"]*"|'[^']*'|[^\s>]+))?)*\s*>"#).unwrap()
+    });
     let mut out = Vec::new();
     if ["js", "mjs", "php", "py", "rs"].contains(&ext) {
         for re in [&*ICON_JS, &*ICON_PHP] {
@@ -530,15 +652,26 @@ fn ui_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
                 let icon = c[1].to_string();
                 let line = text[..c.get(0).map(|m| m.start()).unwrap_or(0)].lines().count().max(1);
                 if crate::admin::icons::resolve(&icon).is_none() {
-                    out.push(Finding { severity: "medium", file: rel.to_string(), line, message: format!("Menu icon “{icon}” doesn't exist, so the menu shows a generic icon. Pick a Lucide icon that says what the screen is (find_icons).") });
+                    out.push(Finding {
+                        severity: "medium",
+                        file: rel.to_string(),
+                        line,
+                        message: format!("Menu icon “{icon}” doesn't exist, so the menu shows a generic icon. Pick a Lucide icon that says what the screen is (find_icons)."),
+                    });
                 } else if ["plugins", "folder", "file", "page", "post", "settings", "tools", "dashicons-admin-generic", "admin-generic", "dashicons-admin-plugins"].contains(&icon.as_str()) {
-                    out.push(Finding { severity: "low", file: rel.to_string(), line, message: format!("Menu icon “{icon}” is generic or already used by a core menu. Pick a specific one (find_icons): e.g. shopping-cart, calendar-days, ticket, mail.") });
+                    out.push(Finding {
+                        severity: "low",
+                        file: rel.to_string(),
+                        line,
+                        message: format!("Menu icon “{icon}” is generic or already used by a core menu. Pick a specific one (find_icons): e.g. shopping-cart, calendar-days, ticket, mail."),
+                    });
                 }
             }
         }
     }
     // Old WordPress admin file names: they work (redirected) but RustPress addresses have no .php.
-    static OLD_ADMIN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"['"`/](admin|edit|post-new|post|upload|edit-comments|edit-tags|users|profile|themes|plugins|options-general|tools)\.php\b"#).unwrap());
+    static OLD_ADMIN: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r#"['"`/](admin|edit|post-new|post|upload|edit-comments|edit-tags|users|profile|themes|plugins|options-general|tools)\.php\b"#).unwrap());
     if ["js", "mjs", "py", "rs"].contains(&ext) {
         if let Some(m) = OLD_ADMIN.find(text) {
             let line = text[..m.start()].lines().count().max(1);
@@ -555,7 +688,12 @@ fn ui_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
         static ADMIN_FRAME: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r#"<iframe[^>]*src=["'][^"']*(rp|wp)-admin"#).unwrap());
         if let Some(m) = ADMIN_FRAME.find(text) {
             let line = text[..m.start()].lines().count().max(1);
-            out.push(Finding { severity: "medium", file: rel.to_string(), line, message: "Admin screens don't open inside frames (the core refuses them). Link to the screen, or show the content in the page itself.".into() });
+            out.push(Finding {
+                severity: "medium",
+                file: rel.to_string(),
+                line,
+                message: "Admin screens don't open inside frames (the core refuses them). Link to the screen, or show the content in the page itself.".into(),
+            });
         }
         if let Some(line) = at("_wpnonce").filter(|_| text.contains("DOMParser") || text.contains(".match(/name=\"_wpnonce")) {
             out.push(Finding { severity: "medium", file: rel.to_string(), line, message: "Reading a nonce out of an admin page doesn't work (admin pages aren't served to other pages' scripts). Make your own: createNonce('<action>') / wp_create_nonce() into the page, checked with verifyNonce / check_ajax_referer.".into() });
@@ -573,7 +711,8 @@ fn ui_rules(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
 /// Database and host calls inside a loop or per-item callback: one round trip per item, on every
 /// view (the N+1 problem). JavaScript and PHP; a heuristic, so it names the line and the fix.
 fn query_in_loop(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
-    static LOOP: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"\b(for|foreach|while)\s*\(|\.(map|forEach|flatMap|filter|reduce|some|every|find)\s*\(|\barray_map\s*\(").unwrap());
+    static LOOP: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"\b(for|foreach|while)\s*\(|\.(map|forEach|flatMap|filter|reduce|some|every|find)\s*\(|\barray_map\s*\(").unwrap());
     static CALL: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         Regex::new(r"\b(getPostMeta|get_post_meta|getOption|get_option|queryPosts|get_posts|WP_Query|getTerms|get_terms|get_the_terms|wp_get_post_terms|getTermMeta|get_term_meta|getUserMeta|get_user_meta|get_userdata|getPost|get_post|rp_db_select|rp_db_get|wp_remote_get|wp_remote_post|wp_remote_request)\s*\(|\b(db|rp\.db|wp\.db)\.(select|get|count)\s*\(|\$wpdb->get_\w+\s*\(|\b(wp|rp)\.(http|rest)\s*\(").unwrap()
     });
@@ -609,7 +748,11 @@ fn query_in_loop(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
             None => line_end,
         };
         let body = &text[start..end.min(start + 20_000)];
-        if let Some(c) = body.lines().filter(|l| !l.trim_start().starts_with("//") && !l.trim_start().starts_with('*') && !l.trim_start().starts_with('#')).find_map(|l| CALL.find(l).map(|c| c.as_str().to_string())) {
+        if let Some(c) = body
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//") && !l.trim_start().starts_with('*') && !l.trim_start().starts_with('#'))
+            .find_map(|l| CALL.find(l).map(|c| c.as_str().to_string()))
+        {
             let line = text[..m.start()].lines().count().max(1);
             if out.iter().any(|f: &Finding| f.line == line) {
                 continue;
@@ -630,7 +773,21 @@ fn query_in_loop(rel: &str, ext: &str, text: &str) -> Vec<Finding> {
 
 /// A plugin with screens, content types, routes or tables of its own but no AI tool.
 fn ai_tools_missing(text: &str) -> Option<Finding> {
-    let features = ["addMenuPage(", "addSubmenuPage(", "add_menu_page(", "add_submenu_page(", "registerPostType(", "register_post_type(", "registerRestRoute(", "register_rest_route(", "db.createTable(", "createTable(", "rp_create_table(", "create_table(", ".admin_page("];
+    let features = [
+        "addMenuPage(",
+        "addSubmenuPage(",
+        "add_menu_page(",
+        "add_submenu_page(",
+        "registerPostType(",
+        "register_post_type(",
+        "registerRestRoute(",
+        "register_rest_route(",
+        "db.createTable(",
+        "createTable(",
+        "rp_create_table(",
+        "create_table(",
+        ".admin_page(",
+    ];
     let tools = ["registerAiTool(", "rp_register_ai_tool(", "register_ai_tool(", ".ai_tool("];
     (features.iter().any(|f| text.contains(f)) && !tools.iter().any(|t| text.contains(t))).then(|| Finding {
         severity: "medium",
@@ -742,7 +899,11 @@ mod tests {
         std::fs::write(d.join("p.php"), "<?php\n/**\n * Plugin Name: X\n */\necho $_GET['q'];\neval($x);\n").unwrap();
         std::fs::write(d.join("a.js"), "el.innerHTML = location.hash;\n").unwrap();
         std::fs::write(d.join("svc.js"), "const seen = new Map();\nconst ok = new Map();\nexport function h(r) { seen.set(r.id, r); ok.set(r.id, 1); if (ok.size > 100) ok.delete(ok.keys().next().value); }\nsetInterval(tick, 1000);\n").unwrap();
-        std::fs::write(d.join("owasp.php"), "<?php\nheader('Location: ' . $_GET['to']);\n$x = file_get_contents($_GET['u']);\n$token = md5(rand());\nregister_rest_route('a/v1', '/x', array('callback' => 'f'));\n").unwrap();
+        std::fs::write(
+            d.join("owasp.php"),
+            "<?php\nheader('Location: ' . $_GET['to']);\n$x = file_get_contents($_GET['u']);\n$token = md5(rand());\nregister_rest_route('a/v1', '/x', array('callback' => 'f'));\n",
+        )
+        .unwrap();
         std::fs::write(d.join("cache.php"), "<?php\nfunction c($k) { static $memo = []; $memo[$k] = time(); return $memo[$k]; }\n").unwrap();
         std::fs::write(d.join("m.py"), "from functools import lru_cache\nhits = []\n@lru_cache(maxsize=None)\ndef f(x):\n    hits.append(x)\n    return x\n").unwrap();
         let r = super::check_dir(&d, "plugin");

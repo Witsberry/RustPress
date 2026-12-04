@@ -41,7 +41,13 @@ pub fn screen(s: &Screen) -> Resp {
     let per = 50;
     let (list, total) = crate::redirects::list(app, &search, per, (paged - 1) * per);
     let editing = s.req.param("edit").parse::<i64>().ok().and_then(|id| crate::redirects::get(app, id));
-    let fmt = |ts: i64| if ts <= 0 { "—".to_string() } else { chrono::DateTime::from_timestamp(ts + (app.gmt_offset() * 3600.0) as i64, 0).map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default() };
+    let fmt = |ts: i64| {
+        if ts <= 0 {
+            "—".to_string()
+        } else {
+            chrono::DateTime::from_timestamp(ts + (app.gmt_offset() * 3600.0) as i64, 0).map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+        }
+    };
     let rows: String = list
         .iter()
         .map(|r| {
@@ -64,18 +70,40 @@ pub fn screen(s: &Screen) -> Resp {
             )
         })
         .collect();
-    let rows = if rows.is_empty() { format!("<tr><td colspan=\"6\">{}</td></tr>", if search.is_empty() { "No redirects yet. When a published page's address changes, its old address is added here automatically." } else { "No matches." }) } else { rows };
+    let rows = if rows.is_empty() {
+        format!(
+            "<tr><td colspan=\"6\">{}</td></tr>",
+            if search.is_empty() { "No redirects yet. When a published page's address changes, its old address is added here automatically." } else { "No matches." }
+        )
+    } else {
+        rows
+    };
     let pages = (total + per - 1) / per;
     let pager = if pages > 1 {
-        (1..=pages.min(40)).map(|n| if n == paged { format!("<span class=\"button disabled\">{n}</span>") } else { format!("<a class=\"button\" href=\"{}\">{n}</a>", esc_attr(&s.url(&format!("redirects.php?paged={n}&s={}", crate::util::url_encode(&search))))) }).collect::<Vec<_>>().join(" ")
+        (1..=pages.min(40))
+            .map(|n| {
+                if n == paged {
+                    format!("<span class=\"button disabled\">{n}</span>")
+                } else {
+                    format!("<a class=\"button\" href=\"{}\">{n}</a>", esc_attr(&s.url(&format!("redirects.php?paged={n}&s={}", crate::util::url_encode(&search)))))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
     } else {
         String::new()
     };
     let e = editing.clone();
-    let code_opts: String = [(301, "301 Moved permanently (recommended)"), (302, "302 Found (temporary)"), (307, "307 Temporary, keeps the method"), (308, "308 Permanent, keeps the method"), (410, "410 Gone (removed for good)")]
-        .iter()
-        .map(|(c, l)| format!("<option value=\"{c}\"{}>{l}</option>", if e.as_ref().map(|r| r.code).unwrap_or(301) == *c { " selected" } else { "" }))
-        .collect();
+    let code_opts: String = [
+        (301, "301 Moved permanently (recommended)"),
+        (302, "302 Found (temporary)"),
+        (307, "307 Temporary, keeps the method"),
+        (308, "308 Permanent, keeps the method"),
+        (410, "410 Gone (removed for good)"),
+    ]
+    .iter()
+    .map(|(c, l)| format!("<option value=\"{c}\"{}>{l}</option>", if e.as_ref().map(|r| r.code).unwrap_or(301) == *c { " selected" } else { "" }))
+    .collect();
     let body = format!(
         r#"<div class="wrap"><h1 class="wp-heading-inline">Redirects</h1><hr class="wp-header-end">{msg}
 <p class="description">Old addresses that send visitors (and search engines) to the right page. They apply only where no page answers, so a redirect never hides a real page.</p>

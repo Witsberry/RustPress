@@ -30,7 +30,13 @@ fn bind(v: &Value, numeric: bool) -> Option<Val> {
     }
     Some(Val::Text(match v {
         Value::String(s) => s.clone(),
-        Value::Bool(b) => if *b { "1".into() } else { String::new() },
+        Value::Bool(b) => {
+            if *b {
+                "1".into()
+            } else {
+                String::new()
+            }
+        }
         Value::Null => return None,
         other => other.to_string(),
     }))
@@ -115,7 +121,11 @@ pub fn meta_sql(app: &App, q: &Value, depth: usize) -> Result<Option<(String, Ve
             "IN" | "NOT IN" => {
                 let vals: Vec<Val> = v.as_array().cloned().unwrap_or_else(|| vec![v.clone()]).iter().take(500).filter_map(|x| bind(x, num)).collect();
                 if vals.is_empty() {
-                    if compare == "IN" { "1=0".into() } else { "1=1".into() }
+                    if compare == "IN" {
+                        "1=0".into()
+                    } else {
+                        "1=1".into()
+                    }
                 } else {
                     key_arg(&mut args);
                     let ph = vals.iter().map(|_| "?").collect::<Vec<_>>().join(",");
@@ -180,7 +190,12 @@ pub fn tax_sql(app: &App, q: &Value, depth: usize) -> Result<Option<(String, Vec
             let found = match field {
                 "slug" => app.get_term_by("slug", &s, tax),
                 "name" => app.get_term_by("name", &s, tax),
-                "term_taxonomy_id" => s.parse::<i64>().ok().map(|id| app.db.query_i64("SELECT term_id FROM {term_taxonomy} WHERE term_taxonomy_id=?1", &crate::db::params![id])).filter(|t| *t > 0).and_then(|t| app.get_term_by("id", &t.to_string(), tax)),
+                "term_taxonomy_id" => s
+                    .parse::<i64>()
+                    .ok()
+                    .map(|id| app.db.query_i64("SELECT term_id FROM {term_taxonomy} WHERE term_taxonomy_id=?1", &crate::db::params![id]))
+                    .filter(|t| *t > 0)
+                    .and_then(|t| app.get_term_by("id", &t.to_string(), tax)),
                 _ => app.get_term_by("id", &s, tax),
             };
             let Some(term) = found else {

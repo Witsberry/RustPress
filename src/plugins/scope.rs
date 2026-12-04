@@ -43,7 +43,18 @@ impl Scope {
         }
         let mut parts = Vec::new();
         if !self.areas.is_empty() {
-            parts.push(self.areas.iter().map(|a| match a.as_str() { "front" => "public pages", "admin" => "admin", "rest" => "REST API", o => o }).collect::<Vec<_>>().join(", "));
+            parts.push(
+                self.areas
+                    .iter()
+                    .map(|a| match a.as_str() {
+                        "front" => "public pages",
+                        "admin" => "admin",
+                        "rest" => "REST API",
+                        o => o,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
         }
         if !self.paths.is_empty() {
             parts.push(format!("only {}", self.paths.join(", ")));
@@ -122,7 +133,11 @@ pub fn effective(app: &App, slug: &str) -> Scope {
 pub fn path_matches(pattern: &str, path: &str) -> bool {
     let norm = |s: &str| {
         let s = s.split(['?', '#']).next().unwrap_or("");
-        if s.len() > 1 { s.trim_end_matches('/').to_string() } else { s.to_string() }
+        if s.len() > 1 {
+            s.trim_end_matches('/').to_string()
+        } else {
+            s.to_string()
+        }
     };
     let (p, s) = (norm(pattern.trim()), norm(path));
     // `/shop/*` covers `/shop` itself too.

@@ -228,7 +228,8 @@ pub fn rest(app: &App, method: &str, rest_of_route: &str, params: &serde_json::M
                 }
                 let fields: serde_json::Map<String, Value> = params.iter().filter(|(k, _)| k.as_str() != "password").map(|(k, v)| (k.clone(), v.clone())).collect();
                 // A plugin that fails here refuses the sign-in (see login.rs).
-                let v = crate::hooks::apply_filters_strict(app, "authenticate", json!({"user": user.id, "login": user.login}), &[Value::Object(fields)]).map_err(|_| Some(crate::hooks::SECURITY_CHECK_FAILED.to_string()))?;
+                let v = crate::hooks::apply_filters_strict(app, "authenticate", json!({"user": user.id, "login": user.login}), &[Value::Object(fields)])
+                    .map_err(|_| Some(crate::hooks::SECURITY_CHECK_FAILED.to_string()))?;
                 match v["error"].as_str().filter(|e| !e.is_empty()) {
                     Some(msg) => Err(Some(msg.to_string())),
                     None => Ok(user),
@@ -286,7 +287,11 @@ pub fn rest(app: &App, method: &str, rest_of_route: &str, params: &serde_json::M
             if uid <= 0 {
                 return e(401, "rest_not_logged_in", "Sign in first.");
             }
-            if revoke(app, uid, id) { (200, json!({"revoked": true})) } else { e(404, "rest_not_found", "No such signed-in app.") }
+            if revoke(app, uid, id) {
+                (200, json!({"revoked": true}))
+            } else {
+                e(404, "rest_not_found", "No such signed-in app.")
+            }
         }
         _ => e(404, "rest_no_route", "No route was found matching the URL and request method."),
     }

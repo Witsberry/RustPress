@@ -26,17 +26,7 @@ pub struct User {
 const COLS: &str = "ID, user_login, user_pass, user_nicename, user_email, user_url, user_registered, user_activation_key, display_name";
 
 fn row(r: &Row) -> User {
-    User {
-        id: r.i64(0),
-        login: r.str(1),
-        pass: r.str(2),
-        nicename: r.str(3),
-        email: r.str(4),
-        url: r.str(5),
-        registered: r.str(6),
-        activation_key: r.str(7),
-        display_name: r.str(8),
-    }
+    User { id: r.i64(0), login: r.str(1), pass: r.str(2), nicename: r.str(3), email: r.str(4), url: r.str(5), registered: r.str(6), activation_key: r.str(7), display_name: r.str(8) }
 }
 
 /// The default roles (populate_roles_160 … populate_roles_300).
@@ -48,17 +38,60 @@ pub fn default_roles() -> Value {
     author.extend(["upload_files", "edit_published_posts", "publish_posts", "delete_published_posts", "level_2"]);
     let mut editor = author.clone();
     editor.extend([
-        "moderate_comments", "manage_categories", "manage_links", "unfiltered_html", "edit_others_posts", "edit_pages", "edit_others_pages",
-        "edit_published_pages", "publish_pages", "delete_pages", "delete_others_pages", "delete_published_pages", "delete_others_posts",
-        "delete_private_posts", "edit_private_posts", "read_private_posts", "delete_private_pages", "edit_private_pages", "read_private_pages",
-        "level_3", "level_4", "level_5", "level_6", "level_7",
+        "moderate_comments",
+        "manage_categories",
+        "manage_links",
+        "unfiltered_html",
+        "edit_others_posts",
+        "edit_pages",
+        "edit_others_pages",
+        "edit_published_pages",
+        "publish_pages",
+        "delete_pages",
+        "delete_others_pages",
+        "delete_published_pages",
+        "delete_others_posts",
+        "delete_private_posts",
+        "edit_private_posts",
+        "read_private_posts",
+        "delete_private_pages",
+        "edit_private_pages",
+        "read_private_pages",
+        "level_3",
+        "level_4",
+        "level_5",
+        "level_6",
+        "level_7",
     ]);
     let mut admin = editor.clone();
     admin.extend([
-        "switch_themes", "edit_themes", "activate_plugins", "edit_plugins", "edit_users", "edit_files", "manage_options", "import", "delete_users",
-        "create_users", "unfiltered_upload", "edit_dashboard", "update_plugins", "delete_plugins", "install_plugins", "update_themes",
-        "install_themes", "update_core", "list_users", "remove_users", "promote_users", "edit_theme_options", "delete_themes", "export",
-        "level_8", "level_9", "level_10",
+        "switch_themes",
+        "edit_themes",
+        "activate_plugins",
+        "edit_plugins",
+        "edit_users",
+        "edit_files",
+        "manage_options",
+        "import",
+        "delete_users",
+        "create_users",
+        "unfiltered_upload",
+        "edit_dashboard",
+        "update_plugins",
+        "delete_plugins",
+        "install_plugins",
+        "update_themes",
+        "install_themes",
+        "update_core",
+        "list_users",
+        "remove_users",
+        "promote_users",
+        "edit_theme_options",
+        "delete_themes",
+        "export",
+        "level_8",
+        "level_9",
+        "level_10",
     ]);
     let caps = |v: Vec<&str>| -> Value { Value::Object(v.into_iter().map(|c| (c.to_string(), Value::Bool(true))).collect()) };
     json!({
@@ -182,7 +215,9 @@ impl App {
             // Email addresses are searched only for people allowed to list users (otherwise anyone
             // could recover an author's address one character at a time).
             let by_email = self.user_can(crate::app::current_user_id(), "list_users", None);
-            users.retain(|u| u.login.to_lowercase().contains(&s) || u.nicename.to_lowercase().contains(&s) || u.display_name.to_lowercase().contains(&s) || (by_email && u.email.to_lowercase().contains(&s)));
+            users.retain(|u| {
+                u.login.to_lowercase().contains(&s) || u.nicename.to_lowercase().contains(&s) || u.display_name.to_lowercase().contains(&s) || (by_email && u.email.to_lowercase().contains(&s))
+            });
         }
         let total = users.len() as i64;
         let users = users.into_iter().skip(offset.max(0) as usize).take(if limit < 0 { usize::MAX } else { limit as usize }).collect();
@@ -199,10 +234,8 @@ impl App {
             return (vec![], 0);
         }
         let mut args: Vec<crate::db::Val> = types.iter().map(|t| crate::db::Val::Text(t.clone())).collect();
-        let mut wh = format!(
-            "EXISTS (SELECT 1 FROM {{posts}} p WHERE p.post_author = u.ID AND p.post_status = 'publish' AND p.post_type IN ({}))",
-            types.iter().map(|_| "?").collect::<Vec<_>>().join(",")
-        );
+        let mut wh =
+            format!("EXISTS (SELECT 1 FROM {{posts}} p WHERE p.post_author = u.ID AND p.post_status = 'publish' AND p.post_type IN ({}))", types.iter().map(|_| "?").collect::<Vec<_>>().join(","));
         if let Some(s) = search.map(str::trim).filter(|s| !s.is_empty()) {
             let like = format!("%{}%", s.to_lowercase().replace('!', "!!").replace('%', "!%").replace('_', "!_"));
             wh.push_str(" AND (LOWER(u.user_login) LIKE ? ESCAPE '!' OR LOWER(u.user_nicename) LIKE ? ESCAPE '!' OR LOWER(u.display_name) LIKE ? ESCAPE '!')");
@@ -242,29 +275,20 @@ impl App {
     }
 
     pub fn role_names(&self) -> Vec<(String, String)> {
-        self.roles()
-            .as_object()
-            .map(|m| m.iter().map(|(k, v)| (k.clone(), v["name"].as_str().unwrap_or(k).to_string())).collect())
-            .unwrap_or_default()
+        self.roles().as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v["name"].as_str().unwrap_or(k).to_string())).collect()).unwrap_or_default()
     }
 
     /// Roles are stored like WordPress: usermeta `{prefix}capabilities` = {"editor": true}.
     pub fn user_roles(&self, id: i64) -> Vec<String> {
         let raw = self.user_meta(id, &format!("{}capabilities", self.db.prefix));
         // JSON (RustPress) or PHP-serialized (an existing WordPress database).
-        util::maybe_unserialize(&raw)
-            .as_object()
-            .map(|m| m.iter().filter(|(_, v)| crate::util::truthy(v)).map(|(k, _)| k.clone()).collect())
-            .unwrap_or_default()
+        util::maybe_unserialize(&raw).as_object().map(|m| m.iter().filter(|(_, v)| crate::util::truthy(v)).map(|(k, _)| k.clone()).collect()).unwrap_or_default()
     }
 
     pub fn set_user_role(&self, id: i64, role: &str) {
         let caps = if role.is_empty() { json!({}) } else { json!({ role: true }) };
         self.set_user_meta(id, &format!("{}capabilities", self.db.prefix), &util::php_serialize(&caps));
-        let level = self.roles()[role]["capabilities"]
-            .as_object()
-            .map(|c| (0..=10).rev().find(|l| c.contains_key(&format!("level_{l}"))).unwrap_or(0))
-            .unwrap_or(0);
+        let level = self.roles()[role]["capabilities"].as_object().map(|c| (0..=10).rev().find(|l| c.contains_key(&format!("level_{l}"))).unwrap_or(0)).unwrap_or(0);
         self.set_user_meta(id, &format!("{}user_level", self.db.prefix), &level.to_string());
     }
 
@@ -362,9 +386,7 @@ impl App {
         };
         match (cap, object_id) {
             // Personal data requests belong to the privacy tools (site managers), whoever they name.
-            ("edit_post" | "edit_page" | "delete_post" | "delete_page" | "read_post" | "read_page" | "publish_post", Some(id))
-                if self.get_post(id).is_some_and(|p| p.post_type == "user_request") =>
-            {
+            ("edit_post" | "edit_page" | "delete_post" | "delete_page" | "read_post" | "read_page" | "publish_post", Some(id)) if self.get_post(id).is_some_and(|p| p.post_type == "user_request") => {
                 vec!["manage_options".into()]
             }
             ("edit_post" | "edit_page", Some(id)) => post_caps("edit", id),
@@ -499,7 +521,12 @@ impl App {
         // One message for an unknown account and a wrong password, and the same work for both
         // (a password check against a stand-in hash), so neither the words nor the response
         // time tell whether an account exists.
-        let wrong = || format!("<strong>Error:</strong> The username, email address or password is incorrect. <a href=\"{}\">Lost your password?</a>", util::esc_attr(&self.site_url("/rp-login?action=lostpassword")));
+        let wrong = || {
+            format!(
+                "<strong>Error:</strong> The username, email address or password is incorrect. <a href=\"{}\">Lost your password?</a>",
+                util::esc_attr(&self.site_url("/rp-login?action=lostpassword"))
+            )
+        };
         let Some(user) = user else {
             static STAND_IN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| hash_password(&util::random_token(24)));
             let _ = check_password(password, &STAND_IN);

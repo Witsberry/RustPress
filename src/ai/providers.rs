@@ -27,7 +27,13 @@ pub struct Reply {
 /// minute for each write; no limit on the whole reply, which streams. No redirects: provider keys
 /// travel in headers ureq doesn't strip on a redirect (x-api-key, x-goog-api-key).
 fn agent() -> ureq::Agent {
-    crate::util::http_config().max_redirects(0).timeout_connect(Some(Duration::from_secs(20))).timeout_per_read(Some(Duration::from_secs(600))).timeout_per_write(Some(Duration::from_secs(60))).build().new_agent()
+    crate::util::http_config()
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_per_read(Some(Duration::from_secs(600)))
+        .timeout_per_write(Some(Duration::from_secs(60)))
+        .build()
+        .new_agent()
 }
 
 /// A JSON reply that isn't streamed is read up to this size.
@@ -45,7 +51,10 @@ fn post_stream(agent: &ureq::Agent, url: &str, headers: &[(&str, String)], body:
     let resp = match req.config().http_status_as_error(false).build().send_json(body) {
         Ok(r) if r.status().is_redirection() => {
             let to = r.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect::<String>();
-            return Err(format!("The provider address redirects{}; enter the final address in the provider settings (keys are never sent on to a redirect).", if to.is_empty() { String::new() } else { format!(" to {to}") }));
+            return Err(format!(
+                "The provider address redirects{}; enter the final address in the provider settings (keys are never sent on to a redirect).",
+                if to.is_empty() { String::new() } else { format!(" to {to}") }
+            ));
         }
         Ok(r) if r.status().as_u16() < 400 => r,
         Ok(mut r) => {
@@ -256,14 +265,18 @@ pub fn chat(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Value
     let paired = pair_tool_results(msgs);
     let msgs = &paired[..];
     // Providers without their own web search keep only the web tools the core can run.
-    let core_web: Vec<Value> = tools.iter().filter(|t| t["web"] != true || t["available_without_native"] == true).map(|t| {
-        let mut t = t.clone();
-        if let Some(o) = t.as_object_mut() {
-            o.remove("web");
-            o.remove("available_without_native");
-        }
-        t
-    }).collect();
+    let core_web: Vec<Value> = tools
+        .iter()
+        .filter(|t| t["web"] != true || t["available_without_native"] == true)
+        .map(|t| {
+            let mut t = t.clone();
+            if let Some(o) = t.as_object_mut() {
+                o.remove("web");
+                o.remove("available_without_native");
+            }
+            t
+        })
+        .collect();
     match p.kind.as_str() {
         "anthropic" => anthropic(p, model, effort, system, msgs, tools, on_text),
         "gemini" => gemini(p, model, system, msgs, &core_web, on_text),
@@ -520,7 +533,10 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
         text,
         calls,
         raw,
-        tokens_in: usage_in + v.pointer("/usage/input_tokens").and_then(|x| x.as_u64()).unwrap_or(0) + v.pointer("/usage/cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0) + v.pointer("/usage/cache_creation_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+        tokens_in: usage_in
+            + v.pointer("/usage/input_tokens").and_then(|x| x.as_u64()).unwrap_or(0)
+            + v.pointer("/usage/cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0)
+            + v.pointer("/usage/cache_creation_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
         tokens_cached: v.pointer("/usage/cache_read_input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
         tokens_out: usage_out + v.pointer("/usage/output_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
         stop,
@@ -541,7 +557,9 @@ fn openai(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
                     let mut content: Vec<Value> = parts
                         .iter()
                         .map(|p| match p["kind"].as_str() {
-                            Some("image") => json!({"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", p["mime"].as_str().unwrap_or("image/png"), p["data"].as_str().unwrap_or(""))}}),
+                            Some("image") => {
+                                json!({"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", p["mime"].as_str().unwrap_or("image/png"), p["data"].as_str().unwrap_or(""))}})
+                            }
                             Some("pdf") => json!({"type": "file", "file": {"filename": p["name"], "file_data": format!("data:application/pdf;base64,{}", p["data"].as_str().unwrap_or(""))}}),
                             _ => json!({"type": "text", "text": p["text"]}),
                         })
@@ -551,12 +569,8 @@ fn openai(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
                 }
             }
             Some("assistant") => {
-                let calls: Vec<Value> = m["calls"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|c| json!({"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"].to_string()}}))
-                    .collect();
+                let calls: Vec<Value> =
+                    m["calls"].as_array().into_iter().flatten().map(|c| json!({"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["args"].to_string()}})).collect();
                 let mut a = json!({"role": "assistant", "content": m["text"].as_str().unwrap_or("")});
                 if !calls.is_empty() {
                     a["tool_calls"] = json!(calls);
@@ -565,7 +579,8 @@ fn openai(p: &Provider, model: &str, system: &str, msgs: &[Value], tools: &[Valu
             }
             Some("tool") => {
                 for r in m["results"].as_array().into_iter().flatten() {
-                    let mut content = if r["is_error"].as_bool().unwrap_or(false) { format!("ERROR: {}", r["content"].as_str().unwrap_or("")) } else { r["content"].as_str().unwrap_or("").to_string() };
+                    let mut content =
+                        if r["is_error"].as_bool().unwrap_or(false) { format!("ERROR: {}", r["content"].as_str().unwrap_or("")) } else { r["content"].as_str().unwrap_or("").to_string() };
                     if r.get("image").is_some_and(|v| v.is_object()) {
                         content.push_str("\n(An image was captured but this model can't view images; rely on the text.)");
                     }

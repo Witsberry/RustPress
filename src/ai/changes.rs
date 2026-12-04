@@ -201,7 +201,14 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
     {
         let n = pending_count(app);
         let who = crate::ai::agent(app, agent).map(|a| a.name).unwrap_or_else(|| if agent.starts_with("mcp") { "An MCP client".into() } else { agent.to_string() });
-        crate::notify::push_admins(app, "change", &format!("{who} needs your approval"), c["summary"].as_str().unwrap_or(""), &app.admin_url("ai/changes"), &format!("change-{}", c["id"].as_str().unwrap_or("")));
+        crate::notify::push_admins(
+            app,
+            "change",
+            &format!("{who} needs your approval"),
+            c["summary"].as_str().unwrap_or(""),
+            &app.admin_url("ai/changes"),
+            &format!("change-{}", c["id"].as_str().unwrap_or("")),
+        );
         let _ = n;
         crate::notify::badges_admins(app);
     }
@@ -216,7 +223,12 @@ fn live_diff(app: &App, kind: &str, args: &Value) -> Result<String, String> {
             let (old_desc, old) = crate::ai::skills::get(app, args["name"].as_str().unwrap_or("")).map(|s| (s.description, s.body)).unwrap_or_default();
             let desc = args["description"].as_str().unwrap_or("");
             let desc_diff = if old_desc == desc { format!("  {desc}\n") } else { format!("- {old_desc}\n+ {desc}\n") };
-            return Ok(format!("--- skill {} description (in every agent's instructions)\n{desc_diff}--- skill {} text\n{}", args["name"].as_str().unwrap_or(""), args["name"].as_str().unwrap_or(""), line_diff(&old, args["body"].as_str().unwrap_or(""))));
+            return Ok(format!(
+                "--- skill {} description (in every agent's instructions)\n{desc_diff}--- skill {} text\n{}",
+                args["name"].as_str().unwrap_or(""),
+                args["name"].as_str().unwrap_or(""),
+                line_diff(&old, args["body"].as_str().unwrap_or(""))
+            ));
         }
         "update_content" => {
             let id = args["id"].as_i64().unwrap_or(0);
@@ -261,7 +273,11 @@ fn base(app: &App, kind: &str, args: &Value) -> Option<String> {
 }
 
 fn target_dir(app: &App, kind: &str, slug: &str) -> PathBuf {
-    if kind == "theme" { app.cfg.themes_dir().join(slug) } else { app.cfg.plugins_dir().join(slug) }
+    if kind == "theme" {
+        app.cfg.themes_dir().join(slug)
+    } else {
+        app.cfg.plugins_dir().join(slug)
+    }
 }
 
 /// The frozen copy of a proposed install: what the owner sees in the diff is exactly what gets
@@ -352,7 +368,9 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
             let target = target_dir(app, kind, project);
             // Edits to the installed copy after the proposal would be undone without anyone seeing.
             if target.exists() && !c["live_hashes"].is_null() && c["live_hashes"] != json!(workspace::file_hashes(&target)) {
-                return Err(format!("The installed “{project}” was changed after this was proposed, so installing it would undo those changes. Ask the agent to bring them into its copy and propose again."));
+                return Err(format!(
+                    "The installed “{project}” was changed after this was proposed, so installing it would undo those changes. Ask the agent to bring them into its copy and propose again."
+                ));
             }
             let mut undo = json!({"kind": kind, "target": target, "existed": target.exists(),
                 "prev_theme": app.opt("stylesheet"), "plugin_was_active": app.plugins.is_active(project)});
@@ -456,7 +474,14 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
                 crate::redirects::delete(app, r.id)?;
                 return Ok((format!("Deleted the redirect from {}.", r.source), undo));
             }
-            let id = crate::redirects::save(app, existing.map(|r| r.id).unwrap_or(0), args["source"].as_str().unwrap_or(""), args["target"].as_str().unwrap_or(""), args["code"].as_i64().unwrap_or(301), args["note"].as_str().unwrap_or(""))?;
+            let id = crate::redirects::save(
+                app,
+                existing.map(|r| r.id).unwrap_or(0),
+                args["source"].as_str().unwrap_or(""),
+                args["target"].as_str().unwrap_or(""),
+                args["code"].as_i64().unwrap_or(301),
+                args["note"].as_str().unwrap_or(""),
+            )?;
             Ok((format!("Saved redirect #{id}: {} → {}.", args["source"].as_str().unwrap_or(""), args["target"].as_str().unwrap_or("")), json!({"prev": undo["prev"], "id": id})))
         }
         "finish_migration" => Ok((crate::wpmigrate::finish::start(app, user)?, json!({}))),
@@ -502,7 +527,8 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
     save(app, &c)?;
     audit(app, json!({"event": "change_decided", "change": id, "status": c["status"], "user": user, "result": c["result"]}));
     // A change that went live must leave the site working; otherwise undo it at once.
-    let live = matches!(c["kind"].as_str(), Some("activate_theme" | "activate_plugin" | "deactivate_plugin")) || (c["kind"] == "install" && (c["args"]["activate"] == json!(true) || c["undo"]["plugin_was_active"] == json!(true)));
+    let live = matches!(c["kind"].as_str(), Some("activate_theme" | "activate_plugin" | "deactivate_plugin"))
+        || (c["kind"] == "install" && (c["args"]["activate"] == json!(true) || c["undo"]["plugin_was_active"] == json!(true)));
     if c["status"] == "applied" && live {
         if let Err(problem) = health_check(app) {
             let _ = rollback(app, id, user);
@@ -573,7 +599,11 @@ pub fn record_status(app: &App, status: u16) {
         match w.as_mut() {
             Some(x) if x.since.elapsed() < WATCH_FOR => {
                 x.errors += 1;
-                if x.errors >= WATCH_ERRORS { w.take().map(|x| (x.id, x.user)) } else { None }
+                if x.errors >= WATCH_ERRORS {
+                    w.take().map(|x| (x.id, x.user))
+                } else {
+                    None
+                }
             }
             Some(_) => {
                 *w = None;
@@ -699,21 +729,26 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
                 }
             }
         }
-        "redirect" => {
-            match undo["prev"].as_object() {
-                Some(prev) => {
-                    let g = |k: &str| prev.get(k).cloned().unwrap_or_default();
-                    crate::redirects::save(app, if c["args"]["action"] == "delete" { 0 } else { g("id").as_i64().unwrap_or(0) }, g("source").as_str().unwrap_or(""), g("target").as_str().unwrap_or(""), g("code").as_i64().unwrap_or(301), g("note").as_str().unwrap_or(""))?;
-                    Ok("Restored the previous redirect.".into())
-                }
-                None => {
-                    if let Some(id) = undo["id"].as_i64() {
-                        crate::redirects::delete(app, id)?;
-                    }
-                    Ok("Removed the redirect.".into())
-                }
+        "redirect" => match undo["prev"].as_object() {
+            Some(prev) => {
+                let g = |k: &str| prev.get(k).cloned().unwrap_or_default();
+                crate::redirects::save(
+                    app,
+                    if c["args"]["action"] == "delete" { 0 } else { g("id").as_i64().unwrap_or(0) },
+                    g("source").as_str().unwrap_or(""),
+                    g("target").as_str().unwrap_or(""),
+                    g("code").as_i64().unwrap_or(301),
+                    g("note").as_str().unwrap_or(""),
+                )?;
+                Ok("Restored the previous redirect.".into())
             }
-        }
+            None => {
+                if let Some(id) = undo["id"].as_i64() {
+                    crate::redirects::delete(app, id)?;
+                }
+                Ok("Removed the redirect.".into())
+            }
+        },
         "wp_conversion" => crate::wpmigrate::convert::undo(app, &undo),
         "activate_theme" => {
             crate::themes::switch(app, undo["prev_theme"].as_str().unwrap_or(crate::themes::DEFAULT_THEME))?;
@@ -774,7 +809,13 @@ fn notify(app: &App, c: &Value) {
     if conv.is_empty() {
         return;
     }
-    let text = format!("Change {} ({}) was {}: {}", c["id"].as_str().unwrap_or(""), c["summary"].as_str().unwrap_or(""), c["status"].as_str().unwrap_or("").replace('_', " "), c["result"].as_str().unwrap_or(""));
+    let text = format!(
+        "Change {} ({}) was {}: {}",
+        c["id"].as_str().unwrap_or(""),
+        c["summary"].as_str().unwrap_or(""),
+        c["status"].as_str().unwrap_or("").replace('_', " "),
+        c["result"].as_str().unwrap_or("")
+    );
     crate::ai::agent::note(app, conv, "change", &text, json!({"change": c["id"], "status": c["status"], "rollback": can_roll_back(c)}));
 }
 

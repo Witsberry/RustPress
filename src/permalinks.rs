@@ -12,7 +12,26 @@ const BASES: &str = "rp_permalink_bases";
 const OLD_BASES: &str = "rp_permalink_old_bases";
 
 /// Addresses the core and its sections own: never a base.
-const RESERVED: &[&str] = &["rp-admin", "rp-json", "rp-content", "rp-login", "rp-mcp", "rp-ws", "wp-admin", "wp-json", "wp-content", "wp-includes", "wp-login.php", "author", "search", "page", "feed", "comments", "sitemap.xml", "apps"];
+const RESERVED: &[&str] = &[
+    "rp-admin",
+    "rp-json",
+    "rp-content",
+    "rp-login",
+    "rp-mcp",
+    "rp-ws",
+    "wp-admin",
+    "wp-json",
+    "wp-content",
+    "wp-includes",
+    "wp-login.php",
+    "author",
+    "search",
+    "page",
+    "feed",
+    "comments",
+    "sitemap.xml",
+    "apps",
+];
 
 /// A base as one address segment: lowercase letters, digits, `-` and `_`.
 pub fn clean_base(s: &str) -> Option<String> {

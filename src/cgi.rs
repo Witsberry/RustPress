@@ -136,7 +136,11 @@ fn body_limit(app: &App, vars: &HashMap<String, String>) -> usize {
     let trusted = addr.parse::<std::net::IpAddr>().is_ok_and(|ip| crate::util::ip_trusted(&app.cfg.trusted_proxies, ip));
     let forwarded = trusted.then(|| get("HTTP_X_FORWARDED_FOR").rsplit(',').next().map(|v| v.trim().to_string())).flatten();
     let remote = forwarded.filter(|v| v.parse::<std::net::IpAddr>().is_ok()).unwrap_or(addr);
-    if claims && app.credentials_valid(&cookie, &auth, &remote) { MAX_BODY } else { MAX_ANON_BODY }
+    if claims && app.credentials_valid(&cookie, &auth, &remote) {
+        MAX_BODY
+    } else {
+        MAX_ANON_BODY
+    }
 }
 
 fn handle(app: &App, req: Req) -> Resp {
@@ -481,7 +485,14 @@ pub fn setup(app: &App, public: &std::path::Path, force: bool, php: bool) -> Res
         let ini = public.join(".user.ini");
         let old = std::fs::read_to_string(&ini).unwrap_or_default();
         if !old.contains("enable_post_data_reading") {
-            std::fs::write(&ini, format!("{old}{}; RustPress (rp cgi-setup --php): request bodies go to RustPress unread.\nenable_post_data_reading = Off\n", if old.is_empty() || old.ends_with('\n') { "" } else { "\n" })).map_err(|e| e.to_string())?;
+            std::fs::write(
+                &ini,
+                format!(
+                    "{old}{}; RustPress (rp cgi-setup --php): request bodies go to RustPress unread.\nenable_post_data_reading = Off\n",
+                    if old.is_empty() || old.ends_with('\n') { "" } else { "\n" }
+                ),
+            )
+            .map_err(|e| e.to_string())?;
             done.push(format!("wrote {}", ini.display()));
         }
     }

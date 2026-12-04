@@ -247,7 +247,19 @@ pub fn register(app: &crate::app::AppRef) {
 
 /// Settings that change what front ends show.
 pub fn option_changed(app: &App, name: &str) {
-    let watched = ["blogname", "blogdescription", "show_on_front", "page_on_front", "page_for_posts", "permalink_structure", "sidebars_widgets", "nav_menu_locations", "date_format", "time_format", "posts_per_page"];
+    let watched = [
+        "blogname",
+        "blogdescription",
+        "show_on_front",
+        "page_on_front",
+        "page_for_posts",
+        "permalink_structure",
+        "sidebars_widgets",
+        "nav_menu_locations",
+        "date_format",
+        "time_format",
+        "posts_per_page",
+    ];
     if watched.contains(&name) || name.starts_with("theme_mods_") || name.starts_with("widget_") {
         event(app, "settings.changed", json!({"option": name}));
     }

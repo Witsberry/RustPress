@@ -356,7 +356,6 @@ impl WasmPlugin {
     }
 }
 
-
 /// A sandboxed plugin split into files (`require('./lib/orders.js')`): its own `.js` and `.json`
 /// files go into one script with a small CommonJS loader, so `require` of a relative path works
 /// as in Node. Done once when the plugin loads; calls cost the same. A plugin that requires
@@ -446,7 +445,8 @@ pub fn bundle(root: &Path, entry: &str, source: String) -> Result<String, String
             out.push_str(&format!("{key}: function (module, exports, require) {{\n{text}\n}},\n"));
         }
     }
-    out.push_str(r#"};
+    out.push_str(
+        r#"};
 const __cache = {};
 const __sdk = globalThis.require;
 function __norm(parts) { const out = []; for (const p of parts) { if (p === '' || p === '.') continue; if (p === '..') out.pop(); else out.push(p); } return out.join('/'); }
@@ -471,7 +471,8 @@ function __require(from, p) {
   }
   return __sdk(p);
 }
-"#);
+"#,
+    );
     out.push_str(&format!("__load({});\n}})();\n", serde_json::to_string(&main).unwrap_or_default()));
     Ok(out)
 }

@@ -108,7 +108,11 @@ pub fn is_rtl(locale: &str) -> bool {
 }
 
 pub fn dir(locale: &str) -> &'static str {
-    if is_rtl(locale) { "rtl" } else { "ltr" }
+    if is_rtl(locale) {
+        "rtl"
+    } else {
+        "ltr"
+    }
 }
 
 // ------------------------------------------------------------------ translations
@@ -241,10 +245,13 @@ struct Cache {
 static CACHE: std::sync::LazyLock<parking_lot::Mutex<Option<Cache>>> = std::sync::LazyLock::new(Default::default);
 
 fn stamp(app: &App) -> Vec<(PathBuf, std::time::SystemTime)> {
-    let mut s: Vec<_> = pack_files(app).into_iter().map(|(_, _, p)| {
-        let t = std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-        (p, t)
-    }).collect();
+    let mut s: Vec<_> = pack_files(app)
+        .into_iter()
+        .map(|(_, _, p)| {
+            let t = std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            (p, t)
+        })
+        .collect();
     s.sort();
     s
 }
@@ -470,7 +477,10 @@ pub fn localize_admin_html(app: &App, html: &str, locale: &str) -> String {
         let tag = &html[i..end];
         let head = tag_head(tag);
         // Raw-text elements: copied as they are up to their closing tag.
-        if let Some(name) = ["script", "style", "textarea", "pre", "code"].into_iter().find(|n| head.starts_with(&format!("<{n}")) && head.as_bytes().get(n.len() + 1).is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'-')) {
+        if let Some(name) = ["script", "style", "textarea", "pre", "code"]
+            .into_iter()
+            .find(|n| head.starts_with(&format!("<{n}")) && head.as_bytes().get(n.len() + 1).is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'-'))
+        {
             let close = find_close(html, end, name);
             let close_end = html[close..].find('>').map(|e| close + e + 1).unwrap_or(html.len());
             let open = if rtl && name != "script" { mirror_style_attr(tag) } else { tag.to_string() };
@@ -576,7 +586,13 @@ fn translate_text_in(d: &Dict, text: &str, locale: Option<&str>) -> String {
 static MISSING: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, std::collections::BTreeSet<String>>>> = std::sync::LazyLock::new(Default::default);
 
 fn note_missing(locale: &str, text: &str) {
-    if text.len() > 200 || text.chars().filter(|c| c.is_alphabetic()).count() < 2 || !text.is_ascii() || text.chars().any(|c| c.is_ascii_digit() || c == '@') || text.contains("://") || text.contains("www.") {
+    if text.len() > 200
+        || text.chars().filter(|c| c.is_alphabetic()).count() < 2
+        || !text.is_ascii()
+        || text.chars().any(|c| c.is_ascii_digit() || c == '@')
+        || text.contains("://")
+        || text.contains("www.")
+    {
         return;
     }
     let mut m = MISSING.lock();
@@ -746,13 +762,15 @@ pub fn mirror_declarations(style: &str) -> String {
 
 fn swap_words(s: &str) -> String {
     static LR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b(left|right|ltr|rtl)\b").unwrap());
-    LR.replace_all(s, |c: &regex::Captures| match &c[1] {
-        "left" => "right",
-        "right" => "left",
-        "ltr" => "rtl",
-        _ => "ltr",
-    }
-    .to_string())
+    LR.replace_all(s, |c: &regex::Captures| {
+        match &c[1] {
+            "left" => "right",
+            "right" => "left",
+            "ltr" => "rtl",
+            _ => "ltr",
+        }
+        .to_string()
+    })
     .into_owned()
 }
 
@@ -771,7 +789,18 @@ fn mirror_one(prop: &str, val: &str) -> (String, String) {
         "border-radius" if parts.len() == 4 && !core.contains('/') => format!("{} {} {} {}", parts[1], parts[0], parts[3], parts[2]),
         "border-radius" if parts.len() == 3 && !core.contains('/') => format!("{} {} {} {}", parts[1], parts[0], parts[1], parts[2]),
         "border-radius" if parts.len() == 2 && !core.contains('/') => format!("{} {}", parts[1], parts[0]),
-        "float" | "clear" | "text-align" | "left" | "right" | "background-position" | "background-position-x" | "transform-origin" | "caption-side" | "justify-content" | "justify-self" | "justify-items" => swap_words(core),
+        "float"
+        | "clear"
+        | "text-align"
+        | "left"
+        | "right"
+        | "background-position"
+        | "background-position-x"
+        | "transform-origin"
+        | "caption-side"
+        | "justify-content"
+        | "justify-self"
+        | "justify-items" => swap_words(core),
         "transition" | "transition-property" | "will-change" => swap_words(core),
         // Horizontal moves go the other way: `left:50%;transform:translateX(-50%)` stays centred.
         "transform" | "translate" => flip_translate_x(core, p == "translate"),
@@ -840,9 +869,13 @@ mod tests {
 
     #[test]
     fn mirrors_css() {
-        let css = ".a:hover{margin-left:4px;padding:1px 2px 3px 4px;float:left;text-align:right}.b{border-radius:1px 2px 3px 4px;left:0;--x:left}@media (max-width:600px){.c{border-right:1px solid red}}";
+        let css =
+            ".a:hover{margin-left:4px;padding:1px 2px 3px 4px;float:left;text-align:right}.b{border-radius:1px 2px 3px 4px;left:0;--x:left}@media (max-width:600px){.c{border-right:1px solid red}}";
         let m = mirror_css(css);
-        assert_eq!(m, ".a:hover{margin-right:4px;padding:1px 4px 3px 2px;float:right;text-align:left}.b{border-radius:2px 1px 4px 3px;right:0;--x:left}@media (max-width:600px){.c{border-left:1px solid red}}");
+        assert_eq!(
+            m,
+            ".a:hover{margin-right:4px;padding:1px 4px 3px 2px;float:right;text-align:left}.b{border-radius:2px 1px 4px 3px;right:0;--x:left}@media (max-width:600px){.c{border-left:1px solid red}}"
+        );
         assert_eq!(mirror_declarations("margin-left: 8px; color: red"), "margin-right: 8px; color: red");
         assert_eq!(mirror_css(".m{left:50%;transform:translateX(-50%)}"), ".m{right:50%;transform:translateX(50%)}");
         assert_eq!(mirror_declarations("transform: translate(10px, 2px) rotate(3deg)"), "transform: translate(-10px, 2px) rotate(3deg)");

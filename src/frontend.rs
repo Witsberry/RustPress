@@ -192,8 +192,22 @@ fn resolve_core(app: &App, req: &Req) -> Resolved {
     if segs[0] == "comments" && segs.len() == 1 && feed {
         return Resolved { view: View::Home, paged, feed: true }; // the comments feed; see `render`
     }
-    let cat_base = { let b = app.opt("category_base"); if b.is_empty() { "category".to_string() } else { b.trim_matches('/').to_string() } };
-    let tag_base = { let b = app.opt("tag_base"); if b.is_empty() { "tag".to_string() } else { b.trim_matches('/').to_string() } };
+    let cat_base = {
+        let b = app.opt("category_base");
+        if b.is_empty() {
+            "category".to_string()
+        } else {
+            b.trim_matches('/').to_string()
+        }
+    };
+    let tag_base = {
+        let b = app.opt("tag_base");
+        if b.is_empty() {
+            "tag".to_string()
+        } else {
+            b.trim_matches('/').to_string()
+        }
+    };
     if segs[0] == cat_base && segs.len() > 1 {
         return Resolved { view: app.get_term_by("slug", segs.last().unwrap(), "category").map(View::Term).unwrap_or(View::NotFound), paged, feed };
     }
@@ -294,11 +308,7 @@ fn match_structure(app: &App, structure: &str, path: &str) -> Option<Post> {
     let (re, names) = structure_regex(structure)?;
     let caps = re.captures(path)?;
     let get = |n: &str| names.iter().position(|x| *x == n).and_then(|i| caps.get(i + 1)).map(|m| m.as_str().to_string());
-    let post = if let Some(id) = get("post_id") {
-        app.get_post(id.parse().ok()?)
-    } else {
-        app.get_post_by_name(&util::url_decode(&get("postname")?), "post")
-    }?;
+    let post = if let Some(id) = get("post_id") { app.get_post(id.parse().ok()?) } else { app.get_post_by_name(&util::url_decode(&get("postname")?), "post") }?;
     if post.post_type != "post" {
         return None;
     }
@@ -420,7 +430,8 @@ fn handle_page(app: &App, req: &Req) -> Resp {
         Err(e) => {
             crate::logs::error("theme", &format!("{} on {}: {e}", app.opt("stylesheet"), req.path));
             // Details only for administrators; visitors get a plain page (the log has the rest).
-            let details = if crate::app::current_user_id() > 0 && app.current_user_can("manage_options") { format!("<pre>{}</pre><p>Also in Tools › Logs.</p>", esc_html(&e)) } else { String::new() };
+            let details =
+                if crate::app::current_user_id() > 0 && app.current_user_can("manage_options") { format!("<pre>{}</pre><p>Also in Tools › Logs.</p>", esc_html(&e)) } else { String::new() };
             Resp::html(format!("<!doctype html><title>Something went wrong</title><h1>Something went wrong</h1><p>This page couldn't be shown. Please try again later.</p>{details}")).with_status(500)
         }
     }
@@ -495,7 +506,14 @@ fn listing_query(app: &App, req: &Req, r: &Resolved) -> (PostQuery, String, Stri
     match &r.view {
         View::Term(t) => {
             let tax = app.taxonomy(&t.taxonomy);
-            let types = app.registry.read().post_types.iter().filter(|p| p.taxonomies.contains(&t.taxonomy) || tax.as_ref().map(|x| x.object_types.contains(&p.name)).unwrap_or(false)).map(|p| p.name.clone()).collect::<Vec<_>>();
+            let types = app
+                .registry
+                .read()
+                .post_types
+                .iter()
+                .filter(|p| p.taxonomies.contains(&t.taxonomy) || tax.as_ref().map(|x| x.object_types.contains(&p.name)).unwrap_or(false))
+                .map(|p| p.name.clone())
+                .collect::<Vec<_>>();
             let mut ids = vec![t.term_taxonomy_id];
             if tax.as_ref().map(|x| x.hierarchical).unwrap_or(false) {
                 // Children's posts show in a parent category, as WordPress does.
@@ -520,17 +538,41 @@ fn listing_query(app: &App, req: &Req, r: &Resolved) -> (PostQuery, String, Stri
                 (Some(m), None) => app.home_url(&format!("/{y:04}/{m:02}/")),
                 _ => app.home_url(&format!("/{y:04}/")),
             };
-            let link = if app.opt("permalink_structure").is_empty() { app.home_url(&format!("/?m={y:04}{}{}", m.map(|m| format!("{m:02}")).unwrap_or_default(), d.map(|d| format!("{d:02}")).unwrap_or_default())) } else { link };
-            (PostQuery { year: Some(*y), month: *m, day: *d, ..base }, format!("{}: <span>{label}</span>", if d.is_some() { "Day" } else if m.is_some() { "Month" } else { "Year" }), link)
+            let link = if app.opt("permalink_structure").is_empty() {
+                app.home_url(&format!("/?m={y:04}{}{}", m.map(|m| format!("{m:02}")).unwrap_or_default(), d.map(|d| format!("{d:02}")).unwrap_or_default()))
+            } else {
+                link
+            };
+            (
+                PostQuery { year: Some(*y), month: *m, day: *d, ..base },
+                format!(
+                    "{}: <span>{label}</span>",
+                    if d.is_some() {
+                        "Day"
+                    } else if m.is_some() {
+                        "Month"
+                    } else {
+                        "Year"
+                    }
+                ),
+                link,
+            )
         }
-        View::Search(s) => (
-            PostQuery { search: Some(s.clone()), post_type: searchable_types(app), ..base },
-            format!("Search Results for “{}”", esc_html(s)),
-            util::add_query_arg(&app.home_url("/"), "s", s),
-        ),
+        View::Search(s) => {
+            (PostQuery { search: Some(s.clone()), post_type: searchable_types(app), ..base }, format!("Search Results for “{}”", esc_html(s)), util::add_query_arg(&app.home_url("/"), "s", s))
+        }
         View::TypeArchive(pt) => {
             let label = app.post_type(pt).map(|p| p.label).unwrap_or_default();
-            let link = app.post_type(pt).map(|p| if app.opt("permalink_structure").is_empty() { app.home_url(&format!("/?post_type={}", p.name)) } else { app.home_url(&format!("/{}/", crate::permalinks::type_base(app, &p))) }).unwrap_or_default();
+            let link =
+                app.post_type(pt)
+                    .map(|p| {
+                        if app.opt("permalink_structure").is_empty() {
+                            app.home_url(&format!("/?post_type={}", p.name))
+                        } else {
+                            app.home_url(&format!("/{}/", crate::permalinks::type_base(app, &p)))
+                        }
+                    })
+                    .unwrap_or_default();
             (PostQuery { post_type: vec![pt.clone()], ..base }, format!("Archives: <span>{}</span>", esc_html(&label)), link)
         }
         View::PostsPage(p) => (PostQuery { sticky_first: r.paged == 1, ..base }, app.the_title(p), app.permalink(p)),
@@ -589,11 +631,7 @@ pub fn post_card(app: &App, p: &Post, full: bool) -> Value {
         f
     });
     let content = if full && !password_required { app.the_content(p) } else { String::new() };
-    let excerpt = if password_required {
-        "<p>There is no excerpt because this is a protected post.</p>".to_string()
-    } else {
-        hooks::filter_str(app, "the_excerpt", &app.the_excerpt(p), &[])
-    };
+    let excerpt = if password_required { "<p>There is no excerpt because this is a protected post.</p>".to_string() } else { hooks::filter_str(app, "the_excerpt", &app.the_excerpt(p), &[]) };
     json!({
         "id": p.id,
         "type": p.post_type,
@@ -695,7 +733,8 @@ fn nav(app: &App, current_url: &str) -> Value {
     if let Some(tree) = crate::menus::tree_for_location(app, "primary", current_url) {
         return hooks::apply_filters(app, "wp_nav_menu_objects", tree, &[]);
     }
-    let (pages, _) = app.query_posts(&PostQuery { post_type: vec!["page".into()], parent: Some(0), per_page: 8, orderby: "menu_order".into(), order: "ASC".into(), no_total: true, ..Default::default() });
+    let (pages, _) =
+        app.query_posts(&PostQuery { post_type: vec!["page".into()], parent: Some(0), per_page: 8, orderby: "menu_order".into(), order: "ASC".into(), no_total: true, ..Default::default() });
     let mut items = vec![json!({"title": "Home", "url": app.home_url("/"), "current": current_url == app.home_url("/")})];
     for p in pages {
         if app.opt("show_on_front") == "page" && app.opt_i64("page_on_front", 0) == p.id {
@@ -713,7 +752,10 @@ fn admin_bar(app: &App, edit: Option<(i64, &str)>) -> String {
     if app.user_meta(uid, "show_admin_bar_front") == "false" || ctx().export {
         return String::new();
     }
-    let edit_link = edit.filter(|(id, _)| app.current_user_can_for("edit_post", *id)).map(|(id, label)| format!("<a href=\"{}\">{}Edit {}</a>", esc_attr(&app.admin_url(&format!("post.php?post={id}&action=edit"))), crate::admin::svg("edit", 14), esc_html(label))).unwrap_or_default();
+    let edit_link = edit
+        .filter(|(id, _)| app.current_user_can_for("edit_post", *id))
+        .map(|(id, label)| format!("<a href=\"{}\">{}Edit {}</a>", esc_attr(&app.admin_url(&format!("post.php?post={id}&action=edit"))), crate::admin::svg("edit", 14), esc_html(label)))
+        .unwrap_or_default();
     let logout = crate::login::logout_url(app);
     // admin_bar_menu: plugins add toolbar links ([{"title", "href"}]).
     let extra_links: String = if app.hooks.has("admin_bar_menu") {
@@ -838,10 +880,13 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
             // pre_get_posts: plugins may change the main query (post types, per page, order…).
             let q = if app.hooks.has("pre_get_posts") {
                 let v = hooks::apply_filters(app, "pre_get_posts", serde_json::to_value(&q).unwrap_or_default(), &[json!(view_name(&r.view))]);
-                serde_json::from_value::<crate::posts::PostQuery>(v).ok().map(|mut nq| {
-                    nq.per_page = nq.per_page.clamp(1, 200); // a plugin can't make one page unbounded
-                    nq
-                }).unwrap_or(q)
+                serde_json::from_value::<crate::posts::PostQuery>(v)
+                    .ok()
+                    .map(|mut nq| {
+                        nq.per_page = nq.per_page.clamp(1, 200); // a plugin can't make one page unbounded
+                        nq
+                    })
+                    .unwrap_or(q)
             } else {
                 q
             };
@@ -1004,7 +1049,14 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     if let Some(t) = crate::themes::active(app) {
         if crate::tailwind::input(&t.dir).is_some() {
             crate::tailwind::ensure_built(app, &t.dir);
-            c.insert("theme_css".into(), json!(format!("{}?v={}", crate::themes::asset_url(app, crate::tailwind::OUTPUT), std::fs::metadata(t.dir.join(crate::tailwind::OUTPUT)).and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0))));
+            c.insert(
+                "theme_css".into(),
+                json!(format!(
+                    "{}?v={}",
+                    crate::themes::asset_url(app, crate::tailwind::OUTPUT),
+                    std::fs::metadata(t.dir.join(crate::tailwind::OUTPUT)).and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)
+                )),
+            );
         }
     }
     c.entry("theme_css").or_insert_with(|| json!(crate::themes::asset_url(app, "style.css")));
@@ -1013,9 +1065,13 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     if let Some(t) = crate::themes::active(app) {
         let dir = if crate::theme_options::schema(&t.dir).is_some() || t.template.is_empty() { t.dir.clone() } else { app.cfg.themes_dir().join(&t.template) };
         // The customizer's live preview posts unsaved values; only the administrator sees them.
-        let overrides = (req.method == "POST" && req.post.str("rp_customize") == "1" && current_user_id() > 0 && app.current_user_can("manage_options") && app.verify_nonce(&req.post.str("_wpnonce"), "theme-options", current_user_id(), &crate::app::session_token()))
-            .then(|| crate::theme_options::schema(&dir).map(|s| crate::theme_options::from_form(app, &s, &req.post)))
-            .flatten();
+        let overrides = (req.method == "POST"
+            && req.post.str("rp_customize") == "1"
+            && current_user_id() > 0
+            && app.current_user_can("manage_options")
+            && app.verify_nonce(&req.post.str("_wpnonce"), "theme-options", current_user_id(), &crate::app::session_token()))
+        .then(|| crate::theme_options::schema(&dir).map(|s| crate::theme_options::from_form(app, &s, &req.post)))
+        .flatten();
         let (opts, css) = crate::theme_options::context_with(app, &dir, &t.slug, overrides);
         c.insert("options".into(), opts);
         options_css = css;
@@ -1057,7 +1113,9 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     });
     let head = hooks::do_action(app, "wp_head", &[]);
     // A theme's rtl.css (as in WordPress) follows its styles on right-to-left sites.
-    let head = match crate::themes::active(app).filter(|t| crate::i18n::is_rtl(&crate::i18n::site_locale(app)) && (t.dir.join("rtl.css").is_file() || (!t.template.is_empty() && app.cfg.themes_dir().join(&t.template).join("rtl.css").is_file()))) {
+    let head = match crate::themes::active(app).filter(|t| {
+        crate::i18n::is_rtl(&crate::i18n::site_locale(app)) && (t.dir.join("rtl.css").is_file() || (!t.template.is_empty() && app.cfg.themes_dir().join(&t.template).join("rtl.css").is_file()))
+    }) {
         Some(_) => format!("{head}<link rel=\"stylesheet\" id=\"theme-rtl\" href=\"{}\">\n", util::esc_attr(&crate::themes::asset_url(app, "rtl.css"))),
         None => head,
     };
@@ -1076,7 +1134,9 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
 fn post_nav(app: &App, p: &Post) -> Value {
     let one = |cmp: &str, order: &str| -> Value {
         let id = app.db.query_i64(
-            &format!("SELECT ID FROM {{posts}} WHERE post_type='post' AND post_status='publish' AND (post_date {cmp} ?1 OR (post_date = ?1 AND ID {cmp} ?2)) ORDER BY post_date {order}, ID {order} LIMIT 1"),
+            &format!(
+                "SELECT ID FROM {{posts}} WHERE post_type='post' AND post_status='publish' AND (post_date {cmp} ?1 OR (post_date = ?1 AND ID {cmp} ?2)) ORDER BY post_date {order}, ID {order} LIMIT 1"
+            ),
             &crate::db::params![p.date, p.id],
         );
         app.get_post(id).map(|x| json!({"title": app.the_title(&x), "url": app.permalink(&x)})).unwrap_or(Value::Null)
@@ -1190,7 +1250,12 @@ fn post_comment(app: &App, req: &Req) -> Resp {
         parent: p.i64("comment_parent"),
         ip: req.remote.clone(),
         agent: req.user_agent(),
-        fields: json!(p.0.iter().filter(|(k, _)| !["comment_post_ID", "author", "email", "url", "comment", "comment_parent"].contains(&k.as_str())).map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>()),
+        fields: json!(p
+            .0
+            .iter()
+            .filter(|(k, _)| !["comment_post_ID", "author", "email", "url", "comment", "comment_parent"].contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), json!(v)))
+            .collect::<serde_json::Map<_, _>>()),
         trusted_context: false,
     };
     let email = c.email.clone();
@@ -1201,7 +1266,9 @@ fn post_comment(app: &App, req: &Req) -> Resp {
             let mut r = Resp::redirect(&link);
             if current_user_id() == 0 {
                 // Remember the commenter (the "comment cookies" WordPress sets).
-                r = r.cookie(&format!("rp_commenter_email={}; Path=/; Max-Age=31536000; SameSite=Lax", util::url_encode(&email))).cookie(&format!("rp_commenter={}; Path=/; Max-Age=31536000; SameSite=Lax", util::url_encode(&author)));
+                r = r
+                    .cookie(&format!("rp_commenter_email={}; Path=/; Max-Age=31536000; SameSite=Lax", util::url_encode(&email)))
+                    .cookie(&format!("rp_commenter={}; Path=/; Max-Age=31536000; SameSite=Lax", util::url_encode(&author)));
                 let mut ids = held_ids(app, req);
                 ids.retain(|i| *i != id);
                 ids.push(id);
@@ -1299,7 +1366,17 @@ mod tests {
         let app = crate::testsite::site("fe-media");
         crate::app::set_current_user(0);
         let post = |status: &str| app.save_post(PostInput { title: Some(format!("P {status}")), status: Some(status.into()), ..Default::default() }).unwrap();
-        let media = |parent: i64| app.save_post(PostInput { post_type: Some("attachment".into()), title: Some("m".into()), status: Some("inherit".into()), parent: Some(parent), mime_type: Some("image/png".into()), ..Default::default() }).unwrap();
+        let media = |parent: i64| {
+            app.save_post(PostInput {
+                post_type: Some("attachment".into()),
+                title: Some("m".into()),
+                status: Some("inherit".into()),
+                parent: Some(parent),
+                mime_type: Some("image/png".into()),
+                ..Default::default()
+            })
+            .unwrap()
+        };
         let (draft, private, public) = (post("draft"), post("private"), post("publish"));
         for parent in [draft, private] {
             let m = media(parent);
@@ -1322,7 +1399,9 @@ mod tests {
         assert_eq!(get(&app, &format!("/?p={order}"), "").status, 404);
         assert!(!visible(&app, &app.get_post(order).unwrap()));
         // An attachment can't be its own parent (reading it recursed until the process crashed).
-        let m = app.save_post(PostInput { post_type: Some("attachment".into()), title: Some("m".into()), status: Some("inherit".into()), mime_type: Some("image/png".into()), ..Default::default() }).unwrap();
+        let m = app
+            .save_post(PostInput { post_type: Some("attachment".into()), title: Some("m".into()), status: Some("inherit".into()), mime_type: Some("image/png".into()), ..Default::default() })
+            .unwrap();
         assert!(app.save_post(PostInput { id: m, parent: Some(m), ..Default::default() }).is_err());
         // Author pages only for people with published posts.
         let quiet = crate::testsite::user(&app, "quiet", "subscriber");
@@ -1330,7 +1409,9 @@ mod tests {
         // Comments: a reply's parent must be on the same post; a flood is refused.
         let a = app.save_post(PostInput { title: Some("A".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
         let b = app.save_post(PostInput { title: Some("B".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
-        let c = |post: i64, parent: i64, text: &str, ip: &str| app.submit_comment(crate::comments::NewComment { post_id: post, author: "V".into(), email: "v@example.com".into(), content: text.into(), parent, ip: ip.into(), ..Default::default() });
+        let c = |post: i64, parent: i64, text: &str, ip: &str| {
+            app.submit_comment(crate::comments::NewComment { post_id: post, author: "V".into(), email: "v@example.com".into(), content: text.into(), parent, ip: ip.into(), ..Default::default() })
+        };
         let first = c(a, 0, "hello", "203.0.113.50").unwrap();
         assert!(c(b, first, "reply elsewhere", "203.0.113.51").is_err());
         let flood: Vec<bool> = (0..8).map(|i| c(a, 0, &format!("spam {i}"), "203.0.113.52").is_ok()).collect();
@@ -1384,12 +1465,20 @@ mod tests {
         use crate::db::params;
         let app = crate::testsite::site("fe-nototal");
         crate::app::set_current_user(0);
-        let post = |status: &str, password: &str| app.save_post(PostInput { title: Some(format!("P {status}{password}")), status: Some(status.into()), password: Some(password.into()), ..Default::default() }).unwrap();
+        let post = |status: &str, password: &str| {
+            app.save_post(PostInput { title: Some(format!("P {status}{password}")), status: Some(status.into()), password: Some(password.into()), ..Default::default() }).unwrap()
+        };
         let (public, protected, draft) = (post("publish", ""), post("publish", "secret"), post("draft", ""));
         let mut expected = Vec::new();
         for (i, (pid, approved)) in [(public, "1"), (protected, "1"), (draft, "1"), (public, "0"), (public, "1"), (protected, "1"), (public, "1")].into_iter().enumerate() {
             let d = format!("2025-01-01 10:00:{i:02}");
-            let id = app.db.insert("INSERT INTO {comments} (comment_post_ID, comment_author, comment_date, comment_date_gmt, comment_content, comment_approved) VALUES (?1,'A',?2,?2,'c',?3)", &params![pid, d, approved]).unwrap();
+            let id = app
+                .db
+                .insert(
+                    "INSERT INTO {comments} (comment_post_ID, comment_author, comment_date, comment_date_gmt, comment_content, comment_approved) VALUES (?1,'A',?2,?2,'c',?3)",
+                    &params![pid, d, approved],
+                )
+                .unwrap();
             if pid == public && approved == "1" {
                 expected.push(id);
             }
@@ -1488,8 +1577,8 @@ mod tests {
         assert!(counts.iter().any(|n| *n > 0), "{counts:?}");
         let list_req = |n: usize| Req::new("GET", &format!("/wp-json/wp/v2/posts?per_page={n}"), HashMap::new(), Vec::new(), "198.51.100.7");
         crate::server::dispatch(&app, list_req(1)); // warm (first-request setup isn't counted)
-        // Fewest queries over a few runs: other tests running at the same time empty shared
-        // caches, which adds queries to whichever request happens to follow.
+                                                    // Fewest queries over a few runs: other tests running at the same time empty shared
+                                                    // caches, which adds queries to whichever request happens to follow.
         let mut one = u32::MAX;
         let mut four = u32::MAX;
         let mut resp = None;

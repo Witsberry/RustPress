@@ -28,12 +28,15 @@ pub fn export(app: &App, content: &str) -> String {
         esc(app.opt("siteurl").trim_end_matches('/')),
         esc(app.opt("home").trim_end_matches('/'))
     ));
-    let types: Vec<String> = if content == "all" {
-        app.registry.read().post_types.iter().filter(|p| p.name != "revision").map(|p| p.name.clone()).collect()
-    } else {
-        vec![content.to_string()]
-    };
-    let (posts, _) = app.query_posts(&PostQuery { post_type: types.clone(), status: vec!["publish".into(), "draft".into(), "pending".into(), "private".into(), "future".into(), "inherit".into()], per_page: 1_000_000, orderby: "ID".into(), order: "ASC".into(), ..Default::default() });
+    let types: Vec<String> = if content == "all" { app.registry.read().post_types.iter().filter(|p| p.name != "revision").map(|p| p.name.clone()).collect() } else { vec![content.to_string()] };
+    let (posts, _) = app.query_posts(&PostQuery {
+        post_type: types.clone(),
+        status: vec!["publish".into(), "draft".into(), "pending".into(), "private".into(), "future".into(), "inherit".into()],
+        per_page: 1_000_000,
+        orderby: "ID".into(),
+        order: "ASC".into(),
+        ..Default::default()
+    });
     // Authors of the exported posts.
     let mut author_ids: Vec<i64> = posts.iter().map(|p| p.author).collect();
     author_ids.sort();
@@ -53,7 +56,13 @@ pub fn export(app: &App, content: &str) -> String {
         }
         let (tags, _) = app.get_terms("post_tag", &TermQuery { hide_empty: false, ..Default::default() });
         for t in tags {
-            x.push_str(&format!("<wp:tag><wp:term_id>{}</wp:term_id><wp:tag_slug>{}</wp:tag_slug><wp:tag_name>{}</wp:tag_name><wp:tag_description>{}</wp:tag_description></wp:tag>\n", t.term_id, cdata(&t.slug), cdata(&t.name), cdata(&t.description)));
+            x.push_str(&format!(
+                "<wp:tag><wp:term_id>{}</wp:term_id><wp:tag_slug>{}</wp:tag_slug><wp:tag_name>{}</wp:tag_name><wp:tag_description>{}</wp:tag_description></wp:tag>\n",
+                t.term_id,
+                cdata(&t.slug),
+                cdata(&t.name),
+                cdata(&t.description)
+            ));
         }
     }
     let other_tax: Vec<String> = app.registry.read().taxonomies.iter().filter(|t| !["category", "post_tag", "post_format"].contains(&t.name.as_str())).map(|t| t.name.clone()).collect();

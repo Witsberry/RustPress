@@ -384,13 +384,30 @@ fn pg_tls(url: &str) -> Result<(String, tokio_postgres_rustls::MakeRustlsConnect
 struct EncryptOnly(std::sync::Arc<rustls::crypto::CryptoProvider>);
 
 impl rustls::client::danger::ServerCertVerifier for EncryptOnly {
-    fn verify_server_cert(&self, _: &rustls::pki_types::CertificateDer<'_>, _: &[rustls::pki_types::CertificateDer<'_>], _: &rustls::pki_types::ServerName<'_>, _: &[u8], _: rustls::pki_types::UnixTime) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+    fn verify_server_cert(
+        &self,
+        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &[rustls::pki_types::CertificateDer<'_>],
+        _: &rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
-    fn verify_tls12_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
     }
-    fn verify_tls13_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
@@ -409,13 +426,13 @@ fn change_reason(q: &str) -> String {
     let verb = q.split_whitespace().next().unwrap_or("write").to_ascii_lowercase();
     let table = q.split('{').nth(1).and_then(|r| r.split('}').next()).unwrap_or("?");
     // The meta key, when it's a literal in the statement, says who wrote it.
-    let key = q.split("meta_key=").nth(1).or_else(|| q.split("meta_key = ").nth(1)).and_then(|r| r.strip_prefix('\'')).and_then(|r| r.split('\'').next()).map(|k| format!(" ({k})")).unwrap_or_default();
+    let key =
+        q.split("meta_key=").nth(1).or_else(|| q.split("meta_key = ").nth(1)).and_then(|r| r.strip_prefix('\'')).and_then(|r| r.split('\'').next()).map(|k| format!(" ({k})")).unwrap_or_default();
     format!("{verb} {table}{key}")
 }
 
-pub const TABLES: &[&str] = &[
-    "posts", "postmeta", "users", "usermeta", "terms", "term_taxonomy", "term_relationships", "termmeta", "comments", "commentmeta", "options", "links", "job_queue", "rp_redirects",
-];
+pub const TABLES: &[&str] =
+    &["posts", "postmeta", "users", "usermeta", "terms", "term_taxonomy", "term_relationships", "termmeta", "comments", "commentmeta", "options", "links", "job_queue", "rp_redirects"];
 
 /// Auto-increment key of each table (Postgres needs it for RETURNING).
 fn primary_key(table: &str) -> Option<&'static str> {
@@ -456,7 +473,13 @@ impl Db {
             let builder = builder.init(mysql_init(read_only));
             let pool = mysql::Pool::new(builder).map_err(|e| format!("could not connect to MySQL/MariaDB: {e}"))?;
             let kind = if lower.starts_with("mariadb") { "MariaDB" } else { "MySQL" };
-            return Ok(Db { backend: Backend::Mysql(pool), dialect: Dialect::Mysql, prefix: prefix.into(), description: format!("{kind} at {host}, database {name}{}", if read_only { " (read-only)" } else { "" }), read_only });
+            return Ok(Db {
+                backend: Backend::Mysql(pool),
+                dialect: Dialect::Mysql,
+                prefix: prefix.into(),
+                description: format!("{kind} at {host}, database {name}{}", if read_only { " (read-only)" } else { "" }),
+                read_only,
+            });
         }
         if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
             let url = if read_only { pg_read_only_url(url) } else { url.to_string() };
@@ -855,7 +878,9 @@ impl Db {
         }
         let (sql, params) = self.translate(q, params);
         let r = match &self.backend {
-            Backend::Sqlite { .. } => self.with_sqlite(|c| c.prepare_cached(&sql).and_then(|mut st| st.execute(rusqlite::params_from_iter(params.iter()))).map(|n| n as u64).map_err(|e| format!("{e} in {sql}"))),
+            Backend::Sqlite { .. } => {
+                self.with_sqlite(|c| c.prepare_cached(&sql).and_then(|mut st| st.execute(rusqlite::params_from_iter(params.iter()))).map(|n| n as u64).map_err(|e| format!("{e} in {sql}")))
+            }
             Backend::Mysql(pool) => {
                 use mysql::prelude::Queryable;
                 let mut c = Self::my_conn(pool)?;
@@ -1279,7 +1304,13 @@ mod tests {
     use super::*;
     #[test]
     fn placeholders() {
-        let db = Db { backend: Backend::Sqlite { path: PathBuf::new(), read_only: false, pool: Mutex::new(SqlitePool::default()), freed: parking_lot::Condvar::new() }, dialect: Dialect::Mysql, prefix: "wp_".into(), description: String::new(), read_only: false };
+        let db = Db {
+            backend: Backend::Sqlite { path: PathBuf::new(), read_only: false, pool: Mutex::new(SqlitePool::default()), freed: parking_lot::Condvar::new() },
+            dialect: Dialect::Mysql,
+            prefix: "wp_".into(),
+            description: String::new(),
+            read_only: false,
+        };
         let (sql, p) = db.translate("SELECT * FROM {posts} WHERE a=?2 AND b=?1 AND c='?' AND d=?2", &params![1i64, "x"]);
         assert_eq!(sql, "SELECT * FROM wp_posts WHERE a=? AND b=? AND c='?' AND d=?");
         assert_eq!(p, vec![Val::Text("x".into()), Val::Int(1), Val::Text("x".into())]);
@@ -1355,10 +1386,7 @@ mod plan_tests {
         }
         let plan: Vec<String> = app
             .db
-            .rows(
-                "EXPLAIN QUERY PLAN SELECT comment_ID FROM {comments} WHERE comment_post_ID=?1 AND comment_approved='1' ORDER BY comment_date_gmt ASC, comment_ID ASC",
-                &params![1i64],
-            )
+            .rows("EXPLAIN QUERY PLAN SELECT comment_ID FROM {comments} WHERE comment_post_ID=?1 AND comment_approved='1' ORDER BY comment_date_gmt ASC, comment_ID ASC", &params![1i64])
             .iter()
             .map(|r| r.str(3))
             .collect();

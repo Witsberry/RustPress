@@ -26,7 +26,15 @@ fn validate(app: &crate::app::App, path: &Path, text: &str, kind: &str) -> Resul
         crate::ai::write_atomic(&tmp, text.as_bytes())?;
         // Run in the temp folder with a time limit; a checker that hangs doesn't hold the request.
         let out = (|| -> Option<std::process::Output> {
-            let mut child = std::process::Command::new(bin).args(args).arg(&tmp).current_dir(tmp.parent()?).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().ok()?;
+            let mut child = std::process::Command::new(bin)
+                .args(args)
+                .arg(&tmp)
+                .current_dir(tmp.parent()?)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .ok()?;
             let start = std::time::Instant::now();
             loop {
                 match child.try_wait() {
@@ -45,7 +53,13 @@ fn validate(app: &crate::app::App, path: &Path, text: &str, kind: &str) -> Resul
         match out {
             Ok(o) if !o.status.success() => {
                 let msg = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-                Err(msg.replace(&tmp.to_string_lossy().to_string(), &path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()).lines().filter(|l| !l.trim().is_empty() && !l.contains("Errors parsing")).take(4).collect::<Vec<_>>().join(" "))
+                Err(msg
+                    .replace(&tmp.to_string_lossy().to_string(), &path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default())
+                    .lines()
+                    .filter(|l| !l.trim().is_empty() && !l.contains("Errors parsing"))
+                    .take(4)
+                    .collect::<Vec<_>>()
+                    .join(" "))
             }
             _ => Ok(()), // checker missing: don't block
         }
@@ -91,7 +105,13 @@ fn targets(app: &crate::app::App, kind: &str) -> Vec<Target> {
         app.plugins
             .discover(app)
             .into_iter()
-            .map(|p| if p.dir == pdir { Target { base: pdir.clone(), slug: p.slug.clone(), name: p.manifest.name.clone(), only: Some(format!("{}.php", p.slug)) } } else { Target { base: p.dir.clone(), slug: p.slug.clone(), name: p.manifest.name.clone(), only: None } })
+            .map(|p| {
+                if p.dir == pdir {
+                    Target { base: pdir.clone(), slug: p.slug.clone(), name: p.manifest.name.clone(), only: Some(format!("{}.php", p.slug)) }
+                } else {
+                    Target { base: p.dir.clone(), slug: p.slug.clone(), name: p.manifest.name.clone(), only: None }
+                }
+            })
             .collect()
     }
 }
@@ -144,8 +164,18 @@ fn tree_html(files: &[String], current: &str, url: &dyn Fn(&str) -> String) -> S
     }
     fn badge(f: &str) -> (&'static str, &'static str) {
         match f.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-            "php" => ("php", "PHP"), "js" | "mjs" => ("js", "JS"), "css" | "scss" => ("css", "CSS"), "html" | "htm" => ("html", "<>"), "json" => ("json", "{}"),
-            "md" => ("md", "MD"), "py" => ("py", "PY"), "rs" => ("rs", "RS"), "svg" => ("svg", "SVG"), "toml" => ("json", "TML"), "txt" => ("md", "TXT"), _ => ("", "·"),
+            "php" => ("php", "PHP"),
+            "js" | "mjs" => ("js", "JS"),
+            "css" | "scss" => ("css", "CSS"),
+            "html" | "htm" => ("html", "<>"),
+            "json" => ("json", "{}"),
+            "md" => ("md", "MD"),
+            "py" => ("py", "PY"),
+            "rs" => ("rs", "RS"),
+            "svg" => ("svg", "SVG"),
+            "toml" => ("json", "TML"),
+            "txt" => ("md", "TXT"),
+            _ => ("", "·"),
         }
     }
     fn walk(d: &Dir, prefix: &str, current: &str, url: &dyn Fn(&str) -> String, out: &mut String) {
@@ -184,7 +214,12 @@ pub fn screen(s: &Screen, kind: &str) -> Resp {
     }
     let (title, screen_file) = if kind == "theme" { ("Theme File Editor", "theme-editor.php") } else { ("Plugin File Editor", "plugin-editor.php") };
     if app.cfg.disallow_file_mods || app.cfg.disallow_file_edit {
-        return page(s, title, screen_file, &format!("<div class=\"wrap\"><h1>{title}</h1>{}</div>", notice("warning", "File editing is turned off on this site (<code>disallow_file_edit</code> in <code>rp-config.toml</code>).")));
+        return page(
+            s,
+            title,
+            screen_file,
+            &format!("<div class=\"wrap\"><h1>{title}</h1>{}</div>", notice("warning", "File editing is turned off on this site (<code>disallow_file_edit</code> in <code>rp-config.toml</code>).")),
+        );
     }
     let all = targets(app, kind);
     if all.is_empty() {
@@ -214,10 +249,13 @@ pub fn screen(s: &Screen, kind: &str) -> Resp {
         if s.req.post.str("do") == "check" {
             let text = s.req.post.str("content").replace("\r\n", "\n");
             let r = if text.len() > 2_000_000 { Ok(()) } else { validate(app, &path, &text, kind) };
-            return Resp::json(200, &match r {
-                Ok(()) => serde_json::json!({"ok": true}),
-                Err(e) => serde_json::json!({"ok": false, "error": e, "line": error_line(&e)}),
-            });
+            return Resp::json(
+                200,
+                &match r {
+                    Ok(()) => serde_json::json!({"ok": true}),
+                    Err(e) => serde_json::json!({"ok": false, "error": e, "line": error_line(&e)}),
+                },
+            );
         }
         let bdir = backups_dir(app, kind, &t.slug, &file);
         match s.req.post.str("do").as_str() {
@@ -290,7 +328,13 @@ pub fn screen(s: &Screen, kind: &str) -> Resp {
     let ext = Path::new(&file).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let mode = match ext.as_str() {
         "php" => "application/x-httpd-php",
-        "html" | "htm" => if kind == "theme" { "jinja2" } else { "htmlmixed" },
+        "html" | "htm" => {
+            if kind == "theme" {
+                "jinja2"
+            } else {
+                "htmlmixed"
+            }
+        }
         "css" | "scss" => "css",
         "js" | "mjs" => "javascript",
         "json" => "application/json",
@@ -309,8 +353,25 @@ pub fn screen(s: &Screen, kind: &str) -> Resp {
         ""
     };
     let lang = match ext.as_str() {
-        "php" => "PHP", "html" | "htm" => if kind == "theme" { "Jinja HTML" } else { "HTML" }, "css" => "CSS", "scss" => "SCSS", "js" | "mjs" => "JavaScript",
-        "json" => "JSON", "py" => "Python", "md" => "Markdown", "xml" => "XML", "svg" => "SVG", "rs" => "Rust", "toml" => "TOML", _ => "Plain text",
+        "php" => "PHP",
+        "html" | "htm" => {
+            if kind == "theme" {
+                "Jinja HTML"
+            } else {
+                "HTML"
+            }
+        }
+        "css" => "CSS",
+        "scss" => "SCSS",
+        "js" | "mjs" => "JavaScript",
+        "json" => "JSON",
+        "py" => "Python",
+        "md" => "Markdown",
+        "xml" => "XML",
+        "svg" => "SVG",
+        "rs" => "Rust",
+        "toml" => "TOML",
+        _ => "Plain text",
     };
     let body = format!(
         r#"<style>{cm_css}
@@ -427,7 +488,11 @@ var cur=vs.querySelector('.rp-vs-tree a.cur');if(cur)cur.scrollIntoView({{block:
         file_html = esc_attr(&format!("{}/{}", t.slug, file)),
         file_name = esc_html(file.rsplit('/').next().unwrap_or(&file)),
         content = esc_html(&content),
-        undo = if backups > 0 { format!("<button class=\"button\" type=\"submit\" onclick=\"document.getElementById('rp-ed-do').value='undo';return confirm('Restore the version before your last save?')\">Undo last save</button>") } else { String::new() },
+        undo = if backups > 0 {
+            format!("<button class=\"button\" type=\"submit\" onclick=\"document.getElementById('rp-ed-do').value='undo';return confirm('Restore the version before your last save?')\">Undo last save</button>")
+        } else {
+            String::new()
+        },
         picker_url = serde_json::to_string(&format!("{}?slug=", s.url(screen_file))).unwrap_or_default().replace("</", "<\\/"),
         mode = serde_json::to_string(mode).unwrap_or_default(),
         indent = if ext == "php" { 4 } else { 2 },

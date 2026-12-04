@@ -67,7 +67,17 @@ pub fn screen(s: &Screen) -> Resp {
         }
     }
     let nonce = s.nonce_field("rp-headless");
-    let secret_notice = shown_secret.map(|sec| notice("warning", &format!("Webhook signing secret (shown once; store it in your front end's environment as e.g. <code>RP_WEBHOOK_SECRET</code>): <code style=\"user-select:all\">{}</code>", esc_html(&sec)))).unwrap_or_default();
+    let secret_notice = shown_secret
+        .map(|sec| {
+            notice(
+                "warning",
+                &format!(
+                    "Webhook signing secret (shown once; store it in your front end's environment as e.g. <code>RP_WEBHOOK_SECRET</code>): <code style=\"user-select:all\">{}</code>",
+                    esc_html(&sec)
+                ),
+            )
+        })
+        .unwrap_or_default();
     let hooks_list: String = st
         .webhooks
         .iter()
@@ -90,7 +100,11 @@ pub fn screen(s: &Screen) -> Resp {
         origins = esc_html(&st.origins.join("\n")),
         preview = esc_attr(&st.preview_path),
         hooks = esc_html(&st.webhooks.iter().map(|w| w.url.clone()).collect::<Vec<_>>().join("\n")),
-        hooks_block = if st.webhooks.is_empty() { String::new() } else { format!("<h2>Webhooks</h2><ul>{hooks_list}</ul><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"test\"><button class=\"button\">Send a test ping</button></form>") },
+        hooks_block = if st.webhooks.is_empty() {
+            String::new()
+        } else {
+            format!("<h2>Webhooks</h2><ul>{hooks_list}</ul><form method=\"post\">{nonce}<input type=\"hidden\" name=\"do\" value=\"test\"><button class=\"button\">Send a test ping</button></form>")
+        },
     );
     page(s, "Headless", "options-headless.php", &body)
 }

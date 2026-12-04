@@ -20,8 +20,8 @@ pub mod check;
 pub mod codemap;
 pub mod connections;
 pub mod mcp;
-pub mod memory;
 pub mod mcp_client;
+pub mod memory;
 pub mod models;
 pub mod providers;
 pub mod rest;
@@ -228,7 +228,11 @@ fn strs(v: &Value, k: &str) -> Vec<String> {
 
 pub fn config(app: &App) -> Value {
     let v = app.opt_json("rp_ai");
-    if v.is_object() { v } else { json!({"providers": [], "agents": [], "settings": {}}) }
+    if v.is_object() {
+        v
+    } else {
+        json!({"providers": [], "agents": [], "settings": {}})
+    }
 }
 
 pub fn save_config(app: &App, v: &Value) {
@@ -391,7 +395,11 @@ fn current_preset_skills(name: &str, skills: Vec<String>) -> Vec<String> {
         old.sort_unstable();
         *n == name && old == mine
     });
-    if unchanged { preset_skills(name).into_iter().map(String::from).collect() } else { skills }
+    if unchanged {
+        preset_skills(name).into_iter().map(String::from).collect()
+    } else {
+        skills
+    }
 }
 
 /// The current preset instructions for an agent that still has unedited preset text.
@@ -586,7 +594,11 @@ pub fn expand_command(cmd: &str) -> String {
 
 /// The program for a CLI provider: its command, else found on this server.
 pub fn cli_program(command: &str, name: &str) -> Option<String> {
-    if command.trim().is_empty() { which(name) } else { Some(expand_command(command)) }
+    if command.trim().is_empty() {
+        which(name)
+    } else {
+        Some(expand_command(command))
+    }
 }
 
 /// Why a program couldn't start, in words: "No such file" also means a script's interpreter
@@ -672,7 +684,19 @@ pub fn which(bin: &str) -> Option<String> {
         }
     }
     for h in homes() {
-        for d in ["bin", ".local/bin", ".claude/local", ".npm-global/bin", ".npm-packages/bin", ".volta/bin", ".bun/bin", ".local/share/pnpm", ".yarn/bin", ".config/yarn/global/node_modules/.bin", "AppData/Roaming/npm"] {
+        for d in [
+            "bin",
+            ".local/bin",
+            ".claude/local",
+            ".npm-global/bin",
+            ".npm-packages/bin",
+            ".volta/bin",
+            ".bun/bin",
+            ".local/share/pnpm",
+            ".yarn/bin",
+            ".config/yarn/global/node_modules/.bin",
+            "AppData/Roaming/npm",
+        ] {
             dirs.push(h.join(d));
         }
         // Node.js version managers and panels keep `npm install -g` programs per Node.js version:

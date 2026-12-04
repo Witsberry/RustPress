@@ -30,7 +30,11 @@ pub fn media_library(s: &Screen) -> Resp {
         .iter()
         .map(|a| {
             let url = crate::media::attachment_url(app, a);
-            let inner = if a.mime_type.starts_with("image/") { format!("<img src=\"{}\" alt=\"{}\" loading=\"lazy\">", esc_attr(&url), esc_attr(&app.post_meta(a.id, "_wp_attachment_image_alt"))) } else { format!("<span class=\"file\">{}<br>{}</span>", super::svg("file", 40), esc_html(&a.title)) };
+            let inner = if a.mime_type.starts_with("image/") {
+                format!("<img src=\"{}\" alt=\"{}\" loading=\"lazy\">", esc_attr(&url), esc_attr(&app.post_meta(a.id, "_wp_attachment_image_alt")))
+            } else {
+                format!("<span class=\"file\">{}<br>{}</span>", super::svg("file", 40), esc_html(&a.title))
+            };
             format!("<a class=\"media-item\" href=\"{}\" title=\"{}\">{inner}</a>", esc_attr(&s.url(&format!("post.php?post={}&action=edit", a.id))), esc_attr(&a.title))
         })
         .collect();
@@ -114,7 +118,11 @@ pub fn media_edit(s: &Screen, a: &Post) -> Resp {
     let a = app.get_post(a.id).unwrap_or_else(|| a.clone());
     let url = crate::media::attachment_url(app, &a);
     let meta = crate::media::metadata(app, a.id);
-    let preview = if a.mime_type.starts_with("image/") { format!("<img src=\"{}\" alt=\"\" style=\"max-width:100%;border:1px solid var(--rp-border)\">", esc_attr(&url)) } else { format!("<p><a href=\"{}\">{}</a></p>", esc_attr(&url), esc_html(&url)) };
+    let preview = if a.mime_type.starts_with("image/") {
+        format!("<img src=\"{}\" alt=\"\" style=\"max-width:100%;border:1px solid var(--rp-border)\">", esc_attr(&url))
+    } else {
+        format!("<p><a href=\"{}\">{}</a></p>", esc_attr(&url), esc_html(&url))
+    };
     let body = format!(
         r#"<div class="wrap"><h1>Edit Media</h1><hr class="wp-header-end">{msg}<form method="post">{nonce}<input type="hidden" name="action" value="edit"><input type="hidden" name="post" value="{id}">
 <div id="poststuff"><div class="main"><div id="titlediv"><input type="text" name="post_title" id="title" value="{title}" aria-label="Title"></div>{preview}
@@ -179,11 +187,26 @@ pub fn comments(s: &Screen) -> Resp {
     }
     let paged = s.req.get.i64("paged").max(1);
     let search = s.req.get.str("s");
-    let (list, total) = app.query_comments(&CommentQuery { status: st.into(), search: if search.is_empty() { None } else { Some(search.clone()) }, post_id: if s.req.get.has("p") { Some(s.req.get.i64("p")) } else { None }, limit: 20, offset: (paged - 1) * 20, ..Default::default() });
+    let (list, total) = app.query_comments(&CommentQuery {
+        status: st.into(),
+        search: if search.is_empty() { None } else { Some(search.clone()) },
+        post_id: if s.req.get.has("p") { Some(s.req.get.i64("p")) } else { None },
+        limit: 20,
+        offset: (paged - 1) * 20,
+        ..Default::default()
+    });
     let counts = app.comment_counts();
     let n = |k: &str| counts.iter().find(|(x, _)| x == k).map(|(_, c)| *c).unwrap_or(0);
-    let view = |key: &str, label: &str, count: i64| format!("<li>{}<a href=\"{}\"{}>{label} <span class=\"count\">({count})</span></a></li>", if key.is_empty() { "" } else { " | " }, esc_attr(&s.url(&if key.is_empty() { "edit-comments.php".to_string() } else { format!("edit-comments.php?comment_status={key}") })), if status == key { " class=\"current\"" } else { "" });
-    let views = [view("", "All", n("0") + n("1")), view("moderated", "Pending", n("0")), view("approved", "Approved", n("1")), view("spam", "Spam", n("spam")), view("trash", "Trash", n("trash"))].join("");
+    let view = |key: &str, label: &str, count: i64| {
+        format!(
+            "<li>{}<a href=\"{}\"{}>{label} <span class=\"count\">({count})</span></a></li>",
+            if key.is_empty() { "" } else { " | " },
+            esc_attr(&s.url(&if key.is_empty() { "edit-comments.php".to_string() } else { format!("edit-comments.php?comment_status={key}") })),
+            if status == key { " class=\"current\"" } else { "" }
+        )
+    };
+    let views =
+        [view("", "All", n("0") + n("1")), view("moderated", "Pending", n("0")), view("approved", "Approved", n("1")), view("spam", "Spam", n("spam")), view("trash", "Trash", n("trash"))].join("");
     let mod_nonce = s.nonce("moderate-comments");
     let mut rows = String::new();
     for c in &list {
@@ -222,7 +245,11 @@ pub fn comments(s: &Screen) -> Resp {
     if rows.is_empty() {
         rows = "<tr><td colspan=\"5\">No comments found.</td></tr>".into();
     }
-    let bulk = if st == "trash" || st == "spam" { "<option value=\"untrash\">Restore</option><option value=\"remove\">Remove permanently</option>" } else { "<option value=\"hold\">Unapprove</option><option value=\"approve\">Approve</option><option value=\"spam\">Mark as spam</option><option value=\"trash\">Move to Trash</option>" };
+    let bulk = if st == "trash" || st == "spam" {
+        "<option value=\"untrash\">Restore</option><option value=\"remove\">Remove permanently</option>"
+    } else {
+        "<option value=\"hold\">Unapprove</option><option value=\"approve\">Approve</option><option value=\"spam\">Mark as spam</option><option value=\"trash\">Move to Trash</option>"
+    };
     let body = format!(
         r#"<div class="wrap"><h1>Comments</h1><hr class="wp-header-end">{msg}<ul class="subsubsub">{views}</ul><form method="get" class="search-box"><input type="search" name="s" value="{search}" aria-label="Search comments"><button class="button">Search Comments</button></form>
 <form method="post">{nonce}<div class="tablenav"><div class="actions"><select name="bulk_action" aria-label="Bulk actions"><option value="">Bulk actions</option>{bulk}</select><button class="button">Apply</button></div>{pager}</div>
@@ -349,7 +376,10 @@ pub fn terms(s: &Screen) -> Resp {
         }
         let mut acts = vec![format!("<span class=\"edit\"><a href=\"{}\">Edit</a></span>", esc_attr(&s.url(&format!("term.php?taxonomy={}&tag_ID={}", tax.name, t.term_id))))];
         if !(tax.name == "category" && t.term_id == default_cat) {
-            acts.push(format!("<span class=\"delete\"><a href=\"{}\" onclick=\"return confirm('Remove this term?')\">Remove</a></span>", esc_attr(&s.action_url(&format!("edit-tags.php?taxonomy={}&action=remove&tag_ID={}", tax.name, t.term_id), &format!("remove-tag_{}", t.term_id)))));
+            acts.push(format!(
+                "<span class=\"delete\"><a href=\"{}\" onclick=\"return confirm('Remove this term?')\">Remove</a></span>",
+                esc_attr(&s.action_url(&format!("edit-tags.php?taxonomy={}&action=remove&tag_ID={}", tax.name, t.term_id), &format!("remove-tag_{}", t.term_id)))
+            ));
         }
         acts.push(format!("<span class=\"view\"><a href=\"{}\">View</a></span>", esc_attr(&app.term_link(&t))));
         rows.push_str(&format!(
@@ -368,7 +398,10 @@ pub fn terms(s: &Screen) -> Resp {
     }
     let parent_field = if tax.hierarchical {
         let opts: String = app.terms_tree(&tax.name).iter().map(|(d, t)| format!("<option value=\"{}\">{}{}</option>", t.term_id, "&nbsp;&nbsp;".repeat(*d), esc_html(&t.name))).collect();
-        format!("<div class=\"form-field\"><label for=\"parent\">Parent {}</label><select name=\"parent\" id=\"parent\" x-model=\"parent\"><option value=\"-1\">None</option>{opts}</select></div>", esc_html(&tax.singular))
+        format!(
+            "<div class=\"form-field\"><label for=\"parent\">Parent {}</label><select name=\"parent\" id=\"parent\" x-model=\"parent\"><option value=\"-1\">None</option>{opts}</select></div>",
+            esc_html(&tax.singular)
+        )
     } else {
         String::new()
     };
@@ -399,7 +432,9 @@ pub fn term_edit(s: &Screen) -> Resp {
     if !s.can("manage_categories") {
         return die_forbidden(app);
     }
-    let (Some(tax), Some(t)) = (app.taxonomy(&tax_name), app.get_term_in(id, &tax_name)) else { return crate::login::die(app, "Invalid term.", "<p>You attempted to edit an item that doesn’t exist.</p>", 404) };
+    let (Some(tax), Some(t)) = (app.taxonomy(&tax_name), app.get_term_in(id, &tax_name)) else {
+        return crate::login::die(app, "Invalid term.", "<p>You attempted to edit an item that doesn’t exist.</p>", 404);
+    };
     let mut msg = String::new();
     if s.req.is_post() {
         if !s.check(&format!("update-tag_{id}")) {
@@ -424,7 +459,12 @@ pub fn term_edit(s: &Screen) -> Resp {
         }
     }
     let parent_row = if tax.hierarchical {
-        let opts: String = app.terms_tree(&tax.name).iter().filter(|(_, x)| x.term_id != id).map(|(d, x)| format!("<option value=\"{}\"{}>{}{}</option>", x.term_id, if x.term_id == t.parent { " selected" } else { "" }, "&nbsp;&nbsp;".repeat(*d), esc_html(&x.name))).collect();
+        let opts: String = app
+            .terms_tree(&tax.name)
+            .iter()
+            .filter(|(_, x)| x.term_id != id)
+            .map(|(d, x)| format!("<option value=\"{}\"{}>{}{}</option>", x.term_id, if x.term_id == t.parent { " selected" } else { "" }, "&nbsp;&nbsp;".repeat(*d), esc_html(&x.name)))
+            .collect();
         format!("<tr><th><label for=\"parent\">Parent</label></th><td><select name=\"parent\" id=\"parent\"><option value=\"0\">None</option>{opts}</select></td></tr>")
     } else {
         String::new()
@@ -442,7 +482,11 @@ pub fn term_edit(s: &Screen) -> Resp {
         slug = esc_attr(&t.slug),
         desc = esc_html(&t.description),
         back = esc_attr(&s.url(&format!("edit-tags.php?taxonomy={}", tax.name))),
-        plugin_rows = crate::util::kses_form(&crate::hooks::do_action(app, &format!("{}_edit_form_fields", tax.name), &[json!({"term_id": t.term_id, "name": t.name, "slug": t.slug, "taxonomy": tax.name}), json!(tax.name)])),
+        plugin_rows = crate::util::kses_form(&crate::hooks::do_action(
+            app,
+            &format!("{}_edit_form_fields", tax.name),
+            &[json!({"term_id": t.term_id, "name": t.name, "slug": t.slug, "taxonomy": tax.name}), json!(tax.name)]
+        )),
         plugin_fields = crate::fields::render_object(app, "term", &tax.name, t.term_id),
     );
     page(s, &format!("Edit {}", tax.singular), &format!("edit-tags.php?taxonomy={}", tax.name), &body)
@@ -485,17 +529,24 @@ pub fn users(s: &Screen) -> Resp {
     let (list, total) = app.users(Some(&role), Some(&search), 20, (paged - 1) * 20);
     let role_names = app.role_names();
     let (all, _) = app.users(None, None, -1, 0);
-    let mut views = vec![format!("<li><a href=\"{}\"{}>All <span class=\"count\">({})</span></a></li>", esc_attr(&s.url("users.php")), if role.is_empty() { " class=\"current\"" } else { "" }, all.len())];
+    let mut views =
+        vec![format!("<li><a href=\"{}\"{}>All <span class=\"count\">({})</span></a></li>", esc_attr(&s.url("users.php")), if role.is_empty() { " class=\"current\"" } else { "" }, all.len())];
     for (k, name) in &role_names {
         let n = all.iter().filter(|u| app.user_roles(u.id).contains(k)).count();
         if n > 0 {
-            views.push(format!("<li> | <a href=\"{}\"{}>{} <span class=\"count\">({n})</span></a></li>", esc_attr(&s.url(&format!("users.php?role={k}"))), if role == *k { " class=\"current\"" } else { "" }, esc_html(name)));
+            views.push(format!(
+                "<li> | <a href=\"{}\"{}>{} <span class=\"count\">({n})</span></a></li>",
+                esc_attr(&s.url(&format!("users.php?role={k}"))),
+                if role == *k { " class=\"current\"" } else { "" },
+                esc_html(name)
+            ));
         }
     }
     let mut rows = String::new();
     for u in &list {
         let roles: Vec<String> = app.user_roles(u.id).iter().map(|r| role_names.iter().find(|(k, _)| k == r).map(|(_, n)| n.clone()).unwrap_or_else(|| r.clone())).collect();
-        let mut acts = vec![format!("<span class=\"edit\"><a href=\"{}\">Edit</a></span>", esc_attr(&s.url(&if u.id == s.uid { "profile.php".to_string() } else { format!("user-edit.php?user_id={}", u.id) })))];
+        let mut acts =
+            vec![format!("<span class=\"edit\"><a href=\"{}\">Edit</a></span>", esc_attr(&s.url(&if u.id == s.uid { "profile.php".to_string() } else { format!("user-edit.php?user_id={}", u.id) })))];
         if u.id != s.uid && s.can("delete_users") {
             acts.push(format!("<span class=\"delete\"><a href=\"{}\">Remove</a></span>", esc_attr(&s.url(&format!("users.php?action=remove&user={}", u.id)))));
         }
@@ -633,10 +684,13 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
                 msg = notice("error", "<strong>Error:</strong> Enter your current password to change your email address or password.");
             } else if !p1.is_empty() && p1 != p2 {
                 msg = notice("error", "<strong>Error:</strong> Passwords do not match.");
-            } else if let Some(e) = (!p1.is_empty()).then(|| {
-                let u = app.get_user(user_id);
-                crate::password::problem(&p1, &[u.as_ref().map(|u| u.login.as_str()).unwrap_or(""), u.as_ref().map(|u| u.email.as_str()).unwrap_or("")])
-            }).flatten() {
+            } else if let Some(e) = (!p1.is_empty())
+                .then(|| {
+                    let u = app.get_user(user_id);
+                    crate::password::problem(&p1, &[u.as_ref().map(|u| u.login.as_str()).unwrap_or(""), u.as_ref().map(|u| u.email.as_str()).unwrap_or("")])
+                })
+                .flatten()
+            {
                 msg = notice("error", &format!("<strong>Error:</strong> {}", esc_html(&e)));
             } else {
                 for k in ["first_name", "last_name", "nickname", "description"] {
@@ -684,7 +738,14 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
     display.sort();
     display.dedup();
     let display_opts: String = display.iter().map(|o| format!("<option{}>{}</option>", if *o == u.display_name { " selected" } else { "" }, esc_html(o))).collect();
-    let role_row = if !own && s.can("promote_users") { format!("<tr><th><label for=\"role\">Role</label></th><td><select name=\"role\" id=\"role\">{}</select></td></tr>", role_select(s, app.user_roles(u.id).first().map(|x| x.as_str()).unwrap_or(""))) } else { String::new() };
+    let role_row = if !own && s.can("promote_users") {
+        format!(
+            "<tr><th><label for=\"role\">Role</label></th><td><select name=\"role\" id=\"role\">{}</select></td></tr>",
+            role_select(s, app.user_roles(u.id).first().map(|x| x.as_str()).unwrap_or(""))
+        )
+    } else {
+        String::new()
+    };
     let date = |v: &serde_json::Value| v.as_i64().and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|d| d.format("%B %-d, %Y").to_string());
     let app_pw_rows: String = app
         .app_passwords(u.id)
@@ -720,7 +781,14 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
             .collect();
         format!("<h2 id=\"signed-in-apps\">Signed-in apps</h2><p>Apps signed in with this account's password. Changing the password signs them all out.</p><div style=\"overflow-x:auto\"><table class=\"wp-list-table widefat fixed striped\"><thead><tr><th>App</th><th>Signed in</th><th>Last used</th><th>Address</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>")
     };
-    let new_pw_html = if new_app_password.is_empty() { String::new() } else { notice("success", &format!("Your new password is: <code style=\"font-size:16px\">{}</code><br>Be sure to save this in a safe location. You will not be able to retrieve it.", esc_html(&new_app_password))) };
+    let new_pw_html = if new_app_password.is_empty() {
+        String::new()
+    } else {
+        notice(
+            "success",
+            &format!("Your new password is: <code style=\"font-size:16px\">{}</code><br>Be sure to save this in a safe location. You will not be able to retrieve it.", esc_html(&new_app_password)),
+        )
+    };
     let title = if own { "Profile".to_string() } else { format!("Edit User {}", u.login) };
     let sessions = app.session_count(u.id);
     let body = format!(
@@ -749,7 +817,15 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
         bar = if app.user_meta(u.id, "show_admin_bar_front") != "false" { " checked" } else { "" },
         schemes = {
             let cur = super::scheme_of(app, u.id);
-            super::SCHEMES.iter().map(|(k, name)| format!("<label class=\"rp-scheme\"><input type=\"radio\" name=\"admin_color\" value=\"{k}\"{}><span class=\"rp-swatch admin-color-{k}\" aria-hidden=\"true\"></span>{name}</label>", if *k == cur { " checked" } else { "" })).collect::<String>()
+            super::SCHEMES
+                .iter()
+                .map(|(k, name)| {
+                    format!(
+                        "<label class=\"rp-scheme\"><input type=\"radio\" name=\"admin_color\" value=\"{k}\"{}><span class=\"rp-swatch admin-color-{k}\" aria-hidden=\"true\"></span>{name}</label>",
+                        if *k == cur { " checked" } else { "" }
+                    )
+                })
+                .collect::<String>()
         },
         lang_row = language_row("locale", "Language", &app.user_meta(u.id, "locale"), Some(&crate::i18n::site_locale(app)), &crate::i18n::available(app), "The admin's language for this user."),
         login = esc_attr(&u.login),
@@ -762,13 +838,27 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
         bio = esc_html(&app.user_meta(u.id, "description")),
         sp = if sessions == 1 { "" } else { "s" },
         button = if own { "Update Profile" } else { "Update User" },
-        current_pass = if own { "<tr><th><label for=\"current_pass\">Current Password</label></th><td><input type=\"password\" name=\"current_pass\" id=\"current_pass\" class=\"regular-text\" autocomplete=\"current-password\"><p class=\"description\">Needed to change your email address or password.</p></td></tr>" } else { "" },
+        current_pass = if own {
+            "<tr><th><label for=\"current_pass\">Current Password</label></th><td><input type=\"password\" name=\"current_pass\" id=\"current_pass\" class=\"regular-text\" autocomplete=\"current-password\"><p class=\"description\">Needed to change your email address or password.</p></td></tr>"
+        } else {
+            ""
+        },
         plugin_fields = format!(
             "{}{}",
             crate::fields::render_object(app, "user", "", u.id),
-            crate::util::kses_form(&crate::hooks::do_action(app, if own { "show_user_profile" } else { "edit_user_profile" }, &[json!({"ID": u.id, "user_login": u.login, "user_email": u.email, "display_name": u.display_name, "roles": app.user_roles(u.id)})]))
+            crate::util::kses_form(&crate::hooks::do_action(
+                app,
+                if own { "show_user_profile" } else { "edit_user_profile" },
+                &[json!({"ID": u.id, "user_login": u.login, "user_email": u.email, "display_name": u.display_name, "roles": app.user_roles(u.id)})]
+            ))
         ),
-        app_table = if app_pw_rows.is_empty() { String::new() } else { format!("<table class=\"wp-list-table\" style=\"margin-top:12px\"><thead><tr><th>Name</th><th>Created</th><th>Last Used</th><th>Revoke</th></tr></thead><tbody>{app_pw_rows}</tbody></table>") },
+        app_table = if app_pw_rows.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<table class=\"wp-list-table\" style=\"margin-top:12px\"><thead><tr><th>Name</th><th>Created</th><th>Last Used</th><th>Revoke</th></tr></thead><tbody>{app_pw_rows}</tbody></table>"
+            )
+        },
     );
     page(s, &title, if own { "profile.php" } else { "users.php" }, &body)
 }
@@ -808,7 +898,14 @@ pub fn themes(s: &Screen) -> Resp {
     for t in &themes {
         let is_active = t.slug == active;
         let css = std::fs::read_to_string(t.dir.join("style.css")).unwrap_or_default();
-        let color = |var: &str, dflt: &str| css.split(&format!("--{var}:")).nth(1).and_then(|r| r.split(';').next()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || "#(),.% -".contains(c))).unwrap_or_else(|| dflt.to_string());
+        let color = |var: &str, dflt: &str| {
+            css.split(&format!("--{var}:"))
+                .nth(1)
+                .and_then(|r| r.split(';').next())
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || "#(),.% -".contains(c)))
+                .unwrap_or_else(|| dflt.to_string())
+        };
         let (bg, surface, text, accent) = (color("bg", "#fbfaf7"), color("surface", "#ffffff"), color("text", "#1f2328"), color("accent", "#b7410e"));
         // A WordPress theme would render broken: no Activate, a way to convert or migrate it.
         let wordpress = crate::themes::is_wordpress_theme(&t.dir);
@@ -817,9 +914,16 @@ pub fn themes(s: &Screen) -> Resp {
         } else if wordpress {
             format!("<a class=\"button\" href=\"{}\" title=\"{}\">Convert or migrate first</a> ", esc_attr(&s.url("wp-migrate.php")), esc_attr(crate::themes::WP_THEME_REFUSED))
         } else {
-            format!("<a class=\"button button-primary\" href=\"{}\">Activate</a> ", esc_attr(&s.action_url(&format!("themes.php?action=activate&stylesheet={}", t.slug), &format!("switch-theme_{}", t.slug))))
+            format!(
+                "<a class=\"button button-primary\" href=\"{}\">Activate</a> ",
+                esc_attr(&s.action_url(&format!("themes.php?action=activate&stylesheet={}", t.slug), &format!("switch-theme_{}", t.slug)))
+            )
         };
-        let badge = if wordpress { format!(" <a class=\"chip\" href=\"{}\" style=\"font-size:var(--rp-text-sm);padding:1px 6px;border-radius:var(--rp-radius-pill);background:var(--rp-warning-tint);color:var(--rp-warning);text-decoration:none\">WordPress theme</a>", esc_attr(&s.url("wp-migrate.php"))) } else { String::new() };
+        let badge = if wordpress {
+            format!(" <a class=\"chip\" href=\"{}\" style=\"font-size:var(--rp-text-sm);padding:1px 6px;border-radius:var(--rp-radius-pill);background:var(--rp-warning-tint);color:var(--rp-warning);text-decoration:none\">WordPress theme</a>", esc_attr(&s.url("wp-migrate.php")))
+        } else {
+            String::new()
+        };
         cards.push_str(&format!(
             "<div class=\"theme{}\"><div class=\"shot\" style=\"background:{bg}\" aria-hidden=\"true\"><i style=\"background:{surface};height:28px;border:1px solid rgba(127,127,127,.25)\"></i><i style=\"background:{text};width:55%;height:14px\"></i><i style=\"background:{text};width:85%;opacity:.35\"></i><i style=\"background:{text};width:75%;opacity:.35\"></i><i style=\"background:{accent};width:30%\"></i><i style=\"background:{surface};flex:1;border:1px solid rgba(127,127,127,.25)\"></i></div><div class=\"theme-name\"><span>{}{}</span>{}</div><p style=\"padding:0 15px 12px;margin:0;color:var(--rp-text-muted)\">{}{}</p></div>",
             if is_active { " active" } else { "" },
@@ -895,7 +999,12 @@ pub fn plugins(s: &Screen) -> Resp {
                 }
                 let remove = |data: bool| esc_attr(&s.action_url(&format!("plugins.php?action=remove&plugin={slug}{}", if data { "&data=1" } else { "" }), &format!("remove-plugin_{slug}")));
                 let body = if d.is_empty() {
-                    format!(r#"<div class="wrap"><h1>Remove {n}</h1><p>The plugin's files will be deleted. It stored no data in the database.</p><p><a class="button button-primary" href="{}">Remove</a> <a class="button" href="{}">Cancel</a></p></div>"#, remove(false), esc_attr(&s.url("plugins.php")), n = esc_html(&name))
+                    format!(
+                        r#"<div class="wrap"><h1>Remove {n}</h1><p>The plugin's files will be deleted. It stored no data in the database.</p><p><a class="button button-primary" href="{}">Remove</a> <a class="button" href="{}">Cancel</a></p></div>"#,
+                        remove(false),
+                        esc_attr(&s.url("plugins.php")),
+                        n = esc_html(&name)
+                    )
                 } else {
                     format!(
                         r#"<div class="wrap"><h1>Remove {n}</h1><p>The plugin's files will be deleted. It also stored {summary}:</p><ul style="list-style:disc;margin-left:24px">{details}</ul><p>Keep the data if you may install the plugin again.</p><p><a class="button button-primary" href="{keep}">Remove the plugin, keep its data</a> <a class="button button-link-delete" href="{all}" onclick="return confirm('Delete the plugin and all its data for good?')">Remove the plugin and its data</a> <a class="button" href="{cancel}">Cancel</a></p></div>"#,
@@ -966,67 +1075,79 @@ pub fn plugins(s: &Screen) -> Resp {
                 members.len()
             ));
         }
-    for p in members.iter().filter_map(|m| by_slug.get(m.as_str()).copied()) {
-        let active = app.plugins.is_active(&p.slug);
-        let mut acts = Vec::new();
-        if active {
-            acts.push(format!("<span class=\"deactivate\" x-show=\"active\"><a href=\"{}\" @click.prevent=\"toggle()\">Deactivate</a></span><span class=\"activate\" x-show=\"!active\" x-cloak><a href=\"{}\" @click.prevent=\"toggle()\">Activate</a></span>", esc_attr(&s.action_url(&format!("plugins.php?action=deactivate&plugin={}", p.slug), &format!("deactivate-plugin_{}", p.slug))), esc_attr(&s.action_url(&format!("plugins.php?action=activate&plugin={}", p.slug), &format!("activate-plugin_{}", p.slug)))));
-            for pg in app.registry.read().admin_pages.iter().filter(|x| x.source == p.slug) {
-                acts.push(format!("<a href=\"{}\">{}</a>", esc_attr(&s.url(&format!("admin.php?page={}", pg.slug))), esc_html(&pg.menu_title)));
-            }
-        } else {
-            acts.push(format!("<span class=\"activate\" x-show=\"!active\"><a href=\"{}\" @click.prevent=\"toggle()\">Activate</a></span><span class=\"deactivate\" x-show=\"active\" x-cloak><a href=\"{}\" @click.prevent=\"toggle()\">Deactivate</a></span>", esc_attr(&s.action_url(&format!("plugins.php?action=activate&plugin={}", p.slug), &format!("activate-plugin_{}", p.slug))), esc_attr(&s.action_url(&format!("plugins.php?action=deactivate&plugin={}", p.slug), &format!("deactivate-plugin_{}", p.slug)))));
-            if s.can("delete_plugins") && app.plugins.dependents(app, &p.slug).is_empty() {
-                acts.push(format!("<span class=\"delete\"><a href=\"{}\">Remove</a></span>", esc_attr(&s.action_url(&format!("plugins.php?action=remove-ask&plugin={}", p.slug), &format!("remove-ask-plugin_{}", p.slug)))));
-            }
-        }
-        let deps = app.plugins.dependents(app, &p.slug);
-        let mut dep_note = String::new();
-        if !p.manifest.requires.is_empty() || !p.manifest.requires_rustpress.is_empty() {
-            let needs: Vec<String> = p.manifest.requires.iter().cloned().chain((!p.manifest.requires_rustpress.is_empty()).then(|| format!("RustPress {}+", p.manifest.requires_rustpress))).collect();
-            dep_note.push_str(&format!("<div style=\"color:var(--rp-text-muted);margin-top:4px\">Requires: {}</div>", esc_html(&needs.join(", "))));
-            if !p.active {
-                let missing = crate::plugins::deps::missing(app, &p.manifest.requires, &p.manifest.requires_rustpress);
-                if !missing.is_empty() {
-                    dep_note.push_str(&format!("<div style=\"color:var(--rp-error);margin-top:2px\">Missing: {}</div>", esc_html(&missing.join(", "))));
+        for p in members.iter().filter_map(|m| by_slug.get(m.as_str()).copied()) {
+            let active = app.plugins.is_active(&p.slug);
+            let mut acts = Vec::new();
+            if active {
+                acts.push(format!("<span class=\"deactivate\" x-show=\"active\"><a href=\"{}\" @click.prevent=\"toggle()\">Deactivate</a></span><span class=\"activate\" x-show=\"!active\" x-cloak><a href=\"{}\" @click.prevent=\"toggle()\">Activate</a></span>", esc_attr(&s.action_url(&format!("plugins.php?action=deactivate&plugin={}", p.slug), &format!("deactivate-plugin_{}", p.slug))), esc_attr(&s.action_url(&format!("plugins.php?action=activate&plugin={}", p.slug), &format!("activate-plugin_{}", p.slug)))));
+                for pg in app.registry.read().admin_pages.iter().filter(|x| x.source == p.slug) {
+                    acts.push(format!("<a href=\"{}\">{}</a>", esc_attr(&s.url(&format!("admin.php?page={}", pg.slug))), esc_html(&pg.menu_title)));
+                }
+            } else {
+                acts.push(format!("<span class=\"activate\" x-show=\"!active\"><a href=\"{}\" @click.prevent=\"toggle()\">Activate</a></span><span class=\"deactivate\" x-show=\"active\" x-cloak><a href=\"{}\" @click.prevent=\"toggle()\">Deactivate</a></span>", esc_attr(&s.action_url(&format!("plugins.php?action=activate&plugin={}", p.slug), &format!("activate-plugin_{}", p.slug))), esc_attr(&s.action_url(&format!("plugins.php?action=deactivate&plugin={}", p.slug), &format!("deactivate-plugin_{}", p.slug)))));
+                if s.can("delete_plugins") && app.plugins.dependents(app, &p.slug).is_empty() {
+                    acts.push(format!(
+                        "<span class=\"delete\"><a href=\"{}\">Remove</a></span>",
+                        esc_attr(&s.action_url(&format!("plugins.php?action=remove-ask&plugin={}", p.slug), &format!("remove-ask-plugin_{}", p.slug)))
+                    ));
                 }
             }
-        }
-        if !deps.is_empty() {
-            dep_note.push_str(&format!("<div style=\"color:var(--rp-text-muted);margin-top:4px\">Required by: {}</div>", esc_html(&deps.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>().join(", "))));
-        }
-        if s.can("manage_options") && !app.cfg.disallow_file_edit && !app.cfg.disallow_file_mods {
-            acts.push(format!("<span class=\"edit\"><a href=\"{}\">Edit</a></span>", esc_attr(&s.url(&format!("plugin-editor.php?slug={}", p.slug)))));
-        }
-        if s.can("manage_options") {
-            acts.push(format!("<span class=\"export\"><a href=\"{}\" title=\"Download as .zip\">Export</a></span>", esc_attr(&super::packages::export_url(s, "plugin", &p.slug))));
-        }
-        if s.can("activate_plugins") {
-            let sc = crate::plugins::scope::effective(app, &p.slug);
-            acts.push(format!("<span class=\"scope\"><a href=\"{}\" title=\"{}\">Where it runs{}</a></span>", esc_attr(&s.url(&format!("plugin-scope.php?plugin={}", p.slug))), esc_attr(&sc.describe()), if sc.is_everywhere() { String::new() } else { format!(": {}", esc_html(&sc.describe())) }));
-        }
-        let mut err = app.plugins.error(&p.slug).map(|e| format!("<div class=\"notice notice-error\" style=\"margin:6px 0 0\"><p>{}</p></div>", esc_html(&e))).unwrap_or_default();
-        let mem = &app.opt_json("rp_plugin_memory")[&p.slug];
-        if let Some(n) = mem["restarts"].as_u64() {
-            err.push_str(&format!(
+            let deps = app.plugins.dependents(app, &p.slug);
+            let mut dep_note = String::new();
+            if !p.manifest.requires.is_empty() || !p.manifest.requires_rustpress.is_empty() {
+                let needs: Vec<String> =
+                    p.manifest.requires.iter().cloned().chain((!p.manifest.requires_rustpress.is_empty()).then(|| format!("RustPress {}+", p.manifest.requires_rustpress))).collect();
+                dep_note.push_str(&format!("<div style=\"color:var(--rp-text-muted);margin-top:4px\">Requires: {}</div>", esc_html(&needs.join(", "))));
+                if !p.active {
+                    let missing = crate::plugins::deps::missing(app, &p.manifest.requires, &p.manifest.requires_rustpress);
+                    if !missing.is_empty() {
+                        dep_note.push_str(&format!("<div style=\"color:var(--rp-error);margin-top:2px\">Missing: {}</div>", esc_html(&missing.join(", "))));
+                    }
+                }
+            }
+            if !deps.is_empty() {
+                dep_note.push_str(&format!(
+                    "<div style=\"color:var(--rp-text-muted);margin-top:4px\">Required by: {}</div>",
+                    esc_html(&deps.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>().join(", "))
+                ));
+            }
+            if s.can("manage_options") && !app.cfg.disallow_file_edit && !app.cfg.disallow_file_mods {
+                acts.push(format!("<span class=\"edit\"><a href=\"{}\">Edit</a></span>", esc_attr(&s.url(&format!("plugin-editor.php?slug={}", p.slug)))));
+            }
+            if s.can("manage_options") {
+                acts.push(format!("<span class=\"export\"><a href=\"{}\" title=\"Download as .zip\">Export</a></span>", esc_attr(&super::packages::export_url(s, "plugin", &p.slug))));
+            }
+            if s.can("activate_plugins") {
+                let sc = crate::plugins::scope::effective(app, &p.slug);
+                acts.push(format!(
+                    "<span class=\"scope\"><a href=\"{}\" title=\"{}\">Where it runs{}</a></span>",
+                    esc_attr(&s.url(&format!("plugin-scope.php?plugin={}", p.slug))),
+                    esc_attr(&sc.describe()),
+                    if sc.is_everywhere() { String::new() } else { format!(": {}", esc_html(&sc.describe())) }
+                ));
+            }
+            let mut err = app.plugins.error(&p.slug).map(|e| format!("<div class=\"notice notice-error\" style=\"margin:6px 0 0\"><p>{}</p></div>", esc_html(&e))).unwrap_or_default();
+            let mem = &app.opt_json("rp_plugin_memory")[&p.slug];
+            if let Some(n) = mem["restarts"].as_u64() {
+                err.push_str(&format!(
                 "<div class=\"notice notice-warning\" style=\"margin:6px 0 0\"><p>Restarted {n} time{} for using too much memory (last {} MB, limit {} MB). It probably leaks memory; ask the QA Tester agent to review it.</p></div>",
                 if n == 1 { "" } else { "s" },
                 mem["last_mb"],
                 mem["limit_mb"]
             ));
-        }
-        if !active {
-            if let Some((reason, error, _)) = crate::plugins::health::auto_off(app, &p.slug) {
-                err.push_str(&format!(
-                    "<div class=\"notice notice-error\" style=\"margin:6px 0 0\"><p>{} Last error: <code>{}</code>. Fix the cause, then activate it again.</p></div>",
-                    esc_html(&reason),
-                    esc_html(&error)
-                ));
             }
-        }
-        for (hook, error, _, until, trips) in crate::plugins::health::notices(app, &p.slug) {
-            let rest = if until > chrono::Utc::now().timestamp() { format!("resting, tries again {}", crate::cron::relative(until)) } else { "running again".to_string() };
-            err.push_str(&format!(
+            if !active {
+                if let Some((reason, error, _)) = crate::plugins::health::auto_off(app, &p.slug) {
+                    err.push_str(&format!(
+                        "<div class=\"notice notice-error\" style=\"margin:6px 0 0\"><p>{} Last error: <code>{}</code>. Fix the cause, then activate it again.</p></div>",
+                        esc_html(&reason),
+                        esc_html(&error)
+                    ));
+                }
+            }
+            for (hook, error, _, until, trips) in crate::plugins::health::notices(app, &p.slug) {
+                let rest = if until > chrono::Utc::now().timestamp() { format!("resting, tries again {}", crate::cron::relative(until)) } else { "running again".to_string() };
+                err.push_str(&format!(
                 "<div class=\"notice notice-warning\" style=\"margin:6px 0 0\"><p>Background job <code>{}</code> failed 5 times in a row ({} time{} lately; {}). Last error: <code>{}</code></p></div>",
                 esc_html(&hook),
                 trips,
@@ -1034,17 +1155,17 @@ pub fn plugins(s: &Screen) -> Resp {
                 esc_html(&rest),
                 esc_html(if error.is_empty() { "(none given)" } else { &error })
             ));
-        }
-        if crate::plugins::process::runs_per_call(&p) {
-            err.push_str("<div class=\"notice notice-warning\" style=\"margin:6px 0 0\"><p>Starts a new program on every call (often 10–50 ms each, on every page it hooks into). Faster: the sandboxed JavaScript or WebAssembly runtime, a PHP or Python plugin (kept running) or an HTTP service. Or limit it to the pages that need it (Where it runs).</p></div>");
-        }
-        let rt = if p.manifest.runtime.is_empty() { "stdio".to_string() } else { p.manifest.runtime.clone() };
-        // A classic WordPress plugin: it runs as it does today (PHP SDK), with a way to migrate it.
-        let wp_path = if p.dir.file_name().is_some_and(|n| n.to_string_lossy() == p.slug) { p.dir.clone() } else { p.dir.join(format!("{}.php", p.slug)) };
-        if crate::wpmigrate::is_wordpress_plugin(&wp_path) && s.can("manage_options") {
-            err.push_str(&format!("<div style=\"margin-top:4px\"><a href=\"{}\" style=\"font-size:var(--rp-text-sm);padding:1px 6px;border-radius:var(--rp-radius-pill);background:var(--rp-warning-tint);color:var(--rp-warning);text-decoration:none\">WordPress plugin</a> <span style=\"color:var(--rp-text-muted);font-size:var(--rp-text-sm)\">Runs through the PHP compatibility layer; Tools › Migrate from WordPress can rebuild what it does natively.</span></div>", esc_attr(&s.url("wp-migrate.php"))));
-        }
-        rows.push_str(&format!(
+            }
+            if crate::plugins::process::runs_per_call(&p) {
+                err.push_str("<div class=\"notice notice-warning\" style=\"margin:6px 0 0\"><p>Starts a new program on every call (often 10–50 ms each, on every page it hooks into). Faster: the sandboxed JavaScript or WebAssembly runtime, a PHP or Python plugin (kept running) or an HTTP service. Or limit it to the pages that need it (Where it runs).</p></div>");
+            }
+            let rt = if p.manifest.runtime.is_empty() { "stdio".to_string() } else { p.manifest.runtime.clone() };
+            // A classic WordPress plugin: it runs as it does today (PHP SDK), with a way to migrate it.
+            let wp_path = if p.dir.file_name().is_some_and(|n| n.to_string_lossy() == p.slug) { p.dir.clone() } else { p.dir.join(format!("{}.php", p.slug)) };
+            if crate::wpmigrate::is_wordpress_plugin(&wp_path) && s.can("manage_options") {
+                err.push_str(&format!("<div style=\"margin-top:4px\"><a href=\"{}\" style=\"font-size:var(--rp-text-sm);padding:1px 6px;border-radius:var(--rp-radius-pill);background:var(--rp-warning-tint);color:var(--rp-warning);text-decoration:none\">WordPress plugin</a> <span style=\"color:var(--rp-text-muted);font-size:var(--rp-text-sm)\">Runs through the PHP compatibility layer; Tools › Migrate from WordPress can rebuild what it does natively.</span></div>", esc_attr(&s.url("wp-migrate.php"))));
+            }
+            rows.push_str(&format!(
             "<tr class=\"{}{grouped}\" x-data=\"pluginRow('{slug}', {active_js}, '{tnonce}')\" :class=\"active ? 'active' : 'inactive'\" :aria-busy=\"busy\"><th class=\"check-column\"><input type=\"checkbox\" class=\"rp-pick\" value=\"{slug}\" aria-label=\"Select {pick_name}\"></th><td class=\"column-primary\" style=\"width:28%{indent}\"><strong>{}</strong><span class=\"plugin-runtime {rt}\">{rt}</span> <span class=\"plugin-runtime\" title=\"What this plugin may do through the site\" style=\"{perm_style}\">{perm}</span><div class=\"row-actions\" style=\"visibility:visible\">{}</div>{dep_note}<div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td><p style=\"margin:0 0 6px\">{}</p><div style=\"color:var(--rp-text-muted)\">Version {} | By {}{}</div>{err}</td></tr>",
             if active { "active" } else { "inactive" },
             esc_html(&p.manifest.name),
@@ -1064,7 +1185,7 @@ pub fn plugins(s: &Screen) -> Resp {
             // Add-ons sit under the plugin they build on.
             indent = if in_group && members.first() != Some(&p.slug) { ";padding-inline-start:28px" } else { "" },
         ));
-    }
+        }
     }
     if rows.is_empty() {
         rows = "<tr><td colspan=\"3\">No plugins found. Add a folder to <code>rp-content/plugins/</code>.</td></tr>".into();
@@ -1092,7 +1213,15 @@ document.addEventListener('click',function(e){{if(e.target.id==='rp-download-pic
         } else {
             String::new()
         },
-        add_new = if s.can("install_plugins") && !app.cfg.disallow_file_mods { format!(" <a href=\"{}\" class=\"page-title-action\">Add New Plugin</a> <a href=\"{}\" class=\"page-title-action\">Export all</a>", esc_attr(&s.url("plugin-install.php")), esc_attr(&super::packages::export_url(s, "plugins", ""))) } else { String::new() },
+        add_new = if s.can("install_plugins") && !app.cfg.disallow_file_mods {
+            format!(
+                " <a href=\"{}\" class=\"page-title-action\">Add New Plugin</a> <a href=\"{}\" class=\"page-title-action\">Export all</a>",
+                esc_attr(&s.url("plugin-install.php")),
+                esc_attr(&super::packages::export_url(s, "plugins", ""))
+            )
+        } else {
+            String::new()
+        },
     );
     page(s, "Plugins", "plugins.php", &body)
 }
@@ -1104,7 +1233,15 @@ pub fn plugin_install(s: &Screen) -> Resp {
         return die_forbidden(app);
     }
     if app.cfg.disallow_file_mods {
-        return page(s, "Add Plugins", "plugin-install.php", &format!("<div class=\"wrap\"><h1>Add Plugins</h1>{}</div>", notice("warning", "Installing plugins is turned off on this site (<code>disallow_file_mods</code> in <code>rp-config.toml</code>).")));
+        return page(
+            s,
+            "Add Plugins",
+            "plugin-install.php",
+            &format!(
+                "<div class=\"wrap\"><h1>Add Plugins</h1>{}</div>",
+                notice("warning", "Installing plugins is turned off on this site (<code>disallow_file_mods</code> in <code>rp-config.toml</code>).")
+            ),
+        );
     }
     let mut msg = String::new();
     if s.req.is_post() {
@@ -1133,7 +1270,10 @@ pub fn plugin_install(s: &Screen) -> Resp {
             Some(f) => match app.plugins.install_upload(app, &f.filename, &f.data, s.req.post.has("replace")) {
                 Err(e) => msg = notice("error", &format!("<strong>Installation failed:</strong> {}", esc_html(&e))),
                 Ok(done) => {
-                    msg.push_str(&notice("success", &format!("Plugin “{}” {} successfully. {}.", esc_html(&done.name), if done.replaced { "updated" } else { "installed" }, esc_html(&done.signed_label()))));
+                    msg.push_str(&notice(
+                        "success",
+                        &format!("Plugin “{}” {} successfully. {}.", esc_html(&done.name), if done.replaced { "updated" } else { "installed" }, esc_html(&done.signed_label())),
+                    ));
                     if let Some(w) = &done.warning {
                         msg.push_str(&notice("warning", &esc_html(w)));
                     }
@@ -1183,7 +1323,11 @@ pub fn plugin_install(s: &Screen) -> Resp {
 fn image_row(s: &Screen, key: &str, label: &str, desc: &str) -> String {
     let app = s.app;
     let id = app.opt_i64(key, 0);
-    let warn = if key == "site_icon" { crate::siteicon::error(app).map(|e| format!("<p class=\"description\" style=\"color:var(--rp-error)\">This image can't be used as the icon: {}</p>", esc_html(&e))).unwrap_or_default() } else { String::new() };
+    let warn = if key == "site_icon" {
+        crate::siteicon::error(app).map(|e| format!("<p class=\"description\" style=\"color:var(--rp-error)\">This image can't be used as the icon: {}</p>", esc_html(&e))).unwrap_or_default()
+    } else {
+        String::new()
+    };
     format!(
         r#"<tr><th><label for="{key}">{label}</label></th><td>{field}<p class="description">{desc}</p>{warn}</td></tr>"#,
         field = crate::media::field_html(app, key, key, id.max(0), "image", label),
@@ -1194,7 +1338,9 @@ fn image_row(s: &Screen, key: &str, label: &str, desc: &str) -> String {
 pub fn plugin_page(s: &Screen) -> Resp {
     let app = s.app;
     let slug = s.req.get.str("page");
-    let Some(p) = app.registry.read().admin_pages.iter().find(|x| x.slug == slug).cloned() else { return crate::login::die(app, "Not found", "<p>Sorry, you are not allowed to access this page.</p>", 404) };
+    let Some(p) = app.registry.read().admin_pages.iter().find(|x| x.slug == slug).cloned() else {
+        return crate::login::die(app, "Not found", "<p>Sorry, you are not allowed to access this page.</p>", 404);
+    };
     if !s.can(&p.capability) {
         return die_forbidden(app);
     }
@@ -1246,7 +1392,9 @@ pub fn plugin_page(s: &Screen) -> Resp {
     // Settings API forms post to options.php: they come back to this screen, where the plugin
     // saves its own registered settings (see the PHP SDK's __wprs_save_settings).
     let here = esc_attr(&s.url(&format!("admin.php?page={slug}")));
-    let html = ["action=\"options.php\"", "action='options.php'", &format!("action=\"{}\"", esc_attr(&s.url("options.php"))), &format!("action=\"{}\"", s.url("options.php"))].iter().fold(html, |h, from| h.replace(from, &format!("action=\"{here}\"")));
+    let html = ["action=\"options.php\"", "action='options.php'", &format!("action=\"{}\"", esc_attr(&s.url("options.php"))), &format!("action=\"{}\"", s.url("options.php"))]
+        .iter()
+        .fold(html, |h, from| h.replace(from, &format!("action=\"{here}\"")));
     if p.fullscreen {
         return super::bare_page(s, &p.title, &format!("admin.php?page={slug}"), &html);
     }
@@ -1262,15 +1410,57 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
     }
     let section = if file == "options.php" { s.req.param("option_page") } else { file.trim_start_matches("options-").trim_end_matches(".php").to_string() };
     let fields: &[&str] = match section.as_str() {
-        "general" => &["blogname", "blogdescription", "site_icon", "site_logo", "siteurl", "home", "admin_email", "users_can_register", "default_role", "WPLANG", "gmt_offset", "date_format", "time_format", "start_of_week", "rp_csrf_except", "rp_pwa", "rp_pwa_color"],
+        "general" => &[
+            "blogname",
+            "blogdescription",
+            "site_icon",
+            "site_logo",
+            "siteurl",
+            "home",
+            "admin_email",
+            "users_can_register",
+            "default_role",
+            "WPLANG",
+            "gmt_offset",
+            "date_format",
+            "time_format",
+            "start_of_week",
+            "rp_csrf_except",
+            "rp_pwa",
+            "rp_pwa_color",
+        ],
         "writing" => &["default_category", "default_post_format"],
         "reading" => &["show_on_front", "page_on_front", "page_for_posts", "posts_per_page", "posts_per_rss", "rss_use_excerpt", "blog_public"],
-        "discussion" => &["default_comment_status", "default_ping_status", "require_name_email", "comment_registration", "close_comments_for_old_posts", "close_comments_days_old", "thread_comments", "thread_comments_depth", "comment_moderation", "comment_previously_approved", "show_avatars"],
+        "discussion" => &[
+            "default_comment_status",
+            "default_ping_status",
+            "require_name_email",
+            "comment_registration",
+            "close_comments_for_old_posts",
+            "close_comments_days_old",
+            "thread_comments",
+            "thread_comments_depth",
+            "comment_moderation",
+            "comment_previously_approved",
+            "show_avatars",
+        ],
         "media" => &["uploads_use_yearmonth_folders", "thumbnail_size_w", "thumbnail_size_h", "medium_size_w", "medium_size_h", "large_size_w", "large_size_h"],
         "permalink" => &["permalink_structure", "category_base", "tag_base"],
         _ => return Resp::redirect(&s.url("options-general.php")),
     };
-    let checkboxes = ["rp_pwa", "users_can_register", "rss_use_excerpt", "require_name_email", "comment_registration", "close_comments_for_old_posts", "thread_comments", "comment_moderation", "comment_previously_approved", "show_avatars", "uploads_use_yearmonth_folders"];
+    let checkboxes = [
+        "rp_pwa",
+        "users_can_register",
+        "rss_use_excerpt",
+        "require_name_email",
+        "comment_registration",
+        "close_comments_for_old_posts",
+        "thread_comments",
+        "comment_moderation",
+        "comment_previously_approved",
+        "show_avatars",
+        "uploads_use_yearmonth_folders",
+    ];
     let mut msg = String::new();
     if s.req.is_post() {
         if !s.check(&format!("{section}-options")) {
@@ -1336,13 +1526,24 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
     }
     let o = |k: &str| esc_attr(&app.opt(k));
     let chk = |k: &str| if app.opt_bool(k) { " checked" } else { "" };
-    let text = |k: &str, label: &str, desc: &str| format!("<tr><th><label for=\"{k}\">{label}</label></th><td><input name=\"{k}\" id=\"{k}\" type=\"text\" class=\"regular-text\" value=\"{}\">{}</td></tr>", o(k), if desc.is_empty() { String::new() } else { format!("<p class=\"description\">{desc}</p>") });
-    let num = |k: &str, label: &str, suffix: &str| format!("<tr><th><label for=\"{k}\">{label}</label></th><td><input name=\"{k}\" id=\"{k}\" type=\"number\" class=\"small-text\" value=\"{}\"> {suffix}</td></tr>", o(k));
+    let text = |k: &str, label: &str, desc: &str| {
+        format!(
+            "<tr><th><label for=\"{k}\">{label}</label></th><td><input name=\"{k}\" id=\"{k}\" type=\"text\" class=\"regular-text\" value=\"{}\">{}</td></tr>",
+            o(k),
+            if desc.is_empty() { String::new() } else { format!("<p class=\"description\">{desc}</p>") }
+        )
+    };
+    let num = |k: &str, label: &str, suffix: &str| {
+        format!("<tr><th><label for=\"{k}\">{label}</label></th><td><input name=\"{k}\" id=\"{k}\" type=\"number\" class=\"small-text\" value=\"{}\"> {suffix}</td></tr>", o(k))
+    };
     let check = |k: &str, label: &str, desc: &str| format!("<tr><th>{label}</th><td><label><input name=\"{k}\" type=\"checkbox\" value=\"1\"{}> {desc}</label></td></tr>", chk(k));
     let pages_select = |k: &str| {
         let (pages, _) = app.query_posts(&PostQuery { post_type: vec!["page".into()], per_page: -1, orderby: "title".into(), order: "ASC".into(), ..Default::default() });
         let cur = app.opt_i64(k, 0);
-        format!("<select name=\"{k}\" id=\"{k}\"><option value=\"0\">— Select —</option>{}</select>", pages.iter().map(|p| format!("<option value=\"{}\"{}>{}</option>", p.id, if p.id == cur { " selected" } else { "" }, esc_html(&p.title))).collect::<String>())
+        format!(
+            "<select name=\"{k}\" id=\"{k}\"><option value=\"0\">— Select —</option>{}</select>",
+            pages.iter().map(|p| format!("<option value=\"{}\"{}>{}</option>", p.id, if p.id == cur { " selected" } else { "" }, esc_html(&p.title))).collect::<String>()
+        )
     };
     let (title, rows) = match section.as_str() {
         "general" => {
@@ -1535,7 +1736,16 @@ pub fn tools(s: &Screen) -> Resp {
         .snapshot()
         .iter()
         .filter(|(_, hs)| !hs.is_empty())
-        .map(|(name, hs)| format!("<tr><td><code>{}</code></td><td>{}</td></tr>", esc_html(name), hs.iter().map(|h| format!("{} <span style=\"color:var(--rp-text-muted)\">({}, priority {})</span>", esc_html(&h.label), esc_html(&h.source), h.priority)).collect::<Vec<_>>().join("<br>")))
+        .map(|(name, hs)| {
+            format!(
+                "<tr><td><code>{}</code></td><td>{}</td></tr>",
+                esc_html(name),
+                hs.iter()
+                    .map(|h| format!("{} <span style=\"color:var(--rp-text-muted)\">({}, priority {})</span>", esc_html(&h.label), esc_html(&h.source), h.priority))
+                    .collect::<Vec<_>>()
+                    .join("<br>")
+            )
+        })
         .collect();
     let (post_types, taxes, shortcodes, routes) = {
         let reg = app.registry.read();
@@ -1545,7 +1755,11 @@ pub fn tools(s: &Screen) -> Resp {
             reg.post_types.iter().map(|p| format!("{} <span style=\"color:var(--rp-text-muted)\">({})</span>", esc_html(&p.name), esc_html(&p.source))).collect::<Vec<_>>().join(", "),
             reg.taxonomies.iter().map(|t| format!("{} <span style=\"color:var(--rp-text-muted)\">({})</span>", esc_html(&t.name), esc_html(&t.source))).collect::<Vec<_>>().join(", "),
             sc.join(" "),
-            reg.routes.iter().map(|r| format!("{} /rp-json/{}{} <span style=\"color:var(--rp-text-muted)\">({})</span>", r.methods.join(","), esc_html(&r.namespace), esc_html(&r.route), esc_html(&r.source))).collect::<Vec<_>>().join("<br>"),
+            reg.routes
+                .iter()
+                .map(|r| format!("{} /rp-json/{}{} <span style=\"color:var(--rp-text-muted)\">({})</span>", r.methods.join(","), esc_html(&r.namespace), esc_html(&r.route), esc_html(&r.source)))
+                .collect::<Vec<_>>()
+                .join("<br>"),
         )
     };
     let counts = |t: &str| app.db.query_i64(&format!("SELECT COUNT(*) FROM {{{t}}}"), &[]);
@@ -1580,7 +1794,15 @@ pub fn tools(s: &Screen) -> Resp {
     let rows: String = crate::housekeeping::storage(app).iter().map(|(k, b)| format!("<tr><th>{}</th><td>{}</td></tr>", esc_html(k), crate::housekeeping::human(*b))).collect();
     let last = app.opt_json("rp_housekeeping_report");
     let last_line = match last["at"].as_i64().and_then(|t| chrono::DateTime::from_timestamp(t, 0)) {
-        Some(at) => format!("Last automatic cleanup: {} UTC{}.", at.format("%Y-%m-%d %H:%M"), last["lines"].as_array().filter(|l| !l.is_empty()).map(|l| format!(", removed {}", esc_html(&l.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; ")))).unwrap_or_else(|| ", nothing to remove".into())),
+        Some(at) => format!(
+            "Last automatic cleanup: {} UTC{}.",
+            at.format("%Y-%m-%d %H:%M"),
+            last["lines"]
+                .as_array()
+                .filter(|l| !l.is_empty())
+                .map(|l| format!(", removed {}", esc_html(&l.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; "))))
+                .unwrap_or_else(|| ", nothing to remove".into())
+        ),
         None => "The automatic cleanup runs once a day.".into(),
     };
     let storage = format!(
@@ -1611,6 +1833,7 @@ pub fn tools(s: &Screen) -> Resp {
         })
         .collect();
     let host = format!("<div class=\"postbox\"><h2 class=\"hndle\">This host</h2><div class=\"inside\"><table class=\"form-table\">{host}</table><p class=\"description\">Measured now. <code>rp doctor</code> on the server also checks outgoing connections.</p></div></div>");
-    let body = body.replacen("<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>", &format!("{host}{sandbox}{storage}<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>"), 1);
+    let body =
+        body.replacen("<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>", &format!("{host}{sandbox}{storage}<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>"), 1);
     page(s, "Site Health", "tools.php", &body)
 }

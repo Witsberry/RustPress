@@ -60,7 +60,17 @@ pub fn convert_theme(src: &Path, dest: &Path, starter: &Path) -> Result<Report, 
         let r = rel.to_string_lossy();
         // The project is the agent's to read: only what `read_import_file` would show it, never
         // settings or credentials files.
-        if !crate::ai::tools::import_visible(&r) || r.ends_with(".php") || r.starts_with("templates/") || r.starts_with("block-templates/") || r.starts_with("parts/") || r.starts_with("block-template-parts/") || r.starts_with("patterns/") || r == "style.css" || r.ends_with(".map") || r.starts_with("package") {
+        if !crate::ai::tools::import_visible(&r)
+            || r.ends_with(".php")
+            || r.starts_with("templates/")
+            || r.starts_with("block-templates/")
+            || r.starts_with("parts/")
+            || r.starts_with("block-template-parts/")
+            || r.starts_with("patterns/")
+            || r == "style.css"
+            || r.ends_with(".map")
+            || r.starts_with("package")
+        {
             continue;
         }
         let to = dest.join(&rel);
@@ -126,7 +136,13 @@ pub fn convert_theme(src: &Path, dest: &Path, starter: &Path) -> Result<Report, 
             templates.push(f.with_extension("").to_string_lossy().to_string());
         }
         notes.extend(cx.notes.clone());
-        let stylesheet = format!("{head_comment}\n/* Block styles */\n{}\n/* From theme.json */\n{}\n/* Theme stylesheet */\n{}\n/* Layout containers */\n{}", css::CORE_BLOCKS, css::theme_json_css(&tj), body.trim(), cx.css);
+        let stylesheet = format!(
+            "{head_comment}\n/* Block styles */\n{}\n/* From theme.json */\n{}\n/* Theme stylesheet */\n{}\n/* Layout containers */\n{}",
+            css::CORE_BLOCKS,
+            css::theme_json_css(&tj),
+            body.trim(),
+            cx.css
+        );
         write("style.css", &stylesheet)?;
         write("parts/rp-base.html", BASE)?;
         write("parts/rp-comments.html", &comments)?;
@@ -427,7 +443,11 @@ fn php_chunk(code: &str) -> Option<String> {
         }
         p.eat(';');
     }
-    if understood || !out.is_empty() { Some(out) } else { None }
+    if understood || !out.is_empty() {
+        Some(out)
+    } else {
+        None
+    }
 }
 
 /// A pattern file: drop the header, translate the PHP pieces. Returns (markup, untranslated count).

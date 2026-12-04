@@ -28,7 +28,11 @@ pub fn screen(s: &Screen) -> Resp {
             }
             "delete" => {
                 let args: Value = serde_json::from_str(&p.str("args")).unwrap_or(json!([]));
-                if crate::cron::unschedule(app, p.str("timestamp").parse().unwrap_or(0), &p.str("hook"), &args) { notice("success", "Event deleted.") } else { notice("error", "That event no longer exists.") }
+                if crate::cron::unschedule(app, p.str("timestamp").parse().unwrap_or(0), &p.str("hook"), &args) {
+                    notice("success", "Event deleted.")
+                } else {
+                    notice("error", "That event no longer exists.")
+                }
             }
             "add_task" => {
                 let first = chrono::NaiveDateTime::parse_from_str(&p.str("first"), "%Y-%m-%dT%H:%M")
@@ -60,7 +64,9 @@ pub fn screen(s: &Screen) -> Resp {
     }
     let nonce = s.nonce_field("rp-cron");
     let fmt = |ts: i64| {
-        chrono::DateTime::from_timestamp(ts + (app.gmt_offset() * 3600.0) as i64, 0).map(|d| crate::util::php_date(&format!("{} {}", app.opt("date_format"), app.opt("time_format")), &d.naive_utc())).unwrap_or_default()
+        chrono::DateTime::from_timestamp(ts + (app.gmt_offset() * 3600.0) as i64, 0)
+            .map(|d| crate::util::php_date(&format!("{} {}", app.opt("date_format"), app.opt("time_format")), &d.naive_utc()))
+            .unwrap_or_default()
     };
     let last = app.opt("rp_cron_last_run").parse::<i64>().ok();
     let tasks = crate::ai::schedule::list(app);
@@ -73,7 +79,9 @@ pub fn screen(s: &Screen) -> Resp {
         } else {
             String::new()
         };
-        let form = |act: &str, text: &str| format!("<form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"{act}\"><input type=\"hidden\" name=\"hook\" value=\"{}\"><input type=\"hidden\" name=\"args\" value=\"{}\"><input type=\"hidden\" name=\"timestamp\" value=\"{}\"><button class=\"button{}\">{text}</button></form>", esc_attr(&e.hook), esc_attr(&args), e.timestamp, if act == "delete" { " button-link-delete" } else { "" });
+        let form = |act: &str, text: &str| {
+            format!("<form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"{act}\"><input type=\"hidden\" name=\"hook\" value=\"{}\"><input type=\"hidden\" name=\"args\" value=\"{}\"><input type=\"hidden\" name=\"timestamp\" value=\"{}\"><button class=\"button{}\">{text}</button></form>", esc_attr(&e.hook), esc_attr(&args), e.timestamp, if act == "delete" { " button-link-delete" } else { "" })
+        };
         rows.push_str(&format!(
             "<tr><td><code>{}</code>{}</td><td>{}<br><small style=\"color:var(--rp-text-muted)\">{}</small></td><td>{}</td><td><code style=\"font-size:11px\">{}</code></td><td>{} {}</td></tr>",
             esc_html(&e.hook),
@@ -108,7 +116,20 @@ pub fn screen(s: &Screen) -> Resp {
             esc_attr(id),
         ));
     }
-    let schedules: String = ["once", "hourly", "twicedaily", "daily", "weekly"].iter().map(|r| format!("<option value=\"{r}\"{}>{}</option>", if *r == "weekly" { " selected" } else { "" }, match *r { "twicedaily" => "twice a day", "once" => "once", other => other })).collect();
+    let schedules: String = ["once", "hourly", "twicedaily", "daily", "weekly"]
+        .iter()
+        .map(|r| {
+            format!(
+                "<option value=\"{r}\"{}>{}</option>",
+                if *r == "weekly" { " selected" } else { "" },
+                match *r {
+                    "twicedaily" => "twice a day",
+                    "once" => "once",
+                    other => other,
+                }
+            )
+        })
+        .collect();
     let default_first = chrono::Utc::now().timestamp() + (app.gmt_offset() * 3600.0) as i64 + 3600;
     let default_first = chrono::DateTime::from_timestamp(default_first - default_first % 3600, 0).map(|d| d.format("%Y-%m-%dT%H:%M").to_string()).unwrap_or_default();
     let ai_section = if agents.is_empty() {
@@ -126,7 +147,9 @@ pub fn screen(s: &Screen) -> Resp {
     };
     // Background jobs (queue.rs).
     let st = crate::queue::stats(app);
-    let job_form = |act: &str, id: i64, text: &str| format!("<form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"{act}\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button{}\">{text}</button></form>", if act == "job_delete" { " button-link-delete" } else { "" });
+    let job_form = |act: &str, id: i64, text: &str| {
+        format!("<form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"{act}\"><input type=\"hidden\" name=\"id\" value=\"{id}\"><button class=\"button{}\">{text}</button></form>", if act == "job_delete" { " button-link-delete" } else { "" })
+    };
     let job_rows = |status: &str| -> String {
         let jobs = crate::queue::list(app, status, 50);
         if jobs.is_empty() {
@@ -150,16 +173,30 @@ pub fn screen(s: &Screen) -> Resp {
             })
             .collect()
     };
-    let resting: String = crate::queue::resting_list().iter().map(|(p, h, until)| format!("<li><code>{}</code> from {} rests until {} (it failed 5 times in a row)</li>", esc_html(h), esc_html(p), esc_html(&fmt(*until)))).collect();
+    let resting: String = crate::queue::resting_list()
+        .iter()
+        .map(|(p, h, until)| format!("<li><code>{}</code> from {} rests until {} (it failed 5 times in a row)</li>", esc_html(h), esc_html(p), esc_html(&fmt(*until))))
+        .collect();
     let failures: String = crate::cron::failures(app)
         .iter()
         .take(20)
-        .map(|f| format!("<tr><td><code>{}</code><br><small style=\"color:var(--rp-text-muted)\">{}</small></td><td>{}</td><td><small>{}</small></td><td>{}</td></tr>", esc_html(f["hook"].as_str().unwrap_or("")), esc_html(f["plugin"].as_str().unwrap_or("")), esc_html(&fmt(f["at"].as_i64().unwrap_or(0))), esc_html(f["error"].as_str().unwrap_or("")), if f["retried"] == true { "retried as a job" } else { "runs at its next time" }))
+        .map(|f| {
+            format!(
+                "<tr><td><code>{}</code><br><small style=\"color:var(--rp-text-muted)\">{}</small></td><td>{}</td><td><small>{}</small></td><td>{}</td></tr>",
+                esc_html(f["hook"].as_str().unwrap_or("")),
+                esc_html(f["plugin"].as_str().unwrap_or("")),
+                esc_html(&fmt(f["at"].as_i64().unwrap_or(0))),
+                esc_html(f["error"].as_str().unwrap_or("")),
+                if f["retried"] == true { "retried as a job" } else { "runs at its next time" }
+            )
+        })
         .collect();
     let failures_section = if failures.is_empty() {
         String::new()
     } else {
-        format!(r#"<h3>Recent event failures</h3><table class="wp-list-table"><thead><tr><th>Event</th><th>When</th><th>Error</th><th></th></tr></thead><tbody>{failures}</tbody></table><form method="post" style="margin-top:6px">{nonce}<input type="hidden" name="do" value="clear_failures"><button class="button">Clear the list</button></form>"#)
+        format!(
+            r#"<h3>Recent event failures</h3><table class="wp-list-table"><thead><tr><th>Event</th><th>When</th><th>Error</th><th></th></tr></thead><tbody>{failures}</tbody></table><form method="post" style="margin-top:6px">{nonce}<input type="hidden" name="do" value="clear_failures"><button class="button">Clear the list</button></form>"#
+        )
     };
     let mode = if app.cfg.background_cron {
         "This server runs scheduled events every 30 seconds and background jobs as soon as they are due, by itself."
@@ -200,7 +237,11 @@ pub fn screen(s: &Screen) -> Resp {
         resting = if resting.is_empty() { String::new() } else { format!("<ul class=\"notice notice-warning\" style=\"padding:8px 24px\">{resting}</ul>") },
         failed_rows = job_rows("failed"),
         pending_rows = job_rows("pending"),
-        retry_all = if st["failed"].as_i64().unwrap_or(0) > 1 { format!("<form method=\"post\" style=\"margin-top:6px\">{nonce}<input type=\"hidden\" name=\"do\" value=\"job_retry_all\"><button class=\"button\">Retry all failed</button></form>") } else { String::new() },
+        retry_all = if st["failed"].as_i64().unwrap_or(0) > 1 {
+            format!("<form method=\"post\" style=\"margin-top:6px\">{nonce}<input type=\"hidden\" name=\"do\" value=\"job_retry_all\"><button class=\"button\">Retry all failed</button></form>")
+        } else {
+            String::new()
+        },
     );
     page(s, "Scheduled tasks", "cron.php", &body)
 }

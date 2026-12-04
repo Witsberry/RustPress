@@ -86,7 +86,13 @@ pub fn outline(path: &str, text: &str) -> String {
             parts.push(format!("{kind}: {}{more}", shown.join(", ")));
         }
     } else if ext(path) == "css" {
-        let sections: Vec<String> = CSS_SECTION.captures_iter(text).map(|c| c[1].trim_matches(|ch: char| ch == '-' || ch == '=' || ch == '#' || ch.is_whitespace()).to_string()).filter(|s| !s.is_empty()).filter(|s| !s.contains(':') || s.len() < 30).take(10).collect();
+        let sections: Vec<String> = CSS_SECTION
+            .captures_iter(text)
+            .map(|c| c[1].trim_matches(|ch: char| ch == '-' || ch == '=' || ch == '#' || ch.is_whitespace()).to_string())
+            .filter(|s| !s.is_empty())
+            .filter(|s| !s.contains(':') || s.len() < 30)
+            .take(10)
+            .collect();
         if !sections.is_empty() {
             parts.push(format!("sections: {}", sections.join(", ")));
         }
@@ -179,7 +185,11 @@ pub fn search(dir: &Path, files: &[(String, u64)], query: &str, regex: bool, und
     if hits == 0 {
         return Ok(format!("No matches for “{query}”."));
     }
-    Ok(format!("{}\n[{hits} matching lines in {in_files} files{}]", out.join("\n"), if shown < hits { format!("; showed the first {shown}, narrow with `under` or a more exact query") } else { String::new() }))
+    Ok(format!(
+        "{}\n[{hits} matching lines in {in_files} files{}]",
+        out.join("\n"),
+        if shown < hits { format!("; showed the first {shown}, narrow with `under` or a more exact query") } else { String::new() }
+    ))
 }
 
 /// Apply exact replacements to `text`, all or nothing. Each `old` must occur once (or set
@@ -200,7 +210,11 @@ pub fn apply_edits(text: &str, edits: &[serde_json::Value]) -> Result<(String, V
         let count = cur.matches(old).count();
         if count == 0 {
             let hint = old.lines().map(str::trim).find(|l| l.len() > 3 && cur.contains(l)).map(|l| match cur.find(l) {
-                Some(at) => format!(" Its line “{}” is at line {}: read_file there and copy the text exactly (spaces, quotes, line breaks).", l.chars().take(60).collect::<String>(), cur[..at].lines().count().max(1)),
+                Some(at) => format!(
+                    " Its line “{}” is at line {}: read_file there and copy the text exactly (spaces, quotes, line breaks).",
+                    l.chars().take(60).collect::<String>(),
+                    cur[..at].lines().count().max(1)
+                ),
                 None => String::new(),
             });
             return Err(format!("Edit {}: `old` wasn't found (nothing was changed).{}", n + 1, hint.unwrap_or_else(|| " Search for it with search_files and copy it exactly.".into())));

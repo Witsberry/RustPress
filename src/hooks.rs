@@ -40,8 +40,35 @@ pub struct Hooks {
 pub fn core_fired(hook: &str) -> bool {
     matches!(
         hook,
-        "muplugins_loaded" | "plugins_loaded" | "after_setup_theme" | "setup_theme" | "init" | "wp_loaded" | "admin_init" | "admin_menu" | "network_admin_menu" | "rest_api_init" | "widgets_init" | "wp_dashboard_setup" | "parse_request" | "wp" | "template_redirect" | "shutdown" | "activated_plugin" | "deactivated_plugin" | "switch_theme" | "wp_head" | "wp_footer" | "admin_head" | "admin_footer" | "wp_enqueue_scripts" | "admin_enqueue_scripts" | "login_enqueue_scripts" | "rp_cron"
-    ) || hook.starts_with("activate_") || hook.starts_with("deactivate_")
+        "muplugins_loaded"
+            | "plugins_loaded"
+            | "after_setup_theme"
+            | "setup_theme"
+            | "init"
+            | "wp_loaded"
+            | "admin_init"
+            | "admin_menu"
+            | "network_admin_menu"
+            | "rest_api_init"
+            | "widgets_init"
+            | "wp_dashboard_setup"
+            | "parse_request"
+            | "wp"
+            | "template_redirect"
+            | "shutdown"
+            | "activated_plugin"
+            | "deactivated_plugin"
+            | "switch_theme"
+            | "wp_head"
+            | "wp_footer"
+            | "admin_head"
+            | "admin_footer"
+            | "wp_enqueue_scripts"
+            | "admin_enqueue_scripts"
+            | "login_enqueue_scripts"
+            | "rp_cron"
+    ) || hook.starts_with("activate_")
+        || hook.starts_with("deactivate_")
 }
 
 /// Whether a hook is being run as a filter or as an action.
@@ -115,7 +142,8 @@ impl Hooks {
 
     pub fn listened_by_others(&self, slug: &str) -> Vec<String> {
         let t = self.table.read();
-        let mut out: Vec<String> = t.iter().filter(|(k, hs)| k.as_str() != "all" && !core_fired(k) && hs.iter().any(|h| !matches!(&h.callback, Callback::Plugin(s) if s == slug))).map(|(k, _)| k.clone()).collect();
+        let mut out: Vec<String> =
+            t.iter().filter(|(k, hs)| k.as_str() != "all" && !core_fired(k) && hs.iter().any(|h| !matches!(&h.callback, Callback::Plugin(s) if s == slug))).map(|(k, _)| k.clone()).collect();
         out.sort();
         out
     }
@@ -151,7 +179,16 @@ pub fn apply_filters_except(app: &App, hook: &str, value: Value, extra: &[Value]
 pub fn security_hook(hook: &str) -> bool {
     matches!(
         hook,
-        "authenticate" | "wp_authenticate_user" | "user_has_cap" | "map_meta_cap" | "rest_authentication_errors" | "check_password" | "determine_current_user" | "realtime_authorize" | "registration_errors" | "wp_handle_upload_prefilter"
+        "authenticate"
+            | "wp_authenticate_user"
+            | "user_has_cap"
+            | "map_meta_cap"
+            | "rest_authentication_errors"
+            | "check_password"
+            | "determine_current_user"
+            | "realtime_authorize"
+            | "registration_errors"
+            | "wp_handle_upload_prefilter"
     )
 }
 

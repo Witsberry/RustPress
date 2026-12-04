@@ -90,7 +90,11 @@ pub fn get(app: &App, id: i64) -> Option<Request> {
 
 /// Requests of one kind, newest first; `status` empty for all.
 pub fn list(app: &App, action: &str, status: &str, per: i64, offset: i64) -> (Vec<Request>, i64) {
-    let (wh, args) = if status.is_empty() { ("post_type='user_request' AND post_name=?1".to_string(), params![action]) } else { ("post_type='user_request' AND post_name=?1 AND post_status=?2".to_string(), params![action, status]) };
+    let (wh, args) = if status.is_empty() {
+        ("post_type='user_request' AND post_name=?1".to_string(), params![action])
+    } else {
+        ("post_type='user_request' AND post_name=?1 AND post_status=?2".to_string(), params![action, status])
+    };
     let total = app.db.query_i64(&format!("SELECT COUNT(*) FROM {{posts}} WHERE {wh}"), &args);
     let rows = app.db.rows(&format!("SELECT {COLS} FROM {{posts}} WHERE {wh} ORDER BY ID DESC LIMIT {} OFFSET {}", per.clamp(1, 500), offset.max(0)), &args);
     (rows.iter().map(row).collect(), total)
@@ -220,10 +224,7 @@ fn confirm_rows(app: &App, id: i64, key: &str) -> Result<Request, KeyError> {
         return Err(KeyError::Expired);
     }
     // Only one confirmation wins if two arrive at once.
-    let n = app
-        .db
-        .execute("UPDATE {posts} SET post_status='request-confirmed', post_password='' WHERE ID=?1 AND post_status='request-pending'", &params![id])
-        .unwrap_or(0);
+    let n = app.db.execute("UPDATE {posts} SET post_status='request-confirmed', post_password='' WHERE ID=?1 AND post_status='request-pending'", &params![id]).unwrap_or(0);
     if n == 0 {
         return Err(KeyError::Invalid);
     }
@@ -236,7 +237,11 @@ fn confirm_rows(app: &App, id: i64, key: &str) -> Result<Request, KeyError> {
         app,
         &app.opt("admin_email"),
         &format!("[{}] Action Confirmed: {what}", app.blogname()),
-        &format!("Howdy,\n\nA user data privacy request has been confirmed on {}:\n\nUser: {}\nRequest: {what}\n\nYou can view and manage these data privacy requests here:\n\n{manage}\n", app.blogname(), r.email),
+        &format!(
+            "Howdy,\n\nA user data privacy request has been confirmed on {}:\n\nUser: {}\nRequest: {what}\n\nYou can view and manage these data privacy requests here:\n\n{manage}\n",
+            app.blogname(),
+            r.email
+        ),
         None,
     );
     Ok(Request { status: "request-confirmed".into(), ..r })

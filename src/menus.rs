@@ -50,10 +50,16 @@ pub fn locations(app: &App) -> Vec<(String, String)> {
         let parent_css = if t.template.is_empty() { String::new() } else { std::fs::read_to_string(app.cfg.themes_dir().join(&t.template).join("style.css")).unwrap_or_default() };
         for text in [css, parent_css] {
             if let Some(line) = text.lines().find(|l| l.trim_start().to_lowercase().starts_with("menu locations:")) {
-                let list: Vec<(String, String)> = line.splitn(2, ':').nth(1).unwrap_or("").split(',').filter_map(|p| {
-                    let (k, v) = p.split_once('=')?;
-                    Some((k.trim().to_string(), v.trim().to_string()))
-                }).collect();
+                let list: Vec<(String, String)> = line
+                    .splitn(2, ':')
+                    .nth(1)
+                    .unwrap_or("")
+                    .split(',')
+                    .filter_map(|p| {
+                        let (k, v) = p.split_once('=')?;
+                        Some((k.trim().to_string(), v.trim().to_string()))
+                    })
+                    .collect();
                 if !list.is_empty() {
                     return list;
                 }
@@ -106,7 +112,15 @@ pub fn remove(app: &App, menu_id: i64) -> Result<(), String> {
 /// wp_get_nav_menu_items(): the items of a menu in order, with their labels and links resolved.
 pub fn items(app: &App, menu_id: i64) -> Vec<MenuItem> {
     let Some(term) = app.get_term_in(menu_id, "nav_menu") else { return vec![] };
-    let q = PostQuery { post_type: vec!["nav_menu_item".into()], status: vec!["publish".into(), "draft".into()], tax: vec![vec![term.term_taxonomy_id]], per_page: -1, orderby: "menu_order".into(), order: "ASC".into(), ..Default::default() };
+    let q = PostQuery {
+        post_type: vec!["nav_menu_item".into()],
+        status: vec!["publish".into(), "draft".into()],
+        tax: vec![vec![term.term_taxonomy_id]],
+        per_page: -1,
+        orderby: "menu_order".into(),
+        order: "ASC".into(),
+        ..Default::default()
+    };
     let (posts, _) = app.query_posts(&q);
     posts
         .iter()

@@ -170,15 +170,13 @@ pub fn do_shortcode(app: &App, text: &str) -> String {
         let content = f.content.clone().map(Value::String).unwrap_or(Value::Null);
         let rendered = match cb {
             Callback::Native(func) => func(app, &[Value::Object(f.attrs.clone()), content, json!(f.tag)]),
-            Callback::Plugin(slug) => {
-                match app.plugins.call(app, &slug, "shortcode", &f.tag, &[Value::Object(f.attrs.clone()), content, json!(f.tag)]) {
-                    Ok(r) => r.result.or(r.output.map(Value::String)).unwrap_or(Value::Null),
-                    Err(e) => {
-                        app.log(&format!("shortcode [{}] in plugin {slug}: {e}", f.tag));
-                        Value::String(String::new())
-                    }
+            Callback::Plugin(slug) => match app.plugins.call(app, &slug, "shortcode", &f.tag, &[Value::Object(f.attrs.clone()), content, json!(f.tag)]) {
+                Ok(r) => r.result.or(r.output.map(Value::String)).unwrap_or(Value::Null),
+                Err(e) => {
+                    app.log(&format!("shortcode [{}] in plugin {slug}: {e}", f.tag));
+                    Value::String(String::new())
                 }
-            }
+            },
         };
         match rendered {
             Value::String(s) => out.push_str(&s),

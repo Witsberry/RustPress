@@ -278,10 +278,16 @@ pub fn plan(app: &App, check_space: bool) -> Result<Plan, String> {
     let mut notes = Vec::new();
     let last = state(app);
     if let Some(n) = last["unreadable_count"].as_u64().filter(|n| *n > 0) {
-        notes.push(format!("{n} file(s) couldn't be read last time and were skipped: {}", last["unreadable"].as_array().into_iter().flatten().take(10).map(|x| quoted(x["file"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", ")));
+        notes.push(format!(
+            "{n} file(s) couldn't be read last time and were skipped: {}",
+            last["unreadable"].as_array().into_iter().flatten().take(10).map(|x| quoted(x["file"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", ")
+        ));
     }
     let mut bytes: u64 = files.iter().filter(|(rel, size)| std::fs::symlink_metadata(to.join(rel)).map(|m| m.len() != *size).unwrap_or(true)).map(|(_, s)| *s).sum();
-    let pack_size = |p: &Path| -> u64 { crate::archive::files(p).iter().map(|f| std::fs::metadata(p.join(f)).map(|m| m.len()).unwrap_or(0)).sum::<u64>() + if p.is_file() { std::fs::metadata(p).map(|m| m.len()).unwrap_or(0) } else { 0 } };
+    let pack_size = |p: &Path| -> u64 {
+        crate::archive::files(p).iter().map(|f| std::fs::metadata(p.join(f)).map(|m| m.len()).unwrap_or(0)).sum::<u64>()
+            + if p.is_file() { std::fs::metadata(p).map(|m| m.len()).unwrap_or(0) } else { 0 }
+    };
     bytes += theme_list.iter().filter(|(s, _)| !to.join("themes").join(s).exists()).map(|(_, p)| pack_size(p)).sum::<u64>();
     bytes += plugin_list.iter().filter(|(s, _)| !to.join("plugins").join(s).exists()).map(|(_, p)| pack_size(p)).sum::<u64>();
     if let Some((f, _, _)) = &db {
@@ -323,7 +329,9 @@ pub fn start(app: &App, user: i64) -> Result<String, String> {
     save(app, &mut st);
     queue_next(app)?;
     app.log(&format!("finishing the WordPress migration: {} → {}", plan.from.display(), plan.to.display()));
-    Ok(format!("Started. The files are copied in the background (Tools › Migrate from WordPress shows the progress); then the site switches to {TARGET} and restarts. The old folder is kept as it is."))
+    Ok(format!(
+        "Started. The files are copied in the background (Tools › Migrate from WordPress shows the progress); then the site switches to {TARGET} and restarts. The old folder is kept as it is."
+    ))
 }
 
 fn queue_next(app: &App) -> Result<i64, String> {
@@ -440,7 +448,14 @@ pub fn run_with(app: &App, live: bool) -> Result<(), String> {
         }
         // The admins hear it now: once a SQLite database is copied, the old one stays locked until
         // the restart, so a notice written after that would wait on the lock and be lost.
-        crate::notify::push_admins(app, "success", "The migration is finished", &format!("The site now runs from {TARGET}. The old folder {} is kept as a backup: delete it yourself once you're happy.", quoted_path(&plan.from)), &app.admin_url("wp-migrate.php"), "wpmigrate-finish");
+        crate::notify::push_admins(
+            app,
+            "success",
+            "The migration is finished",
+            &format!("The site now runs from {TARGET}. The old folder {} is kept as a backup: delete it yourself once you're happy.", quoted_path(&plan.from)),
+            &app.admin_url("wp-migrate.php"),
+            "wpmigrate-finish",
+        );
         if let Some((from, to, _)) = &plan.db {
             if let Err(e) = copy_sqlite(from, to, live) {
                 return fail(app, &mut st, format!("Copying the database: {e}"));
@@ -504,7 +519,8 @@ pub(crate) fn changed(from: &Path, to: &Path, rel: &str, size: u64) -> bool {
 
 /// A run that stopped (its process crashed or was killed mid-run): it may be started again.
 pub fn stalled(st: &Value) -> bool {
-    st["status"] == "running" && chrono::DateTime::parse_from_rfc3339(st["updated"].as_str().unwrap_or("")).map(|t| chrono::Utc::now().signed_duration_since(t).num_seconds() >= STALE_SECS).unwrap_or(true)
+    st["status"] == "running"
+        && chrono::DateTime::parse_from_rfc3339(st["updated"].as_str().unwrap_or("")).map(|t| chrono::Utc::now().signed_duration_since(t).num_seconds() >= STALE_SECS).unwrap_or(true)
 }
 
 const STALE_SECS: i64 = 900;

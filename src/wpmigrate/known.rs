@@ -30,7 +30,8 @@ macro_rules! k {
 }
 
 const SEO_MAP: &str = "Settings › SEO, sitemaps, Open Graph and JSON-LD are built in. Per-page titles, descriptions and noindex convert with propose_wp_conversion (seo); the old meta stays.";
-const FIELDS_MAP: &str = "Custom fields are built in (declared field boxes, registered meta). Values stay in meta as they are; read_field_definitions maps the field groups to boxes, post types and taxonomies.";
+const FIELDS_MAP: &str =
+    "Custom fields are built in (declared field boxes, registered meta). Values stay in meta as they are; read_field_definitions maps the field groups to boxes, post types and taxonomies.";
 const BUILDER_MAP: &str = "Convert each page (read_builder_data) to blocks and theme templates that look the same; the builder doesn't run.";
 const BLOCKS_MAP: &str = "Its blocks are saved in the content as <!-- wp:… --> comments: recreate the blocks used (by name) in the theme or a small plugin; the content stays.";
 const FORMS_MAP: &str = "A small sandboxed forms plugin that reads the stored forms (and entries) in place and sends mail through the core (Settings › Email).";
@@ -179,7 +180,43 @@ pub fn matches_any(name: &str, patterns: &[&str]) -> bool {
 }
 
 /// Meta keys WordPress itself keeps.
-const WP_META: &[&str] = &["_edit_lock", "_edit_last", "_thumbnail_id", "_wp_", "_menu_item_", "_oembed_", "_pingme", "_encloseme", "_trackbackme", "_customize_", "enclosure", "session_tokens", "wp_", "nickname", "first_name", "last_name", "description", "rich_editing", "syntax_highlighting", "comment_shortcuts", "admin_color", "use_ssl", "show_admin_bar_front", "locale", "dismissed_wp_pointers", "show_welcome_panel", "last_update", "community-events-location", "closedpostboxes_", "metaboxhidden_", "manageedit-", "screen_layout_", "meta-box-order_", "nav_menu_recently_edited", "managenav-menuscolumnshidden"];
+const WP_META: &[&str] = &[
+    "_edit_lock",
+    "_edit_last",
+    "_thumbnail_id",
+    "_wp_",
+    "_menu_item_",
+    "_oembed_",
+    "_pingme",
+    "_encloseme",
+    "_trackbackme",
+    "_customize_",
+    "enclosure",
+    "session_tokens",
+    "wp_",
+    "nickname",
+    "first_name",
+    "last_name",
+    "description",
+    "rich_editing",
+    "syntax_highlighting",
+    "comment_shortcuts",
+    "admin_color",
+    "use_ssl",
+    "show_admin_bar_front",
+    "locale",
+    "dismissed_wp_pointers",
+    "show_welcome_panel",
+    "last_update",
+    "community-events-location",
+    "closedpostboxes_",
+    "metaboxhidden_",
+    "manageedit-",
+    "screen_layout_",
+    "meta-box-order_",
+    "nav_menu_recently_edited",
+    "managenav-menuscolumnshidden",
+];
 
 /// Who a meta key probably belongs to (by the names in KNOWN and KNOWN_THEMES).
 pub fn meta_owner(key: &str) -> Option<&'static str> {

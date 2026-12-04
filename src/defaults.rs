@@ -183,13 +183,7 @@ pub fn register_core(app: &App) {
         }
         json!(crate::seo::title_override(app).unwrap_or_default())
     });
-    h.add_native("wp_head", 1, "wp_robots", |app, _| {
-        if app.opt("blog_public") == "0" {
-            json!("<meta name='robots' content='noindex, nofollow' />\n")
-        } else {
-            json!("")
-        }
-    });
+    h.add_native("wp_head", 1, "wp_robots", |app, _| if app.opt("blog_public") == "0" { json!("<meta name='robots' content='noindex, nofollow' />\n") } else { json!("") });
 
     // Built-in shortcodes.
     let mut reg = app.registry.write();
@@ -200,8 +194,12 @@ pub fn register_core(app: &App) {
 
     // Dynamic core blocks.
     reg.blocks.insert("core/latest-posts".into(), Callback::Native(Arc::new(latest_posts_block)));
-    reg.blocks.insert("core/site-title".into(), Callback::Native(Arc::new(|app: &App, _: &[Value]| json!(format!("<p class=\"wp-block-site-title\"><a href=\"{}\">{}</a></p>", esc_attr(&app.home_url("/")), esc_html(&app.blogname()))))));
-    reg.blocks.insert("core/site-tagline".into(), Callback::Native(Arc::new(|app: &App, _: &[Value]| json!(format!("<p class=\"wp-block-site-tagline\">{}</p>", esc_html(&app.opt("blogdescription")))))));
+    reg.blocks.insert(
+        "core/site-title".into(),
+        Callback::Native(Arc::new(|app: &App, _: &[Value]| json!(format!("<p class=\"wp-block-site-title\"><a href=\"{}\">{}</a></p>", esc_attr(&app.home_url("/")), esc_html(&app.blogname()))))),
+    );
+    reg.blocks
+        .insert("core/site-tagline".into(), Callback::Native(Arc::new(|app: &App, _: &[Value]| json!(format!("<p class=\"wp-block-site-tagline\">{}</p>", esc_html(&app.opt("blogdescription")))))));
     reg.blocks.insert("core/categories".into(), Callback::Native(Arc::new(categories_block)));
     reg.blocks.insert("core/archives".into(), Callback::Native(Arc::new(archives_block)));
     reg.blocks.insert("core/latest-comments".into(), Callback::Native(Arc::new(latest_comments_block)));
@@ -227,7 +225,11 @@ fn gallery_shortcode(app: &App, a: &[Value]) -> Value {
         .map(|p| {
             let alt = app.post_meta(p.id, "_wp_attachment_image_alt");
             let cap = if p.excerpt.is_empty() { String::new() } else { format!("<figcaption>{}</figcaption>", esc_html(&p.excerpt)) };
-            format!("<figure class=\"gallery-item\"><a href=\"{0}\"><img src=\"{0}\" alt=\"{1}\" loading=\"lazy\" /></a>{cap}</figure>", esc_attr(&crate::media::attachment_url(app, &p)), esc_attr(&alt))
+            format!(
+                "<figure class=\"gallery-item\"><a href=\"{0}\"><img src=\"{0}\" alt=\"{1}\" loading=\"lazy\" /></a>{cap}</figure>",
+                esc_attr(&crate::media::attachment_url(app, &p)),
+                esc_attr(&alt)
+            )
         })
         .collect();
     json!(format!("<div class=\"gallery gallery-columns-{cols}\" style=\"display:grid;grid-template-columns:repeat({cols},1fr);gap:12px\">{items}</div>"))

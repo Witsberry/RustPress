@@ -179,7 +179,9 @@ pub fn handle(app: &App, rc: &RunCtx, req: &Value) -> Option<Value> {
             "instructions": if rc.conversation.is_empty() { instructions(app, &rc.abilities) } else { format!("Tools for the RustPress site {}; your rules are in your system prompt.", app.home_url("/")) }
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": tools::definitions(app, &rc.abilities).into_iter().map(|t| json!({"name": t["name"], "description": t["description"], "inputSchema": t["schema"]})).collect::<Vec<_>>()})),
+        "tools/list" => Ok(
+            json!({"tools": tools::definitions(app, &rc.abilities).into_iter().map(|t| json!({"name": t["name"], "description": t["description"], "inputSchema": t["schema"]})).collect::<Vec<_>>()}),
+        ),
         "tools/call" => {
             let name = req.pointer("/params/name").and_then(|n| n.as_str()).unwrap_or("");
             let args = req.pointer("/params/arguments").cloned().unwrap_or(json!({}));

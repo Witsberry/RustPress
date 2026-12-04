@@ -102,7 +102,10 @@ pub fn screen(s: &Screen) -> Resp {
         row("Language", format!("{} {}", esc_html(&v(&id["language"])), esc_html(&list(&id["languages_installed"], &|x| v(x))))),
         row("Content", esc_html(&list(&id["content_types"], &|x| format!("{} {}", v(&x["count"]), v(&x["type"]))))),
         row("Users", esc_html(&id["users_by_role"].as_object().map(|m| m.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")).unwrap_or_default())),
-        row("Comments · media", format!("{} · {} files", esc_html(&id["comments"].as_object().map(|m| m.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")).unwrap_or_default()), v(&id["media"]))),
+        row(
+            "Comments · media",
+            format!("{} · {} files", esc_html(&id["comments"].as_object().map(|m| m.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")).unwrap_or_default()), v(&id["media"])),
+        ),
         row("Menus", esc_html(&list(&id["menus"], &|x| format!("{} ({} items)", v(&x["name"]), v(&x["items"]))))),
     ]
     .join("");
@@ -199,7 +202,11 @@ pub fn screen(s: &Screen) -> Resp {
         }
         let pages = list(&b["pages"], &|p| format!("<a href=\"{}\">{}</a>", esc_attr(&v(&p["url"])), esc_html(&if v(&p["title"]).is_empty() { format!("#{}", v(&p["id"])) } else { v(&p["title"]) })));
         let kit = if key == "elementor" && !b["kit"].is_null() {
-            format!("<br><small>Global colours: {} · fonts: {}</small>", esc_html(&list(&b["kit"]["colors"], &|c| format!("{} {}", v(&c["title"]), v(&c["color"])))), esc_html(&list(&b["kit"]["fonts"], &|f| format!("{} {}", v(&f["title"]), v(&f["typography_font_family"])))))
+            format!(
+                "<br><small>Global colours: {} · fonts: {}</small>",
+                esc_html(&list(&b["kit"]["colors"], &|c| format!("{} {}", v(&c["title"]), v(&c["color"])))),
+                esc_html(&list(&b["kit"]["fonts"], &|f| format!("{} {}", v(&f["title"]), v(&f["typography_font_family"]))))
+            )
         } else {
             String::new()
         };
@@ -207,38 +214,103 @@ pub fn screen(s: &Screen) -> Resp {
             "<tr><td><strong>{name}</strong><br><small>{n} page(s){}</small>{kit}</td><td><small>{pages}{}</small></td><td>{}</td></tr>",
             if b["library_templates"].as_i64().unwrap_or(0) > 0 { format!(", {} templates", v(&b["library_templates"])) } else { String::new() },
             if b["more"] == true { " …and more" } else { "" },
-            button(s, &format!("Recreate {name} pages"), &format!("Recreate the {name} pages as RustPress blocks and templates that look the same. Load the wordpress-migration skill and start with wp_inventory (section builder_pages)."), false),
+            button(
+                s,
+                &format!("Recreate {name} pages"),
+                &format!("Recreate the {name} pages as RustPress blocks and templates that look the same. Load the wordpress-migration skill and start with wp_inventory (section builder_pages)."),
+                false
+            ),
         ));
     }
     if builders.is_empty() {
         builders = "<tr><td colspan=\"3\">No page builder found.</td></tr>".into();
     }
 
-    let shortcodes: String = inv["shortcodes"].as_array().into_iter().flatten().take(100).map(|x| format!("<tr><td><code>[{}]</code></td><td>{}</td><td>{}</td><td>{}</td></tr>", esc_html(&v(&x["tag"])), v(&x["uses"]), v(&x["posts"]), esc_html(&v(&x["plugin"])))).collect();
+    let shortcodes: String = inv["shortcodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(100)
+        .map(|x| format!("<tr><td><code>[{}]</code></td><td>{}</td><td>{}</td><td>{}</td></tr>", esc_html(&v(&x["tag"])), v(&x["uses"]), v(&x["posts"]), esc_html(&v(&x["plugin"]))))
+        .collect();
     let scan = &inv["scan"];
-    let mut tables: String = inv["tables"].as_array().into_iter().flatten().map(|t| format!("<tr><td><code>{}</code></td><td>{}{}</td><td>{}</td></tr>", esc_html(&v(&t["name"])), if t["estimated"] == true { "≈" } else { "" }, v(&t["rows"]), esc_html(&if t["plugin"].is_null() { v(&t["owner"]) } else { v(&t["plugin"]) }))).collect();
+    let mut tables: String = inv["tables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| {
+            format!(
+                "<tr><td><code>{}</code></td><td>{}{}</td><td>{}</td></tr>",
+                esc_html(&v(&t["name"])),
+                if t["estimated"] == true { "≈" } else { "" },
+                v(&t["rows"]),
+                esc_html(&if t["plugin"].is_null() { v(&t["owner"]) } else { v(&t["plugin"]) })
+            )
+        })
+        .collect();
     for sub in inv["subsites"].as_array().into_iter().flatten() {
         tables.push_str(&format!("<tr><td>Subsite {} ({} tables)</td><td>{}</td><td>WordPress multisite</td></tr>", v(&sub["blog_id"]), v(&sub["tables"]), v(&sub["rows"])));
     }
     for d in inv["dropins"].as_array().into_iter().flatten() {
         tables.push_str(&format!("<tr><td><code>{}</code> (drop-in)</td><td>—</td><td>{}</td></tr>", esc_html(&v(&d["file"])), esc_html(&v(&d["note"]))));
     }
-    let types: String = inv["post_types"].as_array().into_iter().flatten().map(|t| format!("<tr><td><code>{}</code></td><td>{}</td><td>{}</td></tr>", esc_html(&v(&t["name"])), v(&t["count"]), esc_html(&v(&t["plugin"])))).collect();
+    let types: String = inv["post_types"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| format!("<tr><td><code>{}</code></td><td>{}</td><td>{}</td></tr>", esc_html(&v(&t["name"])), v(&t["count"]), esc_html(&v(&t["plugin"]))))
+        .collect();
 
     // Finishing: progress, or what it would do (or why it can't yet).
     let st = crate::wpmigrate::finish::state(app);
-    let resume_form = |label: &str| format!("<form method=\"post\" style=\"display:inline\">{}<input type=\"hidden\" name=\"do\" value=\"finish\"><button class=\"button\">{}</button></form>", s.nonce_field("rp-wp-migrate"), esc_html(label));
+    let resume_form = |label: &str| {
+        format!(
+            "<form method=\"post\" style=\"display:inline\">{}<input type=\"hidden\" name=\"do\" value=\"finish\"><button class=\"button\">{}</button></form>",
+            s.nonce_field("rp-wp-migrate"),
+            esc_html(label)
+        )
+    };
     let unreadable: String = st["unreadable"]
         .as_array()
         .filter(|a| !a.is_empty())
-        .map(|a| format!("<details><summary>{} file(s) couldn't be read and were skipped</summary><ul>{}</ul></details>", v(&st["unreadable_count"]), a.iter().map(|x| format!("<li><code>{}</code> — {}</li>", esc_html(&v(&x["file"])), esc_html(&v(&x["error"])))).collect::<String>()))
+        .map(|a| {
+            format!(
+                "<details><summary>{} file(s) couldn't be read and were skipped</summary><ul>{}</ul></details>",
+                v(&st["unreadable_count"]),
+                a.iter().map(|x| format!("<li><code>{}</code> — {}</li>", esc_html(&v(&x["file"])), esc_html(&v(&x["error"])))).collect::<String>()
+            )
+        })
         .unwrap_or_default();
     let finish = match st["status"].as_str() {
-        Some("running") if crate::wpmigrate::finish::stalled(&st) => format!("<p>{} It stopped at {} of {} files (phase: {}), probably when the server restarted. {}</p>{unreadable}", chip("stopped", "bad"), v(&st["files_done"]), v(&st["files_total"]), esc_html(&v(&st["phase"])), resume_form("Resume")),
-        Some("running") => format!("<p>{} {} of {} files copied ({} new, {} already there). Phase: {}. Reload to see progress.</p>{unreadable}", chip("in progress", "warn"), v(&st["files_done"]), v(&st["files_total"]), v(&st["copied"]), v(&st["skipped"]), esc_html(&v(&st["phase"]))),
-        Some("done") => format!("<p>{} The site now runs from <code>{}</code>. The old folder <code>{}</code> is untouched: delete it yourself once you're happy.</p>{unreadable}", chip("finished", "good"), crate::wpmigrate::finish::TARGET, esc_html(&v(&st["from"]))),
+        Some("running") if crate::wpmigrate::finish::stalled(&st) => format!(
+            "<p>{} It stopped at {} of {} files (phase: {}), probably when the server restarted. {}</p>{unreadable}",
+            chip("stopped", "bad"),
+            v(&st["files_done"]),
+            v(&st["files_total"]),
+            esc_html(&v(&st["phase"])),
+            resume_form("Resume")
+        ),
+        Some("running") => format!(
+            "<p>{} {} of {} files copied ({} new, {} already there). Phase: {}. Reload to see progress.</p>{unreadable}",
+            chip("in progress", "warn"),
+            v(&st["files_done"]),
+            v(&st["files_total"]),
+            v(&st["copied"]),
+            v(&st["skipped"]),
+            esc_html(&v(&st["phase"]))
+        ),
+        Some("done") => format!(
+            "<p>{} The site now runs from <code>{}</code>. The old folder <code>{}</code> is untouched: delete it yourself once you're happy.</p>{unreadable}",
+            chip("finished", "good"),
+            crate::wpmigrate::finish::TARGET,
+            esc_html(&v(&st["from"]))
+        ),
         other => {
-            let failed = if other == Some("failed") { format!("{}{unreadable}", notice("error", &format!("The last run stopped: {} {}", esc_html(&v(&st["error"])), resume_form("Resume")))) } else { String::new() };
+            let failed = if other == Some("failed") {
+                format!("{}{unreadable}", notice("error", &format!("The last run stopped: {} {}", esc_html(&v(&st["error"])), resume_form("Resume"))))
+            } else {
+                String::new()
+            };
             match crate::wpmigrate::finish::plan_cached(app) {
                 Ok(p) => format!(
                     "{failed}<p>When the new site looks and works like the old one and you've signed it off, move it into <code>{}</code>. Files are copied, never moved; the old folder stays as a backup.</p><details><summary>What it will do</summary><pre style=\"white-space:pre-wrap\">{}</pre></details><form method=\"post\" onsubmit=\"return confirm('Move the site to {}? It restarts when done.')\">{}<input type=\"hidden\" name=\"do\" value=\"finish\"><button class=\"button button-primary\">Finish migration</button></form>",
@@ -273,7 +345,11 @@ pub fn screen(s: &Screen) -> Resp {
             Some(format!("<h3>{} <code>{}</code></h3><ul>{items}</ul>", esc_html(&v(&t["name"])), esc_html(&slug)))
         })
         .collect();
-    let features = if features.is_empty() { String::new() } else { format!("<h2>Built-in features</h2><p class=\"description\">Plugin features these themes carry inside them. They are migrated like plugins: rebuild the ones you use.</p>{features}") };
+    let features = if features.is_empty() {
+        String::new()
+    } else {
+        format!("<h2>Built-in features</h2><p class=\"description\">Plugin features these themes carry inside them. They are migrated like plugins: rebuild the ones you use.</p>{features}")
+    };
 
     let body = format!(
         r#"<div class="wrap"><h1 class="wp-heading-inline">Migrate from WordPress</h1> <a class="page-title-action" href="{refresh}">Refresh</a><hr class="wp-header-end">{msg}

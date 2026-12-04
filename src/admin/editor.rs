@@ -7,7 +7,6 @@ use crate::terms::TermQuery;
 use crate::util::{self, esc_attr, esc_html};
 use serde_json::json;
 
-
 fn post_type_of(s: &Screen) -> String {
     let t = s.req.param("post_type");
     if t.is_empty() {
@@ -90,7 +89,11 @@ pub fn list(s: &Screen) -> Resp {
     let mut views = vec![format!("<li><a href=\"{}\"{}>All <span class=\"count\">({all})</span></a></li>", esc_attr(&base("")), if status.is_empty() { " class=\"current\"" } else { "" })];
     for (st, label) in STATUSES {
         if let Some((_, n)) = counts.iter().find(|(x, _)| x == st) {
-            views.push(format!("<li> | <a href=\"{}\"{}>{label} <span class=\"count\">({n})</span></a></li>", esc_attr(&base(&format!("post_status={st}"))), if status == *st { " class=\"current\"" } else { "" }));
+            views.push(format!(
+                "<li> | <a href=\"{}\"{}>{label} <span class=\"count\">({n})</span></a></li>",
+                esc_attr(&base(&format!("post_status={st}"))),
+                if status == *st { " class=\"current\"" } else { "" }
+            ));
         }
     }
     let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)).cloned().collect();
@@ -121,15 +124,24 @@ pub fn list(s: &Screen) -> Resp {
         let mut actions = Vec::new();
         if p.status == "trash" {
             if s.can_for("delete_post", p.id) {
-                actions.push(format!("<span class=\"untrash\"><a href=\"{}\">Restore</a></span>", esc_attr(&s.action_url(&format!("post.php?post={}&action=untrash", p.id), &format!("untrash-post_{}", p.id)))));
-                actions.push(format!("<span class=\"delete\"><a href=\"{}\">Delete Permanently</a></span>", esc_attr(&s.action_url(&format!("post.php?post={}&action=delete", p.id), &format!("delete-post_{}", p.id)))));
+                actions.push(format!(
+                    "<span class=\"untrash\"><a href=\"{}\">Restore</a></span>",
+                    esc_attr(&s.action_url(&format!("post.php?post={}&action=untrash", p.id), &format!("untrash-post_{}", p.id)))
+                ));
+                actions.push(format!(
+                    "<span class=\"delete\"><a href=\"{}\">Delete Permanently</a></span>",
+                    esc_attr(&s.action_url(&format!("post.php?post={}&action=delete", p.id), &format!("delete-post_{}", p.id)))
+                ));
             }
         } else {
             if s.can_for("edit_post", p.id) {
                 actions.push(format!("<span class=\"edit\"><a href=\"{}\">Edit</a></span>", esc_attr(&edit_link(s, p.id))));
             }
             if s.can_for("delete_post", p.id) {
-                actions.push(format!("<span class=\"trash\"><a href=\"{}\" @click.prevent=\"trash()\">Trash</a></span>", esc_attr(&s.action_url(&format!("post.php?post={}&action=trash", p.id), &format!("trash-post_{}", p.id)))));
+                actions.push(format!(
+                    "<span class=\"trash\"><a href=\"{}\" @click.prevent=\"trash()\">Trash</a></span>",
+                    esc_attr(&s.action_url(&format!("post.php?post={}&action=trash", p.id), &format!("trash-post_{}", p.id)))
+                ));
             }
             let view = if p.status == "publish" { "View" } else { "Preview" };
             actions.push(format!("<span class=\"view\"><a href=\"{}\">{view}</a></span>", esc_attr(&app.permalink(p))));
@@ -167,10 +179,28 @@ pub fn list(s: &Screen) -> Resp {
         }
         let mut cols = String::new();
         for t in &taxes {
-            let names: Vec<String> = app.object_terms(p.id, &t.name).iter().map(|x| format!("<a href=\"{}\">{}</a>", esc_attr(&base(&format!("{}={}", if t.name == "category" { "category_name" } else { &t.name }, x.slug))), esc_html(&x.name))).collect();
+            let names: Vec<String> = app
+                .object_terms(p.id, &t.name)
+                .iter()
+                .map(|x| format!("<a href=\"{}\">{}</a>", esc_attr(&base(&format!("{}={}", if t.name == "category" { "category_name" } else { &t.name }, x.slug))), esc_html(&x.name)))
+                .collect();
             cols.push_str(&format!("<td class=\"column-categories\">{}</td>", if names.is_empty() { "—".into() } else { names.join(", ") }));
         }
-        let date = util::parse_mysql(&p.date).map(|d| format!("{}<br>{}", if p.status == "publish" { "Published" } else if p.status == "future" { "Scheduled" } else { "Last Modified" }, util::php_date("Y/m/d \\a\\t g:i a", &d))).unwrap_or_default();
+        let date = util::parse_mysql(&p.date)
+            .map(|d| {
+                format!(
+                    "{}<br>{}",
+                    if p.status == "publish" {
+                        "Published"
+                    } else if p.status == "future" {
+                        "Scheduled"
+                    } else {
+                        "Last Modified"
+                    },
+                    util::php_date("Y/m/d \\a\\t g:i a", &d)
+                )
+            })
+            .unwrap_or_default();
         rows.push_str(&format!(
             "<tr id=\"post-{id}\" x-data=\"postRow({id}, '{row_nonce}')\" :class=\"gone && 'is-trashed'\"><th class=\"check-column\"><input type=\"checkbox\" name=\"post[]\" value=\"{id}\" aria-label=\"Select {t}\"></th><td class=\"column-title column-primary\"><strong>{pad}<a class=\"row-title\" href=\"{edit}\">{t}</a>{state}{extra_state}</strong><div class=\"row-actions\">{actions}</div><div class=\"trashed-note\" x-show=\"undo\" x-cloak>Moved to the Trash. <a href=\"#\" @click.prevent=\"restore()\">Undo</a></div><div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td class=\"column-author\">{author}</td>{cols}<td class=\"column-comments\">{cc}</td><td class=\"column-date\" data-colname=\"Date\">{date}</td></tr>",
             id = p.id,
@@ -221,7 +251,13 @@ pub fn post_php(s: &Screen) -> Resp {
         if !s.check("add-post") || !s.can("edit_posts") {
             return expired(app);
         }
-        let r = app.save_post(PostInput { post_type: Some("post".into()), title: Some(s.req.post.str("post_title")), content: Some(s.req.post.str("content")), status: Some("draft".into()), ..Default::default() });
+        let r = app.save_post(PostInput {
+            post_type: Some("post".into()),
+            title: Some(s.req.post.str("post_title")),
+            content: Some(s.req.post.str("content")),
+            status: Some("draft".into()),
+            ..Default::default()
+        });
         return Resp::redirect(&match r {
             Ok(_) => s.url("index.php"),
             Err(_) => s.url("index.php"),
@@ -346,7 +382,12 @@ fn save(s: &Screen, id: i64) -> Resp {
         Ok(values) => input.meta.extend(values),
         Err(errors) => {
             let list: String = errors.iter().map(|e| format!("<li>{}</li>", esc_html(e))).collect();
-            return crate::login::die(app, "Some fields need fixing", &format!("<p>Nothing was saved. Please go back and fix:</p><ul>{list}</ul><p><a href=\"javascript:history.back()\">« Back to the editor</a></p>"), 400);
+            return crate::login::die(
+                app,
+                "Some fields need fixing",
+                &format!("<p>Nothing was saved. Please go back and fix:</p><ul>{list}</ul><p><a href=\"javascript:history.back()\">« Back to the editor</a></p>"),
+                400,
+            );
         }
     }
     // Custom fields (postmeta) edited in the "Custom Fields" box.
@@ -378,7 +419,14 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         None if !s.can(&format!("edit_{}", app.cap_plural(&pt.name))) => return super::die_forbidden(app),
         _ => {}
     }
-    let p = existing.clone().unwrap_or(Post { post_type: pt.name.clone(), status: "draft".into(), comment_status: if is_page || app.opt("default_comment_status") == "closed" { "closed".into() } else { "open".into() }, ping_status: "open".into(), author: s.uid, ..Default::default() });
+    let p = existing.clone().unwrap_or(Post {
+        post_type: pt.name.clone(),
+        status: "draft".into(),
+        comment_status: if is_page || app.opt("default_comment_status") == "closed" { "closed".into() } else { "open".into() },
+        ping_status: "open".into(),
+        author: s.uid,
+        ..Default::default()
+    });
     let id = p.id;
     let message = match s.req.get.str("message").as_str() {
         "1" => format!("{} updated. <a href=\"{}\">View {}</a>", esc_html(&pt.singular), esc_attr(&app.permalink(&p)), esc_html(&pt.singular.to_lowercase())),
@@ -392,8 +440,20 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         .map(|a| json!({"id": a.id, "title": if a.title.is_empty() { a.name.clone() } else { a.title.clone() }, "url": crate::media::attachment_url(app, a), "alt": app.post_meta(a.id, "_wp_attachment_image_alt")}))
         .collect();
     let can_publish = s.can(if is_page { "publish_pages" } else { "publish_posts" });
-    let primary_label = if p.status == "publish" || p.status == "private" || p.status == "future" { "Update" } else if can_publish { "Publish" } else { "Submit for Review" };
-    let visibility = if p.status == "private" { "private" } else if !p.password.is_empty() { "password" } else { "public" };
+    let primary_label = if p.status == "publish" || p.status == "private" || p.status == "future" {
+        "Update"
+    } else if can_publish {
+        "Publish"
+    } else {
+        "Submit for Review"
+    };
+    let visibility = if p.status == "private" {
+        "private"
+    } else if !p.password.is_empty() {
+        "password"
+    } else {
+        "public"
+    };
     let date_value = if p.date.is_empty() || p.date.starts_with("0000") { String::new() } else { p.date.replace(' ', "T").chars().take(16).collect() };
 
     // Sidebar boxes.
@@ -439,7 +499,16 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
             let items: String = app
                 .terms_tree(&t.name)
                 .iter()
-                .map(|(depth, term)| format!("<li style=\"margin-left:{}px\"><label><input type=\"checkbox\" name=\"tax_input_{}[]\" value=\"{}\"{}> {}</label></li>", depth * 16, t.name, term.term_id, if current.contains(&term.term_id) { " checked" } else { "" }, esc_html(&term.name)))
+                .map(|(depth, term)| {
+                    format!(
+                        "<li style=\"margin-left:{}px\"><label><input type=\"checkbox\" name=\"tax_input_{}[]\" value=\"{}\"{}> {}</label></li>",
+                        depth * 16,
+                        t.name,
+                        term.term_id,
+                        if current.contains(&term.term_id) { " checked" } else { "" },
+                        esc_html(&term.name)
+                    )
+                })
                 .collect();
             side.push_str(&format!(
                 "<div class=\"postbox\"><h2 class=\"hndle\">{}</h2><div class=\"inside\"><input type=\"hidden\" name=\"tax_present_{}\" value=\"1\"><ul class=\"categorychecklist\">{}</ul>{}</div></div>",
@@ -468,7 +537,15 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         ));
     }
     if pt.hierarchical {
-        let (all, _) = app.query_posts(&PostQuery { post_type: vec![pt.name.clone()], status: vec!["publish".into(), "draft".into(), "private".into(), "pending".into()], per_page: -1, orderby: "title".into(), order: "ASC".into(), exclude: if id > 0 { vec![id] } else { vec![] }, ..Default::default() });
+        let (all, _) = app.query_posts(&PostQuery {
+            post_type: vec![pt.name.clone()],
+            status: vec!["publish".into(), "draft".into(), "private".into(), "pending".into()],
+            per_page: -1,
+            orderby: "title".into(),
+            order: "ASC".into(),
+            exclude: if id > 0 { vec![id] } else { vec![] },
+            ..Default::default()
+        });
         let parents: String = all.iter().map(|x| format!("<option value=\"{}\"{}>{}</option>", x.id, if x.id == p.parent { " selected" } else { "" }, esc_html(&x.title))).collect();
         let current_tpl = app.post_meta(id, "_wp_page_template");
         let templates = theme_templates(app);
@@ -481,7 +558,11 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
     }
     if s.can(if is_page { "edit_others_pages" } else { "edit_others_posts" }) {
         let (users, _) = app.users(None, None, -1, 0);
-        let opts: String = users.iter().filter(|u| app.user_can(u.id, "edit_posts", None)).map(|u| format!("<option value=\"{}\"{}>{}</option>", u.id, if u.id == p.author { " selected" } else { "" }, esc_html(&u.display_name))).collect();
+        let opts: String = users
+            .iter()
+            .filter(|u| app.user_can(u.id, "edit_posts", None))
+            .map(|u| format!("<option value=\"{}\"{}>{}</option>", u.id, if u.id == p.author { " selected" } else { "" }, esc_html(&u.display_name)))
+            .collect();
         side.push_str(&format!("<div class=\"postbox\"><h2 class=\"hndle\">Author</h2><div class=\"inside\"><select name=\"post_author\" aria-label=\"Author\">{opts}</select></div></div>"));
     }
     if pt.supports.iter().any(|x| x == "comments") {
@@ -504,7 +585,11 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
     if id > 0 {
         let revs = app.revisions(id);
         if !revs.is_empty() {
-            side.push_str(&format!("<div class=\"postbox\"><h2 class=\"hndle\">Revisions</h2><div class=\"inside\"><p>{} earlier version{} saved.</p></div></div>", revs.len(), if revs.len() == 1 { "" } else { "s" }));
+            side.push_str(&format!(
+                "<div class=\"postbox\"><h2 class=\"hndle\">Revisions</h2><div class=\"inside\"><p>{} earlier version{} saved.</p></div></div>",
+                revs.len(),
+                if revs.len() == 1 { "" } else { "s" }
+            ));
         }
     }
 
@@ -544,7 +629,16 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
     } else {
         format!(
             "<div class=\"inserter plugin-blocks\"><span>From plugins:</span>{}</div>",
-            plugin_types.iter().map(|b| format!("<button type=\"button\" class=\"button button-icon\" title=\"{}\" @click=\"add('{}')\">{}{}</button>", esc_attr(&b.description), esc_attr(&b.name), super::svg(if b.icon.is_empty() { "plugins" } else { &b.icon }, 16), esc_html(&b.title))).collect::<String>()
+            plugin_types
+                .iter()
+                .map(|b| format!(
+                    "<button type=\"button\" class=\"button button-icon\" title=\"{}\" @click=\"add('{}')\">{}{}</button>",
+                    esc_attr(&b.description),
+                    esc_attr(&b.name),
+                    super::svg(if b.icon.is_empty() { "plugins" } else { &b.icon }, 16),
+                    esc_html(&b.title)
+                ))
+                .collect::<String>()
         )
     };
     // Scripts and styles for the editor only (enqueue_block_editor_assets, assets "where": ["editor"]).
@@ -617,7 +711,15 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
 </div><div class="side">{side}</div></div></form></div>
 <script type="application/json" id="media-data">{media}</script><script type="application/json" id="block-types">{block_types}</script><script>window.RP_ICONS={icons_json};window.rpBlocks=window.rpBlocks||{{edits:{{}},registerEdit:function(n,f){{this.edits[n]=f;}}}};</script>"#,
         heading = if id == 0 { format!("Add New {}", esc_html(&pt.singular)) } else { format!("Edit {}", esc_html(&pt.singular)) },
-        new_link = if id > 0 { format!(" <a href=\"{}\" class=\"page-title-action\">Add New {}</a>", esc_attr(&s.url(&format!("post-new.php{}", if pt.name == "post" { String::new() } else { format!("?post_type={}", pt.name) }))), esc_html(&pt.singular)) } else { String::new() },
+        new_link = if id > 0 {
+            format!(
+                " <a href=\"{}\" class=\"page-title-action\">Add New {}</a>",
+                esc_attr(&s.url(&format!("post-new.php{}", if pt.name == "post" { String::new() } else { format!("?post_type={}", pt.name) }))),
+                esc_html(&pt.singular)
+            )
+        } else {
+            String::new()
+        },
         msg = notice("success", &message),
         action = esc_attr(&s.url("post.php")),
         nonce = s.nonce_field(&format!("update-post_{id}")),
@@ -630,7 +732,20 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         block_types = serde_json::to_string(&block_types_json).unwrap_or_default().replace("</", "<\\/").replace("<!--", "<\\!--"),
         plugin_inserter = plugin_inserter,
         visibility = visibility,
-        inserter = [("paragraph", "Paragraph"), ("heading", "Heading"), ("list", "List"), ("quote", "Quote"), ("image", "Image"), ("code", "Code"), ("shortcode", "Shortcode"), ("separator", "Separator"), ("html", "HTML")].iter().map(|(k, label)| format!("<button type=\"button\" class=\"button button-icon\" @click=\"add('{k}')\">{}{label}</button>", super::svg(k, 16))).collect::<String>(),
+        inserter = [
+            ("paragraph", "Paragraph"),
+            ("heading", "Heading"),
+            ("list", "List"),
+            ("quote", "Quote"),
+            ("image", "Image"),
+            ("code", "Code"),
+            ("shortcode", "Shortcode"),
+            ("separator", "Separator"),
+            ("html", "HTML")
+        ]
+        .iter()
+        .map(|(k, label)| format!("<button type=\"button\" class=\"button button-icon\" @click=\"add('{k}')\">{}{label}</button>", super::svg(k, 16)))
+        .collect::<String>(),
     );
     let active = format!("edit.php{}", if pt.name == "post" { String::new() } else { format!("?post_type={}", pt.name) });
     page(s, &if id == 0 { format!("Add New {}", pt.singular) } else { format!("Edit {}", pt.singular) }, &active, &body)
