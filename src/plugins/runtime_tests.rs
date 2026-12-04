@@ -246,6 +246,10 @@ wp.addFilter('zz_i18n', () => wp.__('Hello') + '|' + wp.isRtl() + '|' + wp.local
 wp.addFilter('rp_post_data', (data, posts, where) => data.map((d, i) => ({ ...d, n: posts[i].id, where })), 10, 3);
 wp.registerPostType('zz_hidden', { show_ui: false, show_in_rest: true }); // a shop's variations
 wp.registerPostType('zz_norest', { show_in_rest: false });
+wp.registerPostStatus('wc-processing', { label: 'Processing <b>', postTypes: ['zz_hidden'] });
+wp.registerPostStatus('zz-js_hold', { label: 'On hold', showInAdminAllList: false });
+wp.registerPostStatus('bogus', { label: 'Not ours' });
+wp.registerPostStatus('publish', {});
 // Registered from a setting read at load (attribute taxonomies built from saved settings).
 (async () => {
   const name = await wp.getOption('blogname');
@@ -271,6 +275,20 @@ wp.run();"#,
         assert!(ty("zz_late").is_some(), "a post type registered after an awaited read at load");
         assert!(reg.taxonomies.iter().any(|t| t.name == "zz_late_tax"), "a taxonomy registered after an awaited read at load");
     }
+    {
+        let reg = app.registry.read();
+        let names: Vec<&str> = reg.post_statuses.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["wc-processing", "zz-js_hold"], "a plugin's own and wc- statuses only");
+        assert_eq!(reg.post_statuses[0].label, "Processing ", "labels are plain text");
+    }
+    crate::app::set_current_user(1);
+    let save = |ty: &str, status: &str| app.save_post(crate::posts::PostInput { post_type: Some(ty.into()), title: Some("Order".into()), status: Some(status.into()), ..Default::default() });
+    let order = save("zz_hidden", "wc-processing").expect("a plugin status on its type");
+    assert!(save("post", "wc-processing").is_err(), "only on the types it names");
+    assert!(save("post", "bogus").is_err());
+    let held = save("post", "zz-js_hold").expect("no types named: any type");
+    assert_eq!(crate::posts::status_label(&app, "wc-processing"), "Processing ");
+    crate::app::set_current_user(0);
     let rest = |path: &str| {
         let r = crate::server::dispatch(&app, crate::http::Req::new("GET", path, Default::default(), Vec::new(), "198.51.100.7"));
         (r.status, String::from_utf8_lossy(&r.body).to_string())
@@ -280,6 +298,12 @@ wp.run();"#,
     assert_eq!(rest("/wp-json/wp/v2/zz_hidden").0, 200, "a type hidden from the menu has its REST route");
     assert_eq!(rest("/wp-json/wp/v2/zz_norest").0, 404, "show_in_rest false: no route");
     assert_eq!(rest("/wp-json/wp/v2/types/zz_norest").0, 404);
+    // Never public: a visitor can't read posts in a plugin's status.
+    assert_ne!(rest(&format!("/wp-json/wp/v2/zz_hidden/{order}")).0, 200);
+    assert_ne!(rest(&format!("/wp-json/wp/v2/posts/{held}")).0, 200);
+    assert!(rest("/wp-json/wp/v2/statuses").1.contains("wc-processing"));
+    let _ = app.delete_post(held, true);
+    let _ = app.delete_post(order, true);
     archive_data(&app);
     languages(&app);
     app.plugins.deactivate(&app, "zz-js");

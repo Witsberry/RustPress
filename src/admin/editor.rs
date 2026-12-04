@@ -69,7 +69,16 @@ pub fn list(s: &Screen) -> Resp {
     let paged = s.req.get.i64("paged").max(1);
     let per = 20;
     let search = s.req.get.str("s");
-    let mut query = PostQuery { post_type: vec![pt.name.clone()], per_page: per, page: paged, status: if status.is_empty() { vec!["any".into()] } else { vec![status.clone()] }, ..Default::default() };
+    let plugin_statuses: Vec<crate::app::PostStatus> = app.registry.read().post_statuses.iter().filter(|x| x.post_types.is_empty() || x.post_types.contains(&pt.name)).cloned().collect();
+    let hidden: Vec<String> = plugin_statuses.iter().filter(|x| !x.show_in_admin_all_list).map(|x| x.name.clone()).collect();
+    let mut query = PostQuery {
+        post_type: vec![pt.name.clone()],
+        per_page: per,
+        page: paged,
+        status: if status.is_empty() { vec!["any".into()] } else { vec![status.clone()] },
+        status_not: if status.is_empty() { hidden.clone() } else { vec![] },
+        ..Default::default()
+    };
     if !search.is_empty() {
         query.search = Some(search.clone());
     }
@@ -85,9 +94,11 @@ pub fn list(s: &Screen) -> Resp {
     }
     let (posts, total) = app.query_posts(&query);
     let counts = app.count_posts(&pt.name);
-    let all: i64 = counts.iter().filter(|(st, _)| st != "trash" && st != "auto-draft" && st != "inherit").map(|(_, n)| n).sum();
+    let all: i64 = counts.iter().filter(|(st, _)| st != "trash" && st != "auto-draft" && st != "inherit" && !hidden.contains(st)).map(|(_, n)| n).sum();
     let mut views = vec![format!("<li><a href=\"{}\"{}>All <span class=\"count\">({all})</span></a></li>", esc_attr(&base("")), if status.is_empty() { " class=\"current\"" } else { "" })];
-    for (st, label) in STATUSES {
+    let plugin_views: Vec<(String, String)> = plugin_statuses.iter().map(|x| (x.name.clone(), crate::posts::status_label(app, &x.name))).collect();
+    for (st, label) in STATUSES.iter().map(|(a, b)| (a.to_string(), b.to_string())).chain(plugin_views) {
+        let (st, label) = (st.as_str(), esc_html(&label));
         if let Some((_, n)) = counts.iter().find(|(x, _)| x == st) {
             views.push(format!(
                 "<li> | <a href=\"{}\"{}>{label} <span class=\"count\">({n})</span></a></li>",
@@ -110,6 +121,9 @@ pub fn list(s: &Screen) -> Resp {
             "future" => " — <span class=\"post-state is-future\">Scheduled</span>",
             _ => "",
         };
+        let plugin_state =
+            plugin_statuses.iter().find(|x| x.name == p.status).map(|x| format!(" — <span class=\"post-state\">{}</span>", esc_html(&crate::posts::status_label(app, &x.name)))).unwrap_or_default();
+        let state = format!("{state}{plugin_state}");
         let extra_state = if app.opt("show_on_front") == "page" && app.opt_i64("page_on_front", 0) == p.id {
             " — <span class=\"post-state\">Front Page</span>"
         } else if app.opt_i64("page_for_posts", 0) == p.id && app.opt("show_on_front") == "page" {
@@ -440,7 +454,14 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         .map(|a| json!({"id": a.id, "title": if a.title.is_empty() { a.name.clone() } else { a.title.clone() }, "url": crate::media::attachment_url(app, a), "alt": app.post_meta(a.id, "_wp_attachment_image_alt")}))
         .collect();
     let can_publish = s.can(if is_page { "publish_pages" } else { "publish_posts" });
-    let primary_label = if p.status == "publish" || p.status == "private" || p.status == "future" {
+    // A plugin's status (an order's "Processing") is kept by Update and offered in the list.
+    let plugin_statuses: Vec<crate::app::PostStatus> = app.registry.read().post_statuses.iter().filter(|x| x.post_types.is_empty() || x.post_types.contains(&p.post_type)).cloned().collect();
+    let custom_status = plugin_statuses.iter().any(|x| x.name == p.status);
+    let plugin_opts: String = plugin_statuses
+        .iter()
+        .map(|x| format!("<option value=\"{}\"{}>{}</option>", esc_attr(&x.name), if x.name == p.status { " selected" } else { "" }, esc_html(&crate::posts::status_label(app, &x.name))))
+        .collect();
+    let primary_label = if custom_status || p.status == "publish" || p.status == "private" || p.status == "future" {
         "Update"
     } else if can_publish {
         "Publish"
@@ -461,14 +482,14 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
     side.push_str(&format!(
         r#"<div class="postbox"><h2 class="hndle">Publish</h2><div class="inside">
 <p>Status: <b>{status_label}</b></p>
-<label for="post_status_select">Status</label><select id="post_status_select" @change="$refs.status.value = $event.target.value"><option value="draft"{d}>Draft</option><option value="pending"{pe}>Pending Review</option>{pub_opt}</select>
+<label for="post_status_select">Status</label><select id="post_status_select" @change="$refs.status.value = $event.target.value"><option value="draft"{d}>Draft</option><option value="pending"{pe}>Pending Review</option>{pub_opt}{plugin_opts}</select>
 <label for="visibility">Visibility</label><select name="visibility" id="visibility" x-model="visibility"><option value="public"{vp}>Public</option><option value="password"{vw}>Password protected</option><option value="private"{vr}>Private</option></select>
 <div id="pw-row" x-show="visibility === 'password'" style="display:{pwd}"><label for="post_password">Password</label><input type="text" name="post_password" id="post_password" value="{pw}"></div>
 <label for="post_date">Publish date</label><input type="datetime-local" name="post_date" id="post_date" value="{date}"><p class="description" style="color:var(--rp-text-muted);margin:2px 0">Leave empty to publish immediately; a future date schedules it.</p>
 {sticky}
-<div id="major-publishing-actions"><div>{trash}</div><div style="display:flex;gap:6px">{preview}<button type="submit" name="post_status_submit" value="draft" class="button" @click="$refs.status.value = 'draft'">Save Draft</button><button type="submit" name="post_status_submit" value="{primary_status}" class="button button-primary" @click="$refs.status.value = '{primary_status}'">{primary_label}</button></div></div>
+<div id="major-publishing-actions"><div>{trash}</div><div style="display:flex;gap:6px">{preview}<button type="submit" name="post_status_submit" value="draft" class="button" @click="$refs.status.value = 'draft'">Save Draft</button><button type="submit" name="post_status_submit" value="{primary_status}" class="button button-primary" @click="{primary_click}">{primary_label}</button></div></div>
 </div></div>"#,
-        status_label = STATUSES.iter().find(|(st, _)| *st == p.status).map(|(_, l)| *l).unwrap_or("Draft"),
+        status_label = if custom_status { esc_html(&crate::posts::status_label(app, &p.status)) } else { STATUSES.iter().find(|(st, _)| *st == p.status).map(|(_, l)| *l).unwrap_or("Draft").to_string() },
         d = sel(&p.status, "draft"),
         pe = sel(&p.status, "pending"),
         pub_opt = if can_publish { format!("<option value=\"publish\"{}>Published</option>", if p.status == "publish" || p.status == "private" || p.status == "future" { " selected" } else { "" }) } else { String::new() },
@@ -481,7 +502,10 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         sticky = if pt.name == "post" { format!("<p><label style=\"font-weight:400\"><input type=\"checkbox\" name=\"sticky\" value=\"1\"{}> Stick to the top of the blog</label></p>", if app.is_sticky(id) { " checked" } else { "" }) } else { String::new() },
         trash = if id > 0 && s.can_for("delete_post", id) { format!("<a class=\"submitdelete\" href=\"{}\">Move to Trash</a>", esc_attr(&s.action_url(&format!("post.php?post={id}&action=trash"), &format!("trash-post_{id}")))) } else { String::new() },
         preview = if id > 0 { format!("<a class=\"button\" href=\"{}\" target=\"_blank\">{}</a>", esc_attr(&if p.status == "publish" { app.permalink(&p) } else { crate::headless::preview_url(app, &p).unwrap_or_else(|| app.home_url(&format!("/?p={id}&preview=true"))) }), if p.status == "publish" { "View" } else { "Preview" }) } else { String::new() },
-        primary_status = if can_publish { "publish" } else { "pending" },
+        primary_status = if custom_status { esc_attr(&p.status) } else if can_publish { "publish".to_string() } else { "pending".to_string() },
+        plugin_opts = plugin_opts,
+        // With a plugin status, Update saves the status chosen in the list.
+        primary_click = if custom_status { "$refs.status.value = document.getElementById('post_status_select').value".to_string() } else { format!("$refs.status.value = '{}'", if can_publish { "publish" } else { "pending" }) },
     ));
     if id > 0 {
         side.push_str(&format!(

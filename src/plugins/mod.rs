@@ -258,6 +258,9 @@ pub struct Describe {
     pub post_types: Vec<PostType>,
     #[serde(default)]
     pub taxonomies: Vec<Taxonomy>,
+    /// Post statuses for the plugin's types (orders: `wc-processing`).
+    #[serde(default)]
+    pub post_statuses: Vec<crate::app::PostStatus>,
     #[serde(default)]
     pub admin_pages: Vec<AdminPageDecl>,
     /// Public addresses at the site root, e.g. {"path": "/sitemap.xml", "methods": ["GET"]}.
@@ -1194,6 +1197,17 @@ fn register(app: &App, slug: &str, d: Describe) {
     for mut tx in d.taxonomies {
         tx.source = slug.into();
         reg.register_taxonomy(tx);
+    }
+    for mut st in d.post_statuses {
+        match post_status_refused(&reg, slug, &st) {
+            Some(why) => crate::logs::warning(&format!("plugin:{slug}"), &format!("post status “{}” ignored: {why}", st.name)),
+            None => {
+                st.source = slug.into();
+                st.label = crate::util::strip_tags(&st.label).chars().take(60).collect();
+                st.post_types.truncate(50);
+                reg.post_statuses.push(st);
+            }
+        }
     }
     for mut p in d.admin_pages {
         // Settings sections: every field is an option this plugin may write.
@@ -2230,6 +2244,30 @@ pub fn write_bundled_plugins(app: &App) {
 /// The SDK is refreshed on every start so it always matches the running core.
 /// What a plugin's registrations depend on: its files (names, sizes, times), the SDK and this
 /// version of RustPress.
+/// Why a plugin's post status can't be added: names fit WordPress's column (20 characters,
+/// a-z 0-9 _ -), start with the plugin's name or `wc-` (WooCommerce's, for moved shops), and
+/// don't take a core or another plugin's status.
+fn post_status_refused(reg: &crate::app::Registry, slug: &str, st: &crate::app::PostStatus) -> Option<&'static str> {
+    let n = st.name.as_str();
+    if n.is_empty() || n.len() > 20 || !n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-') {
+        return Some("names are 1 to 20 characters: a-z, 0-9, _ and -");
+    }
+    let own = [format!("{slug}-"), format!("{slug}_"), format!("{}_", slug.replace('-', "_"))];
+    if !n.starts_with("wc-") && !own.iter().any(|p| n.starts_with(p.as_str())) {
+        return Some("name it after the plugin (<plugin>_…) or wc-…");
+    }
+    if crate::posts::STATUSES.iter().any(|(s, _)| *s == n) || ["inherit", "auto-draft", "any"].contains(&n) {
+        return Some("a core status");
+    }
+    if reg.post_statuses.iter().any(|s| s.name == n && s.source != slug) {
+        return Some("another plugin added it");
+    }
+    if reg.post_statuses.iter().any(|s| s.name == n) {
+        return Some("added twice");
+    }
+    None
+}
+
 fn describe_stamp(info: &PluginInfo) -> String {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();

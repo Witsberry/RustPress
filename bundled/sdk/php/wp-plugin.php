@@ -28,6 +28,7 @@ $GLOBALS['__wprs'] = array(
 	'shortcodes'  => array(),
 	'routes'      => array(),
 	'post_types'  => array(),
+	'post_statuses' => array(),
 	'taxonomies'  => array(),
 	'admin_pages' => array(),
 	'public_pages' => array(),
@@ -454,6 +455,17 @@ function register_post_type( $name, $args = array() ) {
 		'has_archive'  => (bool) ( $args['has_archive'] ?? false ),
 		'rewrite_slug' => is_array( $args['rewrite'] ?? null ) ? ( $args['rewrite']['slug'] ?? $name ) : $name,
 		'menu_icon'    => $args['menu_icon'] ?? '',
+	);
+	return (object) array( 'name' => $name );
+}
+
+/* A status for your types (never public: like drafts); names <plugin>_… or wc-…, at most 20 characters. */
+function register_post_status( $name, $args = array() ) {
+	$GLOBALS['__wprs']['post_statuses'][] = array(
+		'name'                   => $name,
+		'label'                  => (string) ( $args['label'] ?? $name ),
+		'post_types'             => array_values( (array) ( $args['post_types'] ?? array() ) ),
+		'show_in_admin_all_list' => (bool) ( $args['show_in_admin_all_list'] ?? true ),
 	);
 	return (object) array( 'name' => $name );
 }
@@ -3300,6 +3312,7 @@ function __wprs_describe() {
 		'block_types' => array_values( $s['block_types'] ),
 		'routes'      => $routes,
 		'post_types'  => $s['post_types'],
+		'post_statuses' => $s['post_statuses'] ?? array(),
 		'taxonomies'  => $s['taxonomies'],
 		'admin_pages' => $pages,
 		'pages'       => array_map( function ( $path ) use ( $s ) { return array( 'path' => $path, 'methods' => $s['public_pages'][ $path ]['methods'], 'csrf' => $s['public_pages'][ $path ]['csrf'] ?? true ); }, array_keys( $s['public_pages'] ) ),

@@ -168,9 +168,27 @@ pub struct PluginAiTool {
     pub source: String,
 }
 
+/// A post status a plugin adds (an order's `wc-processing`, a ticket's `support_open`). Never
+/// public: posts in it are seen only by people who may edit them, like drafts.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PostStatus {
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    /// The post types it applies to; empty: any type.
+    #[serde(default)]
+    pub post_types: Vec<String>,
+    /// Counted in the admin list's "All" view.
+    #[serde(default = "yes")]
+    pub show_in_admin_all_list: bool,
+    #[serde(default)]
+    pub source: String,
+}
+
 /// Registered post types, taxonomies, shortcodes, dynamic blocks, admin pages, routes and public addresses.
 #[derive(Default)]
 pub struct Registry {
+    pub post_statuses: Vec<PostStatus>,
     pub pages: Vec<PluginPage>,
     pub ai_tools: Vec<PluginAiTool>,
     pub meta_boxes: Vec<crate::fields::MetaBox>,
@@ -226,7 +244,12 @@ impl Registry {
         self.taxonomies.retain(|t| t.name != tx.name);
         self.taxonomies.push(tx);
     }
+    /// A plugin's status that posts of this type may have.
+    pub fn post_status(&self, name: &str, post_type: &str) -> Option<&PostStatus> {
+        self.post_statuses.iter().find(|s| s.name == name && (s.post_types.is_empty() || s.post_types.iter().any(|t| t == post_type)))
+    }
     pub fn remove_source(&mut self, source: &str) {
+        self.post_statuses.retain(|p| p.source != source);
         self.post_types.retain(|p| p.source != source);
         self.taxonomies.retain(|t| t.source != source);
         self.shortcodes.retain(|_, c| !matches!(c, Callback::Plugin(s) if s == source));

@@ -104,13 +104,20 @@ pub fn site_route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
         ("types", "GET", 4) => app.post_type(seg[3]).filter(|p| p.in_rest()).map(|p| ok(type_json(&p))).unwrap_or_else(|| Err(err(404, "rest_type_invalid", "Invalid post type."))),
         ("taxonomies", "GET", 3) => ok(Value::Object(app.registry.read().taxonomies.iter().map(|t| (t.name.clone(), tax_json(t))).collect())),
         ("taxonomies", "GET", 4) => app.taxonomy(seg[3]).map(|t| ok(tax_json(&t))).unwrap_or_else(|| Err(err(404, "rest_taxonomy_invalid", "Invalid taxonomy."))),
-        ("statuses", "GET", 3) => ok(Value::Object(
-            crate::posts::STATUSES
+        ("statuses", "GET", 3) => {
+            let mut all: serde_json::Map<String, Value> = crate::posts::STATUSES
                 .iter()
                 .filter(|(s, _)| *s != "trash")
                 .map(|(s, n)| (s.to_string(), json!({"name": n, "slug": s, "public": *s == "publish", "queryable": *s == "publish"})))
-                .collect(),
-        )),
+                .collect();
+            for st in app.registry.read().post_statuses.iter() {
+                all.insert(
+                    st.name.clone(),
+                    json!({"name": crate::posts::status_label(app, &st.name), "slug": st.name, "public": false, "queryable": false, "show_in_list": st.show_in_admin_all_list}),
+                );
+            }
+            ok(Value::Object(all))
+        }
         ("search", "GET", 3) => search(app, r),
         ("plugins", "GET", 3) => list_plugins(app),
         ("plugins", "POST", 3) => install_plugin(app, r),

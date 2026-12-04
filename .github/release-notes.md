@@ -1,5 +1,9 @@
 ## What's new in 0.1.22
 
+### New
+
+**Plugin post statuses.** Plugins can add statuses for their own types, such as an order's Processing or On hold (`registerPostStatus`, `register_post_status`), including WooCommerce's `wc-` names so moved shops keep their orders. Posts in them are never public; the admin list has a view for each, and the editor keeps the status when you update.
+
 ### Fixed
 
 **Post types hidden from the admin menu.** A plugin's post type with `show_ui: false` (a shop's variations or coupons) was left out of the REST API. Post types now take `show_in_rest` as in WordPress: on by default when the type is public or in the menu, and a type kept out of the menu can still have its REST routes. A type with `show_in_rest: false` is no longer listed in `/wp/v2/types`.

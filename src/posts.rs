@@ -90,6 +90,8 @@ pub struct PostInput {
 pub struct PostQuery {
     pub post_type: Vec<String>,
     pub status: Vec<String>,
+    /// Left out of an `any` list (plugin statuses hidden from the admin's "All" view).
+    pub status_not: Vec<String>,
     pub include: Vec<i64>,
     pub exclude: Vec<i64>,
     pub name: Option<String>,
@@ -130,6 +132,7 @@ impl Default for PostQuery {
         PostQuery {
             post_type: vec!["post".into()],
             status: vec!["publish".into()],
+            status_not: vec![],
             include: vec![],
             exclude: vec![],
             name: None,
@@ -466,6 +469,15 @@ mod search_tests {
     }
 }
 
+/// A status's label: the core's, a plugin's, or the name itself.
+pub fn status_label(app: &App, status: &str) -> String {
+    if let Some((_, l)) = STATUSES.iter().find(|(s, _)| *s == status) {
+        return l.to_string();
+    }
+    let reg = app.registry.read();
+    reg.post_statuses.iter().find(|s| s.name == status).map(|s| if s.label.is_empty() { s.name.clone() } else { s.label.clone() }).unwrap_or_else(|| status.to_string())
+}
+
 pub const STATUSES: &[(&str, &str)] = &[("publish", "Published"), ("future", "Scheduled"), ("draft", "Draft"), ("pending", "Pending"), ("private", "Private"), ("trash", "Trash")];
 
 /// The filter a post type's links go through.
@@ -569,6 +581,10 @@ impl App {
             push(format!("p.post_status IN ({ph})"), q.status.iter().map(|s| Val::Text(s.clone())).collect(), &mut wh);
         } else if q.status.iter().any(|s| s == "any") {
             push("p.post_status NOT IN ('trash','auto-draft')".into(), vec![], &mut wh);
+        }
+        if !q.status_not.is_empty() {
+            let ph = q.status_not.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            push(format!("p.post_status NOT IN ({ph})"), q.status_not.iter().map(|s| Val::Text(s.clone())).collect(), &mut wh);
         }
         if !q.include.is_empty() {
             push(format!("p.ID IN ({})", q.include.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")), vec![], &mut wh);
@@ -879,7 +895,7 @@ impl App {
         if let Some(v) = input.mime_type {
             p.mime_type = v;
         }
-        if !STATUSES.iter().any(|(s, _)| *s == p.status) && !["inherit", "auto-draft"].contains(&p.status.as_str()) {
+        if !STATUSES.iter().any(|(s, _)| *s == p.status) && !["inherit", "auto-draft"].contains(&p.status.as_str()) && self.registry.read().post_status(&p.status, &p.post_type).is_none() {
             return Err(format!("Invalid post status: {}", p.status));
         }
         // "inherit" is for attachments and revisions only (it would let a post skip review).

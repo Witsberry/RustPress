@@ -116,6 +116,7 @@ pub struct Registration {
     block_types: Vec<Value>,
     routes: Vec<Value>,
     post_types: Vec<Value>,
+    post_statuses: Vec<Value>,
     taxonomies: Vec<Value>,
     admin_pages: Vec<Value>,
     pages: Vec<Value>,
@@ -160,6 +161,11 @@ impl Registration {
     }
     pub fn post_type(&mut self, definition: Value) -> &mut Self {
         self.post_types.push(definition);
+        self
+    }
+    /// A status for your types (never public): `json!({"name": "wc-processing", "label": "Processing", "post_types": ["shop_order"]})`.
+    pub fn post_status(&mut self, definition: Value) -> &mut Self {
+        self.post_statuses.push(definition);
         self
     }
     pub fn taxonomy(&mut self, definition: Value) -> &mut Self {

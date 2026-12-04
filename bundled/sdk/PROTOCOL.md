@@ -399,6 +399,14 @@ routes and `/wp/v2/types`; unset: when `public` or `show_ui`). A type kept out o
 a shop's variations or coupons, can still have REST routes with `"show_ui": false, "show_in_rest": true`.
 Who may read or change its posts is checked per request either way.
 
+Post statuses: `"post_statuses": [{"name": "wc-processing", "label": "Processing", "post_types": ["shop_order"],
+"show_in_admin_all_list": true}]` (SDKs: `rp.registerPostStatus(name, {label, postTypes, showInAdminAllList})`,
+`register_post_status( $name, $args )`, `register_post_status(name, label=, post_types=)`). Names: at most 20
+characters (a-z, 0-9, _, -), starting with the plugin's name (`shop_`, `shop-`) or `wc-` (shops moved from
+WooCommerce); core statuses and another plugin's are refused (logged). No `post_types`: any type. Never
+public: posts in them are seen only by people who may edit them, as drafts. The admin list gets a view per
+status, the editor keeps the status on Update and offers the others, and `/wp/v2/statuses` lists them.
+
 Register post types, taxonomies, hooks and routes while the plugin loads. In the JavaScript
 sandbox, work started at load that awaits host calls (reading a setting, then registering
 attribute taxonomies from it) finishes before the core reads the registrations.
