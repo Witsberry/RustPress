@@ -280,6 +280,9 @@ fn seed(posts: usize, comments: usize, database: Option<&str>) -> Result<(AppRef
     })
     })?;
     app.recount_all_terms();
+    // Measured as a settled site: the planner has seen the tables (PostgreSQL, unlike SQLite and
+    // InnoDB, has no statistics for freshly filled ones until autovacuum gets to them).
+    crate::dbtools::analyze(&app)?;
     crate::cache::flush_objects();
     crate::pagecache::content_changed_by("bench seeded");
     Ok((app, dir))

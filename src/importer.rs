@@ -567,6 +567,7 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
         }
     }
     app.recount_all_terms();
+    let _ = crate::dbtools::analyze(app);
     crate::hooks::do_action(app, "import_end", &[]);
     if !opts.fetch_attachments && items.iter().any(|i| i.get("wp:post_type") == "attachment") {
         r.note("Media files were not downloaded (the option was off); posts still link to the old site's files.".into());

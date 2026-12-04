@@ -193,6 +193,23 @@ pub fn trim_revisions(app: &App, keep: usize, dry: bool) -> Report {
     r
 }
 
+/// Refresh the query planner's statistics after a large change (an import, a seeded site), so
+/// it picks good plans at once instead of after the database's own next look (on PostgreSQL a
+/// freshly filled table looked empty: the recent comments read every comment, 22 ms instead of
+/// 0.1 ms). Quick: it samples, it doesn't rewrite.
+pub fn analyze(app: &App) -> Result<(), String> {
+    let db = &app.db;
+    let tables: Vec<String> = schema(app).into_iter().map(|t| db.ident(&t.name)).collect();
+    if tables.is_empty() {
+        return Ok(());
+    }
+    match db.dialect {
+        Dialect::Sqlite => db.batch("ANALYZE"),
+        Dialect::Mysql => db.batch(&format!("ANALYZE TABLE {}", tables.join(", "))),
+        Dialect::Postgres => db.batch(&format!("ANALYZE {}", tables.join(", "))),
+    }
+}
+
 /// Reclaim space and refresh the query planner's statistics.
 pub fn compact(app: &App) -> Result<String, String> {
     let db = &app.db;
@@ -835,5 +852,15 @@ mod tests {
     fn like_escape_is_literal() {
         assert_eq!(super::like_escape("_transient_timeout_"), "!_transient!_timeout!_");
         assert_eq!(super::like_escape("50%!"), "50!%!!");
+    }
+}
+
+#[cfg(test)]
+mod analyze_tests {
+    /// Statistics refresh works on every database (run after imports and seeding).
+    #[test]
+    fn analyze_runs_everywhere() {
+        let app = crate::testsite::site("dbtools-analyze");
+        super::analyze(&app).unwrap();
     }
 }
