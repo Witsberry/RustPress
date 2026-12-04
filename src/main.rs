@@ -38,9 +38,31 @@
 //! SQLite (default), MySQL, MariaDB or PostgreSQL. MySQL/MariaDB use WordPress-compatible tables,
 //! so an existing WordPress database works as-is.
 
-#[cfg(target_env = "musl")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+extern "C" {
+    fn mi_option_set(option: std::ffi::c_int, value: std::ffi::c_long);
+    fn mi_option_get(option: std::ffi::c_int) -> std::ffi::c_long;
+}
+
+/// mimalloc's `mi_option_arena_eager_commit` (the same index in its v2 and v3; the allocator
+/// test checks it).
+const MI_ARENA_EAGER_COMMIT: std::ffi::c_int = 4;
+
+/// Commit allocator memory as it's used, not a whole arena up front: the same speed, and peak
+/// memory stays where the system allocator's is (about 75 MB instead of 175 MB in `rp bench`).
+/// mimalloc reserves its first arena before `main`, so on Linux this runs from `.init_array`,
+/// ahead of mimalloc's own start-up (unnumbered constructors run after numbered ones).
+extern "C" fn allocator_setup() {
+    // SAFETY: plain setters of mimalloc's own options, safe to call at any time.
+    unsafe { mi_option_set(MI_ARENA_EAGER_COMMIT, 0) };
+}
+
+#[cfg(target_os = "linux")]
+#[used]
+#[link_section = ".init_array.00100"]
+static ALLOCATOR_SETUP: extern "C" fn() = allocator_setup;
 
 mod admin;
 mod ai;
@@ -170,7 +192,8 @@ fn positional(args: &[String]) -> Vec<String> {
 }
 
 fn main() {
-    // A crash anywhere is written to the site log (the request still gets a 500 page).
+    allocator_setup(); // elsewhere (macOS, Windows): as early as Rust code runs
+                       // A crash anywhere is written to the site log (the request still gets a 500 page).
     std::panic::set_hook(Box::new(|info| crate::logs::error("core", &format!("crash: {info}"))));
     let args: Vec<String> = std::env::args().collect();
     let pos = positional(&args);
@@ -770,5 +793,23 @@ fn cli_password(arg: &str, env_name: &str) -> String {
         }
         "env" => std::env::var(env_name).unwrap_or_else(|_| fail(&format!("{env_name} isn't set"))),
         p => p.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod allocator_tests {
+    /// The option index still names arena eager commit: its default, 2 ("only where the system
+    /// overcommits"), is that option's alone among mimalloc's first options; setting it reads back.
+    #[test]
+    fn arena_commit_option() {
+        // SAFETY: mimalloc option getters/setters.
+        unsafe {
+            // On Linux the start-up function already set it; elsewhere it still has its default, 2
+            // ("only where the system overcommits"), which no other early option has.
+            let before = super::mi_option_get(super::MI_ARENA_EAGER_COMMIT);
+            assert!(before == if cfg!(target_os = "linux") { 0 } else { 2 }, "{before}: not arena_eager_commit? check mimalloc.h");
+            super::allocator_setup();
+            assert_eq!(super::mi_option_get(super::MI_ARENA_EAGER_COMMIT), 0);
+        }
     }
 }

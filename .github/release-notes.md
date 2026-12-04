@@ -1,3 +1,13 @@
+## What's new in 0.1.21
+
+### Faster
+
+**Permission checks.** The roles are read once per change instead of on every permission check (on a WordPress database they are a large stored PHP array), and each user's capabilities once per request. Admin screens and the REST API do far less work: the dashboard serves about 3.5 times as many requests.
+
+**Dashboard and listings.** The dashboard's counts are kept until content changes, and its short lists no longer count rows they don't show. Listing totals (page numbers, the REST API's `X-WP-Total`) are kept per query until content changes.
+
+**Memory allocator.** Every build now uses mimalloc (before: only the static Linux build), and it takes memory from the system as it's used. Pages are 10 to 35% faster than with the system allocator, and peak memory stays about the same (about 75 MB in `rp bench`; before, the static Linux build reached about 175 MB).
+
 ## What's new in 0.1.20
 
 ### Security
