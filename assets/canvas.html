@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="{{ site.lang|default('en') }}" dir="{{ site.dir|default('ltr') }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ page_title }}</title>
+<link rel="stylesheet" href="{{ stylesheet_url }}">
+{% if theme_css %}<link rel="stylesheet" href="{{ theme_css }}">{% endif %}
+{{ wp_head|safe }}
+</head>
+<body class="{{ body_class }} rp-canvas">
+{{ admin_bar|safe }}
+{{ wp_body_open|safe }}
+<main id="main">
+{% block main %}{% if post %}{% if post.password_required %}<form action="{{ post.password_action }}" class="post-password-form" method="post"><p><label>Password: <input name="post_password" type="password" size="20"></label> <button type="submit">Enter</button></p><input type="hidden" name="redirect_to" value="{{ post.url }}"></form>{% else %}{{ post.content|safe }}{% endif %}{% endif %}{% endblock %}
+</main>
+{{ wp_footer|safe }}
+</body>
+</html>
