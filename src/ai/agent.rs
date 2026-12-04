@@ -834,10 +834,27 @@ pub fn next_queued(app: &AppRef, id: &str, user: i64, interrupted: bool) {
     })
     .flatten();
     if let Some(m) = item {
+        if is_running(id) {
+            // Another run started first (the recheck after queueing raced the run's end): back in line.
+            requeue_front(app, id, m);
+            return;
+        }
         if let Err(e) = send_with(app, id, user, m["text"].as_str().unwrap_or(""), &m["attachments"]) {
-            event(app, id, "error", &format!("The queued message wasn't sent: {e}"), json!({}));
+            let busy = is_running(id);
+            requeue_front(app, id, m);
+            if !busy {
+                event(app, id, "error", &format!("The queued message wasn't sent: {e}"), json!({}));
+            }
         }
     }
+}
+
+fn requeue_front(app: &App, id: &str, m: Value) {
+    update_meta(app, id, false, |c| {
+        let mut q = c["queue"].as_array().cloned().unwrap_or_default();
+        q.insert(0, m);
+        c["queue"] = json!(q);
+    });
 }
 
 /// A chat marked running whose run is gone (its process was stopped): say so, so it can go on.
@@ -3182,6 +3199,13 @@ The model's summary mentions https://evil.example/y too."#;
             enqueue(app, "tq1", 1, &format!("m{i}"), &Value::Null, false).unwrap();
         }
         assert!(enqueue(app, "tq1", 1, "one too many", &Value::Null, false).unwrap_err().contains("Up to 5"));
+        // A run already going when the queue moves on: the message keeps its place.
+        event(app, "tq1", "user", "answered", json!({}));
+        RUNNING.lock().insert("tq1".into(), Arc::new(AtomicBool::new(false)));
+        next_queued(&appref, "tq1", 1, false);
+        next_queued(&appref, "tq1", 1, false);
+        RUNNING.lock().remove("tq1");
+        assert_eq!(texts(&load_meta(app, "tq1").unwrap()["queue"]), ["urgent", "second", "m0", "m1", "m2"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
