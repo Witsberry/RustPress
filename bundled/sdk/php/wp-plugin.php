@@ -340,6 +340,20 @@ function rp_file_put( $path, $data ) {
 	return (int) ( $r['size'] ?? 0 );
 }
 
+/** A public file (generated CSS, fonts, images; no scripts, pages or SVG): returns its address, which changes with the content. */
+function rp_public_file_put( $path, $data ) {
+	$r = __wprs_host( array( 'op' => 'public_file_put', 'path' => (string) $path, 'data_base64' => base64_encode( (string) $data ) ) );
+	if ( is_array( $r ) && ! empty( $r['error'] ) ) {
+		throw new RuntimeException( $r['error'] );
+	}
+	return (string) ( $r['url'] ?? '' );
+}
+
+function rp_public_file_delete( $path ) {
+	$r = __wprs_host( array( 'op' => 'public_file_delete', 'path' => (string) $path ) );
+	return ! empty( $r['deleted'] );
+}
+
 function rp_file_get( $path ) {
 	$r = __wprs_host( array( 'op' => 'file_get', 'path' => (string) $path, 'base64' => true ) );
 	if ( ! is_array( $r ) || ! empty( $r['error'] ) ) {

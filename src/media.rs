@@ -406,11 +406,26 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     if rel.contains("..") || rel.contains('\0') {
         return None;
     }
+    // A plugin's public files (plugin-public/<slug>/…) live in its private folder's `_public/`.
+    let public_owned: String;
+    let public_file = rel.starts_with("plugin-public/");
+    let rel = match rel.strip_prefix("plugin-public/") {
+        Some(rest) => {
+            let (slug, inner) = rest.split_once('/')?;
+            let ext = inner.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            if slug.is_empty() || slug.starts_with('.') || inner.is_empty() || !crate::plugins::files::PUBLIC_TYPES.contains(&ext.as_str()) {
+                return None;
+            }
+            public_owned = format!("plugin-files/{slug}/_public/{inner}");
+            public_owned.as_str()
+        }
+        None => rel,
+    };
     // A content-hashed name (style.3fa9c1d2e0.css, see fingerprint.rs) is the file without the hash.
     let hashed: Option<String>;
     let owned: String;
     let rel = match crate::fingerprint::split(rel) {
-        Some((orig, h)) if (rel.starts_with("themes/") || rel.starts_with("plugins/")) && !app.cfg.content_path().join(rel).is_file() => {
+        Some((orig, h)) if (rel.starts_with("themes/") || rel.starts_with("plugins/") || public_file) && !app.cfg.content_path().join(rel).is_file() => {
             hashed = Some(h);
             owned = orig;
             owned.as_str()
@@ -452,7 +467,7 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
         let ext = rel.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
         BROWSER.contains(&ext.as_str())
     };
-    let allowed = rel.starts_with("uploads/") || rel.starts_with("themes/") || workspace || plugin_file;
+    let allowed = rel.starts_with("uploads/") || rel.starts_with("themes/") || workspace || plugin_file || public_file;
     if !allowed {
         return None;
     }
@@ -521,7 +536,7 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     if !workspace || via_signature {
         r = r.header("Access-Control-Allow-Origin", "*");
     }
-    if !workspace && !rel.starts_with("uploads/") && (ext == "svg" || plugin_file) {
+    if !workspace && !rel.starts_with("uploads/") && (ext == "svg" || plugin_file || public_file) {
         // Opened directly, an SVG is a document in the site's origin: no scripts in it. Plugin
         // files are served only as the type their extension says.
         r = r.header("X-Content-Type-Options", "nosniff");

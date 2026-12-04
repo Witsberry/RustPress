@@ -566,6 +566,13 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   `$wpdb` SQL on the plugin's tables also has `DATE()`, `YEAR()`, `MONTH()` and `DAY()` on every
   database (sales by day: `SELECT DATE(at) d, SUM(total) FROM … GROUP BY DATE(at)`).
 
+* Public files (a page builder's generated CSS, self-hosted fonts, images): `{"op": "public_file_put",
+  "path": "css/post-7.css", "data" | "data_base64"}` → `{"url"}`, `public_file_url`, `public_file_delete`.
+  Only css, woff, woff2, ttf, otf, png, jpg, gif, webp and avif (never scripts, pages or SVG), at most
+  10 MB each, inside the plugin's file quota. Served as static files at
+  `/rp-content/plugin-public/<slug>/…` with `nosniff`; the URL changes with the content (CSS gets a
+  hashed name cached for a year), so enqueue the returned URL. SDKs: `rp.files.putPublic(path, data)`,
+  `rp_public_file_put()`, `public_file_put()`.
 * Private files (invoices, digital downloads, exports, generated images), in the plugin's own
   folder `rp-content/plugin-files/<slug>/`, which is never served directly:
   `{"op": "file_put", "path": "invoices/42.pdf", "data": "…" | "data_base64": "…"}` → `{"size"}`,

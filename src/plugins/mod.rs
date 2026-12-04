@@ -2168,7 +2168,7 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         // Background jobs with retries (see queue.rs).
         "queue_push" | "queue_cancel" => crate::queue::plugin_op(app, slug, op),
         // The plugin's private files (rp-content/plugin-files/<slug>/, never served directly).
-        n if n.starts_with("file_") => files::plugin_op(app, slug, op),
+        n if n.starts_with("file_") || n.starts_with("public_file_") => files::plugin_op(app, slug, op),
         // Realtime: {app (id), channel, event, data}. Only the plugin's own channels
         // (`<slug>-…`, `private-<slug>-…`, `presence-<slug>-…`) on an app the owner created.
         "realtime_publish" => {

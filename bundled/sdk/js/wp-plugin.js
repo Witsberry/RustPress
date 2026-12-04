@@ -317,6 +317,11 @@ module.exports = function createPlugin() {
       delete: async (path) => { const r = await host({ op: 'file_delete', path }); return !!(r && r.deleted); },
       exists: async (path) => { const r = await host({ op: 'file_exists', path }); return !!(r && r.value); },
       list: async (prefix = '') => { const r = await host({ op: 'file_list', prefix }); if (r && r.error) throw new Error(r.error); return r.files || []; },
+      // Public files (a builder's generated CSS, self-hosted fonts, images; no scripts, pages or SVG):
+      // await rp.files.putPublic('css/post-7.css', css) → its address, which changes with the content.
+      putPublic: async (path, data, o = {}) => { const r = await host(Object.assign({ op: 'public_file_put', path }, o.base64 ? { data_base64: data } : { data: String(data) })); if (r && r.error) throw new Error(r.error); return r.url; },
+      publicUrl: async (path) => { const r = await host({ op: 'public_file_url', path }); return r && r.exists ? r.url : null; },
+      deletePublic: async (path) => { const r = await host({ op: 'public_file_delete', path }); return !!(r && r.deleted); },
     },
     // Realtime (the site's built-in WebSocket server, Pusher protocol): send an event to browsers
     // subscribed to one of the plugin's own channels ('<slug>-…', 'private-<slug>-…',

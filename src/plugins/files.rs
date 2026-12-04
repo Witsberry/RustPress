@@ -91,6 +91,22 @@ pub fn attachment(app: &App, slug: &str, path: &str) -> Result<(String, String, 
     Ok((name, ctype, bytes))
 }
 
+/// What a plugin may publish: styles, fonts and images (never scripts, pages or SVG).
+pub const PUBLIC_TYPES: &[&str] = &["css", "woff", "woff2", "ttf", "otf", "png", "jpg", "jpeg", "gif", "webp", "avif"];
+
+/// The address of a public file, changing with its content: `style.3fa9c1d2e0.css`, or `?v=` for
+/// other types.
+pub fn public_url(app: &App, slug: &str, rel: &str) -> String {
+    let file = dir(app, slug).map(|d| d.join("_public").join(rel));
+    let h = file.as_deref().and_then(crate::fingerprint::hash);
+    let base = format!("/rp-content/plugin-public/{slug}/");
+    match h {
+        Some(h) if rel.ends_with(".css") => app.home_url(&format!("{base}{}.{h}.css", rel.trim_end_matches(".css"))),
+        Some(h) => app.home_url(&format!("{base}{rel}?v={h}")),
+        None => app.home_url(&format!("{base}{rel}")),
+    }
+}
+
 /// Why a file couldn't be read.
 enum ReadErr {
     Missing,
@@ -467,6 +483,31 @@ fn run(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
         }
         "file_exists" => Ok(json!({"value": exists(app, slug, path)})),
         "file_delete" => Ok(json!({"deleted": delete(app, slug, path)?})),
+        // Public files (a builder's generated CSS, self-hosted fonts, images): kept in the private
+        // folder's `_public/` and served at /rp-content/plugin-public/<slug>/<path>, only these
+        // types. The answer's `url` changes with the content (CSS gets a hashed name).
+        "public_file_put" => {
+            let rel = clean(path)?;
+            let ext = rel.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            if !PUBLIC_TYPES.contains(&ext.as_str()) || !rel.contains('.') {
+                return Err(format!("Public files are {}; keep anything else private.", PUBLIC_TYPES.join(", ")));
+            }
+            let data: Vec<u8> = match (op["data_base64"].as_str(), &op["data"]) {
+                (Some(b), _) => base64::engine::general_purpose::STANDARD.decode(b.trim()).map_err(|_| "data_base64 isn't valid base64.".to_string())?,
+                (None, Value::String(s)) => s.as_bytes().to_vec(),
+                _ => return Err("Give data or data_base64.".into()),
+            };
+            if data.len() > 10 << 20 {
+                return Err("A public file can be at most 10 MB.".into());
+            }
+            put(app, slug, &format!("_public/{rel}"), &data)?;
+            Ok(json!({"ok": true, "size": data.len(), "url": public_url(app, slug, &rel)}))
+        }
+        "public_file_delete" => Ok(json!({"deleted": delete(app, slug, &format!("_public/{}", clean(path)?))?})),
+        "public_file_url" => {
+            let rel = clean(path)?;
+            Ok(json!({"url": public_url(app, slug, &rel), "exists": exists(app, slug, &format!("_public/{rel}"))}))
+        }
         "file_list" => {
             let base = dir(app, slug).ok_or("Bad plugin.")?;
             let prefix = op["prefix"].as_str().unwrap_or("").trim_matches('/').to_string();
@@ -580,5 +621,43 @@ mod tests {
         assert_eq!(op(json!({"op": "file_delete", "path": "real/a/b.txt"}))["deleted"], true);
         assert!(!mine.join("real/a").exists() && mine.join("real").is_dir() && mine.is_dir());
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod public_tests {
+    use serde_json::json;
+
+    /// Public files: only styles, fonts and images; served at plugin-public/ with a hashed CSS name
+    /// and a year's cache; the private folder never becomes reachable through it.
+    #[test]
+    fn public_files_are_served_private_ones_never() {
+        let app = crate::testsite::site("plugin-public");
+        let op = |v: serde_json::Value| super::plugin_op(&app, "zz-builder", &v);
+        let put = op(json!({"op": "public_file_put", "path": "css/post-7.css", "data": "body{color:red}"}));
+        let url = put["url"].as_str().expect("url").to_string();
+        assert!(url.contains("/rp-content/plugin-public/zz-builder/css/post-7.") && url.ends_with(".css") && !url.ends_with("post-7.css"), "{url}");
+        for bad in ["x.html", "x.svg", "x.js", "x.php", "noext"] {
+            assert!(op(json!({"op": "public_file_put", "path": bad, "data": "x"}))["error"].is_string(), "{bad}");
+        }
+        op(json!({"op": "file_put", "path": "invoices/7.pdf", "data": "secret"}));
+        op(json!({"op": "file_put", "path": "_public/leak.html", "data": "<script>1</script>"}));
+        let path = url.split("://").nth(1).and_then(|u| u.find('/').map(|i| u[i..].to_string())).unwrap();
+        let r = crate::media::serve_static(&app, &path).expect("served");
+        assert_eq!(r.status, 200);
+        assert!(r.headers.iter().any(|(k, v)| k == "Cache-Control" && v.contains("immutable")));
+        assert!(r.headers.iter().any(|(k, v)| k == "X-Content-Type-Options" && v == "nosniff"));
+        assert!(crate::media::serve_static(&app, "/rp-content/plugin-public/zz-builder/css/post-7.css").is_some());
+        for never in [
+            "/rp-content/plugin-files/zz-builder/invoices/7.pdf",
+            "/rp-content/plugin-files/zz-builder/_public/css/post-7.css",
+            "/rp-content/plugin-public/zz-builder/invoices/7.pdf",
+            "/rp-content/plugin-public/zz-builder/leak.html",
+            "/rp-content/plugin-public/zz-builder/../zz-builder/invoices/7.pdf",
+        ] {
+            assert!(crate::media::serve_static(&app, never).is_none(), "{never}");
+        }
+        assert_eq!(op(json!({"op": "public_file_delete", "path": "css/post-7.css"}))["deleted"], true);
+        assert!(crate::media::serve_static(&app, "/rp-content/plugin-public/zz-builder/css/post-7.css").is_none());
     }
 }

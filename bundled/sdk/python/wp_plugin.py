@@ -304,6 +304,21 @@ def queue_cancel(job_id=0, unique=""):
     return (host({"op": "queue_cancel", "id": job_id, "unique": unique}) or {}).get("cancelled", 0)
 
 
+def public_file_put(path, data):
+    """A public file (generated CSS, fonts, images; no scripts, pages or SVG): returns its address,
+    which changes with the content."""
+    import base64
+    op = {"op": "public_file_put", "path": path}
+    if isinstance(data, (bytes, bytearray)):
+        op["data_base64"] = base64.b64encode(bytes(data)).decode()
+    else:
+        op["data"] = str(data)
+    r = host(op) or {}
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return r.get("url", "")
+
+
 def file_put(path, data):
     """Keep a private file (rp-content/plugin-files/<slug>/, never served directly): str or bytes.
     Hand it to a visitor from a page or route after your own checks:

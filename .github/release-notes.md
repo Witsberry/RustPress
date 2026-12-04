@@ -22,6 +22,8 @@
 
 **Registrations that follow settings.** A plugin that builds taxonomies or post types from its settings (a shop's attributes) can ask the core to load its registrations again after the owner saves them, without being turned off and on.
 
+**Public files for plugins.** Plugins can publish generated stylesheets, self-hosted fonts and images (`rp.files.putPublic`), served as static files with a content hash in the address, so a page builder's per-page CSS is cached for a year and costs no plugin call. Scripts, pages and SVG can't be published this way.
+
 ### Fixed
 
 **Post types hidden from the admin menu.** A plugin's post type with `show_ui: false` (a shop's variations or coupons) was left out of the REST API. Post types now take `show_in_rest` as in WordPress: on by default when the type is public or in the menu, and a type kept out of the menu can still have its REST routes. A type with `show_in_rest: false` is no longer listed in `/wp/v2/types`.
