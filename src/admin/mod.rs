@@ -946,11 +946,39 @@ fn welcome_panel(s: &Screen) -> String {
     )
 }
 
+/// Published posts and pages, approved and held comments. Counting reads whole tables, so the
+/// answer is kept until content changes (the page cache's generation), per site, and at most a
+/// minute.
+fn glance_counts(app: &crate::app::App) -> [i64; 4] {
+    type Kept = std::collections::HashMap<String, (i64, std::time::Instant, [i64; 4])>;
+    static KEPT: std::sync::LazyLock<parking_lot::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
+    let site = format!("{}|{}", app.db.description, app.db.prefix);
+    // Read before the queries: a change while they run leaves the answer under the old generation.
+    let generation = crate::cache::page_generation();
+    if let Some((g, at, n)) = KEPT.lock().get(&site) {
+        if *g == generation && at.elapsed() < std::time::Duration::from_secs(60) {
+            return *n;
+        }
+    }
+    let published = |t: &str| app.count_posts(t).iter().find(|(st, _)| st == "publish").map(|(_, n)| *n).unwrap_or(0);
+    let n = [
+        published("post"),
+        published("page"),
+        app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_approved='1'", &[]),
+        app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_approved='0'", &[]),
+    ];
+    let mut kept = KEPT.lock();
+    if kept.len() > 100 {
+        kept.clear();
+    }
+    kept.insert(site, (generation, std::time::Instant::now(), n));
+    n
+}
+
 fn glance_widget(s: &Screen) -> String {
     let app = s.app;
-    let count = |t: &str| app.count_posts(t).iter().find(|(st, _)| st == "publish").map(|(_, n)| *n).unwrap_or(0);
-    let comments = app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_approved='1'", &[]);
-    let held = app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_approved='0'", &[]);
+    let [posts, pages, comments, held] = glance_counts(app);
+    let count = |t: &str| if t == "post" { posts } else { pages };
     let theme = crate::themes::active(app).map(|t| t.name).unwrap_or_default();
     format!(
         "<div class=\"at-a-glance\"><ul><li>{i_post}<a href=\"{}\">{} Posts</a></li><li>{i_page}<a href=\"{}\">{} Pages</a></li><li>{i_comments}<a href=\"{}\">{} Comments</a></li><li>{i_clock}<a href=\"{}\">{} in moderation</a></li></ul><p>{PRODUCT} {VERSION} running the <a href=\"{}\">{}</a> theme on {}.</p></div>",
@@ -974,9 +1002,9 @@ fn glance_widget(s: &Screen) -> String {
 
 fn activity_widget(s: &Screen) -> String {
     let app = s.app;
-    let (recent, _) = app.query_posts(&PostQuery { per_page: 5, light: true, ..Default::default() });
-    let (scheduled, _) = app.query_posts(&PostQuery { per_page: 5, status: vec!["future".into()], order: "ASC".into(), ..Default::default() });
-    let (rc, _) = app.query_comments(&crate::comments::CommentQuery { status: "all".into(), limit: 5, ..Default::default() });
+    let (recent, _) = app.query_posts(&PostQuery { per_page: 5, light: true, no_total: true, ..Default::default() });
+    let (scheduled, _) = app.query_posts(&PostQuery { per_page: 5, status: vec!["future".into()], order: "ASC".into(), no_total: true, ..Default::default() });
+    let (rc, _) = app.query_comments(&crate::comments::CommentQuery { status: "all".into(), limit: 5, no_total: true, ..Default::default() });
     let fmt = |p: &crate::posts::Post| util::parse_mysql(&p.date).map(|d| util::php_date("M jS, g:i a", &d)).unwrap_or_default();
     let mut html = String::new();
     if !scheduled.is_empty() {
@@ -1018,7 +1046,7 @@ fn activity_widget(s: &Screen) -> String {
 
 fn quick_drafts_json(s: &Screen) -> String {
     let fmt = |p: &crate::posts::Post| util::parse_mysql(&p.date).map(|d| util::php_date("M jS, g:i a", &d)).unwrap_or_default();
-    let (drafts, _) = s.app.query_posts(&PostQuery { per_page: 3, status: vec!["draft".into()], author: Some(s.uid), ..Default::default() });
+    let (drafts, _) = s.app.query_posts(&PostQuery { per_page: 3, status: vec!["draft".into()], author: Some(s.uid), no_total: true, ..Default::default() });
     serde_json::Value::Array(drafts.iter().map(|d| json!({"id": d.id, "title": if d.title.is_empty() { "(no title)".to_string() } else { d.title.clone() }, "date": fmt(d), "edit_link": s.url(&format!("post.php?post={}&action=edit", d.id))})).collect()).to_string()
 }
 
@@ -1561,5 +1589,29 @@ mod menu_tests {
         assert_eq!(super::scheme_of(&app, uid), "teal");
         app.set_user_meta(uid, "admin_color", "x\"><script>");
         assert_eq!(super::scheme_of(&app, uid), "rust");
+    }
+}
+
+#[cfg(test)]
+mod glance_tests {
+    /// The dashboard's counts are kept, and a new post or a comment changing status shows at once.
+    #[test]
+    fn glance_counts_follow_changes() {
+        let app = crate::testsite::site("glance");
+        let [posts, pages, comments, held] = super::glance_counts(&app);
+        assert_eq!(super::glance_counts(&app), [posts, pages, comments, held]);
+        let p = app.save_post(crate::posts::PostInput { title: Some("Glance".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        assert_eq!(super::glance_counts(&app), [posts + 1, pages, comments, held]);
+        let c = app
+            .db
+            .insert(
+                "INSERT INTO {comments} (comment_post_ID, comment_author, comment_author_email, comment_author_url, comment_author_IP, comment_date, comment_date_gmt, comment_content, comment_karma, comment_approved, comment_agent, comment_type, comment_parent, user_id) \
+                 VALUES (?1, 'A', 'a@example.com', '', '127.0.0.1', '2024-01-01 00:00:00', '2024-01-01 00:00:00', 'Hi', 0, '0', '', 'comment', 0, 0)",
+                &crate::params![p],
+            )
+            .unwrap();
+        assert_eq!(super::glance_counts(&app), [posts + 1, pages, comments, held + 1]);
+        assert!(app.set_comment_status(c, "approve"));
+        assert_eq!(super::glance_counts(&app), [posts + 1, pages, comments + 1, held]);
     }
 }
