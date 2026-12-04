@@ -110,6 +110,9 @@ thread_local! {
     static LINKS: RefCell<HashMap<(char, i64), (String, String)>> = RefCell::new(HashMap::new());
     /// Counts per object (a post's revisions), by (what, id).
     static COUNTS: RefCell<HashMap<(&'static str, i64), i64>> = RefCell::new(HashMap::new());
+    /// A user's capabilities, by user id and the number of registered content types (a type
+    /// registered later in the request brings its own capabilities).
+    static CAPS: RefCell<HashMap<(i64, usize), std::sync::Arc<Vec<String>>>> = RefCell::new(HashMap::new());
 }
 
 pub fn begin() {
@@ -155,6 +158,7 @@ fn clear_local() {
     TERM_LISTS.with(|c| c.borrow_mut().clear());
     LINKS.with(|c| c.borrow_mut().clear());
     COUNTS.with(|c| c.borrow_mut().clear());
+    CAPS.with(|c| c.borrow_mut().clear());
 }
 
 pub fn remember_post_list(ids: Vec<i64>) {
@@ -298,6 +302,19 @@ pub fn value(key: &'static str, load: impl FnOnce() -> serde_json::Value) -> ser
     }
     let v = load();
     VALUES.with(|c| c.borrow_mut().insert(key, v.clone()));
+    v
+}
+
+/// A user's capabilities, worked out once per request (every permission check needs them).
+pub fn caps(user_id: i64, types: usize, load: impl FnOnce() -> Vec<String>) -> std::sync::Arc<Vec<String>> {
+    if !active() {
+        return std::sync::Arc::new(load());
+    }
+    if let Some(v) = CAPS.with(|c| c.borrow().get(&(user_id, types)).cloned()) {
+        return v;
+    }
+    let v = std::sync::Arc::new(load());
+    CAPS.with(|c| c.borrow_mut().insert((user_id, types), v.clone()));
     v
 }
 

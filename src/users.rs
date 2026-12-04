@@ -266,12 +266,29 @@ impl App {
     }
 
     pub fn roles(&self) -> Value {
-        let r = self.opt_json(&format!("{}user_roles", self.db.prefix));
-        if r.is_object() {
-            r
-        } else {
-            default_roles()
+        (*self.roles_parsed()).clone()
+    }
+
+    /// The roles, parsed once per stored value: every permission check reads them, and the
+    /// option is a big PHP-serialized array on WordPress databases.
+    fn roles_parsed(&self) -> std::sync::Arc<Value> {
+        type Parsed = std::collections::HashMap<String, (Option<String>, std::sync::Arc<Value>)>;
+        static PARSED: std::sync::LazyLock<parking_lot::Mutex<Parsed>> = std::sync::LazyLock::new(Default::default);
+        let raw = self.option(&format!("{}user_roles", self.db.prefix));
+        let site = format!("{}|{}", self.db.description, self.db.prefix);
+        if let Some((r, v)) = PARSED.lock().get(&site) {
+            if *r == raw {
+                return v.clone();
+            }
         }
+        let r = raw.as_deref().map(crate::util::maybe_unserialize).unwrap_or(Value::Null);
+        let v = std::sync::Arc::new(if r.is_object() { r } else { default_roles() });
+        let mut parsed = PARSED.lock();
+        if parsed.len() > 100 {
+            parsed.clear();
+        }
+        parsed.insert(site, (raw, v.clone()));
+        v
     }
 
     pub fn role_names(&self) -> Vec<(String, String)> {
@@ -305,7 +322,17 @@ impl App {
 
     /// All primitive capabilities a user has through their roles.
     pub fn user_caps(&self, id: i64) -> Vec<String> {
-        let roles = self.roles();
+        (*self.user_caps_shared(id)).clone()
+    }
+
+    /// The same, shared: worked out once per request.
+    fn user_caps_shared(&self, id: i64) -> std::sync::Arc<Vec<String>> {
+        let types = self.registry.read().post_types.len();
+        crate::reqcache::caps(id, types, || self.user_caps_uncached(id))
+    }
+
+    fn user_caps_uncached(&self, id: i64) -> Vec<String> {
+        let roles = self.roles_parsed();
         let mut caps = Vec::new();
         let user_roles = self.user_roles(id);
         // Administrators can do everything with content types that bring their own capabilities.
@@ -333,8 +360,8 @@ impl App {
             return false;
         }
         let required: Vec<String> = self.map_meta_cap(user_id, cap, object_id);
-        let caps = self.user_caps(user_id);
-        let allowed = required.iter().all(|r| r != "do_not_allow" && caps.iter().any(|c| c == r));
+        let caps = self.user_caps_shared(user_id);
+        let allowed = required.iter().all(|r| r != "do_not_allow" && caps.binary_search(r).is_ok());
         hooks::filter_bool(self, "user_has_cap", allowed, &[json!(user_id), json!(cap), json!(object_id)])
     }
 
@@ -649,5 +676,33 @@ mod tests {
         crate::app::set_current_user(0);
         assert_eq!(status, 403);
         assert_eq!(app.get_post(future).unwrap().status, "future");
+    }
+}
+
+#[cfg(test)]
+mod caps_cache_tests {
+    /// Permission checks reuse the parsed roles and a user's capabilities within a request,
+    /// and still see a role change made in that request at once.
+    #[test]
+    fn caps_kept_per_request_and_follow_changes() {
+        let app = crate::testsite::site("caps-cache");
+        let ed = crate::testsite::user(&app, "ed", "editor");
+        crate::reqcache::begin();
+        assert!(app.user_can(ed, "edit_others_posts", None));
+        assert!(!app.user_can(ed, "manage_options", None));
+        let a = app.user_caps_shared(ed);
+        let b = app.user_caps_shared(ed);
+        assert!(std::sync::Arc::ptr_eq(&a, &b), "worked out once per request");
+        assert!(std::sync::Arc::ptr_eq(&app.roles_parsed(), &app.roles_parsed()), "roles parsed once");
+        // A new role for the user: seen at once.
+        app.set_user_role(ed, "administrator");
+        assert!(app.user_can(ed, "manage_options", None));
+        // The roles themselves changed (stored PHP-serialized, as WordPress does): seen at once.
+        let mut roles = app.roles();
+        roles["administrator"]["capabilities"]["manage_options"] = serde_json::json!(false);
+        app.update_option(&format!("{}user_roles", app.db.prefix), &crate::util::php_serialize(&roles));
+        assert!(!app.user_can(ed, "manage_options", None));
+        crate::reqcache::end();
+        assert!(!app.user_can(ed, "manage_options", None), "outside a request too");
     }
 }
