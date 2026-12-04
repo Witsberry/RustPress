@@ -1583,25 +1583,7 @@ mod tests {
         let counts: Vec<usize> = ids.iter().map(|id| app.revisions(*id).len()).collect();
         assert!(counts.iter().any(|n| *n > 0), "{counts:?}");
         let list_req = |n: usize| Req::new("GET", &format!("/wp-json/wp/v2/posts?per_page={n}"), HashMap::new(), Vec::new(), "198.51.100.7");
-        // Warm up (first-request setup isn't counted).
-        crate::server::dispatch(&app, list_req(1));
-        // Fewest queries over several runs, stopping at the first clean one: a write in any other
-        // test empties every thread's request cache, which adds queries to the request that follows
-        // (often, on a slower database).
-        let mut one = u32::MAX;
-        let mut four = u32::MAX;
-        let mut resp = None;
-        for _ in 0..20 {
-            let _ = crate::db::take_stats();
-            crate::server::dispatch(&app, list_req(1));
-            one = one.min(crate::db::take_stats().0);
-            resp = Some(crate::server::dispatch(&app, list_req(10)));
-            four = four.min(crate::db::take_stats().0);
-            if four <= one + 2 {
-                break;
-            }
-        }
-        let resp = resp.unwrap();
+        let resp = crate::server::dispatch(&app, list_req(10));
         assert_eq!(resp.status, 200);
         let list: Value = serde_json::from_slice(&resp.body).unwrap();
         let list = list.as_array().unwrap();
@@ -1614,8 +1596,23 @@ mod tests {
             let alone = crate::rest::content::post_json(&app, &app.get_post(id).unwrap(), false, false);
             assert_eq!(item, &alone);
         }
-        // Not a count per post: four posts cost about what one does (before: two more queries each).
-        assert!(four <= one + 2, "{one} queries for one post, {four} for four");
+        // Not a count per post: after the list primes them, the four counts cost no query (before:
+        // two queries each). Checked in a short window, retried: a write in any other test running
+        // at the same time empties every thread's request cache.
+        let fewest = (0..50)
+            .map(|_| {
+                crate::reqcache::begin();
+                app.prime_revision_counts(&ids);
+                let _ = crate::db::take_stats();
+                let got: Vec<i64> = ids.iter().map(|id| app.revision_count(*id)).collect();
+                let n = crate::db::take_stats().0;
+                crate::reqcache::end();
+                assert_eq!(got, counts.iter().map(|n| *n as i64).collect::<Vec<_>>());
+                n
+            })
+            .min()
+            .unwrap();
+        assert_eq!(fewest, 0, "revision counts read one by one after priming");
         assert_eq!(app.revision_count(ids[3]), counts[3] as i64);
     }
 }

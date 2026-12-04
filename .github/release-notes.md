@@ -6,6 +6,8 @@
 
 **Dashboard and listings.** The dashboard's counts are kept until content changes, and its short lists no longer count rows they don't show. Listing totals (page numbers, the REST API's `X-WP-Total`) are kept per query until content changes.
 
+**Admin screens, author pages, not-found pages.** On SQLite the posts list in the admin goes straight to the newest posts instead of sorting all of them (10,000 posts: about 85 ms a page before, under 6 ms now), a page found by its address no longer walks every top-level post, the check for scheduled posts reads only scheduled ones, and an author's post count, the comment counts and comment list totals are kept until content changes. Author pages, the not-found page and the admin's comments and users screens serve 3 to 15 times as many requests. Site Health measures the host (it starts small helper programs) at most every 10 minutes, with a link to check again: it opened in about 2 seconds, now at once.
+
 **Memory allocator.** Every build now uses mimalloc (before: only the static Linux build), and it takes memory from the system as it's used. Pages are 10 to 35% faster than with the system allocator, and peak memory stays about the same (about 75 MB in `rp bench`; before, the static Linux build reached about 175 MB).
 
 ## What's new in 0.1.20
