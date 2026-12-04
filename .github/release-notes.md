@@ -24,6 +24,8 @@
 
 **MySQL comments.** A post's comments (its page, the REST API's `?post=`) go through the post index on MySQL; MySQL picked the approved/date index instead and read about half of all comments on the site for each post. The REST comment list for a post went from about 130 to about 4,300 requests a second on a 10,000-comment site.
 
+**MySQL connections.** Database connections go back to the pool as they are instead of being reset after every query (a reset was an extra round trip and threw away the connection's prepared statements). Single posts and the dashboard on MySQL serve 25 to 40% more requests. `reset_connection=true` in the database address keeps the old behaviour.
+
 **Memory allocator.** Every build now uses mimalloc (before: only the static Linux build), and it takes memory from the system as it's used. Pages are 10 to 35% faster than with the system allocator, and peak memory stays about the same (about 75 MB in `rp bench`; before, the static Linux build reached about 175 MB).
 
 ## What's new in 0.1.20

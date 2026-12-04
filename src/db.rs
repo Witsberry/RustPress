@@ -254,6 +254,21 @@ pub const READ_ONLY_ERROR: &str = "The site is in read-only mode: nothing can be
 
 /// Statements run on every new MySQL/MariaDB connection. Read-only mode adds
 /// `SET SESSION TRANSACTION READ ONLY`, so the server itself refuses writes on it.
+/// Connections go back to the pool as they are, not reset: a reset costs a round trip on every
+/// query and throws away the connection's prepared statements, so each query was prepared again.
+/// Nothing changes a session's state after it starts (plugin SQL is limited to SELECT, INSERT,
+/// UPDATE, DELETE and CREATE TABLE; transactions always end with COMMIT or ROLLBACK), and the
+/// settings from `mysql_init` (read-only mode included) stay. `reset_connection=true` in the
+/// URL keeps the reset.
+fn mysql_pool_opts(url: &str) -> mysql::PoolOpts {
+    let opts = mysql::Opts::from_url(url).map(|o| o.get_pool_opts().clone()).unwrap_or_default();
+    if url.contains("reset_connection=") {
+        opts
+    } else {
+        opts.with_reset_connection(false)
+    }
+}
+
 fn mysql_init(read_only: bool) -> Vec<&'static str> {
     // A relaxed SQL mode, like WordPress's (wpdb::set_sql_mode), without backslash escapes in
     // string literals: SQL's standard quoting ('' for '), so text can never break out of its
@@ -480,7 +495,7 @@ impl Db {
             if let Some(ssl) = ssl {
                 builder = builder.ssl_opts(ssl);
             }
-            let builder = builder.init(mysql_init(read_only));
+            let builder = builder.init(mysql_init(read_only)).pool_opts(mysql_pool_opts(&url));
             let pool = mysql::Pool::new(builder).map_err(|e| format!("could not connect to MySQL/MariaDB: {e}"))?;
             let kind = if lower.starts_with("mariadb") { "MariaDB" } else { "MySQL" };
             return Ok(Db {
@@ -1432,6 +1447,8 @@ mod read_only_tests {
         assert!(!mysql_init(false).iter().any(|s| s.contains("READ ONLY")));
         let ro = mysql_init(true);
         assert_eq!(ro.last(), Some(&"SET SESSION TRANSACTION READ ONLY"));
+        assert!(!mysql_pool_opts("mysql://u@h/db").reset_connection(), "pooled connections aren't reset");
+        assert!(mysql_pool_opts("mysql://u@h/db?reset_connection=true").reset_connection(), "unless the URL asks");
         assert!(ro.contains(&"SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'"), "the usual settings stay");
     }
 
