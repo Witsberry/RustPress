@@ -128,8 +128,10 @@ pub fn save(app: &App, sidebar: &str, contents: &[String]) {
 pub fn render(app: &App, sidebar: &str) -> String {
     // A sidebar looks the same on every page for visitors (latest posts, categories, archives):
     // kept until content or settings change, at most a minute. Only when it ran no plugin
-    // code, which could depend on the page or the visitor.
-    let key = (crate::app::current_user_id() == 0 && crate::themes::preview_project(app).is_none())
+    // code, which could depend on the page or the visitor; never for a visitor with a RustPress
+    // cookie (a protected post's password shows its excerpt to them only).
+    let personal = crate::app::REQUEST_COOKIES.with(|c| crate::pagecache::personal_cookie(c.borrow().keys()));
+    let key = (crate::app::current_user_id() == 0 && !personal && crate::themes::preview_project(app).is_none())
         .then(|| format!("{}|{}|{}|{}|{}|{sidebar}", app.db.description, app.db.prefix, app.home_url("/"), app.opt("stylesheet"), crate::safe_mode::active()));
     if let Some(html) = key.as_deref().and_then(kept) {
         return html;
@@ -223,5 +225,37 @@ mod tests {
         crate::app::set_current_user(admin);
         assert_ne!(super::render(&app, "sidebar-1"), "KEPT");
         crate::app::set_current_user(0);
+    }
+
+    /// A visitor who entered a protected post's password sees its excerpt; that sidebar is never
+    /// kept, so the next visitor (no password) can't be served it.
+    #[test]
+    fn protected_excerpt_never_kept_for_others() {
+        let app = crate::testsite::site("widgets-postpass");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        crate::app::set_current_user(admin);
+        super::save(&app, "sidebar-1", &[r#"<!-- wp:latest-posts {"displayPostContent":true,"postsToShow":20} /-->"#.to_string()]);
+        app.save_post(crate::posts::PostInput { title: Some("Locked".into()), content: Some("<p>Secret zebra words.</p>".into()), password: Some("pw".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        crate::app::set_current_user(0);
+        let key = format!("{}|{}|{}|{}|{}|sidebar-1", app.db.description, app.db.prefix, app.home_url("/"), app.opt("stylesheet"), crate::safe_mode::active());
+        let cookies = |on: bool| {
+            crate::app::REQUEST_COOKIES.with(|c| {
+                let mut c = c.borrow_mut();
+                c.clear();
+                if on {
+                    c.insert(crate::login::postpass_cookie(&app), crate::login::postpass_sig(&app, "pw"));
+                }
+            })
+        };
+        cookies(true);
+        let theirs = super::render(&app, "sidebar-1");
+        assert!(theirs.contains("Secret zebra"), "the visitor with the password sees it: {theirs}");
+        assert!(super::kept(&key).is_none_or(|h| !h.contains("Secret zebra")), "not kept");
+        // Even something kept earlier isn't served to a visitor with a cookie.
+        super::keep(key.clone(), crate::cache::page_generation(), "KEPT");
+        assert_ne!(super::render(&app, "sidebar-1"), "KEPT");
+        cookies(false);
+        let others = super::render(&app, "sidebar-1");
+        assert!(!others.contains("Secret zebra"), "{others}");
     }
 }

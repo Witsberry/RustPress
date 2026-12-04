@@ -433,7 +433,7 @@ fn confirm_action(app: &App, req: &Req) -> Resp {
     }
 }
 
-fn postpass_cookie(app: &App) -> String {
+pub(crate) fn postpass_cookie(app: &App) -> String {
     format!("rp-postpass_{}", &util::sha256_hex(app.opt("siteurl").as_bytes())[..32])
 }
 
@@ -452,7 +452,7 @@ pub fn post_password_ok(app: &App, p: &Post) -> bool {
 /// The visitor chooses the password text, so it is signed under its own `postpass|` label: the
 /// cookie can never be a signature another part of RustPress accepts (plugin host tokens,
 /// previews, CSRF tokens all sign their own labels).
-fn postpass_sig(app: &App, pass: &str) -> String {
+pub(crate) fn postpass_sig(app: &App, pass: &str) -> String {
     util::hmac_hex(&app.cfg.secret_key, &format!("postpass|{pass}"))
 }
 

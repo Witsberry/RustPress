@@ -418,6 +418,12 @@ pub fn sql_changes_content(q: &str) -> bool {
     ["{posts}", "{postmeta}", "{terms}", "{term_taxonomy}", "{term_relationships}", "{termmeta}", "{comments}", "{commentmeta}", "{users}", "{links}"].iter().any(|t| q.contains(t))
 }
 
+/// Any RustPress cookie (signed in, a protected post's password, a preview) means output made
+/// for this visitor: never kept for others. Shared with the sidebar cache.
+pub fn personal_cookie<'a>(mut names: impl Iterator<Item = &'a String>) -> bool {
+    names.any(|k| k.starts_with(crate::auth::LOGGED_IN_COOKIE) || k.starts_with("rp_") || k.starts_with("rp-"))
+}
+
 fn eligible(app: &App, req: &Req) -> bool {
     if !(req.method == "GET" || req.method == "HEAD") || req.query.len() > 200 || !req.header("authorization").is_empty() {
         return false;
@@ -430,8 +436,7 @@ fn eligible(app: &App, req: &Req) -> bool {
     if app.opt("rp_page_cache") == "0" || crate::app::current_user_id() > 0 || crate::safe_mode::active() {
         return false;
     }
-    // Any RustPress cookie means a page made for this visitor.
-    if req.cookies().keys().any(|k| k.starts_with(crate::auth::LOGGED_IN_COOKIE) || k.starts_with("rp_") || k.starts_with("rp-")) {
+    if personal_cookie(req.cookies().keys()) {
         return false;
     }
     // A workspace theme's preview gets a guard script added after this (only to bodies that

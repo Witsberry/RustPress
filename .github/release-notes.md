@@ -24,7 +24,7 @@
 
 **SQLite statements compiled once.** A query whose plan looked at the values given to it (`LIMIT ?`, a search, any query once `rp db optimize` gathered statistics) was compiled again on every use; on a rendered page that was about a fifth of the processor time. Plans no longer depend on those values, so each query is compiled once per connection. Rendered pages and REST lists use 15 to 36% less processor time.
 
-**Sidebars.** A visitor's sidebar (latest posts, comments, categories, archives) is the same on every page, so it is kept until content or settings change (at most a minute). A sidebar that runs plugin code, which could depend on the page or the visitor, is still rendered every time, and signed-in users always get theirs fresh.
+**Sidebars.** A visitor's sidebar (latest posts, comments, categories, archives) is the same on every page, so it is kept until content or settings change (at most a minute). A sidebar that runs plugin code, which could depend on the page or the visitor, is still rendered every time, and signed-in users or visitors with a RustPress cookie (such as a protected post's password) always get theirs fresh.
 
 **Text and JSON.** Curly quotes and dashes are worked out in one pass, and text with none to change is copied as it is. REST API answers are sent compact, as WordPress sends them (no spaces or line breaks), so they are smaller and quicker to write and parse. The REST API's post list uses about 30% less processor time.
 
