@@ -11,7 +11,7 @@
 {{ admin_bar|safe }}
 {{ wp_body_open|safe }}
 <a class="skip-link screen-reader-text" href="#content">Skip to content</a>
-<header class="site-header">
+{% block header %}{% if parts.header %}{{ parts.header|safe }}{% else %}<header class="site-header">
   <div class="wrap header-inner">
     <div class="branding">
       {% if is.front_page %}<h1 class="site-title"><a href="{{ site.home }}">{{ site.name }}</a></h1>
@@ -26,19 +26,19 @@
       </ul>
     </nav>
   </div>
-</header>
+</header>{% endif %}{% endblock %}
 <div id="content" class="wrap site-content{% if show_sidebar %} has-sidebar{% endif %}">
   <main class="site-main">
     {% block main %}{% endblock %}
   </main>
   {% if show_sidebar %}{% include "parts/sidebar.html" %}{% endif %}
 </div>
-<footer class="site-footer">
+{% block footer %}{% if parts.footer %}{{ parts.footer|safe }}{% else %}<footer class="site-footer">
   <div class="wrap">
     {% if footer_nav %}<nav class="footer-nav" aria-label="Footer"><ul>{% for item in footer_nav %}<li><a href="{{ item.url }}">{{ item.title }}</a></li>{% endfor %}</ul></nav>{% endif %}
-    {{ wp_footer|safe }}
     <p class="site-info">&copy; {{ year }} {{ site.name }} · Powered by {{ generator }}</p>
   </div>
-</footer>
+</footer>{% endif %}{% endblock %}
+{{ wp_footer|safe }}
 </body>
 </html>

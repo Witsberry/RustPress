@@ -117,6 +117,7 @@ pub struct Registration {
     routes: Vec<Value>,
     post_types: Vec<Value>,
     post_statuses: Vec<Value>,
+    page_templates: Vec<Value>,
     taxonomies: Vec<Value>,
     admin_pages: Vec<Value>,
     pages: Vec<Value>,
@@ -166,6 +167,11 @@ impl Registration {
     /// A status for your types (never public): `json!({"name": "wc-processing", "label": "Processing", "post_types": ["shop_order"]})`.
     pub fn post_status(&mut self, definition: Value) -> &mut Self {
         self.post_statuses.push(definition);
+        self
+    }
+    /// A template in the editor's Template list: `json!({"file": "landing.html", "label": "Landing page", "post_types": ["page"]})`.
+    pub fn page_template(&mut self, definition: Value) -> &mut Self {
+        self.page_templates.push(definition);
         self
     }
     pub fn taxonomy(&mut self, definition: Value) -> &mut Self {

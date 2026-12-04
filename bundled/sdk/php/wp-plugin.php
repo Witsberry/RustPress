@@ -29,6 +29,7 @@ $GLOBALS['__wprs'] = array(
 	'routes'      => array(),
 	'post_types'  => array(),
 	'post_statuses' => array(),
+	'page_templates' => array(),
 	'taxonomies'  => array(),
 	'admin_pages' => array(),
 	'public_pages' => array(),
@@ -493,6 +494,11 @@ function register_post_type( $name, $args = array() ) {
 		'menu_icon'    => $args['menu_icon'] ?? '',
 	);
 	return (object) array( 'name' => $name );
+}
+
+/* A template in the editor's Template list, from your templates/ folder (pages unless $post_types says otherwise). Extend "rp/canvas.html" for a page without the theme's header and footer. */
+function rp_register_page_template( $file, $label = '', $post_types = array() ) {
+	$GLOBALS['__wprs']['page_templates'][] = array( 'file' => (string) $file, 'label' => (string) $label, 'post_types' => array_values( (array) $post_types ) );
 }
 
 /* A status for your types (never public: like drafts); names <plugin>_… or wc-…, at most 20 characters. */
@@ -3368,6 +3374,7 @@ function __wprs_describe() {
 		'routes'      => $routes,
 		'post_types'  => $s['post_types'],
 		'post_statuses' => $s['post_statuses'] ?? array(),
+		'page_templates' => $s['page_templates'] ?? array(),
 		'taxonomies'  => $s['taxonomies'],
 		'admin_pages' => $pages,
 		'pages'       => array_map( function ( $path ) use ( $s ) { return array( 'path' => $path, 'methods' => $s['public_pages'][ $path ]['methods'], 'csrf' => $s['public_pages'][ $path ]['csrf'] ?? true ); }, array_keys( $s['public_pages'] ) ),

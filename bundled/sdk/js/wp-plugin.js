@@ -44,7 +44,7 @@ const webcrypto = () => globalThis.crypto || require('crypto').webcrypto;
 const randomU8 = (n) => webcrypto().getRandomValues(new Uint8Array(n));
 
 module.exports = function createPlugin() {
-  const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], postStatuses: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, metaBoxes: {}, meta: [], assets: [], blocks: {}, blockTypes: {}, activate: [], deactivate: [] };
+  const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], postStatuses: [], pageTemplates: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, metaBoxes: {}, meta: [], assets: [], blocks: {}, blockTypes: {}, activate: [], deactivate: [] };
   let ctx = {};
   // Set when the core talks to this service over its stdin/stdout (WP_RS_MODE=pipe).
   let pipe = null;
@@ -128,6 +128,7 @@ module.exports = function createPlugin() {
       routes: state.routes.map((r) => ({ namespace: r.namespace, route: r.route, methods: r.methods, csrf: r.csrf !== false })),
       post_types: state.postTypes,
       post_statuses: state.postStatuses,
+      page_templates: state.pageTemplates,
       taxonomies: state.taxonomies,
       admin_pages: Object.values(state.adminPages).map(({ callback, ...p }) => p),
       pages: Object.entries(state.pages).map(([path, p]) => ({ path, methods: p.methods, csrf: p.csrf !== false })),
@@ -352,6 +353,8 @@ module.exports = function createPlugin() {
     registerPostType: (name, args = {}) => state.postTypes.push(Object.assign({ name, label: name[0].toUpperCase() + name.slice(1) + 's', public: true }, args)),
     // A status for your types (never public: like drafts): registerPostStatus('wc-processing', {label: 'Processing', postTypes: ['shop_order']}).
     // Names: <plugin>_… or wc-…, at most 20 characters.
+    // A template in the editor's Template list, from your templates/ folder: registerPageTemplate('landing.html', {label: 'Landing page', postTypes: ['page', 'post']}). Extend "rp/canvas.html" for a page without the theme's header and footer.
+    registerPageTemplate: (file, o = {}) => state.pageTemplates.push({ file, label: o.label || '', post_types: [].concat(o.postTypes || o.post_types || []) }),
     registerPostStatus: (name, o = {}) => state.postStatuses.push({ name, label: o.label || name, post_types: [].concat(o.postTypes || o.post_types || []), show_in_admin_all_list: o.showInAdminAllList !== false && o.show_in_admin_all_list !== false }),
     registerTaxonomy: (name, objectTypes, args = {}) => state.taxonomies.push(Object.assign({ name, label: name, object_types: [].concat(objectTypes) }, args)),
     addMenuPage: menuPage,

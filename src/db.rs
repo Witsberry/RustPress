@@ -1805,10 +1805,10 @@ mod plan_tests {
         for _ in 0..3 {
             assert_eq!(app.db.rows(&q, &[])[0].i64(0), 1);
         }
-        app.db.execute(&format!("ALTER TABLE {t} ADD COLUMN b VARCHAR(10) NOT NULL DEFAULT 'x'"), &[]);
+        let _ = app.db.execute(&format!("ALTER TABLE {t} ADD COLUMN b VARCHAR(10) NOT NULL DEFAULT 'x'"), &[]);
         let rows = app.db.rows(&q, &[]);
         assert_eq!((rows[0].i64(0), rows[0].str(1)), (1, "x".to_string()));
-        app.db.execute(&format!("DROP TABLE {t}"), &[]);
+        let _ = app.db.execute(&format!("DROP TABLE {t}"), &[]);
         let idx = app.db.rows("SELECT indexdef FROM pg_indexes WHERE tablename=$1", &[Val::Text(app.db.t("comments"))]);
         assert!(idx.iter().any(|r| r.str(0).contains("(comment_date_gmt, comment_id)")), "{:?}", idx.iter().map(|r| r.str(0)).collect::<Vec<_>>());
     }

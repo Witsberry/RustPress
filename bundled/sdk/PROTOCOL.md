@@ -237,6 +237,23 @@ for types and taxonomies they registered; partials live in their own folder and 
 one. Add data with the `template_context` filter (the context and the template name), and switch to
 another of your templates with `template_include`.
 
+Templates the owner picks per post (a page builder's canvas or full-width layout, a landing page):
+`"page_templates": [{"file": "landing.html", "label": "Landing page", "post_types": ["page", "post"]}]`
+(SDKs: `rp.registerPageTemplate(file, {label, postTypes})`, `rp_register_page_template( $file, $label, $post_types )`,
+`register_page_template(file, label=, post_types=)`, `.page_template(json!(…))`). `file` is a name inside
+your `templates/` folder; no `post_types`: pages. The editor's Template list offers them (non-hierarchical
+types get a Template box), and `_wp_page_template` stores `plugins/<slug>/templates/<file>`. Only declared
+templates of active plugins for that type are used; any other stored value falls back to the theme.
+
+The core's blank canvas, `rp/canvas.html`, is offered for every type with a Template list: the theme's
+styles and `wp_head`/`wp_footer`, no header, footer or sidebar. Extend it for a page you draw whole:
+`{% extends "rp/canvas.html" %}{% block main %}…{% endblock %}` (its default `main` prints the content).
+
+Header and footer builders: filter `rp_template_parts` (`{}`, template name) once per page and return
+`{"header": "<header>…</header>", "footer": "<footer>…</footer>"}` (either may be left out). Themes print
+`parts.header` / `parts.footer` in place of their own (bundled themes and the core layout do:
+`{% if parts.header %}{{ parts.header|safe }}{% else %}…{% endif %}`); `wp_footer` prints either way.
+
 ## Custom fields (meta boxes)
 
 Describe `"meta_boxes": [{"id", "title", "post_types": ["product"], "context": "normal"|"side",

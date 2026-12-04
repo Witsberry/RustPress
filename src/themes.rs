@@ -275,6 +275,9 @@ pub fn template_exists(app: &App, name: &str) -> bool {
     if name.contains("..") || name.starts_with('/') {
         return false;
     }
+    if name == CANVAS || name == "rp/layout.html" {
+        return true;
+    }
     if let Some(rest) = name.strip_prefix("plugins/") {
         let Some((slug, sub)) = rest.split_once("/templates/") else { return false };
         return plugin_template_dirs(app).iter().any(|(s, d)| s == slug && d.join(sub).is_file());
@@ -332,6 +335,61 @@ pub fn layout(app: &App) -> &'static str {
 }
 
 const CORE_LAYOUT: &str = include_str!("../assets/layout.html");
+/// A blank page: the theme's styles and the plugins' head and footer output, no header, footer
+/// or sidebar (page builders draw the whole page). Plugin templates may extend it.
+const CORE_CANVAS: &str = include_str!("../assets/canvas.html");
+/// `_wp_page_template` value of the core's blank canvas.
+pub const CANVAS: &str = "rp/canvas.html";
+
+/// The Template choices for a post type: (stored value, label). The theme's `template-*.html`
+/// (pages), the plugins' declared templates, and the core's blank canvas.
+pub fn page_templates(app: &App, post_type: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if post_type == "page" {
+        let mut names = Vec::new();
+        for d in dirs(app) {
+            if let Ok(rd) = std::fs::read_dir(d.join("templates")) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if name.starts_with("template-") && name.ends_with(".html") && !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        names.sort();
+        out.extend(names.into_iter().map(|n| (n.clone(), n)));
+    }
+    let scoped = plugin_template_dirs(app);
+    for t in app.registry.read().page_templates.iter() {
+        if t.applies_to(post_type) && scoped.iter().any(|(s, d)| *s == t.source && d.join(&t.file).is_file()) {
+            out.push((t.value(), t.label.clone()));
+        }
+    }
+    out.push((CANVAS.to_string(), "Blank canvas (no header or footer)".to_string()));
+    out
+}
+
+/// Are there templates beyond the core canvas for this type (shows the Template box on
+/// non-hierarchical types)?
+pub fn offers_templates(app: &App, post_type: &str) -> bool {
+    app.registry.read().page_templates.iter().any(|t| t.applies_to(post_type))
+}
+
+/// The template a post's `_wp_page_template` names, when it is the core canvas or a plugin's
+/// declared template for this type (theme templates go through the template hierarchy).
+/// Anything else (a path, another plugin's file, a template for another type) is ignored: the
+/// value is editable by anyone who can edit the post.
+pub fn chosen_template(app: &App, post_type: &str, value: &str) -> Option<String> {
+    if value == CANVAS {
+        return Some(CANVAS.to_string());
+    }
+    if !value.starts_with("plugins/") {
+        return None;
+    }
+    let ok = app.registry.read().page_templates.iter().any(|t| t.applies_to(post_type) && t.value() == value);
+    (ok && template_exists(app, value)).then(|| value.to_string())
+}
 
 /// The URL of a file in the active theme (get_stylesheet_directory_uri / get_template_directory_uri).
 pub fn asset_url(app: &App, file: &str) -> String {
@@ -535,6 +593,9 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
         }
         if rel_s == "rp/layout.html" && !dirs.iter().any(|d| d.join(&rel).exists()) {
             return Ok(Some(CORE_LAYOUT.to_string()));
+        }
+        if rel_s == CANVAS && !dirs.iter().any(|d| d.join(&rel).exists()) {
+            return Ok(Some(CORE_CANVAS.to_string()));
         }
         // A plugin's templates: only files inside its own templates/ folder.
         if let Some(rest) = rel_s.strip_prefix("plugins/") {

@@ -22,7 +22,7 @@ import http.client as _httpclient  # private name: the SDK has its own http() fu
 import urllib.parse
 import urllib.request
 
-_state = {"filters": [], "shortcodes": {}, "routes": [], "post_types": [], "post_statuses": [], "taxonomies": [], "blocks": {}, "block_types": {}}
+_state = {"filters": [], "shortcodes": {}, "routes": [], "post_types": [], "post_statuses": [], "page_templates": [], "taxonomies": [], "blocks": {}, "block_types": {}}
 class _Context(dict):
     """The current request's context (query, site, api), kept per thread: when the plugin runs as
     a service several requests may be in flight, each on its own thread."""
@@ -125,6 +125,11 @@ def rest_route(namespace, route, methods=("GET",), csrf=True):
 
 def register_post_type(name, **args):
     _state["post_types"].append(dict({"name": name, "label": name.title() + "s"}, **args))
+
+
+def register_page_template(file, label="", post_types=()):
+    """A template in the editor's Template list, from your templates/ folder (pages unless post_types says otherwise)."""
+    _state["page_templates"].append({"file": file, "label": label, "post_types": list(post_types)})
 
 
 def register_post_status(name, label="", post_types=(), show_in_admin_all_list=True):
@@ -765,7 +770,7 @@ def _describe():
             "ai_tools": [dict({k: v for k, v in t.items() if k != "cb"}, name=n) for n, t in _state.get("ai_tools", {}).items()],
             "csrf_except_ajax": _state.get("csrf_except_ajax", []),
             "routes": [{"namespace": r["namespace"], "route": r["route"], "methods": r["methods"], "csrf": r.get("csrf", True)} for r in _state["routes"]],
-            "post_types": _state["post_types"], "post_statuses": _state["post_statuses"], "taxonomies": _state["taxonomies"],
+            "post_types": _state["post_types"], "post_statuses": _state["post_statuses"], "page_templates": _state["page_templates"], "taxonomies": _state["taxonomies"],
             "meta_boxes": _state.get("meta_boxes", []), "meta": _state.get("meta", []), "assets": _state.get("assets", [])}
 
 

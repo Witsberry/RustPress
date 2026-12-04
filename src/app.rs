@@ -185,10 +185,40 @@ pub struct PostStatus {
     pub source: String,
 }
 
+/// A template a plugin offers in the editor's Template list (a page builder's full-width or
+/// canvas layout, a landing page): `templates/<file>` in the plugin's folder.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PageTemplate {
+    /// File name inside the plugin's `templates/` folder (`landing.html`).
+    pub file: String,
+    #[serde(default)]
+    pub label: String,
+    /// The post types it is offered for; empty: pages.
+    #[serde(default)]
+    pub post_types: Vec<String>,
+    #[serde(default)]
+    pub source: String,
+}
+
+impl PageTemplate {
+    /// What `_wp_page_template` stores for it.
+    pub fn value(&self) -> String {
+        format!("plugins/{}/templates/{}", self.source, self.file)
+    }
+    pub fn applies_to(&self, post_type: &str) -> bool {
+        if self.post_types.is_empty() {
+            post_type == "page"
+        } else {
+            self.post_types.iter().any(|t| t == post_type)
+        }
+    }
+}
+
 /// Registered post types, taxonomies, shortcodes, dynamic blocks, admin pages, routes and public addresses.
 #[derive(Default)]
 pub struct Registry {
     pub post_statuses: Vec<PostStatus>,
+    pub page_templates: Vec<PageTemplate>,
     pub pages: Vec<PluginPage>,
     pub ai_tools: Vec<PluginAiTool>,
     pub meta_boxes: Vec<crate::fields::MetaBox>,
@@ -250,6 +280,7 @@ impl Registry {
     }
     pub fn remove_source(&mut self, source: &str) {
         self.post_statuses.retain(|p| p.source != source);
+        self.page_templates.retain(|p| p.source != source);
         self.post_types.retain(|p| p.source != source);
         self.taxonomies.retain(|t| t.source != source);
         self.shortcodes.retain(|_, c| !matches!(c, Callback::Plugin(s) if s == source));

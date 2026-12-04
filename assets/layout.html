@@ -19,17 +19,17 @@
 {{ wp_body_open|safe }}
 <a class="rp-skip" href="#main">Skip to content</a>
 <div class="rp-layout">
-<header class="rp-header">
+{% block header %}{% if parts.header %}{{ parts.header|safe }}{% else %}<header class="rp-header">
   <a href="{{ site.home }}" rel="home">{% if site.logo %}<img src="{{ site.logo.url }}" alt="{{ site.name }}" width="{{ site.logo.width }}" height="{{ site.logo.height }}" style="max-height:48px;width:auto">{% else %}<strong>{{ site.name }}</strong>{% endif %}</a>
   {% if nav %}<nav aria-label="Main"><ul>{% for item in nav %}<li><a href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}>{{ item.title }}</a></li>{% endfor %}</ul></nav>{% endif %}
-</header>
+</header>{% endif %}{% endblock %}
 <main id="main">
 {% block main %}{% endblock %}
 </main>
-<footer class="rp-footer">
+{% block footer %}{% if parts.footer %}{{ parts.footer|safe }}{% else %}<footer class="rp-footer">
   <p>&copy; {{ year }} {{ site.name }}</p>
-  {{ wp_footer|safe }}
-</footer>
+</footer>{% endif %}{% endblock %}
+{{ wp_footer|safe }}
 </div>
 </body>
 </html>

@@ -266,6 +266,9 @@ pub struct Describe {
     /// Post statuses for the plugin's types (orders: `wc-processing`).
     #[serde(default)]
     pub post_statuses: Vec<crate::app::PostStatus>,
+    /// Templates offered in the editor's Template list (`{file, label, post_types}`).
+    #[serde(default)]
+    pub page_templates: Vec<crate::app::PageTemplate>,
     #[serde(default)]
     pub admin_pages: Vec<AdminPageDecl>,
     /// Public addresses at the site root, e.g. {"path": "/sitemap.xml", "methods": ["GET"]}.
@@ -1244,6 +1247,25 @@ fn register(app: &App, slug: &str, d: Describe) {
                 reg.post_statuses.push(st);
             }
         }
+    }
+    for mut t in d.page_templates.into_iter().take(50) {
+        let ok = t.file.len() <= 80
+            && t.file.ends_with(".html")
+            && t.file.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
+            && !t.file.starts_with('.')
+            && !t.file.contains("..");
+        if !ok {
+            crate::logs::warning(&format!("plugin:{slug}"), &format!("page template “{}” ignored: use a file name like landing.html inside templates/", t.file));
+            continue;
+        }
+        t.source = slug.into();
+        t.label = crate::util::strip_tags(&t.label).chars().take(60).collect();
+        if t.label.is_empty() {
+            t.label = t.file.trim_end_matches(".html").replace(['-', '_'], " ");
+        }
+        t.post_types.truncate(50);
+        reg.page_templates.retain(|x| x.value() != t.value());
+        reg.page_templates.push(t);
     }
     for mut p in d.admin_pages {
         // Settings sections: every field is an option this plugin may write.

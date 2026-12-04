@@ -683,14 +683,14 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
             ..Default::default()
         });
         let parents: String = all.iter().map(|x| format!("<option value=\"{}\"{}>{}</option>", x.id, if x.id == p.parent { " selected" } else { "" }, esc_html(&x.title))).collect();
-        let current_tpl = app.post_meta(id, "_wp_page_template");
-        let templates = theme_templates(app);
-        let tpl_opts: String = templates.iter().map(|t| format!("<option value=\"{t}\"{}>{t}</option>", if *t == current_tpl { " selected" } else { "" })).collect();
         side.push_str(&format!(
-            "<div class=\"postbox\"><h2 class=\"hndle\">{} Attributes</h2><div class=\"inside\"><label for=\"parent_id\">Parent</label><select name=\"parent_id\" id=\"parent_id\"><option value=\"0\">(no parent)</option>{parents}</select><label for=\"page_template\">Template</label><select name=\"page_template\" id=\"page_template\"><option value=\"default\">Default template</option>{tpl_opts}</select><label for=\"menu_order\">Order</label><input type=\"number\" name=\"menu_order\" id=\"menu_order\" value=\"{}\" class=\"small-text\"></div></div>",
+            "<div class=\"postbox\"><h2 class=\"hndle\">{} Attributes</h2><div class=\"inside\"><label for=\"parent_id\">Parent</label><select name=\"parent_id\" id=\"parent_id\"><option value=\"0\">(no parent)</option>{parents}</select>{}<label for=\"menu_order\">Order</label><input type=\"number\" name=\"menu_order\" id=\"menu_order\" value=\"{}\" class=\"small-text\"></div></div>",
             esc_html(&pt.singular),
+            template_select(app, &pt.name, id),
             p.menu_order
         ));
+    } else if crate::themes::offers_templates(app, &pt.name) {
+        side.push_str(&format!("<div class=\"postbox\"><h2 class=\"hndle\">Template</h2><div class=\"inside\">{}</div></div>", template_select(app, &pt.name, id)));
     }
     if s.can(if is_page { "edit_others_pages" } else { "edit_others_posts" }) {
         let (users, _) = app.users(None, None, -1, 0);
@@ -895,19 +895,9 @@ fn sel(a: &str, b: &str) -> &'static str {
     }
 }
 
-/// Page templates the active theme offers (templates/page-*.html that aren't slug-specific).
-fn theme_templates(app: &crate::app::App) -> Vec<String> {
-    let mut out = Vec::new();
-    for d in crate::themes::dirs(app) {
-        if let Ok(rd) = std::fs::read_dir(d.join("templates")) {
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().to_string();
-                if name.starts_with("template-") && name.ends_with(".html") && !out.contains(&name) {
-                    out.push(name);
-                }
-            }
-        }
-    }
-    out.sort();
-    out
+/// The Template choice: theme, plugin and core templates for this type (`_wp_page_template`).
+fn template_select(app: &crate::app::App, post_type: &str, id: i64) -> String {
+    let current = if id > 0 { app.post_meta(id, "_wp_page_template") } else { String::new() };
+    let opts: String = crate::themes::page_templates(app, post_type).iter().map(|(v, l)| format!("<option value=\"{}\"{}>{}</option>", esc_attr(v), sel(v, &current), esc_html(l))).collect();
+    format!("<label for=\"page_template\">Template</label><select name=\"page_template\" id=\"page_template\"><option value=\"default\">Default template</option>{opts}</select>")
 }

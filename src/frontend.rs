@@ -817,6 +817,7 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     let mut current_url = app.home_url(&req.path);
     let mut edit: Option<(i64, String)> = None;
     let mut show_sidebar = true;
+    let mut forced: Option<String> = None;
 
     match &r.view {
         View::FrontPage(p) | View::Single(p) => {
@@ -829,11 +830,13 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
                 candidates.push("front-page".into());
                 body_class.push("home".into());
             }
+            let tpl = app.post_meta(p.id, "_wp_page_template");
+            // The core canvas or a plugin's declared template for this type: used as is.
+            forced = crate::themes::chosen_template(app, &p.post_type, &tpl);
             if p.post_type == "page" {
                 is["page"] = json!(true);
-                let tpl = app.post_meta(p.id, "_wp_page_template");
-                // A template name, never a path (the meta is editable by anyone who can edit the page).
-                if !tpl.is_empty() && tpl != "default" && !tpl.contains("..") && !tpl.starts_with('/') && !tpl.contains(['\\', '\0', ':']) {
+                // A theme template name, never a path (the meta is editable by anyone who can edit the page).
+                if forced.is_none() && !tpl.is_empty() && tpl != "default" && !tpl.contains("..") && !tpl.starts_with('/') && !tpl.contains(['\\', '\0', ':']) {
                     candidates.push(tpl.trim_end_matches(".html").to_string());
                 }
                 candidates.extend([format!("page-{}", p.name), format!("page-{}", p.id), "page".into()]);
@@ -1009,7 +1012,10 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     c.insert("site".into(), json!({"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "lang": crate::i18n::lang_attr(&locale), "dir": crate::i18n::dir(&locale), "locale": locale, "rtl": crate::i18n::is_rtl(&locale), "logo": crate::siteicon::logo(app), "icon": crate::siteicon::url(app, 512)}));
     // What plugins see as `context.query` while this page renders (SEO, analytics…).
     let post = c.get("post").cloned().unwrap_or(Value::Null);
-    let template = crate::themes::locate(app, &candidates).ok_or("The active theme has no index template.")?;
+    let template = match forced {
+        Some(t) => t,
+        None => crate::themes::locate(app, &candidates).ok_or("The active theme has no index template.")?,
+    };
     set_query(json!({
         "url": current_url,
         "is": is.clone(),
@@ -1126,6 +1132,12 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     c.insert("wp_head".into(), json!(head));
     c.insert("wp_body_open".into(), json!(hooks::do_action(app, "wp_body_open", &[])));
     c.insert("wp_footer".into(), json!(hooks::do_action(app, "wp_footer", &[])));
+    // A header or footer builder's markup: themes print `parts.header` / `parts.footer` in place
+    // of their own (one call for both; nothing when no plugin hooks it).
+    let parts = if app.hooks.has("rp_template_parts") { hooks::apply_filters(app, "rp_template_parts", json!({}), &[json!(template)]) } else { json!({}) };
+    let parts: serde_json::Map<String, Value> =
+        ["header", "footer"].iter().filter_map(|k| parts.get(*k).and_then(|v| v.as_str()).filter(|v| !v.trim().is_empty()).map(|v| (k.to_string(), json!(v)))).collect();
+    c.insert("parts".into(), Value::Object(parts));
     let ctx_value = hooks::apply_filters(app, "template_context", Value::Object(c), &[json!(template)]);
     let html = crate::themes::render(app, &template, &ctx_value)?;
     Ok((status, html))
@@ -1355,6 +1367,67 @@ mod tests {
         assert_eq!((month("2019-07"), month("2018-01")), (None, Some(1)), "a new date moves it");
         // The sidebar and the Archives block use the same list.
         assert!(text_of(&get(&app, "/", "")).contains("March 2021"));
+    }
+
+    /// Page builders: the core's blank canvas and a plugin's declared template are chosen per
+    /// post; anything else in `_wp_page_template` is ignored; a header/footer plugin replaces the
+    /// theme's header and footer through `rp_template_parts`, and wp_footer still prints.
+    #[test]
+    fn canvas_plugin_templates_and_template_parts() {
+        let app = crate::testsite::site("fe-builder");
+        crate::app::set_current_user(0);
+        let dir = app.cfg.content_path().join("plugins/zz-pb/templates");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("landing.html"), "{% extends \"rp/canvas.html\" %}{% block main %}<div class=\"zz-landing\">{{ post.content|safe }}</div>{% endblock %}").unwrap();
+        std::fs::write(dir.join("secret.html"), "SECRET-TEMPLATE").unwrap();
+        app.update_option("active_plugins", r#"["zz-pb"]"#);
+        app.registry.write().page_templates.push(crate::app::PageTemplate {
+            file: "landing.html".into(),
+            label: "Landing".into(),
+            post_types: vec!["page".into(), "post".into()],
+            source: "zz-pb".into(),
+        });
+        app.hooks.add_native("wp_footer", 10, "t", |_, _| Value::String("<!--zz-footer-hook-->".into()));
+        let mk = |ty: &str, tpl: &str| {
+            let id = app
+                .save_post(PostInput { post_type: Some(ty.into()), title: Some("Builder".into()), content: Some("<p>Built body</p>".into()), status: Some("publish".into()), ..Default::default() })
+                .unwrap();
+            if !tpl.is_empty() {
+                app.set_post_meta(id, "_wp_page_template", tpl);
+            }
+            text_of(&get(&app, &format!("/?p={id}&post_type={ty}"), ""))
+        };
+        let normal = mk("page", "");
+        assert!(normal.contains("site-header") && normal.contains("Built body") && normal.contains("zz-footer-hook"));
+        let canvas = mk("page", "rp/canvas.html");
+        assert!(canvas.contains("Built body") && canvas.contains("rp-canvas") && canvas.contains("zz-footer-hook"), "{canvas}");
+        assert!(!canvas.contains("site-header") && !canvas.contains("site-footer"));
+        for ty in ["page", "post"] {
+            let landing = mk(ty, "plugins/zz-pb/templates/landing.html");
+            assert!(landing.contains("<div class=\"zz-landing\"><p>Built body</p>") && !landing.contains("site-header"), "{ty}: {landing}");
+        }
+        // Undeclared files, other paths, and declared templates for other types are ignored.
+        for bad in ["plugins/zz-pb/templates/secret.html", "plugins/zz-pb/templates/../templates/landing.html", "rp/layout.html", "/etc/passwd"] {
+            let html = mk("page", bad);
+            assert!(!html.contains("SECRET-TEMPLATE") && html.contains("site-header"), "{bad}");
+        }
+        app.registry.write().page_templates[0].post_types = vec!["page".into()];
+        assert!(mk("post", "plugins/zz-pb/templates/landing.html").contains("site-header"));
+        // The editor offers the declared template and the canvas.
+        let choices = crate::themes::page_templates(&app, "page");
+        assert!(choices.iter().any(|(v, l)| v == "plugins/zz-pb/templates/landing.html" && l == "Landing"));
+        assert!(choices.iter().any(|(v, _)| v == "rp/canvas.html"));
+        assert!(!crate::themes::page_templates(&app, "post").iter().any(|(v, _)| v.starts_with("plugins/")));
+        // A header and footer builder.
+        app.hooks.add_native(
+            "rp_template_parts",
+            10,
+            "t",
+            |_, _| serde_json::json!({"header": "<header class=\"zz-hdr\">H</header>", "footer": "<footer class=\"zz-ftr\">F</footer>", "sidebar": "<x>"}),
+        );
+        let built = mk("page", "");
+        assert!(built.contains("zz-hdr") && built.contains("zz-ftr") && built.contains("Built body") && built.contains("zz-footer-hook"));
+        assert!(!built.contains("class=\"site-header") && !built.contains("class=\"site-footer"));
     }
 
     fn text_of(r: &Resp) -> String {
