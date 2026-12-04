@@ -6,7 +6,7 @@ description: REST APIs for apps: app sign-in, routes, ownership, errors, rate li
 Security rules (permissions, validation, nonces): secure-plugins. Storage, caching, transactions: data-access. This adds what apps need.
 
 ## Sign-in: built in, never your own
-- `POST /rp-json/rp/v1/token` `{username, password}` (email works; plus any field a second-factor plugin asks for, e.g. `code`) → `access_token` (1 h), `refresh_token` (60 days, new one on every use), `user`.
+- `POST /rp-json/rp/v1/token` `{username, password}` (email works; plus any field a second-factor plugin asks for, e.g. `code`) returns `access_token` (1 h), `refresh_token` (60 days, new one on every use), `user`.
 - Calls: `Authorization: Bearer <access_token>`; runs as that user (`currentUserCan`, `get_current_user_id`), no nonce. 401 `rest_token_expired`: `POST /token/refresh` `{refresh_token}`, keep the new pair. Sign out: `POST /token/revoke`. Devices: `GET /token/sessions`, `DELETE /token/sessions/<id>`.
 - A second factor or sign-in policy: the `authenticate` filter (same as the login form); a refusal comes back as 401 `rest_authenticate_refused` with the plugin's message.
 - Never a login route, password check, token table or JWT library in a plugin. Server-to-server: application passwords.

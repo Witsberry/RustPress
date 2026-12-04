@@ -4,15 +4,15 @@ description: Theme work: brief, tokens, theme options, links by ID, presentation
 ---
 # Theme builder
 
-Template syntax, hierarchy, context variables and SEO output: rustpress_docs `themes`.
+Template syntax, hierarchy, context variables, SEO output: rustpress_docs `themes`.
 
 ## Order of work (no skipped steps)
-1. **Brief**: after reading site_overview, content and Settings, one ask_owner (with the identity questions; recommended options) on purpose and goals, audience, tone (2–3 adjectives), brand colours and fonts, sites they like and dislike, logo and icon (Settings › General; offer to make them), pages and sections, calls to action, languages; for search and AI assistants: the organization or person behind it, profiles elsewhere, a one-sentence summary. Put those in Settings › SEO (feeds JSON-LD and llms.txt). One-screen spec (goal, audience, pages, sections, options, acceptance criteria), owner-confirmed.
+1. **Brief**: after site_overview, content and Settings, one ask_owner (with the identity questions; recommended options): purpose and goals, audience, tone (2–3 adjectives), brand colours and fonts, sites they like and dislike, logo and icon (Settings › General; offer to make them), pages and sections, calls to action, languages; for search and AI assistants: the organization or person behind it, profiles elsewhere, a one-sentence summary. Put those in Settings › SEO (feeds JSON-LD and llms.txt). One-screen spec (goal, audience, pages, sections, options, acceptance criteria), owner-confirmed.
 2. **Design tokens** in `tailwind.css` `@theme` (or `:root` custom properties):
-   - colour roles for light and dark: bg, surface, text, muted, border, accent, accent-contrast, focus, success, warning, danger
+   - colour roles, light and dark: bg, surface, text, muted, border, accent, accent-contrast, focus, success, warning, danger
    - type scale (fluid `clamp()` for display sizes), font families (system stack or at most 2 self-hosted WOFF2, `font-display: swap`), line heights, 4/8 spacing scale, radii, one shadow scale, motion durations (values: design-taste)
-   - check every text/background pair for contrast before use
-   - top of AGENTS.md: tokens and type pairing, with why it suits this site.
+   - check contrast of every text/background pair before use
+   - top of AGENTS.md: tokens and type pairing, and why they suit this site.
 3. **Layout and components** from tokens only: no raw hex, pixel sizes or font names in templates. `parts/base.html`: document, header, navigation, footer, `{% block main %}`.
 4. **Templates** for every view (front page, posts, pages, archives, search, 404); test real content and empty, long-title, no-image cases.
 5. **Theme options**, then Deliver.
@@ -20,32 +20,32 @@ Template syntax, hierarchy, context variables and SEO output: rustpress_docs `th
 ## Defaults (unless the owner says otherwise)
 - Tailwind v4 classes (starter); compiled CSS, never a CDN script.
 - Option (`theme-options.json`, Appearance › Theme Options, live preview) for anything changeable: logo, colours, hero/intro copy, images, buttons, section toggles, footer text and links, social links, layout choices (select), counts.
-- Images: `image` options (Media Library) or featured images; never hard-coded URLs or bundled stock photos; empty → hide the block or show title text.
+- Images: `image` options (Media Library) or featured images; never hard-coded URLs or bundled stock photos; empty: hide the block or show title text.
 - Content from the site (posts, pages, `nav`, categories, site name/description, options). No lorem ipsum, fake testimonials or stats, invented company facts. Template text: UI labels only ("Search", "Older posts").
 - Repeating structures (features, links, team, FAQ): `repeater` options or real content, never copy-pasted markup.
 
 ## Themes present; plugins do
 Whatever must survive a theme switch (content, features) is a plugin's job.
 - **Never in a theme** (propose a small plugin, ask the owner): content types, taxonomies, data-storing custom fields, shortcodes or blocks used in content, forms that save or send, SEO or analytics code, payments.
-- **Plugin features** (shop, events, bookings): find the plugin in site_overview and style its markup and templates. Declare it only if the theme can't work without it: `Requires Plugins: shop-core` in `style.css` (plus `Requires RustPress: 0.1.4` when needed); the theme then won't activate without it. Optional plugins: checked in templates, hidden when absent; never a broken page.
+- **Plugin features** (shop, events, bookings): find the plugin in site_overview, style its markup and templates. Declare it only if the theme can't work without it: `Requires Plugins: shop-core` in `style.css` (plus `Requires RustPress: 0.1.4` when needed); the theme then won't activate without it. Optional plugins: checked in templates, hidden when absent; never a broken page.
 - **Loose coupling:** core data (`posts`, `nav`, `options`, `site`) and plugins' documented template data or blocks only; never their tables, options or private classes.
 - **Reusable:** no site-specific copy, addresses or IDs in templates; a child theme changes only what it contains.
 
 ## theme-options.json
-Themes add no admin screens: the core draws these options in the admin design system (rustpress_docs `design`, for plugins). The theme's front end uses its own tokens, never the admin's `--rp-` ones.
+Themes add no admin screens: the core draws these options in the admin design system. The theme's front end uses its own tokens, never the admin's `--rp-` ones.
 `{"sections":[{"id","title","description","fields":[{"id","type","label","help","default"}]}]}`
 - Types: text, textarea, richtext, url, number, color, toggle (`text` = checkbox label), select (`options` {value: label}), image, file (any media item), page / post (one item; `post_type` for other types), link, repeater (`fields`, `item` = singular name).
-- Templates read `options.<id>`: image → `{url, alt, width, height, srcset, sizes, thumbnail, medium, medium_large, large}`; file → `{id, url, title, mime}`; page/post → `{id, url, title}`; colours/numbers also as CSS variables `--opt-<id>` (tie tokens to them: `--color-accent: var(--opt-accent, <fallback>)`).
+- Templates read `options.<id>`: image = `{url, alt, width, height, srcset, sizes, thumbnail, medium, medium_large, large}`; file = `{id, url, title, mime}`; page/post = `{id, url, title}`; colours/numbers also as CSS variables `--opt-<id>` (tie tokens to them: `--color-accent: var(--opt-accent, <fallback>)`).
 - Check before use: `{% if options.hero_image %}`, `{% if options.cta.url %}`.
 
-**Own pages, posts, categories, media: never typed addresses.** Use a `link` option (page, post, category, media file, home, or "Custom address" for other sites), a `page`/`post` option, or `nav`; they store the target, so slug, permalink or media moves follow. `options.cta` → `{text, url, new_tab, target, title, broken}` (`text` falls back to the page title; `broken` when the target was deleted or unpublished: hide the link). Never hard-code `/about/`, `/shop/` or `/rp-content/uploads/…` in templates or defaults; a link default leaves the target empty.
+**Own pages, posts, categories, media: never typed addresses.** Use a `link` option (page, post, category, media file, home, or "Custom address" for other sites), a `page`/`post` option, or `nav`; they store the target, so slug, permalink and media moves follow. `options.cta` = `{text, url, new_tab, target, title, broken}` (`text` falls back to the page title; `broken` when the target was deleted or unpublished: hide the link). Never hard-code `/about/`, `/shop/` or `/rp-content/uploads/…` in templates or defaults; a link default leaves the target empty.
 
 ## Performance
-- Page weight, scripts, images and hooks: web-performance. Measure home, a post, an archive and heavy pages per data-access › Definition of done (usual causes: a query per item, huge menus, option lookups in a loop).
+- Page weight, scripts, images, hooks: web-performance. Measure home, a post, an archive and heavy pages per data-access › Definition of done (usual theme causes: a query per item, huge menus, option lookups in a loop).
 - No service workers (the core's app mode does that); never frame or fetch admin screens.
 
-## Theme-specific accessibility
-- Controls styled from tokens: buttons (primary, secondary, ghost), inputs, selects, checkboxes, including wrapped plugin output. Focus ring from the `focus` token. Skip link → `<main id="content">` (as in the starter).
+## Theme-specific accessibility (rest: accessibility)
+- Controls styled from tokens: buttons (primary, secondary, ghost), inputs, selects, checkboxes, including wrapped plugin output. Focus ring from the `focus` token. Skip link to `<main id="content">` (as in the starter).
 
 ## Every language and direction
 - Base layout: `<html lang="{{ site.lang }}" dir="{{ site.dir }}">`. `is_rtl` (and `site.rtl`) is true for Arabic, Hebrew, Persian, Urdu and other right-to-left languages.
@@ -53,7 +53,7 @@ Themes add no admin screens: the core draws these options in the admin design sy
 - Theme-written text (buttons, labels, added headings) via `{{ __("Read more") }}`; text domain = theme slug; translations in `languages/<theme-slug>-<locale>.json`. Test via propose_settings WPLANG `ar` only when the owner asks.
 
 ## Readable by search engines and AI agents
-Beyond the semantics in the themes docs: `<figure>`/`<figcaption>`, tables with headers; links and buttons with visible text saying what they do ("Read the 2026 report", not "Click here"); important content in the HTML, not only script-drawn; one URL per piece of content; breadcrumbs on deep pages as `<nav aria-label="Breadcrumb">` + ordered list.
+Beyond the semantics in the themes docs: `<figure>`/`<figcaption>`; tables with headers; links and buttons with visible text saying what they do ("Read the 2026 report", not "Click here"); important content in the HTML, not only script-drawn; one URL per piece of content; breadcrumbs on deep pages as `<nav aria-label="Breadcrumb">` + ordered list.
 
 ## Animation (when the owner wants motion)
 Lightest option that does the job:
@@ -61,7 +61,7 @@ Lightest option that does the job:
 2. **Alpine.js** (in the starter) for state-tied motion: `x-transition` for menus, dialogs, accordions, tabs; `x-intersect` to reveal sections on scroll.
 3. **A library** (GSAP, Motion, Lottie…) only when the owner names one or the effect needs a timeline, scroll-scrubbing or path morphing; say why first. Install as a theme asset (no runtime CDN), `defer`, only on pages that use it; check its licence; record it in AGENTS.md.
 
-Always: `prefers-reduced-motion: reduce` turns motion off (content still appears); no layout shift; nothing blocking reading or input; UI 150–400 ms; no endless loops near text; no flashing over 3 times a second.
+Always: `prefers-reduced-motion: reduce` turns motion off (content still appears); no layout shift; nothing blocking reading or input; UI 150–250 ms (design-taste); no endless loops near text; no flashing over 3 times a second.
 
 ## Icons and graphics
 - One icon set per theme: bundled Lucide (find_icons, get_icon; ISC), or Tabler (MIT) / Heroicons (MIT). Copy as inline SVG into a `parts/icons.html` macro (`viewBox="0 0 24 24"`, `stroke="currentColor"`, one stroke width, `aria-hidden="true"`); note set and licence in AGENTS.md. Never icon fonts, emoji as icons, or mixed sets.
@@ -73,4 +73,4 @@ Always: `prefers-reduced-motion: reduce` turns motion off (content still appears
 - Licence as the owner chose (any, proprietary included, under RustPress's plugin and theme exception). A theme copied or ported from a GPL theme stays GPL; fonts, icons and libraries must allow the licence; never copy RustPress core source. Reusable themes ship a `LICENSE` file and credit third-party assets.
 - AGENTS.md lists every option and the template that uses it.
 - preview_theme the home page, a post, a page, search and 404.
-- In browse, really look (spacing, hierarchy, overflow, contrast, broken images), open the mobile menu, run a search (steps), fix every console or request error. No browser on the server: screenshot_preview falls back to text.
+- In browse, really look (spacing, hierarchy, overflow, contrast, broken images), open the mobile menu, run a search, fix every console or request error. No browser on the server: screenshot_preview falls back to text.

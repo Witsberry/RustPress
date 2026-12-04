@@ -12,7 +12,7 @@ description: Plugin AI tools: registering, naming, risk; what to do when a call 
 
 ## Adding one
 - JS `rp.registerAiTool('save_products', {description, inputSchema, risk: 'ask', ability: 'content'}, cb)`; PHP `rp_register_ai_tool('save_products', [...], $cb)`.
-- Agents see `<plugin_slug>__<tool>`, dashes → underscores (`rp_shop__save_products` for `rp-shop`; exact names in my_access). Don't repeat the slug (`rpshop__rpshop_save_products`).
+- Agents see `<plugin_slug>__<tool>`, dashes become underscores (`rp_shop__save_products` for `rp-shop`; exact names in my_access). Don't repeat the slug (`rpshop__rpshop_save_products`).
 - risk: `read` (looks only) and `draft` (drafts or plugin data visitors don't see) run at once; `ask` (default, right for anything visitors see) becomes a proposal, run after the owner approves (AI › Changes or chat).
 - ability: `content` for content and data, `site` for read-only reports, `code`/`deploy` almost never.
 - Tight `inputSchema` (required, enums, max lengths), re-validated in the callback; return a short summary (ids created, skipped), not records.

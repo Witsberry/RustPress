@@ -2,7 +2,7 @@
 name: wordpress-migration
 description: Moving a WordPress site or studying its themes and plugins: inventory, native rebuild, finish.
 ---
-# WordPress → RustPress
+# WordPress to RustPress
 
 Goal: the site looks and works as before, rebuilt natively and lighter. Never a line-by-line port.
 

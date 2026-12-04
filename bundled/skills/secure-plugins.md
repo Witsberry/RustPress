@@ -3,7 +3,7 @@ name: secure-plugins
 description: Writing or reviewing plugin and theme code: OWASP Top 10, escaping, input, CSRF, REST, permissions, files.
 ---
 # Secure plugins
-Writing rules. Auditing finished code for exploitable weaknesses: the security-audit skill.
+Writing rules. Auditing finished code for exploitable weaknesses: security-audit.
 
 ## Permissions and runtime
 - `Permissions:` header or `"permissions"` in plugin.json: `site` or `users` only for a concrete need, explained in AGENTS.md.
@@ -23,20 +23,20 @@ Writing rules. Auditing finished code for exploitable weaknesses: the security-a
 ## CSRF and capabilities
 - The core returns 419 for cross-site POST/PUT/PATCH/DELETE with the visitor's cookies to your addresses, admin-ajax actions and REST routes; own forms and `fetch` pass. Still a nonce on every form and action (`wp_nonce_field` + `check_admin_referer`, `check_ajax_referer`, `rp.createNonce` / `rp.verifyNonce`, `create_nonce` / `verify_nonce`); nothing changes on GET.
 - Opt out only for another site posting through the visitor's browser (payment return): `rp_register_page( $path, $cb, array( 'POST' ), array( 'csrf' => false ) )`, `registerPage(path, cb, ['POST'], {csrf: false})`, `'csrf' => false` on a REST route, `rp_csrf_except_ajax( $action )`; then verify the gateway's signature. Server-to-server webhooks need no exception.
-- Webhooks: HMAC of raw body (`rp.hmac`, `hash_hmac`), compare `rp.safeEqual` / `hash_equals`, never `==`; reject stale timestamps; idempotent.
+- Webhooks: HMAC of the raw body (`rp.hmac`, `hash_hmac`), compare with `rp.safeEqual` / `hash_equals`, never `==`; reject stale timestamps; idempotent.
 - `loginUser` / `wp_set_auth_cookie`: only the account this checkout created; never an id from input.
-- Apps used by people: core app sign-in (api-builder); servers: application passwords; site browsers: login cookie + REST nonce. Never a password or token in a URL.
+- Sign-in for apps used by people: core app sign-in (api-builder); servers: application passwords; site browsers: login cookie + REST nonce. Never a password or token in a URL.
 - Capability (`manage_options` for settings) checked inside the handler, not only the menu.
 
 ## REST
-- Every route has a deliberate `permission_callback` (JS `registerRestRoute` too); public read-only routes say so, return only public data.
+- Every route has a deliberate `permission_callback` (JS `registerRestRoute` too); public read-only routes say so and return only public data.
 - Validate every argument; errors with a status (`rp.response(data, 400)` in JS, `WP_Error` in PHP).
 
 ## Secrets, network, files
 - API keys in options, masked in the UI, never echoed.
-- No network calls on page load; when needed: HTTPS, timeout ≤ 5 s, cached, owner's consent (ask_owner) first.
+- No network calls on page load. When needed: HTTPS, timeout ≤ 5 s, cached, owner's consent (ask_owner) first.
 - Files only in the plugin folder or uploads; validate extension and size; distrust client file names; strip `..` and separators from input in paths.
-- Files not every visitor may have (invoices, paid downloads, exports, customer documents): private files (`rp_file_put`, `rp.files.put`), never the public media library. Serve `{file: …}` after checking the visitor may (signed in, owns the order, not expired), chosen from your records, not a request path.
+- Files not every visitor may have (invoices, paid downloads, exports, customer documents): private files (`rp_file_put`, `rp.files.put`), never the public media library. Serve `{file: …}` after checking the visitor may (signed in, owns the order, not expired), path chosen from your records, never from the request.
 
 ## OWASP Top 10 (every item; any hit blocks)
 - **RCE first:** no `eval`, `new Function`, string `assert`, `create_function`, `preg_replace` /e; no function names or include paths from input (`call_user_func($_GET…)`); no shell (`exec`, `system`, backticks, `child_process`, `subprocess`, `os.system`); no `unserialize`/`pickle` of input; no files with executable extensions (.php, .phtml, .phar, .js run by Node, .py) written from input; no templates from input.
@@ -52,4 +52,4 @@ Writing rules. Auditing finished code for exploitable weaknesses: the security-a
 - **A10 SSRF:** never fetch addresses from input; allow-list https and hosts, block private/loopback addresses, timeouts and size limits.
 
 ## Review
-check_project misses some patterns: after it, review with the security-audit skill (its attack files say what to look for and how to prove it).
+check_project misses some patterns: after it, review with security-audit (its attack files say what to look for and how to prove it).
