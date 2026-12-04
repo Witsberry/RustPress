@@ -152,14 +152,14 @@ const SQLITE_CONNS: usize = 16;
 enum Backend {
     Sqlite { path: PathBuf, read_only: bool, pool: Mutex<SqlitePool>, freed: parking_lot::Condvar },
     Mysql(mysql::Pool),
-    Postgres { url: String, tls: tokio_postgres_rustls::MakeRustlsConnect, pool: Mutex<Vec<postgres::Client>> },
+    Postgres { url: String, tls: tokio_postgres_rustls::MakeRustlsConnect, pool: Mutex<Vec<PgConn>> },
 }
 
 /// The connection a transaction runs on: every statement on this thread uses it until commit.
 enum Pin {
     Sqlite(rusqlite::Connection),
     Mysql(mysql::PooledConn),
-    Pg(postgres::Client),
+    Pg(PgConn),
 }
 
 thread_local! {
@@ -248,6 +248,62 @@ pub struct Db {
 
 static MYSQL_INDEXES: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, bool>>> = std::sync::LazyLock::new(Default::default);
 static SEARCH_INDEX: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, bool>>> = std::sync::LazyLock::new(Default::default);
+
+/// A PostgreSQL connection with its prepared statements: `query(&str)` prepares the statement in
+/// a round trip of its own before running it, so a statement used again is kept (per connection,
+/// at most 256) and only run.
+pub struct PgConn {
+    client: postgres::Client,
+    statements: std::collections::HashMap<String, postgres::Statement>,
+}
+
+impl From<postgres::Client> for PgConn {
+    fn from(client: postgres::Client) -> Self {
+        PgConn { client, statements: std::collections::HashMap::new() }
+    }
+}
+
+impl std::ops::Deref for PgConn {
+    type Target = postgres::Client;
+    fn deref(&self) -> &postgres::Client {
+        &self.client
+    }
+}
+
+impl std::ops::DerefMut for PgConn {
+    fn deref_mut(&mut self) -> &mut postgres::Client {
+        &mut self.client
+    }
+}
+
+impl PgConn {
+    /// Run `f` with `sql` prepared (kept for next time). A table changed since it was prepared
+    /// ("cached plan must not change result type"): every kept statement goes, and it runs once
+    /// more freshly prepared.
+    fn cached<T>(&mut self, sql: &str, f: impl Fn(&mut postgres::Client, &postgres::Statement) -> Result<T, postgres::Error>) -> Result<T, postgres::Error> {
+        let st = self.prepared(sql)?;
+        match f(&mut self.client, &st) {
+            Err(e) if e.code() == Some(&postgres::error::SqlState::FEATURE_NOT_SUPPORTED) && !self.client.is_closed() => {
+                self.statements.clear();
+                let st = self.prepared(sql)?;
+                f(&mut self.client, &st)
+            }
+            r => r,
+        }
+    }
+
+    fn prepared(&mut self, sql: &str) -> Result<postgres::Statement, postgres::Error> {
+        if let Some(st) = self.statements.get(sql) {
+            return Ok(st.clone());
+        }
+        let st = self.client.prepare(sql)?;
+        if self.statements.len() >= 256 {
+            self.statements.clear();
+        }
+        self.statements.insert(sql.to_string(), st.clone());
+        Ok(st)
+    }
+}
 
 /// The error every write gets in read-only mode.
 pub const READ_ONLY_ERROR: &str = "The site is in read-only mode: nothing can be saved.";
@@ -522,7 +578,7 @@ impl Db {
             let cfg: postgres::Config = url.parse().map_err(|e| format!("database URL: {e}"))?;
             let host = cfg.get_hosts().first().map(|h| format!("{h:?}")).unwrap_or_default();
             return Ok(Db {
-                backend: Backend::Postgres { url, tls, pool: Mutex::new(vec![client]) },
+                backend: Backend::Postgres { url, tls, pool: Mutex::new(vec![client.into()]) },
                 dialect: Dialect::Postgres,
                 prefix: prefix.into(),
                 description: format!("PostgreSQL at {host}, database {}{}", cfg.get_dbname().unwrap_or(""), if read_only { " (read-only)" } else { "" }),
@@ -608,7 +664,7 @@ impl Db {
             Backend::Postgres { url, tls, pool } => {
                 let mut c = match pool.lock().pop().filter(|c| !c.is_closed()) {
                     Some(c) => c,
-                    None => postgres::Client::connect(url, tls.clone()).map_err(|e| e.to_string())?,
+                    None => PgConn::from(postgres::Client::connect(url, tls.clone()).map_err(|e| e.to_string())?),
                 };
                 c.batch_execute("BEGIN").map_err(|e| e.to_string())?;
                 Pin::Pg(c)
@@ -740,7 +796,7 @@ impl Db {
         }
     }
 
-    fn with_pg<T>(&self, f: impl FnOnce(&mut postgres::Client) -> Result<T, String>) -> Result<T, String> {
+    fn with_pg<T>(&self, f: impl FnOnce(&mut PgConn) -> Result<T, String>) -> Result<T, String> {
         let Backend::Postgres { url, tls, pool } = &self.backend else { return Err("not postgres".into()) };
         if let Some(Pin::Pg(mut c)) = PIN.with(|p| p.borrow_mut().take_if(|x| matches!(x, Pin::Pg(_)))) {
             let r = f(&mut c);
@@ -750,7 +806,7 @@ impl Db {
         let existing = pool.lock().pop();
         let mut client = match existing.filter(|c| !c.is_closed()) {
             Some(c) => c,
-            None => postgres::Client::connect(url, tls.clone()).map_err(|e| e.to_string())?,
+            None => PgConn::from(postgres::Client::connect(url, tls.clone()).map_err(|e| e.to_string())?),
         };
         let r = f(&mut client);
         let mut p = pool.lock();
@@ -880,7 +936,7 @@ impl Db {
             Backend::Postgres { .. } => self.with_pg(|c| {
                 let boxed = pg_params(&params);
                 let refs: Vec<&(dyn postgres::types::ToSql + Sync)> = boxed.iter().map(|b| b.as_ref()).collect();
-                let rows = c.query(&sql, &refs).map_err(|e| format!("{e} in {sql}"))?;
+                let rows = c.cached(&sql, |c, st| c.query(st, &refs)).map_err(|e| format!("{e} in {sql}"))?;
                 Ok(rows.iter().map(from_pg).collect())
             }),
         }
@@ -920,7 +976,7 @@ impl Db {
             Backend::Postgres { .. } => self.with_pg(|c| {
                 let boxed = pg_params(&params);
                 let refs: Vec<&(dyn postgres::types::ToSql + Sync)> = boxed.iter().map(|b| b.as_ref()).collect();
-                c.execute(&sql, &refs).map_err(|e| format!("{e} in {sql}"))
+                c.cached(&sql, |c, st| c.execute(st, &refs)).map_err(|e| format!("{e} in {sql}"))
             }),
         };
         if let Err(e) = &r {
@@ -975,7 +1031,7 @@ impl Db {
                 self.with_pg(|c| {
                     let boxed = pg_params(&params);
                     let refs: Vec<&(dyn postgres::types::ToSql + Sync)> = boxed.iter().map(|b| b.as_ref()).collect();
-                    let rows = c.query(&sql, &refs).map_err(|e| format!("{e} in {sql}"))?;
+                    let rows = c.cached(&sql, |c, st| c.query(st, &refs)).map_err(|e| format!("{e} in {sql}"))?;
                     Ok(rows.first().and_then(|r| r.try_get::<_, i64>(0).ok()).unwrap_or(0))
                 })
             }
@@ -1301,6 +1357,8 @@ CREATE INDEX IF NOT EXISTS {commentmeta}_comment_id ON {commentmeta}(comment_id)
 CREATE TABLE IF NOT EXISTS {comments} (comment_ID BIGSERIAL PRIMARY KEY, comment_post_ID BIGINT NOT NULL DEFAULT 0, comment_author TEXT NOT NULL DEFAULT '', comment_author_email VARCHAR(100) NOT NULL DEFAULT '', comment_author_url VARCHAR(200) NOT NULL DEFAULT '', comment_author_IP VARCHAR(100) NOT NULL DEFAULT '', comment_date VARCHAR(19) NOT NULL DEFAULT '0000-00-00 00:00:00', comment_date_gmt VARCHAR(19) NOT NULL DEFAULT '0000-00-00 00:00:00', comment_content TEXT NOT NULL DEFAULT '', comment_karma BIGINT NOT NULL DEFAULT 0, comment_approved VARCHAR(20) NOT NULL DEFAULT '1', comment_agent VARCHAR(255) NOT NULL DEFAULT '', comment_type VARCHAR(20) NOT NULL DEFAULT 'comment', comment_parent BIGINT NOT NULL DEFAULT 0, user_id BIGINT NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS {comments}_post ON {comments}(comment_post_ID);
 CREATE INDEX IF NOT EXISTS {comments}_approved_date ON {comments}(comment_approved, comment_date_gmt);
+CREATE INDEX IF NOT EXISTS {comments}_post_approved ON {comments}(comment_post_ID, comment_approved, comment_date_gmt);
+CREATE INDEX IF NOT EXISTS {comments}_date ON {comments}(comment_date_gmt, comment_ID);
 CREATE INDEX IF NOT EXISTS {comments}_parent ON {comments}(comment_parent);
 CREATE TABLE IF NOT EXISTS {links} (link_id BIGSERIAL PRIMARY KEY, link_url VARCHAR(255) NOT NULL DEFAULT '', link_name VARCHAR(255) NOT NULL DEFAULT '', link_image VARCHAR(255) NOT NULL DEFAULT '', link_target VARCHAR(25) NOT NULL DEFAULT '', link_description VARCHAR(255) NOT NULL DEFAULT '', link_visible VARCHAR(20) NOT NULL DEFAULT 'Y', link_owner BIGINT NOT NULL DEFAULT 1, link_rating BIGINT NOT NULL DEFAULT 0, link_updated VARCHAR(19) NOT NULL DEFAULT '0000-00-00 00:00:00', link_rel VARCHAR(255) NOT NULL DEFAULT '', link_notes TEXT NOT NULL DEFAULT '', link_rss VARCHAR(255) NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS {job_queue} (id BIGSERIAL PRIMARY KEY, queue VARCHAR(40) NOT NULL DEFAULT 'default', source VARCHAR(100) NOT NULL DEFAULT '', hook VARCHAR(120) NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]', unique_key VARCHAR(190) NOT NULL DEFAULT '', status VARCHAR(20) NOT NULL DEFAULT 'pending', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL DEFAULT 3, backoff VARCHAR(255) NOT NULL DEFAULT '', timeout BIGINT NOT NULL DEFAULT 120, available_at BIGINT NOT NULL DEFAULT 0, reserved_at BIGINT NOT NULL DEFAULT 0, reserved_by VARCHAR(64) NOT NULL DEFAULT '', created_at BIGINT NOT NULL DEFAULT 0, finished_at BIGINT NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
@@ -1564,6 +1622,31 @@ mod plan_tests {
         );
         let keys: Vec<String> = app.db.rows(&q, &[]).iter().map(|r| r.str(5)).collect();
         assert_eq!(keys, ["comment_post_ID"]);
+    }
+
+    /// Postgres keeps each statement prepared; a table changed underneath ("cached plan must not
+    /// change result type") still answers, with the new columns. The admin comments list has an
+    /// index in date order, so it doesn't sort every comment.
+    #[test]
+    fn postgres_kept_statements_follow_table_changes() {
+        let app = crate::testsite::site("db-pg-kept");
+        if app.db.dialect != Dialect::Postgres {
+            return;
+        }
+        let t = app.db.t("pg_kept_test");
+        app.db.execute(&format!("DROP TABLE IF EXISTS {t}"), &[]);
+        app.db.execute(&format!("CREATE TABLE {t} (a BIGINT)"), &[]);
+        app.db.execute(&format!("INSERT INTO {t} (a) VALUES (1)"), &[]);
+        let q = format!("SELECT * FROM {t}");
+        for _ in 0..3 {
+            assert_eq!(app.db.rows(&q, &[])[0].i64(0), 1);
+        }
+        app.db.execute(&format!("ALTER TABLE {t} ADD COLUMN b VARCHAR(10) NOT NULL DEFAULT 'x'"), &[]);
+        let rows = app.db.rows(&q, &[]);
+        assert_eq!((rows[0].i64(0), rows[0].str(1)), (1, "x".to_string()));
+        app.db.execute(&format!("DROP TABLE {t}"), &[]);
+        let idx = app.db.rows("SELECT indexdef FROM pg_indexes WHERE tablename=$1", &[Val::Text(app.db.t("comments"))]);
+        assert!(idx.iter().any(|r| r.str(0).contains("(comment_date_gmt, comment_id)")), "{:?}", idx.iter().map(|r| r.str(0)).collect::<Vec<_>>());
     }
 
     fn plan(app: &crate::app::App, q: &str, p: &[Val]) -> String {

@@ -26,6 +26,8 @@
 
 **MySQL connections.** Database connections go back to the pool as they are instead of being reset after every query (a reset was an extra round trip and threw away the connection's prepared statements). Single posts and the dashboard on MySQL serve 25 to 40% more requests. `reset_connection=true` in the database address keeps the old behaviour.
 
+**PostgreSQL statements.** Each connection keeps its queries prepared instead of preparing them again on every call (one round trip less per query). Category pages serve about 55% more requests, single posts with comments about 55% more and uncached posts about 15% more. The admin comments list has an index in date order: the query went from about 9 ms to under 2 ms on 10,000 comments.
+
 **Memory allocator.** Every build now uses mimalloc (before: only the static Linux build), and it takes memory from the system as it's used. Pages are 10 to 35% faster than with the system allocator, and peak memory stays about the same (about 75 MB in `rp bench`; before, the static Linux build reached about 175 MB).
 
 ## What's new in 0.1.20
