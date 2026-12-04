@@ -222,6 +222,17 @@ fn total_kept(key: &str) -> Option<i64> {
     (*g == generation && at.elapsed() < std::time::Duration::from_secs(60)).then_some(*n)
 }
 
+/// A count kept until content changes (same rules as listing totals): `load` runs on a miss.
+pub(crate) fn kept_count(key: String, load: impl FnOnce() -> i64) -> i64 {
+    if let Some(n) = total_kept(&key) {
+        return n;
+    }
+    let generation = crate::cache::page_generation();
+    let n = load();
+    total_keep(key, generation, n);
+    n
+}
+
 /// Keep a count under the generation read before it ran (see `search_keep`).
 fn total_keep(key: String, generation: i64, n: i64) {
     let mut kept = TOTALS.lock();
@@ -366,10 +377,12 @@ impl App {
         let mut parent = 0;
         let mut found = None;
         for part in parts {
+            // `+post_parent`: look up by name. Every top-level post has parent 0, and SQLite
+            // (no statistics) would otherwise walk them all through the parent index.
             let p = self
                 .db
                 .row(
-                    &format!("SELECT {COLS} FROM {{posts}} WHERE post_name=?1 AND post_type=?2 AND post_parent=?3 AND post_status<>'trash' ORDER BY ID LIMIT 1"),
+                    &format!("SELECT {COLS} FROM {{posts}} WHERE post_name=?1 AND post_type=?2 AND +post_parent=?3 AND post_status<>'trash' ORDER BY ID LIMIT 1"),
                     &params![util::url_decode(part), post_type, parent],
                 )
                 .map(|r| row(&r))?;

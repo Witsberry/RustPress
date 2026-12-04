@@ -133,15 +133,40 @@ impl App {
         }
         let w = if wh.is_empty() { "1=1".into() } else { wh.join(" AND ") };
         let order = if q.order.eq_ignore_ascii_case("asc") { "ASC" } else { "DESC" };
-        let total: i64 = if q.no_total { 0 } else { self.db.query_i64(&format!("SELECT COUNT(*) FROM {} WHERE {w}", self.db.t("comments")), &args) };
+        // Counting reads every matching comment: kept per finished query until content changes.
+        let total: i64 = if q.no_total {
+            0
+        } else {
+            crate::posts::kept_count(format!("{}|{}|comments|{w}|{args:?}", self.db.description, self.db.prefix), || {
+                self.db.query_i64(&format!("SELECT COUNT(*) FROM {} WHERE {w}", self.db.t("comments")), &args)
+            })
+        };
         let limit = if q.limit <= 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.limit, q.offset.max(0)) };
         let sql = format!("SELECT {COLS} FROM {} WHERE {w} ORDER BY comment_date_gmt {order}, comment_ID {order}{limit}", self.db.t("comments"));
         let list = self.db.rows(&sql, &args).iter().map(row).collect();
         (list, total)
     }
 
+    /// Comments by status (approved, held, spam, trash): kept until content changes, per site,
+    /// at most a minute.
     pub fn comment_counts(&self) -> Vec<(String, i64)> {
-        self.db.rows("SELECT comment_approved, COUNT(*) FROM {comments} GROUP BY comment_approved", &[]).iter().map(|r| (r.str(0), r.i64(1))).collect()
+        type Kept = std::collections::HashMap<String, (i64, std::time::Instant, Vec<(String, i64)>)>;
+        static KEPT: std::sync::LazyLock<parking_lot::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
+        let site = format!("{}|{}", self.db.description, self.db.prefix);
+        // Read before the query: a change while it runs leaves the answer under the old generation.
+        let generation = crate::cache::page_generation();
+        if let Some((g, at, v)) = KEPT.lock().get(&site) {
+            if *g == generation && at.elapsed() < std::time::Duration::from_secs(60) {
+                return v.clone();
+            }
+        }
+        let v: Vec<(String, i64)> = self.db.rows("SELECT comment_approved, COUNT(*) FROM {comments} GROUP BY comment_approved", &[]).iter().map(|r| (r.str(0), r.i64(1))).collect();
+        let mut kept = KEPT.lock();
+        if kept.len() > 100 {
+            kept.clear();
+        }
+        kept.insert(site, (generation, std::time::Instant::now(), v.clone()));
+        v
     }
 
     /// wp_handle_comment_submission() + wp_new_comment(): returns the comment id.
@@ -379,5 +404,34 @@ impl App {
 
     pub fn comment_link(&self, c: &Comment) -> String {
         self.get_post(c.post_id).map(|p| format!("{}#comment-{}", self.permalink(&p), c.id)).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod kept_counts_tests {
+    use crate::comments::CommentQuery;
+
+    /// Comment counts and list totals are kept, and follow a new comment and a status change.
+    #[test]
+    fn comment_counts_follow_changes() {
+        let app = crate::testsite::site("comment-counts");
+        let p = app.save_post(crate::posts::PostInput { title: Some("C".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        let count = |st: &str| app.comment_counts().iter().find(|(s, _)| s == st).map(|(_, n)| *n).unwrap_or(0);
+        let held_total = || app.query_comments(&CommentQuery { status: "hold".into(), ..Default::default() }).1;
+        let (approved, held) = (count("1"), count("0"));
+        assert_eq!(held_total(), held);
+        let c = app
+            .db
+            .insert(
+                "INSERT INTO {comments} (comment_post_ID, comment_author, comment_author_email, comment_author_url, comment_author_IP, comment_date, comment_date_gmt, comment_content, comment_karma, comment_approved, comment_agent, comment_type, comment_parent, user_id) \
+                 VALUES (?1, 'A', 'a@example.com', '', '127.0.0.1', '2024-01-01 00:00:00', '2024-01-01 00:00:00', 'Hi', 0, '0', '', 'comment', 0, 0)",
+                &crate::params![p],
+            )
+            .unwrap();
+        assert_eq!((count("1"), count("0")), (approved, held + 1));
+        assert_eq!(held_total(), held + 1);
+        assert!(app.set_comment_status(c, "approve"));
+        assert_eq!((count("1"), count("0")), (approved + 1, held));
+        assert_eq!(held_total(), held);
     }
 }

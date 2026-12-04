@@ -571,8 +571,11 @@ impl App {
         Ok(user)
     }
 
+    /// Published posts by a user (author pages, bylines): kept until content changes.
     pub fn user_post_count(&self, id: i64) -> i64 {
-        self.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_author=?1 AND post_type='post' AND post_status='publish'", &params![id])
+        crate::posts::kept_count(format!("{}|{}|user_posts|{id}", self.db.description, self.db.prefix), || {
+            self.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_author=?1 AND post_type='post' AND post_status='publish'", &params![id])
+        })
     }
 
     pub fn author_url(&self, u: &User) -> String {
@@ -704,5 +707,16 @@ mod caps_cache_tests {
         assert!(!app.user_can(ed, "manage_options", None));
         crate::reqcache::end();
         assert!(!app.user_can(ed, "manage_options", None), "outside a request too");
+    }
+
+    /// An author's post count is kept, and follows a new post at once.
+    #[test]
+    fn user_post_count_follows_changes() {
+        let app = crate::testsite::site("user-post-count");
+        let au = crate::testsite::user(&app, "au", "author");
+        assert_eq!(app.user_post_count(au), 0);
+        assert_eq!(app.user_post_count(au), 0);
+        app.save_post(crate::posts::PostInput { title: Some("By au".into()), status: Some("publish".into()), author: Some(au), ..Default::default() }).unwrap();
+        assert_eq!(app.user_post_count(au), 1);
     }
 }
