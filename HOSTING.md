@@ -832,8 +832,9 @@ and it conflicts with debugging extensions); turn it on, or set any other php.in
 
 ### Benchmarks
 
-`rp bench` measures how fast this build of RustPress serves pages on this machine. We don't
-publish numbers: they depend on the CPU, the disk and the build. Run it yourself:
+`rp bench` measures how fast this build of RustPress serves pages on this machine. Numbers depend
+on the CPU, the disk and the build, so run it on your own server; the reference numbers below
+show what one ordinary laptop does. Run it yourself:
 
 ```sh
 rp bench                       # a table
@@ -878,6 +879,49 @@ those tables afterwards; no other table is touched. Use an empty database made f
 `rp bench --keep DIR` keeps the seeded site in `DIR` (a new folder; an existing one is never
 replaced), so it can be served with `rp serve --root DIR` and measured over HTTP with a load tool
 such as `wrk` or `oha`, proxy and connections included.
+
+#### Reference numbers (0.1.21)
+
+Measured on a Lenovo IdeaPad Slim laptop: Intel Core i5-12450H (12 threads), 16 GB, Linux 7.0,
+the `dist` build (41 MB), on 2026-12-04. MySQL 8.0 and PostgreSQL 16 ran untuned on the same
+laptop, reached over TCP on 127.0.0.1. Requests per second, higher is better.
+
+Inside the process (`rp bench --all --posts 2000 --comments 10000 --requests 1000 --concurrency 8`,
+plus `--database mysql://…` or `postgres://…`):
+
+| test | SQLite | MySQL | PostgreSQL |
+|---|---:|---:|---:|
+| front page from the page cache (`cached_home`) | 454,000 | 290,000 | 433,000 |
+| a post, rendered (`uncached_single`) | 7,500 | 740 | 780 |
+| a post with its comments | 3,100 | 840 | 830 |
+| front page, rendered | 4,900 | 1,000 | 1,900 |
+| category page | 2,900 | 670 | 1,160 |
+| search | 6,100 | 860 | 1,280 |
+| REST posts list | 11,900 | 1,700 | 2,900 |
+| REST one post | 28,400 | 3,700 | 5,600 |
+| REST comments | 32,700 | 8,400 | 11,400 |
+| Dashboard (signed in) | 16,300 | 1,800 | 1,100 |
+| sitemap | 27,500 | 2,600 | 2,500 |
+
+Over HTTP (`rp bench --posts 10000 --comments 50000 --keep DIR`, then `rp serve --root DIR` and
+`wrk -t4 -c64 -d15s` on the same laptop, SQLite):
+
+| test | requests/s | p50 | p99 |
+|---|---:|---:|---:|
+| front page (page cache) | 71,000 | 0.75 ms | 3.2 ms |
+| 500 different posts (page cache warm) | 50,000 | 1.1 ms | 6.0 ms |
+| REST posts list | 4,300 | 14 ms | 41 ms |
+| a different search each time (never cached) | 3,700 | 16 ms | 46 ms |
+
+Memory of `rp serve` in that test: 22 MB at rest, levelling at about 150 MB under load (the page
+cache is capped at 64 MB; the rest is database caches and connections).
+
+Why MySQL and PostgreSQL are slower for rendered pages: SQLite runs inside RustPress, so a query
+costs microseconds; MySQL and PostgreSQL are separate servers, and each query is a round trip
+(about 0.15 to 0.22 ms on this laptop) of the dozens a page makes. Cached pages and most REST
+answers don't touch the database and are fast on all three. For a site on one server, SQLite is
+the fastest choice; MySQL or PostgreSQL suit a database shared by several servers or one you
+already run.
 
 ### Optional programs
 

@@ -18,6 +18,7 @@ A WordPress-compatible CMS in one Rust binary: axum 0.8, SQLite (rusqlite, bundl
 - Property tests for hostile input live in `src/proptests.rs` (small case counts by default). For a long fuzz run: `RP_FUZZ_CASES=20000 cargo test proptests`. A failure is a real bug: fix it, keep `proptest-regressions/`, add a ledger line.
 - User-facing changes: a short paragraph in `.github/release-notes.md` under the next version (that file is the GitHub release body; the release workflow runs on `v*` tags). Docs where relevant: README.md (features), HOSTING.md (deploying), SECURITY.md (security model), `bundled/sdk/PROTOCOL.md` (plugin host API).
 - Writing style for docs, skills, prompts, release notes, UI text: plain everyday words, short sentences, no jargon where a plain word works, no marketing.
+- Before tagging a release with speed changes: rerun the reference numbers in HOSTING.md › Benchmarks (same commands, same machine; say if the machine changed) and update the table.
 - Performance claims are measured (`rp bench` for the standard set; release `dist` build, before and after, req/s and p50/p99, memory, binary size). Profile with valgrind/callgrind (`perf` is not available here).
 
 ## Where it runs (check every change against all of these)

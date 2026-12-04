@@ -86,7 +86,7 @@ server and exports a static demo site to `dist/`.
 | `rp install --url … --title … --user … --password - --email …` | the five-minute install, from the shell |
 | `rp export DIR` | write the public site as static HTML (needs pretty permalinks) |
 | `rp demo DIR` | build a throwaway demo site and export it |
-| `rp bench [--json] [--all] [--only a,b] [--root DIR] [--keep DIR] [--database URL]` | benchmark a throwaway site (or a site, read-only; `--keep` keeps the seeded one): requests per second, latency, memory (HOSTING.md › Benchmarks) |
+| `rp bench [--json] [--all] [--only a,b] [--root DIR] [--keep DIR] [--database URL]` | benchmark a throwaway site (or a site, read-only; `--keep` keeps the seeded one): requests per second, latency, memory (HOSTING.md › Benchmarks, with reference numbers) |
 | `rp plugin list \| activate \| deactivate \| export \| install FILE.zip \| build DIR` | manage plugins (`build` compiles a Rust plugin to WebAssembly) |
 | `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | manage themes (`build` compiles Tailwind) |
 | `rp backup [FILE]` | every theme and plugin in one zip |
@@ -667,7 +667,9 @@ programs while compiling. Without the sandbox, nothing is built.
 * **Setup wizard** with a database step (SQLite, MySQL, MariaDB, PostgreSQL), guarded by a
   one-time setup key.
 * **Self-updates** (Dashboard › Updates, `rp update`): signed, verified, without downtime.
-* **Speed:** a full-page cache for logged-out visitors (emptied the moment content, comments,
+* **Speed:** on an ordinary laptop, about 70,000 cached pages and 7,500 freshly rendered posts a
+  second on SQLite (reference numbers for SQLite, MySQL and PostgreSQL, and how they were measured:
+  HOSTING.md › Benchmarks). A full-page cache for logged-out visitors (emptied the moment content, comments,
   users or public settings change; off with option `rp_page_cache` = 0; `X-Cache` header; pages
   kept with ready gzip and brotli copies; one render when many visitors ask for the same page),
   templates compiled once and reused, gzip/brotli compression, safe HTML and CSS minification
