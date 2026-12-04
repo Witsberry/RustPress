@@ -41,10 +41,8 @@ Themes add no admin screens: the core draws these options in the admin design sy
 **Own pages, posts, categories, media: never typed addresses.** Use a `link` option (page, post, category, media file, home, or "Custom address" for other sites), a `page`/`post` option, or `nav`; they store the target, so slug, permalink or media moves follow. `options.cta` → `{text, url, new_tab, target, title, broken}` (`text` falls back to the page title; `broken` when the target was deleted or unpublished: hide the link). Never hard-code `/about/`, `/shop/` or `/rp-content/uploads/…` in templates or defaults; a link default leaves the target empty.
 
 ## Performance
-- Uncached pages over 200 ms (time_request: home, a post, an archive, heavy pages): usual causes are a query per item, huge menus, option lookups in a loop.
-- JS only when a feature needs it: small, `defer`, progressive enhancement. No service workers (the core's app mode does that) and never frame or fetch admin screens.
-- Images: `srcset`/`sizes` from the context, width/height always, `loading="lazy"` except the first large image (`fetchpriority="high"`).
-- One small compiled stylesheet (no unused component libraries).
+- Page weight, scripts, images and hooks: web-performance. Measure home, a post, an archive and heavy pages per data-access › Definition of done (usual causes: a query per item, huge menus, option lookups in a loop).
+- No service workers (the core's app mode does that); never frame or fetch admin screens.
 
 ## Theme-specific accessibility
 - Controls styled from tokens: buttons (primary, secondary, ghost), inputs, selects, checkboxes, including wrapped plugin output. Focus ring from the `focus` token. Skip link → `<main id="content">` (as in the starter).

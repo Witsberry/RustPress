@@ -442,11 +442,16 @@ pub fn agents_screen(s: &Screen) -> Resp {
                         let id = ai::new_id("p");
                         cfg["providers"].as_array_mut().unwrap().push(json!({
                             "id": id, "name": name, "kind": kind, "base_url": p.str("base_url").trim(),
-                            "key": ai::encrypt(app, &key), "models": models, "command": p.str("command").trim(),
+                            "key": ai::encrypt(app, &key), "models": &models, "command": p.str("command").trim(),
                         }));
+                        let added = ai::add_presets_once(&mut cfg, &id, &models);
                         ai::save_config(app, &cfg);
                         ai::audit(app, json!({"event": "provider_added", "kind": kind, "user": s.uid}));
-                        msg = notice("success", &format!("Added {}. Next: create an agent that uses it.", esc_html(&name)));
+                        msg = if added > 0 {
+                            notice("success", &format!("Added {}. The ready-made agents ({added}) use it; change any of them below. <a href=\"{}\">Start a chat</a>", esc_html(&name), esc_attr(&s.url("ai"))))
+                        } else {
+                            notice("success", &format!("Added {}. Next: create an agent that uses it.", esc_html(&name)))
+                        };
                     }
                 }
             }
@@ -503,14 +508,11 @@ pub fn agents_screen(s: &Screen) -> Resp {
             "add_preset" => {
                 let preset = p.str("preset");
                 let prov = ai::providers(app);
-                match (ai::presets().into_iter().find(|x| x.0 == preset), prov.first()) {
-                    (Some((name, desc, instr, abilities)), Some(pr)) => {
-                        cfg["agents"].as_array_mut().unwrap().push(json!({
-                            "id": ai::new_id("a"), "name": name, "description": desc, "provider": pr.id,
-                            "model": if pr.models.len() > 1 { ai::models::AUTO.to_string() } else { pr.models.first().cloned().unwrap_or_default() }, "instructions": instr, "abilities": abilities, "effort": "", "skills": crate::ai::preset_skills(name),
-                        }));
+                match (ai::preset_agent(&preset, prov.first().map(|p| p.id.as_str()).unwrap_or(""), prov.first().map(|p| &p.models[..]).unwrap_or(&[])), prov.first()) {
+                    (Some(agent), Some(pr)) => {
+                        cfg["agents"].as_array_mut().unwrap().push(agent);
                         ai::save_config(app, &cfg);
-                        msg = notice("success", &format!("Added “{}” using {}. <a href=\"{}\">Start a chat</a>", esc_html(name), esc_html(&pr.name), esc_attr(&s.url("ai"))));
+                        msg = notice("success", &format!("Added “{}” using {}. <a href=\"{}\">Start a chat</a>", esc_html(&preset), esc_html(&pr.name), esc_attr(&s.url("ai"))));
                     }
                     (_, None) => msg = notice("error", "Add a provider first."),
                     _ => msg = notice("error", "Unknown preset."),

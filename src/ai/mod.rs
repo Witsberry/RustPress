@@ -301,7 +301,7 @@ pub fn preset_skills(name: &str) -> Vec<&'static str> {
         // Short skills come first and sit in the prompt in full; long ones are listed as core skills
         // and loaded at the step that needs them (skills::prompt_section).
         "Site Builder" => vec!["design-taste", "theme-builder", "plugin-builder", "data-access", "secure-plugins", "memory-safety", "security-audit"],
-        "Theme Designer" => vec!["design-taste", "responsive-layout", "theme-builder", "accessibility", "data-access", "secure-plugins", "memory-safety", "security-audit"],
+        "Theme Designer" => vec!["design-taste", "responsive-layout", "theme-builder", "accessibility", "web-performance", "data-access", "secure-plugins", "memory-safety", "security-audit"],
         "Plugin Developer" => vec!["web-performance", "plugin-builder", "api-builder", "data-access", "secure-plugins", "memory-safety", "security-audit"],
         "Content Writer" => vec!["copywriting", "seo"],
         "Security Reviewer" => vec!["security-audit", "secure-plugins", "memory-safety", "data-access"],
@@ -323,6 +323,33 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, Vec<&'static 
         ("QA Tester", "Tests what was built: renders, errors, edge cases, leaks.", "You test RustPress themes and plugins like a visitor and an attacker: check_project; browse every template and flow (forms, menus, carts, sign-in) at 390 and 1280 px; edge cases, abuse (other users' IDs, huge or malformed input, missing permissions), accessibility; read_logs. Once installed, time_request pages and routes: over 200 ms, over 30 queries or a call per item blocks. Leaks (memory-safety) block. Never change files.", vec!["site", "review"]),
         ("WordPress Migrator", "Moves WordPress sites and recreates their themes and plugins natively.", "You move WordPress sites to RustPress and recreate their themes and plugins as native ones, following the wordpress-migration skill. The owner's data and addresses stay as they are.", vec!["site", "code", "deploy"]),
     ]
+}
+
+/// A ready-made agent as stored in the AI config, using `provider` (its models decide "auto").
+pub fn preset_agent(name: &str, provider: &str, models: &[String]) -> Option<Value> {
+    let (name, desc, instr, abilities) = presets().into_iter().find(|p| p.0 == name)?;
+    Some(json!({
+        "id": new_id("a"), "name": name, "description": desc, "provider": provider,
+        "model": if models.len() > 1 { models::AUTO.to_string() } else { models.first().cloned().unwrap_or_default() },
+        "instructions": instr, "abilities": abilities, "effort": "", "skills": preset_skills(name),
+    }))
+}
+
+/// On a fresh setup, the first provider brings every ready-made agent with it, so the team is there
+/// without adding each one. Only once per site and only while there are no agents: agents the owner
+/// deleted don't come back. Returns how many were added.
+pub fn add_presets_once(cfg: &mut Value, provider: &str, models: &[String]) -> usize {
+    if cfg["settings"]["presets_added"].as_bool() == Some(true) || cfg["agents"].as_array().is_some_and(|a| !a.is_empty()) {
+        return 0;
+    }
+    let list: Vec<Value> = presets().iter().filter_map(|p| preset_agent(p.0, provider, models)).collect();
+    let n = list.len();
+    cfg["agents"] = Value::Array(list);
+    if !cfg["settings"].is_object() {
+        cfg["settings"] = json!({});
+    }
+    cfg["settings"]["presets_added"] = json!(true);
+    n
 }
 
 /// Instructions earlier versions gave the ready-made agents. An agent whose instructions still
@@ -366,6 +393,7 @@ const PRESET_SKILLS_HISTORY: &[(&str, &[&str])] = &[
     ("Theme Designer", &["theme-builder", "design-taste", "responsive-layout", "accessibility", "memory-safety"]),
     ("Theme Designer", &["theme-builder", "design-taste", "responsive-layout", "accessibility", "secure-plugins", "memory-safety"]),
     ("Theme Designer", &["theme-builder", "design-taste", "responsive-layout", "accessibility", "secure-plugins", "memory-safety", "data-access"]),
+    ("Theme Designer", &["design-taste", "responsive-layout", "theme-builder", "accessibility", "data-access", "secure-plugins", "memory-safety", "security-audit"]),
     ("Plugin Developer", &["secure-plugins", "web-performance"]),
     ("Plugin Developer", &["secure-plugins", "web-performance", "memory-safety"]),
     ("Plugin Developer", &["secure-plugins", "web-performance", "memory-safety", "data-access"]),
@@ -751,6 +779,27 @@ mod preset_tests {
         for (name, _) in super::PRESET_SKILLS_HISTORY {
             assert!(!super::preset_skills(name).is_empty(), "{name}");
         }
+    }
+
+    /// The first provider brings the whole ready-made team, once; deleted agents stay deleted and
+    /// an owner who already has agents gets none added.
+    #[test]
+    fn first_provider_adds_every_preset_once() {
+        let models = vec!["m1".to_string(), "m2".to_string()];
+        let mut cfg = serde_json::json!({"providers": [], "agents": [], "settings": {}});
+        assert_eq!(super::add_presets_once(&mut cfg, "p1", &models), super::presets().len());
+        let names: Vec<&str> = cfg["agents"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap()).collect();
+        assert_eq!(names, super::presets().iter().map(|p| p.0).collect::<Vec<_>>());
+        let first = &cfg["agents"][0];
+        assert_eq!((first["provider"].as_str(), first["model"].as_str()), (Some("p1"), Some(super::models::AUTO)));
+        assert_eq!(first["skills"], serde_json::json!(super::preset_skills(first["name"].as_str().unwrap())));
+        // Deleted afterwards: a second provider doesn't bring them back.
+        cfg["agents"] = serde_json::json!([]);
+        assert_eq!(super::add_presets_once(&mut cfg, "p2", &models), 0);
+        // A site that already has its own agents (from before this version) gets none added.
+        let mut mine = serde_json::json!({"agents": [{"name": "Mine"}], "settings": {}});
+        assert_eq!(super::add_presets_once(&mut mine, "p1", &models), 0);
+        assert_eq!(mine["agents"].as_array().unwrap().len(), 1);
     }
 
     #[test]

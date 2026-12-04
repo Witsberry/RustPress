@@ -219,8 +219,9 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
   follows the tier (capped by the agent's setting), teammate chats pick for their own role, and
   every reply shows which model wrote it.
 * **Agents** get abilities: *read the site*, *write content*, *build themes & plugins*,
-  *review code*, *propose installs*. Ready-made: Site Builder, Theme Designer, Plugin Developer,
-  Content Writer, Product Owner, Security Reviewer, QA Tester, WordPress Migrator.
+  *review code*, *propose installs*. Ready-made, added with the first provider: Site Builder,
+  Theme Designer, Plugin Developer, Content Writer, Product Owner, Security Reviewer, QA Tester,
+  WordPress Migrator.
 * **Skills** (AI › Skills): instruction packs agents load for a task.
   - Built in: design taste, theme building (option-driven themes, no generic AI look), plugin
     building, plugin AI tools, accessibility, SEO, web performance, copywriting, responsive

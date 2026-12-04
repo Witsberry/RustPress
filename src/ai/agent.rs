@@ -840,7 +840,7 @@ The owner decides these. One ask_owner with the options, your recommendation mar
     p.push_str(" have get or list and propose tools: use them instead of telling the owner where to click.\n");
     if technical {
         p.push_str("\n## Quality bar for every theme and plugin\n\
-- Secure (secure-plugins), leak-free (memory-safety: PHP, Node and Python plugins keep running between requests), fast data (data-access: no query or call per item; writes that must agree in one transaction).\n\
+- Secure (secure-plugins), leak-free (memory-safety: PHP, Node and Python plugins keep running between requests), fast data (data-access: no query or call per item, no writes on visitor pages; writes that must agree in one transaction), light pages and narrow hooks (web-performance).\n\
 - Phone first: 44 px touch targets, no sideways scrolling, tables reflow or scroll in their box (responsive-layout). Every control styled in hover, focus-visible, active and disabled states.\n\
 - Edge cases: empty lists, missing images, long titles, failed calls, no JavaScript. WCAG 2.2 AA (accessibility).\n\
 - Themes: theme-builder (tokens first, everything editable), design-taste. Plugins: plugin-builder (declarative features, admin screens on the admin design system), api-builder for routes an app calls.\n");

@@ -1,27 +1,31 @@
 ---
 name: data-access
-description: Code that stores or reads data: storage, portable queries, no per-item calls, transactions, timing, leaks.
+description: Code that stores or reads data: visitor-page writes, storage, queries, per-item calls, transactions, timing, leaks.
 ---
 # Data access
+
+## Visitor pages only read
+- A visitor's GET never writes content (posts, meta, terms, comments) or options: each such write empties the page cache, sidebar cache and kept query answers for the whole site.
+- Counters, rate limits, "last seen": `rp.cache.incr` / `wp_cache_incr`, `rp.rateLimit` / `rp_rate_limit`, or the plugin's own table written with `{affectsPages: false}` (JS) / `$affects_pages = false` (PHP), which keeps the page cache.
 
 ## Storage
 - Content: post types, taxonomies, meta. Settings: options. Growing records (orders, logs, votes, form entries): the plugin's own tables (`db_create_table`); never a growing list in one option or meta value.
 - Test with realistic volumes (thousands of rows), not three.
 
 ## Portable: SQLite, MySQL, PostgreSQL
-- Sites may switch databases. No SQL: `db_create_table`, `db_select` (`where`/`order`/`limit`), `db_insert`, `db_update`, `db_delete`, `db_count` (`rp_db_*` PHP, `rp.db.*` JS); content via WP_Query args (`meta_query`, `tax_query`, `orderby: meta_value_num`; `new WP_Query`, `get_posts`, `rp.queryPosts`). Parameters bound; numbers compare as numbers.
-- No SQL strings, dialect functions (`GROUP_CONCAT`, `ILIKE`, `JSON_EXTRACT`) or `$wpdb->query()` text in new plugins; `$wpdb` is for porting WordPress plugins unchanged (rewrite hot paths with the API when you can). API can't express it: `report_core_issue` with the use case.
+- Sites may switch databases. No SQL: `db_create_table`, `db_select` (`where`/`order`/`limit`), `db_insert`, `db_update`, `db_delete`, `db_count` (`rp_db_*` PHP, `rp.db.*` JS); content via WP_Query args (`meta_query`, `tax_query`, `orderby: meta_value_num`; `new WP_Query`, `get_posts`, `rp.queryPosts`). Values always bound, never joined into SQL; numbers compare as numbers.
+- No SQL strings, dialect functions (`GROUP_CONCAT`, `ILIKE`, `JSON_EXTRACT`) or `$wpdb->query()` text in new plugins; `$wpdb` is for porting WordPress plugins unchanged (rewrite hot paths with the API when you can); every value through `$wpdb->prepare()` placeholders (the core checks each statement; secure-plugins A03). API can't express it: `report_core_issue` with the use case.
 
 ## Queries
-- Index filtered/sorted columns (`indexes` in `db_create_table`; `id` already). Always `limit` (default 100, max 1000) with offset/cursor paging; count with `db_count` and filter with `where`, never in code over a whole table.
-- Only needed fields (`_fields=id,title,link`), not post content for titles.
+- Index every column you filter or sort by (`indexes` in `db_create_table`; `id` already). Always `limit` (default 100, max 1000) with offset/cursor paging; count with `db_count` and filter with `where`, never in code over a whole table.
+- Only needed fields (`_fields=id,title,link`), not post content for titles; no whole wide rows in loops.
+- Search posts with core search (`s` in query args, REST `search=`; indexed), never your own `like '%term%'` scan.
 - Object cache for expensive results (`wp_cache_set` / `rp.cache.set` with `ttl`; shared via Redis/Valkey/Memcached when present) flushed when data changes. In-process caches bounded (memory-safety). Never per-visitor data under a shared key.
-- Writes visitors never see (counters, logs, analytics): `{affectsPages: false}` (JS) / `$affects_pages = false` (PHP) keeps the page cache.
 - Bulk or expensive work (imports, recalculations, emails): `wp_schedule_single_event`, not a visitor's request.
 
 ## No call per item (the most common slowdown)
 - Never in a loop, `.map()`, `.forEach()` or per-item callback: `getPostMeta`, `get_post_meta`, `getOption`, `get_option`, `queryPosts`, `get_posts`, `new WP_Query`, `db.select`, `rp_db_select`, `$wpdb->get_*`, `getTerms`, `get_the_terms`, `wp.http`, REST calls.
-- Instead: posts with fields `queryPosts(args, { metaKeys: ['price', 'sku'] })` / `get_posts()` (the core loads a list's meta together); related rows `db.select('table', { id: { in: ids } })` or REST `include=` + `_fields=`; settings read once per request (or memo keyed by `rp.request().id`); rarely changing lookups (page links, image addresses, exchange rates) in the object cache.
+- Instead: posts with fields `queryPosts(args, { metaKeys: ['price', 'sku'] })` / `get_posts()` (the core loads a list's meta together); related rows `db.select('table', { id: { in: ids } })` or REST `include=` + `_fields=`; fields themes show in post lists through one `rp_post_data` filter (plugin-builder); settings read once per request (or memo keyed by `rp.request().id`); rarely changing lookups (page links, image addresses, exchange rates) in the object cache.
 - `check_project` flags calls in loops: fix, or justify in AGENTS.md (e.g. at most 3 fixed items).
 
 ## Transactions

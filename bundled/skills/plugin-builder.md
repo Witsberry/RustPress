@@ -15,13 +15,14 @@ description: Plugin work in any language: runtime and call costs, declarative fe
   - SDKs keep an object's meta for the call and reuse the core connection; fewer calls still wins.
 - Not in sdk-* or the plugins cheat sheet = doesn't exist: say so, report_core_issue; don't work around the core.
 - **Declare before code:** settings pages (`addSettingsPage`), meta boxes and registered meta, block types with attributes for anything in content, plugin templates for your content types, dashboard widgets, AI tools. Hand-written screens only when nothing fits.
+- **Speed and caches:** follow web-performance (hooks, assets) and data-access (no writes on visitor pages, indexes, batches).
 - Test every address and screen as administrator, editor and visitor.
 
 ## Few calls into the plugin
 Each hook call is a round trip; aim for a handful per page per plugin (`time_request` shows calls per plugin); over ~10: say why in AGENTS.md.
 - One call per section: a block or shortcode renders the product grid, not a filter per card or title.
 - Declare instead of hooking (settings pages, meta boxes, block attributes, assets, `addLinkRewrite`, scope): the core does these without calling you.
-- Per-item hooks (`the_title`, `the_content` in lists, `post_class`, link filters, `get_post_metadata`) only when every item truly must change, and cheap.
+- Per-item hooks (`the_title`, `the_content` in lists, `post_class`, link filters, `get_post_metadata`) only when every item truly must change, and cheap (output and option filters: web-performance).
 - Page-wide work in one hook (`rp_footer` once, not several actions).
 - Values other plugins request repeatedly (currency, prices, settings): one filter call per request (memo by `rp.request().id`) or an option they read once.
 - **Scope:** hooks run on every request unless `"scope"` (plugin.json) or `Load On:` / `Load On Paths:` (PHP) limits them (fields: plugins docs). No checkout logic on blog posts; an importer only in the admin. The owner can change it (Plugins › Where it runs, `propose_plugin_scope`).
@@ -34,7 +35,6 @@ Every option, query, cache or REST call is a round trip: count them on the busie
 - Per-request memo keyed by `rp.request().id`, replaced when the id changes (never grows).
 - Rarely changing values (page links, image addresses, settings-derived): object cache (`rp.cache.set(key, value, {group, ttl})`, `wp_cache_set`), empty answers too; empty the group when the source changes (`rp_settings_saved`, save hooks).
 - Slow or failure-prone work (other services, bulk sends, rebuilds): `rp.queue.push` / `wp_rs_queue_push` (retried with backoff; `unique` for repeats); recurring: scheduled event.
-- Scripts only where used (`where`), `defer`, no frameworks for small widgets.
 - Measure per data-access › Definition of done.
 
 ## Rules
