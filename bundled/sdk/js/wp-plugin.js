@@ -465,6 +465,11 @@ module.exports = function createPlugin() {
     locale: () => locale(),
     isRtl: () => !!(ctx && ctx.site && ctx.site.rtl),
     sprintf: (fmt, ...args) => { let i = 0; return String(fmt).replace(/%(?:(\d)\$)?[sd]/g, (_, p) => String(args[p ? +p - 1 : i++] ?? '')); },
+    // Webhook signatures: await rp.hmac('sha256', secret, body) → hex (o: {keyEncoding: 'hex'|'base64',
+    // output: 'base64'}); rp.hash('sha256', text); await rp.safeEqual(a, b) compares in constant time.
+    hmac: async (alg, key, data, o = {}) => { const r = await host({ op: 'hmac', alg, key, data: String(data), key_encoding: o.keyEncoding || 'utf8', output: o.output || 'hex' }); if (r && r.error) throw new Error(r.error); return r.value; },
+    hash: async (alg, data, o = {}) => { const r = await host({ op: 'hash', alg, data: String(data), output: o.output || 'hex' }); if (r && r.error) throw new Error(r.error); return r.value; },
+    safeEqual: async (a, b) => { const r = await host({ op: 'equal', a: String(a), b: String(b) }); return !!(r && r.value); },
     randomBytes: (n = 16) => Array.from(randomU8(Math.max(1, Math.min(65536, n | 0))), (x) => x.toString(16).padStart(2, '0')).join(''),
     randomToken: (n = 32) => {
       // base64url by hand: the sandbox has neither btoa nor Buffer.

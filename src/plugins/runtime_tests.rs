@@ -249,6 +249,7 @@ wp.registerPostType('zz_norest', { show_in_rest: false });
 wp.registerPostStatus('wc-processing', { label: 'Processing <b>', postTypes: ['zz_hidden'] });
 wp.registerPostStatus('zz-js_hold', { label: 'On hold', showInAdminAllList: false });
 wp.registerPostStatus('bogus', { label: 'Not ours' });
+wp.addFilter('zz_sig', async () => [await wp.hmac('sha256', 'Jefe', 'what do ya want for nothing?'), await wp.safeEqual('a', 'a'), await wp.safeEqual('a', 'b')].join(','));
 wp.addFilter('manage_zz_hidden_posts_columns', (cols) => { delete cols.comments; return Object.assign(cols, { price: 'Price <i>' }); });
 wp.addFilter('manage_zz_hidden_posts_custom_column', (v, col, id) => (col === 'price' ? '<b>$' + id + '</b><script>bad()</script>' : v), 10, 3);
 wp.addFilter('bulk_actions-edit-zz_hidden', (a) => Object.assign(a, { mark_done: 'Mark done' }));
@@ -305,6 +306,8 @@ wp.run();"#,
         let nonce = s.nonce("bulk-posts");
         (String::from_utf8_lossy(&crate::admin::editor::list(&s).body).to_string(), nonce)
     };
+    let sig = crate::hooks::apply_filters(&app, "zz_sig", json!(""), &[]);
+    assert_eq!(sig, json!("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843,true,false"), "webhook signatures in the sandbox");
     let (page, nonce) = list("GET", String::new());
     assert!(page.contains("column-price") && page.contains(&format!("<b>${order}</b>")) && !page.contains("bad()"), "plugin column, cleaned");
     assert!(!page.contains("<th class=\"column-comments\"") && page.contains("<th class=\"column-date\""), "comments dropped, date kept");

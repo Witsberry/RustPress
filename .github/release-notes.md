@@ -6,6 +6,8 @@
 
 **Columns, bulk actions and filters on content lists.** Plugins can add columns to a content list (price, stock), drop the author, comments or date, offer their own bulk actions (Mark completed) and add filter dropdowns, with the WordPress hook names. Cells come from one call per page, and everything a plugin draws is cleaned. Clicking a category or tag in a list now filters by it.
 
+**Webhook signatures in sandboxed plugins.** JavaScript plugins can check payment providers' signed webhooks: HMAC with SHA-256 or SHA-512, hashes, and a constant-time compare (`rp.hmac`, `rp.hash`, `rp.safeEqual`).
+
 ### Fixed
 
 **Post types hidden from the admin menu.** A plugin's post type with `show_ui: false` (a shop's variations or coupons) was left out of the REST API. Post types now take `show_in_rest` as in WordPress: on by default when the type is public or in the menu, and a type kept out of the menu can still have its REST routes. A type with `show_in_rest: false` is no longer listed in `/wp/v2/types`.

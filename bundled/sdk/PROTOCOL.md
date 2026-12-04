@@ -574,6 +574,11 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   `crypto.getRandomValues` and `crypto.randomUUID` built on it, and the JavaScript SDK has
   `rp.randomBytes(n)` (hex) and `rp.randomToken(n)` (URL-safe). PHP has `random_bytes()`, Python
   `secrets`, and Rust plugins `getrandom` (WASI `random_get`).
+* Webhook signatures (no permission needed): `{"op": "hmac", "alg": "sha256"|"sha512", "key", "key_encoding":
+  "utf8"|"hex"|"base64", "data", "output": "hex"|"base64"}` → `{"value"}`; `{"op": "hash", "alg", "data",
+  "output"}`; `{"op": "equal", "a", "b"}` → `{"value": bool}`, compared in constant time (use it for
+  signatures, never `===`). JavaScript SDK: `await rp.hmac('sha256', secret, rawBody)`, `rp.hash`,
+  `rp.safeEqual`. Verify against the raw body (`req.body`), and reject old timestamps.
 * Admin notifications (the bell): `{"op": "notify", "title", "body", "url", "group"}` notifies the
   site's administrators. The same `group` replaces the earlier one. SDKs: `rp.notifyAdmins()`,
   `rp_notify_admins()`, `notify_admins()`.

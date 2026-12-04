@@ -1924,6 +1924,10 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut buf);
             json!(buf.iter().map(|b| format!("{b:02x}")).collect::<String>())
         }
+        // Webhook signatures (payment providers): {"op": "hmac", "alg": "sha256"|"sha512", "key",
+        // "key_encoding": "utf8"|"hex"|"base64", "data", "output": "hex"|"base64"}; {"op": "hash",
+        // "alg", "data", "output"}; {"op": "equal", "a", "b"}: compared in constant time.
+        "hmac" | "hash" | "equal" => crypto_op(op),
         // $wpdb for ported WordPress code: checked SQL on the plugin's tables (see wpdb.rs).
         "wpdb" => crate::wpdb::op(app, slug, &perms, op),
         // WP_Query: {"op": "query_posts", "args": {post_type, post_status, meta_query, tax_query,
@@ -2244,6 +2248,83 @@ pub fn write_bundled_plugins(app: &App) {
 /// The SDK is refreshed on every start so it always matches the running core.
 /// What a plugin's registrations depend on: its files (names, sizes, times), the SDK and this
 /// version of RustPress.
+/// HMAC, hashes and a constant-time compare for plugins (the sandbox has no crypto module).
+fn crypto_op(op: &Value) -> Value {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    let text = |k: &str| op[k].as_str().unwrap_or("");
+    if text("op") == "equal" {
+        let (a, b) = (text("a").as_bytes(), text("b").as_bytes());
+        // Every byte is compared whatever differs first (the length is not secret).
+        let same = a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0;
+        return json!({"value": same});
+    }
+    let data = text("data");
+    if data.len() > 4 << 20 {
+        return json!({"error": "At most 4 MB of data."});
+    }
+    let alg = op["alg"].as_str().unwrap_or("sha256");
+    let out: Vec<u8> = if text("op") == "hash" {
+        match alg {
+            "sha256" => sha2::Sha256::digest(data.as_bytes()).to_vec(),
+            "sha512" => sha2::Sha512::digest(data.as_bytes()).to_vec(),
+            _ => return json!({"error": "alg: sha256 or sha512"}),
+        }
+    } else {
+        let key = match op["key_encoding"].as_str().unwrap_or("utf8") {
+            "hex" => match hex::decode(text("key")) {
+                Ok(k) => k,
+                Err(_) => return json!({"error": "key isn't hex"}),
+            },
+            "base64" => match base64::engine::general_purpose::STANDARD.decode(text("key")) {
+                Ok(k) => k,
+                Err(_) => return json!({"error": "key isn't base64"}),
+            },
+            _ => text("key").as_bytes().to_vec(),
+        };
+        if key.is_empty() {
+            return json!({"error": "An empty key signs nothing."});
+        }
+        match alg {
+            "sha256" => {
+                let mut m = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(&key).unwrap();
+                hmac::Mac::update(&mut m, data.as_bytes());
+                hmac::Mac::finalize(m).into_bytes().to_vec()
+            }
+            "sha512" => {
+                let mut m = <hmac::Hmac<sha2::Sha512> as hmac::KeyInit>::new_from_slice(&key).unwrap();
+                hmac::Mac::update(&mut m, data.as_bytes());
+                hmac::Mac::finalize(m).into_bytes().to_vec()
+            }
+            _ => return json!({"error": "alg: sha256 or sha512"}),
+        }
+    };
+    match op["output"].as_str().unwrap_or("hex") {
+        "base64" => json!({"value": base64::engine::general_purpose::STANDARD.encode(out)}),
+        _ => json!({"value": hex::encode(out)}),
+    }
+}
+
+#[cfg(test)]
+mod crypto_tests {
+    use serde_json::json;
+
+    #[test]
+    fn hmac_hash_and_equal() {
+        // RFC 4231 test case 2.
+        let v = super::crypto_op(&json!({"op": "hmac", "alg": "sha256", "key": "Jefe", "data": "what do ya want for nothing?"}));
+        assert_eq!(v["value"], "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+        let v = super::crypto_op(&json!({"op": "hmac", "alg": "sha512", "key": "4a656665", "key_encoding": "hex", "data": "what do ya want for nothing?"}));
+        assert!(v["value"].as_str().unwrap().starts_with("164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea250554"));
+        let v = super::crypto_op(&json!({"op": "hash", "alg": "sha256", "data": "abc", "output": "base64"}));
+        assert_eq!(v["value"], "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=");
+        assert_eq!(super::crypto_op(&json!({"op": "equal", "a": "abc", "b": "abc"}))["value"], true);
+        assert_eq!(super::crypto_op(&json!({"op": "equal", "a": "abc", "b": "abd"}))["value"], false);
+        assert!(super::crypto_op(&json!({"op": "hmac", "key": "", "data": "x"}))["error"].is_string());
+        assert!(super::crypto_op(&json!({"op": "hmac", "alg": "md5", "key": "k", "data": "x"}))["error"].is_string());
+    }
+}
+
 /// Why a plugin's post status can't be added: names fit WordPress's column (20 characters,
 /// a-z 0-9 _ -), start with the plugin's name or `wc-` (WooCommerce's, for moved shops), and
 /// don't take a core or another plugin's status.
