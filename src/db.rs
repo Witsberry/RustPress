@@ -1432,6 +1432,24 @@ mod plan_tests {
         app.db.rows(&format!("EXPLAIN QUERY PLAN {q}"), p).iter().map(|r| r.str(3)).collect::<Vec<_>>().join(" | ")
     }
 
+    /// A post's terms start from its relationships, not from every term of the taxonomy (a site's
+    /// thousands of tags, each looked up for the post); a term by slug goes through the slug index.
+    #[test]
+    fn post_terms_and_term_slugs_use_their_indexes() {
+        let app = crate::testsite::site("db-plan-terms");
+        if app.db.dialect != Dialect::Sqlite {
+            return;
+        }
+        for (objects, taxonomies, p) in [("=?1", "=?2", params![1i64, "post_tag"]), ("IN (1,2,3,4,5,6,7,8,9,10)", "IN (?1,?2)", params!["category", "post_tag"])] {
+            let q = plan(&app, &app.object_terms_sql(objects, taxonomies), &p);
+            assert!(q.starts_with("SEARCH tr "), "{q}");
+            assert!(!q.contains("_taxonomy_taxonomy"), "{q}");
+        }
+        let id = app.insert_term("Rust Lang", "post_tag", "", "", 0).unwrap().term_id;
+        assert_eq!(app.get_term_by("slug", "rust-lang", "post_tag").map(|t| t.term_id), Some(id));
+        assert_eq!(app.get_term_by("slug", "RUST-LANG", "post_tag").map(|t| t.term_id), Some(id), "case is still ignored");
+    }
+
     /// A page by path goes through the name index (not the parent index, which every top-level
     /// post shares), and the scheduled-post check through status and date (not a table scan).
     #[test]

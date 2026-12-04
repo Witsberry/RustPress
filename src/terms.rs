@@ -84,7 +84,10 @@ impl App {
             "id" | "term_id" => return value.parse().ok().and_then(|id| self.get_term_in(id, taxonomy)),
             _ => return None,
         };
-        self.term_query(&format!("{SELECT} WHERE LOWER({col})=LOWER(?1) AND tt.taxonomy=?2 ORDER BY t.term_id LIMIT 1"), &params![value, taxonomy]).into_iter().next()
+        // A slug as stored first, through the slug index (slugs are lower case); then ignoring case.
+        let exact =
+            (field == "slug").then(|| self.term_query(&format!("{SELECT} WHERE {col}=?1 AND tt.taxonomy=?2 ORDER BY t.term_id LIMIT 1"), &params![value, taxonomy]).into_iter().next()).flatten();
+        exact.or_else(|| self.term_query(&format!("{SELECT} WHERE LOWER({col})=LOWER(?1) AND tt.taxonomy=?2 ORDER BY t.term_id LIMIT 1"), &params![value, taxonomy]).into_iter().next())
     }
 
     /// get_terms()
@@ -240,13 +243,27 @@ impl App {
         Ok(())
     }
 
+    /// `tt.taxonomy` in a filter on an object's terms. On SQLite `+tt.taxonomy`: with no planner
+    /// statistics it would start from every term of the taxonomy (a site's thousands of tags) and
+    /// look each up for the post; the hint makes it start from the post's few relationships.
+    fn taxonomy_filter_col(&self) -> &'static str {
+        if self.db.dialect == crate::db::Dialect::Sqlite {
+            "+tt.taxonomy"
+        } else {
+            "tt.taxonomy"
+        }
+    }
+
+    /// The terms of objects (`objects`: `=?1` or `IN (1,2)`) in taxonomies (`taxonomies`: `=?2`
+    /// or `IN (?1,?2)`), with each row's object id last.
+    pub(crate) fn object_terms_sql(&self, objects: &str, taxonomies: &str) -> String {
+        let select = SELECT.replacen("tt.count FROM", "tt.count, tr.object_id FROM", 1);
+        let tax = self.taxonomy_filter_col();
+        format!("{select} JOIN {{term_relationships}} tr ON tr.term_taxonomy_id=tt.term_taxonomy_id WHERE tr.object_id {objects} AND {tax} {taxonomies} ORDER BY t.name")
+    }
+
     pub fn object_terms(&self, object_id: i64, taxonomy: &str) -> Vec<Term> {
-        crate::reqcache::terms(object_id, taxonomy, || {
-            self.term_query(
-                &format!("{SELECT} JOIN {{term_relationships}} tr ON tr.term_taxonomy_id=tt.term_taxonomy_id WHERE tr.object_id=?1 AND tt.taxonomy=?2 ORDER BY t.name"),
-                &params![object_id, taxonomy],
-            )
-        })
+        crate::reqcache::terms(object_id, taxonomy, || self.term_query(&self.object_terms_sql("=?1", "=?2"), &params![object_id, taxonomy]))
     }
 
     /// The terms of many objects in these taxonomies, in one query, for object_terms() to answer
@@ -265,10 +282,7 @@ impl App {
         let list = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
         let ph = (0..taxonomies.len()).map(|i| format!("?{}", i + 1)).collect::<Vec<_>>().join(",");
         let args: Vec<crate::db::Val> = taxonomies.iter().map(|t| crate::db::Val::from(t.as_str())).collect();
-        let select = SELECT.replacen("tt.count FROM", "tt.count, tr.object_id FROM", 1);
-        let rows = self
-            .db
-            .rows(&format!("{select} JOIN {{term_relationships}} tr ON tr.term_taxonomy_id=tt.term_taxonomy_id WHERE tr.object_id IN ({list}) AND tt.taxonomy IN ({ph}) ORDER BY t.name"), &args);
+        let rows = self.db.rows(&self.object_terms_sql(&format!("IN ({list})"), &format!("IN ({ph})")), &args);
         let mut by: std::collections::HashMap<(i64, String), Vec<Term>> = wanted.iter().map(|(id, t)| ((*id, (*t).clone()), Vec::new())).collect();
         let mut all = Vec::new();
         for r in &rows {
