@@ -1798,9 +1798,9 @@ mod plan_tests {
             return;
         }
         let t = app.db.t("pg_kept_test");
-        app.db.execute(&format!("DROP TABLE IF EXISTS {t}"), &[]);
-        app.db.execute(&format!("CREATE TABLE {t} (a BIGINT)"), &[]);
-        app.db.execute(&format!("INSERT INTO {t} (a) VALUES (1)"), &[]);
+        let _ = app.db.execute(&format!("DROP TABLE IF EXISTS {t}"), &[]);
+        let _ = app.db.execute(&format!("CREATE TABLE {t} (a BIGINT)"), &[]);
+        let _ = app.db.execute(&format!("INSERT INTO {t} (a) VALUES (1)"), &[]);
         let q = format!("SELECT * FROM {t}");
         for _ in 0..3 {
             assert_eq!(app.db.rows(&q, &[])[0].i64(0), 1);

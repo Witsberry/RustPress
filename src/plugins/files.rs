@@ -78,6 +78,19 @@ pub fn size_of(dir: &std::path::Path) -> u64 {
 
 const NOT_ALLOWED: &str = "That path isn't allowed.";
 
+/// A plugin's private file to attach to an email (at most 10 MB; never through a link).
+pub fn attachment(app: &App, slug: &str, path: &str) -> Result<(String, String, Vec<u8>), String> {
+    let rel = clean(path)?;
+    let bytes = read_file(app, slug, &rel, MAX_READ).map_err(|e| match e {
+        ReadErr::Missing => format!("The attachment {rel} doesn't exist."),
+        ReadErr::TooBig => format!("The attachment {rel} is larger than 10 MB."),
+        ReadErr::Other(e) => e,
+    })?;
+    let ctype = mime_guess::from_path(&rel).first_or_octet_stream().to_string();
+    let name: String = rel.rsplit('/').next().unwrap_or("file").chars().take(150).collect();
+    Ok((name, ctype, bytes))
+}
+
 /// Why a file couldn't be read.
 enum ReadErr {
     Missing,

@@ -378,9 +378,10 @@ def api(method, path, body=None):
     return r and r.get("data")
 
 
-def send_mail(to, subject, message, reply_to=None):
-    """Send email via the site (needs the "mail" permission); queued with retries."""
-    r = host({"op": "mail", "to": ",".join(to) if isinstance(to, (list, tuple)) else to, "subject": subject, "message": message, "reply_to": reply_to})
+def send_mail(to, subject, message, reply_to=None, html=None, attachments=()):
+    """Send email via the site (needs the "mail" permission); queued with retries. html adds an HTML
+    part; attachments are paths in the plugin's private files."""
+    r = host({"op": "mail", "to": ",".join(to) if isinstance(to, (list, tuple)) else to, "subject": subject, "message": message, "reply_to": reply_to, "html": html, "attachments": list(attachments)})
     return bool(r and r.get("ok"))
 
 

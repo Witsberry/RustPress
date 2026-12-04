@@ -141,14 +141,36 @@ function wp_get_canonical_url() { return (string) ( rp_query( 'post.url' ) ?: rp
  */
 function wp_mail( $to, $subject, $message, $headers = '', $attachments = array() ) {
 	$reply = '';
+	$html  = false;
 	foreach ( (array) $headers as $h ) {
 		foreach ( preg_split( '/\r?\n/', (string) $h ) as $line ) {
 			if ( stripos( $line, 'reply-to:' ) === 0 ) {
 				$reply = trim( substr( $line, 9 ) );
+			} elseif ( stripos( $line, 'content-type:' ) === 0 && stripos( $line, 'text/html' ) !== false ) {
+				$html = true;
 			}
 		}
 	}
-	$r = __wprs_host( array( 'op' => 'mail', 'to' => implode( ',', (array) $to ), 'subject' => (string) $subject, 'message' => (string) $message, 'reply_to' => $reply ) );
+	$html = 'text/html' === apply_filters( 'wp_mail_content_type', $html ? 'text/html' : 'text/plain' );
+	// Attachments: the plugin's private files (a path under them, or relative to them).
+	$files = array();
+	foreach ( (array) $attachments as $a ) {
+		$a = (string) $a;
+		$at = strpos( $a, '/plugin-files/' );
+		if ( false !== $at ) {
+			$a = substr( $a, $at + 14 );
+			$a = substr( $a, strpos( $a, '/' ) + 1 );
+		}
+		$files[] = ltrim( $a, '/' );
+	}
+	$args = array( 'op' => 'mail', 'to' => implode( ',', (array) $to ), 'subject' => (string) $subject, 'reply_to' => $reply, 'attachments' => $files );
+	if ( $html ) {
+		$args['message'] = '';
+		$args['html']    = (string) $message;
+	} else {
+		$args['message'] = (string) $message;
+	}
+	$r = __wprs_host( $args );
 	return ! empty( $r['ok'] );
 }
 

@@ -2023,7 +2023,26 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             if to.split(',').filter(|a| !a.trim().is_empty()).count() > 20 {
                 return json!({"ok": false, "error": "At most 20 recipients per message."});
             }
-            crate::mail::queue(app, to, op["subject"].as_str().unwrap_or(""), op["message"].as_str().unwrap_or(""), op["reply_to"].as_str());
+            // Attachments: the plugin's own private files (invoices), checked now and read when sent.
+            let mut attachments = Vec::new();
+            for a in op["attachments"].as_array().map(|a| a.as_slice()).unwrap_or(&[]).iter().take(10) {
+                let path = a.as_str().unwrap_or("");
+                if let Err(e) = crate::plugins::files::attachment(app, slug, path) {
+                    return json!({"ok": false, "error": e});
+                }
+                attachments.push((slug.to_string(), path.to_string()));
+            }
+            crate::mail::queue_mail(
+                app,
+                crate::mail::Mail {
+                    to: to.into(),
+                    subject: op["subject"].as_str().unwrap_or("").into(),
+                    text: op["message"].as_str().unwrap_or("").into(),
+                    html: op["html"].as_str().filter(|h| !h.is_empty()).map(String::from),
+                    reply_to: op["reply_to"].as_str().map(String::from),
+                    attachments,
+                },
+            );
             json!({"ok": true})
         }
         // Scheduled events: a plugin manages its own hooks (named after it); other plugins' and the

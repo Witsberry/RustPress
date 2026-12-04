@@ -59,7 +59,19 @@ pub fn screen(s: &Screen) -> Resp {
     let enc = v["encryption"].as_str().unwrap_or("starttls").to_string();
     let enc_opt = |e: &str, l: &str| format!("<option value=\"{e}\"{}>{l}</option>", if enc == e { " selected" } else { "" });
     let has_sendmail = std::path::Path::new("/usr/sbin/sendmail").exists() || std::path::Path::new("/usr/bin/sendmail").exists();
-    let queue = app.opt_json("rp_mail_queue").as_array().cloned().unwrap_or_default();
+    // Waiting and failed messages in the job queue (recipient and subject decrypted for the owner).
+    let queue: Vec<serde_json::Value> = app
+        .db
+        .rows(
+            "SELECT args, attempts, error, status FROM {job_queue} WHERE source = ? AND hook = ? AND status IN ('pending', 'running', 'failed') ORDER BY id LIMIT 100",
+            &[crate::db::Val::Text(crate::wpmigrate::finish::JOB_SOURCE.into()), crate::db::Val::Text(crate::mail::JOB_HOOK.into())],
+        )
+        .into_iter()
+        .map(|r| {
+            let (to, subject) = crate::mail::job_summary(app, &r.str(0)).unwrap_or_default();
+            serde_json::json!({"to": to, "subject": subject, "attempts": r.i64(1), "last_error": if r.str(3) == "failed" { format!("Gave up: {}", r.str(2)) } else { r.str(2) }})
+        })
+        .collect();
     let log = app.opt_json("rp_mail_log").as_array().cloned().unwrap_or_default();
     let queue_html = if queue.is_empty() {
         "<p>The queue is empty.</p>".to_string()

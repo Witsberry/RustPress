@@ -5,7 +5,7 @@
 //! surprise). Every message passes the `wp_mail` filter; failures fire `wp_mail_failed`.
 
 use crate::app::App;
-use lettre::message::{header::ContentType, Mailbox, Message};
+use lettre::message::{header::ContentType, Attachment, Mailbox, Message, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{SendmailTransport, SmtpTransport, Transport};
 use serde_json::{json, Value};
@@ -33,6 +33,23 @@ fn site_host(app: &App) -> String {
     }
 }
 
+/// One message. `html` adds an HTML part (the text part stays for mail apps without HTML; made
+/// from the HTML when empty). Attachments are a plugin's private files, read when it is sent.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Mail {
+    pub to: String,
+    pub subject: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub html: Option<String>,
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    /// (plugin slug, path in its private files)
+    #[serde(default)]
+    pub attachments: Vec<(String, String)>,
+}
+
 fn record(app: &App, to: &str, subject: &str, result: &Result<(), String>) {
     let mut log = app.opt_json("rp_mail_log").as_array().cloned().unwrap_or_default();
     log.insert(0, json!({"to": to, "subject": subject, "time": chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(), "error": result.as_ref().err()}));
@@ -42,146 +59,155 @@ fn record(app: &App, to: &str, subject: &str, result: &Result<(), String>) {
 
 /// wp_mail(): send a plain-text message. `to` may hold several addresses separated by commas.
 pub fn send(app: &App, to: &str, subject: &str, body: &str, reply_to: Option<&str>) -> Result<(), String> {
-    let args = crate::hooks::apply_filters(app, "wp_mail", json!({"to": to, "subject": subject, "message": body, "headers": reply_to.map(|r| format!("Reply-To: {r}")).unwrap_or_default()}), &[]);
-    let to = args["to"].as_str().unwrap_or(to).to_string();
-    let subject = args["subject"].as_str().unwrap_or(subject).to_string();
-    let body = args["message"].as_str().unwrap_or(body).to_string();
-    let result = deliver(app, &to, &subject, &body, reply_to);
-    if let Err(e) = &result {
-        crate::hooks::do_action(app, "wp_mail_failed", &[json!({"message": e, "to": to, "subject": subject})]);
-        app.log(&format!("email to {to} failed: {e}"));
+    send_mail(app, Mail { to: to.into(), subject: subject.into(), text: body.into(), reply_to: reply_to.map(String::from), ..Default::default() })
+}
+
+/// Send one message now (the `wp_mail` filter may change the recipients, subject and text).
+pub fn send_mail(app: &App, mut m: Mail) -> Result<(), String> {
+    let args = crate::hooks::apply_filters(
+        app,
+        "wp_mail",
+        json!({"to": m.to, "subject": m.subject, "message": m.text, "html": m.html, "headers": m.reply_to.as_ref().map(|r| format!("Reply-To: {r}")).unwrap_or_default()}),
+        &[],
+    );
+    if let Some(v) = args["to"].as_str() {
+        m.to = v.to_string();
     }
-    record(app, &to, &subject, &result);
+    if let Some(v) = args["subject"].as_str() {
+        m.subject = v.to_string();
+    }
+    if let Some(v) = args["message"].as_str() {
+        m.text = v.to_string();
+    }
+    if args.get("html").is_some() {
+        m.html = args["html"].as_str().filter(|h| !h.is_empty()).map(String::from);
+    }
+    let result = deliver(app, &m);
+    if let Err(e) = &result {
+        crate::hooks::do_action(app, "wp_mail_failed", &[json!({"message": e, "to": m.to, "subject": m.subject})]);
+        app.log(&format!("email to {} failed: {e}", m.to));
+    }
+    record(app, &m.to, &m.subject, &result);
     result
 }
 
 // ------------------------------------------------------------------ queue
 
-/// Held briefly while the stored queue is read or written.
-static STORE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-/// Held by the one run that is sending (others skip).
-static SEND_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 /// Wait before retry N (after the first failure: 1 min, 5 min, 30 min, 2 h), then give up.
 const RETRY_AFTER: &[i64] = &[60, 300, 1800, 7200];
+/// The job queue's name for mail (a core job: see queue.rs).
+pub const JOB_HOOK: &str = "mail";
+
+/// Queue a plain-text message (see `queue_mail`).
+pub fn queue(app: &App, to: &str, subject: &str, body: &str, reply_to: Option<&str>) {
+    queue_mail(app, Mail { to: to.into(), subject: subject.into(), text: body.into(), reply_to: reply_to.map(String::from), ..Default::default() });
+}
 
 /// Queue a message: it is sent in the background right away, retried if it fails, and kept in
-/// the database so a restart doesn't lose it. Pages never wait for the mail server.
-pub fn queue(app: &App, to: &str, subject: &str, body: &str, reply_to: Option<&str>) {
+/// the job queue so a restart doesn't lose it. Pages never wait for the mail server. The stored
+/// message is encrypted: it can hold password-reset links, and the job list is shown in the admin.
+pub fn queue_mail(app: &App, m: Mail) {
     if app.read_only() {
-        // Read-only mode sends nothing: the queue couldn't be saved, so what is in it would be
-        // sent again on every try.
+        // Read-only mode sends nothing: the queue couldn't be saved.
         crate::logs::warning("mail", "read-only mode: a message wasn't sent");
         return;
     }
-    {
-        let _g = STORE_LOCK.lock();
-        let mut q = app.opt_json("rp_mail_queue").as_array().cloned().unwrap_or_default();
-        q.push(json!({"id": crate::util::random_token(10), "to": to, "subject": subject, "body": body, "reply_to": reply_to, "attempts": 0, "next_try": 0}));
-        app.update_option_json("rp_mail_queue", &json!(q));
+    let payload = crate::ai::encrypt(app, &serde_json::to_string(&m).unwrap_or_default());
+    let job = crate::queue::NewJob {
+        source: crate::wpmigrate::finish::JOB_SOURCE.into(),
+        hook: JOB_HOOK.into(),
+        args: vec![json!(payload)],
+        attempts: RETRY_AFTER.len() as i64 + 1,
+        backoff: RETRY_AFTER.to_vec(),
+        timeout: 120,
+        ..Default::default()
+    };
+    if let Err(e) = crate::queue::push(app, job) {
+        app.log(&format!("email to {} couldn't be queued ({e}); sending it now", m.to));
+        let _ = send_mail(app, m);
+        return;
     }
+    kick(app);
+}
+
+/// Start a worker now so queued mail goes out at once (the resident workers and cron also run it).
+fn kick(app: &App) {
     match crate::ai::app_ref() {
         Some(a) => {
             std::thread::spawn(move || {
-                process_queue(&a);
+                crate::queue::work(&a);
             });
         }
         None => {
-            process_queue(app);
+            crate::queue::work(app);
         }
     }
 }
 
-/// Send what is due in the queue (called right after queueing and by the cron runner).
-/// Keeps going while new messages arrive during a run, so none wait for the next cron tick.
+/// The job: decrypt and send (an error makes the queue retry it with the backoff above).
+pub fn run_job(app: &App, args: &[Value]) -> Result<(), String> {
+    let plain = args.first().and_then(|a| a.as_str()).and_then(|a| crate::ai::decrypt(app, a)).ok_or("The queued message can't be read (the site's key changed).")?;
+    let m: Mail = serde_json::from_str(&plain).map_err(|e| e.to_string())?;
+    send_mail(app, m)
+}
+
+/// A queued message's recipient and subject, for the Email screen.
+pub fn job_summary(app: &App, args: &str) -> Option<(String, String)> {
+    let args: Vec<Value> = serde_json::from_str(args).ok()?;
+    let m: Mail = serde_json::from_str(&crate::ai::decrypt(app, args.first()?.as_str()?)?).ok()?;
+    Some((m.to, m.subject))
+}
+
+/// Messages queued by an older version (one stored list) move to the job queue.
 pub fn process_queue(app: &App) -> usize {
     if app.read_only() {
         return 0;
     }
-    let Some(_g) = SEND_LOCK.try_lock() else { return 0 };
-    let mut total = 0;
-    for _ in 0..10 {
-        let n = process_once(app);
-        total += n;
-        let now = chrono::Utc::now().timestamp();
-        let due = app.opt_json("rp_mail_queue").as_array().is_some_and(|q| q.iter().any(|m| m["next_try"].as_i64().unwrap_or(0) <= now));
-        if n == 0 || !due {
-            break;
-        }
+    let old = app.opt_json("rp_mail_queue");
+    let Some(list) = old.as_array().filter(|l| !l.is_empty()) else { return 0 };
+    let n = list.len();
+    for m in list {
+        queue_mail(
+            app,
+            Mail {
+                to: m["to"].as_str().unwrap_or("").into(),
+                subject: m["subject"].as_str().unwrap_or("").into(),
+                text: m["body"].as_str().unwrap_or("").into(),
+                reply_to: m["reply_to"].as_str().map(String::from),
+                ..Default::default()
+            },
+        );
     }
-    total
+    app.delete_option("rp_mail_queue");
+    n
 }
 
-fn process_once(app: &App) -> usize {
-    let now = chrono::Utc::now().timestamp();
-    let q = app.opt_json("rp_mail_queue").as_array().cloned().unwrap_or_default();
-    if q.is_empty() {
-        return 0;
-    }
-    let snapshot: Vec<String> = q.iter().map(|m| m["id"].as_str().unwrap_or("").to_string()).collect();
-    let mut keep = Vec::new();
-    let mut sent = 0;
-    for mut m in q {
-        if m["next_try"].as_i64().unwrap_or(0) > now {
-            keep.push(m);
-            continue;
-        }
-        let r = send(app, m["to"].as_str().unwrap_or(""), m["subject"].as_str().unwrap_or(""), m["body"].as_str().unwrap_or(""), m["reply_to"].as_str());
-        match r {
-            Ok(()) => sent += 1,
-            Err(e) => {
-                let attempts = m["attempts"].as_u64().unwrap_or(0) as usize;
-                if attempts < RETRY_AFTER.len() {
-                    m["attempts"] = json!(attempts + 1);
-                    m["next_try"] = json!(now + RETRY_AFTER[attempts]);
-                    m["last_error"] = json!(e);
-                    keep.push(m);
-                } else {
-                    app.log(&format!("email to {} given up after {} attempts: {e}", m["to"].as_str().unwrap_or(""), attempts + 1));
-                }
-            }
-        }
-    }
-    // Keep what this run left for later, plus anything queued while it was sending.
-    let _s = STORE_LOCK.lock();
-    let current = app.opt_json("rp_mail_queue").as_array().cloned().unwrap_or_default();
-    let mut out = keep;
-    out.extend(current.into_iter().filter(|m| !snapshot.contains(&m["id"].as_str().unwrap_or("").to_string())));
-    app.update_option_json("rp_mail_queue", &json!(out));
-    sent
-}
-
-/// “Retry now”: make every queued message due, then send.
+/// “Retry now”: failed and waiting messages become due, then a worker sends them.
 pub fn process_queue_now(app: &App) -> usize {
-    {
-        let _s = STORE_LOCK.lock();
-        let mut q = app.opt_json("rp_mail_queue").as_array().cloned().unwrap_or_default();
-        for m in q.iter_mut() {
-            m["next_try"] = json!(0);
-        }
-        app.update_option_json("rp_mail_queue", &json!(q));
-    }
-    process_queue(app)
+    let n = app
+        .db
+        .execute(
+            "UPDATE {job_queue} SET status = 'pending', attempts = CASE WHEN status = 'failed' THEN 0 ELSE attempts END, available_at = 0, finished_at = 0 WHERE source = ? AND hook = ? AND status IN ('pending', 'failed')",
+            &[crate::db::Val::Text(crate::wpmigrate::finish::JOB_SOURCE.into()), crate::db::Val::Text(JOB_HOOK.into())],
+        )
+        .unwrap_or(0);
+    crate::queue::work(app);
+    n as usize
 }
 
 pub fn send_later(app: &App, to: String, subject: String, body: String) {
     queue(app, &to, &subject, &body, None);
 }
 
-fn deliver(app: &App, to: &str, subject: &str, body: &str, reply_to: Option<&str>) -> Result<(), String> {
-    let s = settings(app);
-    let mode = s["mode"].as_str().unwrap_or("log");
-    if mode == "log" {
-        // Never the body: it can hold password-reset links and other one-time keys, and logs are
-        // read by agents and copied to the host's error log.
-        app.log(&format!("email (not sent — Settings › Email is set to log only) to {to}: {subject} ({} characters; the text isn't logged)", body.chars().count()));
-        return Ok(());
-    }
+/// The message as it goes out: sender from the settings, recipients, text, HTML, attachments.
+fn build_message(app: &App, s: &Value, m: &Mail) -> Result<Message, String> {
+    let (to, subject, body, reply_to) = (m.to.as_str(), m.subject.as_str(), m.text.as_str(), m.reply_to.as_deref());
     let from_email = s["from_email"].as_str().filter(|e| e.contains('@')).map(String::from).unwrap_or_else(|| format!("rustpress@{}", site_host(app)));
     let from_name = s["from_name"].as_str().filter(|n| !n.is_empty()).map(String::from).unwrap_or_else(|| app.blogname());
     let from_email = crate::hooks::filter_str(app, "wp_mail_from", &from_email, &[]);
     let from_name = crate::hooks::filter_str(app, "wp_mail_from_name", &from_name, &[]);
     let from: Mailbox = format!("{} <{}>", from_name.replace(['<', '>', '"'], ""), from_email).parse().map_err(|e| format!("Invalid sender address: {e}"))?;
-    let mut b = Message::builder().from(from).subject(subject).header(ContentType::TEXT_PLAIN);
+    let mut b = Message::builder().from(from).subject(subject);
     let mut any = false;
     for addr in to.split(',').map(|a| a.trim()).filter(|a| !a.is_empty()) {
         b = b.to(addr.parse::<Mailbox>().map_err(|e| format!("Invalid recipient “{addr}”: {e}"))?);
@@ -195,7 +221,45 @@ fn deliver(app: &App, to: &str, subject: &str, body: &str, reply_to: Option<&str
             b = b.reply_to(m);
         }
     }
-    let msg = b.body(body.to_string()).map_err(|e| e.to_string())?;
+    // Plain text alone, or text and HTML as alternatives, with any attachments around them.
+    let text = if body.is_empty() { m.html.as_deref().map(crate::util::strip_tags).unwrap_or_default() } else { body.to_string() };
+    let msg = if m.html.is_none() && m.attachments.is_empty() {
+        b.header(ContentType::TEXT_PLAIN).body(text).map_err(|e| e.to_string())?
+    } else {
+        let content = match &m.html {
+            Some(h) => MultiPart::alternative_plain_html(text, h.clone()),
+            None => MultiPart::mixed().singlepart(SinglePart::plain(text)),
+        };
+        let mut all = MultiPart::mixed().multipart(content);
+        let mut total = 0usize;
+        for (slug, path) in m.attachments.iter().take(10) {
+            let (name, ctype, bytes) = crate::plugins::files::attachment(app, slug, path)?;
+            total += bytes.len();
+            if total > 20 << 20 {
+                return Err("Attachments add up to more than 20 MB.".into());
+            }
+            let ct = ContentType::parse(&ctype).unwrap_or(ContentType::parse("application/octet-stream").unwrap());
+            all = all.singlepart(Attachment::new(name).body(bytes, ct));
+        }
+        b.multipart(all).map_err(|e| e.to_string())?
+    };
+    Ok(msg)
+}
+
+fn deliver(app: &App, m: &Mail) -> Result<(), String> {
+    let (to, subject, body) = (m.to.as_str(), m.subject.as_str(), m.text.as_str());
+    let s = settings(app);
+    let mode = s["mode"].as_str().unwrap_or("log");
+    if mode == "log" {
+        // Never the body: it can hold password-reset links and other one-time keys, and logs are
+        // read by agents and copied to the host's error log.
+        app.log(&format!(
+            "email (not sent — Settings › Email is set to log only) to {to}: {subject} ({} characters; the text isn't logged)",
+            body.chars().count() + m.html.as_ref().map_or(0, |h| h.chars().count())
+        ));
+        return Ok(());
+    }
+    let msg = build_message(app, &s, m)?;
     match mode {
         "sendmail" => SendmailTransport::new().send(&msg).map(|_| ()).map_err(|e| format!("sendmail: {e}")),
         "smtp" => {
@@ -263,5 +327,45 @@ pub fn comment_notice(app: &App, comment_id: i64) {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// HTML and attachments go out as MIME parts; a queued message is stored encrypted, sent by
+    /// the job queue, and messages from the old stored list move over.
+    #[test]
+    fn html_attachments_and_the_job_queue() {
+        let app = crate::testsite::site("mail-jobs");
+        let dir = crate::plugins::files::dir(&app, "zz-mail").unwrap();
+        std::fs::create_dir_all(dir.join("invoices")).unwrap();
+        std::fs::write(dir.join("invoices/7.pdf"), b"%PDF-1.4 test").unwrap();
+        let m = Mail {
+            to: "a@example.com".into(),
+            subject: "Order 7".into(),
+            html: Some("<p>Thanks <b>Ann</b></p>".into()),
+            attachments: vec![("zz-mail".into(), "invoices/7.pdf".into())],
+            ..Default::default()
+        };
+        let raw = String::from_utf8_lossy(&build_message(&app, &json!({}), &m).unwrap().formatted()).to_string();
+        assert!(raw.contains("multipart/alternative") && raw.contains("text/html") && raw.contains("Thanks Ann") && raw.contains("7.pdf") && raw.contains("application/pdf"), "{raw}");
+        let missing = Mail { attachments: vec![("zz-mail".into(), "invoices/8.pdf".into())], ..m.clone() };
+        assert!(build_message(&app, &json!({}), &missing).is_err());
+        assert!(crate::plugins::files::attachment(&app, "zz-mail", "../secret").is_err());
+
+        queue_mail(&app, Mail { to: "b@example.com".into(), subject: "Reset".into(), text: "secret-link-123".into(), ..Default::default() });
+        let stored: Vec<String> = app.db.rows("SELECT args FROM {job_queue} WHERE hook = 'mail'", &[]).iter().map(|r| r.str(0)).collect();
+        assert!(!stored.is_empty() && stored.iter().all(|a| !a.contains("secret-link") && !a.contains("b@example.com")), "stored encrypted");
+        crate::queue::work(&app);
+        let log = app.opt_json("rp_mail_log");
+        assert!(log.to_string().contains("Reset"), "sent by the queue: {log}");
+        app.update_option_json("rp_mail_queue", &json!([{"to": "c@example.com", "subject": "Old", "body": "x"}]));
+        assert_eq!(process_queue(&app), 1);
+        crate::queue::work(&app);
+        assert!(app.opt_json("rp_mail_queue").is_null() || app.opt_json("rp_mail_queue").as_array().is_none_or(|a| a.is_empty()));
+        assert!(app.opt_json("rp_mail_log").to_string().contains("Old"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

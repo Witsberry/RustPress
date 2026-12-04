@@ -383,6 +383,7 @@ fn run_one(app: &App, job: &Job, me: &str) {
                 crate::wpmigrate::finish::crashed(app);
                 Err("The job crashed.".into())
             }),
+            crate::mail::JOB_HOOK => crate::mail::run_job(app, &job.args),
             other => Err(format!("Unknown core job {other}.")),
         }
     } else if !app.plugins.is_active(&job.source) {

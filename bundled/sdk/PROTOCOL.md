@@ -594,6 +594,14 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   `crypto.getRandomValues` and `crypto.randomUUID` built on it, and the JavaScript SDK has
   `rp.randomBytes(n)` (hex) and `rp.randomToken(n)` (URL-safe). PHP has `random_bytes()`, Python
   `secrets`, and Rust plugins `getrandom` (WASI `random_get`).
+* Email (the `mail` permission): `{"op": "mail", "to": "a@x.com,b@y.com", "subject", "message", "html",
+  "reply_to", "attachments": ["invoices/7.pdf"]}` → `{"ok"}`. Queued and sent in the background with
+  retries (1, 5, 30 minutes, 2 hours), through Settings › Email. `html` adds an HTML part (the text part
+  is made from it when `message` is empty); attachments are the plugin's private files (at most 10,
+  10 MB each, 20 MB together), checked when queued and read when sent. At most 20 recipients. SDKs:
+  `rp.sendMail(to, subject, text, replyTo, {html, attachments})`, `wp_mail()` (a `Content-Type: text/html`
+  header or the `wp_mail_content_type` filter sends HTML; attachments as paths in the private files),
+  `send_mail(..., html=, attachments=)`.
 * Webhook signatures (no permission needed): `{"op": "hmac", "alg": "sha256"|"sha512", "key", "key_encoding":
   "utf8"|"hex"|"base64", "data", "output": "hex"|"base64"}` → `{"value"}`; `{"op": "hash", "alg", "data",
   "output"}`; `{"op": "equal", "a", "b"}` → `{"value": bool}`, compared in constant time (use it for
