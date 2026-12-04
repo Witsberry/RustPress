@@ -198,7 +198,7 @@ pub fn dispatch(app: &App, mut req: Req) -> Resp {
 /// admin-ajax keeps its own rules: every core action there needs an admin nonce, and plugins'
 /// public pages use it. Browsers without these headers (old ones) are let through.
 fn admin_request_allowed(app: &App, req: &Req, uid: i64) -> bool {
-    if uid == 0 || matches!(req.path.as_str(), "/rp-admin/ajax" | "/rp-admin/admin-ajax.php" | "/rp-admin/css-rtl") || req.path.starts_with("/rp-admin/js/") {
+    if uid == 0 || matches!(req.path.as_str(), "/rp-admin/ajax" | "/rp-admin/admin-ajax.php" | "/rp-admin/css-rtl" | "/rp-admin/css/core-blocks.css") || req.path.starts_with("/rp-admin/js/") {
         return true;
     }
     let mode = req.header("sec-fetch-mode");

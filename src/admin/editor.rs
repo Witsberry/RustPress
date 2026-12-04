@@ -766,12 +766,12 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         .chain(std::iter::once((String::new(), String::new())))
         .map(|(k, v)| format!("<tr><td><input type=\"text\" name=\"meta_key[]\" value=\"{}\" placeholder=\"Name\" style=\"width:100%\"></td><td><textarea name=\"meta_value[]\" rows=\"1\" style=\"width:100%\" placeholder=\"Value\">{}</textarea></td></tr>", esc_attr(&k), esc_html(&v)))
         .collect();
-    // Blocks from plugins: settings form, live preview, or the plugin's own editing UI.
+    // The block editor's settings: plugin blocks, theme colours, icons.
     let plugin_types = crate::blocks::types_for(app, &pt.name);
-    let block_types_json = json!({
+    let editor_cfg = json!({
         "types": plugin_types.iter().map(|b| json!({
             "name": b.name, "title": b.title, "description": b.description, "category": b.category,
-            "icon": super::svg(if b.icon.is_empty() { "plugins" } else { &b.icon }, 16),
+            "icon": super::svg(if b.icon.is_empty() { "plugins" } else { &b.icon }, 20),
             "fields": b.fields, "preview": b.preview.unwrap_or(true), "keywords": b.keywords,
         })).collect::<Vec<_>>(),
         "previewNonce": s.nonce("block-preview"),
@@ -779,24 +779,11 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         "postId": id,
         "postType": pt.name,
         "themeCss": crate::themes::asset_url(app, "style.css"),
+        "coreCss": format!("{}?ver={}", s.url("css/core-blocks.css"), super::asset_ver()),
+        "tokens": crate::themes::design_tokens(app),
+        "images": images,
+        "icons": block_icons(),
     });
-    let plugin_inserter = if plugin_types.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "<div class=\"inserter plugin-blocks\"><span>From plugins:</span>{}</div>",
-            plugin_types
-                .iter()
-                .map(|b| format!(
-                    "<button type=\"button\" class=\"button button-icon\" title=\"{}\" @click=\"add('{}')\">{}{}</button>",
-                    esc_attr(&b.description),
-                    esc_attr(&b.name),
-                    super::svg(if b.icon.is_empty() { "plugins" } else { &b.icon }, 16),
-                    esc_html(&b.title)
-                ))
-                .collect::<String>()
-        )
-    };
     // Scripts and styles for the editor only (enqueue_block_editor_assets, assets "where": ["editor"]).
     crate::assets::collect(app, "editor", &[json!(pt.name)]);
     let body = format!(
@@ -806,66 +793,14 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
 <input type="hidden" name="post_status" id="post_status_hidden" x-ref="status" value="{status}">
 <div id="poststuff"><div class="main">
 <div id="titlediv"><label class="screen-reader-text" for="title">Add title</label><input type="text" name="post_title" id="title" value="{title}" placeholder="Add title" autocomplete="off"></div>
-<div class="editor-toolbar"><span style="color:var(--rp-text-muted)">Blocks: paragraph, heading, list, quote, image, code, shortcode, HTML</span><button type="button" class="button" @click="toggleCode()" x-text="codeMode ? 'Visual editor' : 'Code editor'">Code editor</button></div>
-<textarea name="content" id="content" x-ref="content" hidden>{content}</textarea>
+<textarea name="content" id="content" hidden>{content}</textarea>
 <noscript><p class="notice notice-warning" style="padding:8px 12px">The block editor needs JavaScript. You can still edit the raw content below.</p><textarea name="content" rows="18" class="large-text">{content}</textarea></noscript>
-<div x-show="!codeMode" x-cloak>
-<div class="blocks">
-<template x-for="(b, i) in blocks" :key="b.id">
-<div class="block" :data-block="b.id">
-<div class="block-head">
-<select x-show="!isPlugin(b)" aria-label="Block type" x-model="b.type"><template x-for="(label, key) in types" :key="key"><option :value="key" x-text="label" :selected="key === b.type"></option></template></select>
-<strong class="block-title" x-show="isPlugin(b)" x-text="pluginTitle(b)"></strong>
-<select x-show="b.type === 'heading'" aria-label="Heading level" x-model.number="b.level"><option value="2">H2</option><option value="3">H3</option><option value="4">H4</option></select>
-<label x-show="b.type === 'list'" class="block-opt"><input type="checkbox" x-model="b.ordered"> numbered</label>
-<span class="block-tools"><button type="button" title="Move up" aria-label="Move up" @click="move(i, -1)" x-html="icons.up"></button><button type="button" title="Move down" aria-label="Move down" @click="move(i, 1)" x-html="icons.down"></button><button type="button" title="Remove block" aria-label="Remove block" @click="remove(i)" x-html="icons.close"></button></span>
-</div>
-<div class="block-body">
-<template x-if="b.type === 'paragraph' || b.type === 'heading' || b.type === 'quote'">
-<div contenteditable="true" :class="b.type === 'heading' ? 'h' + (b.level || 2) : (b.type === 'quote' ? 'quote' : '')" :data-placeholder="b.type === 'heading' ? 'Heading' : (b.type === 'quote' ? 'Add quote' : 'Start writing…')" x-init="$el.innerHTML = b.text || ''" @input="b.text = $el.innerHTML.replace(/<br>$/, '')" @keydown="keydown($event, b, i)"></div>
-</template>
-<template x-if="b.type === 'list' || b.type === 'code' || b.type === 'shortcode' || b.type === 'html'">
-<textarea x-model="b.text" :rows="b.type === 'shortcode' ? 2 : (b.type === 'list' ? 4 : 6)" :placeholder="b.type === 'list' ? 'One item per line' : (b.type === 'shortcode' ? '[shortcode attr=&quot;value&quot;]' : (b.type === 'code' ? 'Write code…' : '<p>Custom HTML</p>'))" :aria-label="types[b.type]"></textarea>
-</template>
-<template x-if="b.type === 'image'">
-<div><img class="img-preview" x-show="b.src" :src="b.src" alt="">
-<div class="row"><button type="button" class="button" @click="chooseImage(b)" x-text="b.mediaId || b.src ? 'Replace image' : 'Choose or upload image'"></button>
-<input type="text" x-model="b.src" @input="b.mediaId = 0" placeholder="or paste an image URL" style="flex:1" aria-label="Image URL"></div>
-<div class="row"><input type="text" x-model="b.alt" placeholder="Alternative text" style="flex:1" aria-label="Alternative text"><input type="text" x-model="b.caption" placeholder="Caption" style="flex:1" aria-label="Caption"></div></div>
-</template>
-<template x-if="b.type === 'separator'"><hr></template>
-<template x-if="isPlugin(b)">
-<div class="plugin-block">
-<template x-if="hasCustomEdit(b)"><div class="plugin-block-edit" x-init="mountEdit($el, b)"></div></template>
-<template x-if="!hasCustomEdit(b)"><div class="plugin-block-form" @input="preview(b)" @change="preview(b)">
-<template x-for="f in pluginFields(b)" :key="f.key"><div class="pb-field">
-<template x-if="f.type === 'checkbox'"><label class="pb-check"><input type="checkbox" x-model="b.attrs[f.key]"> <span x-text="f.label"></span></label></template>
-<template x-if="f.type !== 'checkbox'"><label class="pb-label" x-text="f.label"></label></template>
-<template x-if="f.type === 'textarea' || f.type === 'html'"><textarea rows="3" x-model="b.attrs[f.key]" :placeholder="f.placeholder" :aria-label="f.label"></textarea></template>
-<template x-if="f.type === 'select' || f.type === 'radio'"><select x-model="b.attrs[f.key]" :aria-label="f.label"><template x-for="o in f.choices" :key="o.value"><option :value="o.value" x-text="o.label" :selected="String(b.attrs[f.key]) === o.value"></option></template></select></template>
-<template x-if="f.type === 'number'"><input type="number" x-model.number="b.attrs[f.key]" :min="f.min" :max="f.max" :step="f.step || 'any'" :aria-label="f.label"></template>
-<template x-if="f.type === 'image'"><div class="row"><img class="pb-thumb" x-show="b.attrs[f.key]" :src="imageUrl(b.attrs[f.key])" alt=""><button type="button" class="button" @click="chooseAttrImage(b, f.key)" :aria-label="f.label" x-text="b.attrs[f.key] ? 'Replace image' : 'Choose image'"></button> <button type="button" class="button-link-delete" x-show="b.attrs[f.key]" @click="b.attrs[f.key] = 0; preview(b)">Remove</button></div></template>
-<template x-if="['text', 'url', 'email', 'date', 'time', 'datetime', 'color', 'file', 'post', 'user'].includes(f.type)"><input :type="inputType(f)" x-model="b.attrs[f.key]" :placeholder="f.placeholder" :aria-label="f.label"></template>
-<p class="pb-help" x-show="f.description" x-text="f.description"></p>
-</div></template>
-<p class="pb-help" x-show="!pluginFields(b).length">This block has no settings.</p>
-</div></template>
-<div class="pb-preview" x-show="pluginTypes[b.type].preview">
-<div class="pb-status" x-show="b.loading || b.previewError" x-text="b.previewError || 'Updating preview…'" :class="b.previewError && 'is-error'"></div>
-<iframe title="Block preview" sandbox="allow-same-origin" :srcdoc="srcdoc(b)" @load="fitFrame($el)"></iframe>
-</div>
-</div>
-</template>
-</div></div>
-</template>
-</div>
-<div class="inserter"><span>Add block:</span>{inserter}</div>{plugin_inserter}</div>
-<textarea id="code-editor" x-show="codeMode" x-cloak x-model="code" aria-label="Code editor"></textarea>
+<div id="rp-be" class="rp-be" x-ignore></div>
 {excerpt_box}
 {boxes_normal}
 <div class="postbox"><h2 class="hndle">Custom Fields</h2><div class="inside"><table style="width:100%">{custom_fields}</table></div></div>
 </div><div class="side">{side}</div></div></form></div>
-<script type="application/json" id="media-data">{media}</script><script type="application/json" id="block-types">{block_types}</script><script>window.RP_ICONS={icons_json};window.rpBlocks=window.rpBlocks||{{edits:{{}},registerEdit:function(n,f){{this.edits[n]=f;}}}};</script>"#,
+<script type="application/json" id="rp-be-config">{editor_cfg}</script><script>window.rpBlocks=window.rpBlocks||{{edits:{{}},registerEdit:function(n,f){{this.edits[n]=f;}}}};</script><script defer src="{editor_js}"></script>"#,
         heading = if id == 0 { format!("Add New {}", esc_html(&pt.singular)) } else { format!("Edit {}", esc_html(&pt.singular)) },
         new_link = if id > 0 {
             format!(
@@ -883,25 +818,9 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         status = esc_attr(if p.status.is_empty() { "draft" } else { &p.status }),
         title = esc_attr(&p.title),
         content = esc_html(&p.content),
-        media = serde_json::to_string(&images).unwrap_or_default().replace('<', "\\u003c"),
-        icons_json = super::icons::editor_json(),
-        block_types = serde_json::to_string(&block_types_json).unwrap_or_default().replace("</", "<\\/").replace("<!--", "<\\!--"),
-        plugin_inserter = plugin_inserter,
+        editor_cfg = serde_json::to_string(&editor_cfg).unwrap_or_default().replace('<', "\\u003c"),
+        editor_js = esc_attr(&format!("{}?ver={}", s.url("js/block-editor.js"), super::asset_ver())),
         visibility = visibility,
-        inserter = [
-            ("paragraph", "Paragraph"),
-            ("heading", "Heading"),
-            ("list", "List"),
-            ("quote", "Quote"),
-            ("image", "Image"),
-            ("code", "Code"),
-            ("shortcode", "Shortcode"),
-            ("separator", "Separator"),
-            ("html", "HTML")
-        ]
-        .iter()
-        .map(|(k, label)| format!("<button type=\"button\" class=\"button button-icon\" @click=\"add('{k}')\">{}{label}</button>", super::svg(k, 16)))
-        .collect::<String>(),
     );
     let active = format!("edit.php{}", if pt.name == "post" { String::new() } else { format!("?post_type={}", pt.name) });
     page(s, &if id == 0 { format!("Add New {}", pt.singular) } else { format!("Edit {}", pt.singular) }, &active, &body)
@@ -913,6 +832,72 @@ fn sel(a: &str, b: &str) -> &'static str {
     } else {
         ""
     }
+}
+
+/// Block icons for the editor (Lucide).
+fn block_icons() -> serde_json::Value {
+    const NAMES: &[&str] = &[
+        "align-center",
+        "align-left",
+        "align-right",
+        "archive",
+        "arrow-up-left",
+        "between-horizontal-end",
+        "between-vertical-end",
+        "bold",
+        "box",
+        "brackets",
+        "captions",
+        "chevron-down",
+        "chevron-up",
+        "chevrons-down-up",
+        "code",
+        "code-xml",
+        "columns-2",
+        "columns-3",
+        "ellipsis-vertical",
+        "file-code",
+        "folder",
+        "grip-vertical",
+        "heading",
+        "image",
+        "image-play",
+        "image-up",
+        "indent-decrease",
+        "indent-increase",
+        "italic",
+        "keyboard",
+        "link",
+        "list",
+        "list-ordered",
+        "list-tree",
+        "maximize-2",
+        "menu",
+        "message-square",
+        "minus",
+        "mouse-pointer-click",
+        "move-vertical",
+        "newspaper",
+        "pilcrow",
+        "plus",
+        "quote",
+        "redo-2",
+        "rows-2",
+        "rows-3",
+        "scissors",
+        "search",
+        "square",
+        "square-dashed",
+        "strikethrough",
+        "table",
+        "tags",
+        "text",
+        "text-quote",
+        "type",
+        "undo-2",
+        "video",
+    ];
+    serde_json::Value::Object(NAMES.iter().filter_map(|n| Some((n.to_string(), serde_json::Value::String(crate::graphics::icon_svg(n, 20, 1.75, "")?)))).collect())
 }
 
 /// The Template choice: theme, plugin and core templates for this type (`_wp_page_template`).

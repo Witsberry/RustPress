@@ -184,7 +184,8 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
 * **Themes**: `style.css` header, Jinja-style HTML templates, the template hierarchy, child
   themes. Bundled: *Twenty Rust* and its dark child theme.
 * **Admin** (`/rp-admin/`): dashboard, posts/pages lists with bulk actions, a block editor
-  (paragraph, heading, list, quote, image, code, shortcode, HTML, plus a code editor), media
+  that edits Gutenberg content in place and keeps it byte for byte (nested layouts, drag and
+  drop, slash commands, theme colours, undo, list view, a code editor; 35 KB compressed), media
   library and uploads, comments moderation, categories/tags, users, profile and application
   passwords, themes, plugins, all settings screens, Site Health with a hooks inspector, and
   pages added by plugins. A calm look that follows the system's dark mode, five colour schemes
@@ -690,8 +691,7 @@ programs while compiling. Without the sandbox, nothing is built.
 
 ## Not in this version
 
-* Planned next: the **full block editor** (this one edits flat blocks and opens nested layouts in
-  the code editor). Translations are in: language packs (`languages/<domain>-<locale>.json` in a
+* Translations are in: language packs (`languages/<domain>-<locale>.json` in a
   plugin, theme or `rp-content/languages/`), a language per user for the admin, and right-to-left
   layout; WordPress `.mo` files aren't read.
 * Later: **apps from plugins** (a plugin's own pages as a separate installable app with offline

@@ -1,3 +1,19 @@
+## What's new in 0.1.23
+
+### New
+
+**A new block editor.** Posts and pages open in a light, fast block editor that edits WordPress block content in place, styled by your theme. Content made in Gutenberg comes back exactly as it was: blocks you don't touch are saved byte for byte, and changed blocks are saved the way WordPress saves them, so you can move between the two. Nested layouts (groups, columns, covers, quotes, nested lists) are edited on the page instead of in code.
+
+- Drag blocks by their handle or in the list view, into columns and groups; drop images from your computer to upload them.
+- Type `/` to pick a block, `#`, `-`, `1.` or `>` and a space for headings, lists and quotes, `---` for a separator; Enter and Backspace split and join blocks as in a word processor.
+- A "+" between blocks and an inserter with search; recently used blocks first.
+- A Block panel for each block: heading level, alignment, width, your theme's colours, font size, padding, links, image alt text, cover overlay, columns, anchor and CSS classes, and the raw attributes.
+- Undo and redo, list view, a word count, full screen, the code editor, keyboard shortcuts for everything, and a warning before leaving with unsaved changes.
+- Widgets such as Latest Posts, Categories and Navigation, and plugin blocks, show on the canvas as they will on the site.
+- 35 KB compressed, no frameworks, and only loaded on the edit screen.
+
+AI agents keep writing block markup; their drafts open in the editor like any other content.
+
 ## What's new in 0.1.22
 
 ### Security

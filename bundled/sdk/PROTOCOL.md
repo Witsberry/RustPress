@@ -194,8 +194,8 @@ Describe `"block_types": [{"name": "shop/card", "title": "Product card", "descri
 "enum": ["s", "m"]}, "dark": {"type": "boolean"}, "items": {"type": "array"}}`, with an optional
 `"control"` (text, textarea, html, number, url, email, date, time, datetime, color, checkbox, select,
 radio, image, file, post, user) and `"label"`, `"description"` — or a list of fields like meta boxes.
-The editor offers the block under "From plugins", shows the attributes as a settings form and a live
-preview (your render, in a frame that runs no scripts), and saves `<!-- wp:shop/card {"heading":"…"} /-->`
+The editor offers the block under "From plugins" in its inserter, shows your render on the canvas
+(a frame that runs no scripts) and the attributes as a settings form in the Block panel, and saves `<!-- wp:shop/card {"heading":"…"} /-->`
 (only values that differ from the default). Every page view renders it with `{"kind": "block",
 "hook": "shop/card", "args": [attributes, inner_html, name]}`; `attributes` holds only declared keys
 (plus `className`, `align`, `anchor`), typed, with defaults, and values that don't fit (an unknown
@@ -204,8 +204,15 @@ choice, a bad colour, a `javascript:` link) replaced by the default. Escape them
 Editor-only scripts: assets with `"where": ["editor"]`, or enqueued inside `enqueue_block_editor_assets`.
 They run before the editor starts; `rpBlocks.registerEdit(name, (el, ctx) => {…})` replaces the
 settings form with your own UI in `el`: `ctx.attributes` (a copy), `ctx.setAttributes({…})` (saves and
-refreshes the preview), `ctx.name`, `ctx.postId`, `ctx.images` (the media library's images). Array
+refreshes the preview), `ctx.name`, `ctx.postId`, `ctx.images` (the media library's images),
+`await ctx.chooseMedia({type: 'image'})` (the media dialog). Array
 and object attributes (a slider's slides, a builder's layout) are edited this way.
+
+The editor keeps Gutenberg content as it is: blocks it doesn't change are saved byte for byte, so
+posts made in WordPress, and blocks it has no settings for, survive. Editor scripts and browser
+agents can read and change the post as block markup: `rpEditor.value()`, `rpEditor.blocks()`
+(`[{name, attributes, html, innerBlocks}]`), `rpEditor.setValue(markup)`, `rpEditor.insert(markup, index?)`,
+`rpEditor.save()`.
 
 ## Rewrite rules and query variables
 

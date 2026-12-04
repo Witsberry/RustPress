@@ -87,6 +87,8 @@ fn minify_css(src: &str) -> String {
 }
 const ADMIN_JS: &str = include_str!("admin.js");
 const ALPINE_JS: &str = include_str!("vendor/alpine.min.js");
+/// The block editor, loaded on edit screens only.
+pub const BLOCK_EDITOR_JS: &str = include_str!("block-editor.js");
 /// Syntax highlighting for code in the AI chat (highlight.js, BSD-3-Clause, VS 2015 theme).
 pub const HLJS_JS: &str = include_str!("vendor/highlight.min.js");
 pub const HLJS_CSS: &str = include_str!("vendor/hljs-vs2015.min.css");
@@ -113,8 +115,8 @@ pub fn scheme_of(app: &App, uid: i64) -> &'static str {
 
 /// Version tag for script URLs, so browsers fetch new scripts after an update.
 /// Changes whenever the admin script or styles change (they are cached for a year).
-fn asset_ver() -> String {
-    static VER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::util::sha256_hex(format!("{ADMIN_JS}{CSS}{}", crate::app::VERSION).as_bytes())[..8].to_string());
+pub fn asset_ver() -> String {
+    static VER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::util::sha256_hex(format!("{ADMIN_JS}{CSS}{BLOCK_EDITOR_JS}{}", crate::app::VERSION).as_bytes())[..8].to_string());
     VER.clone()
 }
 
@@ -176,6 +178,9 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
     match req.path.as_str() {
         "/rp-admin/js/alpine.min.js" => return Resp::new(200, "application/javascript; charset=UTF-8", ALPINE_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
         "/rp-admin/js/admin.js" => return Resp::new(200, "application/javascript; charset=UTF-8", ADMIN_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
+        "/rp-admin/js/block-editor.js" => return Resp::new(200, "application/javascript; charset=UTF-8", BLOCK_EDITOR_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
+        // WordPress block styles (layouts, columns, buttons…) for the editor canvas.
+        "/rp-admin/css/core-blocks.css" => return Resp::new(200, "text/css; charset=UTF-8", crate::convert::css::CORE_BLOCKS).header("Cache-Control", "public, max-age=31536000, immutable"),
         // A plugin's or theme's stylesheet mirrored for right-to-left pages.
         "/rp-admin/css-rtl" => {
             return match crate::i18n::rtl_css_body(app, &req.get.str("f")) {
@@ -1658,5 +1663,83 @@ mod asset_screen_tests {
         }
         let (status, fired) = get("/posts");
         assert!(status == 200 && fired, "content list: {status} {fired}");
+    }
+}
+
+#[cfg(test)]
+mod block_editor_tests {
+    use std::collections::HashMap;
+
+    fn req(app: &crate::app::App, method: &str, path: &str, body: &str) -> crate::http::Resp {
+        let mut h = HashMap::new();
+        h.insert("host".to_string(), "localhost".to_string());
+        if method == "POST" {
+            h.insert("content-type".to_string(), "application/x-www-form-urlencoded".to_string());
+        }
+        crate::app::set_current_user(1);
+        let r = super::handle(app, &crate::http::Req::new(method, &format!("{}{path}", crate::routes::ADMIN), h, body.as_bytes().to_vec(), "192.0.2.9"));
+        crate::app::set_current_user(0);
+        r
+    }
+
+    /// The editor's model (parse, serialize, insert, remove) keeps Gutenberg content byte for byte:
+    /// block-editor.test.js, run with Node when it is installed.
+    #[test]
+    fn model_round_trips_gutenberg_markup() {
+        if std::process::Command::new("node").arg("--version").output().is_err() {
+            eprintln!("node not installed: block editor model tests skipped");
+            return;
+        }
+        let out = std::process::Command::new("node").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/src/admin/block-editor.test.js")).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// The edit screen mounts the editor with its settings; its script and canvas styles are served.
+    #[test]
+    fn edit_screen_mounts_the_editor() {
+        let app = crate::testsite::site("block-editor-screen");
+        let r = req(&app, "GET", "/post-new.php", "");
+        let body = String::from_utf8_lossy(&r.body).to_string();
+        assert_eq!(r.status, 200);
+        assert!(body.contains("<div id=\"rp-be\" class=\"rp-be\" x-ignore></div>"), "{body}");
+        assert!(body.contains("id=\"rp-be-config\"") && body.contains("css/core-blocks.css?ver=") && body.contains("\"icons\":{\"align-center\":\"\\u003csvg"));
+        assert!(body.contains("js/block-editor.js?ver="));
+        let start = body.find("id=\"rp-be-config\">").unwrap() + "id=\"rp-be-config\">".len();
+        let cfg: serde_json::Value = serde_json::from_str(&body[start..start + body[start..].find("</script>").unwrap()]).unwrap();
+        assert!(cfg["tokens"].is_object() && cfg["previewNonce"].as_str().is_some_and(|n| !n.is_empty()));
+        for (path, kind) in [("/js/block-editor.js", "javascript"), ("/css/core-blocks.css", "text/css")] {
+            let r = req(&app, "GET", path, "");
+            assert!(r.status == 200 && r.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.contains(kind)), "{path}");
+        }
+    }
+
+    /// Blocks the canvas can't show from saved HTML are rendered by the server as on the site.
+    #[test]
+    fn preview_renders_block_markup() {
+        let app = crate::testsite::site("block-editor-preview");
+        app.update_option("blogname", "Preview <Site>");
+        let nonce = app.create_nonce("block-preview", 1, &crate::app::session_token());
+        let post = |markup: &str, nonce: &str| {
+            let body = format!("action=rp-block-preview&_ajax_nonce={nonce}&post_type=post&markup={}", crate::util::url_encode(markup));
+            let r = req(&app, "POST", "/admin-ajax.php", &body);
+            (r.status, serde_json::from_slice::<serde_json::Value>(&r.body).unwrap_or_default())
+        };
+        let (status, v) = post("<!-- wp:site-title /-->", &nonce);
+        assert_eq!(status, 200, "{v}");
+        let html = v["data"]["html"].as_str().unwrap();
+        assert!(html.contains("Preview &lt;Site&gt;"), "{html}");
+        // Static blocks come back as saved.
+        let (_, v) = post("<!-- wp:group -->\n<div class=\"wp-block-group\"><!-- wp:paragraph -->\n<p>In</p>\n<!-- /wp:paragraph --></div>\n<!-- /wp:group -->", &nonce);
+        assert!(v["data"]["html"].as_str().unwrap().contains("<p>In</p>"), "{v}");
+        // A bad nonce or an oversized block is refused.
+        assert_eq!(post("<!-- wp:site-title /-->", "nope").0, 403);
+        assert_eq!(post(&"x".repeat(200_001), &nonce).0, 413);
+        // A plugin kept to the front end doesn't run its blocks in the admin, plain `blocks` included.
+        app.registry.write().blocks.insert("acme/legacy".into(), crate::hooks::Callback::Plugin("acme".into()));
+        crate::plugins::scope::save_owner_scope(&app, "acme", Some(&crate::plugins::scope::Scope { areas: vec!["front".into()], ..Default::default() }));
+        crate::plugins::scope::begin_request("/rp-admin/admin-ajax.php");
+        let (status, _) = post("<!-- wp:group -->\n<div class=\"wp-block-group\"><!-- wp:acme/legacy /--></div>\n<!-- /wp:group -->", &nonce);
+        crate::plugins::scope::end_request();
+        assert_eq!(status, 404);
     }
 }

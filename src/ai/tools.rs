@@ -1805,8 +1805,8 @@ Python (`import wp_plugin as wp`) has the same functions in snake_case (`wp.add_
 ### Editor, content types, fields
 | task | JavaScript (`rp.` …) | PHP |
 |---|---|---|
-| editor block with settings (product card, pricing table, slider, page-builder widgets) | `registerBlockType('shop/card', {title, description, icon, category, attributes: {heading: {type: 'string', default: ''}, count: {type: 'integer', minimum: 1}, size: {type: 'string', enum: ['s', 'm']}, dark: {type: 'boolean'}, tint: {type: 'string', control: 'color'}, photo: {type: 'integer', control: 'image'}, items: {type: 'array'}}, postTypes, render: (attrs, content) => html})`: the editor shows a settings form and live preview; `render` gets only declared attributes, type-checked (bad values become the default); still escape them | `register_block_type( 'shop/card', array( 'title', 'attributes', 'render_callback' ) )` or `register_block_type( __DIR__ . '/blocks/card' )` with a `block.json` (`"render": "file:./render.php"` gets `$attributes`, `$content`) |
-| own block editing UI, editor-only scripts | `enqueueScript('shop-editor', 'assets/editor.js', {where: 'editor'})`; in it `rpBlocks.registerEdit('shop/card', (el, ctx) => { … ctx.attributes, ctx.setAttributes({…}), ctx.images })` replaces the form (the only way to edit `type: 'array'/'object'` attributes) | `wp_enqueue_script` inside `enqueue_block_editor_assets` |
+| editor block with settings (product card, pricing table, slider, page-builder widgets) | `registerBlockType('shop/card', {title, description, icon, category, attributes: {heading: {type: 'string', default: ''}, count: {type: 'integer', minimum: 1}, size: {type: 'string', enum: ['s', 'm']}, dark: {type: 'boolean'}, tint: {type: 'string', control: 'color'}, photo: {type: 'integer', control: 'image'}, items: {type: 'array'}}, postTypes, render: (attrs, content) => html})`: the editor shows your render on its canvas and the attributes in its Block panel; `render` gets only declared attributes, type-checked (bad values become the default); still escape them | `register_block_type( 'shop/card', array( 'title', 'attributes', 'render_callback' ) )` or `register_block_type( __DIR__ . '/blocks/card' )` with a `block.json` (`"render": "file:./render.php"` gets `$attributes`, `$content`) |
+| own block editing UI, editor-only scripts | `enqueueScript('shop-editor', 'assets/editor.js', {where: 'editor'})`; in it `rpBlocks.registerEdit('shop/card', (el, ctx) => { … ctx.attributes, ctx.setAttributes({…}), ctx.images, ctx.chooseMedia() })` replaces the panel form (the only way to edit `type: 'array'/'object'` attributes) | `wp_enqueue_script` inside `enqueue_block_editor_assets` |
 | content types and taxonomies | `registerPostType('product', {label, singular, public, supports})`, `registerTaxonomy('product_cat', ['product'], {label, hierarchical})`; order statuses: `registerPostStatus('wc-processing', {label: 'Processing', postTypes: ['shop_order']})` (never public); built from settings: register at load, then `rp.refreshRegistrations()` after the setting is saved | `register_post_type`, `register_taxonomy`, `register_post_status`, `rp_refresh_registrations()` |
 | columns, bulk actions, filters on its admin list (orders: total, status) | `addFilter('manage_shop_order_posts_columns', (c) => ({...c, total: 'Total'}))`, cells: `addFilter('manage_shop_order_posts_custom_column', (html, col, id) => …, 10, 3)` (one batch call per page), `bulk_actions-edit-shop_order` + `handle_bulk_actions-edit-shop_order` (gets `(msg, action, ids)`, returns the notice), dropdowns: `restrict_manage_posts` (return form controls) | the same WordPress hooks; `manage_edit-shop_order_columns`; columns `categories`, `tags`, `taxonomy-<name>` |
 | own capabilities for a content type | `registerPostType('book', {capability_type: 'book'})` gives edit_books, edit_others_books, publish_books…; administrators get them all; other roles need them added | `register_post_type( 'book', array( 'capability_type' => 'book' ) )` |
@@ -1929,9 +1929,16 @@ Installed plugins run with the site's trust: no network calls unless asked, no s
 
 const CONTENT_DOCS: &str = r#"# Content
 
-Posts and pages are block markup: <!-- wp:paragraph --><p>Text</p><!-- /wp:paragraph -->,
-<!-- wp:heading {"level":2} --><h2>Title</h2><!-- /wp:heading -->, lists, quotes, images (<!-- wp:image --><figure class="wp-block-image"><img src="..." alt="..."/></figure><!-- /wp:image -->),
-code, shortcodes ([gallery], [caption], plugin shortcodes). Plain HTML also works."#;
+Posts and pages: block markup as WordPress saves it (owners edit it in the block editor). Blocks separated by a blank line.
+- Paragraph: <!-- wp:paragraph -->\n<p>Text</p>\n<!-- /wp:paragraph -->
+- Heading: <!-- wp:heading -->\n<h2 class="wp-block-heading">Title</h2>\n<!-- /wp:heading --> (level 2 default; else {"level":3} + <h3>)
+- List: <!-- wp:list --><ul class="wp-block-list"><!-- wp:list-item --><li>A</li><!-- /wp:list-item --></ul><!-- /wp:list --> (numbered: {"ordered":true} + <ol>)
+- Quote: <!-- wp:quote --><blockquote class="wp-block-quote"><!-- wp:paragraph -->…<!-- /wp:paragraph --></blockquote><!-- /wp:quote -->
+- Image: <!-- wp:image {"id":ID,"sizeSlug":"large"} --><figure class="wp-block-image size-large"><img src="URL" alt="…" class="wp-image-ID"/></figure><!-- /wp:image -->
+- Layout: wp:group (div.wp-block-group), wp:columns > wp:column, wp:buttons > wp:button (a.wp-block-button__link.wp-element-button), wp:separator, wp:spacer, wp:cover.
+- Attributes must match the HTML: {"textAlign":"center"} + has-text-align-center; {"style":{"color":{"text":"red"}}} + style="color:red" class="has-text-color".
+- Server-rendered: <!-- wp:latest-posts /-->, categories, archives, search, navigation, site-title.
+- Shortcodes: <!-- wp:shortcode -->[gallery]<!-- /wp:shortcode -->. Raw HTML: <!-- wp:html -->…<!-- /wp:html -->."#;
 
 const DOCS_DOCS: &str = r#"# AGENTS.md: project docs for agents
 

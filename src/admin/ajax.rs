@@ -231,6 +231,34 @@ pub fn handle(app: &App, req: &Req) -> Resp {
             if !allowed {
                 return failure(403, "Sorry, you are not allowed to edit this.");
             }
+            // A whole block as markup (any block the editor can't show from its saved HTML: core
+            // widgets, plugin blocks), rendered as on the site.
+            let markup = req.post.str("markup");
+            if !markup.is_empty() {
+                if markup.len() > 200_000 {
+                    return failure(413, "The block is too large to preview.");
+                }
+                let blocks = crate::blocks::parse_blocks(&markup);
+                let mut names = Vec::new();
+                fn collect(b: &crate::blocks::Block, out: &mut Vec<String>) {
+                    if let Some(n) = &b.name {
+                        out.push(n.clone());
+                    }
+                    b.inner_blocks.iter().for_each(|c| collect(c, out));
+                }
+                blocks.iter().for_each(|b| collect(b, &mut names));
+                // A plugin's block (described or plain `blocks`) isn't run here when the plugin is
+                // kept out of the admin.
+                let owner_out = |n: &String| match app.registry.read().blocks.get(n) {
+                    Some(crate::hooks::Callback::Plugin(slug)) => !crate::plugins::scope::allows(app, slug),
+                    _ => false,
+                };
+                if names.iter().any(|n| owner_out(n) || crate::blocks::block_type(app, n).is_some_and(|bt| !crate::plugins::scope::allows(app, &bt.source))) {
+                    return failure(404, "This block isn't offered by an active plugin.");
+                }
+                let html: String = blocks.iter().map(|b| crate::blocks::render_block(app, b)).collect();
+                return success(json!({"html": html}));
+            }
             let name = req.post.str("name");
             let Some(bt) = crate::blocks::block_type(app, &name) else { return failure(404, "This block isn't offered by an active plugin.") };
             if !crate::plugins::scope::allows(app, &bt.source) {
