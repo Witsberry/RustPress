@@ -228,14 +228,16 @@ static SEARCHES: std::sync::LazyLock<parking_lot::Mutex<SearchKept>> = std::sync
 /// (other processes' changes reach the generation within about a second; a minute bounds the rest).
 fn search_kept(key: &str) -> Option<(Vec<i64>, i64)> {
     let generation = crate::cache::page_generation();
+    let h = key_hash(key);
     let kept = SEARCHES.lock();
-    let (g, at, ids, total) = kept.get(&key_hash(key))?;
+    let (g, at, ids, total) = kept.get(&h)?;
     (*g == generation && at.elapsed() < std::time::Duration::from_secs(60)).then(|| (ids.clone(), *total))
 }
 
 /// Keep a search answer under the generation read before its queries ran: a change while they
 /// ran leaves it under the old generation, so it is never served.
 fn search_keep(key: String, generation: i64, ids: Vec<i64>, total: i64) {
+    let h = key_hash(&key);
     let mut kept = SEARCHES.lock();
     if kept.len() >= 500 {
         kept.retain(|_, v| v.0 == generation && v.1.elapsed() < std::time::Duration::from_secs(60));
@@ -243,7 +245,7 @@ fn search_keep(key: String, generation: i64, ids: Vec<i64>, total: i64) {
             kept.clear();
         }
     }
-    kept.insert(key_hash(&key), (generation, std::time::Instant::now(), ids, total));
+    kept.insert(h, (generation, std::time::Instant::now(), ids, total));
 }
 
 type TotalKept = std::collections::HashMap<KeyHash, (i64, std::time::Instant, i64)>;
@@ -252,8 +254,9 @@ static TOTALS: std::sync::LazyLock<parking_lot::Mutex<TotalKept>> = std::sync::L
 /// A kept post count still good: same content generation, under a minute old.
 fn total_kept(key: &str) -> Option<i64> {
     let generation = crate::cache::page_generation();
+    let h = key_hash(key);
     let kept = TOTALS.lock();
-    let (g, at, n) = kept.get(&key_hash(key))?;
+    let (g, at, n) = kept.get(&h)?;
     (*g == generation && at.elapsed() < std::time::Duration::from_secs(60)).then_some(*n)
 }
 
@@ -270,6 +273,7 @@ pub(crate) fn kept_count(key: String, load: impl FnOnce() -> i64) -> i64 {
 
 /// Keep a count under the generation read before it ran (see `search_keep`).
 fn total_keep(key: String, generation: i64, n: i64) {
+    let h = key_hash(&key);
     let mut kept = TOTALS.lock();
     if kept.len() >= 2000 {
         kept.retain(|_, v| v.0 == generation && v.1.elapsed() < std::time::Duration::from_secs(60));
@@ -277,7 +281,7 @@ fn total_keep(key: String, generation: i64, n: i64) {
             kept.clear();
         }
     }
-    kept.insert(key_hash(&key), (generation, std::time::Instant::now(), n));
+    kept.insert(h, (generation, std::time::Instant::now(), n));
 }
 
 /// The highest page number a listing goes to (bigger ones are treated as this one).

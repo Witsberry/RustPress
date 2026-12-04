@@ -28,9 +28,13 @@
 
 **Text and JSON.** Curly quotes and dashes are worked out in one pass, and text with none to change is copied as it is. REST API answers are sent compact, as WordPress sends them (no spaces or line breaks), so they are smaller and quicker to write and parse. The REST API's post list uses about 30% less processor time.
 
-**Search.** On SQLite, searches go through a trigram index of post titles, excerpts and content (built at start-up, kept in step automatically; it takes about three times the space of the posts' text). A search now reads only the posts that can contain its words, with exactly the same results as before. Over HTTP on a 10,000-post site, distinct searches went from about 170 to about 3,400 a second. Search results are no longer kept in the page cache, so a flood of one-off searches can't push the site's pages out of it.
+**Search.** On SQLite, searches go through a trigram index of post titles, excerpts and content (filled in the background on existing sites in short steps, kept in step automatically; it takes about three times the space of the posts' text, and `rp option set rp_search_index 0` removes it). A search now reads only the posts that can contain its words, with exactly the same results as before. Over HTTP on a 10,000-post site, distinct searches went from about 170 to about 3,400 a second. Search results are no longer kept in the page cache, so a flood of one-off searches can't push the site's pages out of it.
 
 **MySQL comments.** A post's comments (its page, the REST API's `?post=`) go through the post index on MySQL; MySQL picked the approved/date index instead and read about half of all comments on the site for each post. The REST comment list for a post went from about 130 to about 4,300 requests a second on a 10,000-comment site.
+
+**Comments on big MySQL sites.** The recent comments widget and the comments feed read the newest comments first instead of joining and sorting every comment of every post: about 0.9 seconds down to under 1 ms at 200,000 comments.
+
+**Starts.** The database layout is applied once per change instead of on every start, so CGI requests (each one a start) no longer run about 20 index statements, which on PostgreSQL waited for any open write. SQLite, MySQL and PostgreSQL now have the same indexes.
 
 **MySQL connections.** Database connections go back to the pool as they are instead of being reset after every query (a reset was an extra round trip and threw away the connection's prepared statements). Single posts and the dashboard on MySQL serve 25 to 40% more requests. `reset_connection=true` in the database address keeps the old behaviour.
 

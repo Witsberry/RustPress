@@ -391,6 +391,8 @@ pub fn start(app: crate::app::AppRef) {
                         run_due(&app);
                     }
                     crate::queue::prune(&app);
+                    // A large site's search index, a few seconds at a time (short locks).
+                    app.db.build_search_index(std::time::Duration::from_secs(10));
                     app.plugins.check_memory(&app);
                     crate::housekeeping::daily(&app);
                     crate::update::background_check(&app);

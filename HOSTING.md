@@ -789,8 +789,12 @@ expire after 10 minutes (`rp option set rp_page_cache_ttl 300` to change, `rp op
 rp_page_cache 0` to turn it off). Logged-in users, commenters and protected posts always get a
 fresh page, and search results aren't cached (most are asked for once; a search's matches are
 kept until content changes instead). On SQLite, searches use a trigram index of post titles,
-excerpts and content (`{prefix}posts_search`, built at start-up, about three times the size of
-the posts' text), so they read only the posts that can match. Responses are gzip/brotli-compressed, and HTML and theme CSS are minified safely
+excerpts and content (`{prefix}posts_search`), so they read only the posts that can match. It
+takes about three times the space of the posts' text (plan the disk: 100,000 posts of 1 KB grow
+the database by about 300 MB) and each post save updates it. A new site has it at once; on an
+existing large site it is filled in the background, about 1,000 posts a second in short steps
+that let other writes through, and searches read every post until it is complete (same results).
+`rp option set rp_search_index 0` removes it at the next start. Responses are gzip/brotli-compressed, and HTML and theme CSS are minified safely
 (`rp option set rp_minify 0` to turn that off). Logged in as an administrator, each page carries a
 `Server-Timing` header (database queries, database time, plugin calls and their time, total) that
 the browser shows under DevTools › Network › Timing; `RP_LOG_QUERIES=1` prints every query

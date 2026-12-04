@@ -247,7 +247,7 @@ pub struct Db {
 }
 
 static MYSQL_INDEXES: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, bool>>> = std::sync::LazyLock::new(Default::default);
-static SEARCH_INDEX: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, bool>>> = std::sync::LazyLock::new(Default::default);
+static SEARCH_INDEX: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, (bool, std::time::Instant)>>> = std::sync::LazyLock::new(Default::default);
 
 /// A PostgreSQL connection with its prepared statements: `query(&str)` prepares the statement in
 /// a round trip of its own before running it, so a statement used again is kept (per connection,
@@ -1097,6 +1097,14 @@ impl Db {
             Dialect::Mysql => SCHEMA_MYSQL,
             Dialect::Postgres => SCHEMA_POSTGRES,
         };
+        // Applied once per change of the schema, not on every start: each CREATE … IF NOT EXISTS
+        // still waits for its table's lock (Postgres) or a write lock (SQLite), and under CGI every
+        // request is a start.
+        let version = crate::util::sha256_hex(format!("{schema}{MYSQL_EXTRA_INDEXES:?}").as_bytes())[..16].to_string();
+        let opts = self.t("options");
+        if self.query_string(&format!("SELECT option_value FROM {opts} WHERE option_name='rp_schema_version'"), &[]).as_deref() == Some(version.as_str()) {
+            return self.ensure_search_index();
+        }
         for stmt in self.sql(schema).split(';').map(str::trim).filter(|s| !s.is_empty()) {
             let r = match &self.backend {
                 Backend::Sqlite { .. } => self.with_sqlite(|c| c.execute_batch(stmt).map_err(|e| e.to_string())),
@@ -1108,57 +1116,169 @@ impl Db {
             };
             r.map_err(|e| format!("{e} in {stmt}"))?;
         }
+        if self.dialect == Dialect::Mysql {
+            // MySQL keeps its indexes in CREATE TABLE (WordPress's layout): indexes added since
+            // are added to existing tables here (MySQL has no CREATE INDEX IF NOT EXISTS).
+            for (table, name, cols) in MYSQL_EXTRA_INDEXES {
+                let t = self.t(table);
+                if self.rows(&format!("SHOW INDEX FROM {} WHERE Key_name = ?1", self.ident(&t)), &params![*name]).is_empty() {
+                    self.execute(&format!("ALTER TABLE {} ADD INDEX {} ({cols})", self.ident(&t), self.ident(name)), &[])?;
+                }
+            }
+        }
+        if self.execute(&format!("UPDATE {opts} SET option_value=?1 WHERE option_name='rp_schema_version'"), &params![version.as_str()])? == 0 {
+            self.execute(&format!("INSERT INTO {opts} (option_name, option_value, autoload) VALUES ('rp_schema_version', ?1, 'no')"), &params![version.as_str()])?;
+        }
         self.ensure_search_index()
     }
 
-    /// SQLite: a trigram index of post titles, excerpts and content (`{posts}_search`, kept in
-    /// step by triggers), so a search reads only the posts that can contain each word instead of
-    /// all of them. Built once, from the posts already there.
+    /// SQLite: a trigram index of post titles, excerpts and content (`{posts}_search`), so a
+    /// search reads only the posts that can contain each word instead of all of them.
+    ///
+    /// Made in short steps, never one long lock: here only the empty index and its triggers;
+    /// [`Db::build_search_index`] then adds the posts already there in batches (at once on a small
+    /// site, else from the background loop or job). The triggers keep only posts up to the
+    /// batches' mark (`{posts}_search_state.upto`) in step, so a post saved meanwhile is never
+    /// missed or counted twice. Search uses the index once every post is in it (LIKE until then:
+    /// the same results). The `rp_search_index` option at "0" leaves it out (it takes about
+    /// twice the space of the posts' text, and each post save updates it).
     fn ensure_search_index(&self) -> Result<(), String> {
-        if self.dialect != Dialect::Sqlite || self.read_only || self.has_search_index() {
+        if self.dialect != Dialect::Sqlite || self.read_only {
             return Ok(());
         }
         let (t, p) = (self.t("posts_search"), self.t("posts"));
+        let off = self.query_string(&format!("SELECT option_value FROM {} WHERE option_name='rp_search_index'", self.t("options")), &[]).as_deref() == Some("0");
+        let state = self.query_string(&format!("SELECT upto FROM {t}_state"), &[]).is_some();
+        if (!off && state) || (off && !state && !self.table_exists("posts_search")) {
+            return Ok(());
+        }
         let cols = "post_title, post_excerpt, post_content";
         let (new, old) = ("new.post_title, new.post_excerpt, new.post_content", "old.post_title, old.post_excerpt, old.post_content");
-        let sql = format!(
-            "BEGIN IMMEDIATE;
-            CREATE VIRTUAL TABLE IF NOT EXISTS {t} USING fts5({cols}, content='{p}', content_rowid='ID', tokenize='trigram');
-            CREATE TRIGGER IF NOT EXISTS {t}_ai AFTER INSERT ON {p} BEGIN INSERT INTO {t}(rowid, {cols}) VALUES (new.ID, {new}); END;
-            CREATE TRIGGER IF NOT EXISTS {t}_ad AFTER DELETE ON {p} BEGIN INSERT INTO {t}({t}, rowid, {cols}) VALUES ('delete', old.ID, {old}); END;
-            CREATE TRIGGER IF NOT EXISTS {t}_au AFTER UPDATE OF ID, {cols} ON {p} BEGIN INSERT INTO {t}({t}, rowid, {cols}) VALUES ('delete', old.ID, {old}); INSERT INTO {t}(rowid, {cols}) VALUES (new.ID, {new}); END;
-            INSERT INTO {t}({t}) VALUES ('rebuild');
-            COMMIT;"
-        );
+        let upto = format!("(SELECT upto FROM {t}_state)");
+        let drop = format!("DROP TRIGGER IF EXISTS {t}_ai; DROP TRIGGER IF EXISTS {t}_ad; DROP TRIGGER IF EXISTS {t}_au; DROP TABLE IF EXISTS {t}; DROP TABLE IF EXISTS {t}_state;");
+        let sql = if off {
+            format!("BEGIN IMMEDIATE; {drop} COMMIT;")
+        } else {
+            format!(
+                "BEGIN IMMEDIATE;
+                {drop}
+                CREATE VIRTUAL TABLE {t} USING fts5({cols}, content='{p}', content_rowid='ID', tokenize='trigram');
+                CREATE TABLE {t}_state (id INTEGER PRIMARY KEY CHECK (id = 1), upto INTEGER NOT NULL);
+                INSERT INTO {t}_state VALUES (1, 0);
+                CREATE TRIGGER {t}_ai AFTER INSERT ON {p} WHEN new.ID <= {upto} BEGIN INSERT INTO {t}(rowid, {cols}) VALUES (new.ID, {new}); END;
+                CREATE TRIGGER {t}_ad AFTER DELETE ON {p} WHEN old.ID <= {upto} BEGIN INSERT INTO {t}({t}, rowid, {cols}) VALUES ('delete', old.ID, {old}); END;
+                CREATE TRIGGER {t}_au AFTER UPDATE OF ID, {cols} ON {p} BEGIN
+                  INSERT INTO {t}({t}, rowid, {cols}) SELECT 'delete', old.ID, {old} WHERE old.ID <= {upto};
+                  INSERT INTO {t}(rowid, {cols}) SELECT new.ID, {new} WHERE new.ID <= {upto};
+                END;
+                COMMIT;"
+            )
+        };
+        // Another process may have done it meanwhile: check again under the write lock.
         let r = self.with_sqlite(|c| {
+            c.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
+            let again = c.query_row(&format!("SELECT 1 FROM {t}_state"), [], |_| Ok(())).is_ok();
+            c.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            if !off && again {
+                return Ok(());
+            }
             c.execute_batch(&sql).map_err(|e| {
                 let _ = c.execute_batch("ROLLBACK");
                 e.to_string()
             })
         });
         SEARCH_INDEX.lock().remove(&self.index_key());
-        // Without it (an SQLite built without FTS5) search reads every post, as before.
-        if let Err(e) = r {
-            crate::logs::error("database", &format!("the search index couldn't be built: {e}"));
+        match r {
+            // A new or small site is indexed at once; a large one in the background.
+            Ok(()) if !off && self.query_i64(&format!("SELECT COUNT(*) FROM {p}"), &[]) <= 2000 => {
+                self.build_search_index(std::time::Duration::from_secs(5));
+            }
+            Ok(()) => {}
+            // Without it (an SQLite built without FTS5) search reads every post, as before.
+            Err(e) => crate::logs::error("database", &format!("the search index couldn't be set up: {e}")),
         }
         Ok(())
+    }
+
+    /// Adds posts not yet in the search index, a batch per short transaction, for at most
+    /// `budget` (other writers get the lock between batches). True once every post is in.
+    pub fn build_search_index(&self, budget: std::time::Duration) -> bool {
+        self.build_search_index_batches(budget, 100)
+    }
+
+    fn build_search_index_batches(&self, budget: std::time::Duration, batch: i64) -> bool {
+        if self.dialect != Dialect::Sqlite || self.read_only {
+            return false;
+        }
+        let (t, p) = (self.t("posts_search"), self.t("posts"));
+        let cols = "post_title, post_excerpt, post_content";
+        let started = std::time::Instant::now();
+        loop {
+            let batch_started = std::time::Instant::now();
+            let step = self.with_sqlite(|c| {
+                let Ok(upto) = c.query_row(&format!("SELECT upto FROM {t}_state"), [], |r| r.get::<_, i64>(0)) else { return Ok(None) };
+                if upto == i64::MAX {
+                    return Ok(Some(true));
+                }
+                c.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
+                let r = (|| -> rusqlite::Result<bool> {
+                    // Read again under the lock: another process may have moved it.
+                    let upto: i64 = c.query_row(&format!("SELECT upto FROM {t}_state"), [], |r| r.get(0))?;
+                    if upto == i64::MAX {
+                        return Ok(true);
+                    }
+                    let to: i64 = c
+                        .query_row(&format!("SELECT ID FROM {p} WHERE ID > ?1 ORDER BY ID LIMIT 1 OFFSET ?2"), rusqlite::params![upto, batch - 1], |r| r.get(0))
+                        .unwrap_or(i64::MAX);
+                    c.execute(&format!("INSERT INTO {t}(rowid, {cols}) SELECT ID, {cols} FROM {p} WHERE ID > ?1 AND ID <= ?2"), rusqlite::params![upto, to])?;
+                    c.execute(&format!("UPDATE {t}_state SET upto = ?1"), [to])?;
+                    Ok(to == i64::MAX)
+                })();
+                match r {
+                    Ok(done) => c.execute_batch("COMMIT").map(|_| Some(done)).map_err(|e| e.to_string()),
+                    Err(e) => {
+                        let _ = c.execute_batch("ROLLBACK");
+                        Err(e.to_string())
+                    }
+                }
+            });
+            match step {
+                Ok(Some(true)) => {
+                    SEARCH_INDEX.lock().insert(self.index_key(), (true, std::time::Instant::now()));
+                    return true;
+                }
+                Ok(Some(false)) if started.elapsed() < budget => {
+                    // Rest as long as the batch took: a writer waiting for the lock (it retries
+                    // after short sleeps) gets its turn instead of losing every race to the next batch.
+                    std::thread::sleep(batch_started.elapsed());
+                }
+                Ok(_) => return false,
+                Err(e) => {
+                    crate::logs::error("database", &format!("adding posts to the search index: {e}"));
+                    return false;
+                }
+            }
+        }
     }
 
     fn index_key(&self) -> String {
         format!("{}|{}", self.description, self.prefix)
     }
 
-    /// Whether the posts' search index exists (SQLite; looked up once per database).
+    /// Whether the posts' search index is complete (SQLite). Known once complete; until then
+    /// looked up again at most every 10 seconds (another process may finish it).
     pub fn has_search_index(&self) -> bool {
         if self.dialect != Dialect::Sqlite {
             return false;
         }
         let key = self.index_key();
-        if let Some(v) = SEARCH_INDEX.lock().get(&key) {
-            return *v;
+        if let Some((v, at)) = SEARCH_INDEX.lock().get(&key) {
+            if *v || at.elapsed() < std::time::Duration::from_secs(10) {
+                return *v;
+            }
         }
-        let v = self.table_exists("posts_search");
-        SEARCH_INDEX.lock().insert(key, v);
+        let v = self.query_string(&format!("SELECT upto FROM {}_state", self.t("posts_search")), &[]).is_some_and(|u| u == i64::MAX.to_string());
+        SEARCH_INDEX.lock().insert(key, (v, std::time::Instant::now()));
         v
     }
 
@@ -1172,7 +1292,9 @@ impl Db {
         let key = format!("{}|{}|{table}|{index}", self.description, self.prefix);
         let found = MYSQL_INDEXES.lock().get(&key).copied();
         let found = found.unwrap_or_else(|| {
-            let v = self.query_i64("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=?1 AND index_name=?2", &params![self.t(table), index]) > 0;
+            // SHOW INDEX reads one table's indexes (information_schema can be slow on a shared
+            // server with many databases).
+            let v = !self.rows(&format!("SHOW INDEX FROM {} WHERE Key_name = ?1", self.ident(&self.t(table))), &params![index]).is_empty();
             MYSQL_INDEXES.lock().insert(key, v);
             v
         });
@@ -1185,7 +1307,8 @@ impl Db {
 
     /// The search index's own tables (the index and its storage), left out of table lists.
     pub fn is_search_index_table(&self, name: &str) -> bool {
-        name.starts_with(&self.t("posts_search"))
+        let t = self.t("posts_search");
+        name.strip_prefix(&t).is_some_and(|rest| ["", "_state", "_data", "_idx", "_docsize", "_config", "_content"].contains(&rest))
     }
 
     pub fn server_version(&self) -> String {
@@ -1296,6 +1419,7 @@ CREATE TABLE IF NOT EXISTS {comments} (comment_ID INTEGER PRIMARY KEY AUTOINCREM
 CREATE INDEX IF NOT EXISTS {comments}_post ON {comments}(comment_post_ID);
 CREATE INDEX IF NOT EXISTS {comments}_approved_date ON {comments}(comment_approved, comment_date_gmt);
 CREATE INDEX IF NOT EXISTS {comments}_post_approved ON {comments}(comment_post_ID, comment_approved, comment_date_gmt);
+CREATE INDEX IF NOT EXISTS {comments}_date ON {comments}(comment_date_gmt, comment_ID);
 CREATE INDEX IF NOT EXISTS {comments}_parent ON {comments}(comment_parent);
 CREATE TABLE IF NOT EXISTS {links} (link_id INTEGER PRIMARY KEY AUTOINCREMENT, link_url TEXT NOT NULL DEFAULT '', link_name TEXT NOT NULL DEFAULT '', link_image TEXT NOT NULL DEFAULT '', link_target TEXT NOT NULL DEFAULT '', link_description TEXT NOT NULL DEFAULT '', link_visible TEXT NOT NULL DEFAULT 'Y', link_owner INTEGER NOT NULL DEFAULT 1, link_rating INTEGER NOT NULL DEFAULT 0, link_updated TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', link_rel TEXT NOT NULL DEFAULT '', link_notes TEXT NOT NULL DEFAULT '', link_rss TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS {job_queue} (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL DEFAULT 'default', source TEXT NOT NULL DEFAULT '', hook TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]', unique_key TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, backoff TEXT NOT NULL DEFAULT '', timeout INTEGER NOT NULL DEFAULT 120, available_at INTEGER NOT NULL DEFAULT 0, reserved_at INTEGER NOT NULL DEFAULT 0, reserved_by TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
@@ -1324,6 +1448,11 @@ CREATE INDEX IF NOT EXISTS {usermeta}_meta_key ON {usermeta}(meta_key)
 
 /// WordPress's own MySQL/MariaDB schema (wp-admin/includes/schema.php), so an existing
 /// WordPress database can be used as is.
+/// Indexes MySQL tables get besides WordPress's own (table, index, columns): the same as the
+/// SQLite and Postgres schemas have.
+const MYSQL_EXTRA_INDEXES: &[(&str, &str, &str)] =
+    &[("posts", "status_gmt", "post_status, post_date_gmt"), ("posts", "type_date", "post_type, post_date, ID"), ("comments", "post_approved", "comment_post_ID, comment_approved, comment_date_gmt")];
+
 const SCHEMA_MYSQL: &str = r#"
 CREATE TABLE IF NOT EXISTS {termmeta} (meta_id bigint(20) unsigned NOT NULL auto_increment, term_id bigint(20) unsigned NOT NULL default '0', meta_key varchar(255) default NULL, meta_value longtext, PRIMARY KEY (meta_id), KEY term_id (term_id), KEY meta_key (meta_key(191))) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE TABLE IF NOT EXISTS {terms} (term_id bigint(20) unsigned NOT NULL auto_increment, name varchar(200) NOT NULL default '', slug varchar(200) NOT NULL default '', term_group bigint(10) NOT NULL default 0, PRIMARY KEY (term_id), KEY slug (slug(191)), KEY name (name(191))) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -1374,6 +1503,8 @@ CREATE INDEX IF NOT EXISTS {posts}_name ON {posts}(post_name);
 CREATE INDEX IF NOT EXISTS {posts}_type_status_date ON {posts}(post_type, post_status, post_date, ID);
 CREATE INDEX IF NOT EXISTS {posts}_parent ON {posts}(post_parent);
 CREATE INDEX IF NOT EXISTS {posts}_author ON {posts}(post_author);
+CREATE INDEX IF NOT EXISTS {posts}_status_gmt ON {posts}(post_status, post_date_gmt);
+CREATE INDEX IF NOT EXISTS {posts}_type_date ON {posts}(post_type, post_date, ID);
 CREATE TABLE IF NOT EXISTS {users} (ID BIGSERIAL PRIMARY KEY, user_login VARCHAR(60) NOT NULL DEFAULT '', user_pass VARCHAR(255) NOT NULL DEFAULT '', user_nicename VARCHAR(50) NOT NULL DEFAULT '', user_email VARCHAR(100) NOT NULL DEFAULT '', user_url VARCHAR(100) NOT NULL DEFAULT '', user_registered VARCHAR(19) NOT NULL DEFAULT '0000-00-00 00:00:00', user_activation_key VARCHAR(255) NOT NULL DEFAULT '', user_status BIGINT NOT NULL DEFAULT 0, display_name VARCHAR(250) NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS {users}_login ON {users}(user_login);
 CREATE INDEX IF NOT EXISTS {users}_nicename ON {users}(user_nicename);
@@ -1622,6 +1753,16 @@ mod plan_tests {
         );
         let keys: Vec<String> = app.db.rows(&q, &[]).iter().map(|r| r.str(5)).collect();
         assert_eq!(keys, ["comment_post_ID"]);
+        // Recent public comments walk the date index newest first, checking each one's post.
+        let q = format!(
+            "EXPLAIN SELECT comment_ID FROM {c}{h} WHERE comment_approved='1' AND EXISTS (SELECT 1 FROM {p} cp WHERE cp.ID=comment_post_ID AND cp.post_status='publish' AND cp.post_password='') ORDER BY comment_date_gmt DESC, comment_ID DESC LIMIT 5",
+            c = app.db.t("comments"),
+            p = app.db.t("posts"),
+            h = app.db.force_index("comments", "comment_approved_date_gmt")
+        );
+        let rows = app.db.rows(&q, &[]);
+        let comments = rows.iter().find(|r| r.str(2) == app.db.t("comments")).map(|r| r.str(5));
+        assert_eq!(comments.as_deref(), Some("comment_approved_date_gmt"));
     }
 
     /// Postgres keeps each statement prepared; a table changed underneath ("cached plan must not
@@ -1647,6 +1788,121 @@ mod plan_tests {
         app.db.execute(&format!("DROP TABLE {t}"), &[]);
         let idx = app.db.rows("SELECT indexdef FROM pg_indexes WHERE tablename=$1", &[Val::Text(app.db.t("comments"))]);
         assert!(idx.iter().any(|r| r.str(0).contains("(comment_date_gmt, comment_id)")), "{:?}", idx.iter().map(|r| r.str(0)).collect::<Vec<_>>());
+    }
+
+    /// The search index of an existing site is built in short batches while posts are saved,
+    /// edited and deleted; when done it matches the posts exactly (FTS5's own check), and search
+    /// gives the same answers before (LIKE) and after. Turned off, it is removed.
+    #[test]
+    fn search_index_built_in_batches_while_posts_change() {
+        let app = crate::testsite::site("db-fts-batches");
+        if app.db.dialect != Dialect::Sqlite {
+            return;
+        }
+        let t = app.db.t("posts_search");
+        let post = |title: &str| app.save_post(crate::posts::PostInput { title: Some(title.into()), content: Some(format!("<p>{title} body</p>")), status: Some("publish".into()), ..Default::default() }).unwrap();
+        let ids: Vec<i64> = (0..9).map(|i| post(&format!("Batchword{i}"))).collect();
+        // As on a site upgraded with posts already there: an empty index, nothing built yet.
+        app.db.execute(&format!("INSERT INTO {t}({t}) VALUES ('delete-all')"), &[]).unwrap();
+        app.db.execute(&format!("UPDATE {t}_state SET upto = 0"), &[]).unwrap();
+        SEARCH_INDEX.lock().remove(&app.db.index_key());
+        assert!(!app.db.has_search_index());
+        let found = |s: &str| app.query_posts(&crate::posts::PostQuery { search: Some(s.into()), ..Default::default() }).0.iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(found("batchword3"), [ids[3]], "LIKE meanwhile");
+        let step = || app.db.build_search_index_batches(std::time::Duration::ZERO, 2);
+        assert!(!step());
+        // Changes during the build: below the mark, above it, new, deleted.
+        app.save_post(crate::posts::PostInput { id: ids[0], title: Some("Renamedzero".into()), ..Default::default() }).unwrap();
+        app.save_post(crate::posts::PostInput { id: ids[7], title: Some("Renamedseven".into()), ..Default::default() }).unwrap();
+        let late = post("Latecomer");
+        app.db.execute("DELETE FROM {posts} WHERE ID=?1", &params![ids[1]]).unwrap();
+        app.db.execute("DELETE FROM {posts} WHERE ID=?1", &params![ids[8]]).unwrap();
+        let mut n = 0;
+        while !step() {
+            n += 1;
+            assert!(n < 100);
+        }
+        assert!(app.db.has_search_index());
+        app.db.execute(&format!("INSERT INTO {t}({t}, rank) VALUES ('integrity-check', 1)"), &[]).expect("index matches the posts");
+        assert_eq!(found("renamedzero"), [ids[0]]);
+        assert_eq!(found("renamedseven"), [ids[7]]);
+        assert_eq!(found("latecomer"), [late]);
+        assert_eq!(found("batchword0"), [ids[0]], "still in its body");
+        assert!(found("batchword1").is_empty() && found("batchword8").is_empty());
+        // Saved after: kept in step.
+        let after = post("Afterword");
+        assert_eq!(found("afterword"), [after]);
+        app.db.execute(&format!("INSERT INTO {t}({t}, rank) VALUES ('integrity-check', 1)"), &[]).unwrap();
+        // Off: removed, search still works; on again: rebuilt.
+        app.db.execute("INSERT INTO {options} (option_name, option_value) VALUES ('rp_search_index', '0')", &[]).unwrap();
+        app.db.ensure_search_index().unwrap();
+        assert!(!app.db.table_exists("posts_search") && !app.db.has_search_index());
+        assert_eq!(found("afterword"), [after]);
+        app.save_post(crate::posts::PostInput { id: after, title: Some("Afterword two".into()), ..Default::default() }).unwrap();
+        app.db.execute("DELETE FROM {options} WHERE option_name='rp_search_index'", &[]).unwrap();
+        app.db.ensure_search_index().unwrap();
+        assert!(app.db.has_search_index());
+        assert_eq!(found("afterword two"), [after]);
+        assert!(!app.db.is_search_index_table(&app.db.t("posts_search_log")) && app.db.is_search_index_table(&format!("{t}_state")));
+    }
+
+    /// The schema runs once per change of it, not on every start; a changed schema (an index
+    /// added in an update) is applied, on MySQL to existing tables too.
+    #[test]
+    fn schema_applied_once_per_change() {
+        let app = crate::testsite::site("db-schema-version");
+        let has = |name: &str| match app.db.dialect {
+            Dialect::Mysql => !app.db.rows(&format!("SHOW INDEX FROM {} WHERE Key_name = ?1", app.db.t("posts")), &params![name]).is_empty(),
+            Dialect::Sqlite => app.db.query_i64("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?1", &params![app.db.t(&format!("posts_{name}"))]) > 0,
+            Dialect::Postgres => app.db.query_i64("SELECT COUNT(*) FROM pg_indexes WHERE indexname=?1", &params![app.db.t(&format!("posts_{name}")).to_lowercase()]) > 0,
+        };
+        assert!(has("status_gmt"));
+        let drop = match app.db.dialect {
+            Dialect::Mysql => format!("ALTER TABLE {} DROP INDEX status_gmt", app.db.t("posts")),
+            _ => format!("DROP INDEX {}", app.db.t("posts_status_gmt")),
+        };
+        app.db.execute(&drop, &[]).unwrap();
+        app.db.create_schema().unwrap();
+        assert!(!has("status_gmt"), "unchanged schema: not run again");
+        app.db.execute("UPDATE {options} SET option_value='older' WHERE option_name='rp_schema_version'", &[]).unwrap();
+        app.db.create_schema().unwrap();
+        assert!(has("status_gmt"), "changed schema: applied");
+    }
+
+    /// The three schemas index the same columns (MySQL may have more: WordPress's own), so a
+    /// query fast on one database isn't a full scan on another.
+    #[test]
+    fn schemas_have_the_same_indexes() {
+        fn norm(table: &str, cols: &str) -> String {
+            let cols: Vec<String> = cols.split(',').map(|c| c.trim().split('(').next().unwrap().trim().to_lowercase()).collect();
+            format!("{}({})", table.trim_matches(|c| c == '{' || c == '}'), cols.join(","))
+        }
+        fn create_index(schema: &str) -> std::collections::BTreeSet<String> {
+            let re = regex::Regex::new(r"CREATE INDEX IF NOT EXISTS \S+ ON (\{\w+\})\(([^)]*)\)").unwrap();
+            re.captures_iter(schema).map(|c| norm(&c[1], &c[2])).collect()
+        }
+        let sqlite = create_index(SCHEMA_SQLITE);
+        let pg = create_index(SCHEMA_POSTGRES);
+        let key = regex::Regex::new(r"(?:^|, )KEY \w+ \(((?:[^()]|\(\d+\))*)\)").unwrap();
+        let mut mysql = std::collections::BTreeSet::new();
+        for line in SCHEMA_MYSQL.lines().filter(|l| l.starts_with("CREATE TABLE")) {
+            let table = line.split_whitespace().nth(5).unwrap();
+            for c in key.captures_iter(line) {
+                mysql.insert(norm(table, &c[1]));
+            }
+        }
+        for (t, _, cols) in MYSQL_EXTRA_INDEXES {
+            mysql.insert(norm(t, cols));
+        }
+        // InnoDB ends every MySQL index with the primary key: (comment_date_gmt) is (comment_date_gmt, comment_ID).
+        let without_pk = |i: &str| i.replace(",comment_id)", ")").replace(",id)", ")");
+        let missing = |name: &str, have: &std::collections::BTreeSet<String>| -> Vec<String> {
+            sqlite.iter().filter(|i| !have.contains(*i) && !(name == "MySQL" && have.contains(&without_pk(i)))).map(|i| format!("{name} lacks {i}")).collect()
+        };
+        let mut gaps = missing("Postgres", &pg);
+        gaps.extend(missing("MySQL", &mysql));
+        gaps.extend(pg.iter().filter(|i| !sqlite.contains(*i)).map(|i| format!("SQLite lacks {i}")));
+        assert!(gaps.is_empty(), "{gaps:#?}");
     }
 
     fn plan(app: &crate::app::App, q: &str, p: &[Val]) -> String {

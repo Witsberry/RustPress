@@ -277,6 +277,7 @@ pub fn background(app: &App) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::cron::run_due(app);
         crate::queue::work(app);
+        app.db.build_search_index(std::time::Duration::from_secs(20));
         crate::housekeeping::daily(app);
         crate::update::background_check(app);
         crate::server::fire_purged(app);
@@ -290,6 +291,7 @@ pub fn cron_job(app: &App) -> usize {
     let n = crate::cron::run_due(app);
     crate::queue::work(app);
     crate::queue::prune(app);
+    app.db.build_search_index(std::time::Duration::from_secs(60));
     crate::housekeeping::daily(app);
     crate::update::background_check(app);
     crate::server::fire_purged(app);
