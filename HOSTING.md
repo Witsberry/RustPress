@@ -864,6 +864,10 @@ What it does:
 written, so the signed-in test is skipped. Compare numbers only between runs on the same machine,
 and use a release build (the downloaded `rp` is one).
 
+`rp bench --keep DIR` keeps the seeded site in `DIR` (a new folder; an existing one is never
+replaced), so it can be served with `rp serve --root DIR` and measured over HTTP with a load tool
+such as `wrk` or `oha`, proxy and connections included.
+
 ### Optional programs
 
 None of these are needed for a normal site. Install them only for what you use:
@@ -1101,7 +1105,7 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 | `rp export DIR` | the public site as static HTML |
 | `rp media regenerate` | rebuild image sizes |
 | `rp cron list \| run` | scheduled events and background job counts |
-| `rp bench [--json] [--requests N] [--concurrency N] [--root DIR]` | benchmark a throwaway site (or a site, read-only): requests per second, latency, memory (see Benchmarks in section 8) |
+| `rp bench [--json] [--requests N] [--concurrency N] [--root DIR] [--keep DIR]` | benchmark a throwaway site (or a site, read-only): requests per second, latency, memory (see Benchmarks in section 8) |
 | `rp help` | all commands |
 
 ### Signals

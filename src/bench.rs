@@ -31,11 +31,14 @@ pub struct Options {
     pub all: bool,
     /// Only these tests (`--only a,b`; with `--all`, any of them). Empty: every test.
     pub only: Vec<String>,
+    /// Keep the seeded site in this folder instead of deleting it (`--keep DIR`), to serve it
+    /// with `rp serve --root DIR` and measure over HTTP.
+    pub keep: Option<PathBuf>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { posts: 10_000, comments: 50_000, requests: 2_000, concurrency: 8, root: None, all: false, only: Vec::new() }
+        Options { posts: 10_000, comments: 50_000, requests: 2_000, concurrency: 8, root: None, all: false, only: Vec::new(), keep: None }
     }
 }
 
@@ -81,7 +84,17 @@ pub fn run(opts: &Options) -> Result<Value, String> {
     app.plugins.stop_all();
     drop(app);
     if let Some(dir) = throwaway {
-        let _ = std::fs::remove_dir_all(dir);
+        // Kept only in a new folder: an existing one is never replaced.
+        let kept = opts.keep.as_ref().map(|to| match to.exists() {
+            true => Err(format!("{} already exists; the seeded site wasn't kept", to.display())),
+            false => std::fs::rename(&dir, to).map_err(|e| format!("can't keep the site in {}: {e}", to.display())),
+        });
+        if !matches!(kept, Some(Ok(()))) {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        if let Some(Err(e)) = kept {
+            return Err(e);
+        }
     }
     let (scenarios, info) = result?;
     Ok(json!({
@@ -485,6 +498,7 @@ pub fn options(args: &[String]) -> Result<Options, String> {
     o.concurrency = num("--concurrency", o.concurrency)?;
     o.root = args.iter().position(|a| a == "--root").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     o.all = args.iter().any(|a| a == "--all");
+    o.keep = args.iter().position(|a| a == "--keep").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     o.only = args.iter().position(|a| a == "--only").and_then(|i| args.get(i + 1)).map(|v| v.split(',').map(|n| n.trim().to_string()).collect()).unwrap_or_default();
     Ok(o)
 }
@@ -495,7 +509,7 @@ mod tests {
 
     #[test]
     fn tiny_bench_reports_every_test() {
-        let r = run(&Options { posts: 50, comments: 120, requests: 20, concurrency: 2, root: None, all: false, only: Vec::new() }).unwrap();
+        let r = run(&Options { posts: 50, comments: 120, requests: 20, concurrency: 2, root: None, all: false, only: Vec::new(), keep: None }).unwrap();
         assert_eq!(r["site"], "seeded");
         assert_eq!(r["posts"], 50);
         assert_eq!(r["comments"], 120);
@@ -537,12 +551,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `--keep DIR` keeps the seeded site in a new folder, and never replaces one that exists.
+    #[test]
+    fn keep_only_into_a_new_folder() {
+        let base = std::env::temp_dir().join(format!("rp-bench-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let tiny = |keep: &std::path::Path| Options { posts: 5, comments: 5, requests: 2, concurrency: 1, only: vec!["cached_home".into()], keep: Some(keep.to_path_buf()), ..Default::default() };
+        let kept = base.join("site");
+        run(&tiny(&kept)).unwrap();
+        assert!(std::fs::read_dir(&kept).unwrap().count() > 0, "the site is kept");
+        let mine = base.join("mine");
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::write(mine.join("keep.txt"), "x").unwrap();
+        let e = run(&tiny(&mine)).unwrap_err();
+        assert!(e.contains("already exists"), "{e}");
+        assert_eq!(std::fs::read_to_string(mine.join("keep.txt")).unwrap(), "x", "an existing folder is left alone");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn options_and_paths() {
         let a: Vec<String> = ["rp", "bench", "--posts", "7", "--concurrency", "3", "--json"].iter().map(|s| s.to_string()).collect();
         let o = options(&a).unwrap();
         assert_eq!((o.posts, o.comments, o.concurrency, o.requests), (7, 50_000, 3, 2_000));
-        assert!(o.root.is_none());
+        assert!(o.root.is_none() && o.keep.is_none());
+        assert_eq!(options(&["rp".into(), "--keep".into(), "/tmp/x".into()]).unwrap().keep, Some(PathBuf::from("/tmp/x")));
         assert!(options(&["rp".into(), "--posts".into(), "x".into()]).is_err());
         assert_eq!(path_of("http://localhost/2024/01/01/a/"), "/2024/01/01/a/");
         assert_eq!(path_of("https://example.com"), "/");
