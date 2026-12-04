@@ -407,6 +407,11 @@ WooCommerce); core statuses and another plugin's are refused (logged). No `post_
 public: posts in them are seen only by people who may edit them, as drafts. The admin list gets a view per
 status, the editor keeps the status on Update and offers the others, and `/wp/v2/statuses` lists them.
 
+Registrations built from settings (attribute taxonomies the owner adds): after saving the setting,
+`{"op": "refresh_registrations"}` (`rp.refreshRegistrations()`, `rp_refresh_registrations()`,
+`refresh_registrations()`) makes the core load the plugin's code again after the current call and swap
+in what it registers now (a plugin program is restarted). At most once every 10 seconds per plugin.
+
 Register post types, taxonomies, hooks and routes while the plugin loads. In the JavaScript
 sandbox, work started at load that awaits host calls (reading a setting, then registering
 attribute taxonomies from it) finishes before the core reads the registrations.

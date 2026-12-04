@@ -640,6 +640,37 @@ impl PluginManager {
         }
     }
 
+    /// Ask an active plugin again what it registers (it built taxonomies from a setting the owner
+    /// just changed) and swap its registrations, without restarting it.
+    pub fn refresh(&self, app: &App, slug: &str) -> Result<(), String> {
+        if !self.is_active(slug) {
+            return Err("The plugin isn't active.".into());
+        }
+        // What a plugin registers is worked out when its code loads: sandboxed copies load again;
+        // a plugin program is restarted (its registrations reloaded with it).
+        match self.active.read().get(slug).map(|l| match &l.runtime {
+            Runtime::Wasm(w) => {
+                w.drop_copies();
+                true
+            }
+            _ => false,
+        }) {
+            Some(true) => {}
+            _ => return self.reload(app, slug),
+        }
+        let reply = self.call(app, slug, "describe", "", &[])?;
+        let d: Describe = serde_json::from_value(reply.result.unwrap_or(json!({}))).map_err(|e| format!("describe returned an unexpected shape: {e}"))?;
+        {
+            let _turn = CHANGING.lock();
+            app.hooks.remove_source(slug);
+            app.registry.write().remove_source(slug);
+            register(app, slug, d);
+        }
+        let _ = std::fs::remove_file(describe_cache_path(app, slug));
+        crate::cgi::bump_state(app);
+        Ok(())
+    }
+
     /// Load every plugin listed in `active_plugins` (wp-settings.php does the same).
     pub fn load_active(&self, app: &App) {
         let found = self.discover(app);
@@ -2090,6 +2121,28 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             other_meta_op(app, slug, &perms, op)
         }
         "set_cookie" => crate::visitor::set_cookie_op(slug, op),
+        // `{"op": "refresh_registrations"}`: describe the plugin again after this call (new
+        // attribute taxonomies from a saved setting). At most once per 10 seconds per plugin.
+        "refresh_registrations" => {
+            static LAST: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
+            {
+                let mut last = LAST.lock();
+                if last.get(slug).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) {
+                    return json!({"error": "Registrations were refreshed less than 10 seconds ago."});
+                }
+                last.insert(slug.to_string(), std::time::Instant::now());
+            }
+            let Some(a) = crate::ai::app_ref() else { return json!({"error": "Not available here."}) };
+            let slug = slug.to_string();
+            // After the plugin's current call: a plugin program answers one call at a time.
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                if let Err(e) = a.plugins.refresh(&a, &slug) {
+                    crate::logs::warning(&format!("plugin:{slug}"), &format!("refreshing registrations failed: {e}"));
+                }
+            });
+            json!({"ok": true})
+        }
         "login_user" => crate::visitor::login_op(app, slug, &perms, op),
         "add_role" | "remove_role" | "add_cap" | "remove_cap" | "get_role" | "get_roles" | "set_user_role" => roles_op(app, slug, &perms, op),
         "user_can" => {

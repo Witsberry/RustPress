@@ -1136,6 +1136,12 @@ function rp_db_count( $table, $where = array() ) {
  * '$0.id' in a value is the id operation 0 inserted. Returns the results, or a WP_Error-style
  * array( 'error' => …, 'failed_op' => n ) when it was rolled back.
  */
+/** Registrations built from settings: ask the core to describe the plugin again (at most every 10 seconds). */
+function rp_refresh_registrations() {
+	$r = __wprs_host( array( 'op' => 'refresh_registrations' ) );
+	return ! empty( $r['ok'] );
+}
+
 /** Sign the visitor in as a customer the plugin just made (needs "users"; never staff accounts). */
 function wp_set_auth_cookie( $user_id, $remember = false, $secure = '', $token = '' ) {
 	$r = __wprs_host( array( 'op' => 'login_user', 'request' => __wprs_ctx( 'request.id', '' ), 'user_id' => (int) $user_id, 'remember' => (bool) $remember ) );

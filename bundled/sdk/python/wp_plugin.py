@@ -378,6 +378,12 @@ def api(method, path, body=None):
     return r and r.get("data")
 
 
+def refresh_registrations():
+    """Registrations built from settings: ask the core to describe the plugin again (at most every 10 seconds)."""
+    r = host({"op": "refresh_registrations"})
+    return bool(r and r.get("ok"))
+
+
 def login_user(user_id, remember=False):
     """Sign the visitor in as a customer the plugin just made (needs "users"; never staff accounts)."""
     r = host({"op": "login_user", "request": request().get("id"), "user_id": user_id, "remember": bool(remember)})

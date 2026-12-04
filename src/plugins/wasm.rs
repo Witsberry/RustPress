@@ -337,6 +337,11 @@ impl WasmPlugin {
     }
 
     /// Loaded copies waiting for calls (JavaScript plugins only).
+    /// Drop the loaded copies: the next call loads the plugin's code afresh.
+    pub fn drop_copies(&self) {
+        self.warm.lock().clear();
+    }
+
     pub fn ready_copies(&self) -> Option<usize> {
         self.js_source.is_some().then(|| self.warm.lock().len())
     }

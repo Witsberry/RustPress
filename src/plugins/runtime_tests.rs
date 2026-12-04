@@ -260,7 +260,9 @@ wp.registerPostStatus('publish', {});
 (async () => {
   const name = await wp.getOption('blogname');
   if (name) { wp.registerTaxonomy('zz_late_tax', ['post']); wp.registerPostType('zz_late', {}); }
+  for (const a of String((await wp.getOption('zz_js_attrs')) || '').split(',').filter(Boolean)) wp.registerTaxonomy('pa_' + a, ['zz_hidden']);
 })();
+wp.addFilter('zz_refresh', async () => { await wp.refreshRegistrations(); return 'asked'; });
 wp.run();"#,
             ),
         ],
@@ -306,6 +308,16 @@ wp.run();"#,
         let nonce = s.nonce("bulk-posts");
         (String::from_utf8_lossy(&crate::admin::editor::list(&s).body).to_string(), nonce)
     };
+    // A setting adds an attribute taxonomy; the plugin asks to be described again.
+    app.update_option("zz_js_attrs", "color");
+    assert_eq!(crate::hooks::apply_filters(&app, "zz_refresh", json!(""), &[]), json!("asked"));
+    let seen = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        app.registry.read().taxonomies.iter().any(|t| t.name == "pa_color")
+    });
+    assert!(seen, "registered after the refresh");
+    assert!(app.registry.read().post_types.iter().any(|t| t.name == "zz_hidden"), "the rest stays registered");
+    assert!(app.hooks.has("zz_sig"), "hooks too");
     let sig = crate::hooks::apply_filters(&app, "zz_sig", json!(""), &[]);
     assert_eq!(sig, json!("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843,true,false"), "webhook signatures in the sandbox");
     let (page, nonce) = list("GET", String::new());

@@ -431,6 +431,9 @@ module.exports = function createPlugin() {
     // A cookie for this visitor, stored as rp_<plugin>__<name> (only this plugin sees it; pages for
     // visitors carrying it aren't shared by caches). o: { maxAge: seconds (0 = session, -1 = delete),
     // path, httpOnly (default true), sameSite ('Lax') }.
+    // Registrations built from settings (attribute taxonomies): after saving the setting, call this
+    // and the core asks the plugin again what it registers (at most every 10 seconds).
+    refreshRegistrations: () => host({ op: 'refresh_registrations' }),
     // Sign the visitor in as a customer the plugin just made (needs "users"; never staff accounts).
     loginUser: async (userId, o = {}) => { const r = await host({ op: 'login_user', request: ((ctx && ctx.request) || {}).id, user_id: userId, remember: !!o.remember }); if (r && r.error) throw new Error(r.error); return true; },
     setCookie: (name, value, o = {}) => host({ op: 'set_cookie', request: ((ctx && ctx.request) || {}).id, name, value: String(value), max_age: o.maxAge || 0, path: o.path || '/', http_only: o.httpOnly !== false, same_site: o.sameSite || 'Lax' }),

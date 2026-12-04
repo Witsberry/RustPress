@@ -16,6 +16,8 @@
 
 **Customers signed in after checkout.** A plugin with the users permission can sign a visitor in to the customer account it just created (`rp.loginUser`, `wp_set_auth_cookie`). Staff accounts can never be signed in this way.
 
+**Registrations that follow settings.** A plugin that builds taxonomies or post types from its settings (a shop's attributes) can ask the core to load its registrations again after the owner saves them, without being turned off and on.
+
 ### Fixed
 
 **Post types hidden from the admin menu.** A plugin's post type with `show_ui: false` (a shop's variations or coupons) was left out of the REST API. Post types now take `show_in_rest` as in WordPress: on by default when the type is public or in the menu, and a type kept out of the menu can still have its REST routes. A type with `show_in_rest: false` is no longer listed in `/wp/v2/types`.
