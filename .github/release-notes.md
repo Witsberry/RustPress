@@ -34,6 +34,8 @@
 
 **Monthly archives.** The archives list in the sidebar and the Archives block is counted once per content change instead of on every page (about 4 ms a page at 10,000 posts on SQLite, more on bigger sites).
 
+**Single posts on SQLite.** A new index on a post's approved comments: loading them no longer walks every comment on the site. At 10,000 posts and 50,000 comments a single post now serves about 990 requests a second instead of 40 (median 8 ms instead of 199 ms). Added on start; nothing to run.
+
 ### For plugin authors
 
 The page cache key passed to `rp_page_cache_key` is now `scheme://host|/path?query` (it was `host|/path?query`). Append to it; don't parse or rebuild it.

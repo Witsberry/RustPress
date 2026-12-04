@@ -831,7 +831,7 @@ impl Db {
     pub fn rows(&self, q: &str, params: &[Val]) -> Vec<Row> {
         let _t = QueryTimer::start();
         if log_queries() {
-            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect::<String>());
+            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" "));
         }
         self.try_rows(q, params).unwrap_or_else(|e| {
             crate::logs::error("database", &e);
@@ -851,7 +851,7 @@ impl Db {
         let _t = QueryTimer::start();
         let _w = crate::reqcache::writing(); // a write: cached reads may be stale
         if log_queries() {
-            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect::<String>());
+            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" "));
         }
         let (sql, params) = self.translate(q, params);
         let r = match &self.backend {
@@ -889,7 +889,7 @@ impl Db {
             crate::pagecache::content_changed_by(&change_reason(q));
         }
         if log_queries() {
-            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(320).collect::<String>());
+            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" "));
         }
         match &self.backend {
             Backend::Sqlite { .. } => {
@@ -1103,6 +1103,7 @@ CREATE INDEX IF NOT EXISTS {commentmeta}_comment_id ON {commentmeta}(comment_id)
 CREATE TABLE IF NOT EXISTS {comments} (comment_ID INTEGER PRIMARY KEY AUTOINCREMENT, comment_post_ID INTEGER NOT NULL DEFAULT 0, comment_author TEXT NOT NULL DEFAULT '', comment_author_email TEXT NOT NULL DEFAULT '', comment_author_url TEXT NOT NULL DEFAULT '', comment_author_IP TEXT NOT NULL DEFAULT '', comment_date TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', comment_date_gmt TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', comment_content TEXT NOT NULL DEFAULT '', comment_karma INTEGER NOT NULL DEFAULT 0, comment_approved TEXT NOT NULL DEFAULT '1', comment_agent TEXT NOT NULL DEFAULT '', comment_type TEXT NOT NULL DEFAULT 'comment', comment_parent INTEGER NOT NULL DEFAULT 0, user_id INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS {comments}_post ON {comments}(comment_post_ID);
 CREATE INDEX IF NOT EXISTS {comments}_approved_date ON {comments}(comment_approved, comment_date_gmt);
+CREATE INDEX IF NOT EXISTS {comments}_post_approved ON {comments}(comment_post_ID, comment_approved, comment_date_gmt);
 CREATE INDEX IF NOT EXISTS {comments}_parent ON {comments}(comment_parent);
 CREATE TABLE IF NOT EXISTS {links} (link_id INTEGER PRIMARY KEY AUTOINCREMENT, link_url TEXT NOT NULL DEFAULT '', link_name TEXT NOT NULL DEFAULT '', link_image TEXT NOT NULL DEFAULT '', link_target TEXT NOT NULL DEFAULT '', link_description TEXT NOT NULL DEFAULT '', link_visible TEXT NOT NULL DEFAULT 'Y', link_owner INTEGER NOT NULL DEFAULT 1, link_rating INTEGER NOT NULL DEFAULT 0, link_updated TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', link_rel TEXT NOT NULL DEFAULT '', link_notes TEXT NOT NULL DEFAULT '', link_rss TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS {job_queue} (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL DEFAULT 'default', source TEXT NOT NULL DEFAULT '', hook TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]', unique_key TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, backoff TEXT NOT NULL DEFAULT '', timeout INTEGER NOT NULL DEFAULT 120, available_at INTEGER NOT NULL DEFAULT 0, reserved_at INTEGER NOT NULL DEFAULT 0, reserved_by TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
@@ -1336,5 +1337,32 @@ mod socket_tests {
         assert!(super::pg_local_socket("postgres://u:p@localhost:6543/db", yes).is_none());
         let cfg: postgres::Config = "postgres://u:p@%2Fvar%2Frun%2Fpostgresql:5432/db".parse().unwrap();
         assert!(matches!(cfg.get_hosts().first(), Some(postgres::config::Host::Unix(p)) if p == std::path::Path::new("/var/run/postgresql")));
+    }
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    /// A post's approved comments: SQLite has no planner stats unless someone runs ANALYZE, and
+    /// without them it walked the approved/date index over every comment on the site (40 ms
+    /// a single page at 50k comments). The post/approved/date index makes the plan obvious.
+    #[test]
+    fn post_comments_use_post_index() {
+        let app = crate::testsite::site("db-plan");
+        if app.db.dialect != Dialect::Sqlite {
+            return; // MySQL/Postgres keep their own statistics
+        }
+        let plan: Vec<String> = app
+            .db
+            .rows(
+                "EXPLAIN QUERY PLAN SELECT comment_ID FROM {comments} WHERE comment_post_ID=?1 AND comment_approved='1' ORDER BY comment_date_gmt ASC, comment_ID ASC",
+                &params![1i64],
+            )
+            .iter()
+            .map(|r| r.str(3))
+            .collect();
+        let index = format!("{}comments_post_approved", app.db.prefix);
+        assert!(plan.iter().any(|d| d.contains(&index) && d.contains("comment_post_ID=?")), "plan: {plan:?}");
     }
 }
