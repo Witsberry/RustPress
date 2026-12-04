@@ -13,6 +13,7 @@ pub fn site(tag: &str) -> AppRef {
 
 /// The same, with config switches changed before the site starts.
 pub fn site_with(tag: &str, change: impl FnOnce(&mut crate::config::Config)) -> AppRef {
+    sweep_old_sites();
     let root = std::env::temp_dir().join(format!("rp-test-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -89,4 +90,21 @@ mod tests {
         assert!(!a.prefix_from_default);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// Test sites from earlier runs (other processes, over an hour old): removed once per run, so
+/// /tmp doesn't fill up with thousands of them.
+fn sweep_old_sites() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let me = format!("-{}", std::process::id());
+        let Ok(rd) = std::fs::read_dir(std::env::temp_dir()) else { return };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > std::time::Duration::from_secs(3600));
+            if name.starts_with("rp-test-") && !name.ends_with(&me) && old {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    });
 }
