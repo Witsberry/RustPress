@@ -617,7 +617,9 @@ const EXACT_BELOW: i64 = 50_000;
 fn table_rows(app: &App) -> Vec<(String, i64, bool)> {
     let prefix = &app.db.prefix;
     let raw: Vec<(String, Option<i64>)> = match app.db.dialect {
-        crate::db::Dialect::Sqlite => app.db.rows("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", &[]).into_iter().map(|r| (r.str(0), None)).collect(),
+        crate::db::Dialect::Sqlite => {
+            app.db.rows("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", &[]).into_iter().map(|r| (r.str(0), None)).filter(|(n, _)| !app.db.is_search_index_table(n)).collect()
+        }
         crate::db::Dialect::Mysql => app
             .db
             .rows("SELECT table_name, table_rows FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY table_name", &[])

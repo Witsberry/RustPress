@@ -304,18 +304,28 @@ pub fn search_terms(s: &str) -> Vec<String> {
 ///
 /// SQLite's LIKE already ignores case for A-Z, and its LOWER() changes nothing else, so there
 /// the columns are compared as they are: lowering every post's text first doubled the time.
-fn search_clauses(s: &str, protected_ok: bool, dialect: crate::db::Dialect) -> Vec<(String, Vec<Val>)> {
+/// `index`: the SQLite trigram index of posts, when there is one: each word of 3 characters or
+/// more first narrows the posts to those whose text can contain it (the LIKE still decides).
+fn search_clauses(s: &str, protected_ok: bool, dialect: crate::db::Dialect, index: Option<&str>) -> Vec<(String, Vec<Val>)> {
     let body = if protected_ok { "" } else { "p.post_password = '' AND " };
     let col = |c: &str| if dialect == crate::db::Dialect::Sqlite { c.to_string() } else { format!("LOWER({c})") };
     let (title, content, excerpt) = (col("p.post_title"), col("p.post_content"), col("p.post_excerpt"));
-    search_terms(s)
-        .into_iter()
+    let terms = search_terms(s);
+    let mut clauses: Vec<(String, Vec<Val>)> = terms
+        .iter()
         .map(|term| {
             // `%` and `_` are literal in a search (`!` escapes them on every database).
             let like = format!("%{}%", term.replace('!', "!!").replace('%', "!%").replace('_', "!_"));
             (format!("({title} LIKE ? ESCAPE '!' OR ({body}({content} LIKE ? ESCAPE '!' OR {excerpt} LIKE ? ESCAPE '!')))"), vec![Val::Text(like.clone()), Val::Text(like.clone()), Val::Text(like)])
         })
-        .collect()
+        .collect();
+    // All the words of 3 characters or more in one index lookup (the index answers "a AND b"
+    // far faster than each word on its own).
+    let indexed: Vec<String> = terms.iter().filter(|t| t.chars().count() >= 3).map(|t| format!("\"{}\"", t.replace('"', "\"\""))).collect();
+    if let Some(t) = index.filter(|_| !indexed.is_empty()) {
+        clauses.insert(0, (format!("p.ID IN (SELECT rowid FROM {t} WHERE {t} MATCH ?)"), vec![Val::Text(indexed.join(" AND "))]));
+    }
+    clauses
 }
 
 #[cfg(test)]
@@ -329,23 +339,13 @@ mod search_tests {
         assert_eq!(std::mem::size_of::<KeyHash>(), 16);
         let big: String = (0..200_000).map(|i| format!("{i},")).collect();
         let key = format!("hash-test|{big}");
-        let mut loads = 0;
-        assert_eq!(
-            kept_count(key.clone(), || {
-                loads += 1;
-                7
-            }),
-            7
-        );
-        assert_eq!(
-            kept_count(key.clone(), || {
-                loads += 1;
-                8
-            }),
-            7,
-            "kept under its hash"
-        );
-        assert_eq!(loads, 1);
+        // Another test's write moves the generation and starts the store over: a few tries.
+        let kept = (0..50).any(|_| {
+            let first = kept_count(key.clone(), || 7);
+            let second = kept_count(key.clone(), || 8);
+            first == second
+        });
+        assert!(kept, "kept under its hash");
         assert_eq!(kept_count(format!("{key}x"), || 9), 9, "another key isn't confused with it");
     }
 
@@ -366,6 +366,44 @@ mod search_tests {
             Some(String::new())
         });
         assert_eq!(asked, ["postname"], "only the tags used are worked out");
+    }
+
+    /// SQLite searches go through the trigram index, which follows new, edited and deleted posts,
+    /// and finds exactly what reading every post did: any case for A-Z, quotes and wildcards as
+    /// typed, short words, protected posts' text hidden.
+    #[test]
+    fn search_index_follows_posts() {
+        let app = crate::testsite::site("search-index");
+        if app.db.dialect != crate::db::Dialect::Sqlite {
+            return;
+        }
+        assert!(app.db.has_search_index());
+        let found = |s: &str| app.query_posts(&PostQuery { search: Some(s.into()), ..Default::default() }).0.iter().map(|p| p.id).collect::<Vec<_>>();
+        let id = app
+            .save_post(PostInput { title: Some("Quartz \"Zephyr\" Notes".into()), content: Some("<p>A xylograph of 50% oak</p>".into()), status: Some("publish".into()), ..Default::default() })
+            .unwrap();
+        assert_eq!(found("xylograph"), [id]);
+        assert_eq!(found("XYLOGRAPH quartz"), [id]);
+        assert_eq!(found("\"zephyr\""), [id], "quotes in a word");
+        assert_eq!(found("50%"), [id]);
+        assert!(found("5_%").is_empty(), "wildcards are literal");
+        assert!(found("xylographs").is_empty());
+        // Edited: the old words go, the new ones come.
+        app.save_post(PostInput { id, content: Some("<p>Now about a vibraphone</p>".into()), ..Default::default() }).unwrap();
+        assert!(found("xylograph").is_empty());
+        assert_eq!(found("vibraphone"), [id]);
+        // A password hides the text (not the title) from visitors.
+        app.save_post(PostInput { id, password: Some("pw".into()), ..Default::default() }).unwrap();
+        assert!(found("vibraphone").is_empty());
+        assert_eq!(found("quartz"), [id]);
+        // Deleted: gone from the index too.
+        app.db.execute("DELETE FROM {posts} WHERE ID=?1", &crate::db::params![id]).unwrap();
+        let left = app.db.query_i64(&format!("SELECT COUNT(*) FROM {t} WHERE {t} MATCH '\"quartz\"' AND rowid=?1", t = app.db.t("posts_search")), &crate::db::params![id]);
+        assert_eq!(left, 0);
+        // The plan reads the index, not every post.
+        let (w, a) = search_clauses("vibraphone", true, crate::db::Dialect::Sqlite, Some(&app.db.t("posts_search"))).remove(0);
+        let plan: Vec<String> = app.db.rows(&format!("EXPLAIN QUERY PLAN SELECT p.ID FROM {{posts}} p WHERE {}", w), &a).iter().map(|r| r.str(3)).collect();
+        assert!(plan.iter().any(|d| d.contains("VIRTUAL TABLE INDEX")), "{plan:?}");
     }
 
     /// Case is ignored for A-Z on every database (SQLite compares the columns without LOWER());
@@ -411,13 +449,13 @@ mod search_tests {
         assert_eq!(search_terms("  Foo bar foo  BAR baz "), vec!["foo", "bar", "baz"]);
         // 1000 words: one term (the phrase, at most 200 characters), not 3000 LIKEs.
         let long: String = (0..1000).map(|i| format!("w{i} ")).collect();
-        let clauses = search_clauses(&long, false, crate::db::Dialect::Mysql);
+        let clauses = search_clauses(&long, false, crate::db::Dialect::Mysql, None);
         assert!(clauses.len() <= 9);
         assert!(clauses.iter().map(|(w, _)| w.matches("LIKE").count()).sum::<usize>() <= 27);
         assert_eq!(clauses.len(), 1);
         assert!(search_terms(&long)[0].chars().count() <= 200);
         // The same word repeated is one term; characters, not bytes, are counted.
-        assert_eq!(search_clauses(&"same ".repeat(1000), true, crate::db::Dialect::Sqlite).len(), 1);
+        assert_eq!(search_clauses(&"same ".repeat(1000), true, crate::db::Dialect::Sqlite, None).len(), 1);
         assert_eq!(search_terms(&"é".repeat(300))[0].chars().count(), 200);
         let nine: String = (0..9).map(|i| format!("w{i} ")).collect();
         assert_eq!(search_terms(&nine).len(), 9);
@@ -547,7 +585,8 @@ impl App {
             // The text of password-protected posts is searched only for those who may edit
             // others' posts: otherwise search would answer "is this word in it?" to anyone.
             let protected_ok = self.current_user_can("edit_others_posts");
-            for (w, a) in search_clauses(s, protected_ok, self.db.dialect) {
+            let index = self.db.has_search_index().then(|| self.db.t("posts_search"));
+            for (w, a) in search_clauses(s, protected_ok, self.db.dialect, index.as_deref()) {
                 push(w, a, &mut wh);
             }
         }

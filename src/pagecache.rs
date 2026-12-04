@@ -422,6 +422,11 @@ fn eligible(app: &App, req: &Req) -> bool {
     if !(req.method == "GET" || req.method == "HEAD") || req.query.len() > 200 || !req.header("authorization").is_empty() {
         return false;
     }
+    // Search results: nearly every one is asked for once, and a flood of them would push the
+    // site's real pages out of the cache (repeated searches are quick from the kept answers).
+    if !req.get.get("s").unwrap_or("").is_empty() {
+        return false;
+    }
     if app.opt("rp_page_cache") == "0" || crate::app::current_user_id() > 0 || crate::safe_mode::active() {
         return false;
     }
@@ -1028,6 +1033,24 @@ mod tests {
         let r = serve(&app, &get("variants.test", "/v", &[("accept-encoding", "br"), ("cookie", "rp_commenter=x")]), || Resp::html("own page"));
         assert_eq!((r.body.as_slice(), header(&r, "x-cache")), (&b"own page"[..], vec![]));
         assert!(header(&r, "content-encoding").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    /// Search pages aren't kept in the page cache; other pages with a query are.
+    #[test]
+    fn search_pages_not_cached() {
+        let app = crate::testsite::site("pagecache-search");
+        let mk = |path: &str| {
+            let mut h = std::collections::HashMap::new();
+            h.insert("host".to_string(), "search.local".to_string());
+            crate::http::Req::new("GET", path, h, Vec::new(), "127.0.0.1")
+        };
+        assert!(!super::eligible(&app, &mk("/?s=garden")));
+        assert!(!super::eligible(&app, &mk("/category/a/?s=x&paged=2")));
+        assert!(super::eligible(&app, &mk("/?cat=3")));
+        assert!(super::eligible(&app, &mk("/?s=")), "an empty search is the front page");
     }
 }
 

@@ -42,7 +42,8 @@ pub fn schema(app: &App) -> Vec<Table> {
     let mut cols: Vec<(String, Column)> = Vec::new();
     match db.dialect {
         Dialect::Sqlite => {
-            let names: Vec<String> = db.rows("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name", &[]).iter().map(|r| r.str(0)).filter(|n| n.starts_with(&prefix)).collect();
+            let names: Vec<String> =
+                db.rows("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name", &[]).iter().map(|r| r.str(0)).filter(|n| n.starts_with(&prefix) && !db.is_search_index_table(n)).collect();
             for t in names {
                 for r in db.rows(&format!("PRAGMA table_info({})", db.ident(&t)), &[]) {
                     cols.push((t.clone(), Column { name: r.str(1), kind: r.str(2), nullable: r.i64(3) == 0, key: r.i64(5) > 0 }));

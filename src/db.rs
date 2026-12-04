@@ -246,6 +246,8 @@ pub struct Db {
     pub read_only: bool,
 }
 
+static SEARCH_INDEX: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, bool>>> = std::sync::LazyLock::new(Default::default);
+
 /// The error every write gets in read-only mode.
 pub const READ_ONLY_ERROR: &str = "The site is in read-only mode: nothing can be saved.";
 
@@ -1034,7 +1036,63 @@ impl Db {
             };
             r.map_err(|e| format!("{e} in {stmt}"))?;
         }
+        self.ensure_search_index()
+    }
+
+    /// SQLite: a trigram index of post titles, excerpts and content (`{posts}_search`, kept in
+    /// step by triggers), so a search reads only the posts that can contain each word instead of
+    /// all of them. Built once, from the posts already there.
+    fn ensure_search_index(&self) -> Result<(), String> {
+        if self.dialect != Dialect::Sqlite || self.read_only || self.has_search_index() {
+            return Ok(());
+        }
+        let (t, p) = (self.t("posts_search"), self.t("posts"));
+        let cols = "post_title, post_excerpt, post_content";
+        let (new, old) = ("new.post_title, new.post_excerpt, new.post_content", "old.post_title, old.post_excerpt, old.post_content");
+        let sql = format!(
+            "BEGIN IMMEDIATE;
+            CREATE VIRTUAL TABLE IF NOT EXISTS {t} USING fts5({cols}, content='{p}', content_rowid='ID', tokenize='trigram');
+            CREATE TRIGGER IF NOT EXISTS {t}_ai AFTER INSERT ON {p} BEGIN INSERT INTO {t}(rowid, {cols}) VALUES (new.ID, {new}); END;
+            CREATE TRIGGER IF NOT EXISTS {t}_ad AFTER DELETE ON {p} BEGIN INSERT INTO {t}({t}, rowid, {cols}) VALUES ('delete', old.ID, {old}); END;
+            CREATE TRIGGER IF NOT EXISTS {t}_au AFTER UPDATE OF ID, {cols} ON {p} BEGIN INSERT INTO {t}({t}, rowid, {cols}) VALUES ('delete', old.ID, {old}); INSERT INTO {t}(rowid, {cols}) VALUES (new.ID, {new}); END;
+            INSERT INTO {t}({t}) VALUES ('rebuild');
+            COMMIT;"
+        );
+        let r = self.with_sqlite(|c| {
+            c.execute_batch(&sql).map_err(|e| {
+                let _ = c.execute_batch("ROLLBACK");
+                e.to_string()
+            })
+        });
+        SEARCH_INDEX.lock().remove(&self.index_key());
+        // Without it (an SQLite built without FTS5) search reads every post, as before.
+        if let Err(e) = r {
+            crate::logs::error("database", &format!("the search index couldn't be built: {e}"));
+        }
         Ok(())
+    }
+
+    fn index_key(&self) -> String {
+        format!("{}|{}", self.description, self.prefix)
+    }
+
+    /// Whether the posts' search index exists (SQLite; looked up once per database).
+    pub fn has_search_index(&self) -> bool {
+        if self.dialect != Dialect::Sqlite {
+            return false;
+        }
+        let key = self.index_key();
+        if let Some(v) = SEARCH_INDEX.lock().get(&key) {
+            return *v;
+        }
+        let v = self.table_exists("posts_search");
+        SEARCH_INDEX.lock().insert(key, v);
+        v
+    }
+
+    /// The search index's own tables (the index and its storage), left out of table lists.
+    pub fn is_search_index_table(&self, name: &str) -> bool {
+        name.starts_with(&self.t("posts_search"))
     }
 
     pub fn server_version(&self) -> String {

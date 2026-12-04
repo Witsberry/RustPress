@@ -20,6 +20,8 @@
 
 **Text and JSON.** Curly quotes and dashes are worked out in one pass, and text with none to change is copied as it is. REST API answers are sent compact, as WordPress sends them (no spaces or line breaks), so they are smaller and quicker to write and parse. The REST API's post list uses about 30% less processor time.
 
+**Search.** On SQLite, searches go through a trigram index of post titles, excerpts and content (built at start-up, kept in step automatically; it takes about three times the space of the posts' text). A search now reads only the posts that can contain its words, with exactly the same results as before. Over HTTP on a 10,000-post site, distinct searches went from about 170 to about 3,400 a second. Search results are no longer kept in the page cache, so a flood of one-off searches can't push the site's pages out of it.
+
 **Memory allocator.** Every build now uses mimalloc (before: only the static Linux build), and it takes memory from the system as it's used. Pages are 10 to 35% faster than with the system allocator, and peak memory stays about the same (about 75 MB in `rp bench`; before, the static Linux build reached about 175 MB).
 
 ## What's new in 0.1.20

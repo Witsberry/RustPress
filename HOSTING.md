@@ -787,7 +787,10 @@ Pages for logged-out visitors are cached in memory and served in well under a mi
 cache empties itself the moment content, comments, users or public settings change, and entries
 expire after 10 minutes (`rp option set rp_page_cache_ttl 300` to change, `rp option set
 rp_page_cache 0` to turn it off). Logged-in users, commenters and protected posts always get a
-fresh page. Responses are gzip/brotli-compressed, and HTML and theme CSS are minified safely
+fresh page, and search results aren't cached (most are asked for once; a search's matches are
+kept until content changes instead). On SQLite, searches use a trigram index of post titles,
+excerpts and content (`{prefix}posts_search`, built at start-up, about three times the size of
+the posts' text), so they read only the posts that can match. Responses are gzip/brotli-compressed, and HTML and theme CSS are minified safely
 (`rp option set rp_minify 0` to turn that off). Logged in as an administrator, each page carries a
 `Server-Timing` header (database queries, database time, plugin calls and their time, total) that
 the browser shows under DevTools › Network › Timing; `RP_LOG_QUERIES=1` prints every query
