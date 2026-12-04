@@ -1791,7 +1791,11 @@ pub fn tools(s: &Screen) -> Resp {
         routes = if routes.is_empty() { "none".to_string() } else { routes },
     );
     // Storage and the daily cleanup.
-    let rows: String = crate::housekeeping::storage(app).iter().map(|(k, b)| format!("<tr><th>{}</th><td>{}</td></tr>", esc_html(k), crate::housekeeping::human(*b))).collect();
+    // The host checks start helper programs and the folder sizes walk every file: measured at
+    // most every 10 minutes, or when asked again (and after a cleanup).
+    let recheck = s.req.get.has("recheck") || (s.req.is_post() && s.req.post.str("do") == "cleanup");
+    let (measured, host_checks, folders) = host_health(app, recheck);
+    let rows: String = folders.iter().map(|(k, b)| format!("<tr><th>{}</th><td>{}</td></tr>", esc_html(k), crate::housekeeping::human(*b))).collect();
     let last = app.opt_json("rp_housekeeping_report");
     let last_line = match last["at"].as_i64().and_then(|t| chrono::DateTime::from_timestamp(t, 0)) {
         Some(at) => format!(
@@ -1821,19 +1825,61 @@ pub fn tools(s: &Screen) -> Resp {
         format!("<form method=\"post\">{}<input type=\"hidden\" name=\"do\" value=\"sandbox\"><p><label><input type=\"checkbox\" name=\"unsandboxed\" value=\"1\"{on}> Run plugin programs without the sandbox</label><br><small style=\"color:var(--rp-text-muted)\">Only for plugins whose code you trust: unsandboxed, a plugin program can read this site's settings and database password and anything this server's user can. Off, PHP, Python and Node plugins don't start here; js and wasm plugins always run (sandboxed inside RustPress).</small></p><button class=\"button\">Save</button></form>", s.nonce_field("rp-sandbox"))
     };
     let sandbox = format!("<div class=\"postbox\"><h2 class=\"hndle\">Plugin sandbox</h2><div class=\"inside\"><p>PHP, Python and Node plugins run as separate programs. Here they are {}.</p><table class=\"form-table\">{rows}</table>{toggle}<p class=\"description\">js and wasm plugins run inside RustPress, sandboxed on every system.</p></div></div>", if !st.available() { "<b>not sandboxed</b>" } else if st.landlock < 4 { "contained by the operating system, <b>except outgoing network connections</b> (this Linux kernel can't limit TCP; 6.7+ can)" } else { "contained by the operating system" });
-    let host: String = crate::hostcheck::run(&app.cfg.root, false, Some(app.home_url("/rp-cron")))
+    let host: String = host_checks
         .iter()
         .map(|c| {
-            let mark = match c.ok {
+            let mark = match c.1 {
                 Some(true) => "<span style=\"color:var(--rp-success)\">✓</span> ",
                 Some(false) => "<span style=\"color:#d63638\">✗</span> ",
                 None => "",
             };
-            format!("<tr><th>{}</th><td>{mark}{}</td></tr>", esc_html(c.name), esc_html(&c.detail))
+            format!("<tr><th>{}</th><td>{mark}{}</td></tr>", esc_html(c.0), esc_html(&c.2))
         })
         .collect();
-    let host = format!("<div class=\"postbox\"><h2 class=\"hndle\">This host</h2><div class=\"inside\"><table class=\"form-table\">{host}</table><p class=\"description\">Measured now. <code>rp doctor</code> on the server also checks outgoing connections.</p></div></div>");
+    let ago = measured.elapsed().as_secs() / 60;
+    let when = if ago == 0 { "Measured just now".to_string() } else { format!("Measured {ago} minute{} ago", if ago == 1 { "" } else { "s" }) };
+    let again = esc_attr(&s.url("site-health.php?recheck=1"));
+    let host = format!("<div class=\"postbox\"><h2 class=\"hndle\">This host</h2><div class=\"inside\"><table class=\"form-table\">{host}</table><p class=\"description\">{when} (with the folder sizes below): <a href=\"{again}\">check again</a>. <code>rp doctor</code> on the server also checks outgoing connections.</p></div></div>");
     let body =
         body.replacen("<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>", &format!("{host}{sandbox}{storage}<div class=\"postbox\"><h2 class=\"hndle\">Registered content</h2>"), 1);
     page(s, "Site Health", "tools.php", &body)
+}
+
+type HostChecks = Vec<(&'static str, Option<bool>, String)>;
+
+/// Site Health's host checks and folder sizes, kept 10 minutes per site (see `tools`).
+fn host_health(app: &crate::app::App, recheck: bool) -> (std::time::Instant, std::sync::Arc<HostChecks>, std::sync::Arc<Vec<(String, u64)>>) {
+    type Kept = std::collections::HashMap<std::path::PathBuf, (std::time::Instant, std::sync::Arc<HostChecks>, std::sync::Arc<Vec<(String, u64)>>)>;
+    static KEPT: std::sync::LazyLock<parking_lot::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
+    if !recheck {
+        if let Some((at, h, f)) = KEPT.lock().get(&app.cfg.root) {
+            if at.elapsed() < std::time::Duration::from_secs(600) {
+                return (*at, h.clone(), f.clone());
+            }
+        }
+    }
+    let checks: HostChecks = crate::hostcheck::run(&app.cfg.root, false, Some(app.home_url("/rp-cron"))).into_iter().map(|c| (c.name, c.ok, c.detail)).collect();
+    let v = (std::time::Instant::now(), std::sync::Arc::new(checks), std::sync::Arc::new(crate::housekeeping::storage(app)));
+    let mut kept = KEPT.lock();
+    if kept.len() > 100 {
+        kept.clear();
+    }
+    kept.insert(app.cfg.root.clone(), v.clone());
+    v
+}
+
+#[cfg(test)]
+mod host_health_tests {
+    /// Site Health's host checks are measured once, kept, and measured again when asked.
+    #[test]
+    fn host_checks_kept_until_asked_again() {
+        let app = crate::testsite::site("host-health");
+        let (a, checks, folders) = super::host_health(&app, false);
+        assert!(!checks.is_empty() && !folders.is_empty());
+        let (b, again, _) = super::host_health(&app, false);
+        assert_eq!(a, b, "kept");
+        assert!(std::sync::Arc::ptr_eq(&checks, &again));
+        let (c, _, _) = super::host_health(&app, true);
+        assert!(c > a, "measured again");
+    }
 }
