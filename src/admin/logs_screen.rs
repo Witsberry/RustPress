@@ -136,13 +136,13 @@ pub fn screen(s: &Screen) -> Resp {
 .rp-logs{{display:grid;grid-template-columns:180px 1fr;gap:20px;align-items:start}}
 .rp-logs ul.days{{list-style:none;margin:0;padding:0;background:var(--rp-surface);border:1px solid var(--rp-border);border-radius:6px;max-height:70vh;overflow:auto}}
 .rp-logs ul.days li{{padding:6px 10px;border-bottom:1px solid var(--rp-border);display:flex;gap:6px;align-items:center}}
-.rp-logs ul.days a.current{{font-weight:600;color:#1d2327}} .rp-logs .count{{color:var(--rp-text-muted);font-size:12px;margin-left:auto}}
-.rp-logs .errs{{background:#d63638;color:#fff;border-radius:9px;padding:0 6px;font-size:11px}}
+.rp-logs ul.days a.current{{font-weight:600;color:var(--rp-text-strong)}} .rp-logs .count{{color:var(--rp-text-muted);font-size:12px;margin-left:auto}}
+.rp-logs .errs{{background:var(--rp-error);color:var(--rp-text-on-accent);border-radius:9px;padding:0 6px;font-size:11px}}
 .rp-logs table{{width:100%;border-collapse:collapse;background:var(--rp-surface);border:1px solid var(--rp-border)}}
 .rp-logs td,.rp-logs th{{padding:6px 8px;border-bottom:1px solid var(--rp-border);vertical-align:top;text-align:left}}
 .rp-logs td.t{{white-space:nowrap;color:var(--rp-text-muted);font-variant-numeric:tabular-nums}} .rp-logs td.src{{white-space:nowrap}}
 .rp-logs td.msg{{font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}}
-.rp-logs .badge{{font-size:11px;border-radius:3px;padding:1px 6px;background:var(--rp-surface-2)}} .rp-logs .badge.error{{background:#fcf0f1;color:#8a2424}} .rp-logs .badge.warning{{background:#fcf9e8;color:#6e5600}}
+.rp-logs .badge{{font-size:11px;border-radius:3px;padding:1px 6px;background:var(--rp-surface-2)}} .rp-logs .badge.error{{background:var(--rp-error-tint);color:var(--rp-error)}} .rp-logs .badge.warning{{background:var(--rp-warning-tint);color:var(--rp-warning)}}
 .rp-logs form.filters{{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 12px}}
 @media(max-width:782px){{.rp-logs{{grid-template-columns:1fr}}}}
 </style>

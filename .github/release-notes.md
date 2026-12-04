@@ -14,6 +14,13 @@
 
 AI agents keep writing block markup; their drafts open in the editor like any other content.
 
+**A better AI chat screen.** The chat fills the window on phones and computers: the title bar and message box stay put and only the messages scroll. The model switcher is a small pill above the message box, header buttons are compact icons on phones, and the chat list no longer covers the chat when the screen opens.
+
+### Improved
+
+- **Ready-made agents can be added back.** AI › Agents lists the ready-made agents you removed, to add one at a time or all at once.
+- **Dark mode everywhere.** Code boxes, badges and notes on the AI, Logs, Realtime and theme options screens no longer stay light in dark mode.
+
 ## What's new in 0.1.22
 
 ### Security

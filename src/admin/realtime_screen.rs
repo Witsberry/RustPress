@@ -204,7 +204,7 @@ fn setup_html(s: &Screen) -> String {
                 if found.iter().any(|(x, _, _)| x == k) { " open" } else { "" },
                 esc_html(l),
                 if found.iter().any(|(x, _, _)| x == k) {
-                    " <span class=\"chip\" style=\"background:#edfaef;border:1px solid #b8e6bf;border-radius:999px;padding:0 8px;font-size:11px;font-weight:400\">detected</span>"
+                    " <span class=\"chip\" style=\"background:var(--rp-success-tint);border:1px solid var(--rp-success-border);border-radius:999px;padding:0 8px;font-size:11px;font-weight:400\">detected</span>"
                 } else {
                     ""
                 },

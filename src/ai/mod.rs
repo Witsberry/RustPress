@@ -352,6 +352,24 @@ pub fn add_presets_once(cfg: &mut Value, provider: &str, models: &[String]) -> u
     n
 }
 
+/// Ready-made agents the site doesn't have (by name), in the presets' order.
+pub fn missing_presets(cfg: &Value) -> Vec<&'static str> {
+    let have: Vec<&str> = cfg["agents"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect();
+    presets().into_iter().map(|p| p.0).filter(|n| !have.contains(n)).collect()
+}
+
+/// Add back ready-made agents the owner removed: one by name, or all of them (`*`). Agents the
+/// site already has are never added twice. Returns how many were added.
+pub fn restore_presets(cfg: &mut Value, which: &str, provider: &str, models: &[String]) -> usize {
+    let add: Vec<Value> = missing_presets(cfg).into_iter().filter(|n| which == "*" || *n == which).filter_map(|n| preset_agent(n, provider, models)).collect();
+    let n = add.len();
+    if !cfg["agents"].is_array() {
+        cfg["agents"] = json!([]);
+    }
+    cfg["agents"].as_array_mut().unwrap().extend(add);
+    n
+}
+
 /// Instructions earlier versions gave the ready-made agents. An agent whose instructions still
 /// match one of these (or the current text) was never edited by the owner, so it follows the
 /// current preset; edited instructions are left alone.
@@ -800,6 +818,22 @@ mod preset_tests {
         let mut mine = serde_json::json!({"agents": [{"name": "Mine"}], "settings": {}});
         assert_eq!(super::add_presets_once(&mut mine, "p1", &models), 0);
         assert_eq!(mine["agents"].as_array().unwrap().len(), 1);
+    }
+
+    /// Deleted ready-made agents can be added back, one or all, never twice.
+    #[test]
+    fn deleted_presets_can_be_added_back() {
+        let models = vec!["m1".to_string()];
+        let mut cfg = serde_json::json!({"agents": [{"name": "Site Builder"}, {"name": "Mine"}], "settings": {"presets_added": true}});
+        let all = super::presets().len();
+        assert_eq!(super::missing_presets(&cfg).len(), all - 1);
+        assert_eq!(super::restore_presets(&mut cfg, "Content Writer", "p1", &models), 1);
+        assert_eq!(super::restore_presets(&mut cfg, "Content Writer", "p1", &models), 0);
+        assert_eq!(super::restore_presets(&mut cfg, "Nope", "p1", &models), 0);
+        assert_eq!(super::restore_presets(&mut cfg, "*", "p1", &models), all - 2);
+        assert!(super::missing_presets(&cfg).is_empty());
+        assert_eq!(cfg["agents"].as_array().unwrap().len(), all + 1);
+        assert_eq!(cfg["agents"][2]["model"], "m1");
     }
 
     #[test]

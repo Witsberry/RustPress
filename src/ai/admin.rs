@@ -31,7 +31,7 @@ const CSS: &str = r#"
 .rp-ai table.list td,.rp-ai table.list th{padding:8px 10px;border-bottom:1px solid var(--rp-border);text-align:left;vertical-align:top}
 @media(max-width:782px){.rp-ai .grid2{grid-template-columns:1fr}.rp-ai table.list thead{display:none}.rp-ai table.list tr{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:10px;border-bottom:1px solid var(--rp-border)}.rp-ai table.list td{display:block;padding:0;border:0}.rp-ai table.list td:first-child{flex-basis:100%}}
 /* chat */
-.rp-chat{display:grid;grid-template-columns:240px 1fr;gap:0;height:calc(100vh - 190px);min-height:460px;background:var(--rp-surface);border:1px solid var(--ai-line);border-radius:var(--rp-radius);overflow:hidden}
+.rp-chat{display:grid;grid-template-columns:260px 1fr;gap:0;height:calc(100dvh - 150px);min-height:0;background:var(--rp-surface);border:1px solid var(--ai-line);border-radius:var(--rp-radius);overflow:hidden}
 .rp-chat aside{border-right:1px solid var(--ai-line);display:flex;flex-direction:column;min-height:0;background:var(--rp-surface-2)}
 .rp-chat aside .new{padding:12px;border-bottom:1px solid var(--ai-line);display:grid;gap:8px}
 .rp-chat aside ul{list-style:none;margin:0;padding:6px;overflow:auto;flex:1}
@@ -65,7 +65,7 @@ const CSS: &str = r#"
 .rp-chat .notice-line.err{color:var(--rp-error);border-color:var(--rp-error-border);background:var(--rp-error-tint)}
 .rp-chat .change{align-self:flex-start;background:var(--rp-warning-tint);border:1px solid var(--rp-warning-border);border-radius:var(--rp-radius);padding:12px 14px;max-width:min(760px,92%);display:grid;gap:8px}
 .rp-chat .change .t{font-weight:600}.rp-chat .change .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.rp-chat form.composer{border-top:1px solid var(--ai-line);padding:10px;display:flex;gap:8px;align-items:flex-end;background:var(--rp-surface)}
+.rp-chat form.composer{border-top:1px solid var(--ai-line);padding:10px;display:flex;flex-direction:column;align-items:stretch;background:var(--rp-surface)}
 .rp-chat form.composer textarea{flex:1;min-height:44px;max-height:200px;resize:vertical;padding:10px;border:1px solid var(--rp-field-border);border-radius:var(--rp-radius);font:14px/1.4 inherit}
 .rp-chat .draft .caret{animation:rpblink 1s steps(2) infinite;color:var(--rp-accent)}@keyframes rpblink{50%{opacity:0}}
 .rp-chat .log>*{flex-shrink:0}
@@ -94,7 +94,9 @@ const CSS: &str = r#"
 .rp-chat form.composer{border-top:0;padding:8px 12px calc(10px + env(safe-area-inset-bottom));background:var(--rp-surface)}
 .rp-chat .cbox{flex:1;display:flex;align-items:flex-end;gap:6px;border:1px solid var(--rp-border-strong);border-radius:var(--rp-radius);padding:6px;background:var(--rp-surface);transition:border-color .15s,box-shadow .15s}
 .rp-chat .cbox:focus-within{border-color:var(--rp-accent);box-shadow:0 0 0 1px var(--rp-accent)}
-.rp-chat .rp-model{max-width:9.5em;border:0;background:var(--rp-hover);border-radius:var(--rp-radius);font-size:12px;min-height:32px;padding:0 6px;color:var(--rp-text);align-self:flex-end}
+.rp-chat .rp-cbar{display:flex;justify-content:flex-end}
+.rp-chat .rp-model{width:auto;max-width:min(16em,70%);margin:0 2px 6px;border:1px solid var(--ai-line);background:var(--rp-surface-2);border-radius:999px;font-size:12px;line-height:1.2;min-height:26px;height:26px;padding:0 24px 0 10px;color:var(--rp-text-muted);background-position:right 6px top 55%;background-size:12px;cursor:pointer;box-shadow:none}
+.rp-chat .rp-model:hover,.rp-chat .rp-model:focus{color:var(--rp-text-strong);border-color:var(--rp-accent)}
 .rp-chat .rp-mdl{margin-top:6px;font-size:11px;color:var(--rp-text-muted)}
 .rp-chat form.composer .cbox textarea{border:0;box-shadow:none;outline:0;resize:none;min-height:24px;max-height:40vh;padding:6px 4px;font:15px/1.45 inherit;background:transparent}
 .rp-chat .ib{flex:none;display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:var(--rp-radius);border:0;background:transparent;color:var(--rp-text-muted);cursor:pointer}
@@ -116,6 +118,16 @@ const CSS: &str = r#"
 .rp-flash{animation:rp-flash 1.6s}@keyframes rp-flash{0%,60%{box-shadow:0 0 0 3px var(--rp-warning-border)}}
 .rp-jump{position:absolute;right:18px;bottom:96px;z-index:3;border:1px solid var(--ai-line);background:var(--rp-surface);border-radius:999px;width:38px;height:38px;box-shadow:0 2px 8px rgba(0,0,0,.15);cursor:pointer;color:var(--rp-text-strong)}
 /* header */
+.rp-chat header{flex:none;min-height:52px;box-sizing:border-box;background:var(--rp-surface);flex-wrap:nowrap}
+.rp-chat header .ttl{flex:1 1 auto}.rp-chat header .acts{flex:none}.rp-chat header .chip,.rp-tok{white-space:nowrap;flex:none}
+.rp-chat .hb{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:1px solid var(--ai-line);border-radius:var(--rp-radius);background:var(--rp-surface);color:var(--rp-text);font:13px/1 inherit;cursor:pointer;white-space:nowrap}
+.rp-chat .hb:hover{border-color:var(--rp-accent);color:var(--rp-text-strong)}.rp-chat .hb:focus-visible{outline:2px solid var(--rp-accent);outline-offset:1px}
+.rp-chat .hb[hidden]{display:none}.rp-chat .hb.on{color:var(--rp-accent);border-color:var(--rp-accent-border);background:var(--rp-accent-tint)}
+.rp-chat #rp-del:hover{color:var(--rp-error);border-color:var(--rp-error-border)}
+.rp-chat .log{overscroll-behavior:contain}
+/* the chat is the page: no footer under it, no page scroll */
+body:has(#rp-chat) #wpfooter{display:none}
+#wpcontent:has(#rp-chat){padding-bottom:0}
 .rp-chat header .acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
 .rp-chat header .ttl{min-width:0;display:flex;align-items:center;gap:8px}
 .rp-chat header .ttl b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -134,14 +146,25 @@ const CSS: &str = r#"
  .rp-ai:has(.rp-chat){margin:0}
  .rp-ai:has(.rp-chat)>.rp-top{padding:6px 10px 0}
  .rp-chat{grid-template-columns:1fr;height:calc(100dvh - 100px);min-height:0;border-radius:0;border-left:0;border-right:0;position:relative}
- .rp-chat aside{position:absolute;z-index:20;top:0;bottom:0;left:0;width:min(86vw,340px);transform:translateX(-102%);transition:transform .2s;box-shadow:6px 0 24px rgba(0,0,0,.2);border-right:1px solid var(--ai-line)}
- .rp-chat aside.open{transform:none}
+ .rp-chat aside{position:absolute;z-index:20;top:0;bottom:0;left:0;width:min(86vw,340px);transform:translateX(-102%);transition:transform .2s,box-shadow .2s;border-right:1px solid var(--ai-line)}
+ .rp-chat aside.open{transform:none;box-shadow:6px 0 24px rgba(0,0,0,.2)}
  [dir=rtl] .rp-chat aside:not(.open){transform:translateX(102%)}
  .rp-chat aside li a,.rp-chat aside .tog{padding-top:10px;padding-bottom:10px}
  .rp-scrim{position:absolute;inset:0;background:rgba(0,0,0,.3);z-index:19}.rp-chat.drawer .rp-scrim{display:block}
  .rp-chats-toggle{display:inline-flex!important}
- .rp-chat header{padding:6px 8px;gap:6px}
+ .rp-chat header{padding:6px 8px;gap:6px;min-height:48px}
+ .rp-chat header .acts{flex-wrap:nowrap}
  .rp-chat header .acts .lbl{display:none}
+ .rp-chat .hb{width:36px;height:36px;padding:0;justify-content:center}
+ .rp-chat #rp-readall{width:auto;padding:0 8px;font-size:12px}
+ .rp-chat header .ttl b{font-size:15px}
+ .rp-chat #rp-agent-name{display:none}
+ .rp-tok{padding:2px 8px;font-size:11.5px}
+ .rp-ai:has(.rp-chat)>.rp-top h1{font-size:20px;margin:0 0 6px!important}
+ .rp-ai:has(.rp-chat)>.rp-top .button{min-height:32px;line-height:30px;padding:0 10px;font-size:13px}
+ .rp-chat form.composer{padding:6px 8px calc(8px + env(safe-area-inset-bottom))}
+ .rp-chat .welcome{padding:8px}
+ .rp-chat .sugg button{font-size:14px;padding:8px 12px}
  .rp-chat .log{padding:12px 10px}
  .rp-chat .msg{max-width:94%;font-size:15px}
  .rp-jump{bottom:84px;right:12px}
@@ -176,14 +199,14 @@ pub fn chat(s: &Screen) -> Resp {
  <div class="rp-scrim" id="rp-scrim"></div>
  <aside id="rp-aside" aria-label="Chats"><div class="new"><select id="rp-agent" aria-label="Agent">{options}</select><button class="button button-primary" id="rp-new" type="button">New chat</button></div><ul id="rp-convs"></ul></aside>
  <main>
-  <header><div class="ttl"><button type="button" class="ib rp-chats-toggle" id="rp-chats-toggle" aria-expanded="false" aria-controls="rp-aside" title="Chats"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span class="screen-reader-text">Chats</span></button><b id="rp-title">Choose or start a chat</b> <span class="chip" id="rp-agent-name" hidden></span></div><div class="acts"><button type="button" class="rp-tok" id="rp-tokens" hidden title="Token use: input, cached and output, per model, including teammate chats"></button><button class="button" id="rp-readall" type="button" hidden title="Mark this chat and its teammate chats as read">Mark all read</button><button class="button" id="rp-notify" type="button" title="Get a browser notification when an agent needs you or finishes while you're on another tab">🔔<span class="lbl"> Notify me</span></button><button class="button" id="rp-del" type="button" hidden title="Delete this chat and its teammate chats">Delete</button></div></header>
+  <header><div class="ttl"><button type="button" class="ib rp-chats-toggle" id="rp-chats-toggle" aria-expanded="false" aria-controls="rp-aside" title="Chats"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span class="screen-reader-text">Chats</span></button><b id="rp-title">Choose or start a chat</b> <span class="chip" id="rp-agent-name" hidden></span></div><div class="acts"><button type="button" class="rp-tok" id="rp-tokens" hidden title="Token use: input, cached and output, per model, including teammate chats"></button><button class="hb" id="rp-readall" type="button" hidden title="Mark this chat and its teammate chats as read">Mark all read</button><button class="hb" id="rp-notify" type="button" title="Get a browser notification when an agent needs you or finishes while you're on another tab"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg><span class="lbl">Notify me</span></button><button class="hb" id="rp-del" type="button" hidden title="Delete this chat and its teammate chats" aria-label="Delete chat"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg><span class="lbl">Delete</span></button></div></header>
   <div class="log" id="rp-log"><div class="welcome"><h2>What should we build?</h2><p>Agents look at your site, build in their own workspace, and ask before changing anything live. You can roll every change back.</p>
    <div class="sugg"><button type="button">Make the theme feel warmer and more modern</button><button type="button">Write a plugin that adds a reading-progress bar</button><button type="button">Draft an About page for this site</button><button type="button">Recreate the design in the screenshot I attach</button></div><p style="font-size:12px;margin-top:14px">Agents never see your secret keys, passwords or tokens. Don't paste secrets into chat; enter them in the settings screens.</p></div></div>
   <button type="button" class="rp-jump" id="rp-jump" hidden aria-label="Jump to the latest message">↓</button>
   <div class="rp-drop" aria-hidden="true">Drop files to attach</div>
   <div class="rp-waiting" id="rp-waiting" role="status" aria-live="polite" hidden><span id="rp-waiting-t"></span><button type="button" class="button button-primary" id="rp-waiting-go"></button></div>
   <div id="rp-atts" class="rp-atts" hidden></div>
-  <form class="composer" id="rp-form"><div class="cbox"><button type="button" class="ib" id="rp-import-btn" title="Attach images, PDFs, text files or a theme/plugin .zip (or paste / drop them)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1 12.2 20.3a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg><span class="screen-reader-text">Attach files</span></button><input type="file" id="rp-import" accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.md,.html,.htm,.css,.csv,.json,.zip" multiple hidden><textarea id="rp-text" placeholder="Message the agent…" rows="1" aria-label="Message"></textarea><select id="rp-model" class="rp-model" aria-label="Model for this chat" hidden></select><button class="ib send" id="rp-send" title="Send (Enter)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg><span class="screen-reader-text">Send</span></button><button class="ib stop" id="rp-stop" type="button" hidden title="Stop"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2" fill="currentColor"/></svg><span class="screen-reader-text">Stop</span></button></div></form>
+  <form class="composer" id="rp-form"><div class="rp-cbar"><select id="rp-model" class="rp-model" aria-label="Model for this chat" hidden></select></div><div class="cbox"><button type="button" class="ib" id="rp-import-btn" title="Attach images, PDFs, text files or a theme/plugin .zip (or paste / drop them)"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.4 11.1 12.2 20.3a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg><span class="screen-reader-text">Attach files</span></button><input type="file" id="rp-import" accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.md,.html,.htm,.css,.csv,.json,.zip" multiple hidden><textarea id="rp-text" placeholder="Message the agent…" rows="1" aria-label="Message"></textarea><button class="ib send" id="rp-send" title="Send (Enter)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg><span class="screen-reader-text">Send</span></button><button class="ib stop" id="rp-stop" type="button" hidden title="Stop"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2" fill="currentColor"/></svg><span class="screen-reader-text">Stop</span></button></div></form>
  </main>
 </div>
 <style>{hljs_css}</style><script src="{hljs_url}"></script>
@@ -246,9 +269,9 @@ let unread=0;const baseTitle=document.title;
 function notifyOn(){{try{{return localStorage.getItem('rp-notify')==='1'&&window.Notification&&Notification.permission==='granted';}}catch(_){{return false;}}}}
 function ping(title,body){{if(!document.hidden)return;unread++;document.title='('+unread+') '+baseTitle;if(!notifyOn())return;try{{const n=new Notification(title,{{body:(body||'').slice(0,180),tag:'rp-ai-'+(cur||''),renotify:true}});n.onclick=()=>{{window.focus();n.close();}};}}catch(_){{}}}}
 document.addEventListener('visibilitychange',()=>{{if(!document.hidden){{unread=0;document.title=baseTitle;}}}});
-function notifyLabel(){{const b=$('rp-notify');if(!b)return;b.innerHTML='🔔<span class="lbl"> '+(notifyOn()?'Notifications on':'Notify me')+'</span>';b.setAttribute('aria-label',notifyOn()?'Notifications on':'Notify me');}}
-// Phones: the chat fills the screen below whatever is above it, so the message box is always in view.
-function fitChat(){{const el=$('rp-chat');if(!matchMedia('(max-width:782px)').matches){{el.style.height='';return;}}const top=el.getBoundingClientRect().top+window.scrollY;el.style.height=Math.max(380,window.innerHeight-top)+'px';}}
+function notifyLabel(){{const b=$('rp-notify');if(!b)return;b.querySelector('.lbl').textContent=notifyOn()?'Notifications on':'Notify me';b.classList.toggle('on',notifyOn());b.setAttribute('aria-label',notifyOn()?'Notifications on':'Notify me');}}
+// The chat fills the window below whatever is above it: the header and message box stay in view, only messages scroll.
+function fitChat(){{const el=$('rp-chat');const ph=matchMedia('(max-width:782px)').matches;const vh=window.visualViewport?visualViewport.height:window.innerHeight;const top=el.getBoundingClientRect().top+window.scrollY;el.style.height=Math.max(ph?300:420,vh-top-(ph?0:16))+'px';}}
 window.addEventListener('resize',fitChat);if(window.visualViewport)visualViewport.addEventListener('resize',fitChat);setTimeout(fitChat,0);
 let live=false;
 function render(e){{const d=e.data||{{}};
@@ -285,7 +308,7 @@ function usageView(u){{const tot=Math.max(1,u.input+u.cached+u.output);const pct
 // already shown is never added again.
 let polling=false,again=false;
 async function poll(){{if(!cur)return;if(polling){{again=true;return;}}polling=true;again=false;clearTimeout(timer);const id=cur;try{{const c=await api('conversations/'+id+'?after='+seq);if(id!==cur)throw 0;c.events=(c.events||[]).filter(e=>e.seq>seq);live=true;if(running&&!c.running)ping('Agent finished',(c.title||'')+' — '+((c.events||[]).filter(e=>e.kind==='assistant').map(e=>e.text).pop()||'Done.'));(c.events||[]).forEach(e=>{{if(e.kind==='assistant'){{const dr=$('rp-log').querySelector('.draft');if(dr)dr.remove();}}render(e);seq=Math.max(seq,e.seq);}});showDraft(c.running?c.draft:'');setRunning(c.running,c.activity);waiting(c.waiting);markRead();if(wasRunning&&!c.running)usage();wasRunning=c.running;if(!c.running&&c.status!=='running')loadList();}}catch(err){{}}finally{{polling=false;}}if(again||id!==cur){{again=false;poll();return;}}timer=setTimeout(poll,running?500:6000);}}
-async function open(id){{cur=id;seq=0;readSent=0;live=false;clearTimeout(timer);$('rp-log').innerHTML='';const c=await api('conversations/'+id);if(id!==cur)return;$('rp-title').innerHTML=(c.parent&&c.parent_title?'<a href="#" data-open="'+esc(c.parent)+'" style="font-weight:400;color:var(--rp-text-muted);text-decoration:none">'+esc(c.parent_title)+'</a> <span style="color:#a7aaad">›</span> ':'')+esc(String(c.title||'').replace(/^↳\s*/,''));$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;$('rp-tokens').hidden=true;modelPick(c.model);usage();history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{if(e.seq<=seq)return;render(e);seq=Math.max(seq,e.seq);}});first=(c.events&&c.events[0])?c.events[0].seq:0;moreBtn(c.more);toBottom();waiting(c.waiting);setRunning(c.running);markRead();loadList();poll();}}
+async function open(id){{cur=id;seq=0;readSent=0;live=false;clearTimeout(timer);$('rp-log').innerHTML='';const c=await api('conversations/'+id);if(id!==cur)return;$('rp-title').innerHTML=(c.parent&&c.parent_title?'<a href="#" data-open="'+esc(c.parent)+'" style="font-weight:400;color:var(--rp-text-muted);text-decoration:none">'+esc(c.parent_title)+'</a> <span style="color:var(--rp-text-muted)">›</span> ':'')+esc(String(c.title||'').replace(/^↳\s*/,''));$('rp-agent-name').hidden=false;$('rp-agent-name').textContent=c.agent_name||'';$('rp-del').hidden=false;$('rp-tokens').hidden=true;modelPick(c.model);usage();history.replaceState(null,'','?chat='+id);(c.events||[]).forEach(e=>{{if(e.seq<=seq)return;render(e);seq=Math.max(seq,e.seq);}});first=(c.events&&c.events[0])?c.events[0].seq:0;moreBtn(c.more);toBottom();waiting(c.waiting);setRunning(c.running);markRead();loadList();poll();}}
 // Long chats open at their latest turns, scrolled to the bottom; earlier ones load on request
 // above what's on screen, without moving it.
 // Something waiting for the owner (a question, changes to approve) stays in sight above the
@@ -321,13 +344,12 @@ async function upload(files){{files=[...files].filter(f=>f&&f.size).slice(0,Math
  catch(err){{pending=pending.filter(p=>!temp.includes(p));showAtts();add('<div class="notice-line err">'+esc(err.message)+'</div>');}}}}
 async function send(text){{if(pending.some(a=>a.uploading))return;if(!text.trim()&&!pending.length)return;if(!cur)await newChat();$('rp-text').value='';$('rp-text').style.height='';const atts=pending;pending=[];showAtts();try{{await api('conversations/'+cur+'/messages',{{method:'POST',json:{{text,attachments:atts.map(a=>({{id:a.id,name:a.name}}))}}}});setRunning(true);poll();}}catch(err){{pending=atts;showAtts();add('<div class="notice-line err">'+esc(err.message)+'</div>');}}}}
 $('rp-new').onclick=newChat;
-// Phones: the chat list opens from the Chats button (open when there's no chat yet) and closes on a pick.
+// Phones: the chat list opens from the Chats button and closes on a pick.
 const aside=$('rp-aside'),tgl=$('rp-chats-toggle');const phone=()=>matchMedia('(max-width:782px)').matches;
 function listOpen(o){{aside.classList.toggle('open',o);$('rp-chat').classList.toggle('drawer',o&&phone());tgl.setAttribute('aria-expanded',o?'true':'false');}}
 tgl.onclick=()=>listOpen(!aside.classList.contains('open'));$('rp-scrim').onclick=()=>listOpen(false);
 document.addEventListener('keydown',e=>{{if(e.key==='Escape'&&aside.classList.contains('open')&&phone())listOpen(false);}});
 $('rp-convs').addEventListener('click',e=>{{if(phone()&&e.target.closest('a[data-id]'))listOpen(false);}});$('rp-new').addEventListener('click',()=>{{if(phone())listOpen(false);}});
-if(!new URLSearchParams(location.search).get('chat')&&phone())listOpen(true);
 $('rp-title').onclick=e=>{{const a=e.target.closest('[data-open]');if(a){{e.preventDefault();open(a.dataset.open);}}}};
 notifyLabel();
 $('rp-notify').onclick=async()=>{{if(!window.Notification){{alertLine(new Error('This browser does not support notifications.'));return;}}if(notifyOn()){{try{{localStorage.setItem('rp-notify','0');}}catch(_){{}}notifyLabel();return;}}const p=await Notification.requestPermission();if(p==='granted'){{try{{localStorage.setItem('rp-notify','1');}}catch(_){{}}}}else alertLine(new Error('Notifications are blocked for this site in your browser settings.'));notifyLabel();}};
@@ -511,14 +533,16 @@ pub fn agents_screen(s: &Screen) -> Resp {
             "add_preset" => {
                 let preset = p.str("preset");
                 let prov = ai::providers(app);
-                match (ai::preset_agent(&preset, prov.first().map(|p| p.id.as_str()).unwrap_or(""), prov.first().map(|p| &p.models[..]).unwrap_or(&[])), prov.first()) {
-                    (Some(agent), Some(pr)) => {
-                        cfg["agents"].as_array_mut().unwrap().push(agent);
-                        ai::save_config(app, &cfg);
-                        msg = notice("success", &format!("Added “{}” using {}. <a href=\"{}\">Start a chat</a>", esc_html(&preset), esc_html(&pr.name), esc_attr(&s.url("ai"))));
-                    }
-                    (_, None) => msg = notice("error", "Add a provider first."),
-                    _ => msg = notice("error", "Unknown preset."),
+                match prov.first() {
+                    None => msg = notice("error", "Add a provider first."),
+                    Some(pr) => match ai::restore_presets(&mut cfg, &preset, &pr.id, &pr.models) {
+                        0 => msg = notice("error", "That agent is already here."),
+                        n => {
+                            ai::save_config(app, &cfg);
+                            let what = if preset == "*" { format!("{n} ready-made agent{}", if n == 1 { "" } else { "s" }) } else { format!("“{}”", esc_html(&preset)) };
+                            msg = notice("success", &format!("Added {what} using {}. <a href=\"{}\">Start a chat</a>", esc_html(&pr.name), esc_attr(&s.url("ai"))));
+                        }
+                    },
                 }
             }
             "provider_tiers" => {
@@ -606,7 +630,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
         let added = providers.iter().any(|p| p.kind == kind);
         let state = match (&found, added) {
             (_, true) => "<span class=\"chip\">Added</span>".to_string(),
-            (Some(path), false) => format!("<span class=\"chip\" style=\"background:#edfaef;color:var(--rp-success)\">Found</span> <code style=\"font-size:11px;word-break:break-all\">{}</code><form method=\"post\" style=\"margin:6px 0 0\">{nonce}<input type=\"hidden\" name=\"do\" value=\"add_cli\"><input type=\"hidden\" name=\"kind\" value=\"{kind}\"><input type=\"hidden\" name=\"command\" value=\"{}\"><button class=\"button button-primary\">Use {cli_name}</button></form>", esc_html(path), esc_attr(path)),
+            (Some(path), false) => format!("<span class=\"chip\" style=\"background:var(--rp-success-tint);color:var(--rp-success)\">Found</span> <code style=\"font-size:11px;word-break:break-all\">{}</code><form method=\"post\" style=\"margin:6px 0 0\">{nonce}<input type=\"hidden\" name=\"do\" value=\"add_cli\"><input type=\"hidden\" name=\"kind\" value=\"{kind}\"><input type=\"hidden\" name=\"command\" value=\"{}\"><button class=\"button button-primary\">Use {cli_name}</button></form>", esc_html(path), esc_attr(path)),
             (None, false) => format!("<span class=\"chip\">Not found</span><br><small style=\"color:var(--rp-text-muted)\">{install} Installed somewhere else? <a href=\"#rp-add\" data-kind=\"{kind}\">Add it with its path</a>.</small>"),
         };
         // Antigravity CLI's own shell and file reads inside its folder may not ask first: say so
@@ -652,16 +676,24 @@ pub fn agents_screen(s: &Screen) -> Resp {
 
     // Agents.
     body.push_str("<h2>Agents</h2>");
-    if !providers.is_empty() {
-        let presets: String = ai::presets()
+    // Ready-made agents the owner removed can be added back, one by one or all together.
+    let missing = ai::missing_presets(&ai::config(app));
+    if !missing.is_empty() {
+        let buttons: String = missing
             .iter()
-            .filter(|p| !agents.iter().any(|a| a.name == p.0))
-            .map(|p| format!("<form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"add_preset\"><input type=\"hidden\" name=\"preset\" value=\"{}\"><button class=\"button\" title=\"{}\">+ {}</button></form>", esc_attr(p.0), esc_attr(p.1), esc_html(p.0)))
+            .map(|n| {
+                let desc = ai::presets().into_iter().find(|p| p.0 == *n).map(|p| p.1).unwrap_or("");
+                format!("<form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"add_preset\"><input type=\"hidden\" name=\"preset\" value=\"{}\"><button class=\"button\" title=\"{}\"{}>+ {}</button></form>", esc_attr(n), esc_attr(desc), if providers.is_empty() { " disabled" } else { "" }, esc_html(n))
+            })
             .collect::<Vec<_>>()
             .join(" ");
-        if !presets.is_empty() {
-            body.push_str(&format!("<p>Quick add: {presets}</p>"));
-        }
+        let all = if missing.len() > 1 && !providers.is_empty() {
+            format!(" <form method=\"post\" style=\"display:inline\">{nonce}<input type=\"hidden\" name=\"do\" value=\"add_preset\"><input type=\"hidden\" name=\"preset\" value=\"*\"><button class=\"button button-primary\">Add all {}</button></form>", missing.len())
+        } else {
+            String::new()
+        };
+        let hint = if providers.is_empty() { "Add a provider first; they use it." } else { "Add back the ones you removed; your own agents stay as they are." };
+        body.push_str(&format!("<div class=\"panel\"><h3 style=\"margin-top:0\">Ready-made agents</h3><p style=\"color:var(--rp-text-muted)\">{hint}</p><p>{buttons}{all}</p></div>"));
     }
     let editing = s.req.get.str("edit");
     if !agents.is_empty() {
@@ -733,7 +765,7 @@ pub fn agents_screen(s: &Screen) -> Resp {
     let chat_limit = ai::settings(app).get("chat_token_limit").and_then(|v| v.as_u64()).unwrap_or(0);
     body.push_str(&format!(
         r#"<h2>Limits</h2><form method="post" class="panel">{nonce}<input type="hidden" name="do" value="save_settings"><label class="f"><span>Daily token limit (all agents, 0 = no limit)</span><input type="number" name="daily_token_limit" min="0" step="10000" value="{}"></label><label class="f"><span>Token limit per chat, with its teammate chats (0 = no limit)</span><input type="number" name="chat_token_limit" min="0" step="10000" value="{chat_limit}"><small style="color:var(--rp-text-muted)">Cached input counts as a tenth, as in the daily limit.</small></label><label class="f"><span>Compact a chat when its history passes (tokens, 0 = never)</span><input type="number" name="compact_at" min="0" step="5000" value="{}"><small style="color:var(--rp-text-muted)">Older turns are summarised; recent ones stay word for word. Prompt caching keeps repeat turns cheap in between.</small></label><p style="color:var(--rp-text-muted)">Used today: {} tokens.</p><button class="button">Save</button></form>
-<h2>Use these tools from other apps</h2><div class="panel"><p>Any MCP client on this server (Claude Code, Claude Desktop, IDEs) can use the same guarded tools:</p><pre style="background:#f6f7f7;padding:10px;border-radius:6px;overflow:auto">rp mcp --root {} --user {} --abilities site,content,code,deploy</pre><p>AI apps elsewhere connect over HTTP (MCP, JSON responses) with an administrator's application password (Users › Profile, or <code>rp user app-password LOGIN NAME</code>):</p><pre style="background:#f6f7f7;padding:10px;border-radius:6px;overflow:auto">POST {}/rp/v1/ai/mcp?abilities=content</pre><p style="color:var(--rp-text-muted)">Changes to the live site still wait for approval here. Give each app its own password, the fewest abilities, and revoke it when it's no longer used.</p></div>"#,
+<h2>Use these tools from other apps</h2><div class="panel"><p>Any MCP client on this server (Claude Code, Claude Desktop, IDEs) can use the same guarded tools:</p><pre style="background:var(--rp-code-bg);color:var(--rp-text);padding:10px;border-radius:6px;overflow:auto">rp mcp --root {} --user {} --abilities site,content,code,deploy</pre><p>AI apps elsewhere connect over HTTP (MCP, JSON responses) with an administrator's application password (Users › Profile, or <code>rp user app-password LOGIN NAME</code>):</p><pre style="background:var(--rp-code-bg);color:var(--rp-text);padding:10px;border-radius:6px;overflow:auto">POST {}/rp/v1/ai/mcp?abilities=content</pre><p style="color:var(--rp-text-muted)">Changes to the live site still wait for approval here. Give each app its own password, the fewest abilities, and revoke it when it's no longer used.</p></div>"#,
         ai::daily_limit(app),
         ai::settings(app).get("compact_at").and_then(|v| v.as_u64()).unwrap_or(60_000),
         ai::tokens_today(app),
@@ -1084,7 +1116,7 @@ pub fn skills_screen(s: &Screen) -> Resp {
     let mut body = format!("<h1>Skills</h1><p style=\"max-width:780px\">Skills are instructions agents load when a task calls for them — design taste, accessibility, SEO, your site's own conventions. They work with every provider. Pin skills to an agent under <a href=\"{}\">Agents</a> to load them every time.</p>{msg}", esc_attr(&s.url("ai/agents")));
     if let Some((n, d, b, src)) = &review {
         body.push_str(&format!(
-            r#"<div class="panel" style="max-width:1000px;border-color:#dba617"><h2>Review before installing: {}</h2><p>From <code>{}</code>. A skill becomes part of your agents' instructions — read it and make sure it only asks for what you want.</p>
+            r#"<div class="panel" style="max-width:1000px;border-color:var(--rp-warning-border)"><h2>Review before installing: {}</h2><p>From <code>{}</code>. A skill becomes part of your agents' instructions — read it and make sure it only asks for what you want.</p>
 <form method="post">{nonce}<input type="hidden" name="do" value="save"><input type="hidden" name="source" value="{}"><input type="hidden" name="pending" value="{pending_attr}">{files_note}
 <label class="f"><span>Name</span><input type="text" name="name" value="{}"></label><label class="f"><span>Description</span><input type="text" name="description" value="{}"></label>
 <label class="f"><span>Instructions</span><textarea name="body" rows="16" style="font-family:monospace;font-size:12px">{}</textarea></label><button class="button button-primary">Install skill</button></form></div>"#,
@@ -1508,7 +1540,7 @@ pub fn browser_screen(s: &Screen) -> Resp {
                             .jpeg
                             .map(|j| {
                                 format!(
-                                    "<p><img src=\"data:image/jpeg;base64,{}\" alt=\"The home page as the agents' browser sees it\" style=\"max-width:100%;border:1px solid #dcdcde\"></p>",
+                                    "<p><img src=\"data:image/jpeg;base64,{}\" alt=\"The home page as the agents' browser sees it\" style=\"max-width:100%;border:1px solid var(--rp-border)\"></p>",
                                     base64::engine::general_purpose::STANDARD.encode(j)
                                 )
                             })

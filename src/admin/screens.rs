@@ -1830,7 +1830,7 @@ pub fn tools(s: &Screen) -> Resp {
         .map(|c| {
             let mark = match c.1 {
                 Some(true) => "<span style=\"color:var(--rp-success)\">✓</span> ",
-                Some(false) => "<span style=\"color:#d63638\">✗</span> ",
+                Some(false) => "<span style=\"color:var(--rp-error)\">✗</span> ",
                 None => "",
             };
             format!("<tr><th>{}</th><td>{mark}{}</td></tr>", esc_html(c.0), esc_html(&c.2))

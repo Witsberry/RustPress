@@ -1048,7 +1048,7 @@ fn activity_widget(s: &Screen) -> String {
     for c in &rc {
         let title = app.get_post(c.post_id).map(|p| p.title).unwrap_or_default();
         html.push_str(&format!(
-            "<li>From <b>{}</b> on <a href=\"{}\">{}</a>{}<br><span style=\"color:#50575e\">{}</span></li>",
+            "<li>From <b>{}</b> on <a href=\"{}\">{}</a>{}<br><span style=\"color:var(--rp-text-muted)\">{}</span></li>",
             esc_html(&c.author),
             esc_attr(&app.comment_link(c)),
             esc_html(&title),
@@ -1517,13 +1517,15 @@ mod menu_tests {
     }
 
     /// Every core screen fits a phone: no inline width over 320px (a wide table may set a
-    /// min-width only inside its own scrolling box), and the page carries the user's scheme.
+    /// min-width only inside its own scrolling box), no light-only inline background (dark mode),
+    /// and the page carries the user's scheme.
     #[test]
     fn screens_have_no_wide_inline_widths() {
         let app = crate::testsite::site("admin-widths");
         let admin = app.get_user_by("login", "admin").unwrap().id;
         app.set_user_meta(admin, "admin_color", "ocean");
         let wide = regex::Regex::new(r#"(?i)<(\w+)[^>]*\bstyle="(?:[^"]*[;\s])?(min-)?width:\s*(\d+)px"#).unwrap();
+        let light = regex::Regex::new(r#"(?i)\bstyle="[^"]*background(?:-color)?:\s*#[c-f][0-9a-f]{2}(?:[0-9a-f]{3})?\b[^"]*""#).unwrap();
         let screens = [
             "",
             "posts",
@@ -1591,6 +1593,16 @@ mod menu_tests {
                 if px > 320 && !(c.get(2).is_some() && &c[1] == "table" && scrolls) {
                     bad.push(format!("{s}: {}", &c[0][..c[0].len().min(120)]));
                 }
+            }
+            // Light-only backgrounds glare in dark mode: use the --rp-* tokens. Avatars and theme
+            // thumbnails show their own colours.
+            for c in light.find_iter(&html) {
+                let before = &html[html.floor_char_boundary(c.start().saturating_sub(900))..c.start()];
+                let tag = &before[before.rfind('<').unwrap_or(0)..];
+                if tag.contains("class=\"avatar\"") || before.contains("class=\"shot\"") {
+                    continue;
+                }
+                bad.push(format!("{s}: {}", &c.as_str()[..c.as_str().len().min(120)]));
             }
         }
         assert!(bad.is_empty(), "{bad:#?}");
