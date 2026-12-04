@@ -70,7 +70,7 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
                 }
             };
             ok(
-                json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "tokens_cached": c["tokens_cached"], "parent": c["parent"], "parent_title": c["parent"].as_str().filter(|p| !p.is_empty()).and_then(|p| agent::load_meta(app, p)).map(|p| p["title"].clone()).unwrap_or(Value::Null), "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events, "more": more, "waiting": waiting, "model": model_info(app, &c)}),
+                json!({"id": c["id"], "title": c["title"], "agent": c["agent"], "agent_name": c["agent_name"], "status": c["status"], "running": agent::is_running(id), "tokens": c["tokens"], "tokens_cached": c["tokens_cached"], "parent": c["parent"], "parent_title": c["parent"].as_str().filter(|p| !p.is_empty()).and_then(|p| agent::load_meta(app, p)).map(|p| p["title"].clone()).unwrap_or(Value::Null), "draft": c["draft"], "activity": c["activity"], "activity_at": c["activity_at"], "events": events, "more": more, "waiting": waiting, "queue": c["queue"].as_array().cloned().unwrap_or_default(), "model": model_info(app, &c)}),
             )
         }
         ("DELETE", ["conversations", id]) => {
@@ -97,7 +97,18 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             agent::mark_read(app, id, u64::MAX);
             let appref = crate::ai::app_ref().ok_or_else(|| err(500, "rp_ai_unavailable", "Agents run only in the web server."))?;
             let atts = r.params.get("attachments").cloned().unwrap_or(Value::Null);
-            agent::send_with(&appref, id, uid, &r.text("text").or_else(|| r.s("text")).unwrap_or_default(), &atts).map_err(bad)?;
+            let text = r.text("text").or_else(|| r.s("text")).unwrap_or_default();
+            // While the agent works: "queue" waits for the run to end, "now" stops it and goes first.
+            let when = r.s("when").unwrap_or_default();
+            if (when == "queue" || when == "now") && agent::is_running(id) {
+                let q = agent::enqueue(app, id, uid, &text, &atts, when == "now").map_err(bad)?;
+                // The run may have ended meanwhile: nothing would pick the message up.
+                if !agent::is_running(id) {
+                    agent::next_queued(&appref, id, uid, false);
+                }
+                return ok(json!({"queued": true, "queue": q}));
+            }
+            agent::send_with(&appref, id, uid, &text, &atts).map_err(bad)?;
             ok(json!({"started": true}))
         }
         // Files for the next message: images, PDFs, text files, theme or plugin zips.
@@ -124,6 +135,23 @@ pub fn route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             }
             agent::set_model_choice(app, id, &m);
             ok(model_info(app, &agent::load_meta(app, id).unwrap_or_default()))
+        }
+        // A queued message: removed (Cancel, Edit), or sent now when the queue is held.
+        ("DELETE", ["conversations", id, "queue", qid]) => {
+            own(id)?;
+            let (item, queue) = agent::unqueue(app, id, uid, qid);
+            ok(json!({"item": item, "queue": queue}))
+        }
+        ("POST", ["conversations", id, "queue", qid]) => {
+            own(id)?;
+            let appref = crate::ai::app_ref().ok_or_else(|| err(500, "rp_ai_unavailable", "Agents run only in the web server."))?;
+            if agent::is_running(id) {
+                return Err(bad("The agent is still working. Use Send now.".into()));
+            }
+            let (item, _) = agent::unqueue(app, id, uid, qid);
+            let item = item.ok_or_else(|| err(404, "rp_ai_not_found", "That message was already sent or removed."))?;
+            agent::send_with(&appref, id, uid, item["text"].as_str().unwrap_or(""), &item["attachments"]).map_err(bad)?;
+            ok(json!({"started": true}))
         }
         ("POST", ["conversations", id, "stop"]) => {
             own(id)?;

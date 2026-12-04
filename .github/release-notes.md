@@ -16,6 +16,8 @@ AI agents keep writing block markup; their drafts open in the editor like any ot
 
 **A better AI chat screen.** The chat fills the window on phones and computers: the title bar and message box stay put and only the messages scroll. The model switcher is a small pill above the message box, header buttons are compact icons on phones, and the chat list no longer covers the chat when the screen opens.
 
+**Write while the agent works.** Messages sent while an agent is busy wait in a queue above the message box and go in order when it finishes. Each one can be sent now (the agent stops and takes it at once; Ctrl+Enter does the same), taken back to edit, or removed. A stopped run, or one that ends with a question for you, holds the queue until you send.
+
 ### Improved
 
 - **Ready-made agents can be added back.** AI › Agents lists the ready-made agents you removed, to add one at a time or all at once.

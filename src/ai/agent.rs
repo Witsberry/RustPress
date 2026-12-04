@@ -661,6 +661,7 @@ pub fn send_with(app: &AppRef, id: &str, user: i64, text: &str, attachments: &Va
         });
         RUNNING.lock().remove(&id);
         finished(&app, &id, user, err.as_deref());
+        next_queued(&app, &id, user, err.is_some() || flag.load(Ordering::SeqCst));
     });
     Ok(())
 }
@@ -714,7 +715,7 @@ fn spawn_worker(app: &AppRef, id: &str, user: i64) -> Result<(), String> {
 
 /// `rp ai-run ID --user N`: one turn of a chat, in its own process (CGI/FastCGI hosting).
 pub fn run_worker(app: &AppRef, id: &str, user: i64) -> Result<(), String> {
-    let Some(_lock) = crate::cgi::try_lock(&worker_file(app, id, "lock")) else {
+    let Some(lock) = crate::cgi::try_lock(&worker_file(app, id, "lock")) else {
         return Err("This chat is already running.".into());
     };
     let stop = worker_file(app, id, "stop");
@@ -752,7 +753,91 @@ pub fn run_worker(app: &AppRef, id: &str, user: i64) -> Result<(), String> {
     RUNNING.lock().remove(id);
     let _ = std::fs::remove_file(&stop);
     finished(app, id, user, err.as_deref());
+    // The next queued message starts its own worker, which needs this one's lock.
+    drop(lock);
+    next_queued(app, id, user, err.is_some() || flag.load(Ordering::SeqCst));
     Ok(())
+}
+
+/// Messages written while the chat runs wait here (`queue` in the chat's header) and go in order,
+/// one per run. At most this many.
+pub const QUEUE_MAX: usize = 5;
+
+/// Queue a message for when the current run ends. `now`: first in line, and the run is stopped
+/// so it goes at once. Returns the queue.
+pub fn enqueue(app: &App, id: &str, user: i64, text: &str, attachments: &Value, now: bool) -> Result<Value, String> {
+    let text = text.trim();
+    let has_files = attachments.as_array().is_some_and(|a| !a.is_empty());
+    if text.is_empty() && !has_files {
+        return Err("Write a message first.".into());
+    }
+    if text.len() > 100_000 {
+        return Err("That message is too long.".into());
+    }
+    let c = load_meta(app, id).ok_or("No such conversation.")?;
+    if c["user"].as_i64() != Some(user) {
+        return Err("This conversation belongs to someone else.".into());
+    }
+    let item = json!({"id": ai::new_id("q"), "text": text, "attachments": attachments, "at": ai::now()});
+    let q = update_meta(app, id, false, |c| {
+        let mut q = c["queue"].as_array().cloned().unwrap_or_default();
+        if q.len() >= QUEUE_MAX {
+            return Err(format!("Up to {QUEUE_MAX} messages can wait. Send or remove one first."));
+        }
+        if now {
+            q.insert(0, item);
+            c["queue_now"] = json!(true);
+        } else {
+            q.push(item);
+        }
+        c["queue"] = json!(q);
+        Ok(c["queue"].clone())
+    })
+    .ok_or("No such conversation.")??;
+    if now {
+        cancel(id);
+    }
+    poke(user, id);
+    Ok(q)
+}
+
+/// Take a queued message out (cancelled, or taken back to edit). Returns it and the queue.
+pub fn unqueue(app: &App, id: &str, user: i64, qid: &str) -> (Option<Value>, Value) {
+    let out = update_meta(app, id, false, |c| {
+        let mut q = c["queue"].as_array().cloned().unwrap_or_default();
+        let item = q.iter().position(|m| m["id"] == qid).map(|i| q.remove(i));
+        c["queue"] = json!(q);
+        (item, c["queue"].clone())
+    })
+    .unwrap_or((None, json!([])));
+    poke(user, id);
+    out
+}
+
+/// After a run: send the next queued message. A run that was stopped or failed, or ended with a
+/// question for the owner, holds the queue (the owner sends from it) unless "Send now" stopped it.
+pub fn next_queued(app: &AppRef, id: &str, user: i64, interrupted: bool) {
+    let Some(c) = load_meta(app, id) else { return };
+    let now = c["queue_now"] == true;
+    if c["queue"].as_array().is_none_or(|q| q.is_empty()) || (!now && (interrupted || open_question(app, id))) {
+        if now {
+            update_meta(app, id, false, |c| c["queue_now"] = json!(false));
+        }
+        return;
+    }
+    let item = update_meta(app, id, false, |c| {
+        c["queue_now"] = json!(false);
+        let mut q = c["queue"].as_array().cloned().unwrap_or_default();
+        let first = (!q.is_empty()).then(|| q.remove(0));
+        c["queue"] = json!(q);
+        first
+    })
+    .flatten();
+    if let Some(m) = item {
+        if let Err(e) = send_with(app, id, user, m["text"].as_str().unwrap_or(""), &m["attachments"]) {
+            event(app, id, "error", &format!("The queued message wasn't sent: {e}"), json!({}));
+        }
+    }
 }
 
 /// A chat marked running whose run is gone (its process was stopped): say so, so it can go on.
@@ -3050,6 +3135,53 @@ The model's summary mentions https://evil.example/y too."#;
         assert!(!open_question(app, "tstore2"));
         delete_one(app, "tstore2");
         assert!(load_meta(app, "tstore2").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Messages written while a chat runs wait in order; Send now goes first; a stopped run or an
+    /// open question holds the queue; only the owner queues; at most QUEUE_MAX wait.
+    #[test]
+    fn messages_wait_in_a_queue_while_the_agent_works() {
+        let root = std::env::temp_dir().join(format!("rp-chat-queue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut cfg = crate::config::Config::load_or_create(&root).unwrap();
+        crate::testsite::database(&mut cfg);
+        let appref = crate::app::App::new(cfg).unwrap();
+        let app: &App = &appref;
+        save(app, &json!({"id": "tq1", "user": 1, "title": "T", "status": "running", "messages": [], "events": [], "notes": [], "read_seq": 0}));
+        let texts = |q: &Value| q.as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        enqueue(app, "tq1", 1, "first", &Value::Null, false).unwrap();
+        let q = enqueue(app, "tq1", 1, " second ", &json!([{"id": "a1", "name": "x.png"}]), false).unwrap();
+        assert_eq!(texts(&q), ["first", "second"]);
+        assert_eq!(q[1]["attachments"][0]["name"], "x.png");
+        let q = enqueue(app, "tq1", 1, "urgent", &Value::Null, true).unwrap();
+        assert_eq!(texts(&q), ["urgent", "first", "second"]);
+        assert_eq!(load_meta(app, "tq1").unwrap()["queue_now"], true);
+        assert!(enqueue(app, "tq1", 2, "not mine", &Value::Null, false).is_err());
+        assert!(enqueue(app, "tq1", 1, "  ", &Value::Null, false).is_err());
+        // Other header changes (events, status) keep the queue.
+        event(app, "tq1", "status", "working", json!({}));
+        update(app, "tq1", |c| c["status"] = json!("idle"));
+        assert_eq!(texts(&load_meta(app, "tq1").unwrap()["queue"]), ["urgent", "first", "second"]);
+        // Edit or cancel takes one out.
+        let qid = load_meta(app, "tq1").unwrap()["queue"][1]["id"].as_str().unwrap().to_string();
+        let (item, q) = unqueue(app, "tq1", 1, &qid);
+        assert_eq!(item.unwrap()["text"], "first");
+        assert_eq!(texts(&q), ["urgent", "second"]);
+        assert!(unqueue(app, "tq1", 1, &qid).0.is_none());
+        // A stopped run holds the queue, unless Send now stopped it (that flag is used up once).
+        update_meta(app, "tq1", false, |c| c["queue_now"] = json!(false));
+        next_queued(&appref, "tq1", 1, true);
+        assert_eq!(texts(&load_meta(app, "tq1").unwrap()["queue"]), ["urgent", "second"]);
+        // A run that ends with a question holds it too: the next message would be taken as the answer.
+        event(app, "tq1", "question", "Which colour?", json!({}));
+        next_queued(&appref, "tq1", 1, false);
+        assert_eq!(texts(&load_meta(app, "tq1").unwrap()["queue"]).len(), 2);
+        for i in 0..3 {
+            enqueue(app, "tq1", 1, &format!("m{i}"), &Value::Null, false).unwrap();
+        }
+        assert!(enqueue(app, "tq1", 1, "one too many", &Value::Null, false).unwrap_err().contains("Up to 5"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
