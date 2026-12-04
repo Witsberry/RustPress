@@ -186,7 +186,19 @@ pub(crate) fn due_check_turn(site: &str, now: i64) -> bool {
     }
 }
 
-type SearchKept = std::collections::HashMap<String, (i64, std::time::Instant, Vec<i64>, i64)>;
+/// Kept answers are filed under a 128-bit hash of their key, not the key text: a request can
+/// make a huge key (thousands of `include` ids), and 500 of those would hold a lot of memory.
+type KeyHash = [u8; 16];
+
+fn key_hash(key: &str) -> KeyHash {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(key.as_bytes());
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out
+}
+
+type SearchKept = std::collections::HashMap<KeyHash, (i64, std::time::Instant, Vec<i64>, i64)>;
 static SEARCHES: std::sync::LazyLock<parking_lot::Mutex<SearchKept>> = std::sync::LazyLock::new(Default::default);
 
 /// A kept search answer (ids, total) still good: same content generation, under a minute old
@@ -194,7 +206,7 @@ static SEARCHES: std::sync::LazyLock<parking_lot::Mutex<SearchKept>> = std::sync
 fn search_kept(key: &str) -> Option<(Vec<i64>, i64)> {
     let generation = crate::cache::page_generation();
     let kept = SEARCHES.lock();
-    let (g, at, ids, total) = kept.get(key)?;
+    let (g, at, ids, total) = kept.get(&key_hash(key))?;
     (*g == generation && at.elapsed() < std::time::Duration::from_secs(60)).then(|| (ids.clone(), *total))
 }
 
@@ -208,17 +220,17 @@ fn search_keep(key: String, generation: i64, ids: Vec<i64>, total: i64) {
             kept.clear();
         }
     }
-    kept.insert(key, (generation, std::time::Instant::now(), ids, total));
+    kept.insert(key_hash(&key), (generation, std::time::Instant::now(), ids, total));
 }
 
-type TotalKept = std::collections::HashMap<String, (i64, std::time::Instant, i64)>;
+type TotalKept = std::collections::HashMap<KeyHash, (i64, std::time::Instant, i64)>;
 static TOTALS: std::sync::LazyLock<parking_lot::Mutex<TotalKept>> = std::sync::LazyLock::new(Default::default);
 
 /// A kept post count still good: same content generation, under a minute old.
 fn total_kept(key: &str) -> Option<i64> {
     let generation = crate::cache::page_generation();
     let kept = TOTALS.lock();
-    let (g, at, n) = kept.get(key)?;
+    let (g, at, n) = kept.get(&key_hash(key))?;
     (*g == generation && at.elapsed() < std::time::Duration::from_secs(60)).then_some(*n)
 }
 
@@ -242,7 +254,7 @@ fn total_keep(key: String, generation: i64, n: i64) {
             kept.clear();
         }
     }
-    kept.insert(key, (generation, std::time::Instant::now(), n));
+    kept.insert(key_hash(&key), (generation, std::time::Instant::now(), n));
 }
 
 /// The highest page number a listing goes to (bigger ones are treated as this one).
@@ -286,6 +298,33 @@ fn search_clauses(s: &str, protected_ok: bool, dialect: crate::db::Dialect) -> V
 #[cfg(test)]
 mod search_tests {
     use super::*;
+
+    /// Kept answers are filed under a fixed 16-byte hash: a request with thousands of `include`
+    /// ids can't make the caches hold its whole key text, and kept counts still work.
+    #[test]
+    fn kept_answers_use_hashed_keys() {
+        assert_eq!(std::mem::size_of::<KeyHash>(), 16);
+        let big: String = (0..200_000).map(|i| format!("{i},")).collect();
+        let key = format!("hash-test|{big}");
+        let mut loads = 0;
+        assert_eq!(
+            kept_count(key.clone(), || {
+                loads += 1;
+                7
+            }),
+            7
+        );
+        assert_eq!(
+            kept_count(key.clone(), || {
+                loads += 1;
+                8
+            }),
+            7,
+            "kept under its hash"
+        );
+        assert_eq!(loads, 1);
+        assert_eq!(kept_count(format!("{key}x"), || 9), 9, "another key isn't confused with it");
+    }
 
     /// Case is ignored for A-Z on every database (SQLite compares the columns without LOWER());
     /// `%` and `_` in a search stay literal.

@@ -597,6 +597,7 @@ impl Db {
             }
         };
         PIN.with(|p| *p.borrow_mut() = Some(pin));
+        let generation = crate::cache::page_generation();
         // A panic inside still ends the transaction (rolled back) and frees the connection.
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err("the transaction's work failed unexpectedly".into()));
         let pin = PIN.with(|p| p.borrow_mut().take());
@@ -634,6 +635,11 @@ impl Db {
             None => Err("the transaction's connection was lost".into()),
         };
         crate::reqcache::invalidate();
+        // Writes inside marked content changed before other connections could see them; mark it
+        // again now they can, so nothing built from the old rows meanwhile is served.
+        if crate::cache::page_generation() != generation {
+            crate::pagecache::content_changed_by("transaction committed");
+        }
         match (r, done) {
             (Ok(v), Ok(())) => Ok(v),
             (Ok(_), Err(e)) => Err(format!("The transaction couldn't be committed (nothing was saved): {e}")),
@@ -911,9 +917,16 @@ impl Db {
         }
         let _t = QueryTimer::logged(q);
         let _w = crate::reqcache::writing();
-        if crate::pagecache::sql_changes_content(q) {
+        let r = self.insert_row(q, params);
+        // Marked changed after the row is written (as in `execute`): a page or count built
+        // while the write ran is filed under the old generation, so it is never served.
+        if r.is_ok() && crate::pagecache::sql_changes_content(q) {
             crate::pagecache::content_changed_by(&change_reason(q));
         }
+        r
+    }
+
+    fn insert_row(&self, q: &str, params: &[Val]) -> Result<i64, String> {
         match &self.backend {
             Backend::Sqlite { .. } => {
                 let (sql, params) = self.translate(q, params);
@@ -1374,6 +1387,27 @@ mod socket_tests {
 #[cfg(test)]
 mod plan_tests {
     use super::*;
+
+    /// Writes in a transaction are seen by other connections only at COMMIT, so the content
+    /// generation moves again then: a page or count built from the old rows before the commit
+    /// is never served afterwards.
+    #[test]
+    fn commit_marks_content_changed() {
+        let app = crate::testsite::site("db-commit-gen");
+        let mut inside = 0;
+        app.db
+            .transaction(|| {
+                app.db.insert(
+                    "INSERT INTO {posts} (post_title, post_content, post_excerpt, to_ping, pinged, post_content_filtered, post_status, post_type) VALUES ('t', '', '', '', '', '', 'publish', 'post')",
+                    &[],
+                )?;
+                inside = crate::cache::page_generation();
+                Ok(())
+            })
+            .unwrap();
+        assert!(inside > 0);
+        assert!(crate::cache::page_generation() > inside, "COMMIT moves the generation");
+    }
 
     /// A post's approved comments: SQLite has no planner stats unless someone runs ANALYZE, and
     /// without them it walked the approved/date index over every comment on the site (40 ms

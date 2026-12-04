@@ -1,5 +1,9 @@
 ## What's new in 0.1.21
 
+### Security
+
+**Kept answers stay small and fresh.** Kept search results and counts are filed under a short fingerprint of the query, so a request with thousands of ids can't make the server hold its whole text. A post or comment added on its own, or saved in a transaction, marks pages and kept answers stale once more after the database has it, so nothing built from the old rows in between is served.
+
 ### Faster
 
 **Permission checks.** The roles are read once per change instead of on every permission check (on a WordPress database they are a large stored PHP array), and each user's capabilities once per request. Admin screens and the REST API do far less work: the dashboard serves about 3.5 times as many requests.
