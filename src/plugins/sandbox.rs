@@ -413,9 +413,12 @@ fn interpreter(program: &str) -> Interp {
 }
 
 /// This user's processes and threads now, plus room for the plugin (never above the current limit).
+/// The kernel also charges this user for processes in user namespaces it owns (rootless podman or
+/// docker: a database container runs as a sub-uid), so those count too, or plugins can't fork.
 #[cfg(target_os = "linux")]
 fn nproc_cap() -> libc::rlim_t {
     let uid = unsafe { libc::getuid() };
+    let my_ns = std::fs::read_link("/proc/self/ns/user").ok();
     let mut used: u64 = 0;
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         if !e.file_name().to_str().is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit())) {
@@ -423,7 +426,11 @@ fn nproc_cap() -> libc::rlim_t {
         }
         let Ok(st) = std::fs::read_to_string(e.path().join("status")) else { continue };
         let field = |k: &str| st.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<u64>().ok());
-        if field("Uid:") == Some(uid as u64) {
+        let ours = field("Uid:") == Some(uid as u64) || {
+            let ns = e.path().join("ns/user");
+            std::fs::read_link(&ns).ok().is_some_and(|n| Some(&n) != my_ns.as_ref()) && ns_owner(&ns) == Some(uid)
+        };
+        if ours {
             used += field("Threads:").unwrap_or(1);
         }
     }
@@ -433,6 +440,18 @@ fn nproc_cap() -> libc::rlim_t {
         return l.rlim_cur;
     }
     want
+}
+
+/// The user that created a user namespace (`NS_GET_OWNER_UID`).
+#[cfg(target_os = "linux")]
+fn ns_owner(ns: &Path) -> Option<libc::uid_t> {
+    use std::os::fd::AsRawFd;
+    const NS_GET_OWNER_UID: libc::c_ulong = 0xb704;
+    let f = std::fs::File::open(ns).ok()?;
+    let mut owner: libc::uid_t = 0;
+    // SAFETY: the fd is open for the call; the kernel writes one uid_t into `owner`.
+    let r = unsafe { libc::ioctl(f.as_raw_fd(), NS_GET_OWNER_UID as _, &mut owner) };
+    (r == 0).then_some(owner)
 }
 
 #[cfg(target_os = "linux")]
@@ -821,6 +840,18 @@ mod tests {
         assert_ne!(run(&only_filter, "/usr/bin/python3 -c 'import os; os.setsid()'"), 0, "setsid refused");
         assert_ne!(run(&only_filter, "/usr/bin/python3 -c 'import os; os.setpgid(0, 0)'"), 0, "setpgid refused");
         assert_eq!(run(&only_filter, "/usr/bin/python3 -c 'import os; os.getpid()'"), 0, "python starts");
+    }
+
+    /// Processes in user namespaces this user owns (rootless containers) count toward the cap,
+    /// as the kernel counts them: the namespace owner is readable.
+    #[test]
+    fn namespace_owner_is_read() {
+        // The first namespace belongs to root; one made by this user (if any) to this user.
+        if let Some(o) = ns_owner(Path::new("/proc/self/ns/user")) {
+            let me = unsafe { libc::getuid() };
+            assert!(o == 0 || o == me, "{o}");
+        }
+        assert!(ns_owner(Path::new("/nonexistent")).is_none());
     }
 
     #[test]

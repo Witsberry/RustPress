@@ -21,6 +21,7 @@ AI agents keep writing block markup; their drafts open in the editor like any ot
 ### Improved
 
 - **Ready-made agents can be added back.** AI › Agents lists the ready-made agents you removed, to add one at a time or all at once.
+- **Plugins keep working next to rootless containers.** On servers that also run rootless podman or docker (a database in a container, for example), plugin programs could fail to start with "Cannot fork": the plugin process limit now counts the containers the way the kernel does.
 - **Dark mode everywhere.** Code boxes, badges and notes on the AI, Logs, Realtime and theme options screens no longer stay light in dark mode.
 
 ## What's new in 0.1.22
