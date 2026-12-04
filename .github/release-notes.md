@@ -26,6 +26,8 @@
 
 **Page builder layouts.** Plugins can offer templates in the editor's Template list for any content type (a landing page, a full-width layout), and every site gets a Blank canvas template with no header, footer or sidebar for pages drawn entirely by a builder. A header and footer builder can replace the theme's header and footer with one call per page; the bundled themes support it.
 
+**Undo for page builders.** A plugin can keep its own data, such as a builder's layout, with each revision of a page: changing only the layout saves a revision, and restoring one brings the layout back with the text.
+
 ### Fixed
 
 **Post types hidden from the admin menu.** A plugin's post type with `show_ui: false` (a shop's variations or coupons) was left out of the REST API. Post types now take `show_in_rest` as in WordPress: on by default when the type is public or in the menu, and a type kept out of the menu can still have its REST routes. A type with `show_in_rest: false` is no longer listed in `/wp/v2/types`.

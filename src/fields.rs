@@ -98,6 +98,9 @@ pub struct RegisteredMeta {
     pub show_in_rest: bool,
     #[serde(default)]
     pub description: String,
+    /// Kept with each revision of the post and restored with it (a page builder's layout).
+    #[serde(default, alias = "revisions_enabled")]
+    pub revisions: bool,
     #[serde(skip_deserializing)]
     pub source: String,
 }
@@ -207,6 +210,7 @@ pub fn registered_for(app: &App, post_type: &str) -> Vec<RegisteredMeta> {
                     default: f.default.clone(),
                     show_in_rest: f.show_in_rest.unwrap_or(!f.key.starts_with('_')),
                     description: f.label.clone(),
+                    revisions: false,
                     source: b.source.clone(),
                 });
             }

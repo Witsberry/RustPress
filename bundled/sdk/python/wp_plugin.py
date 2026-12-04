@@ -491,8 +491,21 @@ def update_comment_meta(comment_id, key, value):
     return _meta("update_comment_meta", "comment_id", comment_id, key, value)
 
 
-def register_meta(post_type, key, type="string", default=None, show_in_rest=False, description=""):
-    _state.setdefault("meta", []).append({"post_type": post_type or "*", "key": key, "type": type, "default": default, "show_in_rest": show_in_rest, "description": description})
+def register_meta(post_type, key, type="string", default=None, show_in_rest=False, description="", revisions=False):
+    _state.setdefault("meta", []).append({"post_type": post_type or "*", "key": key, "type": type, "default": default, "show_in_rest": show_in_rest, "description": description, "revisions": bool(revisions)})
+
+
+def post_revisions(post_id):
+    """Revisions of a post, newest first ({id, author, date, title}); needs content:read."""
+    return (host({"op": "revisions", "id": post_id}) or {}).get("revisions", [])
+
+
+def restore_revision(revision_id):
+    """Put a revision back, with meta registered with revisions=True; needs content:write."""
+    r = host({"op": "restore_revision", "id": revision_id}) or {}
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return r.get("post_id")
 
 
 def get_post_meta(post_id, key=""):

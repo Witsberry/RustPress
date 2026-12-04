@@ -659,8 +659,19 @@ function register_post_meta( $post_type, $meta_key, $args = array() ) {
 		'default'      => $args['default'] ?? null,
 		'show_in_rest' => ! empty( $args['show_in_rest'] ),
 		'description'  => (string) ( $args['description'] ?? '' ),
+		'revisions'    => ! empty( $args['revisions_enabled'] ),
 	);
 	return true;
+}
+/* Revisions of a post, newest first (needs content:read): array of array( 'id', 'author', 'date', 'title' ). */
+function wp_get_post_revisions( $post_id, $args = array() ) {
+	$r = __wprs_host( array( 'op' => 'revisions', 'id' => (int) ( is_object( $post_id ) ? $post_id->ID : $post_id ) ) );
+	return $r['revisions'] ?? array();
+}
+/* Put a revision back, with the meta registered with revisions_enabled (needs content:write). */
+function wp_restore_post_revision( $revision_id, $fields = null ) {
+	$r = __wprs_host( array( 'op' => 'restore_revision', 'id' => (int) $revision_id ) );
+	return isset( $r['post_id'] ) ? (int) $r['post_id'] : null;
 }
 function register_meta( $object_type, $meta_key, $args = array() ) {
 	return 'post' === $object_type ? register_post_meta( $args['object_subtype'] ?? '', $meta_key, $args ) : false;

@@ -2153,6 +2153,29 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         // The plugin's own tables (declared columns, bound values; no SQL from plugins).
         n if n.starts_with("db_") => crate::dbtools::plugin_op(app, slug, op),
         "get_post_meta" | "update_post_meta" | "delete_post_meta" => post_meta_op(app, slug, &perms, op),
+        "revisions" | "restore_revision" => {
+            let write = name == "restore_revision";
+            let perm = if write { "content:write" } else { "content:read" };
+            if !permissions::has(&perms, perm) {
+                return json!({"error": permissions::denied(slug, perm, if write { "restore revisions" } else { "list revisions" })});
+            }
+            let id = op["id"].as_i64().unwrap_or(0);
+            let parent = if write { app.get_post(id).filter(|r| r.post_type == "revision").map(|r| r.parent).unwrap_or(0) } else { id };
+            if parent <= 0 || app.get_post(parent).is_none() {
+                return json!({"error": if write { "No such revision." } else { "No such post." }});
+            }
+            if crate::app::current_user_id() > 0 && !app.current_user_can_for("edit_post", parent) {
+                return json!({"error": "The current user can't edit this post."});
+            }
+            if write {
+                match app.restore_revision(id) {
+                    Ok(post_id) => json!({"post_id": post_id}),
+                    Err(e) => json!({"error": e}),
+                }
+            } else {
+                json!({"revisions": app.revisions(parent).iter().rev().map(|r| json!({"id": r.id, "author": r.author, "date": r.date, "title": r.title})).collect::<Vec<_>>()})
+            }
+        }
         "http" => http_op(app, slug, &perms, op),
         "get_user_meta" | "update_user_meta" | "delete_user_meta" | "get_term_meta" | "update_term_meta" | "delete_term_meta" | "get_comment_meta" | "update_comment_meta" | "delete_comment_meta" => {
             other_meta_op(app, slug, &perms, op)

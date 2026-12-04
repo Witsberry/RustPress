@@ -275,7 +275,14 @@ Describe `"meta_boxes": [{"id", "title", "post_types": ["product"], "context": "
   write with `update_post_meta`.
 * **Registered meta**: a type (`string`, `integer`, `number`, `boolean`, `array`, `object`), a
   default, and `show_in_rest` (also for keys starting with `_`). The REST API returns typed values
-  and refuses values of the wrong type.
+  and refuses values of the wrong type. `"revisions": true` (PHP `revisions_enabled`, JS
+  `{revisions: true}`) keeps the key with each revision (a builder's layout, up to 4 MB): a save that
+  changes only it still starts a revision, `/wp/v2/<type>/<id>/revisions` shows it (with
+  `show_in_rest`), and restoring brings it back. Ops: `{"op": "revisions", "id": <post>}` (newest
+  first; `content:read`), `{"op": "restore_revision", "id": <revision>}` (`content:write`; fires
+  `wp_restore_post_revision`). SDKs: `rp.revisions` / `rp.restoreRevision`, `wp_get_post_revisions` /
+  `wp_restore_post_revision`, `post_revisions` / `restore_revision`. Only saves through the editor,
+  REST or `wp_insert_post` start revisions, not single `update_post_meta` calls.
 
 Boxes may also target user profiles (`"object": "user"`) or terms (`"object": "term", "taxonomies":
 ["category"]`): their fields appear on the profile and term edit screens and are saved as user or term

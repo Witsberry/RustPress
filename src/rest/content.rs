@@ -401,13 +401,22 @@ fn revisions(app: &App, id: Option<i64>) -> Result {
     if !app.current_user_can_for("edit_post", p.id) {
         return Err(forbidden("Sorry, you are not allowed to view revisions of this post."));
     }
-    let list: Vec<Value> = app
-        .revisions(p.id)
+    // Meta kept with revisions and shown in REST (a builder's layout), per revision.
+    let keys: Vec<String> = app.registry.read().registered_meta.iter().filter(|m| m.revisions && m.show_in_rest && (m.post_type == p.post_type || m.post_type == "*")).map(|m| m.key.clone()).collect();
+    let revs = app.revisions(p.id);
+    if !keys.is_empty() {
+        app.db.prime_meta(crate::db::MetaType::Post, &revs.iter().map(|r| r.id).collect::<Vec<_>>());
+    }
+    let list: Vec<Value> = revs
         .iter()
         .rev()
         .map(|rv| {
-            json!({"id": rv.id, "author": rv.author, "date": util::rest_date(&rv.date), "date_gmt": util::rest_date(&rv.date_gmt), "parent": p.id, "slug": rv.name,
-                "title": {"rendered": rv.title, "raw": rv.title}, "content": {"rendered": util::wpautop(&rv.content), "raw": rv.content}, "excerpt": {"rendered": rv.excerpt, "raw": rv.excerpt}})
+            let mut v = json!({"id": rv.id, "author": rv.author, "date": util::rest_date(&rv.date), "date_gmt": util::rest_date(&rv.date_gmt), "parent": p.id, "slug": rv.name,
+                "title": {"rendered": rv.title, "raw": rv.title}, "content": {"rendered": util::wpautop(&rv.content), "raw": rv.content}, "excerpt": {"rendered": rv.excerpt, "raw": rv.excerpt}});
+            if !keys.is_empty() {
+                v["meta"] = Value::Object(keys.iter().map(|k| (k.clone(), json!(app.db.get_meta(crate::db::MetaType::Post, rv.id, k).unwrap_or_default()))).collect());
+            }
+            v
         })
         .collect();
     ok(json!(list))

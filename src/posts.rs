@@ -289,6 +289,8 @@ fn total_keep(key: String, generation: i64, n: i64) {
 
 /// The highest page number a listing goes to (bigger ones are treated as this one).
 pub const MAX_PAGE: i64 = 1_000_000;
+/// Largest meta value kept with a revision (a builder layout is usually well under this).
+const REVISION_META_MAX: usize = 4 << 20;
 
 /// The words a search looks for, as WordPress: cut to 200 characters, duplicates dropped, and with
 /// more than 9 words the whole phrase is one term (each word costs three LIKEs over every post).
@@ -960,9 +962,21 @@ impl App {
             .filter(|e| e.status == "publish" && !["attachment", "revision", "nav_menu_item"].contains(&e.post_type.as_str()) && (e.name != p.name || e.parent != p.parent))
             .map(|e| self.permalink(e));
         let id = if let Some(e) = &existing {
-            // Keep a revision of the previous version (wp_save_post_revision).
-            if (e.content != p.content || e.title != p.title || e.excerpt != p.excerpt) && !["attachment", "revision"].contains(&p.post_type.as_str()) && e.status != "auto-draft" {
-                self.save_revision(e);
+            // Keep a revision of the previous version (wp_save_post_revision), with the meta
+            // registered with `revisions: true` (a builder's layout: a change to it alone counts).
+            if !["attachment", "revision"].contains(&p.post_type.as_str()) && e.status != "auto-draft" {
+                let keys = self.revision_meta_keys(&p.post_type);
+                let old_meta: Vec<(String, Option<String>)> = keys.iter().map(|k| (k.clone(), self.db.get_meta(MetaType::Post, e.id, k))).collect();
+                let meta_changed = old_meta.iter().any(|(k, old)| input.meta.iter().any(|(ik, v)| ik == k && old.as_deref() != Some(v.as_str())));
+                if e.content != p.content || e.title != p.title || e.excerpt != p.excerpt || meta_changed {
+                    if let Some(rev) = self.save_revision(e) {
+                        for (k, v) in old_meta {
+                            if let Some(v) = v.filter(|v| v.len() <= REVISION_META_MAX) {
+                                self.db.update_meta(MetaType::Post, rev, &k, &v);
+                            }
+                        }
+                    }
+                }
             }
             self.db
                 .execute(
@@ -1043,9 +1057,32 @@ impl App {
         Ok(id)
     }
 
-    fn save_revision(&self, prev: &Post) {
+    /// Registered meta kept with revisions for this post type.
+    pub fn revision_meta_keys(&self, post_type: &str) -> Vec<String> {
+        self.registry.read().registered_meta.iter().filter(|m| m.revisions && (m.post_type == post_type || m.post_type == "*")).map(|m| m.key.clone()).collect()
+    }
+
+    /// Put a revision back (wp_restore_post_revision): its title, content, excerpt and the meta
+    /// kept with it. The current version becomes a revision first.
+    pub fn restore_revision(&self, revision_id: i64) -> Result<i64, String> {
+        let rev = self.get_post(revision_id).filter(|r| r.post_type == "revision").ok_or("No such revision.")?;
+        let post = self.get_post(rev.parent).ok_or("The revision's post is gone.")?;
+        let keys = self.revision_meta_keys(&post.post_type);
+        let meta: Vec<(String, String)> = keys.iter().map(|k| (k.clone(), self.db.get_meta(MetaType::Post, rev.id, k).unwrap_or_default())).collect();
+        self.save_post(PostInput { id: post.id, title: Some(rev.title.clone()), content: Some(rev.content.clone()), excerpt: Some(rev.excerpt.clone()), meta: meta.clone(), ..Default::default() })?;
+        // Keys the revision didn't have (added later) go, as they weren't part of that version.
+        for (k, v) in &meta {
+            if v.is_empty() {
+                self.delete_post_meta(post.id, k);
+            }
+        }
+        hooks::do_action(self, "wp_restore_post_revision", &[json!(post.id), json!(rev.id)]);
+        Ok(post.id)
+    }
+
+    fn save_revision(&self, prev: &Post) -> Option<i64> {
         let name = format!("{}-revision-v1", prev.id);
-        let _ = self.db.insert(
+        let rev = self.db.insert(
             "INSERT INTO {posts} (post_author, post_date, post_date_gmt, post_content, post_title, post_excerpt, post_status, comment_status, ping_status, post_name, post_modified, post_modified_gmt, post_parent, post_type, guid) VALUES (?1,?2,?3,?4,?5,?6,'inherit','closed','closed',?7,?2,?3,?8,'revision','')",
             &params![prev.author, prev.modified, prev.modified_gmt, prev.content, prev.title, prev.excerpt, name, prev.id],
         );
@@ -1053,8 +1090,10 @@ impl App {
         // (Selected first: MySQL can't LIMIT inside an IN subquery on the same table.)
         let old = self.db.col_i64("SELECT ID FROM {posts} WHERE post_type='revision' AND post_parent=?1 ORDER BY ID DESC LIMIT 1000 OFFSET 25", &params![prev.id]);
         for id in old {
+            self.db.delete_all_meta(MetaType::Post, id);
             let _ = self.db.execute("DELETE FROM {posts} WHERE ID=?1", &params![id]);
         }
+        rev.ok()
     }
 
     pub fn revisions(&self, id: i64) -> Vec<Post> {
@@ -1313,5 +1352,58 @@ impl App {
     pub fn featured_image(&self, post_id: i64) -> Option<Post> {
         let id: i64 = self.post_meta(post_id, "_thumbnail_id").parse().ok()?;
         self.get_post(id).filter(|a| a.post_type == "attachment")
+    }
+}
+
+#[cfg(test)]
+mod revision_meta_tests {
+    use super::*;
+
+    /// A builder's layout registered with `revisions: true`: a change to it alone starts a
+    /// revision, the revision keeps the old layout, and restoring puts both back.
+    #[test]
+    fn registered_meta_follows_revisions() {
+        let app = crate::testsite::site("rev-meta");
+        crate::app::set_current_user(1);
+        let m: crate::fields::RegisteredMeta = serde_json::from_value(json!({"post_type": "page", "key": "zz_layout", "revisions_enabled": true})).unwrap();
+        app.registry.write().registered_meta.push(m);
+        let save = |id: i64, content: &str, layout: &str| {
+            app.save_post(PostInput {
+                id,
+                post_type: Some("page".into()),
+                title: Some("B".into()),
+                content: Some(content.into()),
+                status: Some("publish".into()),
+                meta: vec![("zz_layout".into(), layout.into()), ("zz_other".into(), layout.into())],
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let id = save(0, "v1", "[1]");
+        assert!(app.revisions(id).is_empty());
+        save(id, "v1", "[1]");
+        assert!(app.revisions(id).is_empty(), "nothing changed: no revision");
+        save(id, "v1", "[1,2]");
+        let revs = app.revisions(id);
+        assert_eq!(revs.len(), 1, "a layout change alone makes a revision");
+        assert_eq!(app.post_meta(revs[0].id, "zz_layout"), "[1]");
+        assert_eq!(app.post_meta(revs[0].id, "zz_other"), "", "only registered keys are kept");
+        save(id, "v2", "[1,2,3]");
+        let first = revs[0].id;
+        app.restore_revision(first).unwrap();
+        let p = app.get_post(id).unwrap();
+        assert_eq!((p.content.as_str(), app.post_meta(id, "zz_layout").as_str()), ("v1", "[1]"));
+        assert_eq!(app.revisions(id).len(), 3, "the replaced version became a revision");
+        assert!(app.restore_revision(id).is_err(), "only revisions restore");
+        // Trimmed revisions take their meta with them.
+        for i in 0..30 {
+            save(id, &format!("c{i}"), &format!("[{i}]"));
+        }
+        assert_eq!(app.post_meta(first, "zz_layout"), "", "trimmed revision's meta removed");
+        // Plugins without content permissions can't list or restore.
+        let r = crate::plugins::host_op(&app, "zz-none", &json!({"op": "restore_revision", "id": app.revisions(id)[0].id}));
+        assert!(r["error"].as_str().is_some_and(|e| e.contains("content:write")), "{r}");
+        let r = crate::plugins::host_op(&app, "zz-none", &json!({"op": "revisions", "id": id}));
+        assert!(r["error"].as_str().is_some_and(|e| e.contains("content:read")), "{r}");
     }
 }

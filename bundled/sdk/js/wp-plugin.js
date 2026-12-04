@@ -401,7 +401,11 @@ module.exports = function createPlugin() {
     addMetaBox: (id, o, render) => { state.metaBoxes[id] = { id, title: o.title || id, object: o.object || 'post', post_types: [].concat(o.postTypes || o.post_types || 'post'), taxonomies: [].concat(o.taxonomies || []), context: o.context || 'normal', fields: o.fields || [], keys: o.keys || [], capability: o.capability || '', callback: render || null }; },
     // Post meta with a type (string, integer, number, boolean, array, object); showInRest puts it
     // in the REST API's `meta` (also for keys starting with _).
-    registerMeta: (postType, key, o = {}) => { state.meta.push({ post_type: postType || '*', key, type: o.type || 'string', default: o.default === undefined ? null : o.default, show_in_rest: !!o.showInRest, description: o.description || '' }); },
+    registerMeta: (postType, key, o = {}) => { state.meta.push({ post_type: postType || '*', key, type: o.type || 'string', default: o.default === undefined ? null : o.default, show_in_rest: !!o.showInRest, description: o.description || '', revisions: !!(o.revisions || o.revisionsEnabled) }); },
+    // Revisions of a post, newest first ({id, author, date, title}); content:read.
+    revisions: async (postId) => { const r = await host({ op: 'revisions', id: postId }); if (r && r.error) throw new Error(r.error); return r.revisions; },
+    // Put a revision back, with meta registered with {revisions: true}; content:write.
+    restoreRevision: async (revisionId) => { const r = await host({ op: 'restore_revision', id: revisionId }); if (r && r.error) throw new Error(r.error); return r.post_id; },
     getPostMeta: async (postId, key = '') => { if (key) return metaCached('post', postId, key); const r = await host({ op: 'get_post_meta', post_id: postId, key }); return r ? r.value : null; },
     updatePostMeta: (postId, key, value) => host({ op: 'update_post_meta', post_id: postId, key, value }),
     deletePostMeta: (postId, key) => host({ op: 'delete_post_meta', post_id: postId, key }),
