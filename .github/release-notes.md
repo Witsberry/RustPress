@@ -22,6 +22,8 @@
 
 **Search.** On SQLite, searches go through a trigram index of post titles, excerpts and content (built at start-up, kept in step automatically; it takes about three times the space of the posts' text). A search now reads only the posts that can contain its words, with exactly the same results as before. Over HTTP on a 10,000-post site, distinct searches went from about 170 to about 3,400 a second. Search results are no longer kept in the page cache, so a flood of one-off searches can't push the site's pages out of it.
 
+**MySQL comments.** A post's comments (its page, the REST API's `?post=`) go through the post index on MySQL; MySQL picked the approved/date index instead and read about half of all comments on the site for each post. The REST comment list for a post went from about 130 to over 2,000 requests a second on a 10,000-comment site.
+
 **Memory allocator.** Every build now uses mimalloc (before: only the static Linux build), and it takes memory from the system as it's used. Pages are 10 to 35% faster than with the system allocator, and peak memory stays about the same (about 75 MB in `rp bench`; before, the static Linux build reached about 175 MB).
 
 ## What's new in 0.1.20

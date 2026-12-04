@@ -34,11 +34,14 @@ pub struct Options {
     /// Keep the seeded site in this folder instead of deleting it (`--keep DIR`), to serve it
     /// with `rp serve --root DIR` and measure over HTTP.
     pub keep: Option<PathBuf>,
+    /// Seed into this MySQL or PostgreSQL database instead of SQLite (`--database URL`), under
+    /// a new random table prefix whose tables are dropped afterwards.
+    pub database: Option<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { posts: 10_000, comments: 50_000, requests: 2_000, concurrency: 8, root: None, all: false, only: Vec::new(), keep: None }
+        Options { posts: 10_000, comments: 50_000, requests: 2_000, concurrency: 8, root: None, all: false, only: Vec::new(), keep: None, database: None }
     }
 }
 
@@ -75,13 +78,22 @@ pub fn run(opts: &Options) -> Result<Value, String> {
     let (app, throwaway) = match &opts.root {
         Some(root) => (open_existing(root)?, None),
         None => {
-            let (app, dir) = seed(opts.posts, opts.comments)?;
+            if opts.database.as_deref().is_some_and(|u| !(u.starts_with("mysql://") || u.starts_with("postgres://") || u.starts_with("postgresql://"))) {
+                return Err("--database takes a mysql:// or postgres:// address".into());
+            }
+            if opts.keep.is_some() && opts.database.is_some() {
+                return Err("--keep works with the SQLite site only".into());
+            }
+            let (app, dir) = seed(opts.posts, opts.comments, opts.database.as_deref())?;
             (app, Some(dir))
         }
     };
     let seed_seconds = started.elapsed().as_secs_f64();
     let result = measure(&app, requests, concurrency, throwaway.is_some(), opts.all);
     app.plugins.stop_all();
+    if opts.database.is_some() && opts.root.is_none() {
+        drop_bench_tables(&app);
+    }
     drop(app);
     if let Some(dir) = throwaway {
         // Kept only in a new folder: an existing one is never replaced.
@@ -156,16 +168,42 @@ fn open_existing(root: &std::path::Path) -> Result<AppRef, String> {
 
 static SITES: AtomicUsize = AtomicUsize::new(0);
 
-/// A throwaway SQLite site with `posts` posts, `comments` comments, 10 categories, 40 tags and
+/// Drop the seeded site's tables (only those with its own random `rpbench…_` prefix).
+fn drop_bench_tables(app: &App) {
+    let prefix = app.db.prefix.clone();
+    if !prefix.starts_with("rpbench") {
+        return;
+    }
+    let q = match app.db.dialect {
+        crate::db::Dialect::Mysql => "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()",
+        crate::db::Dialect::Postgres => "SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema()",
+        crate::db::Dialect::Sqlite => return,
+    };
+    for name in app.db.rows(q, &[]).iter().map(|r| r.str(0)).filter(|n| n.starts_with(&prefix)) {
+        let _ = app.db.execute(&format!("DROP TABLE IF EXISTS {}", app.db.ident(&name)), &[]);
+    }
+}
+
+/// A throwaway site (SQLite, or `--database`) with `posts` posts, `comments` comments, 10 categories, 40 tags and
 /// 5 pages. Always the same content for the same sizes.
-fn seed(posts: usize, comments: usize) -> Result<(AppRef, PathBuf), String> {
+fn seed(posts: usize, comments: usize, database: Option<&str>) -> Result<(AppRef, PathBuf), String> {
     let dir = std::env::temp_dir().join(format!("rp-bench-{}-{}", std::process::id(), SITES.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut cfg = crate::config::Config::load_or_create(&dir).map_err(|e| e.to_string())?;
     // Never the database or prefix from the environment ($RP_DATABASE_URL may name a real site).
-    cfg.database_url = "sqlite://rp-content/database.sqlite".into();
-    cfg.table_prefix = "rp_".into();
+    match database {
+        // A mysql:// or postgres:// address (run() checked).
+        Some(url) => {
+            cfg.database_url = url.to_string();
+            // New every time, lower case (PostgreSQL folds names): never another site's tables.
+            cfg.table_prefix = format!("rpbench{}_", &crate::util::sha256_hex(crate::util::random_token(16).as_bytes())[..8]);
+        }
+        None => {
+            cfg.database_url = "sqlite://rp-content/database.sqlite".into();
+            cfg.table_prefix = "rp_".into();
+        }
+    }
     cfg.prefix_from_default = false;
     cfg.cache_url = String::new();
     cfg.read_only = false;
@@ -498,6 +536,7 @@ pub fn options(args: &[String]) -> Result<Options, String> {
     o.concurrency = num("--concurrency", o.concurrency)?;
     o.root = args.iter().position(|a| a == "--root").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     o.all = args.iter().any(|a| a == "--all");
+    o.database = args.iter().position(|a| a == "--database").and_then(|i| args.get(i + 1)).cloned();
     o.keep = args.iter().position(|a| a == "--keep").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     o.only = args.iter().position(|a| a == "--only").and_then(|i| args.get(i + 1)).map(|v| v.split(',').map(|n| n.trim().to_string()).collect()).unwrap_or_default();
     Ok(o)
@@ -509,7 +548,7 @@ mod tests {
 
     #[test]
     fn tiny_bench_reports_every_test() {
-        let r = run(&Options { posts: 50, comments: 120, requests: 20, concurrency: 2, root: None, all: false, only: Vec::new(), keep: None }).unwrap();
+        let r = run(&Options { posts: 50, comments: 120, requests: 20, concurrency: 2, root: None, all: false, only: Vec::new(), keep: None, database: None }).unwrap();
         assert_eq!(r["site"], "seeded");
         assert_eq!(r["posts"], 50);
         assert_eq!(r["comments"], 120);
@@ -575,7 +614,10 @@ mod tests {
         let a: Vec<String> = ["rp", "bench", "--posts", "7", "--concurrency", "3", "--json"].iter().map(|s| s.to_string()).collect();
         let o = options(&a).unwrap();
         assert_eq!((o.posts, o.comments, o.concurrency, o.requests), (7, 50_000, 3, 2_000));
-        assert!(o.root.is_none() && o.keep.is_none());
+        assert!(o.root.is_none() && o.keep.is_none() && o.database.is_none());
+        assert_eq!(options(&["rp".into(), "--database".into(), "postgres://x/y".into()]).unwrap().database.as_deref(), Some("postgres://x/y"));
+        let e = run(&Options { database: Some("sqlite://other.sqlite".into()), requests: 1, ..Default::default() }).unwrap_err();
+        assert!(e.contains("mysql:// or postgres://"), "{e}");
         assert_eq!(options(&["rp".into(), "--keep".into(), "/tmp/x".into()]).unwrap().keep, Some(PathBuf::from("/tmp/x")));
         assert!(options(&["rp".into(), "--posts".into(), "x".into()]).is_err());
         assert_eq!(path_of("http://localhost/2024/01/01/a/"), "/2024/01/01/a/");

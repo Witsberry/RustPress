@@ -142,7 +142,10 @@ impl App {
             })
         };
         let limit = if q.limit <= 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.limit, q.offset.max(0)) };
-        let sql = format!("SELECT {COLS} FROM {} WHERE {w} ORDER BY comment_date_gmt {order}, comment_ID {order}{limit}", self.db.t("comments"));
+        // One post's comments: MySQL would otherwise walk the approved/date index (it matches the
+        // order) through most comments on the site, instead of the post's few.
+        let hint = if q.post_id.is_some() { self.db.force_index("comments", "comment_post_ID") } else { String::new() };
+        let sql = format!("SELECT {COLS} FROM {}{hint} WHERE {w} ORDER BY comment_date_gmt {order}, comment_ID {order}{limit}", self.db.t("comments"));
         let list = self.db.rows(&sql, &args).iter().map(row).collect();
         (list, total)
     }

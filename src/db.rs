@@ -246,6 +246,7 @@ pub struct Db {
     pub read_only: bool,
 }
 
+static MYSQL_INDEXES: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, bool>>> = std::sync::LazyLock::new(Default::default);
 static SEARCH_INDEX: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, bool>>> = std::sync::LazyLock::new(Default::default);
 
 /// The error every write gets in read-only mode.
@@ -1090,6 +1091,27 @@ impl Db {
         v
     }
 
+    /// MySQL: ` FORCE INDEX (index)` when `table` has that index (looked up once), else nothing.
+    /// For queries where MySQL's planner reliably picks a worse index (one that matches ORDER BY
+    /// and walks most of the table) over a far narrower one.
+    pub fn force_index(&self, table: &str, index: &str) -> String {
+        if self.dialect != Dialect::Mysql {
+            return String::new();
+        }
+        let key = format!("{}|{}|{table}|{index}", self.description, self.prefix);
+        let found = MYSQL_INDEXES.lock().get(&key).copied();
+        let found = found.unwrap_or_else(|| {
+            let v = self.query_i64("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=?1 AND index_name=?2", &params![self.t(table), index]) > 0;
+            MYSQL_INDEXES.lock().insert(key, v);
+            v
+        });
+        if found {
+            format!(" FORCE INDEX ({})", self.ident(index))
+        } else {
+            String::new()
+        }
+    }
+
     /// The search index's own tables (the index and its storage), left out of table lists.
     pub fn is_search_index_table(&self, name: &str) -> bool {
         name.starts_with(&self.t("posts_search"))
@@ -1505,6 +1527,26 @@ mod plan_tests {
         let (sql, _) = app.db.translate(q, &[]);
         let n = app.db.with_sqlite(|c| Ok(c.prepare_cached(&sql).map_err(|e| e.to_string())?.get_status(rusqlite::StatementStatus::RePrepare))).unwrap();
         assert_eq!(n, 0, "compiled again {n} times");
+    }
+
+    /// MySQL: a post's comments go through the post index, not the approved/date one (which
+    /// walked about half of all comments for every post's list).
+    #[test]
+    fn mysql_post_comments_use_post_index() {
+        let app = crate::testsite::site("db-mysql-hint");
+        if app.db.dialect != Dialect::Mysql {
+            assert_eq!(app.db.force_index("comments", "comment_post_ID"), "");
+            return;
+        }
+        assert_eq!(app.db.force_index("comments", "comment_post_ID"), " FORCE INDEX (`comment_post_ID`)");
+        assert_eq!(app.db.force_index("comments", "no_such_index"), "");
+        let q = format!(
+            "EXPLAIN SELECT comment_ID FROM {}{} WHERE comment_post_ID=1 AND comment_approved='1' ORDER BY comment_date_gmt DESC, comment_ID DESC LIMIT 10",
+            app.db.t("comments"),
+            app.db.force_index("comments", "comment_post_ID")
+        );
+        let keys: Vec<String> = app.db.rows(&q, &[]).iter().map(|r| r.str(5)).collect();
+        assert_eq!(keys, ["comment_post_ID"]);
     }
 
     fn plan(app: &crate::app::App, q: &str, p: &[Val]) -> String {

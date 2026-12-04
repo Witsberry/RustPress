@@ -867,6 +867,10 @@ What it does:
 written, so the signed-in test is skipped. Compare numbers only between runs on the same machine,
 and use a release build (the downloaded `rp` is one).
 
+`rp bench --database mysql://user:pass@host/db` (or `postgres://…`) seeds the same site into that
+MySQL or PostgreSQL database instead, under a new random table prefix (`rpbench…_`), and drops
+those tables afterwards; no other table is touched. Use an empty database made for it.
+
 `rp bench --keep DIR` keeps the seeded site in `DIR` (a new folder; an existing one is never
 replaced), so it can be served with `rp serve --root DIR` and measured over HTTP with a load tool
 such as `wrk` or `oha`, proxy and connections included.
@@ -1108,7 +1112,7 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 | `rp export DIR` | the public site as static HTML |
 | `rp media regenerate` | rebuild image sizes |
 | `rp cron list \| run` | scheduled events and background job counts |
-| `rp bench [--json] [--requests N] [--concurrency N] [--root DIR] [--keep DIR]` | benchmark a throwaway site (or a site, read-only): requests per second, latency, memory (see Benchmarks in section 8) |
+| `rp bench [--json] [--requests N] [--concurrency N] [--root DIR] [--keep DIR] [--database URL]` | benchmark a throwaway site (or a site, read-only): requests per second, latency, memory (see Benchmarks in section 8) |
 | `rp help` | all commands |
 
 ### Signals
