@@ -249,6 +249,11 @@ wp.registerPostType('zz_norest', { show_in_rest: false });
 wp.registerPostStatus('wc-processing', { label: 'Processing <b>', postTypes: ['zz_hidden'] });
 wp.registerPostStatus('zz-js_hold', { label: 'On hold', showInAdminAllList: false });
 wp.registerPostStatus('bogus', { label: 'Not ours' });
+wp.addFilter('manage_zz_hidden_posts_columns', (cols) => { delete cols.comments; return Object.assign(cols, { price: 'Price <i>' }); });
+wp.addFilter('manage_zz_hidden_posts_custom_column', (v, col, id) => (col === 'price' ? '<b>$' + id + '</b><script>bad()</script>' : v), 10, 3);
+wp.addFilter('bulk_actions-edit-zz_hidden', (a) => Object.assign(a, { mark_done: 'Mark done' }));
+wp.addFilter('handle_bulk_actions-edit-zz_hidden', (msg, action, ids) => (action === 'mark_done' ? 'Marked ' + ids.join(',') : msg), 10, 3);
+wp.addFilter('restrict_manage_posts', (h, type) => (type === 'zz_hidden' ? '<select name="meta_value" onchange="bad()"><option>a</option></select>' : h), 10, 2);
 wp.registerPostStatus('publish', {});
 // Registered from a setting read at load (attribute taxonomies built from saved settings).
 (async () => {
@@ -288,6 +293,25 @@ wp.run();"#,
     assert!(save("post", "bogus").is_err());
     let held = save("post", "zz-js_hold").expect("no types named: any type");
     assert_eq!(crate::posts::status_label(&app, "wc-processing"), "Processing ");
+    // The admin list: the plugin's column, cells (one call, cleaned), bulk action and filters.
+    let list = |method: &str, body: String| {
+        let mut h = std::collections::HashMap::new();
+        h.insert("host".to_string(), "localhost".to_string());
+        if method == "POST" {
+            h.insert("content-type".to_string(), "application/x-www-form-urlencoded".to_string());
+        }
+        let req = crate::http::Req::new(method, "/rp-admin/edit.php?post_type=zz_hidden", h, body.into_bytes(), "127.0.0.1");
+        let s = crate::admin::Screen { app: &app, req: &req, uid: 1 };
+        let nonce = s.nonce("bulk-posts");
+        (String::from_utf8_lossy(&crate::admin::editor::list(&s).body).to_string(), nonce)
+    };
+    let (page, nonce) = list("GET", String::new());
+    assert!(page.contains("column-price") && page.contains(&format!("<b>${order}</b>")) && !page.contains("bad()"), "plugin column, cleaned");
+    assert!(!page.contains("<th class=\"column-comments\"") && page.contains("<th class=\"column-date\""), "comments dropped, date kept");
+    assert!(page.contains("Mark done") && page.contains("<select name=\"meta_value\">"), "bulk action and filter");
+    assert!(page.contains("Processing "), "the status view");
+    let (page, _) = list("POST", format!("bulk_action=mark_done&post%5B%5D={order}&post%5B%5D=999999&_wpnonce={nonce}"));
+    assert!(page.contains(&format!("Marked {order}<")), "handler gets only posts of this type the user may edit");
     crate::app::set_current_user(0);
     let rest = |path: &str| {
         let r = crate::server::dispatch(&app, crate::http::Req::new("GET", path, Default::default(), Vec::new(), "198.51.100.7"));

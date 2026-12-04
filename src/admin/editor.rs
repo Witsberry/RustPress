@@ -45,7 +45,22 @@ pub fn list(s: &Screen) -> Resp {
             return expired(app);
         }
         let ids = s.req.post.all_i64("post");
+        let action = s.req.param("bulk_action");
         let mut n = 0;
+        // A plugin's bulk action (bulk_actions-edit-<type>): handle_bulk_actions-edit-<type> gets
+        // the action and the posts this user may edit (one call), and answers with a message.
+        if !["trash", "untrash", "delete", "publish", "draft"].contains(&action.as_str()) {
+            let offered = list_bulk_actions(app, &pt.name, false);
+            if offered.iter().any(|(k, _)| *k == action) {
+                let mine: Vec<i64> = ids.iter().copied().filter(|id| s.can_for("edit_post", *id) && app.get_post(*id).is_some_and(|p| p.post_type == pt.name)).take(500).collect();
+                let reply = crate::hooks::apply_filters(app, &format!("handle_bulk_actions-edit-{}", pt.name), json!(""), &[json!(action), json!(mine)]);
+                message = reply
+                    .as_str()
+                    .map(|m| util::strip_tags(m).chars().take(300).collect())
+                    .filter(|m: &String| !m.trim().is_empty())
+                    .unwrap_or_else(|| format!("{} item{} updated.", mine.len(), if mine.len() == 1 { "" } else { "s" }));
+            }
+        }
         for id in &ids {
             let ok = match s.req.param("bulk_action").as_str() {
                 "trash" if s.can_for("delete_post", *id) => app.trash_post(*id),
@@ -57,7 +72,9 @@ pub fn list(s: &Screen) -> Resp {
             };
             n += ok as usize;
         }
-        message = format!("{n} item{} updated.", if n == 1 { "" } else { "s" });
+        if message.is_empty() {
+            message = format!("{n} item{} updated.", if n == 1 { "" } else { "s" });
+        }
     }
     match s.req.get.str("message").as_str() {
         "trashed" => message = "1 item moved to the Trash.".into(),
@@ -85,6 +102,19 @@ pub fn list(s: &Screen) -> Resp {
     if s.req.get.has("author") {
         query.author = Some(s.req.get.i64("author"));
     }
+    // Filters: a term of this type's taxonomies (`?product_cat=shoes`, `category_name`), and
+    // registered meta (`meta_key`, `meta_value`): the dropdowns restrict_manage_posts draws.
+    for t in app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)) {
+        let slug = s.req.get.str(if t.name == "category" { "category_name" } else { &t.name });
+        if !slug.is_empty() {
+            query.tax.push(app.get_term_by("slug", &slug, &t.name).map(|x| vec![x.term_taxonomy_id]).unwrap_or_else(|| vec![0]));
+        }
+    }
+    let meta_key = s.req.get.str("meta_key");
+    if !meta_key.is_empty() && app.registry.read().registered_meta.iter().any(|m| m.key == meta_key && (m.post_type == pt.name || m.post_type == "*")) {
+        let v = s.req.get.str("meta_value");
+        query.meta_key = Some((meta_key, (!v.is_empty()).then_some(v)));
+    }
     if pt.hierarchical && status.is_empty() && search.is_empty() {
         query.orderby = "menu_order".into();
         query.order = "ASC".into();
@@ -108,6 +138,43 @@ pub fn list(s: &Screen) -> Resp {
         }
     }
     let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)).cloned().collect();
+    // Columns (manage_<type>_posts_columns): a plugin adds its own (price, stock) or drops the
+    // author, comments, date or a taxonomy; the title stays. Its cells come from one batch call.
+    let mut core_cols: Vec<(String, String)> = vec![("author".into(), "Author".into())];
+    core_cols.extend(taxes.iter().map(|t| (t.name.clone(), t.label.clone())));
+    core_cols.push(("comments".into(), "Comments".into()));
+    core_cols.push(("date".into(), "Date".into()));
+    let col_hook = format!("manage_{}_posts_columns", pt.name);
+    let (shown, custom): (Vec<String>, Vec<(String, String)>) = if app.hooks.has(&col_hook) {
+        let mut have = serde_json::Map::new();
+        have.insert("cb".into(), json!("<input type=\"checkbox\" />"));
+        have.insert("title".into(), json!("Title"));
+        for (k, l) in &core_cols {
+            have.insert(k.clone(), json!(l));
+        }
+        let out = crate::hooks::apply_filters(app, &col_hook, serde_json::Value::Object(have), &[]);
+        let out = out.as_object().cloned().unwrap_or_default();
+        let shown = core_cols.iter().filter(|(k, _)| out.contains_key(k)).map(|(k, _)| k.clone()).collect();
+        let custom = out
+            .iter()
+            .filter(|(k, _)| !["cb", "title"].contains(&k.as_str()) && !core_cols.iter().any(|(c, _)| c == *k))
+            .filter_map(|(k, v)| {
+                let key: String = k.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
+                (!key.is_empty()).then(|| (key, util::strip_tags(v.as_str().unwrap_or("")).chars().take(60).collect()))
+            })
+            .take(12)
+            .collect();
+        (shown, custom)
+    } else {
+        (core_cols.iter().map(|(k, _)| k.clone()).collect(), vec![])
+    };
+    let cells: Vec<serde_json::Value> = if custom.is_empty() || posts.is_empty() {
+        vec![]
+    } else {
+        let items = posts.iter().flat_map(|p| custom.iter().map(move |(k, _)| (json!(""), vec![json!(k), json!(p.id)]))).collect();
+        crate::hooks::apply_filters_batch(app, &format!("manage_{}_posts_custom_column", pt.name), items)
+    };
+    let show = |k: &str| shown.iter().any(|x| x == k);
     let list_nonce = s.nonce("bulk-posts");
     let mut rows = String::new();
     for p in &posts {
@@ -192,7 +259,7 @@ pub fn list(s: &Screen) -> Resp {
             }
         }
         let mut cols = String::new();
-        for t in &taxes {
+        for t in taxes.iter().filter(|t| show(&t.name)) {
             let names: Vec<String> = app
                 .object_terms(p.id, &t.name)
                 .iter()
@@ -215,33 +282,54 @@ pub fn list(s: &Screen) -> Resp {
                 )
             })
             .unwrap_or_default();
+        let row_index = posts.iter().position(|x| x.id == p.id).unwrap_or(0);
+        for (ci, (k, _)) in custom.iter().enumerate() {
+            let html = cells.get(row_index * custom.len() + ci).and_then(|v| v.as_str().map(str::to_string).or_else(|| (v.is_number()).then(|| v.to_string()))).unwrap_or_default();
+            cols.push_str(&format!("<td class=\"column-{k}\">{}</td>", util::kses(&html)));
+        }
+        let author_cell = if show("author") { format!("<td class=\"column-author\">{}</td>", esc_html(&author)) } else { String::new() };
+        let comments_cell = if show("comments") { format!("<td class=\"column-comments\">{}</td>", p.comment_count) } else { String::new() };
+        let date_cell = if show("date") { format!("<td class=\"column-date\" data-colname=\"Date\">{date}</td>") } else { String::new() };
         rows.push_str(&format!(
-            "<tr id=\"post-{id}\" x-data=\"postRow({id}, '{row_nonce}')\" :class=\"gone && 'is-trashed'\"><th class=\"check-column\"><input type=\"checkbox\" name=\"post[]\" value=\"{id}\" aria-label=\"Select {t}\"></th><td class=\"column-title column-primary\"><strong>{pad}<a class=\"row-title\" href=\"{edit}\">{t}</a>{state}{extra_state}</strong><div class=\"row-actions\">{actions}</div><div class=\"trashed-note\" x-show=\"undo\" x-cloak>Moved to the Trash. <a href=\"#\" @click.prevent=\"restore()\">Undo</a></div><div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td class=\"column-author\">{author}</td>{cols}<td class=\"column-comments\">{cc}</td><td class=\"column-date\" data-colname=\"Date\">{date}</td></tr>",
+            "<tr id=\"post-{id}\" x-data=\"postRow({id}, '{row_nonce}')\" :class=\"gone && 'is-trashed'\"><th class=\"check-column\"><input type=\"checkbox\" name=\"post[]\" value=\"{id}\" aria-label=\"Select {t}\"></th><td class=\"column-title column-primary\"><strong>{pad}<a class=\"row-title\" href=\"{edit}\">{t}</a>{state}{extra_state}</strong><div class=\"row-actions\">{actions}</div><div class=\"trashed-note\" x-show=\"undo\" x-cloak>Moved to the Trash. <a href=\"#\" @click.prevent=\"restore()\">Undo</a></div><div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td>{author_cell}{cols}{comments_cell}{date_cell}</tr>",
             id = p.id,
             t = esc_html(&title),
             pad = "— ".repeat(depth),
             edit = esc_attr(&edit_link(s, p.id)),
             actions = actions.join(" | "),
-            author = esc_html(&author),
-            cc = p.comment_count,
             row_nonce = list_nonce,
         ));
     }
     if rows.is_empty() {
-        rows = format!("<tr><td colspan=\"{}\">No {} found.</td></tr>", 5 + taxes.len(), esc_html(&pt.label.to_lowercase()));
+        rows = format!("<tr><td colspan=\"{}\">No {} found.</td></tr>", 2 + shown.len() + custom.len(), esc_html(&pt.label.to_lowercase()));
     }
-    let tax_heads: String = taxes.iter().map(|t| format!("<th class=\"column-categories\">{}</th>", esc_html(&t.label))).collect();
-    let bulk = if status == "trash" {
-        "<option value=\"untrash\">Restore</option><option value=\"delete\">Delete permanently</option>"
+    let mut tax_heads: String = taxes.iter().filter(|t| show(&t.name)).map(|t| format!("<th class=\"column-categories\">{}</th>", esc_html(&t.label))).collect();
+    tax_heads.extend(custom.iter().map(|(k, l)| format!("<th class=\"column-{k}\">{}</th>", esc_html(l))));
+    let author_head = if show("author") { "<th class=\"column-author\">Author</th>".to_string() } else { String::new() };
+    let comments_head =
+        if show("comments") { format!("<th class=\"column-comments\"><span title=\"Comments\" aria-label=\"Comments\">{}</span></th>", super::svg("comments", 18)) } else { String::new() };
+    let date_head = if show("date") { "<th class=\"column-date\">Date</th>" } else { "" };
+    let bulk: String = list_bulk_actions(app, &pt.name, status == "trash").iter().map(|(k, l)| format!("<option value=\"{}\">{}</option>", esc_attr(k), esc_html(l))).collect();
+    // restrict_manage_posts: a plugin's filter dropdowns (form controls only) beside Filter.
+    let filters = if app.hooks.has("restrict_manage_posts") {
+        let html = crate::hooks::apply_filters(app, "restrict_manage_posts", json!(""), &[json!(pt.name), json!("top")]);
+        html.as_str().map(util::kses_form).filter(|h| !h.trim().is_empty())
     } else {
-        "<option value=\"publish\">Publish</option><option value=\"draft\">Move to Draft</option><option value=\"trash\">Move to Trash</option>"
+        None
     };
+    let filters = filters
+        .map(|h| {
+            let keep = [("post_type", if pt.name == "post" { String::new() } else { pt.name.clone() }), ("post_status", status.clone())];
+            let hidden: String = keep.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| format!("<input type=\"hidden\" name=\"{k}\" value=\"{}\">", esc_attr(v))).collect();
+            format!("<form method=\"get\" class=\"actions\">{hidden}{h} <button class=\"button\">Filter</button></form>")
+        })
+        .unwrap_or_default();
     let body = format!(
         r#"<div class="wrap"><h1>{label}</h1> <a href="{new}" class="page-title-action">Add New {singular}</a><hr class="wp-header-end">{msg}
-<ul class="subsubsub">{views}</ul>
+<ul class="subsubsub">{views}</ul>{filters}
 <form method="get" class="search-box">{pt_hidden}<label class="screen-reader-text" for="post-search-input">Search</label><input type="search" id="post-search-input" name="s" value="{search}"><button class="button">Search {label}</button></form>
 <form method="post">{nonce}<div class="tablenav"><div class="actions"><select name="bulk_action" aria-label="Bulk actions"><option value="">Bulk actions</option>{bulk}</select><button class="button">Apply</button></div>{pager}</div>
-<table class="wp-list-table"><thead><tr><td class="check-column"><input type="checkbox" onclick="document.querySelectorAll('input[name=&quot;post[]&quot;]').forEach(c=>c.checked=this.checked)" aria-label="Select all"></td><th class="column-title column-primary">Title</th><th class="column-author">Author</th>{tax_heads}<th class="column-comments"><span title="Comments" aria-label="Comments">{i_comments}</span></th><th class="column-date">Date</th></tr></thead><tbody>{rows}</tbody></table></form></div>"#,
+<table class="wp-list-table"><thead><tr><td class="check-column"><input type="checkbox" onclick="document.querySelectorAll('input[name=&quot;post[]&quot;]').forEach(c=>c.checked=this.checked)" aria-label="Select all"></td><th class="column-title column-primary">Title</th>{author_head}{tax_heads}{comments_head}{date_head}</tr></thead><tbody>{rows}</tbody></table></form></div>"#,
         label = esc_html(&pt.label),
         singular = esc_html(&pt.singular),
         new = esc_attr(&s.url(&format!("post-new.php{}", if q.is_empty() { String::new() } else { format!("?{q}") }))),
@@ -250,10 +338,34 @@ pub fn list(s: &Screen) -> Resp {
         pt_hidden = if pt.name == "post" { String::new() } else { format!("<input type=\"hidden\" name=\"post_type\" value=\"{}\">", esc_attr(&pt.name)) },
         search = esc_attr(&search),
         nonce = s.nonce_field("bulk-posts"),
-        i_comments = super::svg("comments", 18),
         pager = pagination(s, total, per, paged),
     );
     page(s, &pt.label, &format!("edit.php{}", if q.is_empty() { String::new() } else { format!("?{q}") }), &body)
+}
+
+/// The list's bulk actions: the core's, then a plugin's (`bulk_actions-edit-<type>`: a map of
+/// action to label; it may drop the core's too). Not for the Trash view.
+fn list_bulk_actions(app: &crate::app::App, post_type: &str, trash: bool) -> Vec<(String, String)> {
+    let core: Vec<(String, String)> = if trash {
+        vec![("untrash".into(), "Restore".into()), ("delete".into(), "Delete permanently".into())]
+    } else {
+        vec![("publish".into(), "Publish".into()), ("draft".into(), "Move to Draft".into()), ("trash".into(), "Move to Trash".into())]
+    };
+    let hook = format!("bulk_actions-edit-{post_type}");
+    if trash || !app.hooks.has(&hook) {
+        return core;
+    }
+    let have: serde_json::Map<String, serde_json::Value> = core.iter().map(|(k, l)| (k.clone(), json!(l))).collect();
+    let out = crate::hooks::apply_filters(app, &hook, serde_json::Value::Object(have), &[]);
+    let Some(out) = out.as_object() else { return core };
+    out.iter()
+        .filter_map(|(k, v)| {
+            let key: String = k.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(60).collect();
+            let label: String = util::strip_tags(v.as_str()?).chars().take(60).collect();
+            (!key.is_empty() && !label.trim().is_empty()).then_some((key, label))
+        })
+        .take(20)
+        .collect()
 }
 
 /// post.php: save, trash, restore, delete, or show the editor.

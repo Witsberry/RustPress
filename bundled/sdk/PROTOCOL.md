@@ -469,6 +469,18 @@ gets `{edit, trash, view}` (HTML links) and the post `{ID, post_type, post_title
 post_name, post_author}`; return the object with links added or removed. Added links are cleaned
 (no scripts or event handlers).
 
+Content list columns, bulk actions and filters (as in WordPress, at most one call each per screen):
+- `manage_<type>_posts_columns` gets `{cb, title, author, <taxonomies>, comments, date}`: add your
+  keys (`price: 'Price'`) or drop author, comments, date or a taxonomy; the title stays.
+- `manage_<type>_posts_custom_column` is a filter called in one batch for every row and column:
+  `(value '', column, post_id)`, return the cell's HTML (cleaned). Prime your data for the page.
+- `bulk_actions-edit-<type>` gets `{publish, draft, trash}` labels: add yours or drop the core's.
+  `handle_bulk_actions-edit-<type>` gets `('', action, ids)` (only posts of the type the user may
+  edit, at most 500) and returns the notice text.
+- `restrict_manage_posts` gets `('', post_type, 'top')` and returns filter controls (form controls
+  only). The list filters by a taxonomy of the type (`?product_cat=shoes`) and by registered meta
+  (`meta_key`, `meta_value`); other fields are ignored.
+
 ## Calling the core
 
 On the front end, `context.query` describes the page being rendered: `url`, `is` (home,

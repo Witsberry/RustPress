@@ -5,7 +5,7 @@ mod ajax;
 mod appearance;
 pub mod cron_screen;
 pub mod database_screen;
-mod editor;
+pub(crate) mod editor;
 pub mod file_editor;
 pub mod headless_screen;
 pub mod icons;
