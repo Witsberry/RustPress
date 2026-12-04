@@ -492,33 +492,39 @@ pub fn wpautop(text: &str) -> String {
 
 /// A light wptexturize(): typographic dashes, ellipses and quotes outside tags.
 pub fn wptexturize(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+    let mut out = String::with_capacity(text.len() + 16);
     let mut last = 0;
-    let fix = |s: &str| -> String {
-        let s = s.replace("---", "—").replace(" -- ", " — ").replace("--", "–").replace("...", "…");
-        let mut r = String::new();
-        let chars: Vec<char> = s.chars().collect();
-        for (i, &c) in chars.iter().enumerate() {
-            let prev = if i == 0 { ' ' } else { chars[i - 1] };
-            match c {
-                '\'' if prev.is_alphanumeric() => r.push('’'),
-                '\'' => r.push('‘'),
-                '"' if prev.is_whitespace() || prev == '(' || i == 0 => r.push('“'),
-                '"' => r.push('”'),
-                _ => r.push(c),
-            }
-        }
-        r
-    };
     // The regex crate has no back-references, so match tags generically.
     static SIMPLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<pre[\s>].*?</pre>|<code[\s>].*?</code>|<script[\s>].*?</script>|<style[\s>].*?</style>|<[^>]*>|\[[^\]]*\]").unwrap());
     for m in SIMPLE.find_iter(text) {
-        out.push_str(&fix(&text[last..m.start()]));
+        texturize_into(&mut out, &text[last..m.start()]);
         out.push_str(m.as_str());
         last = m.end();
     }
-    out.push_str(&fix(&text[last..]));
+    texturize_into(&mut out, &text[last..]);
     out
+}
+
+/// Dashes, ellipses and curly quotes in a run of text (no tags). Text with none of them is
+/// copied as it is.
+fn texturize_into(out: &mut String, s: &str) {
+    let dashes = s.contains("--") || s.contains("...");
+    if !dashes && !s.contains(['\'', '"']) {
+        out.push_str(s);
+        return;
+    }
+    let s = if dashes { std::borrow::Cow::Owned(s.replace("---", "—").replace(" -- ", " — ").replace("--", "–").replace("...", "…")) } else { std::borrow::Cow::Borrowed(s) };
+    let mut prev = ' ';
+    for (i, c) in s.chars().enumerate() {
+        match c {
+            '\'' if prev.is_alphanumeric() => out.push('’'),
+            '\'' => out.push('‘'),
+            '"' if prev.is_whitespace() || prev == '(' || i == 0 => out.push('“'),
+            '"' => out.push('”'),
+            _ => out.push(c),
+        }
+        prev = c;
+    }
 }
 
 /// A small kses: remove scripts, event handlers and dangerous URLs for users without
@@ -1336,4 +1342,54 @@ pub fn script_safe(code: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod texturize_tests {
+    /// The one-pass version gives what the earlier one did (dashes, then quotes looking at the
+    /// character before), and leaves tags, shortcodes and code alone.
+    #[test]
+    fn texturize_matches_the_reference() {
+        fn reference(text: &str) -> String {
+            let fix = |s: &str| -> String {
+                let s = s.replace("---", "—").replace(" -- ", " — ").replace("--", "–").replace("...", "…");
+                let chars: Vec<char> = s.chars().collect();
+                let mut r = String::new();
+                for (i, &c) in chars.iter().enumerate() {
+                    let prev = if i == 0 { ' ' } else { chars[i - 1] };
+                    match c {
+                        '\'' if prev.is_alphanumeric() => r.push('’'),
+                        '\'' => r.push('‘'),
+                        '"' if prev.is_whitespace() || prev == '(' || i == 0 => r.push('“'),
+                        '"' => r.push('”'),
+                        _ => r.push(c),
+                    }
+                }
+                r
+            };
+            let re = regex::Regex::new(r"(?s)<pre[\s>].*?</pre>|<code[\s>].*?</code>|<script[\s>].*?</script>|<style[\s>].*?</style>|<[^>]*>|\[[^\]]*\]").unwrap();
+            let (mut out, mut last) = (String::new(), 0);
+            for m in re.find_iter(text) {
+                out.push_str(&fix(&text[last..m.start()]));
+                out.push_str(m.as_str());
+                last = m.end();
+            }
+            out.push_str(&fix(&text[last..]));
+            out
+        }
+        for t in [
+            "",
+            "plain words only",
+            "<p>It's \"quoted\" -- and --- dashes... (\"x\")</p>",
+            "\"start\" and 'single' and don't",
+            "a--b ---c ... d....",
+            "<code>it's \"raw\" -- here</code> but it's not",
+            "[gallery ids=\"1,2\"] it's [b]x[/b]",
+            "<script>var a = \"x\" -- 1;</script>'tail'",
+            "émigré's café \"naïve\" — ok",
+            "x'\"(\"y\")",
+        ] {
+            assert_eq!(super::wptexturize(t), reference(t), "{t}");
+        }
+    }
 }

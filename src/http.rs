@@ -197,8 +197,9 @@ impl Resp {
     pub fn text(status: u16, body: &str) -> Resp {
         Resp::new(status, "text/plain; charset=UTF-8", body.to_string())
     }
+    /// Compact, as WordPress sends it: no spaces or line breaks to write, send and parse.
     pub fn json(status: u16, v: &serde_json::Value) -> Resp {
-        Resp::new(status, "application/json; charset=UTF-8", serde_json::to_vec_pretty(v).unwrap_or_default())
+        Resp::new(status, "application/json; charset=UTF-8", serde_json::to_vec(v).unwrap_or_default())
     }
     pub fn redirect(url: &str) -> Resp {
         let mut r = Resp::new(302, "text/html; charset=UTF-8", Vec::new());

@@ -18,6 +18,8 @@
 
 **Sidebars.** A visitor's sidebar (latest posts, comments, categories, archives) is the same on every page, so it is kept until content or settings change (at most a minute). A sidebar that runs plugin code, which could depend on the page or the visitor, is still rendered every time, and signed-in users always get theirs fresh.
 
+**Text and JSON.** Curly quotes and dashes are worked out in one pass, and text with none to change is copied as it is. REST API answers are sent compact, as WordPress sends them (no spaces or line breaks), so they are smaller and quicker to write and parse. The REST API's post list uses about 30% less processor time.
+
 **Memory allocator.** Every build now uses mimalloc (before: only the static Linux build), and it takes memory from the system as it's used. Pages are 10 to 35% faster than with the system allocator, and peak memory stays about the same (about 75 MB in `rp bench`; before, the static Linux build reached about 175 MB).
 
 ## What's new in 0.1.20
