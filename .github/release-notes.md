@@ -42,7 +42,7 @@
 
 **Memory allocator.** Every build now uses mimalloc (before: only the static Linux build), and it takes memory from the system as it's used. Pages are 10 to 35% faster than with the system allocator, and peak memory stays about the same (about 75 MB in `rp bench`; before, the static Linux build reached about 175 MB).
 
-## What's new in 0.1.20
+## What's new in 0.1.20 (never released on its own: part of 0.1.21)
 
 ### Security
 
