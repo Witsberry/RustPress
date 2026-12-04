@@ -790,8 +790,8 @@ rp_page_cache 0` to turn it off). Logged-in users, commenters and protected post
 fresh page. Responses are gzip/brotli-compressed, and HTML and theme CSS are minified safely
 (`rp option set rp_minify 0` to turn that off). Logged in as an administrator, each page carries a
 `Server-Timing` header (database queries, database time, plugin calls and their time, total) that
-the browser shows under DevTools › Network › Timing; `RP_LOG_QUERIES=1` prints the SQL of every
-query (not its time) and `RP_LOG_PLUGIN_CALLS=1` every plugin call with its cost.
+the browser shows under DevTools › Network › Timing; `RP_LOG_QUERIES=1` prints every query
+with its time and `RP_LOG_PLUGIN_CALLS=1` every plugin call with its cost.
 
 **A CDN (Cloudflare).** The page cache makes the server answer in under a millisecond, but a
 visitor far from the server still waits for the trip there and back (often 100–300 ms, more
@@ -851,6 +851,11 @@ What it does:
   - `search`: a search, rendered;
   - `rest_posts`: `/wp-json/wp/v2/posts`;
   - `admin_dashboard`: the Dashboard, signed in as the administrator.
+- `--all` adds every other kind of page (front page, page, category, tag, author, month, not
+  found, feeds, sitemap, robots.txt), the REST routes (index, a post, pages, categories, tags,
+  comments, users, media, search, types) and the admin screens (posts, pages, editing a post, a
+  new post, comments, media, categories, users, profile, settings, plugins, themes, menus, widgets,
+  Site Health), each with a quarter of `--requests`. `--only a,b` runs just those tests.
 - Reports requests per second, the 50th, 95th and 99th percentile response times, any answer
   other than 200 as an error, and the process's peak memory (Linux: `VmHWM`; it includes building
   the site).

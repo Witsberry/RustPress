@@ -26,11 +26,16 @@ pub struct Options {
     pub concurrency: usize,
     /// An existing site to measure (read-only). None: a seeded throwaway site.
     pub root: Option<PathBuf>,
+    /// Also every other kind of page, REST route and admin screen (`--all`), each with a
+    /// quarter of `requests`.
+    pub all: bool,
+    /// Only these tests (`--only a,b`; with `--all`, any of them). Empty: every test.
+    pub only: Vec<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { posts: 10_000, comments: 50_000, requests: 2_000, concurrency: 8, root: None }
+        Options { posts: 10_000, comments: 50_000, requests: 2_000, concurrency: 8, root: None, all: false, only: Vec::new() }
     }
 }
 
@@ -54,8 +59,13 @@ impl Lcg {
     }
 }
 
+thread_local! {
+    static ONLY: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Run the benchmark; the report as JSON (see HOSTING.md, "Benchmarks").
 pub fn run(opts: &Options) -> Result<Value, String> {
+    ONLY.with(|o| *o.borrow_mut() = opts.only.clone());
     let requests = opts.requests.max(1);
     let concurrency = opts.concurrency.clamp(1, 256);
     let started = Instant::now();
@@ -67,7 +77,7 @@ pub fn run(opts: &Options) -> Result<Value, String> {
         }
     };
     let seed_seconds = started.elapsed().as_secs_f64();
-    let result = measure(&app, requests, concurrency, throwaway.is_some());
+    let result = measure(&app, requests, concurrency, throwaway.is_some(), opts.all);
     app.plugins.stop_all();
     drop(app);
     if let Some(dir) = throwaway {
@@ -101,15 +111,17 @@ pub fn print_text(r: &Value) {
     );
     println!("{} requests per test at concurrency {}, {}", r["requests"], r["concurrency"], r["method"].as_str().unwrap_or(""));
     println!("Setup took {:.1} s.\n", r["setup_seconds"].as_f64().unwrap_or(0.0));
-    println!("{:<18} {:>10} {:>9} {:>9} {:>9} {:>7}", "test", "req/s", "p50 ms", "p95 ms", "p99 ms", "errors");
+    println!("{:<20} {:>10} {:>9} {:>9} {:>9} {:>7}", "test", "req/s", "p50 ms", "p95 ms", "p99 ms", "errors");
     for s in r["scenarios"].as_array().into_iter().flatten() {
         let name = s["name"].as_str().unwrap_or("");
         if let Some(why) = s["skipped"].as_str() {
-            println!("{name:<18} skipped: {why}");
+            if why != "not in --only" {
+                println!("{name:<20} skipped: {why}");
+            }
             continue;
         }
         let f = |k: &str| s[k].as_f64().unwrap_or(0.0);
-        println!("{name:<18} {:>10.0} {:>9.2} {:>9.2} {:>9.2} {:>7}", f("rps"), f("p50_ms"), f("p95_ms"), f("p99_ms"), s["errors"]);
+        println!("{name:<20} {:>10.0} {:>9.2} {:>9.2} {:>9.2} {:>7}", f("rps"), f("p50_ms"), f("p95_ms"), f("p99_ms"), s["errors"]);
     }
     match r["peak_rss_kb"].as_u64() {
         Some(kb) => println!("\nPeak memory (VmHWM, the whole run including setup): {:.1} MB", kb as f64 / 1024.0),
@@ -228,7 +240,7 @@ struct Info {
     comments: i64,
 }
 
-fn measure(app: &AppRef, requests: usize, concurrency: usize, seeded: bool) -> Result<(Vec<Value>, Info), String> {
+fn measure(app: &AppRef, requests: usize, concurrency: usize, seeded: bool, all: bool) -> Result<(Vec<Value>, Info), String> {
     let info = Info {
         database: app.db.description.clone(),
         posts: app.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_type = 'post' AND post_status = 'publish'", &[]),
@@ -276,9 +288,87 @@ fn measure(app: &AppRef, requests: usize, concurrency: usize, seeded: bool) -> R
         let admin = app.db.query_i64("SELECT MIN(ID) FROM {users}", &[]);
         let set_cookie = app.create_session(admin, false, "127.0.0.1", "rp-bench");
         let cookie = set_cookie.split(';').next().unwrap_or("").to_string();
-        out.push(scenario(app, "admin_dashboard", &["/rp-admin/".to_string()], Some(cookie), &host, requests, concurrency));
+        out.push(scenario(app, "admin_dashboard", &["/rp-admin/".to_string()], Some(cookie.clone()), &host, requests, concurrency));
+        if all {
+            out.extend(admin_screens(app, &cookie, &host, (requests / 4).max(1), concurrency));
+        }
+    }
+    if all {
+        out.extend(every_page(app, uncached.as_deref(), &host, (requests / 4).max(1), concurrency, word));
     }
     Ok((out, info))
+}
+
+/// `--all`: every other kind of page and REST route, signed out (rendered: no page cache).
+fn every_page(app: &AppRef, uncached: Option<&str>, host: &str, requests: usize, concurrency: usize, word: &str) -> Vec<Value> {
+    let first = |q: &str| app.db.query_i64(q, &[]);
+    let post = first("SELECT ID FROM {posts} WHERE post_type = 'post' AND post_status = 'publish' ORDER BY post_date DESC, ID DESC LIMIT 1");
+    let page = first("SELECT ID FROM {posts} WHERE post_type = 'page' AND post_status = 'publish' ORDER BY ID LIMIT 1");
+    let author = first("SELECT post_author FROM {posts} WHERE post_type = 'post' AND post_status = 'publish' ORDER BY ID LIMIT 1");
+    let link = |id: i64| app.get_post(id).map(|p| path_of(&app.permalink(&p)));
+    let term = |tax: &str| {
+        let id = app.db.query_i64("SELECT term_id FROM {term_taxonomy} WHERE taxonomy = ?1 ORDER BY count DESC, term_id LIMIT 1", &params![tax]);
+        app.get_term_by("id", &id.to_string(), tax).map(|t| path_of(&app.term_link(&t)))
+    };
+    let month = app.get_post(post).map(|p| p.date.get(..7).unwrap_or("").replace('-', "")).unwrap_or_default();
+    let mut list: Vec<(&str, Option<String>)> = vec![
+        ("front_page", Some("/".into())),
+        ("page", link(page)),
+        ("category", term("category")),
+        ("tag", term("post_tag")),
+        ("author", Some(format!("/?author={author}"))),
+        ("month", Some(format!("/?m={month}"))),
+        ("not_found", Some("/no-such-page-rp-bench/".into())),
+        ("feed", Some("/?feed=rss2".into())),
+        ("comments_feed", Some("/?feed=comments-rss2".into())),
+        ("sitemap", Some(crate::routes::SITEMAP.into())),
+        ("robots", Some("/robots.txt".into())),
+        ("rest_index", Some("/wp-json/".into())),
+        ("rest_post", Some(format!("/wp-json/wp/v2/posts/{post}"))),
+        ("rest_pages", Some("/wp-json/wp/v2/pages".into())),
+        ("rest_categories", Some("/wp-json/wp/v2/categories".into())),
+        ("rest_tags", Some("/wp-json/wp/v2/tags".into())),
+        ("rest_comments", Some(format!("/wp-json/wp/v2/comments?post={post}"))),
+        ("rest_users", Some("/wp-json/wp/v2/users".into())),
+        ("rest_media", Some("/wp-json/wp/v2/media".into())),
+        ("rest_search", Some(format!("/wp-json/wp/v2/search?search={word}"))),
+        ("rest_types", Some("/wp-json/wp/v2/types".into())),
+    ];
+    if let Some(single) = link(post) {
+        list.push(("single_with_comments", Some(single)));
+    }
+    list.into_iter()
+        .map(|(name, path)| match path {
+            // 404 is the answer the not-found test wants: counted as an error, timed the same.
+            Some(p) => scenario(app, name, &[p], uncached.map(String::from), host, requests, concurrency),
+            None => skipped(name, "nothing of this kind on the site"),
+        })
+        .collect()
+}
+
+/// `--all`: the admin screens, signed in as the first user.
+fn admin_screens(app: &AppRef, cookie: &str, host: &str, requests: usize, concurrency: usize) -> Vec<Value> {
+    let post = app.db.query_i64("SELECT ID FROM {posts} WHERE post_type = 'post' AND post_status = 'publish' ORDER BY ID LIMIT 1", &[]);
+    [
+        ("admin_posts", "edit.php".to_string()),
+        ("admin_pages", "edit.php?post_type=page".to_string()),
+        ("admin_edit_post", format!("post.php?post={post}&action=edit")),
+        ("admin_new_post", "post-new.php".to_string()),
+        ("admin_comments", "edit-comments.php".to_string()),
+        ("admin_media", "upload.php".to_string()),
+        ("admin_categories", "edit-tags.php?taxonomy=category".to_string()),
+        ("admin_users", "users.php".to_string()),
+        ("admin_profile", "profile.php".to_string()),
+        ("admin_settings", "options-general.php".to_string()),
+        ("admin_plugins", "plugins.php".to_string()),
+        ("admin_themes", "themes.php".to_string()),
+        ("admin_menus", "nav-menus.php".to_string()),
+        ("admin_widgets", "widgets.php".to_string()),
+        ("admin_site_health", "site-health.php".to_string()),
+    ]
+    .into_iter()
+    .map(|(name, screen)| scenario(app, name, &[path_of(&app.admin_url(&screen))], Some(cookie.to_string()), host, requests, concurrency))
+    .collect()
 }
 
 fn skipped(name: &str, why: &str) -> Value {
@@ -309,6 +399,9 @@ fn one(app: &App, path: &str, cookie: Option<&str>, host: &str) -> Resp {
 /// `requests` GETs over `paths` (in turn) from `concurrency` threads, after a short warm-up.
 /// An error is any answer other than 200.
 fn scenario(app: &AppRef, name: &str, paths: &[String], cookie: Option<String>, host: &str, requests: usize, concurrency: usize) -> Value {
+    if ONLY.with(|o| !o.borrow().is_empty() && !o.borrow().iter().any(|n| n == name)) {
+        return skipped(name, "not in --only");
+    }
     for p in paths.iter().take(1).cycle().take(concurrency.min(5)) {
         one(app, p, cookie.as_deref(), host);
     }
@@ -391,6 +484,8 @@ pub fn options(args: &[String]) -> Result<Options, String> {
     o.requests = num("--requests", o.requests)?;
     o.concurrency = num("--concurrency", o.concurrency)?;
     o.root = args.iter().position(|a| a == "--root").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+    o.all = args.iter().any(|a| a == "--all");
+    o.only = args.iter().position(|a| a == "--only").and_then(|i| args.get(i + 1)).map(|v| v.split(',').map(|n| n.trim().to_string()).collect()).unwrap_or_default();
     Ok(o)
 }
 
@@ -400,7 +495,7 @@ mod tests {
 
     #[test]
     fn tiny_bench_reports_every_test() {
-        let r = run(&Options { posts: 50, comments: 120, requests: 20, concurrency: 2, root: None }).unwrap();
+        let r = run(&Options { posts: 50, comments: 120, requests: 20, concurrency: 2, root: None, all: false, only: Vec::new() }).unwrap();
         assert_eq!(r["site"], "seeded");
         assert_eq!(r["posts"], 50);
         assert_eq!(r["comments"], 120);
