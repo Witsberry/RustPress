@@ -98,7 +98,13 @@ fn core_opt(app: &App, key: &str) -> String {
     match key.strip_prefix("seo.") {
         Some(sub) => match &crate::seo::settings(app)[sub] {
             Value::String(s) => s.clone(),
-            Value::Bool(b) => if *b { "1".into() } else { "0".into() },
+            Value::Bool(b) => {
+                if *b {
+                    "1".into()
+                } else {
+                    "0".into()
+                }
+            }
             Value::Number(n) => n.to_string(),
             _ => String::new(),
         },
@@ -1317,10 +1323,8 @@ fn apply_settings(app: &App, a: &Value) -> Result<(String, Value), String> {
     if !page.is_empty() {
         find_page(app, page)?;
     }
-    let prev: Map<String, Value> = values
-        .keys()
-        .map(|k| (k.clone(), if page.is_empty() && k.starts_with("seo.") { Value::String(core_opt(app, k)) } else { app.option(k).map(Value::String).unwrap_or(Value::Null) }))
-        .collect();
+    let prev: Map<String, Value> =
+        values.keys().map(|k| (k.clone(), if page.is_empty() && k.starts_with("seo.") { Value::String(core_opt(app, k)) } else { app.option(k).map(Value::String).unwrap_or(Value::Null) })).collect();
     for (k, v) in &values {
         let v = v.as_str().unwrap_or("");
         if page.is_empty() {

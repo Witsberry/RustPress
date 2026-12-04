@@ -1112,7 +1112,8 @@ impl Db {
         };
         let complete = self.try_rows(&count, &names).ok().and_then(|r| r.first().map(|r| r.i64(0))) == Some(names.len() as i64);
         let current = complete
-            && self.try_rows(&format!("SELECT option_value FROM {opts} WHERE option_name='rp_schema_version'"), &[]).ok().and_then(|r| r.first().map(|r| r.str(0))).as_deref() == Some(version.as_str());
+            && self.try_rows(&format!("SELECT option_value FROM {opts} WHERE option_name='rp_schema_version'"), &[]).ok().and_then(|r| r.first().map(|r| r.str(0))).as_deref()
+                == Some(version.as_str());
         if current {
             return self.ensure_search_index();
         }
@@ -1167,7 +1168,8 @@ impl Db {
             return Ok(());
         }
         let (t, p) = (self.t("posts_search"), self.t("posts"));
-        let off = self.try_rows(&format!("SELECT option_value FROM {} WHERE option_name='rp_search_index'", self.t("options")), &[]).ok().and_then(|r| r.first().map(|r| r.str(0))).as_deref() == Some("0");
+        let off =
+            self.try_rows(&format!("SELECT option_value FROM {} WHERE option_name='rp_search_index'", self.t("options")), &[]).ok().and_then(|r| r.first().map(|r| r.str(0))).as_deref() == Some("0");
         let state = self.table_exists("posts_search_state");
         if (!off && state) || (off && !state && !self.table_exists("posts_search")) {
             return Ok(());
@@ -1250,9 +1252,7 @@ impl Db {
                     if upto == i64::MAX {
                         return Ok(true);
                     }
-                    let to: i64 = c
-                        .query_row(&format!("SELECT ID FROM {p} WHERE ID > ?1 ORDER BY ID LIMIT 1 OFFSET ?2"), rusqlite::params![upto, batch - 1], |r| r.get(0))
-                        .unwrap_or(i64::MAX);
+                    let to: i64 = c.query_row(&format!("SELECT ID FROM {p} WHERE ID > ?1 ORDER BY ID LIMIT 1 OFFSET ?2"), rusqlite::params![upto, batch - 1], |r| r.get(0)).unwrap_or(i64::MAX);
                     c.execute(&format!("INSERT INTO {t}(rowid, {cols}) SELECT ID, {cols} FROM {p} WHERE ID > ?1 AND ID <= ?2"), rusqlite::params![upto, to])?;
                     c.execute(&format!("UPDATE {t}_state SET upto = ?1"), [to])?;
                     Ok(to == i64::MAX)
@@ -1823,7 +1823,9 @@ mod plan_tests {
             return;
         }
         let t = app.db.t("posts_search");
-        let post = |title: &str| app.save_post(crate::posts::PostInput { title: Some(title.into()), content: Some(format!("<p>{title} body</p>")), status: Some("publish".into()), ..Default::default() }).unwrap();
+        let post = |title: &str| {
+            app.save_post(crate::posts::PostInput { title: Some(title.into()), content: Some(format!("<p>{title} body</p>")), status: Some("publish".into()), ..Default::default() }).unwrap()
+        };
         let ids: Vec<i64> = (0..9).map(|i| post(&format!("Batchword{i}"))).collect();
         // As on a site upgraded with posts already there: an empty index, nothing built yet.
         app.db.execute(&format!("INSERT INTO {t}({t}) VALUES ('delete-all')"), &[]).unwrap();

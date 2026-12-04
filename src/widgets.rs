@@ -235,7 +235,14 @@ mod tests {
         let admin = app.get_user_by("login", "admin").unwrap().id;
         crate::app::set_current_user(admin);
         super::save(&app, "sidebar-1", &[r#"<!-- wp:latest-posts {"displayPostContent":true,"postsToShow":20} /-->"#.to_string()]);
-        app.save_post(crate::posts::PostInput { title: Some("Locked".into()), content: Some("<p>Secret zebra words.</p>".into()), password: Some("pw".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        app.save_post(crate::posts::PostInput {
+            title: Some("Locked".into()),
+            content: Some("<p>Secret zebra words.</p>".into()),
+            password: Some("pw".into()),
+            status: Some("publish".into()),
+            ..Default::default()
+        })
+        .unwrap();
         crate::app::set_current_user(0);
         let key = format!("{}|{}|{}|{}|{}|sidebar-1", app.db.description, app.db.prefix, app.home_url("/"), app.opt("stylesheet"), crate::safe_mode::active());
         let cookies = |on: bool| {

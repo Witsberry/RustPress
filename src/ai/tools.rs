@@ -2075,11 +2075,31 @@ mod seo_tool_tests {
         crate::app::set_current_user(admin);
         let rc = super::RunCtx { user: admin, agent: "t".into(), abilities: vec!["site".into(), "content".into()], conversation: String::new() };
         let run = |name: &str, args: serde_json::Value| super::execute(&app, &rc, name, &args).map(|o| o.text);
-        let img = app.save_post(crate::posts::PostInput { post_type: Some("attachment".into()), title: Some("Share".into()), status: Some("inherit".into()), mime_type: Some("image/png".into()), ..Default::default() }).unwrap();
-        let doc = app.save_post(crate::posts::PostInput { post_type: Some("attachment".into()), title: Some("Doc".into()), status: Some("inherit".into()), mime_type: Some("application/pdf".into()), ..Default::default() }).unwrap();
+        let img = app
+            .save_post(crate::posts::PostInput {
+                post_type: Some("attachment".into()),
+                title: Some("Share".into()),
+                status: Some("inherit".into()),
+                mime_type: Some("image/png".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let doc = app
+            .save_post(crate::posts::PostInput {
+                post_type: Some("attachment".into()),
+                title: Some("Doc".into()),
+                status: Some("inherit".into()),
+                mime_type: Some("application/pdf".into()),
+                ..Default::default()
+            })
+            .unwrap();
 
         // A new draft with its SEO fields.
-        let out = run("create_draft", json!({"type": "page", "title": "About", "content": "<p>Hi</p>", "seo_title": "About <b>us</b>", "seo_description": "Who  we\nare.", "noindex": true, "featured_image": img})).unwrap();
+        let out = run(
+            "create_draft",
+            json!({"type": "page", "title": "About", "content": "<p>Hi</p>", "seo_title": "About <b>us</b>", "seo_description": "Who  we\nare.", "noindex": true, "featured_image": img}),
+        )
+        .unwrap();
         let id: i64 = out.split('#').nth(1).unwrap().split('.').next().unwrap().parse().unwrap();
         assert_eq!(app.post_meta(id, crate::seo::META_TITLE), "About us");
         assert_eq!(app.post_meta(id, crate::seo::META_DESCRIPTION), "Who we are.");

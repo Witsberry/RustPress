@@ -448,7 +448,10 @@ pub fn agents_screen(s: &Screen) -> Resp {
                         ai::save_config(app, &cfg);
                         ai::audit(app, json!({"event": "provider_added", "kind": kind, "user": s.uid}));
                         msg = if added > 0 {
-                            notice("success", &format!("Added {}. The ready-made agents ({added}) use it; change any of them below. <a href=\"{}\">Start a chat</a>", esc_html(&name), esc_attr(&s.url("ai"))))
+                            notice(
+                                "success",
+                                &format!("Added {}. The ready-made agents ({added}) use it; change any of them below. <a href=\"{}\">Start a chat</a>", esc_html(&name), esc_attr(&s.url("ai"))),
+                            )
                         } else {
                             notice("success", &format!("Added {}. Next: create an agent that uses it.", esc_html(&name)))
                         };
