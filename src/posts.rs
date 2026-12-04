@@ -186,6 +186,31 @@ pub(crate) fn due_check_turn(site: &str, now: i64) -> bool {
     }
 }
 
+type SearchKept = std::collections::HashMap<String, (i64, std::time::Instant, Vec<i64>, i64)>;
+static SEARCHES: std::sync::LazyLock<parking_lot::Mutex<SearchKept>> = std::sync::LazyLock::new(Default::default);
+
+/// A kept search answer (ids, total) still good: same content generation, under a minute old
+/// (other processes' changes reach the generation within about a second; a minute bounds the rest).
+fn search_kept(key: &str) -> Option<(Vec<i64>, i64)> {
+    let generation = crate::cache::page_generation();
+    let kept = SEARCHES.lock();
+    let (g, at, ids, total) = kept.get(key)?;
+    (*g == generation && at.elapsed() < std::time::Duration::from_secs(60)).then(|| (ids.clone(), *total))
+}
+
+/// Keep a search answer under the generation read before its queries ran: a change while they
+/// ran leaves it under the old generation, so it is never served.
+fn search_keep(key: String, generation: i64, ids: Vec<i64>, total: i64) {
+    let mut kept = SEARCHES.lock();
+    if kept.len() >= 500 {
+        kept.retain(|_, v| v.0 == generation && v.1.elapsed() < std::time::Duration::from_secs(60));
+        if kept.len() >= 500 {
+            kept.clear();
+        }
+    }
+    kept.insert(key, (generation, std::time::Instant::now(), ids, total));
+}
+
 /// The highest page number a listing goes to (bigger ones are treated as this one).
 pub const MAX_PAGE: i64 = 1_000_000;
 
@@ -207,17 +232,19 @@ pub fn search_terms(s: &str) -> Vec<String> {
 
 /// The WHERE clauses of a search, one per term. The text of password-protected posts is
 /// searched only when `protected_ok`.
-fn search_clauses(s: &str, protected_ok: bool) -> Vec<(String, Vec<Val>)> {
+///
+/// SQLite's LIKE already ignores case for A-Z, and its LOWER() changes nothing else, so there
+/// the columns are compared as they are: lowering every post's text first doubled the time.
+fn search_clauses(s: &str, protected_ok: bool, dialect: crate::db::Dialect) -> Vec<(String, Vec<Val>)> {
     let body = if protected_ok { "" } else { "p.post_password = '' AND " };
+    let col = |c: &str| if dialect == crate::db::Dialect::Sqlite { c.to_string() } else { format!("LOWER({c})") };
+    let (title, content, excerpt) = (col("p.post_title"), col("p.post_content"), col("p.post_excerpt"));
     search_terms(s)
         .into_iter()
         .map(|term| {
             // `%` and `_` are literal in a search (`!` escapes them on every database).
             let like = format!("%{}%", term.replace('!', "!!").replace('%', "!%").replace('_', "!_"));
-            (
-                format!("(LOWER(p.post_title) LIKE ? ESCAPE '!' OR ({body}(LOWER(p.post_content) LIKE ? ESCAPE '!' OR LOWER(p.post_excerpt) LIKE ? ESCAPE '!')))"),
-                vec![Val::Text(like.clone()), Val::Text(like.clone()), Val::Text(like)],
-            )
+            (format!("({title} LIKE ? ESCAPE '!' OR ({body}({content} LIKE ? ESCAPE '!' OR {excerpt} LIKE ? ESCAPE '!')))"), vec![Val::Text(like.clone()), Val::Text(like.clone()), Val::Text(like)])
         })
         .collect()
 }
@@ -225,18 +252,57 @@ fn search_clauses(s: &str, protected_ok: bool) -> Vec<(String, Vec<Val>)> {
 #[cfg(test)]
 mod search_tests {
     use super::*;
+
+    /// Case is ignored for A-Z on every database (SQLite compares the columns without LOWER());
+    /// `%` and `_` in a search stay literal.
+    #[test]
+    fn search_ignores_case_and_wildcards() {
+        let app = crate::testsite::site("search-case");
+        let id = app.save_post(PostInput { title: Some("Summer Garden".into()), content: Some("A big LAKE view".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        let found = |s: &str| {
+            let q = PostQuery { search: Some(s.into()), ..Default::default() };
+            app.query_posts(&q).0.iter().any(|p| p.id == id)
+        };
+        assert!(found("summer"));
+        assert!(found("SUMMER garden"));
+        assert!(found("lake VIEW"));
+        assert!(!found("lake_view"), "_ is literal");
+        assert!(!found("su%er"), "% is literal");
+        assert!(!found("winter"));
+        // The answer is kept, and a content change shows at once.
+        let count = |s: &str| app.query_posts(&PostQuery { search: Some(s.into()), ..Default::default() }).1;
+        assert_eq!(count("summer"), 1);
+        // Fewest over a few tries: other tests changing content at the same time empty it.
+        let fewest = (0..3)
+            .map(|_| {
+                assert_eq!(count("summer"), 1);
+                let _ = crate::db::take_stats();
+                assert_eq!(count("summer"), 1);
+                crate::db::take_stats().0
+            })
+            .min()
+            .unwrap();
+        assert!(fewest <= 1, "a repeat search loads its posts, nothing more: {fewest} queries");
+        let two = app.save_post(PostInput { title: Some("Summer Two".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        assert_eq!(count("summer"), 2);
+        let first = app.query_posts(&PostQuery { search: Some("summer".into()), ..Default::default() }).0;
+        assert_eq!(first.iter().map(|p| p.id).collect::<Vec<_>>().len(), 2);
+        app.save_post(PostInput { id: two, status: Some("draft".into()), ..Default::default() }).unwrap();
+        assert_eq!(count("summer"), 1);
+        assert_eq!(app.query_posts(&PostQuery { search: Some("summer".into()), ..Default::default() }).0[0].id, id);
+    }
     #[test]
     fn long_searches_stay_bounded() {
         assert_eq!(search_terms("  Foo bar foo  BAR baz "), vec!["foo", "bar", "baz"]);
         // 1000 words: one term (the phrase, at most 200 characters), not 3000 LIKEs.
         let long: String = (0..1000).map(|i| format!("w{i} ")).collect();
-        let clauses = search_clauses(&long, false);
+        let clauses = search_clauses(&long, false, crate::db::Dialect::Mysql);
         assert!(clauses.len() <= 9);
         assert!(clauses.iter().map(|(w, _)| w.matches("LIKE").count()).sum::<usize>() <= 27);
         assert_eq!(clauses.len(), 1);
         assert!(search_terms(&long)[0].chars().count() <= 200);
         // The same word repeated is one term; characters, not bytes, are counted.
-        assert_eq!(search_clauses(&"same ".repeat(1000), true).len(), 1);
+        assert_eq!(search_clauses(&"same ".repeat(1000), true, crate::db::Dialect::Sqlite).len(), 1);
         assert_eq!(search_terms(&"é".repeat(300))[0].chars().count(), 200);
         let nine: String = (0..9).map(|i| format!("w{i} ")).collect();
         assert_eq!(search_terms(&nine).len(), 9);
@@ -364,7 +430,7 @@ impl App {
             // The text of password-protected posts is searched only for those who may edit
             // others' posts: otherwise search would answer "is this word in it?" to anyone.
             let protected_ok = self.current_user_can("edit_others_posts");
-            for (w, a) in search_clauses(s, protected_ok) {
+            for (w, a) in search_clauses(s, protected_ok, self.db.dialect) {
                 push(w, a, &mut wh);
             }
         }
@@ -429,14 +495,45 @@ impl App {
                 order_sql = format!("(p.ID IN ({})) DESC, {order_sql}", sticky.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","));
             }
         }
-        let total: i64 = if q.no_total { 0 } else { self.db.query_i64(&format!("SELECT COUNT(*) FROM {} p WHERE {where_sql}", self.db.t("posts")), &args) };
         // A huge `page` (`?paged=9223372036854775807`) must not overflow: clamp it, multiply saturating.
         let limit =
             if q.per_page < 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", q.per_page, q.offset.unwrap_or_else(|| (q.page.clamp(1, MAX_PAGE) - 1).saturating_mul(q.per_page)).max(0)) };
-        let sql = format!("SELECT {} FROM {} p WHERE {where_sql} ORDER BY {order_sql}{limit}", COLS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>().join(", "), self.db.t("posts"));
-        let mut all_args = args.clone();
-        all_args.extend(order_args);
-        let posts: Vec<Post> = self.db.rows(&sql, &all_args).iter().map(row).collect();
+        let cols = COLS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>().join(", ");
+        // A search reads the text of every post: its answer (ids and total) is kept until content
+        // changes. The key is the finished SQL and its values, so who is asking (protected posts,
+        // statuses) is part of it.
+        let search_key = q
+            .search
+            .as_ref()
+            .filter(|s| !s.trim().is_empty() && q.per_page >= 0 && q.per_page <= 100)
+            .map(|_| format!("{}|{}|{where_sql}|{args:?}|{order_sql}|{order_args:?}|{limit}|{}", self.db.description, self.db.prefix, q.no_total));
+        let kept = search_key.as_deref().and_then(|k| search_kept(k)).and_then(|(ids, total)| {
+            if ids.is_empty() {
+                return Some((Vec::new(), total));
+            }
+            let list = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+            let mut found: Vec<Post> = self.db.rows(&format!("SELECT {cols} FROM {} p WHERE p.ID IN ({list})", self.db.t("posts")), &[]).iter().map(row).collect();
+            if found.len() != ids.len() {
+                return None; // changed meanwhile: ask again
+            }
+            found.sort_by_key(|p| ids.iter().position(|i| *i == p.id));
+            Some((found, total))
+        });
+        let generation = crate::cache::page_generation(); // read before the queries (see search_keep)
+        let (posts, total): (Vec<Post>, i64) = match kept {
+            Some(hit) => hit,
+            None => {
+                let total: i64 = if q.no_total { 0 } else { self.db.query_i64(&format!("SELECT COUNT(*) FROM {} p WHERE {where_sql}", self.db.t("posts")), &args) };
+                let sql = format!("SELECT {cols} FROM {} p WHERE {where_sql} ORDER BY {order_sql}{limit}", self.db.t("posts"));
+                let mut all_args = args.clone();
+                all_args.extend(order_args);
+                let posts: Vec<Post> = self.db.rows(&sql, &all_args).iter().map(row).collect();
+                if let Some(k) = search_key {
+                    search_keep(k, generation, posts.iter().map(|p| p.id).collect(), total);
+                }
+                (posts, total)
+            }
+        };
         // Their meta, in one query, for whatever shows them next (cards, prices, images).
         if posts.len() > 1 {
             self.db.prime_meta(crate::db::MetaType::Post, &posts.iter().map(|p| p.id).collect::<Vec<_>>());

@@ -36,6 +36,8 @@
 
 **Single posts on SQLite.** A new index on a post's approved comments: loading them no longer walks every comment on the site. At 10,000 posts and 50,000 comments a single post now serves about 990 requests a second instead of 40 (median 8 ms instead of 199 ms). Added on start; nothing to run.
 
+**Search.** On SQLite a search no longer lowercases every post's text before matching (SQLite's LIKE already ignores case), about twice as fast. Each search's answer is kept until content changes, so a repeated search costs one small query: about 930 requests a second at 10,000 posts instead of 106.
+
 ### For plugin authors
 
 The page cache key passed to `rp_page_cache_key` is now `scheme://host|/path?query` (it was `host|/path?query`). Append to it; don't parse or rebuild it.

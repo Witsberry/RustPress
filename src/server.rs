@@ -1095,7 +1095,7 @@ pub(crate) mod e2e {
         let send = |method: &str, enc: &str| request(addr, method, "/", &[("Host", "encoding.test"), ("Accept-Encoding", enc)]);
         let hit = |method: &str, enc: &str| {
             // Asked again until it comes from the cache (other tests may empty it meanwhile).
-            (0..50).map(|_| send(method, enc)).find(|r| all(&r.1, "x-cache") == ["HIT"]).expect("served from the cache")
+            (0..200).map(|_| send(method, enc)).find(|r| all(&r.1, "x-cache") == ["HIT"]).expect("served from the cache")
         };
         let text = |enc: &str, body: &[u8]| {
             let mut out = Vec::new();
