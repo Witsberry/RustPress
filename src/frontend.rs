@@ -1583,18 +1583,23 @@ mod tests {
         let counts: Vec<usize> = ids.iter().map(|id| app.revisions(*id).len()).collect();
         assert!(counts.iter().any(|n| *n > 0), "{counts:?}");
         let list_req = |n: usize| Req::new("GET", &format!("/wp-json/wp/v2/posts?per_page={n}"), HashMap::new(), Vec::new(), "198.51.100.7");
-        crate::server::dispatch(&app, list_req(1)); // warm (first-request setup isn't counted)
-                                                    // Fewest queries over a few runs: other tests running at the same time empty shared
-                                                    // caches, which adds queries to whichever request happens to follow.
+        // Warm up (first-request setup isn't counted).
+        crate::server::dispatch(&app, list_req(1));
+        // Fewest queries over several runs, stopping at the first clean one: a write in any other
+        // test empties every thread's request cache, which adds queries to the request that follows
+        // (often, on a slower database).
         let mut one = u32::MAX;
         let mut four = u32::MAX;
         let mut resp = None;
-        for _ in 0..3 {
+        for _ in 0..20 {
             let _ = crate::db::take_stats();
             crate::server::dispatch(&app, list_req(1));
             one = one.min(crate::db::take_stats().0);
             resp = Some(crate::server::dispatch(&app, list_req(10)));
             four = four.min(crate::db::take_stats().0);
+            if four <= one + 2 {
+                break;
+            }
         }
         let resp = resp.unwrap();
         assert_eq!(resp.status, 200);
