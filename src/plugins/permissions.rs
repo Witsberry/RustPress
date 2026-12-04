@@ -14,6 +14,7 @@
 //! | `site`          | settings, plugins and themes APIs |
 //! | `mail`          | sending email from the site (wp_mail) |
 //! | `network`       | calling other websites (payments, shipping, APIs); limited to the hosts in `network` when listed |
+//! | `tables`        | SQL on tables already in the database that it lists in `tables` (a moved shop's `wc_orders`) |
 //! | `full`          | everything (same as declaring nothing) |
 //!
 //! WebAssembly plugins are fully sandboxed, so for them this is the whole boundary. Process
@@ -28,6 +29,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("site", "Settings, plugins & themes"),
     ("mail", "Send email"),
     ("network", "Call other websites"),
+    ("tables", "Existing database tables it names"),
     ("admin", "Scripts and HTML in the admin and login screens"),
 ];
 
@@ -174,6 +176,7 @@ pub fn widened_manifest(old: &super::Manifest, new: &super::Manifest) -> Vec<Str
             more.extend(new.network.iter().filter(|h| !old.network.iter().any(|o| o.eq_ignore_ascii_case(h))).map(|h| format!("network: {h}")));
         }
     }
+    more.extend(new.tables.iter().filter(|t| !old.tables.contains(t)).map(|t| format!("tables: {t}")));
     if sandboxed_runtime(&old.runtime) && !sandboxed_runtime(&new.runtime) {
         more.push(format!("runtime: {}", if new.runtime.is_empty() { "stdio" } else { &new.runtime }));
     }

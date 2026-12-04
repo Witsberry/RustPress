@@ -422,6 +422,7 @@ wp.run();"#,
 
     workspace_copies(&app);
     transactions(&app);
+    adopted_tables(&app);
     packages(&app);
     app.plugins.stop_all();
     let _ = std::fs::remove_dir_all(&root);
@@ -460,6 +461,30 @@ fn packages(app: &App) {
     app.plugins.deactivate(app, "zz-shop-pay");
     app.plugins.deactivate(app, "zz-shop");
     let _ = std::fs::remove_dir_all(&src);
+}
+
+/// Tables a moved site already has (WooCommerce's wc_orders): a plugin that names them and has
+/// the "tables" permission works on them with SQL; nothing else does.
+fn adopted_tables(app: &App) {
+    let t = app.db.t("wc_orders");
+    app.db.batch(&format!("CREATE TABLE {t} (id BIGINT PRIMARY KEY, status VARCHAR(20) NOT NULL, total_amount DECIMAL(26,8))")).unwrap();
+    app.db.execute(&format!("INSERT INTO {t} (id, status, total_amount) VALUES (7, 'wc-processing', 19.5)"), &[]).unwrap();
+    let plugins = app.cfg.plugins_dir();
+    let manifest = |perms: &str, tables: &str| format!(r#"{{"name": "X", "runtime": "js", "entry": "plugin.js", "permissions": [{perms}], "tables": [{tables}]}}"#);
+    write(&plugins.join("zz-wc"), &[("plugin.json", &manifest(r#""tables""#, r#""wc_*", "posts", "posts_fts", "p_zz_tx_sales""#)), ("plugin.js", "require('rustpress')().run();")]);
+    write(&plugins.join("zz-wc-noperm"), &[("plugin.json", &manifest("", r#""wc_orders""#)), ("plugin.js", "require('rustpress')().run();")]);
+    let sql = |slug: &str, q: &str| crate::wpdb::op(app, slug, &app.plugins.find(app, slug).and_then(|p| p.manifest.permissions), &json!({"op": "wpdb", "sql": q}));
+    let rows = sql("zz-wc", &format!("SELECT id, status FROM {t} WHERE status = 'wc-processing'"));
+    assert_eq!(rows["rows"], json!([["7", "wc-processing"]]), "{rows}");
+    assert!(sql("zz-wc", &format!("UPDATE {t} SET status = 'wc-completed' WHERE id = 7")).get("error").is_none());
+    assert!(sql("zz-wc-noperm", &format!("SELECT id FROM {t}"))["error"].as_str().is_some_and(|e| e.contains("tables")), "needs the permission");
+    assert!(sql("zz-other", &format!("SELECT id FROM {t}")).get("error").is_some(), "only plugins that name it");
+    assert!(sql("zz-wc", &format!("SELECT * FROM {}", app.db.t("p_zz_tx_sales"))).get("error").is_some(), "another plugin's table");
+    assert!(sql("zz-wc", &format!("DELETE FROM {}", app.db.t("posts"))).get("error").is_some(), "core tables keep their own rules");
+    assert!(sql("zz-wc", &format!("SELECT * FROM {}", app.db.t("posts_fts"))).get("error").is_some());
+    let _ = app.db.batch(&format!("DROP TABLE {t}"));
+    let _ = std::fs::remove_dir_all(plugins.join("zz-wc"));
+    let _ = std::fs::remove_dir_all(plugins.join("zz-wc-noperm"));
 }
 
 /// db_transaction: all saved or none; `expect` guards a compare-and-set; `$0.id` links rows.

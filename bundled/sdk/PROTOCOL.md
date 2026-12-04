@@ -551,6 +551,12 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
     "failed_op"}`); `"$N.id"` is the id the N-th operation inserted. SDKs: `rp.db.transaction(ops)`,
     `rp_db_transaction( $ops )`, `db.transaction(ops)`.
 
+  Tables a moved site already has (WooCommerce's `wc_orders`, `wc_order_addresses`): list them in
+  plugin.json `"tables": ["wc_orders", "wc_order_*"]` (PHP header `Tables:`; without the site prefix,
+  a trailing `*` matches the rest) and ask for the `tables` permission; `$wpdb` SQL then works on them
+  with their own columns. Never core tables (or their helper tables), private ones (users, options) or
+  another plugin's; the owner sees the list when installing, and an update that adds one asks again.
+
   Money: keep amounts as whole cents in `int` columns (`float` rounds); format them when shown.
   `$wpdb` SQL on the plugin's tables also has `DATE()`, `YEAR()`, `MONTH()` and `DAY()` on every
   database (sales by day: `SELECT DATE(at) d, SUM(total) FROM … GROUP BY DATE(at)`).

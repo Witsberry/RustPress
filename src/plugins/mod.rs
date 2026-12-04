@@ -162,6 +162,11 @@ pub struct Manifest {
     /// `*.paypal.com`. Empty with "network": any public host.
     #[serde(default)]
     pub network: Vec<String>,
+    /// Tables already in the database that the plugin works on with SQL (with the "tables"
+    /// permission): a moved shop's `wc_orders`, `wc_order_*`. Only tables no core part or other
+    /// plugin owns; without the site prefix; a trailing `*` matches the rest of a name.
+    #[serde(default)]
+    pub tables: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1465,6 +1470,7 @@ pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
         requires_rustpress: field("Requires RustPress"),
         scope: scope::from_headers(&head),
         network: field("Network").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
+        tables: field("Tables").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
         permissions: if crate::util::header_field(&head, "Permissions").is_some() {
             // Declared (possibly empty, or "none"): only what is listed.
             Some(field("Permissions").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty() && x != "none").collect())

@@ -10,6 +10,8 @@
 
 **Plugin tables for shops.** A number in a plugin's table can be added to in the same statement (`{"qty": {"+": -1}}`), so stock can't be sold twice without a read first. Plugin SQL can group by `DATE()`, `YEAR()`, `MONTH()` and `DAY()` on every database, and transactions are now documented for plugin authors.
 
+**Moved shops keep their order tables.** A plugin can work with SQL on tables the site already has, such as WooCommerce's `wc_orders`, when it lists them and has the new "tables" permission. Core tables, private ones and other plugins' tables stay out of reach.
+
 ### Fixed
 
 **Post types hidden from the admin menu.** A plugin's post type with `show_ui: false` (a shop's variations or coupons) was left out of the REST API. Post types now take `show_in_rest` as in WordPress: on by default when the type is public or in the menu, and a type kept out of the menu can still have its REST routes. A type with `show_in_rest: false` is no longer listed in `/wp/v2/types`.

@@ -165,8 +165,68 @@ fn resolve_table(app: &App, slug: &str, name: &str) -> Result<Owner, String> {
             let numeric = std::iter::once("id".to_string()).chain(cols.iter().filter(|(_, t)| matches!(t.as_str(), "int" | "float" | "bool")).map(|(c, _)| c.clone())).collect();
             Ok(Owner::Plugin(full, std::iter::once("id".to_string()).chain(cols.into_iter().map(|(c, _)| c)).collect(), numeric))
         }
-        None => err(format!("There's no table “{name}” for this plugin. Create it first (dbDelta / CREATE TABLE {prefix}{logical} …).")),
+        None => match adopted(app, slug, &logical) {
+            Some(Ok(o)) => Ok(o),
+            Some(Err(e)) => err(e),
+            None => err(format!("There's no table “{name}” for this plugin. Create it first (dbDelta / CREATE TABLE {prefix}{logical} …).")),
+        },
     }
+}
+
+/// A table already in the database that the plugin names in its manifest (`"tables"`, with the
+/// "tables" permission): its columns as the database has them. Never a core table, one another
+/// plugin created, or one of the private tables. Kept a minute (one lookup per table, not per
+/// statement). None: not named by the plugin.
+fn adopted(app: &App, slug: &str, logical: &str) -> Option<Result<Owner, String>> {
+    type Kept = std::collections::HashMap<(String, String), (std::time::Instant, Option<(String, Vec<String>, Vec<String>)>)>;
+    static KEPT: std::sync::LazyLock<parking_lot::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
+    let info = app.plugins.find(app, slug)?;
+    let named = info.manifest.tables.iter().any(|t| match t.strip_suffix('*') {
+        Some(p) => !p.is_empty() && logical.starts_with(p),
+        None => t == logical,
+    });
+    if !named {
+        return None;
+    }
+    if !crate::plugins::permissions::has(&info.manifest.permissions, "tables") {
+        return Some(Err(crate::plugins::permissions::denied(slug, "tables", &format!("use the table “{logical}”"))));
+    }
+    if crate::db::TABLES.iter().any(|t| logical == *t || logical.starts_with(&format!("{t}_")))
+        || logical.starts_with("p_")
+        || logical.starts_with("rp_")
+        || !logical.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Some(Err(format!("“{logical}” belongs to the core or another plugin.")));
+    }
+    let key = (slug.to_string(), logical.to_string());
+    if let Some((at, v)) = KEPT.lock().get(&key) {
+        if at.elapsed() < std::time::Duration::from_secs(60) {
+            return Some(v.clone().map(|(f, c, n)| Owner::Plugin(f, c, n)).ok_or_else(|| format!("There's no table “{logical}” in the database.")));
+        }
+    }
+    let full = app.db.t(logical);
+    let db = &app.db;
+    let rows = match db.dialect {
+        Dialect::Sqlite => db.try_rows(&format!("SELECT name, type FROM pragma_table_info('{}')", full.replace('\'', "")), &[]),
+        Dialect::Mysql => {
+            db.try_rows("SELECT column_name, data_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=?1 ORDER BY ordinal_position", &[Val::Text(full.clone())])
+        }
+        Dialect::Postgres => {
+            db.try_rows("SELECT column_name, data_type FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?1 ORDER BY ordinal_position", &[Val::Text(full.clone())])
+        }
+    }
+    .unwrap_or_default();
+    let found = (!rows.is_empty()).then(|| {
+        let cols: Vec<String> = rows.iter().map(|r| r.str(0)).collect();
+        let numeric = rows.iter().filter(|r| ["int", "dec", "num", "float", "double", "real", "bool"].iter().any(|k| r.str(1).to_ascii_lowercase().contains(k))).map(|r| r.str(0)).collect();
+        (full, cols, numeric)
+    });
+    let mut kept = KEPT.lock();
+    if kept.len() > 1000 {
+        kept.clear();
+    }
+    kept.insert(key, (std::time::Instant::now(), found.clone()));
+    Some(found.map(|(f, c, n)| Owner::Plugin(f, c, n)).ok_or_else(|| format!("There's no table “{logical}” in the database.")))
 }
 
 /// Run one statement from the plugin.
