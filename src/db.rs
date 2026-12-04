@@ -197,16 +197,20 @@ thread_local! {
     static STATS: std::cell::Cell<(u32, std::time::Duration)> = const { std::cell::Cell::new((0, std::time::Duration::ZERO)) };
 }
 
-struct QueryTimer(std::time::Instant);
+struct QueryTimer(std::time::Instant, Option<String>);
 
 impl QueryTimer {
     fn start() -> Self {
-        QueryTimer(std::time::Instant::now())
+        QueryTimer(std::time::Instant::now(), None)
+    }
+    /// The same, printing the statement and its time when it's done (RP_LOG_QUERIES=1).
+    fn logged(q: &str) -> Self {
+        QueryTimer(std::time::Instant::now(), log_queries().then(|| q.split_whitespace().collect::<Vec<_>>().join(" ")))
     }
 }
 
-/// RP_LOG_QUERIES=1 prints the SQL of every query (to standard error, without its time), for
-/// finding repeated queries; the Server-Timing header has the totals.
+/// RP_LOG_QUERIES=1 prints every query with its time (to standard error), for finding slow and
+/// repeated queries; the Server-Timing header has the totals.
 fn log_queries() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("RP_LOG_QUERIES").is_some_and(|v| v == "1"))
@@ -215,6 +219,9 @@ fn log_queries() -> bool {
 impl Drop for QueryTimer {
     fn drop(&mut self) {
         let took = self.0.elapsed();
+        if let Some(q) = &self.1 {
+            eprintln!("[query {:.3} ms] {q}", took.as_secs_f64() * 1000.0);
+        }
         STATS.with(|s| {
             let (n, d) = s.get();
             s.set((n + 1, d + took));
@@ -852,10 +859,7 @@ impl Db {
 
     /// Like `try_rows`, logging failures and returning no rows.
     pub fn rows(&self, q: &str, params: &[Val]) -> Vec<Row> {
-        let _t = QueryTimer::start();
-        if log_queries() {
-            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" "));
-        }
+        let _t = QueryTimer::logged(q);
         self.try_rows(q, params).unwrap_or_else(|e| {
             crate::logs::error("database", &e);
             Vec::new()
@@ -871,11 +875,8 @@ impl Db {
         if self.read_only {
             return Err(READ_ONLY_ERROR.into());
         }
-        let _t = QueryTimer::start();
+        let _t = QueryTimer::logged(q);
         let _w = crate::reqcache::writing(); // a write: cached reads may be stale
-        if log_queries() {
-            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" "));
-        }
         let (sql, params) = self.translate(q, params);
         let r = match &self.backend {
             Backend::Sqlite { .. } => {
@@ -908,13 +909,10 @@ impl Db {
         if self.read_only {
             return Err(READ_ONLY_ERROR.into());
         }
-        let _t = QueryTimer::start();
+        let _t = QueryTimer::logged(q);
         let _w = crate::reqcache::writing();
         if crate::pagecache::sql_changes_content(q) {
             crate::pagecache::content_changed_by(&change_reason(q));
-        }
-        if log_queries() {
-            eprintln!("[query] {}", q.split_whitespace().collect::<Vec<_>>().join(" "));
         }
         match &self.backend {
             Backend::Sqlite { .. } => {
@@ -1144,6 +1142,8 @@ CREATE INDEX IF NOT EXISTS {posts}_name ON {posts}(post_name);
 CREATE INDEX IF NOT EXISTS {posts}_type_status_date ON {posts}(post_type, post_status, post_date, ID);
 CREATE INDEX IF NOT EXISTS {posts}_parent ON {posts}(post_parent);
 CREATE INDEX IF NOT EXISTS {posts}_author ON {posts}(post_author);
+CREATE INDEX IF NOT EXISTS {posts}_status_gmt ON {posts}(post_status, post_date_gmt);
+CREATE INDEX IF NOT EXISTS {posts}_type_date ON {posts}(post_type, post_date, ID);
 CREATE TABLE IF NOT EXISTS {users} (ID INTEGER PRIMARY KEY AUTOINCREMENT, user_login TEXT NOT NULL DEFAULT '', user_pass TEXT NOT NULL DEFAULT '', user_nicename TEXT NOT NULL DEFAULT '', user_email TEXT NOT NULL DEFAULT '', user_url TEXT NOT NULL DEFAULT '', user_registered TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', user_activation_key TEXT NOT NULL DEFAULT '', user_status INTEGER NOT NULL DEFAULT 0, display_name TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS {users}_login ON {users}(user_login);
 CREATE INDEX IF NOT EXISTS {users}_nicename ON {users}(user_nicename);
@@ -1392,5 +1392,39 @@ mod plan_tests {
             .collect();
         let index = format!("{}comments_post_approved", app.db.prefix);
         assert!(plan.iter().any(|d| d.contains(&index) && d.contains("comment_post_ID=?")), "plan: {plan:?}");
+    }
+
+    fn plan(app: &crate::app::App, q: &str, p: &[Val]) -> String {
+        app.db.rows(&format!("EXPLAIN QUERY PLAN {q}"), p).iter().map(|r| r.str(3)).collect::<Vec<_>>().join(" | ")
+    }
+
+    /// A page by path goes through the name index (not the parent index, which every top-level
+    /// post shares), and the scheduled-post check through status and date (not a table scan).
+    #[test]
+    fn page_path_and_due_check_use_their_indexes() {
+        let app = crate::testsite::site("db-plan-2");
+        if app.db.dialect != Dialect::Sqlite {
+            return;
+        }
+        let p = plan(&app, "SELECT ID FROM {posts} WHERE post_name=?1 AND post_type=?2 AND +post_parent=?3 AND post_status<>'trash' ORDER BY ID LIMIT 1", &params!["a", "page", 0i64]);
+        assert!(p.contains(&format!("{}posts_name", app.db.prefix)), "{p}");
+        let p = plan(&app, "SELECT ID FROM {posts} WHERE post_status='future' AND post_date_gmt<=?1", &params!["2030-01-01 00:00:00"]);
+        assert!(p.contains(&format!("{}posts_status_gmt", app.db.prefix)), "{p}");
+        // The page lookup itself still answers by path.
+        let parent = app
+            .save_post(crate::posts::PostInput { post_type: Some("page".into()), title: Some("Parent".into()), name: Some("parent".into()), status: Some("publish".into()), ..Default::default() })
+            .unwrap();
+        let child = app
+            .save_post(crate::posts::PostInput {
+                post_type: Some("page".into()),
+                title: Some("Child".into()),
+                name: Some("child".into()),
+                parent: Some(parent),
+                status: Some("publish".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(app.get_page_by_path("parent/child", "page").map(|p| p.id), Some(child));
+        assert_eq!(app.get_page_by_path("child", "page").map(|p| p.id), None, "a child isn't found at the top level");
     }
 }
