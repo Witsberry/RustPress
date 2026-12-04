@@ -886,3 +886,93 @@ pub fn delete(app: &App, slug: &str) -> Result<(), String> {
     app.log(&format!("theme {slug} deleted"));
     Ok(())
 }
+
+/// The active theme's design tokens, for page builders' colour and font pickers: the CSS custom
+/// properties of `:root` in style.css (parent first, child overriding), Tailwind's `@theme`, and
+/// the owner's Theme Options colours (`--opt-…`). Builders store `var(--accent)` so the page
+/// follows a theme change.
+pub fn design_tokens(app: &App) -> serde_json::Value {
+    let mut vars: Vec<(String, String)> = Vec::new();
+    let mut put = |k: String, v: String| match vars.iter_mut().find(|(n, _)| *n == k) {
+        Some(e) => e.1 = v,
+        None => vars.push((k, v)),
+    };
+    for d in dirs(app).iter().rev() {
+        for file in ["style.css", "tailwind.css"] {
+            let Ok(css) = std::fs::read_to_string(d.join(file)) else { continue };
+            for (k, v) in root_variables(&css) {
+                put(k, v);
+            }
+        }
+    }
+    if let Some(t) = active(app) {
+        let (_, css) = crate::theme_options::context_with(app, &t.dir, &t.slug, None);
+        for (k, v) in root_variables(&css) {
+            put(k, v);
+        }
+    }
+    let is_color = |v: &str| {
+        let v = v.trim().to_ascii_lowercase();
+        v.starts_with('#') || ["rgb(", "rgba(", "hsl(", "hsla(", "oklch(", "oklab(", "color-mix("].iter().any(|p| v.starts_with(p))
+    };
+    let is_font =
+        |k: &str, v: &str| k.contains("font") || k.contains("serif") || k.contains("sans") || k.contains("mono") || v.contains("sans-serif") || v.contains(", serif") || v.contains("monospace");
+    let colors: Vec<serde_json::Value> = vars.iter().filter(|(_, v)| is_color(v)).map(|(k, v)| serde_json::json!({"name": k, "value": v, "css": format!("var({k})")})).collect();
+    let fonts: Vec<serde_json::Value> = vars.iter().filter(|(k, v)| !is_color(v) && is_font(k, v)).map(|(k, v)| serde_json::json!({"name": k, "value": v, "css": format!("var({k})")})).collect();
+    serde_json::json!({
+        "theme": active(app).map(|t| t.slug).unwrap_or_default(),
+        "colors": colors,
+        "fonts": fonts,
+        "variables": vars.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect::<serde_json::Map<_, _>>(),
+    })
+}
+
+/// `--name: value` pairs declared in `:root { … }` and `@theme { … }` blocks (at most 300).
+fn root_variables(css: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = css;
+    while let Some(i) = [":root", "@theme"].iter().filter_map(|m| rest.find(m)).min() {
+        let after = &rest[i..];
+        let Some(open) = after.find('{') else { break };
+        let body_start = &after[open + 1..];
+        let Some(close) = body_start.find('}') else { break };
+        for decl in body_start[..close].split(';') {
+            let decl = decl.trim();
+            // Comments between declarations.
+            let decl = decl.rsplit("*/").next().unwrap_or(decl).trim();
+            if let Some((k, v)) = decl.split_once(':') {
+                let (k, v) = (k.trim(), v.trim());
+                if k.starts_with("--")
+                    && k.len() <= 80
+                    && k[2..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    && !v.is_empty()
+                    && v.len() <= 300
+                    && !v.contains(['<', '>', '{', '}'])
+                {
+                    out.push((k.to_string(), v.to_string()));
+                }
+            }
+            if out.len() >= 300 {
+                return out;
+            }
+        }
+        rest = &body_start[close + 1..];
+    }
+    out
+}
+
+#[cfg(test)]
+mod token_tests {
+    /// Builders read the theme's colours and fonts as CSS variables, with the owner's options.
+    #[test]
+    fn design_tokens_from_the_theme() {
+        let app = crate::testsite::site("tokens");
+        let t = crate::plugins::host_op(&app, "zz-any", &serde_json::json!({"op": "design_tokens"}));
+        let colors = t["colors"].as_array().expect("colors");
+        assert!(colors.iter().any(|c| c["name"] == "--accent" && c["css"] == "var(--accent)"), "{t}");
+        assert!(t["fonts"].as_array().unwrap().iter().any(|f| f["name"] == "--font"), "{t}");
+        assert!(!colors.iter().any(|c| c["name"] == "--radius"));
+        let v = super::root_variables("/* x */ :root { --a: #fff; /* c */ --b: 1px; --bad: </style>; color: red } body{--no: 1} @theme { --color-x: oklch(1 0 0); }");
+        assert_eq!(v, vec![("--a".into(), "#fff".into()), ("--b".into(), "1px".into()), ("--color-x".into(), "oklch(1 0 0)".into())]);
+    }
+}

@@ -254,6 +254,17 @@ Header and footer builders: filter `rp_template_parts` (`{}`, template name) onc
 `parts.header` / `parts.footer` in place of their own (bundled themes and the core layout do:
 `{% if parts.header %}{{ parts.header|safe }}{% else %}…{% endif %}`); `wp_footer` prints either way.
 
+Finished HTML (a builder's saved output): start `post_content` with `<!-- rp:raw -->` and `the_content`
+adds no paragraphs (`wpautop`) or curly quotes (`wptexturize`); shortcodes, blocks and image tags still
+run. Costs nothing per post (WordPress builders' `remove_filter('the_content', 'wpautop')` would have to
+run for every post).
+
+Theme colours and fonts for builders' pickers: `{"op": "design_tokens"}` (no permission) returns
+`{"theme", "colors": [{"name": "--accent", "value": "#b7410e", "css": "var(--accent)"}], "fonts": [...],
+"variables": {...}}`: the `:root` custom properties of the theme's style.css (parent, then child), Tailwind
+`@theme`, and the owner's Theme Options colours (`--opt-…`). Store the `css` value so pages follow a theme
+change. SDKs: `rp.designTokens()`, `rp_design_tokens()`, `design_tokens()`.
+
 ## Custom fields (meta boxes)
 
 Describe `"meta_boxes": [{"id", "title", "post_types": ["product"], "context": "normal"|"side",

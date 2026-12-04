@@ -495,6 +495,11 @@ def register_meta(post_type, key, type="string", default=None, show_in_rest=Fals
     _state.setdefault("meta", []).append({"post_type": post_type or "*", "key": key, "type": type, "default": default, "show_in_rest": show_in_rest, "description": description, "revisions": bool(revisions)})
 
 
+def design_tokens():
+    """The active theme's colours and fonts ({colors: [{name, value, css}], fonts, variables})."""
+    return host({"op": "design_tokens"}) or {}
+
+
 def post_revisions(post_id):
     """Revisions of a post, newest first ({id, author, date, title}); needs content:read."""
     return (host({"op": "revisions", "id": post_id}) or {}).get("revisions", [])

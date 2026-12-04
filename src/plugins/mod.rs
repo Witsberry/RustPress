@@ -2153,6 +2153,8 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         // The plugin's own tables (declared columns, bound values; no SQL from plugins).
         n if n.starts_with("db_") => crate::dbtools::plugin_op(app, slug, op),
         "get_post_meta" | "update_post_meta" | "delete_post_meta" => post_meta_op(app, slug, &perms, op),
+        // The theme's colours and fonts as CSS variables (public: they are in its stylesheet).
+        "design_tokens" => crate::themes::design_tokens(app),
         "revisions" | "restore_revision" => {
             let write = name == "restore_revision";
             let perm = if write { "content:write" } else { "content:read" };

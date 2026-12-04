@@ -663,6 +663,10 @@ function register_post_meta( $post_type, $meta_key, $args = array() ) {
 	);
 	return true;
 }
+/* The active theme's colours and fonts: array( 'colors' => [ name, value, css ], 'fonts', 'variables' ). */
+function rp_design_tokens() {
+	return __wprs_host( array( 'op' => 'design_tokens' ) );
+}
 /* Revisions of a post, newest first (needs content:read): array of array( 'id', 'author', 'date', 'title' ). */
 function wp_get_post_revisions( $post_id, $args = array() ) {
 	$r = __wprs_host( array( 'op' => 'revisions', 'id' => (int) ( is_object( $post_id ) ? $post_id->ID : $post_id ) ) );

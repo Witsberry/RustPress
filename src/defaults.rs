@@ -134,11 +134,20 @@ pub fn register_core(app: &App) {
     let h = &app.hooks;
     // the_content pipeline, in WordPress's priority order.
     h.add_native("the_content", 9, "do_blocks", |app, a| json!(crate::blocks::do_blocks(app, &s(&a[0]))));
-    h.add_native("the_content", 10, "wptexturize", |_, a| json!(util::wptexturize(&s(&a[0]))));
+    // Content a page builder saved as finished HTML starts with RAW_CONTENT: no curly quotes or
+    // paragraphs added (no plugin call per post needed).
+    h.add_native("the_content", 10, "wptexturize", |_, a| {
+        let c = s(&a[0]);
+        if is_raw_content(&c) {
+            json!(c)
+        } else {
+            json!(util::wptexturize(&c))
+        }
+    });
     h.add_native("the_content", 10, "wpautop", |_, a| {
         let c = s(&a[0]);
         // Block content is already structured HTML; wpautop only runs on classic content.
-        if c.contains("<!-- wp:") || c.trim_start().starts_with('<') && c.contains("</p>") {
+        if is_raw_content(&c) || c.contains("<!-- wp:") || c.trim_start().starts_with('<') && c.contains("</p>") {
             json!(c)
         } else {
             json!(util::wpautop(&c))
@@ -346,4 +355,29 @@ fn categories_block(app: &App, _: &[Value]) -> Value {
     let (terms, _) = app.get_terms("category", &crate::terms::TermQuery { hide_empty: true, ..Default::default() });
     let items: String = terms.iter().map(|t| format!("<li class=\"cat-item\"><a href=\"{}\">{}</a> ({})</li>", esc_attr(&app.term_link(t)), esc_html(&t.name), t.count)).collect();
     json!(format!("<ul class=\"wp-block-categories\">{items}</ul>"))
+}
+
+/// Marks content a page builder saved as finished HTML (`<!-- rp:raw -->` first): `the_content`
+/// adds no paragraphs or curly quotes to it.
+pub const RAW_CONTENT: &str = "<!-- rp:raw -->";
+
+pub fn is_raw_content(c: &str) -> bool {
+    c.trim_start().starts_with(RAW_CONTENT)
+}
+
+#[cfg(test)]
+mod raw_content_tests {
+    /// Builder output marked raw keeps its quotes and line breaks; other content is unchanged.
+    #[test]
+    fn raw_content_skips_autop_and_texturize() {
+        let app = crate::testsite::site("raw-content");
+        let raw = "<!-- rp:raw -->\n<div class=\"b\">It's \"x\"\n\nline</div>";
+        let out = crate::hooks::filter_str(&app, "the_content", raw, &[]);
+        assert!(out.contains("It's \"x\"\n\nline") && !out.contains("<p>") && !out.contains('\u{2019}'), "{out}");
+        let classic = "It's here\n\nsecond";
+        let out = crate::hooks::filter_str(&app, "the_content", classic, &[]);
+        assert!(out.contains("<p>") && out.contains('\u{2019}'), "{out}");
+        // Kept through an author's save (kses keeps comments).
+        assert!(crate::util::kses(raw).starts_with(super::RAW_CONTENT));
+    }
 }

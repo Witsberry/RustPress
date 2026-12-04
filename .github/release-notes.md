@@ -26,7 +26,7 @@
 
 **Page builder layouts.** Plugins can offer templates in the editor's Template list for any content type (a landing page, a full-width layout), and every site gets a Blank canvas template with no header, footer or sidebar for pages drawn entirely by a builder. A header and footer builder can replace the theme's header and footer with one call per page; the bundled themes support it.
 
-**Undo for page builders.** A plugin can keep its own data, such as a builder's layout, with each revision of a page: changing only the layout saves a revision, and restoring one brings the layout back with the text.
+**Undo for page builders.** A plugin can keep its own data, such as a builder's layout, with each revision of a page: changing only the layout saves a revision, and restoring one brings the layout back with the text. Builder HTML that starts with `<!-- rp:raw -->` is shown as saved, without added paragraphs or curly quotes, and builders can offer the active theme's colours and fonts in their pickers.
 
 ### Fixed
 

@@ -402,6 +402,8 @@ module.exports = function createPlugin() {
     // Post meta with a type (string, integer, number, boolean, array, object); showInRest puts it
     // in the REST API's `meta` (also for keys starting with _).
     registerMeta: (postType, key, o = {}) => { state.meta.push({ post_type: postType || '*', key, type: o.type || 'string', default: o.default === undefined ? null : o.default, show_in_rest: !!o.showInRest, description: o.description || '', revisions: !!(o.revisions || o.revisionsEnabled) }); },
+    // The active theme's colours and fonts ({colors: [{name, value, css}], fonts, variables}): store css (var(--accent)).
+    designTokens: async () => host({ op: 'design_tokens' }),
     // Revisions of a post, newest first ({id, author, date, title}); content:read.
     revisions: async (postId) => { const r = await host({ op: 'revisions', id: postId }); if (r && r.error) throw new Error(r.error); return r.revisions; },
     // Put a revision back, with meta registered with {revisions: true}; content:write.
