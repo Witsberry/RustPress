@@ -126,6 +126,11 @@ fn rules() -> Vec<(&'static [&'static str], &'static str, &'static str, &'static
     ]
 }
 
+/// An ES module (browser code with import/export), which a script parse would wrongly refuse.
+fn is_module(text: &str) -> bool {
+    text.lines().map(str::trim_start).any(|l| l.starts_with("import ") || l.starts_with("import{") || l.starts_with("export "))
+}
+
 fn which_ok(bin: &str) -> bool {
     Command::new(bin).arg("--version").output().is_ok()
 }
@@ -257,15 +262,21 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             });
         }
         // Syntax.
+        let mut syntax_line = 0;
         let syntax = match ext.as_str() {
             "php" if have_php => lint(&php, &["-l"], &path),
             "js" | "mjs" if have_node => lint("node", &["--check"], &path),
+            // No Node here: the sandbox's own engine parses scripts (ES modules are left alone).
+            "js" if !is_module(&text) => crate::plugins::wasm::check_js_syntax(&text).map(|(line, msg)| {
+                syntax_line = line;
+                msg
+            }),
             "json" => serde_json::from_str::<serde_json::Value>(&text).err().map(|e| format!("Invalid JSON: {e}")),
             "html" if kind == "theme" => env.template_from_str(&text).err().map(|e| format!("Template syntax: {e}")),
             _ => None,
         };
         if let Some(msg) = syntax {
-            findings.push(Finding { severity: "error", file: rel.clone(), line: 0, message: msg });
+            findings.push(Finding { severity: "error", file: rel.clone(), line: syntax_line, message: msg });
         }
         // Security patterns.
         for (exts, re, sev, msg) in &compiled {
@@ -890,6 +901,26 @@ mod tests {
         assert_eq!(super::entities("theme-options.json", "json", r#"{"default": "Men&#39;s"}"#).len(), 1);
         assert_eq!(super::entities("t.html", "html", r#"<p>Tom &amp; Jerry</p>{{ "Men&rsquo;s" }}"#).len(), 1);
         assert!(super::entities("t.html", "html", r#"<a href="?a=1&amp;b=2">x</a>{{ post.title|safe }}"#).is_empty());
+    }
+
+    /// A block left open (its closing brace inside a line comment) is reported with a line, with
+    /// or without Node on the system.
+    #[test]
+    fn reports_js_syntax_errors() {
+        let d = std::env::temp_dir().join(format!("rp-check-syntax-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("lib")).unwrap();
+        std::fs::write(d.join("plugin.json"), r#"{"name": "X", "runtime": "js", "entry": "plugin.js"}"#).unwrap();
+        std::fs::write(d.join("plugin.js"), "const wp = require('rustpress')();\nrequire('./lib/a');\nwp.run();\n").unwrap();
+        std::fs::write(d.join("lib/a.js"), "function f() {\n  // done }\n  return 1;\n").unwrap();
+        std::fs::write(d.join("lib/ok.mjs"), "export const x = 1;\n").unwrap();
+        let r = super::check_dir(&d, "plugin");
+        let _ = std::fs::remove_dir_all(&d);
+        let bad: Vec<_> = r.findings.iter().filter(|f| f.severity == "error").collect();
+        assert!(bad.iter().any(|f| f.file == "lib/a.js"), "{}", r.text());
+        assert!(!bad.iter().any(|f| f.file == "plugin.js" || f.file == "lib/ok.mjs"), "{}", r.text());
+        // Without Node, the sandbox's parser gives the line.
+        let (line, msg) = crate::plugins::wasm::check_js_syntax("function f() {\n  // done }\n  return 1;\n").unwrap();
+        assert!(line == 3 && msg.contains("isn't closed"), "{line} {msg}");
     }
 
     #[test]

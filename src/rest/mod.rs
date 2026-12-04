@@ -547,7 +547,7 @@ fn route_request(app: &App, r: &RestReq) -> Result {
         return ok(site::namespace_index(app, "wp/v2"));
     }
     let id_of = |i: usize| -> Option<i64> { seg.get(i).and_then(|s| s.parse().ok()) };
-    let pt = app.registry.read().post_types.iter().find(|p| p.rest_base == base && (p.public || p.show_ui || p.name == "attachment")).cloned();
+    let pt = app.registry.read().post_types.iter().find(|p| p.rest_base == base && p.in_rest()).cloned();
     if let Some(pt) = pt {
         return content::posts_route(app, r, &pt.name, &seg, id_of(3));
     }

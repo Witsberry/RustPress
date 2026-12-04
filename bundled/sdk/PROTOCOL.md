@@ -394,6 +394,15 @@ parts}, "post": {submitted fields, as in context.request.post}, "body": "<raw te
                "input_schema": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}}]}
 ```
 
+Post types take WordPress's `show_ui` (in the admin menu; default true) and `show_in_rest` (REST
+routes and `/wp/v2/types`; unset: when `public` or `show_ui`). A type kept out of the menu, such as
+a shop's variations or coupons, can still have REST routes with `"show_ui": false, "show_in_rest": true`.
+Who may read or change its posts is checked per request either way.
+
+Register post types, taxonomies, hooks and routes while the plugin loads. In the JavaScript
+sandbox, work started at load that awaits host calls (reading a setting, then registering
+attribute taxonomies from it) finishes before the core reads the registrations.
+
 `ai_tools` are offered to the site's AI agents and MCP clients as `<slug_with_underscores>__<name>`
 (names: a-z, 0-9, _). `risk`: `read` (looks only) and `draft` (drafts or plugin data, nothing live)
 run at once; `ask` (the default) becomes a proposal and runs when the owner approves. `ability`:

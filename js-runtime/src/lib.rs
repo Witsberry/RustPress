@@ -88,6 +88,25 @@ pub extern "C" fn wp_call(ptr: i32, len: i32) -> i64 {
     give(run(&request).unwrap_or_else(error_reply))
 }
 
+/// Syntax check without running anything: the source is parsed as a function body and never
+/// called. Returns "" when it parses, else the error with its line.
+#[no_mangle]
+pub extern "C" fn wp_check(ptr: i32, len: i32) -> i64 {
+    let source = unsafe { take(ptr, len) };
+    give(check(source).err().unwrap_or_default())
+}
+
+fn check(source: String) -> Result<(), String> {
+    let rt = Runtime::new().map_err(|e| e.to_string())?;
+    rt.set_memory_limit(MEMORY_LIMIT);
+    rt.set_max_stack_size(512 * 1024);
+    let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
+    ctx.with(|ctx| {
+        ctx.globals().set("__rp_source", source).map_err(|e| e.to_string())?;
+        ctx.eval::<(), _>("new Function('require', 'module', 'exports', __rp_source);").map_err(|e| exception(&ctx, e))
+    })
+}
+
 /// The runtime with the SDK and the plugin's code loaded (done on the first call).
 fn ready() -> Result<(Runtime, Context), String> {
     if let Some(r) = READY.with(|r| r.borrow().clone()) {
@@ -115,6 +134,14 @@ fn ready() -> Result<(Runtime, Context), String> {
         ctx.eval::<(), _>(source).map_err(|e| exception(&ctx, e))?;
         Ok(())
     })?;
+    // Load-time work the plugin awaited (reading a setting, then registering taxonomies or post
+    // types from it) finishes before the core asks what the plugin registered.
+    for _ in 0..100_000 {
+        if !rt.is_job_pending() {
+            break;
+        }
+        let _ = rt.execute_pending_job();
+    }
     READY.with(|r| *r.borrow_mut() = Some((rt.clone(), ctx.clone())));
     Ok((rt, ctx))
 }

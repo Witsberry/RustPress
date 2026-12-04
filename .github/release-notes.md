@@ -1,3 +1,13 @@
+## What's new in 0.1.22
+
+### Fixed
+
+**Post types hidden from the admin menu.** A plugin's post type with `show_ui: false` (a shop's variations or coupons) was left out of the REST API. Post types now take `show_in_rest` as in WordPress: on by default when the type is public or in the menu, and a type kept out of the menu can still have its REST routes. A type with `show_in_rest: false` is no longer listed in `/wp/v2/types`.
+
+**Registrations after a read at load.** A sandboxed JavaScript plugin that read a setting while loading and then registered taxonomies, post types, hooks or routes from it could lose them: the core asked what the plugin registered before that work finished. It now finishes first.
+
+**Syntax errors in JavaScript found without Node.** check_project only checked JavaScript syntax when Node was installed, so a block left open (for example its closing brace inside a `//` comment) wasn't reported. Scripts are now parsed by the sandbox's own engine when Node isn't there (nothing is run), and the error comes with its line.
+
 ## What's new in 0.1.21
 
 ### Security

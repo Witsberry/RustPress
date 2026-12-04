@@ -356,6 +356,63 @@ impl WasmPlugin {
     }
 }
 
+/// A JavaScript syntax check in the sandbox's own engine, so it works without Node: the source
+/// is parsed as a function body and never run. The error and its line (0: unknown), or None when
+/// it parses.
+pub fn check_js_syntax(source: &str) -> Option<(usize, String)> {
+    static ENGINE: std::sync::LazyLock<Engine> = std::sync::LazyLock::new(engine);
+    let run = || -> Result<String, String> {
+        let module = {
+            let mut cached = JS_MODULE.lock();
+            match cached.as_ref().filter(|(e, _)| Engine::same(e, &ENGINE)) {
+                Some((_, m)) => m.clone(),
+                None => {
+                    let m = compile_cached(&ENGINE, JS_RUNTIME).map_err(|e| format!("JavaScript runtime: {e}"))?;
+                    *cached = Some((ENGINE.clone(), m.clone()));
+                    m
+                }
+            }
+        };
+        let limits = wasmtime::StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT).instances(4).tables(16).build();
+        let mut store = Store::new(&*ENGINE, HostState { limits, app: 0, slug: String::new() });
+        store.limiter(|s| &mut s.limits);
+        store.set_epoch_deadline(budget());
+        let mut linker: Linker<HostState> = Linker::new(&ENGINE);
+        // Nothing runs, so the plugin's host functions are never reached.
+        linker.func_wrap("wp", "host_call", |_: Caller<'_, HostState>, _: i32, _: i32| -> i64 { 0 }).map_err(|e| e.to_string())?;
+        linker.func_wrap("wp", "log", |_: Caller<'_, HostState>, _: i32, _: i32| {}).map_err(|e| e.to_string())?;
+        add_wasi_stubs(&mut linker).map_err(|e| e.to_string())?;
+        let instance = linker.instantiate(&mut store, &module).map_err(|e| format!("instantiate: {e}"))?;
+        let alloc = instance.get_typed_func::<i32, i32>(&mut store, "wp_alloc").map_err(|e| e.to_string())?;
+        let check = instance.get_typed_func::<(i32, i32), i64>(&mut store, "wp_check").map_err(|e| e.to_string())?;
+        let memory = instance.get_memory(&mut store, "memory").ok_or("no memory export")?;
+        let p = alloc.call(&mut store, source.len() as i32).map_err(|e| format!("wp_alloc: {e}"))?;
+        memory.write(&mut store, p as usize, source.as_bytes()).map_err(|e| e.to_string())?;
+        let packed = check.call(&mut store, (p, source.len() as i32)).map_err(|e| trap_message(&e))?;
+        let (rptr, rlen) = ((packed >> 32) as u32 as usize, (packed & 0xffff_ffff) as u32 as usize);
+        let mut out = vec![0u8; rlen];
+        memory.read(&store, rptr, &mut out).map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    };
+    match run() {
+        Ok(msg) if msg.is_empty() => None,
+        Ok(msg) => {
+            let text = msg.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+            // The stack names `<input>:LINE:COL`, counted in the Function wrapper (two lines
+            // before the body).
+            let line = msg.find("<input>:").and_then(|i| msg[i + 8..].split(':').next()?.trim().parse::<usize>().ok()).map(|l| l.saturating_sub(2)).unwrap_or(0);
+            let lines = source.lines().count();
+            if line > lines {
+                Some((lines, format!("SyntaxError at the end of the file ({text}): a block, bracket, string or comment isn't closed")))
+            } else {
+                Some((line, format!("SyntaxError: {text}")))
+            }
+        }
+        // The check itself couldn't run: say nothing rather than report a false error.
+        Err(_) => None,
+    }
+}
+
 /// A sandboxed plugin split into files (`require('./lib/orders.js')`): its own `.js` and `.json`
 /// files go into one script with a small CommonJS loader, so `require` of a relative path works
 /// as in Node. Done once when the plugin loads; calls cost the same. A plugin that requires
@@ -580,5 +637,52 @@ fn trap_message(e: &wasmtime::Error) -> String {
         Some(wasmtime::Trap::UnreachableCodeReached) => "stopped: the plugin crashed or ran out of memory (64 MB per call)".into(),
         Some(t) => format!("stopped: {t}"),
         None => format!("stopped: {}", e.root_cause().to_string().lines().next().unwrap_or("error")),
+    }
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::*;
+
+    /// A fresh copy (none warm yet): what the plugin registers after an awaited read at load is
+    /// in its first describe.
+    #[test]
+    fn first_describe_has_registrations_made_after_an_await() {
+        let app = crate::testsite::site("wasm-late-register");
+        let dir = std::env::temp_dir().join(format!("rp-late-register-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("plugin.js");
+        std::fs::write(
+            &entry,
+            "const wp = require('rustpress')();\n\
+             (async () => {\n\
+               for (const name of ['blogname', 'blogdescription', 'siteurl', 'home', 'admin_email']) await wp.getOption(name);\n\
+               wp.registerTaxonomy('pa_color', ['product']); wp.registerPostType('late_type', {});\n\
+               wp.addFilter('late_filter', (v) => v); wp.registerRestRoute('late/v1', '/x', { callback: () => 1 });\n\
+             })();\n\
+             wp.run();",
+        )
+        .unwrap();
+        let p = WasmPlugin::load_js(&engine(), &entry).unwrap();
+        let mut w = p.start(&app, "late-register").unwrap();
+        let out = WasmPlugin::invoke(&mut w, &app, "late-register", r#"{"kind":"describe","hook":"","args":[],"context":{}}"#).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["result"]["taxonomies"][0]["name"], "pa_color", "{out}");
+        assert_eq!(v["result"]["post_types"][0]["name"], "late_type", "{out}");
+        assert_eq!(v["result"]["filters"][0]["hook"], "late_filter", "{out}");
+        assert_eq!(v["result"]["routes"][0]["namespace"], "late/v1", "{out}");
+    }
+
+    #[test]
+    fn syntax_checked_without_running() {
+        assert_eq!(check_js_syntax("const wp = require('rustpress')();\nwp.run();\n"), None);
+        // Never run: an endless loop parses fine and returns at once.
+        assert_eq!(check_js_syntax("while (true) {}"), None);
+        // The closing brace sits inside a line comment: the block never ends.
+        let (line, e) = check_js_syntax("function f() {\n  // a comment }\n  return 1;\n").expect("unterminated block");
+        assert!(e.contains("end of the file") && line == 3, "{line} {e}");
+        let (line, e) = check_js_syntax("const ok = 1;\nconst a = ;\n").unwrap();
+        assert!(line == 2 && e.starts_with("SyntaxError"), "{line} {e}");
     }
 }

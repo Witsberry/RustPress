@@ -447,6 +447,7 @@ function register_post_type( $name, $args = array() ) {
 		'public'       => (bool) ( $args['public'] ?? false ),
 		'hierarchical' => (bool) ( $args['hierarchical'] ?? false ),
 		'show_ui'      => (bool) ( $args['show_ui'] ?? ( $args['public'] ?? false ) ),
+		'show_in_rest' => isset( $args['show_in_rest'] ) ? (bool) $args['show_in_rest'] : null,
 		'rest_base'    => $args['rest_base'] ?? $name,
 		'supports'     => $args['supports'] ?? array( 'title', 'editor' ),
 		'taxonomies'   => $args['taxonomies'] ?? array(),

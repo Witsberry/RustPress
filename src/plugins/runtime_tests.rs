@@ -244,6 +244,13 @@ wp.addFilter('zz_batch', bang);
 wp.addFilter('zz_meta', async () => [await wp.getPostMeta(1, 'zz_a'), await wp.getPostMeta(1, 'zz_b')].join(','));
 wp.addFilter('zz_i18n', () => wp.__('Hello') + '|' + wp.isRtl() + '|' + wp.locale());
 wp.addFilter('rp_post_data', (data, posts, where) => data.map((d, i) => ({ ...d, n: posts[i].id, where })), 10, 3);
+wp.registerPostType('zz_hidden', { show_ui: false, show_in_rest: true }); // a shop's variations
+wp.registerPostType('zz_norest', { show_in_rest: false });
+// Registered from a setting read at load (attribute taxonomies built from saved settings).
+(async () => {
+  const name = await wp.getOption('blogname');
+  if (name) { wp.registerTaxonomy('zz_late_tax', ['post']); wp.registerPostType('zz_late', {}); }
+})();
 wp.run();"#,
             ),
         ],
@@ -255,6 +262,24 @@ wp.run();"#,
     write(&plugins.join("zz-js"), &[("tsconfig.json", "{ // comments are fine here\n}")]);
     app.plugins.activate(&app, "zz-js").unwrap();
     check(&app, "zz-js");
+    {
+        let reg = app.registry.read();
+        let ty = |n: &str| reg.post_types.iter().find(|t| t.name == n).cloned();
+        let hidden = ty("zz_hidden").expect("a type hidden from the admin menu is registered");
+        assert!(!hidden.show_ui && hidden.in_rest(), "hidden from the menu, still in the REST API");
+        assert!(!ty("zz_norest").unwrap().in_rest(), "show_in_rest false keeps it out of the REST API");
+        assert!(ty("zz_late").is_some(), "a post type registered after an awaited read at load");
+        assert!(reg.taxonomies.iter().any(|t| t.name == "zz_late_tax"), "a taxonomy registered after an awaited read at load");
+    }
+    let rest = |path: &str| {
+        let r = crate::server::dispatch(&app, crate::http::Req::new("GET", path, Default::default(), Vec::new(), "198.51.100.7"));
+        (r.status, String::from_utf8_lossy(&r.body).to_string())
+    };
+    let (_, types) = rest("/wp-json/wp/v2/types");
+    assert!(types.contains("\"zz_hidden\"") && types.contains("\"zz_late\"") && !types.contains("\"zz_norest\""), "/wp/v2/types: {types}");
+    assert_eq!(rest("/wp-json/wp/v2/zz_hidden").0, 200, "a type hidden from the menu has its REST route");
+    assert_eq!(rest("/wp-json/wp/v2/zz_norest").0, 404, "show_in_rest false: no route");
+    assert_eq!(rest("/wp-json/wp/v2/types/zz_norest").0, 404);
     archive_data(&app);
     languages(&app);
     app.plugins.deactivate(&app, "zz-js");

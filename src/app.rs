@@ -38,6 +38,13 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DB_VERSION: i64 = 64486;
 pub const PRODUCT: &str = "RustPress";
 
+impl PostType {
+    /// Has REST routes and is listed in /wp/v2/types. Who may read or write is checked per route.
+    pub fn in_rest(&self) -> bool {
+        self.name == "attachment" || self.show_in_rest.unwrap_or(self.public || self.show_ui)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PostType {
     pub name: String,
@@ -50,6 +57,10 @@ pub struct PostType {
     pub hierarchical: bool,
     #[serde(default = "yes")]
     pub show_ui: bool,
+    /// In the REST API (/wp/v2/types and its own route); unset: when public or shown in the admin.
+    /// A type hidden from the admin menu (a shop's products, variations, coupons) can still have it.
+    #[serde(default)]
+    pub show_in_rest: Option<bool>,
     #[serde(default)]
     pub rest_base: String,
     #[serde(default = "default_supports")]
