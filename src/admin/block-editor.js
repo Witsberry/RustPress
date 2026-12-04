@@ -245,7 +245,18 @@
     const bFull = btn('Full screen', 'maximize-2', () => { mount.classList.toggle('is-full'); document.body.classList.toggle('rp-be-full'); fit(); });
     const bKeys = btn('Keyboard shortcuts', 'keyboard', () => showKeys());
     const counts = h('span', { class: 'rp-be-count' });
-    const bar = h('div', { class: 'rp-be-bar', role: 'toolbar', 'aria-label': 'Document tools' }, [bAdd, bUndo, bRedo, bList, h('span', { class: 'rp-be-sp' }), counts, bKeys, bFull, bCode]);
+    // Preview widths: the canvas narrows, so the theme's own breakpoints apply. Content is unchanged.
+    const DEVICES = [['', 'Desktop', 'monitor'], ['768px', 'Tablet', 'tablet'], ['390px', 'Mobile', 'smartphone']];
+    const bDevices = h('div', { class: 'rp-be-devices', role: 'group', 'aria-label': 'Preview width' }, DEVICES.map(([w, label, ic]) => btn(label + ' preview', ic, () => device(w), { 'aria-pressed': String(!w), 'data-w': w })));
+    function device(w) {
+      stage.style.width = w;
+      mount.classList.toggle('is-device', !!w);
+      bDevices.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.w === w)));
+      select(sel);
+      requestAnimationFrame(fit);
+      say((DEVICES.find((d) => d[0] === w) || DEVICES[0])[1] + ' preview');
+    }
+    const bar = h('div', { class: 'rp-be-bar', role: 'toolbar', 'aria-label': 'Document tools' }, [bAdd, bUndo, bRedo, bList, h('span', { class: 'rp-be-sp' }), counts, bDevices, bKeys, bFull, bCode]);
     const frame = h('iframe', { class: 'rp-be-canvas', title: 'Editor canvas', sandbox: 'allow-same-origin' });
     const stage = h('div', { class: 'rp-be-stage' }, [frame]);
     const appender = h('button', { type: 'button', class: 'rp-be-appender', html: icon('plus') + '<span>Add block</span>', onclick: (e) => openInserter(e.currentTarget, { parent: root, index: root.blocks.length }) });
@@ -1267,6 +1278,8 @@
         panelIn.append(field('Height (px)', hv));
       }
       if (n.name === 'core/columns') {
+        const stack = h('input', { type: 'checkbox', checked: n.attrs.isStackedOnMobile !== false, onchange: (e) => { flush(); setAttr(n, 'isStackedOnMobile', e.target.checked ? '' : false); onEl(n, (el) => el.classList.toggle('is-not-stacked-on-mobile', !e.target.checked)); } });
+        panelIn.append(h('label', { class: 'rp-be-check' }, [stack, ' Stack on mobile']));
         const c = h('input', { type: 'number', min: 1, max: 6, value: n.blocks.length, onchange: (e) => setColumns(n, Math.max(1, Math.min(6, +e.target.value || 1))) });
         panelIn.append(field('Columns', c));
       }

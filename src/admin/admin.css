@@ -560,7 +560,10 @@ body.rp-mm-lock{overflow:hidden}
 .rp-be-text{font-size:var(--rp-text-sm);padding:0 10px}
 .rp-be-body{display:flex;border:var(--rp-line);border-top:0;background:var(--rp-surface-2)}
 .rp-be-main{flex:1;min-width:0}
-.rp-be-stage{position:relative}
+.rp-be-stage{position:relative;margin:0 auto;max-width:100%;transition:width .2s}
+.rp-be.is-device .rp-be-main{padding:16px 0}.rp-be.is-device .rp-be-stage{box-shadow:0 0 0 1px var(--rp-border-strong),0 4px 16px rgba(0,0,0,.08)}
+.rp-be-devices{display:inline-flex;gap:2px;margin-inline-end:4px}
+@media (prefers-reduced-motion:reduce){.rp-be-stage{transition:none}}
 .rp-be-canvas{display:block;width:100%;border:0;background:var(--rp-surface);min-height:360px}
 .rp-be-tools{position:absolute;z-index:15;display:flex;background:var(--rp-surface);border:1px solid var(--rp-border-strong);border-radius:var(--rp-radius);box-shadow:0 2px 8px rgba(0,0,0,.12)}
 .rp-be-grp{display:flex;align-items:center;padding:2px;border-inline-end:1px solid var(--rp-border)}.rp-be-grp:last-child{border:0}
