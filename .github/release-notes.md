@@ -2,6 +2,8 @@
 
 ### Security
 
+**Plugin sandbox engine updated.** WebAssembly plugins run on wasmtime, updated from 51.0.0 to 51.0.1 for 13 security fixes. Among them: a plugin could crash the server or corrupt its memory through certain component and resource calls, a plugin's run-time limit (fuel) could be stretched far past what was set, and bulk memory copies lacked Spectre protection. Update if your site runs WebAssembly plugins from authors you don't fully trust.
+
 **Plugins can't reach protected settings by spelling them differently.** On MySQL, a plugin allowed to change settings could change protected ones (who may register, the default role, user roles, mail delivery) by writing the name in capitals or with a trailing space, because MySQL treats those as the same name. It could also read another plugin's private post data the same way. Names a plugin sends are now refused unless they are plain, and protected names are recognised in any spelling.
 
 **Static export publishes only what visitors may see.** `rp export` copied every upload and every installed theme into the export folder, so files attached to private or draft posts could end up on a public static host. It now copies only the files the exported pages use, and leaves out password-protected posts and uploaded SVG files (static hosts can't serve them sandboxed the way the live site does).
@@ -14,7 +16,7 @@
 
 **A new block editor.** Posts and pages open in a light, fast block editor that edits WordPress block content in place, styled by your theme. Content made in Gutenberg comes back exactly as it was: blocks you don't touch are saved byte for byte, and changed blocks are saved the way WordPress saves them, so you can move between the two. Nested layouts (groups, columns, covers, quotes, nested lists) are edited on the page instead of in code. The editing area uses your theme's real page around the content (its stylesheets, fonts, colours and the boxes the content sits in), so a post looks while you write the way it looks on the site; the *Theme styles* button switches to a plain page and back. Theme code never runs in the editor.
 
-**Two people on one post.** When someone else has a post open, the editor says who ("Sam is editing this now"), as WordPress does, using the same `_edit_lock` record. If they saved after you opened the post, your save still goes through, their version is kept in Revisions, and the editor tells you so you can check nothing of theirs is missing.
+**Two people on one post.** When someone else has a post open, the editor says who ("Sam is editing this now"), as WordPress does, using the same `_edit_lock` record. Only one of two people opening a post at the same moment gets it, and a post left open in a background tab keeps it, letting go after an hour without typing or clicking. If someone saved after you opened the post (even in the same second), your save still goes through, their version is kept in Revisions, and the editor tells you so you can check nothing of theirs is missing.
 
 <img src="https://raw.githubusercontent.com/Witsberry/RustPress/v0.1.23/docs/screenshots/block-editor.webp" width="800" alt="The block editor editing a post, styled by the site's theme">
 
@@ -32,7 +34,7 @@ AI agents keep writing block markup; their drafts open in the editor like any ot
 
 **Write while the agent works.** Messages sent while an agent is busy wait in a queue above the message box and go in order when it finishes. Each one can be sent now (the agent stops and takes it at once; Ctrl+Enter does the same), taken back to edit, or removed. A stopped run, or one that ends with a question for you, holds the queue until you send.
 
-**Static publishing.** Tools › Static publishing pushes the public site, as plain files, to a branch of a Git repository served by GitHub Pages, GitLab Pages, Codeberg Pages, Netlify or Cloudflare Pages. You keep writing in RustPress, even on your own computer; visitors get the static copy. Publish with a button, after every change (a minute later, once per burst), or with `rp publish`. Only changed files are sent, the access token is stored encrypted and never leaves the request header, and the screen lists what a static copy can't do on your site (comments, search, forms). Git doesn't need to be installed.
+**Static publishing.** Tools › Static publishing pushes the public site, as plain files, to a branch of a Git repository served by GitHub Pages, GitLab Pages, Codeberg Pages, Netlify or Cloudflare Pages. You keep writing in RustPress, even on your own computer; visitors get the static copy. Publish with a button, after every change (a minute later, once per burst), or with `rp publish`. Only changed files are sent, the access token is stored encrypted and never leaves the request header, and the screen lists what a static copy can't do on your site (comments, search, forms). Git doesn't need to be installed. HOSTING.md › Static publishing walks through making the repository and the access token, step by step, for GitHub Pages, Cloudflare Pages, Netlify, GitLab and Codeberg; on GitLab, RustPress adds the `.gitlab-ci.yml` GitLab Pages needs.
 
 <img src="https://raw.githubusercontent.com/Witsberry/RustPress/v0.1.23/docs/screenshots/static-publish.webp" width="800" alt="Tools › Static publishing">
 
@@ -49,6 +51,7 @@ AI agents keep writing block markup; their drafts open in the editor like any ot
 - **Faster plugin database calls.** Each `rp.db.*` call on a plugin's own table no longer re-reads the list of plugin tables: about 1 µs instead of 48 µs before the query runs.
 - **Ready-made agents can be added back.** AI › Agents lists the ready-made agents you removed, to add one at a time or all at once.
 - **Plugins keep working next to rootless containers.** On servers that also run rootless podman or docker (a database in a container, for example), plugin programs could fail to start with "Cannot fork": the plugin process limit now counts the containers the way the kernel does.
+- **Analytics skip the editor.** The block editor's theme canvas, Theme Options and signed-in previews are marked as previews for plugins (`is_preview()` in PHP, `context.query.is.preview`), so view counters and analytics plugins can leave them out.
 - **Dark mode everywhere.** Code boxes, badges and notes on the AI, Logs, Realtime and theme options screens no longer stay light in dark mode.
 
 - **Setup wizard on a moved site.** When the database you connect still names another address, the wizard says so and shows the two commands to point it at the one you are using, instead of sending you to sign in on the old site.

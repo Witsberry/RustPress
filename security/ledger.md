@@ -1,6 +1,7 @@
 # Findings ledger
 One line per fixed finding: date · boundary or class · what · fix commit · regression test. Newest first. Check these still hold when touching the area.
 
+- 2026-12 · 04/plugin sandbox · dependency: wasmtime 51.0.0 had 13 advisories (RUSTSEC-2026-0633 to -0648: host memory corruption and panics from guests, fuel amplification, no Spectre guards on bulk memory) · this commit · wasmtime 51.0.1 · `cargo audit` in CI
 - 2026-12 · 07/meta · the editor's Custom Fields box checked only `starts_with('_')`, so on MySQL `＿edit_lock`, `_thumbnail_id ` and other look-alike keys rewrote protected meta (MySQL compares them as the same name) · this commit · `fields::reserved_key` (plain names only) as in REST · test `editors_see_each_other_and_conflicting_saves_are_reported`
 - 2026-12 · disclosure · (unreleased) edit lock: the save-conflict notice named any user id given in the address (`conflict=N`), and a lock dated in the future stayed "fresh" forever · this commit · the note is kept on the saver's account and shown once; future-dated locks are nobody's · test `editors_see_each_other_and_conflicting_saves_are_reported`
 - 2026-12 · abuse · (unreleased) export: a post slug or redirect named `_headers`, `_redirects` or `x.md` became a folder where the export later writes that file, so every export and publish failed until it was removed · this commit · host file names reserved, a taken path is skipped instead of failing; Windows device names and trailing dots refused · test `export_is_public_only_and_hostable`
