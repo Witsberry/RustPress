@@ -1156,6 +1156,11 @@ pub fn plugins(s: &Screen) -> Resp {
                 esc_html(if error.is_empty() { "(none given)" } else { &error })
             ));
             }
+            let ignored = app.plugins.ignored(&p.slug);
+            if !ignored.is_empty() {
+                let items: String = ignored.iter().map(|w| format!("<li>{}</li>", esc_html(w))).collect();
+                err.push_str(&format!("<div class=\"notice notice-warning\" style=\"margin:6px 0 0\"><p>Parts of this plugin were ignored when it started; each line says how to fix the plugin:</p><ul style=\"margin:0 0 6px 18px;list-style:disc\">{items}</ul></div>"));
+            }
             if crate::plugins::process::runs_per_call(&p) {
                 err.push_str("<div class=\"notice notice-warning\" style=\"margin:6px 0 0\"><p>Starts a new program on every call (often 10–50 ms each, on every page it hooks into). Faster: the sandboxed JavaScript or WebAssembly runtime, a PHP or Python plugin (kept running) or an HTTP service. Or limit it to the pages that need it (Where it runs).</p></div>");
             }

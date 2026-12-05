@@ -452,6 +452,9 @@ pub struct PluginManager {
     engine: wasmtime::Engine,
     active: RwLock<HashMap<String, Arc<Loaded>>>,
     errors: RwLock<HashMap<String, String>>,
+    /// What the core ignored of each plugin's registrations at its last load, each with the fix
+    /// (Plugins screen, check_project). The author fixes the plugin; nothing to report.
+    ignored: RwLock<HashMap<String, Vec<String>>>,
     /// The plugins folder as last read (manifests are read from disk at most every 2 seconds).
     discovered: parking_lot::Mutex<Option<(std::time::Instant, Vec<PluginInfo>)>>,
 }
@@ -470,6 +473,7 @@ impl PluginManager {
             },
             active: RwLock::new(HashMap::new()),
             errors: RwLock::new(HashMap::new()),
+            ignored: RwLock::new(HashMap::new()),
             discovered: parking_lot::Mutex::new(None),
         }
     }
@@ -1073,6 +1077,11 @@ impl PluginManager {
         self.errors.read().get(slug).cloned()
     }
 
+    /// What was ignored of the plugin's registrations at its last load, with the fix for each.
+    pub fn ignored(&self, slug: &str) -> Vec<String> {
+        self.ignored.read().get(slug).cloned().unwrap_or_default()
+    }
+
     pub fn runtime_name(&self, slug: &str) -> Option<&'static str> {
         self.active.read().get(slug).map(|l| match l.runtime {
             Runtime::Wasm(_) => "wasm",
@@ -1192,7 +1201,19 @@ fn context(app: &App, l: &Loaded) -> Value {
     })
 }
 
+/// A registration the core won't take: logged, and kept for the Plugins screen and check_project
+/// with the fix, so the author (or an agent) fixes the plugin instead of reporting the core.
+fn ignore(app: &App, slug: &str, what: String) {
+    crate::logs::warning(&format!("plugin:{slug}"), &what);
+    let mut all = app.plugins.ignored.write();
+    let list = all.entry(slug.to_string()).or_default();
+    if list.len() < 50 && !list.contains(&what) {
+        list.push(what);
+    }
+}
+
 fn register(app: &App, slug: &str, d: Describe) {
+    app.plugins.ignored.write().remove(slug);
     // One handler per hook and priority: a call into the plugin runs all its callbacks registered
     // there at that priority (the call says which), so two filters on one hook run once each.
     // Filters and actions share hooks (as in WordPress): a filter and an action on one hook and
@@ -1211,7 +1232,7 @@ fn register(app: &App, slug: &str, d: Describe) {
     let perms = app.plugins.find(app, slug).map(|p| p.manifest.permissions).unwrap_or(Some(vec![]));
     for ((hook, priority), (args, kind)) in seen {
         if !permissions::hook_allowed(&perms, slug, &hook, &[]) {
-            crate::logs::warning(&format!("plugin:{slug}"), &format!("not called on “{hook}”: that hook needs a permission the plugin doesn't declare"));
+            ignore(app, slug, format!("not called on “{hook}”: {}", permissions::hook_refusal(&perms, slug, &hook)));
             continue;
         }
         app.hooks.add(&hook, priority, args, Callback::Plugin(slug.into()), slug, &format!("{slug}: {kind}"));
@@ -1226,7 +1247,7 @@ fn register(app: &App, slug: &str, d: Describe) {
     for b in d.block_types {
         if let Some(b) = crate::blocks::check_type(slug, b) {
             if reg.block_types.iter().any(|x| x.name == b.name && x.source != slug) {
-                crate::logs::warning(&format!("plugin:{slug}"), &format!("block “{}” is already offered by another plugin; ignored", b.name));
+                ignore(app, slug, format!("block “{}” is already offered by another plugin; ignored", b.name));
                 continue;
             }
             reg.blocks.insert(b.name.clone(), Callback::Plugin(slug.into()));
@@ -1244,7 +1265,7 @@ fn register(app: &App, slug: &str, d: Describe) {
     }
     for mut st in d.post_statuses {
         match post_status_refused(&reg, slug, &st) {
-            Some(why) => crate::logs::warning(&format!("plugin:{slug}"), &format!("post status “{}” ignored: {why}", st.name)),
+            Some(why) => ignore(app, slug, format!("post status “{}” ignored: {why}", st.name)),
             None => {
                 st.source = slug.into();
                 st.label = crate::util::strip_tags(&st.label).chars().take(60).collect();
@@ -1260,7 +1281,7 @@ fn register(app: &App, slug: &str, d: Describe) {
             && !t.file.starts_with('.')
             && !t.file.contains("..");
         if !ok {
-            crate::logs::warning(&format!("plugin:{slug}"), &format!("page template “{}” ignored: use a file name like landing.html inside templates/", t.file));
+            ignore(app, slug, format!("page template “{}” ignored: use a file name like landing.html inside templates/", t.file));
             continue;
         }
         t.source = slug.into();
@@ -1283,10 +1304,7 @@ fn register(app: &App, slug: &str, d: Describe) {
             b.fields.retain(|f| {
                 let ok = permissions::option_allowed(&perms, slug, &f.key, true);
                 if !ok {
-                    crate::logs::warning(
-                        &format!("plugin:{slug}"),
-                        &format!("settings page {}: option “{}” isn't the plugin's own (name it {}_…) and it lacks the options permission; field skipped", p.slug, f.key, slug.replace('-', "_")),
-                    );
+                    ignore(app, slug, format!("settings page “{}”: field “{}” skipped: {}", p.slug, f.key, permissions::option_refusal(&perms, slug, &f.key, true)));
                 }
                 ok
             });
@@ -1320,15 +1338,15 @@ fn register(app: &App, slug: &str, d: Describe) {
     for pg in d.pages {
         let path = format!("/{}", pg.path.trim().trim_start_matches('/'));
         if reserved_path(&path) || path.contains("..") || path.len() > 200 {
-            crate::logs::warning(&format!("plugin:{slug}"), &format!("public address “{path}” belongs to the core; ignored"));
+            ignore(app, slug, format!("public address “{path}” belongs to the core; ignored"));
             continue;
         }
         if catch_all_page(&path) {
-            crate::logs::warning(&format!("plugin:{slug}"), &format!("public address “{path}” would answer for the whole site; start it with a fixed folder or name (/{slug}/*); ignored"));
+            ignore(app, slug, format!("public address “{path}” would answer for the whole site; start it with a fixed folder or name (/{slug}/*); ignored"));
             continue;
         }
         if let Some(other) = reg.pages.iter().find(|p| p.path == path && p.source != slug) {
-            crate::logs::warning(&format!("plugin:{slug}"), &format!("public address “{path}” is already taken by {}; ignored", other.source));
+            ignore(app, slug, format!("public address “{path}” is already taken by {}; ignored", other.source));
             continue;
         }
         reg.pages.push(crate::app::PluginPage {
@@ -1340,7 +1358,7 @@ fn register(app: &App, slug: &str, d: Describe) {
     }
     for mut w in d.dashboard_widgets.into_iter().take(20) {
         if w.id.is_empty() || w.id.len() > 60 || !w.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-            crate::logs::warning(&format!("plugin:{slug}"), &format!("dashboard widget “{}” needs an id of letters, digits, - and _; ignored", w.id));
+            ignore(app, slug, format!("dashboard widget “{}” needs an id of letters, digits, - and _; ignored", w.id));
             continue;
         }
         w.source = slug.to_string();
@@ -1380,7 +1398,7 @@ fn register(app: &App, slug: &str, d: Describe) {
             reg.csrf_except_ajax.retain(|(x, _)| *x != a);
             reg.csrf_except_ajax.push((a, slug.to_string()));
         } else {
-            crate::logs::warning(&format!("plugin:{slug}"), &format!("csrf_except_ajax “{a}”: the plugin doesn't answer that action; ignored"));
+            ignore(app, slug, format!("csrf_except_ajax “{a}”: the plugin doesn't answer that action; ignored"));
         }
     }
     let assets = crate::assets::check(slug, d.assets);
@@ -1396,7 +1414,7 @@ fn register(app: &App, slug: &str, d: Describe) {
         if let Some(m) = crate::fields::check_meta(slug, m) {
             // First come keeps a key: another plugin registering it again doesn't take it over.
             if let Some(other) = reg.registered_meta.iter().find(|x| x.key == m.key && x.post_type == m.post_type && x.source != slug) {
-                crate::logs::warning(&format!("plugin:{slug}"), &format!("meta “{}” is already registered by {}; ignored", m.key, other.source));
+                ignore(app, slug, format!("meta “{}” is already registered by {}; ignored", m.key, other.source));
                 continue;
             }
             reg.registered_meta.retain(|x| !(x.key == m.key && x.post_type == m.post_type));
@@ -1407,7 +1425,7 @@ fn register(app: &App, slug: &str, d: Describe) {
         let ok_name = !t.name.is_empty() && t.name.len() <= 40 && t.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
         let name = format!("{}__{}", slug.replace('-', "_").to_ascii_lowercase(), t.name);
         if !ok_name || name.len() > 64 || name.starts_with("mcp__") || t.description.trim().is_empty() {
-            crate::logs::warning(&format!("plugin:{slug}"), &format!("AI tool “{}” needs a name (a-z, 0-9, _) and a description; ignored", t.name));
+            ignore(app, slug, format!("AI tool “{}” needs a name (a-z, 0-9, _) and a description; ignored", t.name));
             continue;
         }
         let schema = t.input_schema.filter(|s| s.is_object() && s.to_string().len() < 20_000).unwrap_or_else(|| json!({"type": "object", "properties": {}}));
@@ -1427,14 +1445,14 @@ fn register(app: &App, slug: &str, d: Describe) {
         // routes (approvals, settings, users) and see what the admin sends them.
         let first = ns.split('/').next().unwrap_or("").to_ascii_lowercase();
         if ns.is_empty() || ["wp", "rp", "wp-rs", "oembed", "wp-site-health", "wp-block-editor"].contains(&first.as_str()) {
-            crate::logs::warning(&format!("plugin:{slug}"), &format!("route namespace “{ns}” is reserved for the core; route ignored"));
+            ignore(app, slug, format!("route namespace “{ns}” is reserved for the core; route ignored"));
             continue;
         }
         // Another plugin's namespace: named after it, or already used by it.
         let known = permissions::known_slugs();
         let used: Vec<(String, String)> = reg.routes.iter().map(|r| (r.namespace.split('/').next().unwrap_or("").to_ascii_lowercase(), r.source.clone())).collect();
         if let Some(other) = permissions::namespace_taken(slug, &first, &known, &used) {
-            crate::logs::warning(&format!("plugin:{slug}"), &format!("route namespace “{ns}” belongs to {other}; route ignored"));
+            ignore(app, slug, format!("route namespace “{ns}” belongs to {other}; route ignored"));
             continue;
         }
         // A plugin's own name wins over a plugin that took it first.
@@ -2802,5 +2820,42 @@ mod page_tests {
         assert!(crate::media::upload(app, "x.pdf", b"%PDF-1.4", None, 0).is_ok());
         crate::app::set_ctx(crate::app::RequestCtx::default());
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod ignored_tests {
+    use serde_json::json;
+
+    /// What the core refuses of a plugin's registrations is kept with the fix (Plugins screen,
+    /// check_project), and cleared when the plugin registers again without it.
+    #[test]
+    fn refusals_are_kept_with_their_fix() {
+        let app = crate::testsite::site("plugin-ignored");
+        let d: super::Describe = serde_json::from_value(json!({
+            "admin_pages": [{"slug": "zzshop", "title": "Shop", "sections": [{"id": "general", "title": "General", "fields": [
+                {"key": "zzshop_color", "label": "Colour", "type": "text"},
+                {"key": "blogname", "label": "Name", "type": "text"},
+                {"key": "active_plugins", "label": "Plugins", "type": "text"}
+            ]}]}],
+            "filters": [{"hook": "option_blogname", "priority": 10, "accepted_args": 1}],
+            "pages": [{"path": "/*"}]
+        }))
+        .unwrap();
+        super::register(&app, "zzshop", d);
+        let got = app.plugins.ignored("zzshop");
+        let has = |needle: &str| got.iter().any(|w| w.contains(needle));
+        assert!(has("field “blogname” skipped") && has("name it zzshop_blogname, or add the options permission"), "{got:#?}");
+        assert!(has("field “active_plugins” skipped") && has("add the site permission"), "{got:#?}");
+        assert!(has("not called on “option_blogname”"), "{got:#?}");
+        assert!(has("public address “/*”"), "{got:#?}");
+        assert!(!has("zzshop_color"), "{got:#?}");
+        // Fixed and registered again: nothing left.
+        let d: super::Describe = serde_json::from_value(
+            json!({"admin_pages": [{"slug": "zzshop", "title": "Shop", "sections": [{"id": "general", "title": "General", "fields": [{"key": "zzshop_color", "label": "Colour", "type": "text"}]}]}]}),
+        )
+        .unwrap();
+        super::register(&app, "zzshop", d);
+        assert!(app.plugins.ignored("zzshop").is_empty());
     }
 }

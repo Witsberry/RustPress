@@ -151,6 +151,30 @@ pub fn hook_allowed(perms: &Option<Vec<String>>, slug: &str, hook: &str, extra: 
     }
 }
 
+/// Why `hook_allowed` refused a registration on `hook` (no extra arguments), as a fix.
+pub fn hook_refusal(perms: &Option<Vec<String>>, slug: &str, hook: &str) -> String {
+    let add = |p: &str| format!("it needs the {p} permission: add it to the plugin's permissions");
+    if admin_output_hook(hook) {
+        return add("admin");
+    }
+    if matches!(hook, "user_has_cap" | "retrieve_password_key" | "wp_mail") {
+        return add("full");
+    }
+    if privacy_hook(hook) {
+        return add("users and content:read");
+    }
+    if generic_option_hook(hook) {
+        return add("options");
+    }
+    if post_data_hook(hook) && !own_hook(slug, hook) {
+        return add("content:read");
+    }
+    match option_hook(hook) {
+        Some(name) => format!("it filters the setting “{name}”, and {}", option_refusal(perms, slug, name, true)),
+        None => "refused".into(),
+    }
+}
+
 /// Permissions `new` has that `old` didn't (empty: nothing gained). No list means full access.
 pub fn widened(old: &Option<Vec<String>>, new: &Option<Vec<String>>) -> Vec<String> {
     match (old, new) {
@@ -536,6 +560,37 @@ pub fn option_allowed(perms: &Option<Vec<String>>, slug: &str, name: &str, write
     has(perms, "options")
 }
 
+/// Why `option_allowed` refuses `name` to `slug`, as a fix the plugin's author can apply. One
+/// place, so the message always matches the rule.
+pub fn option_refusal(perms: &Option<Vec<String>>, slug: &str, name: &str, write: bool) -> String {
+    let lower = name.to_ascii_lowercase();
+    let own = format!("{}_", slug.to_ascii_lowercase().replace('-', "_"));
+    let rename = format!("name it {own}{}", lower.strip_prefix(&own).unwrap_or(&lower));
+    if !plain_name(name) || name.is_empty() {
+        return "use plain ASCII letters, digits, _ and -, with no space at either end".into();
+    }
+    if secret_option(&lower) {
+        return "it is one of RustPress's private settings, which no plugin can use".into();
+    }
+    if reserved_slug(slug) && !rp_plugin_slug(slug) {
+        return format!("the plugin's folder name “{slug}” is one RustPress or WordPress uses, so it owns no settings: rename the plugin folder");
+    }
+    if named_after(slug, name) && !own_option(slug, name) {
+        let owner = known_slugs().into_iter().filter(|o| o.len() > slug.len() && named_after(o, name)).max_by_key(|o| o.len()).unwrap_or_default();
+        return format!("it belongs to the plugin “{owner}” (the longer name wins): {rename}_… or another name only this plugin starts with");
+    }
+    if write && site_option(&lower) {
+        if own_option(slug, name) {
+            return "it controls the whole site (roles, active plugins, theme, addresses): add the site permission, or use another name".into();
+        }
+        return format!("it is RustPress's or the site's own setting: {rename}, or add the site permission if the plugin really must change it");
+    }
+    if !has(perms, "options") {
+        return format!("it isn't named after the plugin: {rename}, or add the options permission to change other plugins' settings");
+    }
+    "refused".into()
+}
+
 /// The permission a REST request needs, or None for routes any plugin may call (its own).
 pub fn rest_needs(_slug: &str, method: &str, path: &str) -> Option<&'static str> {
     let p = path.split('?').next().unwrap_or("").trim_start_matches("/rp-json").trim_start_matches("/wp-json").trim_start_matches('/');
@@ -802,5 +857,19 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "add to CORE_RP_WORDS: {missing:?}");
+    }
+
+    /// Each refusal names the fix that applies.
+    #[test]
+    fn refusals_name_their_fix() {
+        let none = Some(vec![]);
+        let why = |slug: &str, name: &str| option_refusal(&none, slug, name, true);
+        assert!(why("shop", "blogname").contains("name it shop_blogname, or add the options permission"));
+        assert!(why("shop", "active_plugins").contains("add the site permission"));
+        assert!(why("rp-media", "rp_media_x").contains("rename the plugin folder"));
+        assert!(why("shop", "rp_ai_key").contains("private"));
+        assert!(why("shop", "shop_color ").contains("plain ASCII"));
+        assert!(why("shop", "shop_user_roles").contains("controls the whole site"));
+        assert!(hook_refusal(&none, "shop", "option_blogname").contains("name it shop_blogname"));
     }
 }

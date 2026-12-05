@@ -813,7 +813,13 @@ pub fn check_project(app: &App, project: &str) -> Result<Report, String> {
     if !dir.is_dir() {
         return Err("No such project.".into());
     }
-    Ok(check_dir(&dir, workspace::project_kind(&dir)))
+    let mut report = check_dir(&dir, workspace::project_kind(&dir));
+    // Installed under the same name: what the core ignored of its registrations when it last
+    // started, each with the fix (a plugin bug to fix here, not a core issue to report).
+    for what in app.plugins.ignored(project) {
+        report.findings.push(Finding { severity: "error", file: "(installed plugin)".into(), line: 0, message: format!("ignored when it last started: {what}") });
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

@@ -10,6 +10,8 @@
 
 **Image links aren't switched to `/rp-content/` before a migration finishes.** While a WordPress site was being migrated, importing its content rewrote every image address to `/rp-content/uploads/…` even though the files still lived in `wp-content`. Addresses now follow the site's real content folder, so during a migration they keep pointing at `/wp-content/…` until the move actually happens. (Both forms have always been served, so images kept loading; the content itself is no longer changed early. Media moved to other storage is found under either address.)
 
+**Plugins say what was ignored and how to fix it.** When RustPress refuses part of a plugin (a settings field, a hook, a public address), the Plugins screen now lists it under the plugin with the fix, such as "name it shop_blogname, or add the options permission". The AI agents see the same list in their project check and fix the plugin themselves instead of filing a RustPress bug report.
+
 **Plugins named `rp-…` can keep their own settings.** A plugin such as `rp-shop` couldn't save settings named after it (`rp_shop_currency`): every `rp_` name was treated as RustPress's own. It now owns `rp_shop_…` settings and hooks like any plugin. Names RustPress itself uses stay off limits, so a plugin called `rp-media` still can't touch `rp_media_url_base`.
 
 ## What's new in 0.1.23
