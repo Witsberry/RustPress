@@ -4,6 +4,7 @@
 //!                                            (--read-only: browse the database without changing it)
 //!   rp install  --url URL --title TITLE --user NAME --password - --email EMAIL (password from stdin or RP_ADMIN_PASSWORD) [--no-sample] [--private]
 //!   rp export   OUT_DIR [--base URL]        static HTML copy of the public site (URL: where it will be hosted)
+//!   rp publish  [--dry-run]                 export and push to the Git repository set in Tools › Static publishing
 //!   rp plugin   list | activate SLUG | deactivate SLUG | export SLUG [FILE] | install FILE [--replace] [--activate]
 //!               build DIR|SLUG               compile a Rust plugin to plugin.wasm (needs Rust + the wasm32 target)
 //!               keygen OUT_FILE              make a publisher signing key (Ed25519, PKCS#8, owner-only file)
@@ -90,6 +91,7 @@ mod feed;
 mod fields;
 mod fingerprint;
 mod frontend;
+mod gitpush;
 mod graphics;
 mod headless;
 mod hooks;
@@ -115,6 +117,7 @@ mod posts;
 mod privacy;
 #[cfg(test)]
 mod proptests;
+mod publish;
 mod pwa;
 mod query;
 mod queue;
@@ -458,6 +461,20 @@ fn main() {
             match install::install(&app, &input) {
                 Ok(id) => println!("Installed. Administrator #{id} “{}”. Log in at {}/rp-login", input.admin_user, input.url.trim_end_matches('/')),
                 Err(e) => fail(&e),
+            }
+        }
+        "publish" => {
+            let dry = has(&args, "--dry-run");
+            match publish::publish(&app, dry) {
+                Ok(d) if dry => println!("Dry run: {} files, {} (nothing pushed).", d.files, util::size_format(d.bytes)),
+                Ok(d) => match d.commit {
+                    Some(c) => println!("Published {} files ({} sent), commit {}.", d.files, util::size_format(d.sent), &c[..7]),
+                    None => println!("Up to date: nothing changed since the last publish."),
+                },
+                Err(e) => fail(&e),
+            }
+            for c in publish::preflight(&app).into_iter().filter(|c| !c.blocking) {
+                println!("note: {}", c.text);
             }
         }
         "export" => {

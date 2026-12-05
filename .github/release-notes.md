@@ -28,6 +28,8 @@ AI agents keep writing block markup; their drafts open in the editor like any ot
 
 **Write while the agent works.** Messages sent while an agent is busy wait in a queue above the message box and go in order when it finishes. Each one can be sent now (the agent stops and takes it at once; Ctrl+Enter does the same), taken back to edit, or removed. A stopped run, or one that ends with a question for you, holds the queue until you send.
 
+**Static publishing.** Tools › Static publishing pushes the public site, as plain files, to a branch of a Git repository served by GitHub Pages, GitLab Pages, Codeberg Pages, Netlify or Cloudflare Pages: write in RustPress, visitors get a fast static copy with no server of yours in the way. Publish with a button, after every change (a minute later, once per burst), or with `rp publish`. Only changed files are sent, the access token is stored encrypted and never leaves the request header, and the screen lists what a static copy can't do on your site (comments, search, forms). RustPress talks to Git itself: nothing to install.
+
 **Blocks in theme templates.** Themes can place a block anywhere in a template, `{{ block("shop/card", title="Hi") }}`, and it renders exactly as it does in a post: core's dynamic blocks (archives, categories, latest posts, navigation, search) and plugin blocks. Attributes are checked against the block's declared types, so a misspelt or wrong value is a clear template error instead of a silent default. `{% call block(...) %}…{% endcall %}` passes inner HTML, and `has_block("shop/card")` lets a theme use an optional plugin's block only when it's there.
 
 ### Improved

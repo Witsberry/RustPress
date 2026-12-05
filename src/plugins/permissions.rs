@@ -288,7 +288,8 @@ const PUBLIC_OPTIONS: &[&str] = &[
 
 /// Shown on its own line when the owner approves a plugin that may read any option: what
 /// `secret_option` keeps from it, and what it doesn't (other plugins' keys).
-pub const OPTIONS_NOTE: &str = "Can read and change other plugins' settings, including any keys they store. RustPress's own keys (AI providers, mail, CDN, realtime) stay hidden from it.";
+pub const OPTIONS_NOTE: &str =
+    "Can read and change other plugins' settings, including any keys they store. RustPress's own keys (AI providers, mail, CDN, static publishing, realtime) stay hidden from it.";
 
 /// Options no plugin can touch, whatever it declares: AI providers and keys, and mail (a plugin
 /// could otherwise redirect password-reset mail).
@@ -299,6 +300,7 @@ pub fn secret_option(name: &str) -> bool {
         || name == "rp_mail_queue"
         || name == "rp_headless"
         || name == "rp_cdn"
+        || name.starts_with("rp_static_publish")
         || name == "rp_plugin_signers"
         || name == super::health::GUARDS_OPTION
         || name == super::sandbox::UNSANDBOXED_OPTION

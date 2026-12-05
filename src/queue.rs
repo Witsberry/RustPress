@@ -386,6 +386,7 @@ fn run_one(app: &App, job: &Job, me: &str) {
                 Err("The job crashed.".into())
             }),
             crate::mail::JOB_HOOK => crate::mail::run_job(app, &job.args),
+            crate::publish::JOB_HOOK => crate::publish::run_job(app),
             other => Err(format!("Unknown core job {other}.")),
         }
     } else if !app.plugins.is_active(&job.source) {
@@ -527,6 +528,27 @@ pub fn plugin_op(app: &App, slug: &str, op: &Value) -> Value {
         }
         "queue_cancel" => json!({"cancelled": cancel(app, slug, op["id"].as_i64().unwrap_or(0), op["unique"].as_str().unwrap_or(""))}),
         _ => json!({"error": "unknown queue operation"}),
+    }
+}
+
+/// Start a worker now so a queued core job (mail, a publish) runs at once (the resident workers
+/// and cron also run it).
+pub fn kick(app: &App) {
+    // A process that ends with the request (CGI): a worker thread would be cut off mid-send and
+    // the message sent again after the timeout. The detached tick after this response sends it.
+    if crate::cgi::is_cgi() {
+        crate::cgi::wake_soon(app);
+        return;
+    }
+    match crate::ai::app_ref() {
+        Some(a) => {
+            std::thread::spawn(move || {
+                work(&a);
+            });
+        }
+        None => {
+            work(app);
+        }
     }
 }
 

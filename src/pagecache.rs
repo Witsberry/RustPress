@@ -388,6 +388,7 @@ pub fn option_is_internal(name: &str) -> bool {
             "rp_browser_logs",
             "rp_page_cache",
             "rp_cdn",
+            "rp_static_publish",
         ]
         .iter()
         .any(|p| name.starts_with(p))

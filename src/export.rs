@@ -62,11 +62,13 @@ pub fn export(app: &App, out: &Path) -> Result<usize, String> {
     export_with(app, out, &Options::default()).map(|r| r.files.len())
 }
 
-/// The context is put back however the export ends.
-struct CtxGuard;
+/// The caller's context and cookies are put back however the export ends.
+struct CtxGuard(RequestCtx, HashMap<String, String>);
 impl Drop for CtxGuard {
     fn drop(&mut self) {
-        set_ctx(RequestCtx::default());
+        set_ctx(std::mem::take(&mut self.0));
+        let cookies = std::mem::take(&mut self.1);
+        crate::app::REQUEST_COOKIES.with(|c| *c.borrow_mut() = cookies);
     }
 }
 
@@ -86,7 +88,7 @@ pub fn export_with(app: &App, out: &Path, opts: &Options) -> Result<Report, Stri
         v.dedup();
         v
     };
-    let _ctx = CtxGuard;
+    let _ctx = CtxGuard(crate::app::ctx(), crate::app::REQUEST_COOKIES.with(|c| c.borrow().clone()));
     set_ctx(RequestCtx { user_id: 0, export: true, export_base: base.clone(), ..Default::default() });
     crate::app::REQUEST_COOKIES.with(|c| c.borrow_mut().clear());
     let mut w = Writer { app, out: out.to_path_buf(), base: base.clone(), live, files: BTreeSet::new(), assets: BTreeSet::new(), queue: Vec::new() };

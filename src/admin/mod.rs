@@ -16,6 +16,7 @@ pub mod migrate_screen;
 pub mod packages;
 pub mod plugin_scope;
 pub mod privacy_screen;
+pub mod publish_screen;
 pub mod realtime_screen;
 pub mod redirects_screen;
 pub(crate) mod screens;
@@ -247,6 +248,7 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
         "tools.php" | "site-health.php" => screens::tools(&s),
         "cron.php" => cron_screen::screen(&s),
         "redirects.php" => redirects_screen::screen(&s),
+        "static-publish.php" => publish_screen::screen(&s),
         "wp-migrate.php" => migrate_screen::screen(&s),
         "options-mail.php" => mail_screen::screen(&s),
         "options-headless.php" => headless_screen::screen(&s),
@@ -394,6 +396,7 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
                 ("Database".into(), s.url("database.php")),
                 ("Scheduled tasks".into(), s.url("cron.php")),
                 ("Redirects".into(), s.url("redirects.php")),
+                ("Static publishing".into(), s.url("static-publish.php")),
                 ("Import".into(), s.url("import.php")),
                 ("Migrate from WordPress".into(), s.url("wp-migrate.php")),
                 ("Export".into(), s.url("export-content.php")),

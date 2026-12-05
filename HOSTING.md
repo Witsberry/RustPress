@@ -413,9 +413,30 @@ with a database, uploads and plugins. What works well:
   server (`cf-cache-status: DYNAMIC`), so a visitor far from it waits for the round trip on every
   page. Set `trusted_proxies` to Cloudflare's ranges (or `private` behind a tunnel) so visitors'
   addresses are right.
+* **Static publishing** to Cloudflare Pages (see [Static publishing](#static-publishing)).
 * **Cloudflare R2** for media (S3-compatible media storage plugin).
 * **Headless**: RustPress keeps the admin and the API on a server; the public site is a front
   end on Cloudflare Pages/Workers (see [Headless](#headless-another-front-end)).
+
+### Static publishing
+
+Keep RustPress where you write (your computer, a small server) and serve visitors a static copy
+from GitHub Pages, GitLab Pages, Codeberg Pages, Netlify or Cloudflare Pages. **Tools › Static
+publishing**: the repository's https address, a branch (`gh-pages`), an access token that can
+write to it (GitHub: fine-grained, this repository only, Contents read and write), and the public
+address the copy is served at (`https://you.github.io/site` or your domain). **Publish now**, or
+let every change publish a minute later. `rp publish` does the same from the command line
+(`--dry-run` shows what would go out).
+
+* Each publish replaces the branch's files with the site as visitors see it: no drafts, private or
+  password-protected posts, and only the files the pages use. Only changed files are sent.
+* The host: GitHub Pages: Settings › Pages › Deploy from a branch › `gh-pages` / root. Netlify and
+  Cloudflare Pages: connect the repository, no build command, output folder `/`. Redirects go out
+  as `_redirects` (Netlify, Cloudflare) and as forwarding pages (GitHub).
+* Anything that needs the server doesn't work on the copy: comments, search, sign-in, forms,
+  carts, realtime. The screen lists what applies to your site.
+* Plain CGI: a big site may take longer than the host lets a request run; run `rp publish` from
+  cron or SSH there.
 
 ## 6. Shared hosting (CGI and FastCGI)
 
@@ -1157,7 +1178,8 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 | `rp cache status \| flush` | check the cache server; make every cached page stale |
 | `rp cleanup [--dry-run]` | clear stale working files, old backups and trash (runs daily by itself) |
 | `rp import FILE.xml [--allow-local-attachments]` / `rp export-content [FILE.xml]` | WordPress export files (attachments are downloaded into the Media Library; from public addresses only unless the flag is given, for an old site on this machine or network) |
-| `rp export DIR` | the public site as static HTML |
+| `rp export DIR [--base URL]` | the public site as static HTML |
+| `rp publish [--dry-run]` | export and push to the repository set in Tools › Static publishing |
 | `rp media regenerate` | rebuild image sizes |
 | `rp cron list \| run` | scheduled events and background job counts |
 | `rp bench [--json] [--requests N] [--concurrency N] [--root DIR] [--keep DIR] [--database URL]` | benchmark a throwaway site (or a site, read-only): requests per second, latency, memory (see Benchmarks in section 8) |

@@ -127,7 +127,7 @@ pub fn queue_mail(app: &App, m: Mail) {
         let _ = send_mail(app, m);
         return;
     }
-    kick(app);
+    crate::queue::kick(app);
 }
 
 /// The plain-text part of an HTML message: tags gone, entities decoded, at most one blank line.
@@ -148,26 +148,6 @@ fn html_to_text(html: &str) -> String {
         out.push('\n');
     }
     out.trim_end().to_string()
-}
-
-/// Start a worker now so queued mail goes out at once (the resident workers and cron also run it).
-fn kick(app: &App) {
-    // A process that ends with the request (CGI): a worker thread would be cut off mid-send and
-    // the message sent again after the timeout. The detached tick after this response sends it.
-    if crate::cgi::is_cgi() {
-        crate::cgi::wake_soon(app);
-        return;
-    }
-    match crate::ai::app_ref() {
-        Some(a) => {
-            std::thread::spawn(move || {
-                crate::queue::work(&a);
-            });
-        }
-        None => {
-            crate::queue::work(app);
-        }
-    }
 }
 
 /// The job: decrypt and send (an error makes the queue retry it with the backoff above).

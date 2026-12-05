@@ -951,6 +951,7 @@ fn legacy_redirect(req: &crate::http::Req) -> Option<String> {
 pub fn fire_purged(app: &App) {
     if crate::pagecache::PURGED.swap(false, std::sync::atomic::Ordering::Relaxed) {
         crate::cdn::purged(app);
+        crate::publish::changed(app);
         if app.hooks.has("rp_cache_purged") {
             let _ = crate::hooks::do_action(app, "rp_cache_purged", &[]);
         }

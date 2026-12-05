@@ -78,6 +78,13 @@ loopback, private, link-local (cloud metadata), CGNAT, benchmarking, reserved, m
 IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms of those, unique-local and link-local IPv6.
 Property test `private_addresses_refused`.
 
+Static publishing (Tools › Static publishing) sends a Git access token, so its repository
+address must be `https://` with a host name (no IP, `localhost`, user or token in the address),
+it goes through the same resolver, and redirects aren't followed (a 3xx can't hand the token to
+another host). The token is stored encrypted, travels only in the `Authorization` header, and is
+kept out of the log, error text and the working folder (`rp-content/static-publish/`, never
+served). Only what a signed-out visitor sees is published, and only the files those pages use.
+
 ### Updates
 
 The Ed25519 public key is built into the program (`src/update.rs`). The checksum list must pass
@@ -100,7 +107,7 @@ contains where the system allows.**
 
 Across runtimes: plugins never reach users, user meta, options or password hashes through SQL
 (`src/wpdb.rs` allows only listed statements on plugin tables, values bound as parameters);
-secret options (AI keys, mail, CDN) are refused even with full permissions; a plugin's own
+secret options (AI keys, mail, CDN, static publishing) are refused even with full permissions; a plugin's own
 options, post meta, hooks and cron events are those named after its slug (declaring a key with
 `register_meta` or a meta box doesn't make it its own), and a plugin whose slug extends an
 installed one's (`stripe-secret` beside `stripe`) can't be installed or turned on, except an
