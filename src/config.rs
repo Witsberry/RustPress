@@ -244,6 +244,12 @@ impl Config {
     pub fn content_path(&self) -> PathBuf {
         self.root.join(&self.content_dir)
     }
+    /// URL path for the content folder: `/rp-content` normally, `/wp-content` while a WordPress
+    /// site is being migrated (so links and content aren't rewritten before the files move).
+    /// Old `/wp-content/` links keep resolving either way (media.rs serves both prefixes).
+    pub fn content_url_path(&self) -> String {
+        format!("/{}", self.content_dir.trim_matches('/'))
+    }
     pub fn plugins_dir(&self) -> PathBuf {
         self.content_path().join("plugins")
     }

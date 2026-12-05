@@ -103,6 +103,10 @@ pub struct Taxonomy {
     pub hierarchical: bool,
     #[serde(default = "yes")]
     pub public: bool,
+    /// Shown in the admin (its own list screen and under each post type's menu). Unset: follows
+    /// `public`, as WordPress does. A taxonomy a plugin manages itself can be public but hidden.
+    #[serde(default)]
+    pub show_ui: Option<bool>,
     #[serde(default)]
     pub rest_base: String,
     #[serde(default)]
@@ -112,6 +116,13 @@ pub struct Taxonomy {
     pub rewrite: serde_json::Value,
     #[serde(default)]
     pub source: String,
+}
+
+impl Taxonomy {
+    /// Whether it appears in the admin. Defaults to `public` when unset, as in WordPress.
+    pub fn show_ui(&self) -> bool {
+        self.show_ui.unwrap_or(self.public)
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -629,7 +640,7 @@ impl App {
                 return format!("{}/{rest}", base.trim().trim_end_matches('/'));
             }
         }
-        self.site_url(&format!("{}/{}", crate::routes::CONTENT, path))
+        self.site_url(&format!("{}/{}", self.cfg.content_url_path(), path))
     }
 
     pub fn blogname(&self) -> String {

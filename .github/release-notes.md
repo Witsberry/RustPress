@@ -1,3 +1,11 @@
+## What's new in 0.1.24
+
+### Fixes
+
+**Hidden taxonomies stay out of the admin menu.** A taxonomy set not to show in the admin (`show_ui` off, as WordPress uses it) still appeared in the sidebar under its post type. It now follows the setting, and like WordPress a taxonomy with no setting follows whether it's public.
+
+**Image links aren't switched to `/rp-content/` before a migration finishes.** While a WordPress site was being migrated, importing its content rewrote every image address to `/rp-content/uploads/…` even though the files still lived in `wp-content`. Addresses now follow the site's real content folder, so during a migration they keep pointing at `/wp-content/…` until the move actually happens. (Both forms have always been served, so images kept loading; the content itself is no longer changed early.)
+
 ## What's new in 0.1.23
 
 ### Security

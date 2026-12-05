@@ -158,7 +158,7 @@ pub fn attachment_files(app: &App, id: i64) -> serde_json::Value {
 
 /// The uploads folder's address on this server (whatever `rp_media_url_base` says).
 pub fn local_uploads_url(app: &App) -> String {
-    app.site_url(&format!("{}/uploads/", crate::routes::CONTENT))
+    app.site_url(&format!("{}/uploads/", app.cfg.content_url_path()))
 }
 
 /// Links to this server's uploads in content, rewritten to `rp_media_url_base` once media lives
@@ -170,7 +170,7 @@ pub fn rewrite_media_urls(app: &App, html: &str) -> String {
     }
     let base = format!("{}/", base.trim().trim_end_matches('/'));
     let local = local_uploads_url(app);
-    let relative = format!("{}/uploads/", crate::routes::CONTENT);
+    let relative = format!("{}/uploads/", app.cfg.content_url_path());
     html.replace(&local, &base).replace(&format!("\"{relative}"), &format!("\"{base}")).replace(&format!("'{relative}"), &format!("'{base}"))
 }
 
