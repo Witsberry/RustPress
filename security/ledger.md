@@ -1,6 +1,7 @@
 # Findings ledger
 One line per fixed finding: date · boundary or class · what · fix commit · regression test. Newest first. Check these still hold when touching the area.
 
+- 2026-12 · abuse · (unreleased) export: a post slug or redirect named `_headers`, `_redirects` or `x.md` became a folder where the export later writes that file, so every export and publish failed until it was removed · this commit · host file names reserved, a taken path is skipped instead of failing; Windows device names and trailing dots refused · test `export_is_public_only_and_hostable`
 - 2026-12 · abuse · (unreleased) static publishing: a plugin writing on every page view (a view counter) marked the site changed while the export rendered, so "publish after every change" re-published forever · this commit · writes inside `pagecache::quietly` don't signal a change · test `settings_lock_and_secrecy`
 - 2026-12 · 03/files · (unreleased) export: a redirect source like `/C:/Users/x` was written outside the export folder on Windows (`Path::join` with a drive); a source on a written file (`/robots.txt`, `/feed/`) failed the export or replaced the feed · this commit · plain path segments only, inside the folder; redirects for served paths skipped · tests `public_address_is_checked`, `export_is_public_only_and_hostable`
 - 2026-12 · 05/xss · (unreleased) export: uploaded SVGs lost the live site's sandbox CSP on static hosts (scripts in the Pages origin) · this commit · uploaded SVGs left out, `_headers` carries the uploads CSP · test `export_is_public_only_and_hostable`

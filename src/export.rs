@@ -282,6 +282,15 @@ impl Writer<'_> {
         if rel.contains(['\0', '\\', ':']) || rel.split('/').any(|s| s == ".." || s == "." || s.starts_with('.') && !s.is_empty()) || rel.starts_with('/') {
             return None;
         }
+        // Names Windows can't hold: devices (CON, nul.txt) and trailing dots or spaces.
+        let device = |s: &str| {
+            let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+            matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+                || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit())
+        };
+        if rel.split('/').any(|s| s.ends_with(['.', ' ']) || device(s)) {
+            return None;
+        }
         let p = std::path::Path::new(&rel);
         if !p.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
             return None;
@@ -291,6 +300,12 @@ impl Writer<'_> {
 
     fn write(&mut self, rel: &str, data: &[u8]) -> Result<(), String> {
         let Some(dest) = self.target(rel) else { return Ok(()) };
+        // A path already taken the other way (a page folder `x.md/` where a file `x.md` goes,
+        // or a file where a folder goes): the first one written stays, the export goes on.
+        let taken = dest.is_dir() || dest.ancestors().skip(1).take_while(|a| a.starts_with(&self.out) && *a != self.out).any(|a| a.is_file());
+        if taken {
+            return Ok(());
+        }
         if let Some(dir) = dest.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
@@ -301,6 +316,9 @@ impl Writer<'_> {
     }
 
     fn page(&mut self, path: &str, body: &[u8]) -> Result<(), String> {
+        if reserved(path) {
+            return Ok(());
+        }
         let rel = format!("{}index.html", if path.ends_with('/') { path.to_string() } else { format!("{path}/") });
         self.text_file(rel.trim_start_matches('/'), body, path).map(|_| ())
     }
@@ -431,7 +449,8 @@ impl Writer<'_> {
                 // Cloudflare Pages): its paths are from that root, like _headers'.
                 lines.push_str(&format!("{src} {to} {code}\n"));
                 // Hosts without redirects (GitHub Pages): a page that sends the browser on.
-                if !rel.starts_with("rp-content/") && !rel.starts_with("wp-content/") {
+                let asset_like = bare.rsplit_once('.').is_some_and(|(_, e)| ASSET_TYPES.contains(&e.to_ascii_lowercase().as_str()));
+                if !rel.starts_with("rp-content/") && !rel.starts_with("wp-content/") && !reserved(src) && !asset_like {
                     let to = if to.starts_with('/') { format!("{}{to}", base_path(&self.base).unwrap_or("")) } else { to };
                     let a = crate::util::esc_attr(&to);
                     let html = format!("<!doctype html><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\"><link rel=\"canonical\" href=\"{a}\"><meta http-equiv=\"refresh\" content=\"0; url={a}\"><a href=\"{a}\">{a}</a>\n");
@@ -468,6 +487,12 @@ impl Writer<'_> {
         }
         Ok(())
     }
+}
+
+/// Top-level names the export writes for the host: a page or redirect there would take them.
+fn reserved(path: &str) -> bool {
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or("").to_ascii_lowercase();
+    matches!(first.as_str(), "_headers" | "_redirects" | "cname" | "404.html" | "robots.txt" | ".nojekyll") || (first.starts_with("sitemap") && first.ends_with(".xml"))
 }
 
 /// `l` without `prefix` when the prefix ends at a path boundary (`/blog` in `/blog/x`, not in
@@ -539,7 +564,8 @@ mod tests {
         crate::redirects::save(&app, 0, "/open-post/", "/elsewhere/", 301, "").unwrap();
         app.update_option("posts_per_page", "1");
         // Sources on files the export writes, or that aren't plain paths: never break the export.
-        for src in ["/robots.txt", "/feed/", "/sitemap.xml/x", "/C:/Users/Public/x", "/rp-content/uploads/2026/12/shown.png"] {
+        post(&app, "Headers", "_headers", "publish", "", "<p>slug clash</p>");
+        for src in ["/robots.txt", "/feed/", "/sitemap.xml/x", "/C:/Users/Public/x", "/rp-content/uploads/2026/12/shown.png", "/_redirects", "/open-post.md", "/CON/x"] {
             let _ = crate::redirects::save(&app, 0, src, "/open-post/", 301, "");
         }
         std::fs::write(up.join("2026/12/evil.svg"), b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>").unwrap();
@@ -555,6 +581,10 @@ mod tests {
         assert!(read(&out, "robots.txt").starts_with("User-agent") || !read(&out, "robots.txt").contains("refresh"));
         assert!(!read(&out, "feed/index.html").contains("http-equiv"));
         assert!(!out.join("C:").exists() && !std::path::Path::new("/C:").exists());
+        for f in ["_headers", "_redirects"] {
+            assert!(out.join(f).is_file(), "{f} must stay a file");
+        }
+        assert!(!out.join("CON").exists());
         let all = r.files.join("\n");
         // Visitors' content only.
         assert!(out.join("open-post/index.html").is_file(), "{all}");
@@ -634,7 +664,7 @@ mod tests {
             queue: vec![],
             skipped_svg: 0,
         };
-        for bad in ["C:/x", "/D:x", "%43:/x", "a/%2e%2e/b", "a\\b", ".git/config", "a/../../b", "%00"] {
+        for bad in ["C:/x", "/D:x", "%43:/x", "a/%2e%2e/b", "a\\b", ".git/config", "a/../../b", "%00", "CON/index.html", "nul.txt", "a./b", "a /b", "lpt1"] {
             assert!(w.target(bad).is_none(), "{bad}");
         }
         assert_eq!(w.target("/a/b/index.html").unwrap(), std::path::PathBuf::from("/tmp/x/a/b/index.html"));
