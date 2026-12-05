@@ -1013,6 +1013,35 @@ mod registry_tests {
         assert!(super::plugin_table(&app, "zz-reg", "items").is_none());
     }
 
+    /// Two sites in one process share the parsed cache but never each other's tables: the
+    /// physical name keeps each site's prefix, ownership follows each site's own record, and
+    /// cycling past the cache's slots changes nothing.
+    #[test]
+    fn registry_cache_keeps_sites_apart() {
+        let a = crate::testsite::site("dbtools-reg-a");
+        let b = crate::testsite::site("dbtools-reg-b");
+        let cols = json!({"title": "string"});
+        super::create_table(&a, "zz-a", "items", cols.as_object().unwrap(), &[]).unwrap();
+        // B records the same table as another plugin's, PHP-serialized like a moved site.
+        let mut reg = a.opt_json(super::REGISTRY);
+        reg["p_zz_a_items"]["slug"] = json!("zz-b");
+        b.update_option(super::REGISTRY, &crate::util::php_serialize(&reg));
+        for i in 0..6 {
+            reg["p_zz_a_items"]["columns"][format!("c{i}")] = json!("int");
+            b.update_option(super::REGISTRY, &crate::util::php_serialize(&reg));
+            assert!(super::plugin_table(&b, "zz-a", "items").is_none());
+            assert!(super::plugin_table(&b, "zz-b", "items").is_none());
+            assert_eq!(super::plugin_table(&a, "zz-a", "items").unwrap().1.len(), 1);
+        }
+        // The same record text on both sites: each still gets its own table (own prefix or database).
+        b.update_option(super::REGISTRY, &a.opt(super::REGISTRY));
+        let (ta, tb) = (super::plugin_table(&a, "zz-a", "items").unwrap().0, super::plugin_table(&b, "zz-a", "items").unwrap().0);
+        assert_eq!(ta, a.db.t("p_zz_a_items"));
+        assert_eq!(tb, b.db.t("p_zz_a_items"));
+        super::drop_table(&a, "zz-a", "items").unwrap();
+        assert!(super::plugin_table(&a, "zz-a", "items").is_none());
+    }
+
     /// Timing, run by hand: `cargo test --release registry_lookup_cost -- --ignored --nocapture`.
     #[test]
     #[ignore]
