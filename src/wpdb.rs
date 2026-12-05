@@ -175,10 +175,20 @@ fn resolve_table(app: &App, slug: &str, name: &str) -> Result<Owner, String> {
 
 /// A table already in the database that the plugin names in its manifest (`"tables"`, with the
 /// "tables" permission): its columns as the database has them. Never a core table, one another
-/// plugin created, or one of the private tables. Kept a minute (one lookup per table, not per
-/// statement). None: not named by the plugin.
+/// plugin created, or one of the private tables. None: not named by the plugin.
 fn adopted(app: &App, slug: &str, logical: &str) -> Option<Result<Owner, String>> {
-    type Kept = std::collections::HashMap<(String, String), (std::time::Instant, Option<(String, Vec<String>, Vec<String>)>)>;
+    Some(adopted_columns(app, slug, logical)?.map(|(full, cols)| {
+        let numeric = cols.iter().filter(|(_, t)| *t != "text").map(|(c, _)| c.clone()).collect();
+        Owner::Plugin(full, cols.into_iter().map(|(c, _)| c).collect(), numeric)
+    }))
+}
+
+/// An existing table the plugin names (see `adopted`): physical name and its columns in order,
+/// each typed int, float or text (`rp.db.*` works on it too). Kept a minute (one lookup per
+/// table, not per statement).
+pub fn adopted_columns(app: &App, slug: &str, logical: &str) -> Option<Result<(String, Vec<(String, &'static str)>), String>> {
+    type Found = Option<(String, Vec<(String, &'static str)>)>;
+    type Kept = std::collections::HashMap<(String, String), (std::time::Instant, Found)>;
     static KEPT: std::sync::LazyLock<parking_lot::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
     let info = app.plugins.find(app, slug)?;
     let named = info.manifest.tables.iter().any(|t| match t.strip_suffix('*') {
@@ -203,11 +213,12 @@ fn adopted(app: &App, slug: &str, logical: &str) -> Option<Result<Owner, String>
     if WP_CORE_TABLES.iter().any(|t| logical.ends_with(&format!("_{t}")) || logical.contains(&format!("_{t}_"))) {
         return Some(Err(format!("“{logical}” looks like another site's core table.")));
     }
+    let missing = || format!("There's no table “{logical}” in the database.");
     // Per database and prefix too: one process may serve several sites.
     let key = (format!("{}|{}|{slug}", app.db.description, app.db.t("")), logical.to_string());
     if let Some((at, v)) = KEPT.lock().get(&key) {
         if at.elapsed() < std::time::Duration::from_secs(60) {
-            return Some(v.clone().map(|(f, c, n)| Owner::Plugin(f, c, n)).ok_or_else(|| format!("There's no table “{logical}” in the database.")));
+            return Some(v.clone().ok_or_else(missing));
         }
     }
     let full = app.db.t(logical);
@@ -227,17 +238,29 @@ fn adopted(app: &App, slug: &str, logical: &str) -> Option<Result<Owner, String>
     if other_site {
         return Some(Err(format!("“{logical}” belongs to another site in this database.")));
     }
-    let found = (!rows.is_empty()).then(|| {
-        let cols: Vec<String> = rows.iter().map(|r| r.str(0)).collect();
-        let numeric = rows.iter().filter(|r| ["int", "dec", "num", "float", "double", "real", "bool"].iter().any(|k| r.str(1).to_ascii_lowercase().contains(k))).map(|r| r.str(0)).collect();
-        (full, cols, numeric)
+    let found: Found = (!rows.is_empty()).then(|| {
+        let cols = rows
+            .iter()
+            .map(|r| {
+                let ty = r.str(1).to_ascii_lowercase();
+                let kind = if ["int", "bool"].iter().any(|k| ty.contains(k)) {
+                    "int"
+                } else if ["dec", "num", "float", "double", "real"].iter().any(|k| ty.contains(k)) {
+                    "float"
+                } else {
+                    "text"
+                };
+                (r.str(0), kind)
+            })
+            .collect();
+        (full, cols)
     });
     let mut kept = KEPT.lock();
     if kept.len() > 1000 {
         kept.clear();
     }
     kept.insert(key, (std::time::Instant::now(), found.clone()));
-    Some(found.map(|(f, c, n)| Owner::Plugin(f, c, n)).ok_or_else(|| format!("There's no table “{logical}” in the database.")))
+    Some(found.ok_or_else(missing))
 }
 
 /// WordPress's core tables, multisite's included: never adoptable under any prefix.

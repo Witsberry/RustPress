@@ -601,8 +601,9 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
 
   Tables a moved site already has (WooCommerce's `wc_orders`, `wc_order_addresses`): list them in
   plugin.json `"tables": ["wc_orders", "wc_order_*"]` (PHP header `Tables:`; without the site prefix,
-  a trailing `*` matches the rest) and ask for the `tables` permission; `$wpdb` SQL then works on them
-  with their own columns. Never core tables (or their helper tables), private ones (users, options) or
+  a trailing `*` matches the rest) and ask for the `tables` permission; `$wpdb` SQL and the `db_*`
+  operations (`rp.db.select('wc_orders', {status: 'wc-processing'})`) then work on them with their own
+  columns (numbers as numbers, the rest as text; `id` is written like any column, never dropped). Never core tables (or their helper tables), private ones (users, options) or
   another plugin's; the owner sees the list when installing, and an update that adds one asks again.
 
   Money: keep amounts as whole cents in `int` columns (`float` rounds); format them when shown.

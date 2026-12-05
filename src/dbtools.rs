@@ -289,6 +289,24 @@ fn owned(app: &App, slug: &str, table: &str) -> Result<(String, Map<String, Valu
     }
 }
 
+/// A table the `db_*` operations work on: (physical name, every column with its type, the
+/// plugin's own). Own tables: `id` first, set by the database. Existing tables the plugin lists
+/// (manifest `"tables"` + "tables" permission, as for `$wpdb`): their columns as they are.
+fn table_for(app: &App, slug: &str, table: &str) -> Result<(String, Map<String, Value>, bool), String> {
+    match owned(app, slug, table) {
+        Ok((full, cols)) => {
+            let mut all = Map::new();
+            all.insert("id".into(), json!("int"));
+            all.extend(cols);
+            Ok((full, all, true))
+        }
+        Err(e) => match crate::wpdb::adopted_columns(app, slug, table) {
+            Some(found) => found.map(|(full, cols)| (full, cols.into_iter().map(|(c, t)| (c, json!(t))).collect(), false)),
+            None => Err(e),
+        },
+    }
+}
+
 /// A plugin's own table by its name: (physical name, (column, type) in order, without id).
 pub fn plugin_table(app: &App, slug: &str, table: &str) -> Option<(String, Vec<(String, String)>)> {
     owned(app, slug, table).ok().map(|(full, cols)| (full, cols.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("text").to_string())).collect()))
@@ -449,9 +467,6 @@ fn from_val(ty: &str, v: &Val) -> Value {
 }
 
 fn col_type<'a>(cols: &'a Map<String, Value>, c: &str) -> Result<&'a str, String> {
-    if c == "id" {
-        return Ok("int");
-    }
     cols.get(c).and_then(|t| t.as_str()).ok_or_else(|| format!("Unknown column “{c}”."))
 }
 
@@ -501,9 +516,10 @@ fn where_clause(app: &App, cols: &Map<String, Value>, w: &Value, params: &mut Ve
     Ok(if parts.is_empty() { String::new() } else { format!(" WHERE {}", parts.join(" AND ")) })
 }
 
-fn row_values(cols: &Map<String, Value>, row: &Value) -> Result<Vec<(String, Option<Val>)>, String> {
+/// `own`: the plugin's table, whose `id` the database sets.
+fn row_values(cols: &Map<String, Value>, row: &Value, own: bool) -> Result<Vec<(String, Option<Val>)>, String> {
     let obj = row.as_object().ok_or("The row must be an object of column: value.")?;
-    obj.iter().filter(|(c, _)| c.as_str() != "id").map(|(c, v)| Ok((c.clone(), to_val(col_type(cols, c)?, v).map_err(|e| format!("{c}: {e}"))?))).collect()
+    obj.iter().filter(|(c, _)| !own || c.as_str() != "id").map(|(c, v)| Ok((c.clone(), to_val(col_type(cols, c)?, v).map_err(|e| format!("{c}: {e}"))?))).collect()
 }
 
 /// The structured operations plugins call (host ops `db_*`).
@@ -596,7 +612,7 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
     if name == "db_drop_table" {
         return drop_table(app, slug, table).map(|_| json!({"ok": true}));
     }
-    let (full, cols) = owned(app, slug, table)?;
+    let (full, cols, own) = table_for(app, slug, table)?;
     let t = db.ident(&full);
     // Writes may change what visitors see, unless the plugin says they don't (counters, logs).
     let touched = || {
@@ -606,7 +622,7 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
     };
     match name {
         "db_insert" => {
-            let vals = row_values(&cols, &op["row"])?;
+            let vals = row_values(&cols, &op["row"], own)?;
             if vals.is_empty() {
                 return Err("Nothing to insert.".into());
             }
@@ -624,7 +640,11 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
                 .collect::<Vec<_>>()
                 .join(", ");
             let sql = format!("INSERT INTO {t} ({names}) VALUES ({ph})");
-            let id = if db.dialect == Dialect::Postgres {
+            // An existing table may have no `id` (its key is whatever it was): 0.
+            let id = if db.dialect == Dialect::Postgres && !cols.contains_key("id") {
+                db.execute(&sql, &params)?;
+                0
+            } else if db.dialect == Dialect::Postgres {
                 let _w = crate::reqcache::writing();
                 db.try_rows(&format!("{sql} RETURNING id"), &params)?.first().map(|r| r.i64(0)).unwrap_or(0)
             } else {
@@ -658,7 +678,7 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
                     }
                 }
             }
-            let vals = row_values(&cols, &Value::Object(plain))?;
+            let vals = row_values(&cols, &Value::Object(plain), own)?;
             if vals.is_empty() && adds.is_empty() {
                 return Err("Nothing to change.".into());
             }
@@ -719,12 +739,13 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
         "db_select" => {
             let mut params = Vec::new();
             let w = where_clause(app, &cols, &op["where"], &mut params)?;
-            let order_col = op["order_by"].as_str().unwrap_or("id");
+            let first = cols.keys().next().map(String::as_str).unwrap_or("id");
+            let order_col = op["order_by"].as_str().unwrap_or(if cols.contains_key("id") { "id" } else { first });
             col_type(&cols, order_col)?;
             let dir = if op["order"].as_str().is_some_and(|o| o.eq_ignore_ascii_case("desc")) { "DESC" } else { "ASC" };
             let limit = op["limit"].as_i64().unwrap_or(100).clamp(1, MAX_ROWS);
             let offset = op["offset"].as_i64().unwrap_or(0).max(0);
-            let names: Vec<String> = std::iter::once("id".to_string()).chain(cols.keys().cloned()).collect();
+            let names: Vec<String> = cols.keys().cloned().collect();
             let list = names.iter().map(|c| db.ident(c)).collect::<Vec<_>>().join(", ");
             let rows = db.try_rows(&format!("SELECT {list} FROM {t}{w} ORDER BY {} {dir} LIMIT {limit} OFFSET {offset}", db.ident(order_col)), &params)?;
             let out: Vec<Value> = rows
@@ -732,7 +753,7 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
                 .map(|r| {
                     let mut o = Map::new();
                     for (i, c) in names.iter().enumerate() {
-                        let ty = if c == "id" { "int" } else { cols[c].as_str().unwrap_or("text") };
+                        let ty = cols[c].as_str().unwrap_or("text");
                         o.insert(c.clone(), from_val(ty, r.0.get(i).unwrap_or(&Val::Null)));
                     }
                     Value::Object(o)

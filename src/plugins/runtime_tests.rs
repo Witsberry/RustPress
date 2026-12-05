@@ -518,6 +518,7 @@ fn adopted_tables(app: &App) {
         &[("plugin.json", &manifest(r#""tables""#, r#""wc_*", "posts", "posts_fts", "p_zz_tx_sales", "shop_*", "2_options""#)), ("plugin.js", "require('rustpress')().run();")],
     );
     write(&plugins.join("zz-wc-noperm"), &[("plugin.json", &manifest("", r#""wc_orders""#)), ("plugin.js", "require('rustpress')().run();")]);
+    app.plugins.rediscover();
     let sql = |slug: &str, q: &str| crate::wpdb::op(app, slug, &app.plugins.find(app, slug).and_then(|p| p.manifest.permissions), &json!({"op": "wpdb", "sql": q}));
     let rows = sql("zz-wc", &format!("SELECT id, status FROM {t} WHERE status = 'wc-processing'"));
     assert_eq!(rows["rows"], json!([["7", "wc-processing"]]), "{rows}");
@@ -527,6 +528,24 @@ fn adopted_tables(app: &App) {
     assert!(sql("zz-wc", &format!("SELECT * FROM {}", app.db.t("p_zz_tx_sales"))).get("error").is_some(), "another plugin's table");
     assert!(sql("zz-wc", &format!("DELETE FROM {}", app.db.t("posts"))).get("error").is_some(), "core tables keep their own rules");
     assert!(sql("zz-wc", &format!("SELECT * FROM {}", app.db.t("posts_fts"))).get("error").is_some());
+    // The same tables through rp.db.* (JS, Python, Rust plugins), under the same rules.
+    let db = |slug: &str, op: Value| crate::dbtools::plugin_op(app, slug, &op);
+    let rows = db("zz-wc", json!({"op": "db_select", "table": "wc_orders", "where": {"status": "wc-completed"}}));
+    assert_eq!(rows["rows"][0]["id"], json!(7), "{rows}");
+    assert_eq!(rows["rows"][0]["status"], json!("wc-completed"), "{rows}");
+    assert!(rows["rows"][0]["total_amount"].to_string().contains("19.5"), "{rows}");
+    assert_eq!(db("zz-wc", json!({"op": "db_count", "table": "wc_orders", "where": {"total_amount": {">": 10}}}))["value"], json!(1));
+    let made = db("zz-wc", json!({"op": "db_insert", "table": "wc_orders", "row": {"id": 8, "status": "wc-pending", "total_amount": 5}}));
+    assert!(made.get("error").is_none(), "{made}");
+    assert_eq!(db("zz-wc", json!({"op": "db_update", "table": "wc_orders", "where": {"id": 8}, "set": {"status": "wc-cancelled"}}))["updated"], json!(1));
+    assert_eq!(db("zz-wc", json!({"op": "db_delete", "table": "wc_orders", "where": {"id": 8}}))["deleted"], json!(1));
+    assert!(db("zz-wc", json!({"op": "db_select", "table": "wc_orders", "where": {"nope": 1}})).get("error").is_some(), "unknown column");
+    assert!(db("zz-wc", json!({"op": "db_drop_table", "table": "wc_orders"})).get("error").is_some(), "never dropped");
+    assert!(db("zz-wc-noperm", json!({"op": "db_select", "table": "wc_orders"}))["error"].as_str().is_some_and(|e| e.contains("tables")), "needs the permission");
+    assert!(db("zz-other", json!({"op": "db_select", "table": "wc_orders"})).get("error").is_some(), "only plugins that name it");
+    for name in ["posts", "posts_fts", "p_zz_tx_sales"] {
+        assert!(db("zz-wc", json!({"op": "db_select", "table": name})).get("error").is_some(), "{name}");
+    }
     // Another install sharing the database under a longer prefix (wp_shop_, multisite's wp_2_):
     // its core tables and its plugins' tables stay out of reach.
     for (name, cols) in [
@@ -540,6 +559,8 @@ fn adopted_tables(app: &App) {
     for name in ["shop_usermeta", "2_options", "shop_wc_orders"] {
         let full = app.db.t(name);
         assert!(sql("zz-wc", &format!("SELECT * FROM {full}")).get("error").is_some(), "{name} readable");
+        assert!(db("zz-wc", json!({"op": "db_select", "table": name})).get("error").is_some(), "{name} readable with db_select");
+        assert!(db("zz-wc", json!({"op": "db_delete", "table": name, "where": {"id": {">": 0}}})).get("error").is_some(), "{name} writable with db_delete");
         assert!(
             sql(
                 "zz-wc",
