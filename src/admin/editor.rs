@@ -140,7 +140,8 @@ pub fn list(s: &Screen) -> Resp {
             ));
         }
     }
-    let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)).cloned().collect();
+    // Hidden taxonomies (`show_ui` off) get no column either.
+    let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.show_ui() && (t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name))).cloned().collect();
     // Columns (manage_<type>_posts_columns): a plugin adds its own (price, stock) or drops the
     // author, comments, date or a taxonomy; the title stays. Its cells come from one batch call.
     // Keys as WordPress names them: `categories`, `tags`, `taxonomy-<name>`.

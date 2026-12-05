@@ -2,15 +2,19 @@
 
 ### Security
 
+**Plugins named after WordPress's post hooks get no extra access.** A plugin whose folder was called `save`, `publish`, `post` or `rest` counted as owning hooks like `save_post` and `rest_api_init`, so it saw whole posts without asking for permission. Hooks RustPress fires or guards now belong to no plugin.
+
 **Removing a plugin's data no longer removes users' roles.** "Remove plugin data" picked settings by name, so a plugin whose name matched the database table prefix (plugin `shop`, prefix `shop_`) took the site's roles and every user's role with it. Those are now always kept.
 
 ### Fixes
 
-**Hidden taxonomies stay out of the admin menu.** A taxonomy set not to show in the admin (`show_ui` off, as WordPress uses it) still appeared in the sidebar under its post type. It now follows the setting, in the menu and in the post editor's boxes, and like WordPress a taxonomy with no setting follows whether it's public. PHP plugins' `register_taxonomy()` now passes `show_ui` on.
+**Hidden taxonomies stay out of the admin menu.** A taxonomy set not to show in the admin (`show_ui` off, as WordPress uses it) still appeared in the sidebar under its post type. It now follows the setting: in the menu, the post list's columns and the post editor's boxes, and its own screen is closed as in WordPress, and like WordPress a taxonomy with no setting follows whether it's public. PHP plugins' `register_taxonomy()` now passes `show_ui` on.
 
 **Image links aren't switched to `/rp-content/` before a migration finishes.** While a WordPress site was being migrated, importing its content rewrote every image address to `/rp-content/uploads/…` even though the files still lived in `wp-content`. Addresses now follow the site's real content folder, so during a migration they keep pointing at `/wp-content/…` until the move actually happens. (Both forms have always been served, so images kept loading; the content itself is no longer changed early. Media moved to other storage is found under either address.)
 
 **Plugins say what was ignored and how to fix it.** When RustPress refuses part of a plugin (a settings field, a hook, a public address), the Plugins screen now lists it under the plugin with the fix, such as "name it shop_blogname, or add the options permission". The AI agents see the same list in their project check and fix the plugin themselves instead of filing a RustPress bug report.
+
+**Drop-in replacements for other plugins.** A plugin built to replace another one (say an Elementor-compatible page builder) can declare `"takes_over": ["elementor"]`. It then works with that plugin's settings, data and hooks without asking for access to every plugin's settings. You see what it takes over when you install it. It only runs while the original plugin is off, and removing it leaves the original's data in place.
 
 **Plugins named `rp-…` can keep their own settings.** A plugin such as `rp-shop` couldn't save settings named after it (`rp_shop_currency`): every `rp_` name was treated as RustPress's own. It now owns `rp_shop_…` settings and hooks like any plugin. Names RustPress itself uses stay off limits, so a plugin called `rp-media` still can't touch `rp_media_url_base`.
 

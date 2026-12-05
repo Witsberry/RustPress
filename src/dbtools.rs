@@ -865,7 +865,7 @@ const META_TABLES: &[(&str, &str)] = &[("posts", "{postmeta}"), ("users", "{user
 /// What a plugin stored: options named after it, its tables, metadata keys named after it
 /// (`_my_plugin_…` too) and its scheduled tasks.
 pub fn plugin_data(app: &App, slug: &str) -> PluginData {
-    use crate::plugins::permissions::{control_option, own_hook, own_option, secret_option};
+    use crate::plugins::permissions::{control_option, named_after, own_hook, own_option, secret_option};
     let mut d = PluginData::default();
     if slug.len() < 3 {
         return d; // too short to tell its data from anyone else's
@@ -878,7 +878,9 @@ pub fn plugin_data(app: &App, slug: &str) -> PluginData {
         .rows(&format!("SELECT option_name FROM {{options}} WHERE {like}"), &crate::db::params![pat, pat2])
         .iter()
         .map(|r| r.str(0))
-        .filter(|n| own_option(slug, n.trim_start_matches('_')))
+        // Named after the plugin itself: what it took over from another plugin (takes_over)
+        // stays, the site may switch back.
+        .filter(|n| own_option(slug, n.trim_start_matches('_')) && named_after(slug, n.trim_start_matches('_')))
         // Never the core's, whatever the plugin is called: with table prefix `shop_` the roles
         // are `shop_user_roles`, which plugin `shop` would otherwise take with it.
         .filter(|n| {
@@ -900,12 +902,12 @@ pub fn plugin_data(app: &App, slug: &str) -> PluginData {
             // with prefix `shop_`): kept, as are roles and sessions whatever they're called.
             let l = r.str(0).to_ascii_lowercase();
             let core = l.starts_with(&app.db.prefix.to_ascii_lowercase()) || ["capabilities", "user_level", "session_tokens", "user-settings"].iter().any(|k| l.contains(k));
-            if !core && own_option(slug, r.str(0).trim_start_matches('_')) {
+            if !core && own_option(slug, r.str(0).trim_start_matches('_')) && named_after(slug, r.str(0).trim_start_matches('_')) {
                 d.meta.push((kind, r.str(0), r.i64(1)));
             }
         }
     }
-    d.cron = crate::cron::list(app).iter().filter(|e| own_hook(slug, &e.hook)).count();
+    d.cron = crate::cron::list(app).iter().filter(|e| own_hook(slug, &e.hook) && named_after(slug, &e.hook)).count();
     d.files = crate::plugins::files::dir(app, slug).map(|p| crate::plugins::files::size_of(&p)).unwrap_or(0);
     d
 }
@@ -930,7 +932,7 @@ pub fn remove_plugin_data(app: &App, slug: &str) -> PluginData {
         let table = META_TABLES.iter().find(|(k, _)| k == kind).map(|(_, t)| *t).unwrap_or("{postmeta}");
         let _ = app.db.execute(&format!("DELETE FROM {table} WHERE meta_key=?1"), &crate::db::params![key.clone()]);
     }
-    for e in crate::cron::list(app).into_iter().filter(|e| crate::plugins::permissions::own_hook(slug, &e.hook)) {
+    for e in crate::cron::list(app).into_iter().filter(|e| crate::plugins::permissions::own_hook(slug, &e.hook) && crate::plugins::permissions::named_after(slug, &e.hook)) {
         crate::cron::unschedule(app, e.timestamp, &e.hook, &e.args);
     }
     if let Some(dir) = crate::plugins::files::dir(app, slug) {

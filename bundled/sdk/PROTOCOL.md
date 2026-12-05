@@ -442,6 +442,11 @@ Post types take WordPress's `show_ui` (in the admin menu; default true) and `sho
 routes and `/wp/v2/types`; unset: when `public` or `show_ui`). A type kept out of the menu, such as
 a shop's variations or coupons, can still have REST routes with `"show_ui": false, "show_in_rest": true`.
 Who may read or change its posts is checked per request either way.
+A drop-in for another plugin lists it in `"takes_over": ["elementor"]` (PHP header `Takes Over:`):
+it then owns that plugin's settings, metadata, hooks (`elementor_…`, `_elementor_…`,
+`elementor/…`) and REST namespace as if named after it, with no `options` permission. Only while
+that plugin is inactive, one plugin per name, never a name RustPress or WordPress uses. The owner
+sees it at install; "Remove plugin data" keeps the taken-over data.
 Taxonomies take `show_ui` too (its menu entry and the editor's box; unset: follows `public`).
 
 Post statuses: `"post_statuses": [{"name": "wc-processing", "label": "Processing", "post_types": ["shop_order"],

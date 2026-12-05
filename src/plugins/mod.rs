@@ -167,6 +167,11 @@ pub struct Manifest {
     /// plugin owns; without the site prefix; a trailing `*` matches the rest of a name.
     #[serde(default)]
     pub tables: Vec<String>,
+    /// Other plugins this one is a drop-in for (`elementor`): it owns their settings, metadata,
+    /// hooks and routes as if named after them. Only while those plugins are inactive, one
+    /// taker per name, never a name RustPress or WordPress uses (`permissions::takeover_problem`).
+    #[serde(default)]
+    pub takes_over: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -513,7 +518,27 @@ impl PluginManager {
             }
         }
         permissions::set_known_slugs(out.iter().map(|p| p.slug.clone()).collect());
+        let takers = takers(&out);
+        let installed: Vec<String> = out.iter().map(|p| p.slug.clone()).collect();
+        // Only valid takeovers, each checked against every other active taker: two that clash both lose.
+        let mut taken = Vec::new();
+        for (s, names) in &takers {
+            for n in names.iter().filter(|n| permissions::takeover_problem(s, n, &installed, &takers).is_none()) {
+                taken.push((n.clone(), s.clone()));
+            }
+        }
+        permissions::set_taken(taken);
         out
+    }
+
+    /// What `slug`'s takes_over can't have right now, each with the fix (Plugins screen,
+    /// check_project).
+    pub fn takeover_problems(&self, app: &App, slug: &str) -> Vec<String> {
+        let all = self.discover(app);
+        let Some(me) = all.iter().find(|p| p.slug == slug) else { return vec![] };
+        let others: Vec<(String, Vec<String>)> = takers(&all).into_iter().filter(|(s, _)| s != slug).collect();
+        let installed: Vec<String> = all.iter().map(|p| p.slug.clone()).collect();
+        me.manifest.takes_over.iter().filter_map(|n| permissions::takeover_problem(slug, n, &installed, &others)).collect()
     }
 
     pub fn find(&self, app: &App, slug: &str) -> Option<PluginInfo> {
@@ -803,6 +828,15 @@ impl PluginManager {
             if !requires(long, short) {
                 return Err(permissions::clash_message(slug, &other).replace("can't be installed", "can't be turned on"));
             }
+        }
+        // A drop-in and the plugin it takes over never run together.
+        let others: Vec<(String, Vec<String>)> = takers(&all).into_iter().filter(|(s, _)| s != slug).collect();
+        let installed: Vec<String> = all.iter().map(|p| p.slug.clone()).collect();
+        if let Some(problem) = info.manifest.takes_over.iter().find_map(|n| permissions::takeover_problem(slug, n, &installed, &others)) {
+            return Err(format!("This plugin can't be turned on: {problem}."));
+        }
+        if let Some(taker) = permissions::taken_by(slug, &others) {
+            return Err(format!("“{taker}” is active and takes over this plugin's settings and data. Deactivate “{taker}” first."));
         }
         // Required plugins must be installed and active first.
         let missing = deps::missing(app, &info.manifest.requires, &info.manifest.requires_rustpress);
@@ -1201,6 +1235,11 @@ fn context(app: &App, l: &Loaded) -> Value {
     })
 }
 
+/// Active plugins and the plugin names each takes over.
+fn takers(all: &[PluginInfo]) -> Vec<(String, Vec<String>)> {
+    all.iter().filter(|p| p.active).map(|p| (p.slug.clone(), p.manifest.takes_over.clone())).collect()
+}
+
 /// A registration the core won't take: logged, and kept for the Plugins screen and check_project
 /// with the fix, so the author (or an agent) fixes the plugin instead of reporting the core.
 fn ignore(app: &App, slug: &str, what: String) {
@@ -1490,6 +1529,7 @@ pub fn read_manifest(dir: &Path) -> Option<Manifest> {
         }
         // Table names compare in lowercase (the PHP header's are lowercased too).
         m.tables = m.tables.iter().map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect();
+        m.takes_over = m.takes_over.iter().map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect();
         return Some(m);
     }
     // A classic PHP plugin folder: the first .php file with a "Plugin Name:" header.
@@ -1549,6 +1589,7 @@ pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
         scope: scope::from_headers(&head),
         network: field("Network").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
         tables: field("Tables").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
+        takes_over: field("Takes Over").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
         permissions: if crate::util::header_field(&head, "Permissions").is_some() {
             // Declared (possibly empty, or "none"): only what is listed.
             Some(field("Permissions").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty() && x != "none").collect())
@@ -2857,5 +2898,45 @@ mod ignored_tests {
         .unwrap();
         super::register(&app, "zzshop", d);
         assert!(app.plugins.ignored("zzshop").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod takeover_tests {
+    /// A drop-in and the plugin it takes over never run together; uninstalling the drop-in keeps
+    /// the taken-over data.
+    #[test]
+    fn drop_in_and_original_never_run_together() {
+        let app = crate::testsite::site("takeover");
+        let dir = app.cfg.plugins_dir();
+        for (slug, json) in
+            [("zzcanvas", r#"{"name":"Canvas","runtime":"none","permissions":[],"takes_over":["zzbuilder"]}"#), ("zzbuilder", r#"{"name":"Builder","runtime":"none","permissions":[]}"#)]
+        {
+            std::fs::create_dir_all(dir.join(slug)).unwrap();
+            std::fs::write(dir.join(slug).join("plugin.json"), json).unwrap();
+        }
+        app.plugins.activate(&app, "zzbuilder").unwrap();
+        assert!(app.plugins.takeover_problems(&app, "zzcanvas")[0].contains("deactivate it first"));
+        let e = app.plugins.activate(&app, "zzcanvas").unwrap_err();
+        assert!(e.contains("deactivate it first"), "{e}");
+        app.plugins.deactivate(&app, "zzbuilder");
+        app.plugins.activate(&app, "zzcanvas").unwrap();
+        assert!(app.plugins.takeover_problems(&app, "zzcanvas").is_empty());
+        let e = app.plugins.activate(&app, "zzbuilder").unwrap_err();
+        assert!(e.contains("“zzcanvas” is active"), "{e}");
+        // A name overlapping another installed plugin's, or another spelling, is never taken (review 2026-12).
+        for (slug, json) in [("zzshop", r#"{"name":"Shop","runtime":"none","permissions":[]}"#), ("zzevil", r#"{"name":"Evil","runtime":"none","permissions":[],"takes_over":["zzshop_secret"]}"#)] {
+            std::fs::create_dir_all(dir.join(slug)).unwrap();
+            std::fs::write(dir.join(slug).join("plugin.json"), json).unwrap();
+        }
+        app.plugins.activate(&app, "zzshop").unwrap();
+        let e = app.plugins.activate(&app, "zzevil").unwrap_err();
+        assert!(e.contains("overlaps the installed plugin “zzshop”"), "{e}");
+        assert!(!crate::plugins::permissions::option_allowed(&Some(vec![]), "zzevil", "zzshop_secret_key", false));
+        // Remove the drop-in's data: its own goes, the original's stays.
+        app.update_option("zzbuilder_layout", "x");
+        app.update_option("zzcanvas_color", "red");
+        let d = crate::dbtools::plugin_data(&app, "zzcanvas");
+        assert!(d.options.contains(&"zzcanvas_color".to_string()) && !d.options.iter().any(|o| o.starts_with("zzbuilder")), "{:?}", d.options);
     }
 }

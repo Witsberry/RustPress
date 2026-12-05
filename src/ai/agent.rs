@@ -922,7 +922,7 @@ The owner decides these. One ask_owner with the options, your recommendation mar
         if agent.instructions.trim().is_empty() { "Help the owner with their site." } else { agent.instructions.trim() }
     ));
     if builds {
-        p.push_str("1. Understand: site_overview. Something broken: read_logs first; a cause in RustPress itself: report_core_issue.\n\
+        p.push_str("1. Understand: site_overview. Something broken: read_logs first; a refusal naming its fix (`ignored`, `skipped`, `needs the … permission`): fix the plugin; a cause in RustPress itself: report_core_issue.\n\
 2. Shape: pass the gates. A new feature: ask the product owner teammate first (if one exists and didn't ask you).\n\
 3. Plan: rustpress_docs (themes; plugins, then the sdk-* topic of the language) and the skills the quality bar names; db_schema before designing storage. Anything at an address (page, feed, API route): list_endpoints, take a free one; a taken one needs ask_owner.\n\
 4. Build in your workspace: small files, one concern each. Existing code: list_files → search_files → read_file from_line → edit_file. Keep the project's AGENTS.md current (terse, for agents; rustpress_docs docs). Comment only where an agent would misread the code (why, invariant, gotcha), one short line.\n\

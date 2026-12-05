@@ -201,6 +201,7 @@ pub fn widened_manifest(old: &super::Manifest, new: &super::Manifest) -> Vec<Str
         }
     }
     more.extend(new.tables.iter().filter(|t| !old.tables.contains(t)).map(|t| format!("tables: {t}")));
+    more.extend(new.takes_over.iter().filter(|t| !old.takes_over.contains(t)).map(|t| format!("takes over: {t}")));
     if sandboxed_runtime(&old.runtime) && !sandboxed_runtime(&new.runtime) {
         more.push(format!("runtime: {}", if new.runtime.is_empty() { "stdio" } else { &new.runtime }));
     }
@@ -368,9 +369,64 @@ pub fn set_known_slugs(slugs: Vec<String>) {
     }
 }
 
-fn named_after(slug: &str, name: &str) -> bool {
+/// `name` is `slug` or starts with it and `_`, `-` or `/` (WordPress plugins' hooks:
+/// `elementor/frontend/init`).
+pub fn named_after(slug: &str, name: &str) -> bool {
     let a = slug.replace('-', "_");
-    [slug, a.as_str()].iter().any(|s| name == *s || name.starts_with(&format!("{s}_")) || name.starts_with(&format!("{s}-")))
+    [slug, a.as_str()].iter().any(|s| name == *s || [format!("{s}_"), format!("{s}-"), format!("{s}/")].iter().any(|p| name.starts_with(p.as_str())))
+}
+
+/// Names active plugins took over (`takes_over` in plugin.json, a drop-in for another plugin):
+/// (name, slug of the plugin that took it). Valid ones only (`takeover_problem`).
+static TAKEN: std::sync::RwLock<Vec<(String, String)>> = std::sync::RwLock::new(Vec::new());
+
+pub fn set_taken(taken: Vec<(String, String)>) {
+    if let Ok(mut t) = TAKEN.write() {
+        *t = taken;
+    }
+}
+
+/// Why `slug` can't take over the plugin name `name`, given every installed plugin's slug and the
+/// active plugins with what each takes over. None: it may. Names compare as `named_after` does
+/// (lowercase, `-` as `_`), and a name that extends an installed plugin's or another taker's, or is
+/// extended by it (`shop_secret` beside `shop`), is refused like `slug_clash`: it would win their
+/// names (the longer name owns them).
+pub fn takeover_problem(slug: &str, name: &str, installed: &[String], active: &[(String, Vec<String>)]) -> Option<String> {
+    let u = |s: &str| s.to_ascii_lowercase().replace('-', "_");
+    let overlap = |a: &str, b: &str| a.starts_with(&format!("{b}_")) || b.starts_with(&format!("{a}_"));
+    let n = u(name);
+    if n.len() < 3 || n.len() > 60 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Some(format!("takes_over “{name}”: give the other plugin's folder name (letters, digits, - and _, at least 3)"));
+    }
+    let me = u(slug);
+    if n == me || overlap(&n, &me) {
+        return Some(format!("takes_over “{name}” is, or overlaps, the plugin's own name: remove it"));
+    }
+    if reserved_slug(&n) && !rp_plugin_slug(&n) {
+        return Some(format!("takes_over “{name}”: a name RustPress or WordPress uses can't be taken over"));
+    }
+    if active.iter().any(|(s, _)| u(s) == n) {
+        return Some(format!("takes_over “{name}”: that plugin is active; deactivate it first"));
+    }
+    if let Some(o) = installed.iter().find(|o| u(o) != me && overlap(&n, &u(o))) {
+        return Some(format!("takes_over “{name}” overlaps the installed plugin “{o}” and would take its settings: give the exact folder name of the plugin it replaces"));
+    }
+    if let Some((other, _)) = active.iter().find(|(s, t)| u(s) != me && t.iter().any(|x| u(x) == n || overlap(&u(x), &n))) {
+        return Some(format!("takes_over “{name}”: the plugin “{other}” already takes it (or an overlapping name) over; only one plugin can"));
+    }
+    None
+}
+
+/// The active drop-in that takes over `slug` (or a name overlapping it), if any: `slug` can't run
+/// beside it.
+pub fn taken_by<'a>(slug: &str, active: &'a [(String, Vec<String>)]) -> Option<&'a str> {
+    let u = |s: &str| s.to_ascii_lowercase().replace('-', "_");
+    let me = u(slug);
+    let hits = |x: &String| {
+        let x = u(x);
+        x == me || x.starts_with(&format!("{me}_")) || me.starts_with(&format!("{x}_"))
+    };
+    active.iter().find(|(s, t)| u(s) != me && t.iter().any(hits)).map(|(s, _)| s.as_str())
 }
 
 /// Another plugin whose slug extends this one or is extended by it (`stripe` and
@@ -523,11 +579,29 @@ fn rp_plugin_slug(slug: &str) -> bool {
 }
 
 pub fn own_option(slug: &str, name: &str) -> bool {
-    if (reserved_slug(slug) && !rp_plugin_slug(slug)) || !named_after(slug, name) {
+    let known = KNOWN_SLUGS.read().map(|k| k.clone()).unwrap_or_default();
+    let taken = TAKEN.read().map(|t| t.clone()).unwrap_or_default();
+    own_option_in(slug, name, &known, &taken)
+}
+
+/// `own_option` against given installed slugs and takeovers: named after the plugin, or after a
+/// plugin it took over; a longer installed or taken-over name that fits wins.
+fn own_option_in(slug: &str, name: &str, known: &[String], taken: &[(String, String)]) -> bool {
+    // Hooks the core fires or guards (`rest_api_init`, `user_has_cap`, `update_option_x`) are
+    // nobody's, whatever a plugin is called or takes over: owning one would skip its permission.
+    if crate::hooks::core_fired(name) || (sensitive_hook(name) && !post_data_hook(name)) {
         return false;
     }
-    let known = KNOWN_SLUGS.read().map(|k| k.clone()).unwrap_or_default();
-    !known.iter().any(|o| o.len() > slug.len() && o != slug && named_after(o, name))
+    let direct = !(reserved_slug(slug) && !rp_plugin_slug(slug)) && named_after(slug, name);
+    let len = if direct { Some(slug.len()) } else { taken.iter().filter(|(n, s)| s == slug && named_after(n, name)).map(|(n, _)| n.len()).max() };
+    let Some(len) = len else { return false };
+    // Post hooks (`save_post`, `publish_post`, `draft_page`) for a plugin called `save` or
+    // `publish`, or taking such a name over; `publish_tools_daily` stays `publish-tools`' own.
+    let base = if direct { slug.to_string() } else { taken.iter().filter(|(n, s)| s == slug && named_after(n, name)).map(|(n, _)| n.clone()).max_by_key(|n| n.len()).unwrap_or_default() };
+    if post_data_hook(name) && ["save", "publish", "private", "draft", "pending", "future", "post", "transition", "save_post"].contains(&base.to_ascii_lowercase().replace('-', "_").as_str()) {
+        return false;
+    }
+    !known.iter().any(|o| o.len() > len && o != slug && named_after(o, name)) && !taken.iter().any(|(n, s)| s != slug && n.len() > len && named_after(n, name))
 }
 
 /// An option name or meta key from a plugin that names exactly one row everywhere: printable
@@ -716,6 +790,9 @@ mod tests {
             ..Default::default()
         };
         assert!(widened_manifest(&m("wasm", &["api.stripe.com"]), &m("wasm", &["api.stripe.com"])).is_empty());
+        let mut drop_in = m("wasm", &["api.stripe.com"]);
+        drop_in.takes_over = vec!["elementor".into()];
+        assert_eq!(widened_manifest(&m("wasm", &["api.stripe.com"]), &drop_in), vec!["takes over: elementor".to_string()]);
         assert!(widened_manifest(&m("wasm", &["api.stripe.com"]), &m("js", &[])).contains(&"network: any host".to_string()));
         assert_eq!(widened_manifest(&m("wasm", &["a.com"]), &m("wasm", &["a.com", "evil.com"])), vec!["network: evil.com"]);
         assert_eq!(widened_manifest(&m("js", &[]), &m("stdio", &[])), vec!["runtime: stdio"]);
@@ -871,5 +948,44 @@ mod tests {
         assert!(why("shop", "shop_color ").contains("plain ASCII"));
         assert!(why("shop", "shop_user_roles").contains("controls the whole site"));
         assert!(hook_refusal(&none, "shop", "option_blogname").contains("name it shop_blogname"));
+    }
+
+    /// A drop-in (`takes_over: ["elementor"]`) owns Elementor's names like its own; nothing else,
+    /// and never one RustPress or WordPress uses, an active plugin's, or one another plugin took.
+    #[test]
+    fn takeovers_own_the_other_plugins_names() {
+        let taken = vec![("elementor".to_string(), "canvas".to_string())];
+        let own = |slug: &str, name: &str| own_option_in(slug, name, &[], &taken);
+        assert!(own("canvas", "elementor_settings") && own("canvas", "elementor/frontend/init") && own("canvas", "elementor") && own("canvas", "canvas_x"));
+        assert!(!own("canvas", "woocommerce_x") && !own("other", "elementor_x") && !own("canvas", "elementorx"));
+        // A longer installed plugin keeps its names.
+        assert!(!own_option_in("canvas", "elementor_pro_key", &["elementor-pro".into()], &taken));
+        let active = vec![("elementor".to_string(), vec![]), ("grid".to_string(), vec!["forms".to_string()]), ("zz-pay".to_string(), vec![]), ("canvas".to_string(), vec![])];
+        let installed: Vec<String> = ["elementor", "grid", "zz-pay", "canvas", "stripe-gateway"].iter().map(|s| s.to_string()).collect();
+        let why = |name: &str| takeover_problem("canvas", name, &installed, &active);
+        assert!(why("elementor").unwrap().contains("deactivate it first"));
+        assert!(why("forms").unwrap().contains("already takes it"));
+        // Overlapping an installed plugin's or a taker's name, or another spelling (review 2026-12).
+        assert!(why("zz_pay").unwrap().contains("deactivate it first"));
+        assert!(why("elementor_secret").unwrap().contains("overlaps the installed plugin"));
+        assert!(why("stripe").unwrap().contains("overlaps the installed plugin"));
+        assert!(why("forms-pro").unwrap().contains("already takes it"));
+        for bad in ["wp", "rp-media", "admin", "theme", "x", "Bad Name", "canvas", "canvas_x"] {
+            assert!(why(bad).is_some(), "{bad}");
+        }
+        assert!(why("woocommerce").is_none() && why("rp-shop").is_none());
+        // The original (or a plugin overlapping the taken name) can't start beside the drop-in.
+        let takers = vec![("canvas".to_string(), vec!["zz_builder".to_string()])];
+        assert_eq!(taken_by("zz-builder", &takers), Some("canvas"));
+        assert_eq!(taken_by("zz-builder-pro", &takers), Some("canvas"));
+        assert_eq!(taken_by("zz", &takers), Some("canvas"));
+        assert_eq!(taken_by("other", &takers), None);
+        // Guarded core hooks stay nobody's, named after the plugin or taken over.
+        for (slug, hook) in
+            [("save", "save_post"), ("publish", "publish_post"), ("post", "post_updated"), ("rest", "rest_api_init"), ("transition", "transition_post_status"), ("user", "user_has_cap")]
+        {
+            assert!(!own_option_in(slug, hook, &[], &[]), "{slug} {hook}");
+            assert!(!own_option_in("canvas", hook, &[], &[(slug.to_string(), "canvas".to_string())]), "{slug} {hook}");
+        }
     }
 }

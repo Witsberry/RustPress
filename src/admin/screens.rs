@@ -340,6 +340,10 @@ pub fn terms(s: &Screen) -> Resp {
         }
     };
     let Some(tax) = app.taxonomy(&tax_name) else { return crate::login::die(app, "Invalid taxonomy.", "<p>Invalid taxonomy.</p>", 400) };
+    // Kept out of the admin (`show_ui` off): its plugin manages the terms, as in WordPress.
+    if !tax.show_ui() {
+        return crate::login::die(app, "Not editable here", "<p>Sorry, you are not allowed to edit terms in this taxonomy.</p>", 403);
+    }
     if !s.can("manage_categories") {
         return die_forbidden(app);
     }
@@ -435,6 +439,9 @@ pub fn term_edit(s: &Screen) -> Resp {
     let (Some(tax), Some(t)) = (app.taxonomy(&tax_name), app.get_term_in(id, &tax_name)) else {
         return crate::login::die(app, "Invalid term.", "<p>You attempted to edit an item that doesn’t exist.</p>", 404);
     };
+    if !tax.show_ui() {
+        return crate::login::die(app, "Not editable here", "<p>Sorry, you are not allowed to edit terms in this taxonomy.</p>", 403);
+    }
     let mut msg = String::new();
     if s.req.is_post() {
         if !s.check(&format!("update-tag_{id}")) {
@@ -1155,6 +1162,13 @@ pub fn plugins(s: &Screen) -> Resp {
                 esc_html(&rest),
                 esc_html(if error.is_empty() { "(none given)" } else { &error })
             ));
+            }
+            if !p.manifest.takes_over.is_empty() {
+                let names = p.manifest.takes_over.iter().map(|n| format!("<code>{}</code>", esc_html(n))).collect::<Vec<_>>().join(", ");
+                err.push_str(&format!("<div style=\"margin-top:4px;color:var(--rp-text-muted);font-size:var(--rp-text-sm)\">Drop-in for {names}: uses their settings, data and hooks. Their data stays when this plugin is removed.</div>"));
+                for problem in app.plugins.takeover_problems(app, &p.slug) {
+                    err.push_str(&format!("<div class=\"notice notice-warning\" style=\"margin:6px 0 0\"><p>{}</p></div>", esc_html(&problem)));
+                }
             }
             let ignored = app.plugins.ignored(&p.slug);
             if !ignored.is_empty() {

@@ -1906,6 +1906,18 @@ mod hidden_taxonomy_tests {
             assert!(body.contains("taxonomy=zz_shown") && body.contains("taxonomy=zz_forced"), "shown ones listed");
             assert!(!body.contains("taxonomy=zz_hidden") && !body.contains("taxonomy=zz_private"), "hidden ones not listed");
         }
+        // Its own screens refuse it, as WordPress does; shown ones open.
+        let status = |path: &str| {
+            let mut h = std::collections::HashMap::new();
+            h.insert("host".to_string(), "localhost".to_string());
+            crate::app::set_current_user(1);
+            let r = super::handle(&app, &crate::http::Req::new("GET", &format!("{}{path}", crate::routes::ADMIN), h, vec![], "192.0.2.9"));
+            crate::app::set_current_user(0);
+            r.status
+        };
+        assert_eq!(status("/edit-tags.php?taxonomy=zz_hidden"), 403);
+        assert_eq!(status("/edit-tags.php?taxonomy=zz_shown"), 200);
+        assert!(!get("/edit.php").contains("Label zz_hidden"), "no list column");
         let editor = get("/post-new.php");
         assert!(editor.contains("tax_present_zz_shown") && editor.contains("tax_present_zz_forced"));
         assert!(!editor.contains("tax_present_zz_hidden") && !editor.contains("tax_present_zz_private"));
