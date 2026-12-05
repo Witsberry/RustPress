@@ -29,6 +29,7 @@ Whatever must survive a theme switch (content, features) is a plugin's job.
 - **Never in a theme** (propose a small plugin, ask the owner): content types, taxonomies, data-storing custom fields, shortcodes or blocks used in content, forms that save or send, SEO or analytics code, payments.
 - **Plugin features** (shop, events, bookings): find the plugin in site_overview, style its markup and templates. Declare it only if the theme can't work without it: `Requires Plugins: shop-core` in `style.css` (plus `Requires RustPress: 0.1.4` when needed); the theme then won't activate without it. Optional plugins: checked in templates, hidden when absent; never a broken page.
 - **Loose coupling:** core data (`posts`, `nav`, `options`, `site`) and plugins' documented template data or blocks only; never their tables, options or private classes.
+- **Blocks in templates:** `{{ block("acme/card", title="Hi") }}`, `{% call block("acme/box") %}inner{% endcall %}`: renders as in content; unknown or wrong attributes are template errors; dynamic blocks only (core/archives, categories, latest-posts, navigation, search, plugin blocks); max 200 calls a page, 8 deep. Optional plugin's block: wrap in `{% if has_block("acme/card") %}`, never a broken page.
 - **Reusable:** no site-specific copy, addresses or IDs in templates; a child theme changes only what it contains.
 
 ## theme-options.json

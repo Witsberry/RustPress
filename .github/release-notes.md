@@ -26,6 +26,8 @@ AI agents keep writing block markup; their drafts open in the editor like any ot
 
 **Write while the agent works.** Messages sent while an agent is busy wait in a queue above the message box and go in order when it finishes. Each one can be sent now (the agent stops and takes it at once; Ctrl+Enter does the same), taken back to edit, or removed. A stopped run, or one that ends with a question for you, holds the queue until you send.
 
+**Blocks in theme templates.** Themes can place a block anywhere in a template, `{{ block("shop/card", title="Hi") }}`, and it renders exactly as it does in a post: core's dynamic blocks (archives, categories, latest posts, navigation, search) and plugin blocks. Attributes are checked against the block's declared types, so a misspelt or wrong value is a clear template error instead of a silent default. `{% call block(...) %}…{% endcall %}` passes inner HTML, and `has_block("shop/card")` lets a theme use an optional plugin's block only when it's there.
+
 ### Improved
 
 - **JavaScript, Python and Rust plugins can use a moved site's tables.** Tables a plugin lists and is allowed to use (WooCommerce's `wc_orders`, for example) now work with `rp.db.select`, `count`, `insert`, `update`, `delete` and transactions, not only with PHP's `$wpdb`. Same rules: never core, private or other sites' tables. ([#20](https://github.com/Witsberry/RustPress/issues/20))

@@ -200,6 +200,8 @@ The editor offers the block under "From plugins" in its inserter, shows your ren
 "hook": "shop/card", "args": [attributes, inner_html, name]}`; `attributes` holds only declared keys
 (plus `className`, `align`, `anchor`), typed, with defaults, and values that don't fit (an unknown
 choice, a bad colour, a `javascript:` link) replaced by the default. Escape them in the HTML anyway.
+Theme templates can place it too, `{{ block("shop/card", heading="…") }}`: the same call, with
+attributes checked strictly (an unknown key or a value that doesn't fit is a template error).
 
 Editor-only scripts: assets with `"where": ["editor"]`, or enqueued inside `enqueue_block_editor_assets`.
 They run before the editor starts; `rpBlocks.registerEdit(name, (el, ctx) => {…})` replaces the

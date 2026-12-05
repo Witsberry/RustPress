@@ -545,10 +545,83 @@ pub fn templates_mention(app: &App, word: &str) -> bool {
     found
 }
 
+thread_local! {
+    /// The site whose template is rendering on this thread, for `block()` (templates are
+    /// shared by every site using the same theme folders, so they can't hold it).
+    static RENDERING: std::cell::Cell<*const App> = const { std::cell::Cell::new(std::ptr::null()) };
+    /// `block()` calls in this page so far, and how deep they nest now.
+    static BLOCK_CALLS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Most `block()` calls in one page (plugin blocks are a sandbox call each) and nesting depth
+/// (a block's render can reach a template again).
+const MAX_BLOCK_CALLS: u32 = 200;
+const MAX_BLOCK_DEPTH: u32 = 8;
+
 pub fn render(app: &App, template: &str, ctx: &Value) -> Result<String, String> {
     let env = cached_env(env_key(app));
     let tmpl = env.get_template(template).map_err(|e| format!("{e:#}"))?;
+    // Put the previous site back even if rendering panics.
+    struct Restore(*const App);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RENDERING.with(|r| r.set(self.0));
+        }
+    }
+    let prev = RENDERING.with(|r| r.replace(app as *const App));
+    let _restore = Restore(prev);
+    if prev.is_null() {
+        BLOCK_CALLS.with(|c| c.set((0, 0)));
+    }
     tmpl.render(minijinja::Value::from_serialize(ctx)).map_err(|e| format!("Template error in {template}: {e:#}"))
+}
+
+/// `{{ block("acme/card", title="Hi") }}`: a block rendered exactly as in content (its
+/// callback, then the `render_block` filter), with attributes checked against its declared
+/// type. `{% call block("acme/box") %}inner{% endcall %}` passes the inner HTML.
+fn template_block(state: &minijinja::State, name: String, kwargs: minijinja::value::Kwargs) -> Result<minijinja::Value, minijinja::Error> {
+    let err = |m: String| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, m);
+    let shown = if name.len() <= 121 && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '/' | '-' | '_')) { name.clone() } else { "(invalid name)".into() };
+    let app = RENDERING.with(|r| r.get());
+    if app.is_null() {
+        return Err(err("block() works only while a page renders".into()));
+    }
+    // SAFETY: set by `render` above for the duration of the render on this thread, and every
+    // template function runs synchronously inside that render.
+    let app: &App = unsafe { &*app };
+    let cb = app.registry.read().blocks.get(&name).cloned();
+    let Some(cb) = cb else { return Err(err(format!("block {shown} can't be rendered from a template (not registered or has no render)"))) };
+    if let hooks::Callback::Plugin(slug) = &cb {
+        if !crate::plugins::scope::allows(app, slug) {
+            return Ok(minijinja::Value::from_safe_string(String::new()));
+        }
+    }
+    let caller: Option<minijinja::Value> = kwargs.get("caller")?;
+    let mut attrs = serde_json::Map::new();
+    for k in kwargs.args().filter(|k| *k != "caller") {
+        let v: minijinja::Value = kwargs.get(k)?;
+        attrs.insert(k.to_string(), serde_json::to_value(&v).map_err(|e| err(format!("block {shown}: {e}")))?);
+    }
+    let bt = crate::blocks::block_type(app, &name);
+    crate::blocks::check_attrs(bt.as_ref(), &attrs).map_err(|m| err(format!("block {shown}: {m}")))?;
+    let (count, depth) = BLOCK_CALLS.with(|c| c.get());
+    if count >= MAX_BLOCK_CALLS {
+        return Err(err(format!("more than {MAX_BLOCK_CALLS} block() calls in one page")));
+    }
+    if depth >= MAX_BLOCK_DEPTH {
+        return Err(err(format!("block() nested more than {MAX_BLOCK_DEPTH} deep")));
+    }
+    BLOCK_CALLS.with(|c| c.set((count + 1, depth + 1)));
+    let inner = match &caller {
+        Some(c) => c.call(state, &[]).map(|v| v.to_string()),
+        None => Ok(String::new()),
+    };
+    let html = inner.map(|inner| {
+        let b = crate::blocks::Block { name: Some(name.clone()), attrs: serde_json::Value::Object(attrs), inner_html: inner.clone(), inner_content: vec![Some(inner)], ..Default::default() };
+        crate::blocks::render_block(app, &b)
+    });
+    BLOCK_CALLS.with(|c| c.set((c.get().0, depth)));
+    Ok(minijinja::Value::from_safe_string(html?))
 }
 
 fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
@@ -635,6 +708,22 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
         let locale = crate::i18n::current(&app);
         let t = domains.iter().filter(|d| !d.is_empty()).find_map(|d| crate::i18n::dict(&app, d, &locale).get(&text)).unwrap_or(text);
         Ok(crate::i18n::fill_args(&t, &args.iter().map(|v| v.to_string()).collect::<Vec<_>>()))
+    });
+    env.add_function("block", template_block);
+    // `{% if has_block("acme/card") %}`: an optional plugin's block, only when it can render.
+    env.add_function("has_block", |name: String| {
+        let app = RENDERING.with(|r| r.get());
+        if app.is_null() {
+            return false;
+        }
+        // SAFETY: as in `template_block`.
+        let app: &App = unsafe { &*app };
+        let cb = app.registry.read().blocks.get(&name).cloned();
+        match cb {
+            Some(hooks::Callback::Plugin(slug)) => crate::plugins::scope::allows(app, &slug),
+            Some(_) => true,
+            None => false,
+        }
     });
     env.add_function("is_rtl", || crate::ai::app_ref().is_some_and(|app| crate::i18n::is_rtl(&crate::i18n::current(&app))));
     env.add_filter("date", |v: String, fmt: String| crate::util::parse_mysql(&v).map(|d| crate::util::php_date(&fmt, &d)).unwrap_or(v));
@@ -1002,5 +1091,101 @@ mod token_tests {
             "@import url(x.css); :root{--accent:#b7410e} @media (prefers-color-scheme: dark){:root{--accent:#ffb38a}} :root.dark{--accent:#000} [data-theme=dark]{--accent:#111}",
         );
         assert_eq!(v, vec![("--accent".into(), "#b7410e".into())]);
+    }
+}
+
+#[cfg(test)]
+mod block_fn_tests {
+    use crate::hooks::Callback;
+    use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    static FILTERED: AtomicUsize = AtomicUsize::new(0);
+
+    fn tpl(app: &crate::app::App, name: &str, body: &str) {
+        let dir = super::dirs(app)[0].clone();
+        std::fs::write(dir.join(name), body).unwrap();
+    }
+
+    /// `block()` renders as content does, checks attributes strictly, passes inner HTML,
+    /// and stops runaway nesting and call counts with an error.
+    #[test]
+    fn block_in_templates() {
+        let app = crate::testsite::site("tpl-block");
+        {
+            let mut reg = app.registry.write();
+            reg.blocks.insert(
+                "zz/card".into(),
+                Callback::Native(Arc::new(|_, a: &[Value]| {
+                    json!(format!("<div class=\"card\" data-n=\"{}\">{}|{}</div>", a[0]["n"], a[0]["title"].as_str().unwrap_or(""), a[1].as_str().unwrap_or("")))
+                })),
+            );
+            let bt = crate::blocks::check_type(
+                "zz",
+                crate::blocks::BlockType {
+                    name: "zz/card".into(),
+                    attributes: json!({"title": {"type": "string", "default": "Hi"}, "n": {"type": "integer", "default": 1, "minimum": 1, "maximum": 5}, "size": {"type": "string", "enum": ["s", "m"]}}),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            reg.block_types.push(bt);
+            // Renders itself through a template that calls it again: unbounded without a limit.
+            reg.blocks.insert("zz/loop".into(), Callback::Native(Arc::new(|app, _: &[Value]| json!(super::render(app, "zz-loop.html", &json!({})).unwrap_or_else(|e| e)))));
+        }
+        app.hooks.add_native("render_block", 10, "count", |_, a| {
+            FILTERED.fetch_add(1, Ordering::SeqCst);
+            a[0].clone()
+        });
+        let render = |name: &str, body: &str, ctx: Value| {
+            tpl(&app, name, body);
+            super::render(&app, name, &ctx)
+        };
+        // Same HTML as the block in content, and the filter runs once.
+        let before = FILTERED.load(Ordering::SeqCst);
+        let out = render("zz-1.html", r#"{{ block("zz/card", title="Hi <b>there</b>", n=3) }}"#, json!({})).unwrap();
+        assert_eq!(FILTERED.load(Ordering::SeqCst), before + 1);
+        let content = crate::blocks::do_blocks(&app, r#"<!-- wp:zz/card {"title":"Hi <b>there</b>","n":3} /-->"#);
+        assert_eq!(out, content);
+        assert_eq!(out, r#"<div class="card" data-n="3">Hi there|</div>"#, "tags stripped from the value, the block's HTML not escaped again");
+        // Wrong attributes are errors that name the block and the attribute.
+        for (i, (call, want)) in [
+            (r#"block("zz/card", titel="x")"#, "block zz/card: unknown attribute 'titel' (has: title, n, size)"),
+            (r#"block("zz/card", n="3")"#, "attribute 'n' must be a number"),
+            (r#"block("zz/card", n=9)"#, "attribute 'n' must be between 1 and 5"),
+            (r#"block("zz/card", n=2.5)"#, "attribute 'n' must be a whole number"),
+            (r#"block("zz/card", size="xl")"#, "attribute 'size' must be one of its listed values"),
+            (r#"block("zz/nope")"#, "block zz/nope can't be rendered from a template"),
+            (r#"block("core/paragraph")"#, "block core/paragraph can't be rendered"),
+            (r#"block("<script>")"#, "block (invalid name) can't be rendered"),
+            (r#"block("core/archives", x=[1])"#, "attribute 'x' must be text, a number or true/false"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let e = render(&format!("zz-2-{i}.html"), &format!("{{{{ {call} }}}}"), json!({})).unwrap_err();
+            assert!(e.contains(want), "{call}: {e}");
+        }
+        // Inner HTML from `{% call %}`; variables in it stay escaped.
+        let out = render("zz-3.html", r#"{% call block("zz/card", title="T") %}<b>x</b>{{ v }}{% endcall %}"#, json!({"v": "<i>"})).unwrap();
+        assert_eq!(out, r#"<div class="card" data-n="1">T|<b>x</b>&lt;i&gt;</div>"#);
+        // Next to the `{% block %}` statement.
+        tpl(&app, "zz-base.html", "<main>{% block main %}{% endblock %}</main>");
+        let out = render("zz-4.html", r#"{% extends "zz-base.html" %}{% block main %}{{ block("zz/card", size="s") }}{% endblock %}"#, json!({})).unwrap();
+        assert!(out.starts_with("<main><div class=\"card\""), "{out}");
+        // A core dynamic block with no declared type.
+        let out = render("zz-5.html", r#"{{ block("core/archives", className="side") }}"#, json!({})).unwrap();
+        assert!(!out.contains("Template error"), "{out}");
+        // Limits: depth and count give errors, not a hang or a stack overflow.
+        tpl(&app, "zz-loop.html", r#"{{ block("zz/loop") }}"#);
+        let out = super::render(&app, "zz-loop.html", &json!({})).unwrap();
+        assert!(out.contains("block() nested more than 8 deep"), "{out}");
+        let e = render("zz-6.html", r#"{% for i in range(201) %}{{ block("zz/card") }}{% endfor %}"#, json!({})).unwrap_err();
+        assert!(e.contains("more than 200 block() calls in one page"), "{e}");
+        let out = render("zz-8.html", r#"{% if has_block("zz/card") %}a{% endif %}{% if has_block("zz/gone") %}b{% endif %}"#, json!({})).unwrap();
+        assert_eq!(out, "a");
+        // The count starts again with the next page.
+        assert!(render("zz-7.html", r#"{{ block("zz/card") }}"#, json!({})).is_ok());
     }
 }

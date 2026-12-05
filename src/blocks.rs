@@ -191,16 +191,7 @@ pub fn prepare_attrs(bt: &BlockType, attrs: &Value) -> Value {
             "image" | "file" | "post" | "user" => v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).filter(|n| *n >= 0).map(Value::from).unwrap_or_else(fallback),
             "select" | "radio" => {
                 let s = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
-                let ok = f.options.iter().any(|o| {
-                    o.as_str()
-                        .map(String::from)
-                        .or_else(|| o["value"].as_str().map(String::from))
-                        .or_else(|| (!o["value"].is_null()).then(|| o["value"].to_string()))
-                        .or_else(|| (!o.is_object()).then(|| o.to_string()))
-                        .as_deref()
-                        == Some(s.as_str())
-                });
-                if ok {
+                if is_option(f, &s) {
                     if v.is_string() {
                         json!(s)
                     } else {
@@ -226,6 +217,75 @@ pub fn prepare_attrs(bt: &BlockType, attrs: &Value) -> Value {
         }
     }
     Value::Object(out)
+}
+
+/// Whether `s` is one of a select/radio field's values.
+fn is_option(f: &Field, s: &str) -> bool {
+    f.options.iter().any(|o| {
+        o.as_str()
+            .map(String::from)
+            .or_else(|| o["value"].as_str().map(String::from))
+            .or_else(|| (!o["value"].is_null()).then(|| o["value"].to_string()))
+            .or_else(|| (!o.is_object()).then(|| o.to_string()))
+            .as_deref()
+            == Some(s)
+    })
+}
+
+/// Attributes a theme template passes to `block()`, checked strictly: where content quietly
+/// falls back to the default, a template gets an error naming the attribute. Blocks without a
+/// declared type (core's dynamic blocks) take plain values only. `prepare_attrs` then cleans
+/// them exactly as for content.
+pub fn check_attrs(bt: Option<&BlockType>, attrs: &Map<String, Value>) -> Result<(), String> {
+    for (k, v) in attrs {
+        if !valid_attr_key(k) {
+            return Err("an attribute name may use only letters, digits, _ and -".into());
+        }
+        if ["className", "align", "anchor"].contains(&k.as_str()) {
+            if !v.is_string() {
+                return Err(format!("attribute '{k}' must be text"));
+            }
+            continue;
+        }
+        let Some(bt) = bt else {
+            if v.is_object() || v.is_array() {
+                return Err(format!("attribute '{k}' must be text, a number or true/false"));
+            }
+            continue;
+        };
+        let Some(f) = bt.fields.iter().find(|f| f.key == *k) else {
+            let has: Vec<&str> = bt.fields.iter().map(|f| f.key.as_str()).collect();
+            return Err(format!("unknown attribute '{k}' (has: {})", if has.is_empty() { "none".into() } else { has.join(", ") }));
+        };
+        let bad = |want: &str| Err(format!("attribute '{k}' must be {want}"));
+        match f.kind.as_str() {
+            "json" => {}
+            "number" => {
+                let Some(n) = v.as_f64() else { return bad("a number") };
+                if f.min.is_some_and(|m| n < m) || f.max.is_some_and(|m| n > m) {
+                    return bad(&format!("between {} and {}", f.min.map(|m| m.to_string()).unwrap_or("-∞".into()), f.max.map(|m| m.to_string()).unwrap_or("∞".into())));
+                }
+                if f.step == Some(1.0) && n.fract() != 0.0 {
+                    return bad("a whole number");
+                }
+            }
+            "checkbox" if !v.is_boolean() => return bad("true or false"),
+            "image" | "file" | "post" | "user" if v.as_u64().is_none() => return bad("an id (a whole number, 0 or more)"),
+            "select" | "radio" => {
+                let s = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+                if !is_option(f, &s) {
+                    return bad("one of its listed values");
+                }
+            }
+            "color" if !v.as_str().is_some_and(|s| s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())) => return bad("a colour like #1a2b3c"),
+            "url" if !v.as_str().is_some_and(|s| !crate::util::esc_url_raw(s).is_empty()) => return bad("a web address"),
+            "email" if !v.as_str().is_some_and(crate::util::is_email) => return bad("an email address"),
+            "checkbox" | "image" | "file" | "post" | "user" | "color" | "url" | "email" => {}
+            _ if !(v.is_string() || v.is_number()) => return bad("text"),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
