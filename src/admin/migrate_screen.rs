@@ -355,6 +355,7 @@ pub fn screen(s: &Screen) -> Resp {
         r#"<div class="wrap"><h1 class="wp-heading-inline">Migrate from WordPress</h1> <a class="page-title-action" href="{refresh}">Refresh</a><hr class="wp-header-end">{msg}
 <p class="description">What this site brought from WordPress (content folder <code>{dir}</code>). <strong>Your data is kept as it is:</strong> every table and row stays in place; new themes and plugins read it where it is, and changes to it are proposed for your approval.</p>
 <p>{migrate} <span class="description">An agent studies the site, recommends a light rebuild of what you actually use, and asks you before building.</span></p>
+<p class="description">Have RustPress plugins that replace WordPress ones? Install and activate them first (<a href="plugin-install.php">Plugins › Add New Plugin</a>), then add to the request, for example: <i>Use the installed Acme Shop plugin instead of WooCommerce.</i></p>
 <p class="description">{secrets}</p>
 <h2>Site</h2><table class="widefat striped" style="max-width:1000px">{identity}</table>
 <h2>Theme</h2><p>Active: <code>{stylesheet}</code> {active_note}</p>

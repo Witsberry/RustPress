@@ -499,8 +499,9 @@ AI agents and connected apps never see your secret keys, passwords or tokens: th
   Migrate from WordPress** lists the theme, plugins (and what the site uses of each), page builder
   pages and extra tables; **Migrate with AI** hands it to the migration agent, which rebuilds it
   natively and keeps your data and addresses. **Finish migration** then moves the site into
-  `rp-content` (files copied, the old folder kept as a backup). See HOSTING.md › Moving from
-  WordPress (the whole site).
+  `rp-content` (files copied, the old folder kept as a backup). RustPress plugins that replace
+  WordPress ones can be installed first; tell the agent to use them and it works on their data
+  instead of rebuilding. Step by step: HOSTING.md › Moving from WordPress (the whole site).
 * **Themes:** upload a WordPress theme zip under Appearance › Add New Theme (block themes convert
   fully), or let the WordPress Migrator agent rebuild it.
 * **Plugins:** classic PHP plugins that stick to common WordPress functions run through the PHP
