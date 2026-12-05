@@ -20,6 +20,7 @@ For anyone, human or agent, changing or auditing the core. Policy and the user-f
 | `src/ai/changes.rs`, `src/ai/admin.rs`, `ask_owner`, approvals | [08-approval-flow](boundaries/08-approval-flow.md) |
 | `src/cgi.rs`, `src/server.rs`, `src/config.rs`, `src/hostcheck.rs` | [09-cgi-hosting](boundaries/09-cgi-hosting.md) |
 | `src/update.rs`, handover in `server.rs` | [10-update](boundaries/10-update.md) |
+| `src/export.rs`, `publish.rs`, `gitpush.rs`, `src/admin/publish_screen.rs` | [11-static-publish](boundaries/11-static-publish.md) |
 | `src/auth.rs`, `login.rs`, `apptokens.rs`, `csrf.rs`, `users.rs`, `password.rs` | generic classes below, `auth-tokens` + `csrf-cors` |
 
 Generic weakness classes (same files the plugin skill uses, core defences listed in each): `bundled/skills/security-audit/attacks/*.md`.

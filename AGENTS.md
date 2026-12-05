@@ -15,6 +15,7 @@ A WordPress-compatible CMS in one Rust binary: axum 0.8, SQLite (rusqlite, bundl
 - Every change: `cargo build` and `cargo test` pass (all tests). New behaviour gets a test; a security fix gets a regression test.
 - Formatting: `rustfmt.toml` keeps long lines. The tree is formatted once, after the open branches are merged; from then on run `cargo fmt` before committing (CI checks it). Clippy runs in CI and reports; don't add new warnings.
 - Tests that need a site use `crate::testsite::site` (or `testsite::database(&mut cfg)` for a hand-built one), never a hard-coded SQLite URL: with `RP_TEST_DATABASE_URL=mysql://…|mariadb://…|postgres://…` (an empty database) the same suite runs there, each site in its own table prefix. CI runs it on MySQL 8.0, MariaDB 11 and PostgreSQL 16.
+- Tests run in parallel threads: never assert on a global static another test may change; use a `#[cfg(test)]` thread-local counter (see `pagecache::SIGNALLED`).
 - Property tests for hostile input live in `src/proptests.rs` (small case counts by default). For a long fuzz run: `RP_FUZZ_CASES=20000 cargo test proptests`. A failure is a real bug: fix it, keep `proptest-regressions/`, add a ledger line.
 - User-facing changes: a short paragraph in `.github/release-notes.md` under the next version (that file is the GitHub release body; the release workflow runs on `v*` tags). Docs where relevant: README.md (features), HOSTING.md (deploying), SECURITY.md (security model), `bundled/sdk/PROTOCOL.md` (plugin host API).
 - Writing style for docs, skills, prompts, release notes, UI text: plain everyday words, short sentences, no jargon where a plain word works, no marketing.
@@ -26,6 +27,7 @@ A WordPress-compatible CMS in one Rust binary: axum 0.8, SQLite (rusqlite, bundl
 - Node.js app hosting (Hostinger, cPanel "Setup Node.js App", Plesk): `server.js` launcher, `rp serve` on a private Unix socket (`src/nodeapp.rs`). Low thread and memory caps (CloudLinux), local TCP may be refused, app stopped when idle, no root.
 - FastCGI (mod_fcgid, LiteSpeed): long-lived process, no WebSockets.
 - Plain CGI or the PHP bridge: a new process per request. Nothing in memory survives a request, no background threads after the response (use the queue, `cgi-tick`, cron), no WebSockets, no service plugins.
+- Static copy (`rp export`, Tools › Static publishing): no code runs per visitor. Anything needing a per-visitor check (passwords, private files, uploaded SVG sandbox) stays out of the export; forms and search don't work there.
 - Databases: SQLite, MySQL/MariaDB, Postgres. Every query works on all three.
 - So: new features degrade gracefully where the host can't do them (say so in Site Health / `realtime_status` / `site_overview`, never a crash); respect `crate::threads::headroom()`; no new outside programs or daemons; work per request stays cheap for CGI; document limits in HOSTING.md's "What works on shared hosting" table. Agents learn the host from `site_overview` (Hosting line).
 
