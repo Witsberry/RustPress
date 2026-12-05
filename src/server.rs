@@ -29,7 +29,7 @@ pub fn dispatch(app: &App, mut req: Req) -> Resp {
     let _ = crate::plugins::take_call_stats();
     let _ = crate::plugins::take_call_breakdown();
     let (uid, token) = if app.is_installed() && !app.read_only() { app.validate_cookie(&req).unwrap_or((0, String::new())) } else { (0, String::new()) };
-    set_ctx(RequestCtx { user_id: uid, is_admin: req.path.starts_with(crate::routes::ADMIN), export: false, plugin: None, safe: false });
+    set_ctx(RequestCtx { user_id: uid, is_admin: req.path.starts_with(crate::routes::ADMIN), export: false, export_base: String::new(), plugin: None, safe: false });
     if uid > 0 && req.cookie(crate::safe_mode::COOKIE).is_some_and(|v| v == "1") && app.current_user_can("manage_options") {
         crate::app::set_ctx(RequestCtx { safe: true, ..crate::app::ctx() });
     }

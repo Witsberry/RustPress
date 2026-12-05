@@ -84,7 +84,7 @@ server and exports a static demo site to `dist/`.
 | `rp serve [--listen ADDR] [--safe-mode]` | run the site (front end, `/rp-admin/`, `/rp-login`, `/rp-json/`) |
 | `rp update [--check]` / `rp version` | install the latest signed release; running servers switch over without downtime |
 | `rp install --url … --title … --user … --password - --email …` | the five-minute install, from the shell |
-| `rp export DIR` | write the public site as static HTML (needs pretty permalinks) |
+| `rp export DIR [--base URL]` | write the public site as static HTML for any static host (needs pretty permalinks; `--base`: its public address, e.g. `https://me.github.io/blog`) |
 | `rp demo DIR` | build a throwaway demo site and export it |
 | `rp bench [--json] [--all] [--only a,b] [--root DIR] [--keep DIR] [--database URL]` | benchmark a throwaway site (or a site, read-only; `--keep` keeps the seeded one): requests per second, latency, memory (HOSTING.md › Benchmarks, with reference numbers) |
 | `rp plugin list \| activate \| deactivate \| export \| install FILE.zip \| build DIR` | manage plugins (`build` compiles a Rust plugin to WebAssembly) |

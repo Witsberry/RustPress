@@ -335,8 +335,11 @@ pub type AppRef = Arc<App>;
 pub struct RequestCtx {
     pub user_id: i64,
     pub is_admin: bool,
-    /// Rendering for a static export: links become root-relative.
+    /// Rendering for a static export: links become root-relative, or start with `export_base`.
     pub export: bool,
+    /// The exported site's public address (`https://example.com`, `https://me.github.io/blog`);
+    /// empty: root-relative links.
+    pub export_base: String,
     /// Acting on behalf of a plugin (its token authenticated the call).
     pub plugin: Option<String>,
     /// Safe mode for this request (an administrator's safe-mode cookie).
@@ -588,14 +591,16 @@ impl App {
 
     /// home_url(): the public address of the site plus `path`.
     pub fn home_url(&self, path: &str) -> String {
-        let base = if ctx().export { String::new() } else { url_override(self.opt("home").trim_end_matches('/')) };
+        let c = ctx();
+        let base = if c.export { c.export_base } else { url_override(self.opt("home").trim_end_matches('/')) };
         let path = if path.is_empty() { "/" } else { path };
         format!("{base}{}{path}", if path.starts_with('/') { "" } else { "/" })
     }
 
     /// site_url(): where the software itself (/rp-admin, /rp-login) is served.
     pub fn site_url(&self, path: &str) -> String {
-        let base = if ctx().export { String::new() } else { url_override(self.opt("siteurl").trim_end_matches('/')) };
+        let c = ctx();
+        let base = if c.export { c.export_base } else { url_override(self.opt("siteurl").trim_end_matches('/')) };
         format!("{base}{}{path}", if path.starts_with('/') { "" } else { "/" })
     }
 

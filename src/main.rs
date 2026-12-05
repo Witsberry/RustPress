@@ -3,7 +3,7 @@
 //!   rp serve    [--root DIR] [--listen 127.0.0.1:8080 | --port 8080] [--safe-mode] [--read-only]
 //!                                            (--read-only: browse the database without changing it)
 //!   rp install  --url URL --title TITLE --user NAME --password - --email EMAIL (password from stdin or RP_ADMIN_PASSWORD) [--no-sample] [--private]
-//!   rp export   OUT_DIR                     static HTML copy of the public site
+//!   rp export   OUT_DIR [--base URL]        static HTML copy of the public site (URL: where it will be hosted)
 //!   rp plugin   list | activate SLUG | deactivate SLUG | export SLUG [FILE] | install FILE [--replace] [--activate]
 //!               build DIR|SLUG               compile a Rust plugin to plugin.wasm (needs Rust + the wasm32 target)
 //!               keygen OUT_FILE              make a publisher signing key (Ed25519, PKCS#8, owner-only file)
@@ -462,8 +462,14 @@ fn main() {
         }
         "export" => {
             let out = pos.get(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("dist"));
-            match export::export(&app, &out) {
-                Ok(n) => println!("Exported {n} files to {}", out.display()),
+            let opts = export::Options { base: flag(&args, "--base").unwrap_or_default() };
+            match export::export_with(&app, &out, &opts) {
+                Ok(r) => {
+                    println!("Exported {} files to {}", r.files.len(), out.display());
+                    if r.skipped_password > 0 {
+                        println!("Left out {} password-protected post(s).", r.skipped_password);
+                    }
+                }
                 Err(e) => fail(&e),
             }
         }

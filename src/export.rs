@@ -1,42 +1,97 @@
-//! Static export: render the public site to plain HTML files (index.html per path), with
-//! root-relative links, theme assets and uploads, so it can be hosted anywhere.
+//! Static export: render the public site to plain HTML files (index.html per path), for any
+//! static host (GitHub/GitLab Pages, Netlify, Cloudflare Pages, a CDN, nginx).
+//!
+//! Only what a visitor may see: published posts without a password, rendered as a signed-out
+//! visitor, and only the files those pages use (theme and plugin assets, the uploads they show),
+//! fetched through the same rules the server uses for them. Links start with the public address
+//! when one is given (a custom domain or a subpath like `https://me.github.io/blog`), else they
+//! are root-relative.
 
 use crate::app::{set_ctx, App, RequestCtx};
 use crate::http::Req;
 use crate::posts::PostQuery;
 use crate::terms::TermQuery;
+use regex::Regex;
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
-fn copy_dir(from: &Path, to: &Path, count: &mut usize, skip_ext: &[&str]) -> std::io::Result<()> {
-    if !from.exists() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(to)?;
-    for e in std::fs::read_dir(from)?.flatten() {
-        let p = e.path();
-        let dest = to.join(e.file_name());
-        if p.is_dir() {
-            copy_dir(&p, &dest, count, skip_ext)?;
-        } else if !skip_ext.iter().any(|x| p.extension().map(|e| e == *x).unwrap_or(false)) {
-            std::fs::copy(&p, &dest)?;
-            *count += 1;
-        }
-    }
-    Ok(())
+#[derive(Default, Clone)]
+pub struct Options {
+    /// Public address the files will be served at (checked with `check_base`); empty: links
+    /// are root-relative and the site must sit at the root of its domain.
+    pub base: String,
 }
 
+#[derive(Default, Debug)]
+pub struct Report {
+    /// Every file written, as a path relative to the folder ('/'-separated).
+    pub files: Vec<String>,
+    /// Posts left out because they have a password.
+    pub skipped_password: usize,
+}
+
+/// Most files one export copies besides pages (a guard against a page referencing endless
+/// generated addresses).
+const MAX_ASSETS: usize = 50_000;
+/// File types copied when a page uses them.
+const ASSET_TYPES: &[&str] = &[
+    "css", "js", "mjs", "map", "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "bmp", "woff", "woff2", "ttf", "otf", "eot", "mp4", "webm", "mp3", "ogg", "wav", "m4a", "pdf", "txt", "vtt",
+    "md",
+];
+
+/// A public address for the export: `https://host[:port][/path]`, nothing else.
+pub fn check_base(base: &str) -> Result<String, String> {
+    let b = base.trim().trim_end_matches('/');
+    if b.is_empty() {
+        return Ok(String::new());
+    }
+    let bad = || Err(format!("“{b}” isn't a public address like https://example.com or https://me.github.io/blog"));
+    let Ok(u) = url::Url::parse(b) else { return bad() };
+    if !matches!(u.scheme(), "https" | "http") || u.host_str().is_none_or(|h| h.is_empty()) || !u.username().is_empty() || u.password().is_some() || u.query().is_some() || u.fragment().is_some() {
+        return bad();
+    }
+    if b.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | '\\' | '`')) || u.path().split('/').any(|s| s == ".." || s == ".") {
+        return bad();
+    }
+    Ok(u.as_str().trim_end_matches('/').to_string())
+}
+
+/// `rp export DIR`: root-relative links, the number of files written.
 pub fn export(app: &App, out: &Path) -> Result<usize, String> {
+    export_with(app, out, &Options::default()).map(|r| r.files.len())
+}
+
+/// The context is put back however the export ends.
+struct CtxGuard;
+impl Drop for CtxGuard {
+    fn drop(&mut self) {
+        set_ctx(RequestCtx::default());
+    }
+}
+
+pub fn export_with(app: &App, out: &Path, opts: &Options) -> Result<Report, String> {
     if !app.is_installed() {
         return Err("The site is not installed yet.".into());
     }
-    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    set_ctx(RequestCtx { user_id: 0, is_admin: false, export: true, plugin: None, safe: false });
-    let pretty = !app.opt("permalink_structure").is_empty();
-    if !pretty {
-        set_ctx(RequestCtx::default());
+    if app.opt("permalink_structure").is_empty() {
         return Err("Static export needs pretty permalinks (Settings › Permalinks).".into());
     }
+    let base = check_base(&opts.base)?;
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    // The live address, for links typed into content as full URLs (read before export mode).
+    let live: Vec<String> = {
+        let mut v = vec![app.home_url("").trim_end_matches('/').to_string(), app.site_url("").trim_end_matches('/').to_string()];
+        v.retain(|s| s.starts_with("http"));
+        v.dedup();
+        v
+    };
+    let _ctx = CtxGuard;
+    set_ctx(RequestCtx { user_id: 0, export: true, export_base: base.clone(), ..Default::default() });
+    crate::app::REQUEST_COOKIES.with(|c| c.borrow_mut().clear());
+    let mut w = Writer { app, out: out.to_path_buf(), base: base.clone(), live, files: BTreeSet::new(), assets: BTreeSet::new(), queue: Vec::new() };
+    let mut report = Report::default();
+
     let mut urls: BTreeSet<String> = BTreeSet::new();
     urls.insert("/".into());
     let per_page = app.opt_i64("posts_per_page", 10).max(1);
@@ -47,17 +102,21 @@ pub fn export(app: &App, out: &Path) -> Result<usize, String> {
     let public_types: Vec<String> = app.registry.read().post_types.iter().filter(|p| p.public && p.name != "attachment").map(|p| p.name.clone()).collect();
     let (posts, _) = app.query_posts(&PostQuery { post_type: public_types, per_page: -1, ..Default::default() });
     for p in &posts {
-        urls.insert(app.permalink(p));
+        if !p.password.is_empty() {
+            report.skipped_password += 1;
+            continue;
+        }
+        urls.insert(w.local(&app.permalink(p)));
     }
     let taxes: Vec<String> = app.registry.read().taxonomies.iter().filter(|t| t.public).map(|t| t.name.clone()).collect();
     for tax in taxes {
         for t in app.get_terms(&tax, &TermQuery { hide_empty: true, ..Default::default() }).0 {
-            urls.insert(app.term_link(&t));
+            urls.insert(w.local(&app.term_link(&t)));
         }
     }
     for u in app.users(None, None, -1, 0).0 {
         if app.user_post_count(u.id) > 0 {
-            urls.insert(app.author_url(&u));
+            urls.insert(w.local(&app.author_url(&u)));
         }
     }
     let mut months = BTreeSet::new();
@@ -65,34 +124,417 @@ pub fn export(app: &App, out: &Path) -> Result<usize, String> {
         months.insert(format!("/{}/{}/", &p.date[0..4], &p.date[5..7]));
     }
     urls.extend(months);
-    let mut count = 0;
     for url in &urls {
-        let path = url.split('?').next().unwrap_or("/").to_string();
-        let req = Req::new("GET", &path, HashMap::new(), Vec::new(), "127.0.0.1");
-        let resp = crate::frontend::handle(app, &req);
+        let path = url.split(['?', '#']).next().unwrap_or("/").to_string();
+        let resp = crate::frontend::handle(app, &get(&path));
         if resp.status != 200 {
             continue;
         }
-        let dir = out.join(path.trim_start_matches('/'));
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        std::fs::write(dir.join("index.html"), &resp.body).map_err(|e| e.to_string())?;
-        count += 1;
+        w.page(&path, &resp.body)?;
     }
-    // 404 page, feed, sitemap, robots.
-    let nf = crate::frontend::handle(app, &Req::new("GET", "/this-page-does-not-exist/", HashMap::new(), Vec::new(), "127.0.0.1"));
-    std::fs::write(out.join("404.html"), &nf.body).map_err(|e| e.to_string())?;
-    for (path, file) in [("/feed/", "feed/index.xml"), ("/sitemap.xml", "sitemap.xml"), ("/robots.txt", "robots.txt")] {
-        let r = crate::frontend::handle(app, &Req::new("GET", path, HashMap::new(), Vec::new(), "127.0.0.1"));
-        if r.status == 200 {
-            let dest = out.join(file);
-            let _ = std::fs::create_dir_all(dest.parent().unwrap());
-            std::fs::write(dest, &r.body).map_err(|e| e.to_string())?;
-            count += 1;
+    // 404 page, feed (served as feed/index.html by hosts that only look for that, with its type
+    // set in _headers where hosts read it), sitemaps, robots.
+    let nf = crate::frontend::handle(app, &get("/this-page-does-not-exist/"));
+    w.text_file("404.html", &nf.body, "/")?;
+    let feed = crate::frontend::handle(app, &get("/feed/"));
+    if feed.status == 200 {
+        w.text_file("feed/index.html", &feed.body, "/feed/")?;
+        w.text_file("feed/index.xml", &feed.body, "/feed/")?;
+    }
+    let sm = crate::frontend::handle(app, &get("/sitemap.xml"));
+    if sm.status == 200 {
+        let body = w.text_file("sitemap.xml", &sm.body, "/")?;
+        for loc in LOC.captures_iter(&body).map(|c| c[1].to_string()).collect::<Vec<_>>() {
+            let path = w.local(&crate::util::decode_entities(&loc));
+            if path.starts_with("/sitemap-") && path.ends_with(".xml") && !path[1..].contains('/') {
+                let r = crate::frontend::handle(app, &get(&path));
+                if r.status == 200 {
+                    w.text_file(path.trim_start_matches('/'), &r.body, "/")?;
+                }
+            }
         }
     }
-    let content = app.cfg.content_path();
-    copy_dir(&content.join("themes"), &out.join("rp-content/themes"), &mut count, &["php", "html"]).map_err(|e| e.to_string())?;
-    copy_dir(&content.join("uploads"), &out.join("rp-content/uploads"), &mut count, &["php"]).map_err(|e| e.to_string())?;
-    set_ctx(RequestCtx::default());
-    Ok(count)
+    let robots = crate::frontend::handle(app, &get("/robots.txt"));
+    if robots.status == 200 {
+        w.text_file("robots.txt", &robots.body, "/")?;
+    }
+    w.redirects(&urls)?;
+    w.host_files()?;
+    // Files the pages use (and the files their stylesheets use).
+    while let Some(path) = w.queue.pop() {
+        if w.assets.len() >= MAX_ASSETS {
+            break;
+        }
+        w.asset(&path)?;
+    }
+    report.files = w.files.into_iter().collect();
+    Ok(report)
+}
+
+fn get(path: &str) -> Req {
+    Req::new("GET", path, HashMap::new(), Vec::new(), "127.0.0.1")
+}
+
+static REFS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(?:src|href|poster|data-src|content)\s*=\s*["']([^"'<>]+)["']|\bsrcset\s*=\s*["']([^"'<>]+)["']|url\(\s*["']?([^"')]+)["']?\s*\)|@import\s+["']([^"']+)["']"#).unwrap()
+});
+static ATTR_ROOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(\b(?:href|src|action|poster|data-src)\s*=\s*["'])/([^/"'])"#).unwrap());
+static SRCSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(\bsrcset\s*=\s*["'])([^"'<>]*)"#).unwrap());
+static CSS_ROOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(url\(\s*["']?)/([^/"')])"#).unwrap());
+static LOC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<loc>\s*([^<\s]+)\s*</loc>").unwrap());
+
+struct Writer<'a> {
+    app: &'a App,
+    out: PathBuf,
+    base: String,
+    live: Vec<String>,
+    files: BTreeSet<String>,
+    assets: BTreeSet<String>,
+    queue: Vec<String>,
+}
+
+impl Writer<'_> {
+    /// The path part of a link to this site ("/a/b/"), whatever form it was written in.
+    fn local(&self, link: &str) -> String {
+        let mut l = link;
+        if !self.base.is_empty() {
+            if let Some(rest) = l.strip_prefix(self.base.as_str()) {
+                l = rest;
+            } else if let Some(rest) = base_path(&self.base).and_then(|p| l.strip_prefix(p)) {
+                l = rest;
+            }
+        }
+        for h in &self.live {
+            if let Some(rest) = l.strip_prefix(h.as_str()) {
+                l = rest;
+            }
+        }
+        if l.is_empty() {
+            "/".into()
+        } else {
+            l.to_string()
+        }
+    }
+
+    /// Full links to the live site point at the public address instead.
+    fn rewrite(&self, body: &str) -> String {
+        let mut s = body.to_string();
+        for h in &self.live {
+            if *h == self.base {
+                continue;
+            }
+            s = s.replace(h.as_str(), &self.base);
+            s = s.replace(&h.replace('/', "\\/"), &self.base.replace('/', "\\/"));
+        }
+        s
+    }
+
+    /// Under a subpath (`https://me.github.io/blog`), links written from the site's root in
+    /// content and stylesheets (`/about/`, `url(/fonts/x.woff2)`) get the subpath in front.
+    fn prefix_root(&self, text: &str) -> String {
+        let Some(bp) = base_path(&self.base) else { return text.to_string() };
+        let s = ATTR_ROOT.replace_all(text, |c: &regex::Captures| format!("{}{bp}/{}", &c[1], &c[2]));
+        let s = SRCSET.replace_all(&s, |c: &regex::Captures| {
+            let set = c[2].split(',').map(|part| {
+                let t = part.trim_start();
+                if t.starts_with('/') && !t.starts_with("//") && !t.starts_with(&format!("{bp}/")) {
+                    format!("{}{bp}{t}", &part[..part.len() - t.len()])
+                } else {
+                    part.to_string()
+                }
+            });
+            format!("{}{}", &c[1], set.collect::<Vec<_>>().join(","))
+        });
+        CSS_ROOT.replace_all(&s, |c: &regex::Captures| format!("{}{bp}/{}", &c[1], &c[2])).to_string()
+    }
+
+    /// A safe file path inside the folder for a site path, or None.
+    fn target(&self, rel: &str) -> Option<PathBuf> {
+        let rel = crate::util::url_decode(rel.trim_start_matches('/').replace('+', "%2B").as_str());
+        if rel.contains('\0') || rel.contains('\\') || rel.split('/').any(|s| s == ".." || s == "." || s.starts_with('.') && !s.is_empty()) || rel.starts_with('/') {
+            return None;
+        }
+        Some(self.out.join(rel))
+    }
+
+    fn write(&mut self, rel: &str, data: &[u8]) -> Result<(), String> {
+        let Some(dest) = self.target(rel) else { return Ok(()) };
+        if let Some(dir) = dest.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        std::fs::write(&dest, data).map_err(|e| format!("{}: {e}", dest.display()))?;
+        let shown = dest.strip_prefix(&self.out).unwrap_or(&dest).to_string_lossy().replace('\\', "/");
+        self.files.insert(shown);
+        Ok(())
+    }
+
+    fn page(&mut self, path: &str, body: &[u8]) -> Result<(), String> {
+        let rel = format!("{}index.html", if path.ends_with('/') { path.to_string() } else { format!("{path}/") });
+        self.text_file(rel.trim_start_matches('/'), body, path).map(|_| ())
+    }
+
+    /// A text file: links rewritten, the files it uses queued. Returns the text written.
+    fn text_file(&mut self, rel: &str, body: &[u8], from: &str) -> Result<String, String> {
+        let text = self.rewrite(&String::from_utf8_lossy(body));
+        self.collect(&text, from);
+        let text = if rel.ends_with(".html") { self.prefix_root(&text) } else { text };
+        self.write(rel, text.as_bytes())?;
+        Ok(text)
+    }
+
+    /// Queue the site files `text` (at site path `from`) refers to.
+    fn collect(&mut self, text: &str, from: &str) {
+        for c in REFS.captures_iter(text) {
+            if let Some(set) = c.get(2) {
+                for part in set.as_str().split(',') {
+                    if let Some(u) = part.split_whitespace().next() {
+                        self.want(u, from);
+                    }
+                }
+            }
+            for i in [1, 3, 4] {
+                if let Some(m) = c.get(i) {
+                    self.want(m.as_str(), from);
+                }
+            }
+        }
+    }
+
+    fn want(&mut self, link: &str, from: &str) {
+        let link = crate::util::decode_entities(link.trim());
+        if link.is_empty() || link.starts_with('#') || link.starts_with("//") || link.starts_with("data:") || link.contains("${") {
+            return;
+        }
+        let local = self.local(&link);
+        let path = if local.starts_with('/') {
+            local
+        } else if local.contains(':') {
+            return; // another site, mailto:, javascript:
+        } else {
+            // Relative to the file it is in.
+            let dir = &from[..from.rfind('/').map(|i| i + 1).unwrap_or(0)];
+            normalize(&format!("{dir}{local}"))
+        };
+        let path = path.split(['?', '#']).next().unwrap_or("").to_string();
+        let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        if path.ends_with('/') || !ASSET_TYPES.contains(&ext.as_str()) || self.assets.contains(&path) {
+            return;
+        }
+        self.assets.insert(path.clone());
+        self.queue.push(path);
+    }
+
+    /// Copy one file a page uses, served exactly as the server would serve it to a visitor.
+    fn asset(&mut self, path: &str) -> Result<(), String> {
+        let resp = if path.starts_with("/rp-content/") || path.starts_with("/wp-content/") {
+            crate::media::serve_static(self.app, path)
+        } else if path.ends_with(".md") {
+            // A post's Markdown copy (linked from its page for agents and readers).
+            Some(crate::frontend::handle(self.app, &get(path)))
+        } else if path == "/rp-admin/css/core-blocks.css" {
+            Some(crate::http::Resp::new(200, "text/css; charset=UTF-8", crate::convert::css::CORE_BLOCKS))
+        } else {
+            None
+        };
+        let Some(resp) = resp.filter(|r| r.status == 200) else { return Ok(()) };
+        if path.ends_with(".css") {
+            let text = self.rewrite(&String::from_utf8_lossy(&resp.body));
+            self.collect(&text, path);
+            let text = self.prefix_root(&text);
+            return self.write(path, text.as_bytes());
+        }
+        if path.ends_with(".md") {
+            let text = self.rewrite(&String::from_utf8_lossy(&resp.body));
+            return self.write(path, text.as_bytes());
+        }
+        self.write(path, &resp.body)
+    }
+
+    /// `_redirects` (Netlify, Cloudflare Pages) and, for hosts that read no such file (GitHub
+    /// Pages), a page at each old address that sends the browser on.
+    fn redirects(&mut self, pages: &BTreeSet<String>) -> Result<(), String> {
+        let mut lines = String::new();
+        let mut offset = 0;
+        loop {
+            let (list, total) = crate::redirects::list(self.app, "", 500, offset);
+            if list.is_empty() {
+                break;
+            }
+            offset += list.len() as i64;
+            for r in list {
+                let src = r.source.trim();
+                let ok = |s: &str| !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control());
+                if !src.starts_with('/') || src.starts_with("//") || !ok(src) || src.contains(['?', '*', '\\']) || src.split('/').any(|s| s == "..") {
+                    continue;
+                }
+                if matches!(r.code, 410 | 451) {
+                    lines.push_str(&format!("{src} /404.html 404\n"));
+                    continue;
+                }
+                let to = self.rewrite(r.target.trim());
+                let to_ok = ok(&to) && (to.starts_with('/') && !to.starts_with("//") || to.starts_with("https://") || to.starts_with("http://"));
+                if !to_ok {
+                    continue;
+                }
+                let to = if to.starts_with('/') { format!("{}{to}", base_path(&self.base).unwrap_or("")) } else { to };
+                let code = if matches!(r.code, 301 | 302 | 303 | 307 | 308) { r.code } else { 301 };
+                lines.push_str(&format!("{src} {to} {code}\n"));
+                let page = if src.ends_with('/') { src.to_string() } else { format!("{src}/") };
+                if !pages.contains(&page) && !pages.contains(src) {
+                    let a = crate::util::esc_attr(&to);
+                    let html = format!("<!doctype html><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\"><link rel=\"canonical\" href=\"{a}\"><meta http-equiv=\"refresh\" content=\"0; url={a}\"><a href=\"{a}\">{a}</a>\n");
+                    self.write(&format!("{}index.html", page.trim_start_matches('/')), html.as_bytes())?;
+                }
+            }
+            if offset >= total {
+                break;
+            }
+        }
+        if !lines.is_empty() {
+            self.write("_redirects", lines.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// `_headers` (the feed's type), `.nojekyll` (GitHub Pages: serve every file as it is) and
+    /// `CNAME` for a custom domain at its root.
+    fn host_files(&mut self) -> Result<(), String> {
+        let feed = format!("{}/feed/*", base_path(&self.base).unwrap_or(""));
+        if self.files.contains("feed/index.html") {
+            self.write("_headers", format!("{feed}\n  Content-Type: application/rss+xml; charset=UTF-8\n").as_bytes())?;
+        }
+        let dest = self.out.join(".nojekyll");
+        std::fs::write(&dest, b"").map_err(|e| e.to_string())?;
+        self.files.insert(".nojekyll".into());
+        if let Ok(u) = url::Url::parse(&self.base) {
+            let host = u.host_str().unwrap_or("");
+            if base_path(&self.base).is_none() && !host.ends_with(".github.io") && !host.ends_with(".gitlab.io") && !host.ends_with(".pages.dev") && !host.ends_with(".netlify.app") {
+                self.write("CNAME", format!("{host}\n").as_bytes())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The path of a public address ("/blog" for https://me.github.io/blog), None at a domain root.
+fn base_path(base: &str) -> Option<&str> {
+    let rest = base.split_once("://")?.1;
+    let i = rest.find('/')?;
+    Some(&rest[i..]).filter(|p| !p.is_empty() && *p != "/")
+}
+
+/// "/a/b/../c" → "/a/c"; never above the root.
+fn normalize(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for s in path.split('/') {
+        match s {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::posts::PostInput;
+
+    fn post(app: &crate::app::App, title: &str, slug: &str, status: &str, password: &str, content: &str) -> i64 {
+        app.save_post(PostInput {
+            title: Some(title.into()),
+            name: Some(slug.into()),
+            status: Some(status.into()),
+            password: (!password.is_empty()).then(|| password.into()),
+            content: Some(content.into()),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    fn read(out: &std::path::Path, rel: &str) -> String {
+        std::fs::read_to_string(out.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    /// Only what visitors may see, links to the public address, only files the pages use.
+    #[test]
+    fn export_is_public_only_and_hostable() {
+        let app = crate::testsite::site("export-static");
+        app.update_option("permalink_structure", "/%postname%/");
+        let live = app.home_url("").trim_end_matches('/').to_string();
+        let up = app.cfg.uploads_dir();
+        std::fs::create_dir_all(up.join("2026/12")).unwrap();
+        std::fs::write(up.join("2026/12/shown.png"), b"png").unwrap();
+        std::fs::write(up.join("2026/12/private.pdf"), b"secret").unwrap();
+        std::fs::write(up.join("2026/12/evil.php"), b"<?php").unwrap();
+        post(&app, "Open", "open-post", "publish", "", &format!("<p><img src=\"{live}/rp-content/uploads/2026/12/shown.png\"><a href=\"{live}/open-post/\">self</a><a href=\"/about/\">about</a><img srcset=\"/rp-content/a.png 1x, /rp-content/b.png 2x\"></p>"));
+        post(&app, "Draft", "draft-post", "draft", "", "<p>draft text</p>");
+        post(&app, "Private", "private-post", "private", "", "<a href=\"/rp-content/uploads/2026/12/private.pdf\">x</a>");
+        post(&app, "Locked", "locked-post", "publish", "pw", "<p>locked text</p>");
+        crate::redirects::save(&app, 0, "/old-page/", "/open-post/", 301, "").unwrap();
+        crate::redirects::save(&app, 0, "/gone/", "", 410, "").unwrap();
+        let out = std::env::temp_dir().join(format!("rp-export-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let base = "https://me.github.io/blog";
+        let r = super::export_with(&app, &out, &super::Options { base: base.into() }).unwrap();
+        assert_eq!(r.skipped_password, 1);
+        let all = r.files.join("\n");
+        // Visitors' content only.
+        assert!(out.join("open-post/index.html").is_file(), "{all}");
+        for gone in ["draft-post", "private-post", "locked-post"] {
+            assert!(!out.join(gone).exists(), "{gone} exported:\n{all}");
+        }
+        let everything: String = r.files.iter().filter_map(|f| std::fs::read_to_string(out.join(f)).ok()).collect();
+        assert!(!everything.contains("draft text") && !everything.contains("locked text"));
+        // Links and canonical at the public address; the live address is gone.
+        let page = read(&out, "open-post/index.html");
+        assert!(page.contains(&format!("{base}/open-post/")), "{page}");
+        assert!(page.contains(&format!("{base}/rp-content/uploads/2026/12/shown.png")), "{page}");
+        assert!(page.contains("href=\"/blog/about/\"") && page.contains("srcset=\"/blog/rp-content/a.png 1x, /blog/rp-content/b.png 2x\""), "root links get the subpath: {page}");
+        assert!(!everything.contains(&live), "the live address leaked");
+        let sitemap = read(&out, "sitemap.xml");
+        assert!(sitemap.contains(&format!("<loc>{base}/")), "{sitemap}");
+        for loc in super::LOC.captures_iter(&sitemap) {
+            let child = loc[1].strip_prefix(base).unwrap();
+            if child.starts_with("/sitemap-") {
+                assert!(out.join(child.trim_start_matches('/')).is_file(), "child sitemap {child} missing");
+            }
+        }
+        // Only the files pages use; never code or private uploads.
+        assert_eq!(std::fs::read(out.join("rp-content/uploads/2026/12/shown.png")).unwrap(), b"png");
+        assert!(!out.join("rp-content/uploads/2026/12/private.pdf").exists());
+        assert!(!out.join("rp-content/uploads/2026/12/evil.php").exists());
+        assert!(r.files.iter().any(|f| f.starts_with("rp-content/themes/") && f.ends_with(".css")), "{all}");
+        assert!(!r.files.iter().any(|f| f.ends_with(".php") || f.ends_with(".html") && f.starts_with("rp-content/")), "{all}");
+        // Host files: 404, feed, redirects, .nojekyll, no CNAME on a subpath.
+        assert!(out.join("404.html").is_file() && out.join("feed/index.html").is_file() && out.join(".nojekyll").is_file());
+        assert!(!out.join("CNAME").exists());
+        let red = read(&out, "_redirects");
+        assert!(red.contains("/old-page /blog/open-post/ 301") && red.contains("/gone /404.html 404"), "{red}");
+        assert!(read(&out, "old-page/index.html").contains("url=/blog/open-post/"));
+        // A custom domain at its root gets CNAME; no base keeps root-relative links.
+        let out2 = out.with_extension("b");
+        let _ = std::fs::remove_dir_all(&out2);
+        super::export_with(&app, &out2, &super::Options { base: "https://www.example.com/".into() }).unwrap();
+        assert_eq!(read(&out2, "CNAME"), "www.example.com\n");
+        let out3 = out.with_extension("c");
+        let _ = std::fs::remove_dir_all(&out3);
+        super::export(&app, &out3).unwrap();
+        assert!(read(&out3, "open-post/index.html").contains("href=\"/open-post/\""));
+        for d in [out, out2, out3] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn public_address_is_checked() {
+        for bad in ["ftp://x.com", "https://user:pw@x.com", "https://x.com/?a=1", "https://x.com/#a", "https://x.com/a b", "https://x.com/\"", "javascript:alert(1)", "https://", "x.com"] {
+            assert!(super::check_base(bad).is_err(), "{bad}");
+        }
+        assert_eq!(super::check_base("https://me.github.io/blog/").unwrap(), "https://me.github.io/blog");
+        assert_eq!(super::check_base("").unwrap(), "");
+        assert_eq!(super::normalize("/a/b/../../../c/./d"), "/c/d");
+    }
 }

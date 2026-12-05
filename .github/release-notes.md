@@ -4,6 +4,8 @@
 
 **Plugins can't reach protected settings by spelling them differently.** On MySQL, a plugin allowed to change settings could change protected ones (who may register, the default role, user roles, mail delivery) by writing the name in capitals or with a trailing space, because MySQL treats those as the same name. It could also read another plugin's private post data the same way. Names a plugin sends are now refused unless they are plain, and protected names are recognised in any spelling.
 
+**Static export publishes only what visitors may see.** `rp export` copied every upload and every installed theme into the export folder, so files attached to private or draft posts could end up on a public static host. It now copies only the files the exported pages use, and leaves out password-protected posts.
+
 **Plugin workers stop when the plugin restarts or is turned off.** A plugin program could leave workers running when it exited; they survived turning the plugin off and let it start more processes each time it restarted.
 
 **Smaller fixes.** Queued AI chat messages keep only real attachments, and a queued or scheduled turn doesn't start once its owner is no longer an administrator. Latest posts, latest comments and tag cloud blocks show at most 100 items, so a preview can't load every post.
@@ -31,6 +33,7 @@ AI agents keep writing block markup; their drafts open in the editor like any ot
 ### Improved
 
 - **JavaScript, Python and Rust plugins can use a moved site's tables.** Tables a plugin lists and is allowed to use (WooCommerce's `wc_orders`, for example) now work with `rp.db.select`, `count`, `insert`, `update`, `delete` and transactions, not only with PHP's `$wpdb`. Same rules: never core, private or other sites' tables. ([#20](https://github.com/Witsberry/RustPress/issues/20))
+- **Static export for any static host.** `rp export DIR --base https://me.github.io/blog` writes links for the address the site will live at, a custom domain or a subpath, with absolute sitemap and canonical addresses. It now includes the child sitemaps, a feed static hosts serve, `_redirects` from your redirects (plus pages that forward the old addresses on hosts without redirects), `.nojekyll`, `CNAME` for a custom domain, and each post's Markdown copy.
 - **Faster plugin database calls.** Each `rp.db.*` call on a plugin's own table no longer re-reads the list of plugin tables: about 1 µs instead of 48 µs before the query runs.
 - **Ready-made agents can be added back.** AI › Agents lists the ready-made agents you removed, to add one at a time or all at once.
 - **Plugins keep working next to rootless containers.** On servers that also run rootless podman or docker (a database in a container, for example), plugin programs could fail to start with "Cannot fork": the plugin process limit now counts the containers the way the kernel does.
