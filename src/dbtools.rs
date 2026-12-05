@@ -276,13 +276,35 @@ fn short_name(slug: &str, table: &str) -> String {
     format!("p_{}_{table}", slug.replace('-', "_").to_ascii_lowercase())
 }
 
+/// The parsed registry, reused while its stored text is unchanged: every `db_*` op reads it,
+/// and parsing it again each time cost more than the query. Keyed by the text itself (a few
+/// sites, e.g. tests, share the process), so a change, from anywhere, is seen at once.
+fn registry(app: &App) -> std::sync::Arc<Value> {
+    use std::sync::{Arc, Mutex};
+    static PARSED: Mutex<Vec<(String, Arc<Value>)>> = Mutex::new(Vec::new());
+    let raw = app.opt(REGISTRY);
+    let mut cache = PARSED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(i) = cache.iter().position(|(r, _)| *r == raw) {
+        let hit = cache.remove(i);
+        let v = hit.1.clone();
+        cache.push(hit);
+        return v;
+    }
+    let v = Arc::new(crate::util::maybe_unserialize(&raw));
+    if cache.len() >= 4 {
+        cache.remove(0);
+    }
+    cache.push((raw, v.clone()));
+    v
+}
+
 /// The table's declared columns, if this plugin owns it.
 fn owned(app: &App, slug: &str, table: &str) -> Result<(String, Map<String, Value>), String> {
     if !valid_name(table) {
         return Err(format!("“{table}” isn't a valid table name (lowercase letters, digits and _, up to 40)."));
     }
     let short = short_name(slug, table);
-    let reg = app.opt_json(REGISTRY);
+    let reg = registry(app);
     match reg.get(&short) {
         Some(e) if e["slug"] == slug => Ok((app.db.t(&short), e["columns"].as_object().cloned().unwrap_or_default())),
         _ => Err(format!("This plugin has no table “{table}”; create it first with db_create_table.")),
@@ -963,5 +985,53 @@ mod analyze_tests {
     fn analyze_runs_everywhere() {
         let app = crate::testsite::site("dbtools-analyze");
         super::analyze(&app).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use serde_json::json;
+
+    /// The parsed registry is reused, yet a change to it (any writer) shows at once.
+    #[test]
+    fn registry_cache_follows_changes() {
+        let app = crate::testsite::site("dbtools-registry");
+        let cols = json!({"title": "string"});
+        super::create_table(&app, "zz-reg", "items", cols.as_object().unwrap(), &[]).unwrap();
+        assert_eq!(super::plugin_table(&app, "zz-reg", "items").unwrap().1, vec![("title".to_string(), "string".to_string())]);
+        // Rewrite the record directly: another column, then the table handed to another plugin.
+        let mut reg = app.opt_json(super::REGISTRY);
+        reg["p_zz_reg_items"]["columns"]["n"] = json!("int");
+        app.update_option_json(super::REGISTRY, &reg);
+        assert_eq!(super::plugin_table(&app, "zz-reg", "items").unwrap().1.len(), 2);
+        reg["p_zz_reg_items"]["slug"] = json!("zz-other");
+        app.update_option_json(super::REGISTRY, &reg);
+        assert!(super::plugin_table(&app, "zz-reg", "items").is_none());
+        reg["p_zz_reg_items"]["slug"] = json!("zz-reg");
+        app.update_option_json(super::REGISTRY, &reg);
+        super::drop_table(&app, "zz-reg", "items").unwrap();
+        assert!(super::plugin_table(&app, "zz-reg", "items").is_none());
+    }
+
+    /// Timing, run by hand: `cargo test --release registry_lookup_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn registry_lookup_cost() {
+        let app = crate::testsite::site("dbtools-registry-cost");
+        let mut cols = serde_json::Map::new();
+        for c in 0..8 {
+            cols.insert(format!("column_{c}"), json!(if c % 2 == 0 { "int" } else { "text" }));
+        }
+        for p in 0..5 {
+            for t in 0..4 {
+                super::create_table(&app, &format!("plug{p}"), &format!("table{t}"), &cols, &[]).unwrap();
+            }
+        }
+        let n = 20_000;
+        let start = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(super::table_for(&app, "plug2", "table3").unwrap());
+        }
+        println!("table_for: {:.1} µs/op", start.elapsed().as_secs_f64() * 1e6 / n as f64);
     }
 }
