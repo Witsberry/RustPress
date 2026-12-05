@@ -34,7 +34,7 @@ AI agents keep writing block markup; their drafts open in the editor like any ot
 
 ### Improved
 
-- **Moving a whole WordPress site, step by step.** HOSTING.md › Moving from WordPress (the whole site) now walks through it in order: back up and work on a copy, install, copy `wp-content`, find the database details in `wp-config.php`, connect, log in with your WordPress password, migrate, finish and switch the domain. RustPress plugins that replace WordPress ones can be installed first: tell the migration agent to use them and it works on their data instead of rebuilding them.
+- **Moving a whole WordPress site, step by step.** HOSTING.md › Moving from WordPress (the whole site) now walks through it in order: back up and work on a copy, install, copy `wp-content`, find the database details in `wp-config.php`, connect, log in with your WordPress password, migrate, finish and switch the domain. RustPress plugins that replace WordPress ones can be installed first: tell the migration agent to use them and it works on their data instead of rebuilding them. The setup wizard has a *WordPress content folder* field (under *Moving a WordPress site?*), filled in when a `wp-content` folder is in the site folder.
 - **JavaScript, Python and Rust plugins can use a moved site's tables.** Tables a plugin lists and is allowed to use (WooCommerce's `wc_orders`, for example) now work with `rp.db.select`, `count`, `insert`, `update`, `delete` and transactions, not only with PHP's `$wpdb`. Same rules: never core, private or other sites' tables. ([#20](https://github.com/Witsberry/RustPress/issues/20))
 - **Static export for any static host.** `rp export DIR --base https://me.github.io/blog` writes links for the address the site will live at, a custom domain or a subpath, with absolute sitemap and canonical addresses. It now includes the child sitemaps, a feed static hosts serve, `_redirects` from your redirects (plus pages that forward the old addresses on hosts without redirects), `.nojekyll`, `CNAME` for a custom domain, and each post's Markdown copy.
 - **Faster plugin database calls.** Each `rp.db.*` call on a plugin's own table no longer re-reads the list of plugin tables: about 1 µs instead of 48 µs before the query runs.
@@ -42,6 +42,7 @@ AI agents keep writing block markup; their drafts open in the editor like any ot
 - **Plugins keep working next to rootless containers.** On servers that also run rootless podman or docker (a database in a container, for example), plugin programs could fail to start with "Cannot fork": the plugin process limit now counts the containers the way the kernel does.
 - **Dark mode everywhere.** Code boxes, badges and notes on the AI, Logs, Realtime and theme options screens no longer stay light in dark mode.
 
+- **Show-password button centred.** On the login screen the eye button sat below the middle of the password field; it's centred again, and the field keeps the same width as the others.
 ## What's new in 0.1.22
 
 ### Security

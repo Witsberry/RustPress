@@ -112,7 +112,10 @@ yourself with `--listen 127.0.0.1:9000`. Stop the server with Ctrl+C.
   busy ones.
 * **MySQL / MariaDB:** use this when your host provides MySQL, or to run on an **existing
   WordPress database** (enter its name, user, password, host and table prefix, usually `wp_`).
-  RustPress uses WordPress's own tables, so the content, users and passwords carry over.
+  RustPress uses WordPress's own tables, so the content, users and passwords carry over. Under
+  *Moving a WordPress site?* enter its `wp-content` folder (opened and filled in for you when a
+  `wp-content` folder is in the site folder); see
+  [Moving from WordPress (the whole site)](#moving-from-wordpress-the-whole-site).
 * **PostgreSQL:** for a PostgreSQL server.
 
 For MySQL, MariaDB and PostgreSQL the database must already exist (create it in your host's
@@ -709,8 +712,10 @@ control panel: "Remote MySQL", or the server's `bind-address` and user host); co
 database to the new server is usually simpler.
 
 **5. Connect the database.** In the setup wizard, **Step 1: Database**, choose *MySQL / MariaDB*
-and enter the name, user, password, host and table prefix. RustPress sees the existing site and
-skips Step 2: there is no new administrator to create. Or write it in `rp-config.toml` yourself:
+and enter the name, user, password, host and table prefix. Under *Moving a WordPress site?*, the
+*WordPress content folder* is `wp-content` (already filled in when the folder from step 3 is
+there; a full path works too). RustPress checks the folder, sees the existing site and skips
+Step 2: there is no new administrator to create. Or write it in `rp-config.toml` yourself:
 
 ```toml
 database_url = "mysql://USER:PASSWORD@HOST:3306/DB_NAME"   # @ : / in the password: %40 %3A %2F
@@ -718,10 +723,10 @@ table_prefix = "wp_"
 content_dir  = "wp-content"
 ```
 
-**6. Point RustPress at the old folder.** The wizard has no field for this: in `rp-config.toml`
-set `content_dir = "wp-content"` (relative to the site folder, or a full path), then restart
-(`sudo systemctl restart rustpress`, or stop and start `rp serve`). Uploads, and every
-`/wp-content/…` link in old content, now work.
+**6. Check the folder is in use.** Uploads, and every `/wp-content/…` link in old content, now
+work. Without the wizard: set `content_dir = "wp-content"` in `rp-config.toml` (relative to the
+site folder, or a full path) and restart (`sudo systemctl restart rustpress`, or stop and start
+`rp serve`).
 
 **7. Log in** at `/rp-login` with your WordPress username and password: every user keeps their
 password (WordPress's hashes from every version are accepted). The database still holds the old

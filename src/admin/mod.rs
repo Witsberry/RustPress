@@ -1115,6 +1115,13 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
     let mut error = String::new();
     let driver = if posted { p.str("driver") } else { String::new() };
     if posted {
+        let content = match check_content_dir(&app.cfg.root, &p.str("content_dir")) {
+            Ok(c) => c.filter(|c| *c != app.cfg.content_dir),
+            Err(e) => {
+                error = e;
+                None
+            }
+        };
         let prefix = p.str("prefix").trim().to_string();
         let host = p.str("host").trim().to_string();
         let name = p.str("dbname").trim().to_string();
@@ -1146,8 +1153,9 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
             Ok(u)
         });
         match url {
+            _ if !error.is_empty() => {}
             Err(e) => error = e,
-            Ok(url) if url == app.cfg.database_url && prefix == app.cfg.table_prefix => return Some(Resp::redirect("/rp-admin/install?step=site")),
+            Ok(url) if url == app.cfg.database_url && prefix == app.cfg.table_prefix && content.is_none() => return Some(Resp::redirect("/rp-admin/install?step=site")),
             Ok(url) => match crate::db::Db::open(&url, &app.cfg.root, &prefix).and_then(|db| db.ping().map(|_| db)) {
                 Err(e) => {
                     error = format!(
@@ -1156,7 +1164,11 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
                 }
                 Ok(db) => {
                     let existing = db.table_exists("users") && db.query_i64("SELECT COUNT(*) FROM {users}", &[]) > 0;
-                    if let Err(e) = app.cfg.set_values(&[("database_url", &url), ("table_prefix", &prefix)]) {
+                    let mut values = vec![("database_url", url.as_str()), ("table_prefix", prefix.as_str())];
+                    if let Some(c) = &content {
+                        values.push(("content_dir", c.as_str()));
+                    }
+                    if let Err(e) = app.cfg.set_values(&values) {
                         error = e;
                     } else {
                         drop(db);
@@ -1203,8 +1215,9 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
 <tr><th><label for="host">Database Host</label></th><td><input name="host" id="host" type="text" class="regular-text" value="{host}"><p class="description">Add the port if it isn't the default, for example <code>localhost:3307</code>.</p></td></tr>
 </table>
 <table class="form-table"><tr><th><label for="prefix">Table Prefix</label></th><td><input name="prefix" id="prefix" type="text" class="regular-text" value="{prefix}"><p class="description">New sites use <code>rp_</code>. For an existing WordPress database, enter its prefix (usually <code>wp_</code>). Use different prefixes to run several sites in one database.</p></td></tr></table>
+<details id="rp-wp"{wp_open}><summary style="cursor:pointer;margin:0 0 8px">Moving a WordPress site?</summary><table class="form-table"><tr><th><label for="content_dir">WordPress content folder</label></th><td><input name="content_dir" id="content_dir" type="text" class="regular-text" value="{content_dir}" placeholder="wp-content"><p class="description">Its <code>wp-content</code> folder, copied into the site folder (or a full path). Uploads and old <code>/wp-content/…</code> links then work. Leave empty for a new site.</p></td></tr></table></details>
 <p class="step"><button type="submit" class="button button-primary" style="font-size:14px;min-height:36px">Continue</button></p></form>
-<script>(function(){{const f=document.getElementById('rp-db-fields');function u(){{const d=document.querySelector('input[name=driver]:checked');f.hidden=!d||d.value==='sqlite';}}document.querySelectorAll('input[name=driver]').forEach(r=>r.addEventListener('change',u));u();}})();</script>"#,
+<script>(function(){{const f=document.getElementById('rp-db-fields'),w=document.getElementById('rp-wp');function u(){{const d=document.querySelector('input[name=driver]:checked');f.hidden=w.hidden=!d||d.value==='sqlite';}}document.querySelectorAll('input[name=driver]').forEach(r=>r.addEventListener('change',u));u();}})();</script>"#,
         sqlite = radio("sqlite", "SQLite (recommended)", "A single file in rp-content. Nothing to set up, easy to back up; right for most sites."),
         mysql = radio("mysql", "MySQL", "Your host's MySQL server, or an existing WordPress database."),
         mariadb = radio("mariadb", "MariaDB", "Same as MySQL, for MariaDB servers."),
@@ -1213,8 +1226,44 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
         uname = v("uname", ""),
         host = v("host", "localhost"),
         prefix = v("prefix", &app.cfg.table_prefix),
+        wp_open = if (posted && !p.str("content_dir").trim().is_empty()) || app.cfg.content_dir != crate::config::default_content() || app.cfg.root.join("wp-content").is_dir() { " open" } else { "" },
+        content_dir = v(
+            "content_dir",
+            if app.cfg.content_dir != crate::config::default_content() {
+                &app.cfg.content_dir
+            } else if app.cfg.root.join("wp-content").is_dir() {
+                "wp-content"
+            } else {
+                ""
+            }
+        ),
     );
     Some(install_frame(&body))
+}
+
+/// The setup wizard's "WordPress content folder": empty for none, else a folder (relative to the
+/// site folder, or a full path) that looks like `wp-content` (has uploads, plugins or themes).
+fn check_content_dir(root: &std::path::Path, raw: &str) -> Result<Option<String>, String> {
+    let raw = raw.trim();
+    let raw = if raw.len() > 1 { raw.trim_end_matches(['/', '\\']) } else { raw };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let bad = || Err(format!("The WordPress content folder “{raw}” wasn't found. Copy the old site's wp-content folder into the site folder ({}) and enter its name, or leave the field empty.", root.display()));
+    if raw.chars().any(|c| c.is_control()) || raw.len() > 4096 {
+        return bad();
+    }
+    let dir = root.join(raw);
+    if !dir.is_dir() {
+        return bad();
+    }
+    if std::fs::canonicalize(&dir).ok() == std::fs::canonicalize(root).ok() {
+        return Err("The WordPress content folder can't be the site folder itself: enter the wp-content folder inside it.".into());
+    }
+    if !["uploads", "plugins", "themes"].iter().any(|d| dir.join(d).is_dir()) {
+        return Err(format!("“{raw}” doesn't look like a WordPress content folder: it has no uploads, plugins or themes folder."));
+    }
+    Ok(Some(raw.to_string()))
 }
 
 /// "MySQL at localhost, database x" without the password.
@@ -1756,5 +1805,29 @@ mod block_editor_tests {
         let (status, _) = post("<!-- wp:group -->\n<div class=\"wp-block-group\"><!-- wp:acme/legacy /--></div>\n<!-- /wp:group -->", &nonce);
         crate::plugins::scope::end_request();
         assert_eq!(status, 404);
+    }
+}
+
+#[cfg(test)]
+mod content_dir_tests {
+    /// The wizard's WordPress content folder: empty is none; a real wp-content folder is taken;
+    /// a missing one, the site folder itself, or a folder without uploads/plugins/themes is refused.
+    #[test]
+    fn wizard_content_folder_is_checked() {
+        let root = std::env::temp_dir().join(format!("rp-cdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("wp-content/uploads")).unwrap();
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        std::fs::create_dir_all(root.join("plugins")).unwrap();
+        let c = |s: &str| super::check_content_dir(&root, s);
+        assert_eq!(c("  "), Ok(None));
+        assert_eq!(c("wp-content/"), Ok(Some("wp-content".into())));
+        let abs = root.join("wp-content").display().to_string();
+        assert_eq!(c(&abs), Ok(Some(abs.clone())));
+        assert!(c("missing").unwrap_err().contains("wasn't found"));
+        assert!(c("empty").unwrap_err().contains("doesn't look like"));
+        assert!(c(".").unwrap_err().contains("site folder itself"));
+        assert!(c("wp-content\n").is_ok() && c("wp\u{1}content").is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

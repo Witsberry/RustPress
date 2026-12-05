@@ -136,7 +136,7 @@ pub fn problem(pw: &str, hints: &[&str]) -> Option<String> {
 /// without it too). New-password fields (`autocomplete="new-password"`) get the meter; a field
 /// named pass2 / admin_password2 / `data-match="id"` must match its pair.
 pub const SCRIPT: &str = r#"<style>
-.rp-pw{position:relative;display:inline-block;max-width:100%;vertical-align:middle}.rp-pw.rp-pw-full{display:block}.rp-pw.rp-pw-full input{width:100%;box-sizing:border-box}.rp-pw input{padding-right:42px!important;box-sizing:border-box;max-width:100%}
+.rp-pw{position:relative;display:inline-block;max-width:100%;vertical-align:middle}.rp-pw.rp-pw-full{display:block}.rp-pw.rp-pw-full input{width:100%;box-sizing:border-box}.rp-pw input{padding-right:42px!important;box-sizing:border-box;max-width:100%;display:block}
 .rp-pw-eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:34px;height:34px;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--rp-text-muted,#50575e);cursor:pointer;border-radius:4px;padding:0}
 .rp-pw-eye:hover{color:var(--rp-text-strong,#1d2327);background:var(--rp-hover,#f0f0f1)}.rp-pw-eye:focus-visible{outline:2px solid var(--rp-focus,#2271b1);outline-offset:1px}
 .rp-pw-meter{display:flex;gap:4px;margin:6px 0 2px;max-width:100%}.rp-pw-meter i{flex:1;height:5px;border-radius:3px;background:var(--rp-border,#dcdcde);transition:background .15s}
@@ -169,7 +169,10 @@ function enhance(input){
  if(input.dataset.rpPw)return;input.dataset.rpPw='1';
  // Keep the field's own width: full-width fields stay full width, others keep their size.
  var parent=input.parentNode,full=parent.clientWidth>0&&input.offsetWidth>=parent.clientWidth-4,w=input.offsetWidth;
- var wrap=document.createElement('span');wrap.className='rp-pw'+(full?' rp-pw-full':'');parent.insertBefore(wrap,input);wrap.appendChild(input);
+ var wrap=document.createElement('span');wrap.className='rp-pw'+(full?' rp-pw-full':'');
+ // The field's top and bottom margins go on the wrapper, so the eye centres on the field itself.
+ var cs=getComputedStyle(input);wrap.style.marginTop=cs.marginTop;wrap.style.marginBottom=cs.marginBottom;
+ parent.insertBefore(wrap,input);wrap.appendChild(input);input.style.marginTop=input.style.marginBottom='0';
  if(!full&&w)input.style.width=w+'px';
  var b=document.createElement('button');b.type='button';b.className='rp-pw-eye';b.setAttribute('aria-label','Show password');b.setAttribute('aria-pressed','false');b.innerHTML=EYE;
  b.addEventListener('click',function(){var show=input.type==='password';input.type=show?'text':'password';b.setAttribute('aria-pressed',String(show));b.setAttribute('aria-label',show?'Hide password':'Show password');b.innerHTML=show?EYE_OFF:EYE;input.focus();});

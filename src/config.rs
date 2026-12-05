@@ -98,7 +98,7 @@ fn default_listen() -> String {
 fn default_db() -> String {
     "sqlite://rp-content/database.sqlite".into()
 }
-fn default_content() -> String {
+pub fn default_content() -> String {
     "rp-content".into()
 }
 /// New sites use `rp_` tables; a WordPress database keeps its own prefix (usually `wp_`).
