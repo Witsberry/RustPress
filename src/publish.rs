@@ -235,6 +235,12 @@ pub fn publish(app: &App, dry_run: bool) -> Result<Done, String> {
             return Err(e);
         }
     };
+    // GitLab Pages builds a site only from a CI job: send the plain-HTML job with the files.
+    if let Some(ci) = gitlab_ci(&s.repo, &s.branch) {
+        if let Err(e) = std::fs::write(site.join(".gitlab-ci.yml"), ci) {
+            return Err(e.to_string());
+        }
+    }
     let bytes: u64 = report.files.iter().filter_map(|f| std::fs::metadata(site.join(f)).ok()).map(|m| m.len()).sum();
     if dry_run {
         return Ok(Done { files: report.files.len(), bytes, commit: None, sent: 0 });
@@ -259,6 +265,19 @@ pub fn publish(app: &App, dry_run: bool) -> Result<Done, String> {
             Err(e)
         }
     }
+}
+
+/// The CI job GitLab Pages needs to serve the pushed files (GitLab's plain HTML example: the
+/// files moved into `public`), for a repository on a GitLab host; run only for the publish branch.
+fn gitlab_ci(repo: &str, branch: &str) -> Option<String> {
+    let host = url::Url::parse(repo).ok()?.host_str()?.to_ascii_lowercase();
+    if !host.split('.').any(|p| p == "gitlab") {
+        return None;
+    }
+    // Branch names are letters, digits and . _ - / only (gitpush::check_branch): safe in YAML.
+    Some(format!(
+        "# Written by RustPress static publishing: GitLab Pages serves what this job puts in public/.\npages:\n  image: alpine:latest\n  script:\n    - mkdir /tmp/site && cp -a . /tmp/site && rm -rf /tmp/site/.git public && mv /tmp/site public\n  artifacts:\n    paths:\n      - public\n  rules:\n    - if: '$CI_COMMIT_BRANCH == \"{branch}\"'\n"
+    ))
 }
 
 /// Queue a publish (the admin's button, and after changes): one waits at a time.
@@ -305,6 +324,17 @@ pub fn changed(app: &App) {
 
 #[cfg(test)]
 mod tests {
+    /// GitLab Pages needs a CI job to serve the files; other hosts get none.
+    #[test]
+    fn gitlab_gets_its_pages_job() {
+        let ci = super::gitlab_ci("https://gitlab.com/me/site.git", "pages").unwrap();
+        assert!(ci.contains("pages:") && ci.contains("- public") && ci.contains("$CI_COMMIT_BRANCH == \"pages\""), "{ci}");
+        assert!(super::gitlab_ci("https://gitlab.example.org/me/site.git", "gh-pages").is_some());
+        assert!(super::gitlab_ci("https://github.com/me/site.git", "gh-pages").is_none());
+        assert!(super::gitlab_ci("https://codeberg.org/me/pages.git", "pages").is_none());
+        assert!(super::gitlab_ci("https://notgitlab.com/me/site.git", "pages").is_none());
+    }
+
     #[test]
     fn settings_lock_and_secrecy() {
         let app = crate::testsite::site("publish");

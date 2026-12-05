@@ -481,7 +481,13 @@ impl Writer<'_> {
         self.files.insert(".nojekyll".into());
         if let Ok(u) = url::Url::parse(&self.base) {
             let host = u.host_str().unwrap_or("");
-            if base_path(&self.base).is_none() && !host.ends_with(".github.io") && !host.ends_with(".gitlab.io") && !host.ends_with(".pages.dev") && !host.ends_with(".netlify.app") {
+            if base_path(&self.base).is_none()
+                && !host.ends_with(".github.io")
+                && !host.ends_with(".gitlab.io")
+                && !host.ends_with(".codeberg.page")
+                && !host.ends_with(".pages.dev")
+                && !host.ends_with(".netlify.app")
+            {
                 self.write("CNAME", format!("{host}\n").as_bytes())?;
             }
         }

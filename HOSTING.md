@@ -434,6 +434,57 @@ copy is served at (`https://you.github.io/site` or your domain). Needs pretty pe
 command line (`--dry-run` shows what would go out). Another static host: `rp export DIR --base
 URL` writes the same files to a folder.
 
+#### Step by step: GitHub Pages
+
+1. **Make the repository.** On GitHub, **+ › New repository** (github.com/new). Any name
+   (`site`); **Public** (GitHub Pages serves private repositories only on paid plans); leave it
+   empty (no README needed). Copy its address from **Code › HTTPS**:
+   `https://github.com/you/site.git`.
+2. **Make the token.** Profile picture › **Settings › Developer settings › Personal access
+   tokens › Fine-grained tokens › Generate new token** (github.com/settings/personal-access-tokens/new).
+   * Name: `RustPress publish`. Expiration: up to a year (note the date).
+   * **Repository access: Only select repositories**, and pick this repository.
+   * **Permissions › Repositories › Add permissions › Contents**, then set it to **Read and
+     write**. (Metadata, read-only, comes with it.) Without Contents the publish stops with "it
+     can't write to this repository".
+   * **Generate token** and copy it now: GitHub shows it once.
+3. **In RustPress**, Tools › Static publishing: the repository address, branch `gh-pages`, user
+   name `x-access-token`, the token, and the public address: `https://you.github.io/site` (a
+   repository named `you.github.io`: `https://you.github.io`). **Save Changes**, then **Publish now**.
+   Reload: Recent publishes says "Published commit …".
+4. **Turn on Pages** (once, after the first publish made the branch). The repository's
+   **Settings › Pages › Build and deployment**: Source **Deploy from a branch**, branch
+   **gh-pages**, folder **/ (root)**, **Save**. A minute later the site is at the public address.
+5. **Your own domain** (optional): put it in Public address (RustPress adds the `CNAME` file),
+   set it in Settings › Pages › Custom domain, and point the domain's DNS at GitHub as that page
+   says.
+
+When the token expires, publishing stops with "check it is right and hasn't expired": make a new
+one the same way and paste it in (leave the field empty to keep the saved one).
+
+**Other hosts**, the same way:
+
+* **GitLab Pages:** a blank project; token: avatar › **Edit profile › Access tokens › Add new
+  token**, scope `write_repository`; user name `oauth2`; any branch (`pages`). RustPress adds
+  the `.gitlab-ci.yml` GitLab needs to serve it (hosts named `gitlab…`). Site at
+  `https://you.gitlab.io/project` (Deploy › Pages shows it).
+* **Codeberg Pages:** a repository; token: **Settings › Applications › Access tokens**,
+  repository: read and write; user name: yours; branch `pages`. Site at
+  `https://you.codeberg.page/repository`.
+* **Cloudflare Pages:** they deploy from a Git repository, so publish to GitHub as above (steps
+  1 to 3; the repository may stay private; GitHub Pages left off). Then in Cloudflare: **Workers &
+  Pages › Create › Pages › Connect to Git**, let it see that repository, and set production branch
+  `gh-pages`, framework preset None, build command empty, build output directory `/`. **Save and
+  Deploy**: the site is at `https://<project>.pages.dev`. Put that (or your domain, added under the
+  project's Custom domains) in Public address and publish again. From then on every publish
+  deploys by itself in about a minute; `_redirects`, `_headers` and `404.html` are used.
+  Without GitHub: `rp export DIR --base https://<project>.pages.dev`, then
+  `npx wrangler pages deploy DIR --project-name <project>` each time.
+* **Netlify:** the same way: publish to GitHub, then **Add new site › Import an existing
+  project**, pick the repository, branch `gh-pages`, build command empty, publish directory `/`.
+
+#### What a publish does
+
 * Each publish replaces the branch's files with the site as visitors see it: no drafts, private or
   password-protected posts, and only the files the pages use. Only changed files are sent.
 * The host: GitHub Pages: Settings › Pages › Deploy from a branch › `gh-pages` / root. Netlify and
@@ -730,10 +781,15 @@ site folder, or a full path) and restart (`sudo systemctl restart rustpress`, or
 
 **7. Log in** at `/rp-login` with your WordPress username and password: every user keeps their
 password (WordPress's hashes from every version are accepted). The database still holds the old
-domain, so links point there. To try the site at another address, change *Software Address* and
-*Site Address* under **Settings › General**, or `rp option set siteurl …` and
-`rp option set home …` ([Site address](#site-address)); on the copy only, never on the database
-the live WordPress site uses.
+domain, and signing in or following links would take you there. When you try the site at another
+address, the wizard says so after connecting and shows the two commands to run first
+([Site address](#site-address)); on the copy only, never on the database the live WordPress site
+uses:
+
+```sh
+rp option set siteurl http://new-server:8080 --root /srv/mysite
+rp option set home http://new-server:8080 --root /srv/mysite
+```
 
 **8. Install RustPress plugins that replace WordPress ones (optional).** Have a RustPress plugin
 built to do what a WordPress plugin does (a shop, forms, bookings, SEO), from its author or made
@@ -762,8 +818,10 @@ The agent recommends rebuilding only what the site uses (or full parity, your ch
 the theme and the plugins you didn't replace natively, keeps every address and reads the old
 plugin tables where they are. Each change waits for your approval, including converting SEO
 titles and descriptions and importing redirects from the SEO and redirect plugins (their data is
-kept). WordPress PHP themes can't be activated as they are (they would show broken); PHP plugins
-keep running through the PHP compatibility layer until they are replaced.
+kept). WordPress PHP themes can't be activated as they are (they would show broken). WordPress plugins
+are off in RustPress until replaced; their data stays where it is. A small classic plugin that
+uses common WordPress functions can be turned on under **Plugins** to run through the PHP SDK
+(large ones such as WooCommerce, Yoast or Elementor won't activate).
 
 **11. Finish migration.** When the new site looks and works like the old one, **Finish
 migration** (on that screen, or proposed by the agent) moves the site into `rp-content`:
@@ -995,10 +1053,10 @@ those tables afterwards; no other table is touched. Use an empty database made f
 replaced), so it can be served with `rp serve --root DIR` and measured over HTTP with a load tool
 such as `wrk` or `oha`, proxy and connections included.
 
-#### Reference numbers (0.1.21)
+#### Reference numbers (0.1.23)
 
 Measured on a Lenovo IdeaPad Slim laptop: Intel Core i5-12450H (12 threads), 16 GB, Linux 7.0,
-the `dist` build (41 MB), on 2026-12-04. MySQL 8.0 and PostgreSQL 16 ran untuned on the same
+the `dist` build (42 MB), on 2026-12-05. MySQL 8.0 and PostgreSQL 16 ran untuned on the same
 laptop, reached over TCP on 127.0.0.1. Requests per second, higher is better.
 
 Inside the process (`rp bench --all --posts 2000 --comments 10000 --requests 1000 --concurrency 8`,
@@ -1006,30 +1064,31 @@ plus `--database mysql://…` or `postgres://…`):
 
 | test | SQLite | MySQL | PostgreSQL |
 |---|---:|---:|---:|
-| front page from the page cache (`cached_home`) | 454,000 | 290,000 | 433,000 |
-| a post, rendered (`uncached_single`) | 7,500 | 740 | 780 |
-| a post with its comments | 3,100 | 840 | 830 |
-| front page, rendered | 4,900 | 1,000 | 1,900 |
-| category page | 2,900 | 670 | 1,160 |
-| search | 6,100 | 860 | 1,280 |
-| REST posts list | 11,900 | 1,700 | 2,900 |
-| REST one post | 28,400 | 3,700 | 5,600 |
-| REST comments | 32,700 | 8,400 | 11,400 |
-| Dashboard (signed in) | 16,300 | 1,800 | 1,100 |
-| sitemap | 27,500 | 2,600 | 2,500 |
+| front page from the page cache (`cached_home`) | 427,000 | 379,000 | 347,000 |
+| a post, rendered (`uncached_single`) | 7,400 | 980 | 720 |
+| a post with its comments | 7,600 | 680 | 710 |
+| front page, rendered | 6,700 | 1,160 | 1,950 |
+| category page | 4,500 | 670 | 1,190 |
+| search | 6,200 | 740 | 1,090 |
+| REST posts list | 12,000 | 1,390 | 2,250 |
+| REST one post | 71,900 | 2,560 | 4,460 |
+| REST comments | 77,300 | 6,590 | 9,600 |
+| Dashboard (signed in) | 17,600 | 1,420 | 1,000 |
+| sitemap | 67,900 | 1,990 | 2,500 |
 
 Over HTTP (`rp bench --posts 10000 --comments 50000 --keep DIR`, then `rp serve --root DIR` and
 `wrk -t4 -c64 -d15s` on the same laptop, SQLite):
 
 | test | requests/s | p50 | p99 |
 |---|---:|---:|---:|
-| front page (page cache) | 71,000 | 0.75 ms | 3.2 ms |
-| 500 different posts (page cache warm) | 50,000 | 1.1 ms | 6.0 ms |
-| REST posts list | 4,300 | 14 ms | 41 ms |
-| a different search each time (never cached) | 3,700 | 16 ms | 46 ms |
+| front page (page cache) | 58,000 to 66,000 | 0.9 ms | 3.2 ms |
+| 500 different posts (page cache warm) | 49,000 | 1.1 ms | 3.6 ms |
+| REST posts list | 4,100 | 15 ms | 45 ms |
+| a different search each time (never cached) | 3,500 | 17 ms | 50 ms |
 
-Memory of `rp serve` in that test: 22 MB at rest, levelling at about 150 MB under load (the page
-cache is capped at 64 MB; the rest is database caches and connections).
+Memory of `rp serve` in that test: 22 MB at rest, levelling at about 160 MB under load (the page
+cache is capped at 64 MB; the rest is database caches and connections). Runs on a laptop vary by
+about 10%; rerun a test before reading much into a small difference.
 
 Why MySQL and PostgreSQL are slower for rendered pages: SQLite runs inside RustPress, so a query
 costs microseconds; MySQL and PostgreSQL are separate servers, and each query is a round trip

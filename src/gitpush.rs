@@ -212,7 +212,9 @@ fn clean(r: &Remote, s: &str) -> String {
 
 fn status_error(r: &Remote, status: u16) -> String {
     match status {
-        401 | 403 => "The Git host refused the token: check it is right and can write to this repository.".into(),
+        401 => "The Git host refused the token: check it is right and hasn't expired.".into(),
+        // GitHub answers 403 to a valid token without access to the files.
+        403 => "The Git host refused the token: it can't write to this repository. GitHub: edit the token, add this repository and give it Contents: Read and write.".into(),
         404 => "Repository not found: check the address, and that the token can see it.".into(),
         s => clean(r, &format!("The Git host answered HTTP {s}.")),
     }
@@ -527,7 +529,14 @@ mod tests {
     }
 
     fn git(repo: &Path, args: &[&str]) -> String {
-        let o = std::process::Command::new("git").arg("--git-dir").arg(repo).args(args).output().unwrap();
+        // A fixed identity: CI machines have none set, and commit-tree needs one.
+        let o = std::process::Command::new("git")
+            .envs([("GIT_AUTHOR_NAME", "Test"), ("GIT_AUTHOR_EMAIL", "test@example.com"), ("GIT_COMMITTER_NAME", "Test"), ("GIT_COMMITTER_EMAIL", "test@example.com")])
+            .arg("--git-dir")
+            .arg(repo)
+            .args(args)
+            .output()
+            .unwrap();
         assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8_lossy(&o.stdout).to_string()
     }
