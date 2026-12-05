@@ -523,6 +523,7 @@ function register_taxonomy( $name, $object_type, $args = array() ) {
 		'object_types' => (array) $object_type,
 		'hierarchical' => (bool) ( $args['hierarchical'] ?? false ),
 		'public'       => (bool) ( $args['public'] ?? true ),
+		'show_ui'      => isset( $args['show_ui'] ) ? (bool) $args['show_ui'] : null,
 		'rest_base'    => $args['rest_base'] ?? $name,
 		'rewrite_slug' => is_array( $args['rewrite'] ?? null ) ? ( $args['rewrite']['slug'] ?? $name ) : $name,
 	);

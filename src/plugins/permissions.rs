@@ -308,9 +308,14 @@ pub fn secret_option(name: &str) -> bool {
 
 /// Options that control who can do what or what code runs: changing them needs "site".
 fn site_option(name: &str) -> bool {
+    control_option(name) || name.starts_with("rp_")
+}
+
+/// The roles (`<table prefix>user_roles`, whatever the prefix), active code, theme, sign-ups and
+/// addresses: needs "site" even when the name looks like a plugin's own (prefix `rp_shop_`).
+pub fn control_option(name: &str) -> bool {
     ["active_plugins", "stylesheet", "template", "default_role", "users_can_register", "siteurl", "home", "admin_email", "cron", "permalink_structure", "recently_activated"].contains(&name)
         || name.ends_with("_user_roles")
-        || name.starts_with("rp_")
         || name.starts_with("theme_mods_")
 }
 
@@ -384,8 +389,117 @@ pub fn namespace_taken(slug: &str, first: &str, known: &[String], used: &[(Strin
     used.iter().find(|(f, s)| *f == first && s != slug).map(|(_, s)| s.clone())
 }
 
+/// First word of every `rp_…` name the core uses (options, hooks, meta, cookies), plus the
+/// `rp_` table prefix's user meta (`rp_capabilities`, `rp_user_level`). A plugin named
+/// `rp-<word>…` owns `rp_<word>_…` like any plugin, unless its word is one of these: `rp-shop`
+/// gets `rp_shop_currency`, `rp-media` gets nothing (`rp_media_url_base` is the core's).
+/// `core_rp_words_cover_the_source` keeps the list complete.
+const CORE_RP_WORDS: &[&str] = &[
+    "2fa",
+    "add",
+    "admin",
+    "agent",
+    "ai",
+    "api",
+    "app",
+    "base",
+    "bench",
+    "body",
+    "box",
+    "browser",
+    "cache",
+    "capabilities",
+    "cdn",
+    "cleared",
+    "commenter",
+    "content",
+    "create",
+    "cron",
+    "csrf",
+    "current",
+    "customize",
+    "dashboard",
+    "date",
+    "db",
+    "design",
+    "engine",
+    "enqueue",
+    "field",
+    "file",
+    "footer",
+    "frame",
+    "handle",
+    "head",
+    "headless",
+    "hook",
+    "host",
+    "housekeeping",
+    "http",
+    "ids",
+    "import",
+    "job",
+    "key",
+    "known",
+    "leak",
+    "llms",
+    "loaded",
+    "log",
+    "mail",
+    "media",
+    "meta",
+    "minify",
+    "my",
+    "notifications",
+    "notify",
+    "opened",
+    "p",
+    "page",
+    "permalink",
+    "plugin",
+    "plugins",
+    "post",
+    "postmeta",
+    "posts",
+    "preview",
+    "pseudo",
+    "public",
+    "pwa",
+    "query",
+    "rate",
+    "read",
+    "realtime",
+    "redirects",
+    "refresh",
+    "register",
+    "route",
+    "safe",
+    "save",
+    "saved",
+    "schema",
+    "search",
+    "seo",
+    "set",
+    "setcookie",
+    "settings",
+    "setup",
+    "site",
+    "static",
+    "template",
+    "timing",
+    "update",
+    "user",
+];
+
+/// `rp-shop`, `rp_shop_orders`: a plugin in the `rp` namespace whose first word the core doesn't use.
+fn rp_plugin_slug(slug: &str) -> bool {
+    let s = slug.to_ascii_lowercase().replace('-', "_");
+    let Some(rest) = s.strip_prefix("rp_") else { return false };
+    let word = rest.split('_').next().unwrap_or("");
+    word.len() >= 2 && !CORE_RP_WORDS.contains(&word) && !reserved_slug(rest)
+}
+
 pub fn own_option(slug: &str, name: &str) -> bool {
-    if reserved_slug(slug) || !named_after(slug, name) {
+    if (reserved_slug(slug) && !rp_plugin_slug(slug)) || !named_after(slug, name) {
         return false;
     }
     let known = KNOWN_SLUGS.read().map(|k| k.clone()).unwrap_or_default();
@@ -409,7 +523,8 @@ pub fn option_allowed(perms: &Option<Vec<String>>, slug: &str, name: &str, write
     if secret_option(&lower) {
         return false;
     }
-    if own_option(slug, name) && !site_option(&lower) {
+    // An `rp-…` plugin's own keys are `rp_…` too, not the core's: no "site" permission needed.
+    if own_option(slug, name) && (!site_option(&lower) || (lower.starts_with("rp_") && rp_plugin_slug(slug) && !control_option(&lower))) {
         return true;
     }
     if !write && PUBLIC_OPTIONS.contains(&name) {
@@ -617,5 +732,75 @@ mod tests {
         assert_eq!(widened(&p(&["content:read"]), &None), vec!["full"]);
         assert_eq!(widened(&p(&["content:read"]), &p(&["content:read", "users"])), vec!["users"]);
         assert!(widened(&None, &p(&["users"])).is_empty() && widened(&p(&["content:write"]), &p(&["content:read"])).is_empty());
+    }
+
+    /// #23: `rp-shop` owns `rp_shop_…` (settings fields, hooks) without extra permissions; a
+    /// plugin named after a core family (`rp-media`, `rp-ai-x`, `rp-user`) still owns nothing there.
+    #[test]
+    fn rp_named_plugins_own_their_keys_not_the_cores() {
+        assert!(own_option("rp-shop", "rp_shop_currency") && own_hook("rp-shop", "rp_shop_order_saved"));
+        assert!(option_allowed(&Some(vec![]), "rp-shop", "rp_shop_currency", true));
+        assert!(own_option("rp_shop", "rp_shop_x") && own_option("rp-shop-orders", "rp_shop_orders_key"));
+        for (slug, name) in [
+            ("rp-media", "rp_media_url_base"),
+            ("rp-ai", "rp_ai_providers"),
+            ("rp-ai-tools", "rp_ai_tools_x"),
+            ("rp-seo", "rp_seo_title"),
+            ("rp-user", "rp_user_roles"),
+            ("rp-capabilities", "rp_capabilities"),
+            ("rp-settings", "rp_settings_saved"),
+            ("rp-static", "rp_static_publish"),
+            ("rp-wp", "rp_wp_x"),
+            ("rp-x", "rp_x_y"),
+            ("rp", "rp_x"),
+            ("rp-shop", "rp_media_url_base"),
+            // Table prefix `rp_shop_`: the roles option is `rp_shop_user_roles`.
+            ("rp-shop", "rp_shop_user_roles"),
+            ("rp-shop-user", "rp_shop_user_roles"),
+        ] {
+            assert!(!option_allowed(&Some(vec![]), slug, name, true), "{slug} {name}");
+            assert!(!own_hook(slug, name) || name.ends_with("_user_roles"), "{slug} {name}");
+        }
+    }
+
+    /// Every `rp_<word>` the core and its bundled files use is in CORE_RP_WORDS, so no plugin
+    /// named `rp-<word>` can own a core option, hook or meta key. `rp_<slug>__…` is a plugin's
+    /// own namespace (cookies, AI tools) and not counted.
+    #[test]
+    fn core_rp_words_cover_the_source() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        walk(&root.join("src"), &mut files);
+        walk(&root.join("bundled"), &mut files);
+        let mut missing = std::collections::BTreeSet::new();
+        // This file names plugins' keys in its docs and tests; its core names are elsewhere too.
+        for f in files.into_iter().filter(|f| !f.ends_with("plugins/permissions.rs")) {
+            let Ok(text) = std::fs::read_to_string(&f) else { continue };
+            let b = text.as_bytes();
+            let mut i = 0;
+            while let Some(at) = text[i..].find("rp_") {
+                let start = i + at + 3;
+                let end = start + b[start..].iter().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).count();
+                i = start;
+                if end == start || b[end..].starts_with(b"__") {
+                    continue;
+                }
+                let word = &text[start..end];
+                if !super::CORE_RP_WORDS.contains(&word) {
+                    missing.insert(format!("{word} ({})", f.display()));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "add to CORE_RP_WORDS: {missing:?}");
     }
 }

@@ -244,11 +244,17 @@ impl Config {
     pub fn content_path(&self) -> PathBuf {
         self.root.join(&self.content_dir)
     }
-    /// URL path for the content folder: `/rp-content` normally, `/wp-content` while a WordPress
-    /// site is being migrated (so links and content aren't rewritten before the files move).
-    /// Old `/wp-content/` links keep resolving either way (media.rs serves both prefixes).
-    pub fn content_url_path(&self) -> String {
-        format!("/{}", self.content_dir.trim_matches('/'))
+    /// URL path for the content folder: `/wp-content` while a WordPress site's own `wp-content`
+    /// folder is in use (a migration, so content isn't rewritten before the files move), else
+    /// `/rp-content`. Only these two are served (media.rs), and `content_dir` may be a full path,
+    /// which must never end up in a URL.
+    pub fn content_url_path(&self) -> &'static str {
+        let name = std::path::Path::new(self.content_dir.trim_end_matches(['/', '\\'])).file_name();
+        if name.is_some_and(|n| n.eq_ignore_ascii_case("wp-content")) {
+            "/wp-content"
+        } else {
+            crate::routes::CONTENT
+        }
     }
     pub fn plugins_dir(&self) -> PathBuf {
         self.content_path().join("plugins")

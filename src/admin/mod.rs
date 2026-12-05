@@ -1860,3 +1860,54 @@ mod content_dir_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(test)]
+mod hidden_taxonomy_tests {
+    use crate::app::Taxonomy;
+
+    fn tax(name: &str, show_ui: Option<bool>, public: bool) -> Taxonomy {
+        Taxonomy {
+            name: name.into(),
+            label: format!("Label {name}"),
+            singular: name.into(),
+            object_types: vec!["post".into()],
+            hierarchical: true,
+            public,
+            show_ui,
+            rest_base: name.into(),
+            rewrite_slug: name.into(),
+            rewrite: serde_json::Value::Null,
+            source: String::new(),
+        }
+    }
+
+    /// `show_ui` off (or unset on a private taxonomy) keeps it out of the menu and the editor's
+    /// boxes, as in WordPress (#22); its terms survive a save from the editor.
+    #[test]
+    fn hidden_taxonomies_stay_out_of_the_admin() {
+        let app = crate::testsite::site("hidden-tax");
+        {
+            let mut r = app.registry.write();
+            r.register_taxonomy(tax("zz_hidden", Some(false), true));
+            r.register_taxonomy(tax("zz_private", None, false));
+            r.register_taxonomy(tax("zz_shown", None, true));
+            r.register_taxonomy(tax("zz_forced", Some(true), false));
+        }
+        let get = |path: &str| {
+            let mut h = std::collections::HashMap::new();
+            h.insert("host".to_string(), "localhost".to_string());
+            crate::app::set_current_user(1);
+            let r = super::handle(&app, &crate::http::Req::new("GET", &format!("{}{path}", crate::routes::ADMIN), h, vec![], "192.0.2.9"));
+            crate::app::set_current_user(0);
+            assert_eq!(r.status, 200, "{path}");
+            String::from_utf8_lossy(&r.body).to_string()
+        };
+        for body in [get("/edit.php"), get("/post-new.php")] {
+            assert!(body.contains("taxonomy=zz_shown") && body.contains("taxonomy=zz_forced"), "shown ones listed");
+            assert!(!body.contains("taxonomy=zz_hidden") && !body.contains("taxonomy=zz_private"), "hidden ones not listed");
+        }
+        let editor = get("/post-new.php");
+        assert!(editor.contains("tax_present_zz_shown") && editor.contains("tax_present_zz_forced"));
+        assert!(!editor.contains("tax_present_zz_hidden") && !editor.contains("tax_present_zz_private"));
+    }
+}

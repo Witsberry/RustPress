@@ -799,7 +799,9 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
             esc_html(&app.permalink(&p))
         ));
     }
-    let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)).cloned().collect();
+    // A taxonomy kept out of the admin (`show_ui` off) gets no box, as in WordPress; saving only
+    // touches the taxonomies whose fields came back, so its terms stay as they are.
+    let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.show_ui() && (t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name))).cloned().collect();
     for t in &taxes {
         let current: Vec<i64> = app.object_terms(id, &t.name).iter().map(|x| x.term_id).collect();
         if t.hierarchical {

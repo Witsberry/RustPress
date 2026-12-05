@@ -865,7 +865,7 @@ const META_TABLES: &[(&str, &str)] = &[("posts", "{postmeta}"), ("users", "{user
 /// What a plugin stored: options named after it, its tables, metadata keys named after it
 /// (`_my_plugin_…` too) and its scheduled tasks.
 pub fn plugin_data(app: &App, slug: &str) -> PluginData {
-    use crate::plugins::permissions::{own_hook, own_option};
+    use crate::plugins::permissions::{control_option, own_hook, own_option, secret_option};
     let mut d = PluginData::default();
     if slug.len() < 3 {
         return d; // too short to tell its data from anyone else's
@@ -879,6 +879,12 @@ pub fn plugin_data(app: &App, slug: &str) -> PluginData {
         .iter()
         .map(|r| r.str(0))
         .filter(|n| own_option(slug, n.trim_start_matches('_')))
+        // Never the core's, whatever the plugin is called: with table prefix `shop_` the roles
+        // are `shop_user_roles`, which plugin `shop` would otherwise take with it.
+        .filter(|n| {
+            let l = n.to_ascii_lowercase();
+            !control_option(&l) && !secret_option(&l)
+        })
         .collect();
     let reg = app.opt_json(REGISTRY);
     for (short, e) in reg.as_object().into_iter().flatten() {
@@ -890,7 +896,11 @@ pub fn plugin_data(app: &App, slug: &str) -> PluginData {
     for (kind, table) in META_TABLES {
         let q = format!("SELECT meta_key, COUNT(*) FROM {table} WHERE meta_key LIKE ?1 ESCAPE '!' OR meta_key LIKE ?2 ESCAPE '!' GROUP BY meta_key");
         for r in app.db.rows(&q, &crate::db::params![pat, pat2]) {
-            if own_option(slug, r.str(0).trim_start_matches('_')) {
+            // Keys under the table prefix are the core's (`shop_capabilities`, `shop_user_level`
+            // with prefix `shop_`): kept, as are roles and sessions whatever they're called.
+            let l = r.str(0).to_ascii_lowercase();
+            let core = l.starts_with(&app.db.prefix.to_ascii_lowercase()) || ["capabilities", "user_level", "session_tokens", "user-settings"].iter().any(|k| l.contains(k));
+            if !core && own_option(slug, r.str(0).trim_start_matches('_')) {
                 d.meta.push((kind, r.str(0), r.i64(1)));
             }
         }
@@ -1062,5 +1072,32 @@ mod registry_tests {
             std::hint::black_box(super::table_for(&app, "plug2", "table3").unwrap());
         }
         println!("table_for: {:.1} µs/op", start.elapsed().as_secs_f64() * 1e6 / n as f64);
+    }
+}
+
+#[cfg(test)]
+mod plugin_data_tests {
+    /// A plugin named like the table prefix (`shop` with prefix `shop_`) never takes the core's
+    /// rows with it on "remove data": the roles option and users' roles stay.
+    #[test]
+    fn removing_plugin_data_keeps_prefix_named_core_rows() {
+        // MySQL/Postgres test sites get a fresh prefix each run (`t1a2b…_`); SQLite gets `shop_`.
+        let app = crate::testsite::site_with("plugin-data-prefix", |c| {
+            if c.table_prefix == crate::config::DEFAULT_PREFIX {
+                c.table_prefix = "shop_".into();
+            }
+        });
+        let slug = app.db.prefix.trim_end_matches('_').to_string();
+        let own = format!("{slug}_color");
+        app.update_option(&own, "red");
+        let d = super::plugin_data(&app, &slug);
+        assert!(d.options.contains(&own), "{:?}", d.options);
+        assert!(!d.options.iter().any(|o| o.ends_with("user_roles")), "{:?}", d.options);
+        assert!(!d.meta.iter().any(|(_, k, _)| k.contains("capabilities") || k.contains("user_level")), "{:?}", d.meta);
+        super::remove_plugin_data(&app, &slug);
+        assert!(!app.opt(&format!("{slug}_user_roles")).is_empty(), "roles kept");
+        let caps = format!("{slug}_capabilities");
+        assert!(app.db.query_i64("SELECT COUNT(*) FROM {usermeta} WHERE meta_key=?1", &crate::db::params![caps]) > 0, "users keep their roles");
+        assert!(app.opt(&own).is_empty());
     }
 }

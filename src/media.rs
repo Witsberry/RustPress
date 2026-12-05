@@ -169,9 +169,15 @@ pub fn rewrite_media_urls(app: &App, html: &str) -> String {
         return html.to_string();
     }
     let base = format!("{}/", base.trim().trim_end_matches('/'));
-    let local = local_uploads_url(app);
-    let relative = format!("{}/uploads/", app.cfg.content_url_path());
-    html.replace(&local, &base).replace(&format!("\"{relative}"), &format!("\"{base}")).replace(&format!("'{relative}"), &format!("'{base}"))
+    // Both served prefixes: a migrated site's content keeps its `/wp-content/uploads/` links.
+    let mut out = html.to_string();
+    for prefix in [crate::routes::CONTENT, "/wp-content"] {
+        let relative = format!("{prefix}/uploads/");
+        if out.contains(&relative) {
+            out = out.replace(&app.site_url(&relative), &base).replace(&format!("\"{relative}"), &format!("\"{base}")).replace(&format!("'{relative}"), &format!("'{base}"));
+        }
+    }
+    out
 }
 
 /// wp_get_attachment_url()
@@ -626,5 +632,40 @@ mod link_tests {
         assert!(super::serve_static(&app, "/wp-content/uploads/linked/secret.png").is_none());
         assert!(super::serve_static(&app, &format!("/rp-content/themes/{}/logo-link.png", crate::themes::DEFAULT_THEME)).is_none());
         let _ = std::fs::remove_dir_all(&outside);
+    }
+}
+
+#[cfg(test)]
+mod content_url_tests {
+    /// Content URLs follow the folder in use (#21), but only ever as one of the two served
+    /// prefixes: a full or nested `content_dir` never leaks into a link.
+    #[test]
+    fn content_urls_use_a_served_prefix() {
+        for (dir, want) in [
+            ("rp-content", "/rp-content"),
+            ("wp-content", "/wp-content"),
+            ("wp-content/", "/wp-content"),
+            ("old-site/wp-content", "/wp-content"),
+            ("/srv/secret/site/wp-content", "/wp-content"),
+            ("/srv/secret/site/rp-content", "/rp-content"),
+            ("/srv/secret/data", "/rp-content"),
+            ("content", "/rp-content"),
+        ] {
+            let cfg: crate::config::Config = toml::from_str(&format!("content_dir = {dir:?}\nsecret_key = \"x\"")).unwrap();
+            assert_eq!(cfg.content_url_path(), want, "{dir}");
+        }
+    }
+
+    /// Offloaded media: links under either prefix go to the remote base, so a migrated site's
+    /// `/wp-content/uploads/` links move too.
+    #[test]
+    fn offload_rewrites_both_prefixes() {
+        let app = crate::testsite::site("offload-prefixes");
+        app.update_option("rp_media_url_base", "https://cdn.example/media");
+        let site = app.site_url("");
+        let site = site.trim_end_matches('/');
+        let html = format!("<img src=\"{site}/wp-content/uploads/a.png\"><img src=\"/rp-content/uploads/b.png\"><img src='/wp-content/uploads/c.png'><a href=\"/wp-content/plugins/x.js\">");
+        let out = super::rewrite_media_urls(&app, &html);
+        assert_eq!(out, "<img src=\"https://cdn.example/media/a.png\"><img src=\"https://cdn.example/media/b.png\"><img src='https://cdn.example/media/c.png'><a href=\"/wp-content/plugins/x.js\">");
     }
 }
