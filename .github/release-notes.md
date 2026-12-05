@@ -1,5 +1,13 @@
 ## What's new in 0.1.23
 
+### Security
+
+**Plugins can't reach protected settings by spelling them differently.** On MySQL, a plugin allowed to change settings could change protected ones (who may register, the default role, user roles, mail delivery) by writing the name in capitals or with a trailing space, because MySQL treats those as the same name. It could also read another plugin's private post data the same way. Names a plugin sends are now refused unless they are plain, and protected names are recognised in any spelling.
+
+**Plugin workers stop when the plugin restarts or is turned off.** A plugin program could leave workers running when it exited; they survived turning the plugin off and let it start more processes each time it restarted.
+
+**Smaller fixes.** Queued AI chat messages keep only real attachments, and a queued or scheduled turn doesn't start once its owner is no longer an administrator. Latest posts, latest comments and tag cloud blocks show at most 100 items, so a preview can't load every post.
+
 ### New
 
 **A new block editor.** Posts and pages open in a light, fast block editor that edits WordPress block content in place, styled by your theme. Content made in Gutenberg comes back exactly as it was: blocks you don't touch are saved byte for byte, and changed blocks are saved the way WordPress saves them, so you can move between the two. Nested layouts (groups, columns, covers, quotes, nested lists) are edited on the page instead of in code.

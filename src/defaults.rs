@@ -267,8 +267,14 @@ fn media_shortcode(kind: &str, a: &[Value]) -> Value {
     json!(format!("<{kind} class=\"wp-{kind}-shortcode\" controls preload=\"metadata\" src=\"{}\" style=\"max-width:100%\"></{kind}>", util::esc_url(&src)))
 }
 
+/// A block's "how many" attribute: 1 to 100 (-1 or a huge number would load every row, and
+/// contributors can render blocks in the editor preview).
+fn how_many(a: &Value, key: &str, default: i64) -> i64 {
+    a.get(key).and_then(|v| v.as_i64()).unwrap_or(default).clamp(1, 100)
+}
+
 fn latest_posts_block(app: &App, a: &[Value]) -> Value {
-    let n = a[0].get("postsToShow").and_then(|v| v.as_i64()).unwrap_or(5);
+    let n = how_many(&a[0], "postsToShow", 5);
     let show_excerpt = a[0].get("displayPostContent").and_then(|v| v.as_bool()).unwrap_or(false);
     // Titles and links: terms are loaded ahead only when links name the category.
     let light = !app.opt("permalink_structure").contains("%category%");
@@ -301,7 +307,7 @@ fn archives_block(app: &App, a: &[Value]) -> Value {
 
 /// core/latest-comments: "Author on Post" links.
 fn latest_comments_block(app: &App, a: &[Value]) -> Value {
-    let n = a[0].get("commentsToShow").and_then(|v| v.as_i64()).unwrap_or(5);
+    let n = how_many(&a[0], "commentsToShow", 5);
     let (comments, _) = app.query_comments(&crate::comments::CommentQuery { status: "approve".into(), limit: n, public_only: true, no_total: true, ..Default::default() });
     let items: String = comments
         .iter()
@@ -316,7 +322,10 @@ fn latest_comments_block(app: &App, a: &[Value]) -> Value {
 /// core/tag-cloud: tags sized by how often they are used.
 fn tag_cloud_block(app: &App, a: &[Value]) -> Value {
     let tax = a[0].get("taxonomy").and_then(|v| v.as_str()).unwrap_or("post_tag").to_string();
-    let (terms, _) = app.get_terms(&tax, &crate::terms::TermQuery { hide_empty: true, ..Default::default() });
+    // The most used ones (45, as WordPress shows), in name order.
+    let q = crate::terms::TermQuery { hide_empty: true, orderby: "count".into(), order: "DESC".into(), limit: how_many(&a[0], "numberOfTags", 45), ..Default::default() };
+    let (mut terms, _) = app.get_terms(&tax, &q);
+    terms.sort_by_key(|t| t.name.to_lowercase());
     let max = terms.iter().map(|t| t.count).max().unwrap_or(1).max(1) as f64;
     let min = terms.iter().map(|t| t.count).min().unwrap_or(1) as f64;
     let links: Vec<String> = terms
@@ -379,5 +388,21 @@ mod raw_content_tests {
         assert!(out.contains("<p>") && out.contains('\u{2019}'), "{out}");
         // Kept through an author's save (kses keeps comments).
         assert!(crate::util::kses(raw).starts_with(super::RAW_CONTENT));
+    }
+}
+
+#[cfg(test)]
+mod block_count_tests {
+    /// "How many" block attributes stay between 1 and 100: `-1` would load every post, and
+    /// contributors render blocks in the editor preview.
+    #[test]
+    fn dynamic_block_counts_are_capped() {
+        use serde_json::json;
+        assert_eq!(super::how_many(&json!({"postsToShow": -1}), "postsToShow", 5), 1);
+        assert_eq!(super::how_many(&json!({"postsToShow": 100000}), "postsToShow", 5), 100);
+        assert_eq!(super::how_many(&json!({}), "postsToShow", 5), 5);
+        let app = crate::testsite::site("block-counts");
+        let out = super::latest_posts_block(&app, &[json!({"postsToShow": -1})]);
+        assert!(out.as_str().unwrap().matches("<li>").count() <= 1, "{out}");
     }
 }

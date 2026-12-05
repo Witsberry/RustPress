@@ -434,6 +434,8 @@ fn to_val(ty: &str, v: &Value) -> Result<Option<Val>, String> {
         // 1.0 is whole; 1.5 isn't (it was cut to 1).
         "int" => Val::Int(
             v.as_i64()
+                // MySQL's BOOLEAN is TINYINT(1).
+                .or_else(|| v.as_bool().map(i64::from))
                 .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
                 .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && f.abs() < 9.0e15).map(|f| f as i64))
                 .ok_or_else(|| format!("{v} isn't a whole number"))?,
@@ -444,6 +446,18 @@ fn to_val(ty: &str, v: &Value) -> Result<Option<Val>, String> {
         }),
         "float" => Val::Real(v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).ok_or_else(|| format!("{v} isn't a number"))?),
         "json" => Val::Text(v.to_string()),
+        // DECIMAL/NUMERIC of existing tables (money): bound as its exact text, never through f64.
+        "decimal" => {
+            let s = v.as_str().map(|s| s.trim().to_string()).unwrap_or_else(|| v.to_string());
+            let digits = s.strip_prefix('-').unwrap_or(&s);
+            let ok = !digits.is_empty()
+                && digits.len() <= 80
+                && digits.split_once('.').map_or(digits.bytes().all(|b| b.is_ascii_digit()), |(a, b)| !(a.is_empty() && b.is_empty()) && (a.bytes().chain(b.bytes())).all(|c| c.is_ascii_digit()));
+            if !ok {
+                return Err(format!("{v} isn't a number"));
+            }
+            Val::Text(s)
+        }
         "string" | "datetime" => {
             let s = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
             if s.chars().count() > 191 {
@@ -460,6 +474,9 @@ fn from_val(ty: &str, v: &Val) -> Value {
         (_, Val::Null) => Value::Null,
         ("bool", Val::Int(i)) => json!(*i != 0),
         ("json", Val::Text(s)) => serde_json::from_str(s).unwrap_or(Value::Null),
+        // Exact, as text, on every database (SQLite keeps a number).
+        ("decimal", Val::Real(f)) => json!(f.to_string()),
+        ("decimal", Val::Int(i)) => json!(i.to_string()),
         (_, Val::Int(i)) => json!(i),
         (_, Val::Real(f)) => json!(f),
         (_, Val::Text(s)) => json!(s),
@@ -640,15 +657,21 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
                 .collect::<Vec<_>>()
                 .join(", ");
             let sql = format!("INSERT INTO {t} ({names}) VALUES ({ph})");
-            // An existing table may have no `id` (its key is whatever it was): 0.
-            let id = if db.dialect == Dialect::Postgres && !cols.contains_key("id") {
+            // An existing table: its key column is `id` in any case (WooCommerce's wc_orders sets
+            // it, an old table may say `ID`), or there is none (then 0).
+            let key = if own { Some("id".to_string()) } else { cols.keys().find(|k| k.eq_ignore_ascii_case("id")).cloned() };
+            let given = key.as_ref().and_then(|k| op["row"].get(k)).filter(|v| !v.is_null()).cloned();
+            let id = if let Some(given) = given.filter(|_| !own) {
                 db.execute(&sql, &params)?;
-                0
+                given
+            } else if db.dialect == Dialect::Postgres && key.is_none() {
+                db.execute(&sql, &params)?;
+                json!(0)
             } else if db.dialect == Dialect::Postgres {
                 let _w = crate::reqcache::writing();
-                db.try_rows(&format!("{sql} RETURNING id"), &params)?.first().map(|r| r.i64(0)).unwrap_or(0)
+                json!(db.try_rows(&format!("{sql} RETURNING {}", db.ident(key.as_deref().unwrap_or("id"))), &params)?.first().map(|r| r.i64(0)).unwrap_or(0))
             } else {
-                db.insert(&sql, &params)?
+                json!(db.insert(&sql, &params)?)
             };
             touched();
             Ok(json!({"id": id}))
@@ -667,8 +690,8 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
                     Some(o) => {
                         let (sign, n) = o.iter().next().unwrap();
                         let kind = col_type(&cols, c)?;
-                        if kind != "int" && kind != "float" {
-                            return Err(format!("{c}: only int and float columns can be added to."));
+                        if kind != "int" && kind != "float" && kind != "decimal" {
+                            return Err(format!("{c}: only number columns can be added to."));
                         }
                         let n = to_val(kind, n).map_err(|e| format!("{c}: {e}"))?.ok_or_else(|| format!("{c}: a number to add"))?;
                         adds.push((c.clone(), if sign == "+" { "+" } else { "-" }, n));
@@ -746,7 +769,15 @@ fn plugin_op_inner(app: &App, slug: &str, op: &Value) -> Result<Value, String> {
             let limit = op["limit"].as_i64().unwrap_or(100).clamp(1, MAX_ROWS);
             let offset = op["offset"].as_i64().unwrap_or(0).max(0);
             let names: Vec<String> = cols.keys().cloned().collect();
-            let list = names.iter().map(|c| db.ident(c)).collect::<Vec<_>>().join(", ");
+            // Postgres hands timestamps, enums and other types RustPress doesn't read as text.
+            let list = names
+                .iter()
+                .map(|c| match cols[c].as_str() {
+                    Some("text") if !own && db.dialect == Dialect::Postgres => format!("CAST({0} AS TEXT) AS {0}", db.ident(c)),
+                    _ => db.ident(c),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             let rows = db.try_rows(&format!("SELECT {list} FROM {t}{w} ORDER BY {} {dir} LIMIT {limit} OFFSET {offset}", db.ident(order_col)), &params)?;
             let out: Vec<Value> = rows
                 .iter()

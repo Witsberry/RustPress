@@ -544,6 +544,7 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
 
 * `{"op": "get_option", "name": "blogname"}` → `{"value": "…"}`
 * `{"op": "update_option", "name": "x", "value": "y"}`
+  Option names and meta keys: printable ASCII, no leading or trailing spaces (MySQL matches names ignoring case and trailing spaces, so other spellings are refused).
 * `{"op": "delete_option", "name": "x"}`
 * `{"op": "rest", "method": "GET", "path": "/wp/v2/posts?per_page=3", "body": null}` → `{"status", "data"}`
 * `{"op": "apply_filters", "hook": "…", "value": …, "args": []}` / `{"op": "do_action", …}`

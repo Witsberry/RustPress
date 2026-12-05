@@ -991,6 +991,9 @@ impl HttpPlugin {
     /// Start a service that stopped again. A start that fails counts toward turning the plugin off
     /// (health.rs: 3 within 10 minutes, never for a visitor's request failing).
     fn relaunch(&self) -> Result<(), String> {
+        // The old service's workers go first: left running, they would outlive deactivation and
+        // raise the next start's process limit (it counts this user's processes) by ~256 a time.
+        self.stop();
         self.launch().inspect_err(|e| super::health::start_failed_in_call(self.info.as_ref().map(|(i, _)| i.slug.as_str()).unwrap_or(""), e))
     }
 

@@ -1392,17 +1392,61 @@ fn from_mysql(v: mysql::Value) -> Val {
 }
 
 fn pg_params(params: &[Val]) -> Vec<Box<dyn postgres::types::ToSql + Sync>> {
-    params
-        .iter()
-        .map(|v| -> Box<dyn postgres::types::ToSql + Sync> {
-            match v {
-                Val::Null => Box::new(Option::<String>::None),
-                Val::Int(i) => Box::new(*i),
-                Val::Real(f) => Box::new(*f),
-                Val::Text(s) => Box::new(s.clone()),
-            }
-        })
-        .collect()
+    params.iter().map(|v| -> Box<dyn postgres::types::ToSql + Sync> { Box::new(PgVal(v.clone())) }).collect()
+}
+
+/// A value for Postgres: in binary when it is already the column's kind (BIGINT, DOUBLE, text),
+/// otherwise as text, which Postgres reads for any type. Tables RustPress didn't create (a moved
+/// site's INTEGER, NUMERIC, BOOLEAN, TIMESTAMP or enum columns) then take plain values.
+#[derive(Debug)]
+struct PgVal(Val);
+
+impl PgVal {
+    fn binary(&self, ty: &postgres::types::Type) -> bool {
+        use postgres::types::{ToSql, Type};
+        match &self.0 {
+            Val::Null => true,
+            Val::Int(_) => *ty == Type::INT8,
+            Val::Real(_) => *ty == Type::FLOAT8,
+            Val::Text(_) => <String as ToSql>::accepts(ty),
+        }
+    }
+}
+
+impl postgres::types::ToSql for PgVal {
+    fn to_sql(&self, ty: &postgres::types::Type, out: &mut postgres::types::private::BytesMut) -> Result<postgres::types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        use postgres::types::IsNull;
+        if !self.binary(ty) {
+            let text = match &self.0 {
+                Val::Int(i) => i.to_string(),
+                Val::Real(f) => f.to_string(),
+                Val::Text(s) => s.clone(),
+                Val::Null => return Ok(IsNull::Yes),
+            };
+            out.extend_from_slice(text.as_bytes());
+            return Ok(IsNull::No);
+        }
+        match &self.0 {
+            Val::Null => Ok(IsNull::Yes),
+            Val::Int(i) => i.to_sql(ty, out),
+            Val::Real(f) => f.to_sql(ty, out),
+            Val::Text(s) => s.to_sql(ty, out),
+        }
+    }
+
+    fn accepts(_: &postgres::types::Type) -> bool {
+        true
+    }
+
+    fn encode_format(&self, ty: &postgres::types::Type) -> postgres::types::Format {
+        if self.binary(ty) {
+            postgres::types::Format::Binary
+        } else {
+            postgres::types::Format::Text
+        }
+    }
+
+    postgres::types::to_sql_checked!();
 }
 
 /// A Postgres NUMERIC as its exact decimal text.

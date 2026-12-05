@@ -579,6 +579,10 @@ pub fn send_with(app: &AppRef, id: &str, user: i64, text: &str, attachments: &Va
     if crate::cgi::is_plain() {
         return Err("AI agents need RustPress to keep running, and on this host it runs as plain CGI (a new program for every request), so a chat would stop as soon as the page loads. Run RustPress with FastCGI or `rp serve`, or build with the agents on your own computer and import the result here (Plugins/Themes › Upload). See HOSTING.md › Shared hosting.".into());
     }
+    // Queued and scheduled turns start later: the owner must still be an administrator.
+    if !app.user_can(user, "manage_options", None) {
+        return Err("Only administrators can run agents.".into());
+    }
     let atts = ai::attachments::checked(app, id, attachments);
     let text = text.trim();
     let text = if text.is_empty() && !atts.is_empty() { "(see the attached files)" } else { text };
@@ -767,6 +771,8 @@ pub const QUEUE_MAX: usize = 5;
 /// so it goes at once. Returns the queue.
 pub fn enqueue(app: &App, id: &str, user: i64, text: &str, attachments: &Value, now: bool) -> Result<Value, String> {
     let text = text.trim();
+    // Only real files of this chat are kept (at most 10, fixed fields), as when sent.
+    let attachments = Value::Array(ai::attachments::checked(app, id, attachments));
     let has_files = attachments.as_array().is_some_and(|a| !a.is_empty());
     if text.is_empty() && !has_files {
         return Err("Write a message first.".into());
@@ -920,7 +926,7 @@ The owner decides these. One ask_owner with the options, your recommendation mar
 2. Shape: pass the gates. A new feature: ask the product owner teammate first (if one exists and didn't ask you).\n\
 3. Plan: rustpress_docs (themes; plugins, then the sdk-* topic of the language) and the skills the quality bar names; db_schema before designing storage. Anything at an address (page, feed, API route): list_endpoints, take a free one; a taken one needs ask_owner.\n\
 4. Build in your workspace: small files, one concern each. Existing code: list_files → search_files → read_file from_line → edit_file. Keep the project's AGENTS.md current (terse, for agents; rustpress_docs docs). Comment only where an agent would misread the code (why, invariant, gotcha), one short line.\n\
-5. Verify: review against secure-plugins and memory-safety; check_project until no error or high finding (fix medium ones or say why not); then security-audit on your own project (map its inputs and sinks, load only the matching attack files) and fix every finding before proposing; ask_agent the security and QA teammates (if any) for a second pass, fix what they report; browse themes (project + url) at 390 and 1280 px through menus, search and forms; read_logs for today.\n\
+5. Verify (after every change, not only the first build; the whole project, not the edited lines): review against secure-plugins and memory-safety; check_project until no error or high finding (fix medium ones or say why not); then security-audit on your own project (map its inputs and sinks, load only the matching attack files) and fix every finding before proposing; ask_agent the security and QA teammates (if any) for a second pass, fix what they report; browse themes (project + url) at 390 and 1280 px through menus, search and forms; read_logs for today.\n\
 6. Propose: propose_install or the matching proposal, with a one-line reason.\n\
 7. After approval: time_request new pages and REST routes (uncached, as a visitor). Over 200 ms or many queries: fix the cause before reporting done, with the numbers.\n\
 8. Report: what you built, what checks and reviews found, what waits for approval, how to preview it.\n");
@@ -3169,9 +3175,11 @@ The model's summary mentions https://evil.example/y too."#;
         save(app, &json!({"id": "tq1", "user": 1, "title": "T", "status": "running", "messages": [], "events": [], "notes": [], "read_seq": 0}));
         let texts = |q: &Value| q.as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         enqueue(app, "tq1", 1, "first", &Value::Null, false).unwrap();
-        let q = enqueue(app, "tq1", 1, " second ", &json!([{"id": "a1", "name": "x.png"}]), false).unwrap();
+        // Only this chat's real files are kept: nothing made up, nothing that isn't a list.
+        let q = enqueue(app, "tq1", 1, " second ", &json!([{"id": "a1", "name": "x.png"}, {"length": "<img src=x onerror=alert(1)>"}]), false).unwrap();
         assert_eq!(texts(&q), ["first", "second"]);
-        assert_eq!(q[1]["attachments"][0]["name"], "x.png");
+        assert_eq!(q[1]["attachments"], json!([]));
+        assert!(enqueue(app, "tq1", 1, "", &json!({"length": "<x>"}), false).is_err(), "no text, no real files");
         let q = enqueue(app, "tq1", 1, "urgent", &Value::Null, true).unwrap();
         assert_eq!(texts(&q), ["urgent", "first", "second"]);
         assert_eq!(load_meta(app, "tq1").unwrap()["queue_now"], true);
@@ -3206,6 +3214,13 @@ The model's summary mentions https://evil.example/y too."#;
         next_queued(&appref, "tq1", 1, false);
         RUNNING.lock().remove("tq1");
         assert_eq!(texts(&load_meta(app, "tq1").unwrap()["queue"]), ["urgent", "second", "m0", "m1", "m2"]);
+        // An owner who is no longer an administrator: queued (and scheduled) turns don't start.
+        save(app, &json!({"id": "tq2", "user": 99, "title": "T", "status": "idle", "messages": [], "events": [], "notes": [], "read_seq": 0}));
+        assert!(send_with(&appref, "tq2", 99, "hi", &Value::Null).unwrap_err().contains("administrators"));
+        update_meta(app, "tq2", false, |c| c["queue"] = json!([{"id": "q1", "text": "later", "attachments": []}]));
+        next_queued(&appref, "tq2", 99, false);
+        assert!(!is_running("tq2"));
+        assert_eq!(texts(&load_meta(app, "tq2").unwrap()["queue"]), ["later"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -204,7 +204,8 @@ pub fn adopted_columns(app: &App, slug: &str, logical: &str) -> Option<Result<(S
     if crate::db::TABLES.iter().any(|t| logical == *t || logical.starts_with(&format!("{t}_")))
         || logical.starts_with("p_")
         || logical.starts_with("rp_")
-        || !logical.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        // Lowercase only: SQLite (and MySQL with lower_case_table_names) reads `uSERS` as `users`.
+        || !logical.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
     {
         return Some(Err(format!("“{logical}” belongs to the core or another plugin.")));
     }
@@ -239,28 +240,37 @@ pub fn adopted_columns(app: &App, slug: &str, logical: &str) -> Option<Result<(S
         return Some(Err(format!("“{logical}” belongs to another site in this database.")));
     }
     let found: Found = (!rows.is_empty()).then(|| {
-        let cols = rows
-            .iter()
-            .map(|r| {
-                let ty = r.str(1).to_ascii_lowercase();
-                let kind = if ["int", "bool"].iter().any(|k| ty.contains(k)) {
-                    "int"
-                } else if ["dec", "num", "float", "double", "real"].iter().any(|k| ty.contains(k)) {
-                    "float"
-                } else {
-                    "text"
-                };
-                (r.str(0), kind)
-            })
-            .collect();
+        let cols = rows.iter().map(|r| (r.str(0), column_kind(&r.str(1)))).collect();
         (full, cols)
     });
     let mut kept = KEPT.lock();
-    if kept.len() > 1000 {
-        kept.clear();
+    if kept.len() >= 1000 {
+        // Old entries first; then only this plugin's, so one plugin naming many tables can't
+        // empty the others' entries.
+        kept.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(60));
+        if kept.len() >= 1000 {
+            let mine = key.0.clone();
+            kept.retain(|k, _| k.0 != mine);
+        }
+        if kept.len() >= 1000 {
+            kept.clear();
+        }
     }
     kept.insert(key, (std::time::Instant::now(), found.clone()));
     Some(found.ok_or_else(missing))
+}
+
+/// A database column type as the `db_*` operations treat it, by its whole name (`enum` and
+/// `point` aren't numbers): int, bool, float, decimal (exact, as text) or text.
+fn column_kind(ty: &str) -> &'static str {
+    let ty = ty.to_ascii_lowercase();
+    match ty.split(['(', ' ']).next().unwrap_or("") {
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "int2" | "int4" | "int8" | "serial" | "bigserial" | "smallserial" => "int",
+        "bool" | "boolean" => "bool",
+        "float" | "double" | "real" | "float4" | "float8" => "float",
+        "decimal" | "numeric" | "dec" | "fixed" => "decimal",
+        _ => "text",
+    }
 }
 
 /// WordPress's core tables, multisite's included: never adoptable under any prefix.
@@ -294,7 +304,7 @@ fn columns_of(db: &crate::db::Db, full: &str) -> Result<Vec<crate::db::Row>, Str
             db.try_rows("SELECT column_name, data_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=?1 ORDER BY ordinal_position", &[Val::Text(full.to_string())])
         }
         Dialect::Postgres => {
-            db.try_rows("SELECT column_name, data_type FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?1 ORDER BY ordinal_position", &[Val::Text(full.to_string())])
+            db.try_rows("SELECT column_name, udt_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?1 ORDER BY ordinal_position", &[Val::Text(full.to_string())])
         }
     }
 }

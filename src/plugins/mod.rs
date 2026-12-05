@@ -1467,6 +1467,8 @@ pub fn read_manifest(dir: &Path) -> Option<Manifest> {
         if m.runtime.is_empty() {
             m.runtime = guess_runtime(m.entry.as_deref().unwrap_or(""));
         }
+        // Table names compare in lowercase (the PHP header's are lowercased too).
+        m.tables = m.tables.iter().map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect();
         return Some(m);
     }
     // A classic PHP plugin folder: the first .php file with a "Plugin Name:" header.
@@ -1962,6 +1964,10 @@ pub fn host_op(app: &App, slug: &str, op: &Value) -> Value {
 
 fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
     let name = op["op"].as_str().unwrap_or("");
+    // Option names and meta keys: one plain spelling per row (permissions::plain_name).
+    if name.ends_with("_meta") && !op["key"].as_str().is_none_or(permissions::plain_name) {
+        return json!({"error": "Meta keys are printable ASCII without leading or trailing spaces."});
+    }
     let perms = app.plugins.find(app, slug).map(|p| p.manifest.permissions).unwrap_or(Some(vec![]));
     match name {
         // Nonces for the plugin's own forms and AJAX (wp_create_nonce / wp_verify_nonce), always
@@ -2029,6 +2035,7 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
                 .into_iter()
                 .flatten()
                 .filter_map(|k| k.as_str().map(String::from))
+                .filter(|k| permissions::plain_name(k))
                 .filter(|k| !k.starts_with('_') || k.starts_with(&own_prefix) || reader)
                 .filter(|k| !crate::fields::reserved_key(k) || reader)
                 .take(50)

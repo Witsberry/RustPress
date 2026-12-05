@@ -13,6 +13,10 @@ Builders on their own project: steps 1 to 3, then fix each finding before propos
 3. For each candidate: trace input to sink in the code; check what already stops it (core defences listed in each file); prove it (call_route as visitor / role / admin, browse, check_project, read_logs). Unproven: label it.
 4. Chains: two medium issues that combine into a high one (a leak that feeds a takeover) are reported as the chain.
 
+## Every review
+- Whole project, every time: a change is the entry point, not the scope. Old code it reaches with new inputs gets the same attack. An earlier verdict proves nothing.
+- Always try, whatever the classes: other spellings of a checked name (`ADMIN`, `name `, fullwidth `ａdmin`: MySQL matches option names, meta keys and slugs ignoring case and trailing spaces); data saved unchecked then shown or trusted later; checks done when work is queued or scheduled but not when it runs; counts of `-1`, `0`, huge; the same check on every path to the same data (REST, AJAX, form, shortcode, block, preview, cron, host call).
+
 ## Classes: load the file when the code…
 | Code touches | File |
 |---|---|

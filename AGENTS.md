@@ -33,6 +33,7 @@ A WordPress-compatible CMS in one Rust binary: axum 0.8, SQLite (rusqlite, bundl
 - `core-product-owner`: before a feature. Worth it? Smallest version, acceptance criteria.
 - Build it (main session), with tests.
 - Then in parallel: `core-qa` (bugs, tests, WordPress and database compatibility), `core-security-reviewer` (only the boundaries touched), `core-performance` (hot paths, measured), `core-database` (schema, queries, indexes, connections: plans on all three databases).
+- Reviewers attack the older code the change reaches, not only the diff, and prove on all three databases (see their files). Don't edit files under review until they report; then fix in one pass.
 - Fix what they confirm, then `core-docs-keeper` (release notes, docs, skills, ledger), then commit.
 - Small fixes: skip the product owner; run the reviewers that match what changed.
 

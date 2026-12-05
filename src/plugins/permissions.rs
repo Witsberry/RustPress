@@ -390,17 +390,30 @@ pub fn own_option(slug: &str, name: &str) -> bool {
     !known.iter().any(|o| o.len() > slug.len() && o != slug && named_after(o, name))
 }
 
+/// An option name or meta key from a plugin that names exactly one row everywhere: printable
+/// ASCII without leading or trailing spaces. MySQL compares these names ignoring case, trailing
+/// spaces and many Unicode differences (`ｒｐ_mail`, `rp_mail `), so anything else could reach a
+/// row the checks below never saw.
+pub fn plain_name(name: &str) -> bool {
+    name.len() <= 191 && name.bytes().all(|b| (b' '..=b'~').contains(&b)) && name.trim() == name
+}
+
 pub fn option_allowed(perms: &Option<Vec<String>>, slug: &str, name: &str, write: bool) -> bool {
-    if secret_option(name) {
+    if !plain_name(name) || name.is_empty() {
         return false;
     }
-    if own_option(slug, name) && !site_option(name) {
+    // Checked as MySQL finds the row: `DEFAULT_ROLE` is `default_role`.
+    let lower = name.to_ascii_lowercase();
+    if secret_option(&lower) {
+        return false;
+    }
+    if own_option(slug, name) && !site_option(&lower) {
         return true;
     }
     if !write && PUBLIC_OPTIONS.contains(&name) {
         return true;
     }
-    if write && site_option(name) {
+    if write && site_option(&lower) {
         return has(perms, "site");
     }
     has(perms, "options")
@@ -466,6 +479,25 @@ mod tests {
         assert!(!own_hook("wp", "wp_scheduled_delete") && own_hook("my-shop", "my_shop_daily"));
         assert!(!option_allowed(&Some(vec!["options".into()]), "x", "rp_realtime_apps", false));
         assert!(!has(&reader, "admin") && has(&None, "admin"));
+    }
+
+    /// MySQL finds `default_role` for `DEFAULT_ROLE`, `default_role ` and `ｄefault_role`: every
+    /// spelling of a protected name is refused (audit 2026-12).
+    #[test]
+    fn other_spellings_of_protected_options_are_refused() {
+        let options = Some(vec!["options".to_string()]);
+        for n in
+            ["DEFAULT_ROLE", "default_role ", " default_role", "Users_Can_Register", "RP_MAIL", "rp_mail\t", "ｒｐ_mail", "rp_plugin_signers\u{0}", "WP_USER_ROLES", "RP_AI_KEYS", "Active_Plugins"]
+        {
+            assert!(!option_allowed(&options, "x", n, true), "{n:?} writable");
+            assert!(!option_allowed(&options, "x", n, false) || !n.to_ascii_lowercase().starts_with("rp_"), "{n:?} readable");
+        }
+        assert!(option_allowed(&options, "x", "some_plugin_setting", true));
+        assert!(option_allowed(&Some(vec![]), "my-shop", "my_shop_color", true));
+        for k in ["_WP_page_template", "_Rp_x", "_thumbnail_ID", "_wp_x ", "＿wp_x"] {
+            assert!(crate::fields::reserved_key(k), "{k:?}");
+        }
+        assert!(!crate::fields::reserved_key("_my_shop_x") && plain_name("") && !plain_name("a\u{3000}"));
     }
 
     /// A name that fits two slugs (`stripe_secret_key`: "stripe" and "stripe-secret") went to the

@@ -107,7 +107,16 @@ pub struct RegisteredMeta {
 
 /// Keys only the core writes.
 pub fn reserved_key(k: &str) -> bool {
-    k.is_empty() || k.len() > 190 || k.starts_with("_wp_") || k.starts_with("_rp_") || k.starts_with("_edit_") || k == "_thumbnail_id" || k.chars().any(|c| c.is_control() || c == '<' || c == '>')
+    // As MySQL compares keys: any case, and only plain names (see permissions::plain_name).
+    let l = k.to_ascii_lowercase();
+    k.is_empty()
+        || k.len() > 190
+        || !crate::plugins::permissions::plain_name(k)
+        || l.starts_with("_wp_")
+        || l.starts_with("_rp_")
+        || l.starts_with("_edit_")
+        || l == "_thumbnail_id"
+        || k.chars().any(|c| c.is_control() || c == '<' || c == '>')
 }
 
 fn valid_key(k: &str) -> bool {
