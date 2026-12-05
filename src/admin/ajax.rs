@@ -220,6 +220,18 @@ pub fn handle(app: &App, req: &Req) -> Resp {
                 Err(e) => failure(400, &e),
             }
         }
+        // The open editor keeps its lock on the post (WordPress's heartbeat refresh), and learns
+        // whether someone else is editing it.
+        "rp-edit-lock" => {
+            if !nonce_ok("block-preview") {
+                return failure(403, "The link you followed has expired.");
+            }
+            let post_id = req.post.i64("post_id");
+            if post_id <= 0 || app.get_post(post_id).is_none() || !s.can_for("edit_post", post_id) {
+                return failure(403, "Sorry, you are not allowed to edit this.");
+            }
+            success(json!({"editing": super::editor::touch_lock(app, post_id, s.uid)}))
+        }
         // The editor's live preview of a plugin block: rendered exactly like on the site.
         "rp-block-preview" => {
             if !nonce_ok("block-preview") {

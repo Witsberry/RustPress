@@ -718,7 +718,10 @@ impl PluginManager {
                         health::start_failed(app, &slug, &e);
                     }
                 }
-                None => app.log(&format!("active plugin {slug} is missing from rp-content/plugins")),
+                // WordPress's own entries (`folder/main.php`, `hello.php`) after a move: its plugins
+                // stay off here until the owner turns one on; Tools › Migrate from WordPress lists them.
+                None if slug.contains('/') || slug.ends_with(".php") => {}
+                None => app.log(&format!("active plugin {slug} is missing from {}/plugins", app.cfg.content_dir)),
             }
         }
     }

@@ -384,6 +384,20 @@ fn list_bulk_actions(app: &crate::app::App, post_type: &str, trash: bool) -> Vec
 }
 
 /// post.php: save, trash, restore, delete, or show the editor.
+/// The theme's page around a post's content, for the block editor's canvas (see
+/// `frontend::editor_shell`). Only for someone who may edit the post; never cached, and a
+/// sandbox policy so opening it directly runs nothing.
+pub fn shell(s: &Screen) -> Resp {
+    let id = s.req.get.i64("post");
+    if id <= 0 || s.app.get_post(id).is_none() || !s.app.current_user_can_for("edit_post", id) {
+        return Resp::new(404, "text/plain; charset=UTF-8", "Not found");
+    }
+    match crate::frontend::editor_shell(s.app, id) {
+        Some(html) => Resp::html(html).header("Cache-Control", "no-store").header("Content-Security-Policy", "sandbox").header("X-Robots-Tag", "noindex"),
+        None => Resp::new(204, "text/plain; charset=UTF-8", ""),
+    }
+}
+
 pub fn post_php(s: &Screen) -> Resp {
     let app = s.app;
     let id = s.req.param("post").parse::<i64>().unwrap_or(0);
@@ -453,6 +467,34 @@ pub fn post_php(s: &Screen) -> Resp {
             edit(s, Some(p))
         }
     }
+}
+
+/// How long an editor's lock lasts without a refresh (WordPress: 150 seconds).
+const LOCK_SECS: i64 = 150;
+
+/// Who else is editing this post now: their name, from `_edit_lock` (`time:user`, as WordPress
+/// stores it) when it is fresh and not ours.
+pub fn lock_holder(app: &crate::app::App, id: i64, me: i64) -> Option<String> {
+    let v = app.post_meta(id, "_edit_lock");
+    let (ts, uid) = v.split_once(':')?;
+    let (ts, uid) = (ts.trim().parse::<i64>().ok()?, uid.trim().parse::<i64>().ok()?);
+    let age = chrono::Utc::now().timestamp() - ts;
+    // Old, or dated in the future (never written by us): nobody's.
+    if uid == me || uid <= 0 || !(-60..=LOCK_SECS).contains(&age) {
+        return None;
+    }
+    Some(app.get_user(uid).map(|u| u.display_name).filter(|n| !n.is_empty()).unwrap_or_else(|| "Someone".into()))
+}
+
+/// Take or refresh the lock unless someone else holds a fresh one (never taken from them).
+/// Returns the other editor's name when they hold it.
+pub fn touch_lock(app: &crate::app::App, id: i64, me: i64) -> Option<String> {
+    if let Some(other) = lock_holder(app, id, me) {
+        return Some(other);
+    }
+    // Bookkeeping, not content: no page cache flush, CDN purge or static publish.
+    crate::pagecache::quietly(|| app.set_post_meta(id, "_edit_lock", &format!("{}:{me}", chrono::Utc::now().timestamp())));
+    None
 }
 
 fn save(s: &Screen, id: i64) -> Resp {
@@ -535,16 +577,43 @@ fn save(s: &Screen, id: i64) -> Resp {
     let owned = crate::fields::owned_keys(app, &pt.name);
     for (i, k) in f.all("meta_key").iter().enumerate() {
         let k = k.trim();
-        if !k.is_empty() && !k.starts_with('_') && !owned.iter().any(|o| o == k) {
+        // Plain names only, as MySQL finds the row: `＿edit_lock` or `_thumbnail_id ` would reach
+        // the protected `_` keys (see fields::reserved_key).
+        if !k.is_empty() && !k.starts_with('_') && !crate::fields::reserved_key(k) && !owned.iter().any(|o| o == k) {
             input.meta.push((k.to_string(), f.all("meta_value").get(i).cloned().unwrap_or_default()));
         }
     }
+    // Saved by someone else (or another window) since this editor was opened: this save still
+    // goes through (their version is kept as a revision), and the editor says so.
+    let opened = f.str("rp_opened");
+    let conflict = if id > 0 && !opened.is_empty() {
+        // Named only when the last change was a save here (scheduled publishing, REST, plugins and
+        // agents don't say who): otherwise 0, "changed".
+        app.get_post(id)
+            .filter(|cur| cur.modified_gmt != opened)
+            .map(|cur| if app.post_meta(id, "_rp_saved_at") == cur.modified_gmt { app.post_meta(id, "_edit_last").parse::<i64>().unwrap_or(0) } else { 0 })
+    } else {
+        None
+    };
     // Plugins drawing their own boxes read the form in save_post ($_POST in PHP).
     crate::fields::set_submitted(Some(crate::fields::submitted_for_plugins(f)));
     let saved = app.save_post(input);
     crate::fields::set_submitted(None);
     match saved {
-        Ok(new_id) => Resp::redirect(&util::add_query_arg(&edit_link(s, new_id), "message", if id == 0 { "6" } else { "1" })),
+        Ok(new_id) => {
+            app.set_post_meta(new_id, "_edit_last", &s.uid.to_string());
+            if let Some(now) = app.get_post(new_id) {
+                app.set_post_meta(new_id, "_rp_saved_at", &now.modified_gmt);
+            }
+            touch_lock(app, new_id, s.uid);
+            let mut to = util::add_query_arg(&edit_link(s, new_id), "message", if id == 0 { "6" } else { "1" });
+            // Who saved in between is read again when the page is shown, never from the address.
+            if let Some(by) = conflict {
+                app.set_user_meta(s.uid, "rp_save_conflict", &format!("{new_id}:{by}"));
+                to = util::add_query_arg(&to, "conflict", "1");
+            }
+            Resp::redirect(&to)
+        }
         Err(e) => crate::login::die(app, "Could not save", &format!("<p>{}</p>", esc_html(&e)), 400),
     }
 }
@@ -574,6 +643,35 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         "6" => format!("{} saved. <a href=\"{}\">View {}</a>", esc_html(&pt.singular), esc_attr(&app.permalink(&p)), esc_html(&pt.singular.to_lowercase())),
         _ => String::new(),
     };
+    // Someone saved in between (see save), or is editing it now.
+    let mut warning = String::new();
+    // Shown once, to the person whose save it was (the note is theirs, kept on their account).
+    let by = if id > 0 && s.req.get.has("conflict") {
+        let note = app.user_meta(s.uid, "rp_save_conflict");
+        app.db.delete_meta(crate::db::MetaType::User, s.uid, "rp_save_conflict");
+        note.split_once(':').filter(|(p, _)| p.parse::<i64>().ok() == Some(id)).and_then(|(_, b)| b.parse::<i64>().ok())
+    } else {
+        None
+    };
+    if let Some(by) = by {
+        let thing = esc_html(&pt.singular.to_lowercase());
+        let text = match by {
+            0 => format!("This {thing} was changed after you opened it (by a scheduled publish, another tool or someone else). Your version is the one saved now; the other is kept as an earlier version (Revisions). Check nothing is missing."),
+            b if b == s.uid => format!("You saved this {thing} in another window or tab after opening it here. This version is the one saved now; the other is kept as an earlier version (Revisions)."),
+            b => format!(
+                "{} saved this {thing} after you opened it. Your version is the one saved now; theirs is kept as an earlier version (Revisions). Check nothing of theirs is missing.",
+                esc_html(&app.get_user(b).map(|u| u.display_name).filter(|n| !n.is_empty()).unwrap_or_else(|| "Someone".into()))
+            ),
+        };
+        warning.push_str(&super::notice("warning", &text));
+    }
+    let editing_now = if id > 0 && !s.req.is_post() { touch_lock(app, id, s.uid) } else { None };
+    if let Some(other) = &editing_now {
+        warning.push_str(&super::notice(
+            "warning",
+            &format!("<b>{}</b> is editing this {} now. If you both save, the last save wins (the other version is kept in Revisions).", esc_html(other), esc_html(&pt.singular.to_lowercase())),
+        ));
+    }
     let images: Vec<serde_json::Value> = app
         .query_posts(&PostQuery { post_type: vec!["attachment".into()], status: vec!["inherit".into()], mime_prefix: Some("image/".into()), per_page: 200, ..Default::default() })
         .0
@@ -766,6 +864,17 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         .chain(std::iter::once((String::new(), String::new())))
         .map(|(k, v)| format!("<tr><td><input type=\"text\" name=\"meta_key[]\" value=\"{}\" placeholder=\"Name\" style=\"width:100%\"></td><td><textarea name=\"meta_value[]\" rows=\"1\" style=\"width:100%\" placeholder=\"Value\">{}</textarea></td></tr>", esc_attr(&k), esc_html(&v)))
         .collect();
+    // The theme's page around the content: this post's, or before a new one is saved, the
+    // newest published one of its type that this user may edit (else the plain canvas).
+    let shell_for = if id > 0 {
+        Some(id)
+    } else {
+        app.query_posts(&PostQuery { post_type: vec![pt.name.clone()], status: vec!["publish".into()], per_page: 5, ..Default::default() })
+            .0
+            .into_iter()
+            .map(|x| x.id)
+            .find(|x| s.can_for("edit_post", *x))
+    };
     // The block editor's settings: plugin blocks, theme colours, icons.
     let plugin_types = crate::blocks::types_for(app, &pt.name);
     let editor_cfg = json!({
@@ -779,6 +888,8 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         "postId": id,
         "postType": pt.name,
         "themeCss": crate::themes::asset_url(app, "style.css"),
+        "homeUrl": app.home_url("/"),
+        "shellUrl": shell_for.map(|n| format!("{}?post={n}", s.url("editor-shell"))).unwrap_or_default(),
         "coreCss": format!("{}?ver={}", s.url("css/core-blocks.css"), super::asset_ver()),
         "tokens": crate::themes::design_tokens(app),
         "images": images,
@@ -789,7 +900,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
     let body = format!(
         r#"<div class="wrap"><h1>{heading}</h1>{new_link}<hr class="wp-header-end">{msg}
 <form name="post" id="post" method="post" action="{action}" x-data="blockEditor" x-init="visibility = '{visibility}'" @submit="beforeSubmit()">{nonce}
-<input type="hidden" name="action" value="editpost"><input type="hidden" name="post" value="{id}"><input type="hidden" name="post_type" value="{pt}">
+<input type="hidden" name="action" value="editpost"><input type="hidden" name="post" value="{id}"><input type="hidden" name="post_type" value="{pt}"><input type="hidden" name="rp_opened" value="{opened}">
 <input type="hidden" name="post_status" id="post_status_hidden" x-ref="status" value="{status}">
 <div id="poststuff"><div class="main">
 <div id="titlediv"><label class="screen-reader-text" for="title">Add title</label><input type="text" name="post_title" id="title" value="{title}" placeholder="Add title" autocomplete="off"></div>
@@ -811,7 +922,8 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         } else {
             String::new()
         },
-        msg = notice("success", &message),
+        msg = format!("{}{warning}", notice("success", &message)),
+        opened = esc_attr(&p.modified_gmt),
         action = esc_attr(&s.url("post.php")),
         nonce = s.nonce_field(&format!("update-post_{id}")),
         pt = esc_attr(&pt.name),
@@ -838,6 +950,7 @@ fn sel(a: &str, b: &str) -> &'static str {
 fn block_icons() -> serde_json::Value {
     const NAMES: &[&str] = &[
         "align-center",
+        "palette",
         "align-left",
         "align-right",
         "archive",
@@ -908,4 +1021,126 @@ fn template_select(app: &crate::app::App, post_type: &str, id: i64) -> String {
     let current = if id > 0 { app.post_meta(id, "_wp_page_template") } else { String::new() };
     let opts: String = crate::themes::page_templates(app, post_type).iter().map(|(v, l)| format!("<option value=\"{}\"{}>{}</option>", esc_attr(v), sel(v, &current), esc_html(l))).collect();
     format!("<label for=\"page_template\">Template</label><select name=\"page_template\" id=\"page_template\"><option value=\"default\">Default template</option>{opts}</select>")
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use crate::http::Req;
+    use crate::posts::PostInput;
+    use std::collections::HashMap;
+
+    fn get(app: &crate::app::App, uid: i64, path: &str) -> crate::http::Resp {
+        let mut h = HashMap::new();
+        h.insert("host".to_string(), "localhost".to_string());
+        crate::app::set_current_user(uid);
+        let r = crate::admin::handle(app, &Req::new("GET", path, h, Vec::new(), "192.0.2.62"));
+        crate::app::set_current_user(0);
+        r
+    }
+
+    /// The block editor's canvas comes from the theme's real page: the content spot is marked
+    /// for the edited post only (a draft too), its text never sent; only people who may edit
+    /// the post get it, never cached, sandboxed if opened directly.
+    #[test]
+    fn editor_shell_is_the_theme_page_for_editors_only() {
+        let app = crate::testsite::site("editor-shell");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        let author = crate::testsite::user(&app, "au", "author");
+        let id = app
+            .save_post(PostInput { title: Some("Draft title".into()), status: Some("draft".into()), content: Some("<p>SECRET_BODY</p>".into()), author: Some(admin), ..Default::default() })
+            .unwrap();
+        let r = get(&app, admin, &format!("/rp-admin/editor-shell?post={id}"));
+        let body = String::from_utf8_lossy(&r.body).to_string();
+        assert_eq!(r.status, 200, "{body}");
+        assert_eq!(body.matches(crate::frontend::EDITOR_MARK).count(), 1, "{body}");
+        assert!(!body.contains("<p>SECRET_BODY</p>") && body.contains("<link") && !body.contains("admin-bar"), "{body}");
+        let h = |k: &str| r.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone()).unwrap_or_default();
+        assert_eq!((h("Content-Security-Policy"), h("Cache-Control")), ("sandbox".to_string(), "no-store".to_string()));
+        // Someone who can't edit it: nothing.
+        assert_eq!(get(&app, author, &format!("/rp-admin/editor-shell?post={id}")).status, 404);
+        assert_eq!(get(&app, admin, "/rp-admin/editor-shell?post=999999").status, 404);
+        // The marker is gone afterwards: the real page shows the content again.
+        crate::app::set_current_user(admin);
+        let (_, page) = crate::frontend::render_path(&app, &format!("/?p={id}")).unwrap();
+        crate::app::set_current_user(0);
+        assert!(page.contains("SECRET_BODY") && !page.contains(crate::frontend::EDITOR_MARK));
+        // A password-protected post: its editor gets the spot; visitors still get the form.
+        let locked = app
+            .save_post(PostInput { title: Some("Locked".into()), status: Some("publish".into()), content: Some("<p>LOCKED_BODY</p>".into()), password: Some("pw".into()), author: Some(admin), ..Default::default() })
+            .unwrap();
+        let r = get(&app, admin, &format!("/rp-admin/editor-shell?post={locked}"));
+        let body = String::from_utf8_lossy(&r.body).to_string();
+        assert!(r.status == 200 && body.contains(crate::frontend::EDITOR_MARK) && !body.contains("LOCKED_BODY"), "{body}");
+        let (_, page) = crate::frontend::render_path(&app, &format!("/?p={locked}")).unwrap();
+        assert!(!page.contains("LOCKED_BODY") && !page.contains(crate::frontend::EDITOR_MARK) && page.contains("post_password"), "{page}");
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use crate::http::Req;
+    use crate::posts::PostInput;
+    use std::collections::HashMap;
+
+    fn get(app: &crate::app::App, uid: i64, path: &str) -> String {
+        let mut h = HashMap::new();
+        h.insert("host".to_string(), "localhost".to_string());
+        crate::app::set_current_user(uid);
+        let r = crate::admin::handle(app, &Req::new("GET", path, h, Vec::new(), "192.0.2.63"));
+        crate::app::set_current_user(0);
+        String::from_utf8_lossy(&r.body).to_string()
+    }
+
+    /// Two editors on one post: the second is told who is editing; a save over someone else's
+    /// newer save goes through, keeps theirs as a revision and says so; a stale lock is free.
+    #[test]
+    fn editors_see_each_other_and_conflicting_saves_are_reported() {
+        let app = crate::testsite::site("edit-lock");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        let ed = crate::testsite::user(&app, "eddie", "editor");
+        let id = app.save_post(PostInput { title: Some("Shared".into()), status: Some("publish".into()), content: Some("v1".into()), author: Some(admin), ..Default::default() }).unwrap();
+        let edit = format!("/rp-admin/post.php?post={id}&action=edit");
+        assert!(!get(&app, admin, &edit).contains("is editing this"));
+        let second = get(&app, ed, &edit);
+        assert!(second.contains("is editing this") && second.contains("admin"), "the second editor is warned");
+        assert_eq!(super::lock_holder(&app, id, admin), None, "the first keeps the lock");
+        // A stale lock is nobody's.
+        app.set_post_meta(id, "_edit_lock", &format!("{}:{admin}", chrono::Utc::now().timestamp() - super::LOCK_SECS - 5));
+        assert_eq!(super::touch_lock(&app, id, ed), None);
+        assert_eq!(super::lock_holder(&app, id, admin).as_deref(), Some("eddie"));
+        // The conflict: opened at one version, someone saved since; this save goes through, theirs
+        // is kept as a revision, and the editor says who.
+        let opened = app.get_post(id).unwrap().modified_gmt;
+        app.db.execute("UPDATE {posts} SET post_modified_gmt='2001-01-01 00:00:00', post_content='theirs' WHERE ID=?1", &crate::db::params![id]).unwrap();
+        app.set_post_meta(id, "_edit_last", &ed.to_string());
+        app.set_post_meta(id, "_rp_saved_at", "2001-01-01 00:00:00");
+        let nonce = app.create_nonce(&format!("update-post_{id}"), admin, "");
+        let mut h = HashMap::new();
+        h.insert("content-type".to_string(), "application/x-www-form-urlencoded".to_string());
+        h.insert("host".to_string(), "localhost".to_string());
+        let body = format!("action=editpost&post={id}&post_type=post&post_status=publish&post_title=Shared&content=mine&rp_opened={}&_wpnonce={nonce}", crate::util::url_encode(&opened));
+        crate::app::set_current_user(admin);
+        let r = crate::admin::handle(&app, &Req::new("POST", "/rp-admin/post.php", h, body.into_bytes(), "192.0.2.63"));
+        crate::app::set_current_user(0);
+        let to = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.clone()).unwrap_or_default();
+        assert!(to.contains("conflict=1") && !to.contains(&format!("conflict={ed}")), "{} {to}", r.status);
+        assert_eq!(app.get_post(id).unwrap().content, "mine");
+        assert!(app.revisions(id).iter().any(|r| r.content == "theirs"), "their version is kept");
+        let path = to.split_once("/rp-admin").map(|(_, p)| format!("/rp-admin{p}")).unwrap_or(to.clone());
+        let shown = get(&app, admin, &path);
+        assert!(shown.contains("saved this post after you opened it") && shown.contains("eddie"), "{shown}");
+        // Shown once; a made-up address names nobody (no user's name from an id in the URL).
+        let again = get(&app, admin, &path);
+        assert!(!again.contains("saved this post after you opened it"));
+        let sub = crate::testsite::user(&app, "secretsub", "subscriber");
+        assert!(!get(&app, admin, &format!("{edit}&conflict={sub}")).contains("secretsub"));
+        // A lock refresh is bookkeeping: no cache flush, CDN purge or static publish.
+        let before = crate::pagecache::SIGNALLED.with(|n| n.get());
+        super::touch_lock(&app, id, admin);
+        assert_eq!(crate::pagecache::SIGNALLED.with(|n| n.get()), before, "a lock refresh isn't a content change");
+        // A lock dated in the future is nobody's; look-alike keys in Custom Fields can't reach it.
+        app.set_post_meta(id, "_edit_lock", &format!("9999999999:{ed}"));
+        assert_eq!(super::lock_holder(&app, id, admin), None);
+        assert!(crate::fields::reserved_key("\u{ff3f}edit_lock") && crate::fields::reserved_key("_edit_lock "));
+    }
 }

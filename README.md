@@ -28,6 +28,13 @@ The database layout is WordPress's own, so an existing WordPress database can be
 <td width="50%"><img src="docs/screenshots/dark-mode.webp" alt="The post editor in dark mode, with the Publish box on the right"><br><sub>Dark mode follows your system; five colour schemes per user.</sub></td>
 </tr>
 <tr>
+<td colspan="2"><img src="docs/screenshots/block-editor.webp" alt="The block editor editing a post: a heading, a paragraph, two columns, a quote and a list, styled by the site's theme, with the Publish box on the right"><br><sub>A light block editor that keeps WordPress block content exactly as it was, styled by your theme.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/wp-migrate.webp" alt="Tools › Migrate from WordPress: the site, its WordPress theme and each WordPress plugin with what RustPress does about it and what the site uses"><br><sub>Migrate from WordPress lists what came along and what each plugin needs.</sub></td>
+<td width="50%"><img src="docs/screenshots/static-publish.webp" alt="Tools › Static publishing: repository, branch, access token and public address, with checks before publishing"><br><sub>Publish the site as plain files to GitHub Pages, Netlify or Cloudflare Pages.</sub></td>
+</tr>
+<tr>
 <td colspan="2" align="center"><img src="docs/screenshots/mobile.webp" width="720" alt="Three phone screens side by side: the dashboard, the posts list stacked into rows, and an AI change waiting for approval"><br><sub>Every admin screen works on a phone.</sub></td>
 </tr>
 </table>
@@ -187,7 +194,8 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
   its dark child theme.
 * **Admin** (`/rp-admin/`): dashboard, posts/pages lists with bulk actions, a block editor
   that edits Gutenberg content in place and keeps it byte for byte (nested layouts, drag and
-  drop, slash commands, theme colours, undo, list view, a code editor; 35 KB compressed), media
+  drop, slash commands, theme colours, undo, list view, a code editor; written inside the
+  theme's own page styles, or a plain page; 37 KB compressed), media
   library and uploads, comments moderation, categories/tags, users, profile and application
   passwords, themes, plugins, all settings screens, Site Health with a hooks inspector, and
   pages added by plugins. A calm look that follows the system's dark mode, five colour schemes

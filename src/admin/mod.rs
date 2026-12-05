@@ -224,6 +224,7 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
         "edit.php" => editor::list(&s),
         "post-new.php" => editor::edit(&s, None),
         "post.php" => editor::post_php(&s),
+        "editor-shell" => editor::shell(&s),
         "upload.php" => screens::media_library(&s),
         "media-new.php" => screens::media_new(&s),
         "edit-comments.php" => screens::comments(&s),
@@ -1115,7 +1116,11 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
     let mut error = String::new();
     let driver = if posted { p.str("driver") } else { String::new() };
     if posted {
-        let content = match check_content_dir(&app.cfg.root, &p.str("content_dir")) {
+        // Only with MySQL, MariaDB or PostgreSQL (the field is hidden for SQLite). Cleared: back to
+        // the usual rp-content.
+        let raw_dir = if p.str("driver") == "sqlite" { String::new() } else { p.str("content_dir") };
+        let content = match check_content_dir(&app.cfg.root, &raw_dir) {
+            Ok(None) if p.str("driver") != "sqlite" && app.cfg.content_dir != crate::config::default_content() => Some(crate::config::default_content()),
             Ok(c) => c.filter(|c| *c != app.cfg.content_dir),
             Err(e) => {
                 error = e;
@@ -1164,6 +1169,11 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
                 }
                 Ok(db) => {
                     let existing = db.table_exists("users") && db.query_i64("SELECT COUNT(*) FROM {users}", &[]) > 0;
+                    // A moved site still names its old address: signing in here would go there.
+                    let here = format!("{}://{}", if req.header("x-forwarded-proto") == "https" { "https" } else { "http" }, req.header("host"));
+                    let saved_url = if existing { db.query_string("SELECT option_value FROM {options} WHERE option_name='siteurl'", &[]).unwrap_or_default() } else { String::new() };
+                    let host_of = |u: &str| u.split_once("://").map(|(_, r)| r.split('/').next().unwrap_or("").to_ascii_lowercase()).unwrap_or_default();
+                    let moved = existing && !req.header("host").is_empty() && !saved_url.is_empty() && host_of(&saved_url) != req.header("host").to_ascii_lowercase();
                     let mut values = vec![("database_url", url.as_str()), ("table_prefix", prefix.as_str())];
                     if let Some(c) = &content {
                         values.push(("content_dir", c.as_str()));
@@ -1174,8 +1184,19 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
                         drop(db);
                         crate::server::restart_soon();
                         let next = if existing { "/rp-login" } else { "/rp-admin/install?step=site" };
+                        let root = app.cfg.root.display().to_string();
+                        let moved_note = if moved {
+                            format!(
+                                "<div class=\"notice notice-warning\"><p>This site's saved address is <code>{}</code>, but you are on <code>{}</code>. Signing in here would send you to the old address. To use this address first (on a copy of the database, never the one the live site uses), run on the server, then log in:</p><pre>rp option set siteurl {} --root {}\nrp option set home {} --root {}</pre></div>",
+                                esc_html(&saved_url), esc_html(&here), esc_html(&here), esc_html(&root), esc_html(&here), esc_html(&root)
+                            )
+                        } else {
+                            String::new()
+                        };
+                        // Straight on to the next step once the server is back, unless there is something to read first.
+                        let auto = if moved { String::new() } else { format!("<script>(function t(){{setTimeout(()=>fetch('{next}',{{redirect:'manual'}}).then(()=>location.href='{next}').catch(t),700);}})();</script>") };
                         let body = format!(
-                            "<h1>Connected</h1><p>{} The settings are saved in <code>{}</code>; the server is restarting on the new database.</p><p class=\"step\"><a class=\"button button-primary\" id=\"next\" href=\"{next}\">{}</a></p><script>(function t(){{setTimeout(()=>fetch('{next}',{{redirect:'manual'}}).then(()=>location.href='{next}').catch(t),700);}})();</script>",
+                            "<h1>Connected</h1><p>{} The settings are saved in <code>{}</code>; the server is restarting on the new database.</p>{moved_note}<p class=\"step\"><a class=\"button button-primary\" id=\"next\" href=\"{next}\">{}</a></p>{auto}",
                             esc_html(&format!("Connected to {}.", db_label(&url))),
                             esc_html(&app.cfg.file().file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()),
                             if existing { "This database already has a site: log in" } else { "Continue" }
@@ -1217,7 +1238,7 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
 <table class="form-table"><tr><th><label for="prefix">Table Prefix</label></th><td><input name="prefix" id="prefix" type="text" class="regular-text" value="{prefix}"><p class="description">New sites use <code>rp_</code>. For an existing WordPress database, enter its prefix (usually <code>wp_</code>). Use different prefixes to run several sites in one database.</p></td></tr></table>
 <details id="rp-wp"{wp_open}><summary style="cursor:pointer;margin:0 0 8px">Moving a WordPress site?</summary><table class="form-table"><tr><th><label for="content_dir">WordPress content folder</label></th><td><input name="content_dir" id="content_dir" type="text" class="regular-text" value="{content_dir}" placeholder="wp-content"><p class="description">Its <code>wp-content</code> folder, copied into the site folder (or a full path). Uploads and old <code>/wp-content/…</code> links then work. Leave empty for a new site.</p></td></tr></table></details>
 <p class="step"><button type="submit" class="button button-primary" style="font-size:14px;min-height:36px">Continue</button></p></form>
-<script>(function(){{const f=document.getElementById('rp-db-fields'),w=document.getElementById('rp-wp');function u(){{const d=document.querySelector('input[name=driver]:checked');f.hidden=w.hidden=!d||d.value==='sqlite';}}document.querySelectorAll('input[name=driver]').forEach(r=>r.addEventListener('change',u));u();}})();</script>"#,
+<script>(function(){{const f=document.getElementById('rp-db-fields'),w=document.getElementById('rp-wp');function u(){{const d=document.querySelector('input[name=driver]:checked');f.hidden=w.hidden=!d||d.value==='sqlite';w.querySelectorAll('input').forEach(i=>i.disabled=w.hidden);}}document.querySelectorAll('input[name=driver]').forEach(r=>r.addEventListener('change',u));u();}})();</script>"#,
         sqlite = radio("sqlite", "SQLite (recommended)", "A single file in rp-content. Nothing to set up, easy to back up; right for most sites."),
         mysql = radio("mysql", "MySQL", "Your host's MySQL server, or an existing WordPress database."),
         mariadb = radio("mariadb", "MariaDB", "Same as MySQL, for MariaDB servers."),
@@ -1244,13 +1265,14 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
 /// The setup wizard's "WordPress content folder": empty for none, else a folder (relative to the
 /// site folder, or a full path) that looks like `wp-content` (has uploads, plugins or themes).
 fn check_content_dir(root: &std::path::Path, raw: &str) -> Result<Option<String>, String> {
-    let raw = raw.trim();
-    let raw = if raw.len() > 1 { raw.trim_end_matches(['/', '\\']) } else { raw };
-    if raw.is_empty() {
+    let given = raw.trim();
+    let raw = if given.len() > 1 { given.trim_end_matches(['/', '\\']) } else { given };
+    if given.is_empty() {
         return Ok(None);
     }
     let bad = || Err(format!("The WordPress content folder “{raw}” wasn't found. Copy the old site's wp-content folder into the site folder ({}) and enter its name, or leave the field empty.", root.display()));
-    if raw.chars().any(|c| c.is_control()) || raw.len() > 4096 {
+    // "//" or "C:\" trimmed to nothing or a bare drive: not a folder anyone meant.
+    if raw.is_empty() || raw.ends_with(':') || raw.chars().any(|c| c.is_control()) || raw.len() > 4096 {
         return bad();
     }
     let dir = root.join(raw);
@@ -1828,6 +1850,7 @@ mod content_dir_tests {
         assert!(c("empty").unwrap_err().contains("doesn't look like"));
         assert!(c(".").unwrap_err().contains("site folder itself"));
         assert!(c("wp-content\n").is_ok() && c("wp\u{1}content").is_err());
+        assert!(c("//").is_err() && c("C:\\").is_err(), "a bare root or drive is refused");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

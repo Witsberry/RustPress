@@ -229,7 +229,7 @@
 
     // ---------------------------------------------------------------- layout
     let root = parse(ta.value);
-    let initial = '';
+    let initial; // the saved markup, set once the canvas has loaded
     const byId = new Map();
     let sel = null; // selected node
     let codeMode = false;
@@ -244,6 +244,17 @@
     const bCode = h('button', { type: 'button', class: 'rp-be-btn rp-be-text', text: 'Code editor', onclick: () => toggleCode() });
     const bFull = btn('Full screen', 'maximize-2', () => { mount.classList.toggle('is-full'); document.body.classList.toggle('rp-be-full'); fit(); });
     const bKeys = btn('Keyboard shortcuts', 'keyboard', () => showKeys());
+    // Theme styles on: the canvas looks like the site; off: the plain canvas. Remembered.
+    let wantTheme = true;
+    try { wantTheme = localStorage.getItem('rp-be-theme') !== '0'; } catch (_) {}
+    const bTheme = btn('Theme styles', 'palette', () => {
+      flush(); // what was just typed goes into the model before the canvas is rebuilt
+      wantTheme = !wantTheme;
+      try { localStorage.setItem('rp-be-theme', wantTheme ? '1' : '0'); } catch (_) {}
+      bTheme.setAttribute('aria-pressed', String(wantTheme));
+      showCanvas();
+      say(wantTheme ? 'Theme styles on' : 'Theme styles off');
+    }, { 'aria-pressed': String(wantTheme), hidden: !cfg.shellUrl });
     const counts = h('span', { class: 'rp-be-count' });
     // Preview widths: the canvas narrows, so the theme's own breakpoints apply. Content is unchanged.
     const DEVICES = [['', 'Desktop', 'monitor'], ['768px', 'Tablet', 'tablet'], ['390px', 'Mobile', 'smartphone']];
@@ -256,7 +267,7 @@
       requestAnimationFrame(fit);
       say((DEVICES.find((d) => d[0] === w) || DEVICES[0])[1] + ' preview');
     }
-    const bar = h('div', { class: 'rp-be-bar', role: 'toolbar', 'aria-label': 'Document tools' }, [bAdd, bUndo, bRedo, bList, h('span', { class: 'rp-be-sp' }), counts, bDevices, bKeys, bFull, bCode]);
+    const bar = h('div', { class: 'rp-be-bar', role: 'toolbar', 'aria-label': 'Document tools' }, [bAdd, bUndo, bRedo, bList, h('span', { class: 'rp-be-sp' }), counts, bTheme, bDevices, bKeys, bFull, bCode]);
     const frame = h('iframe', { class: 'rp-be-canvas', title: 'Editor canvas', sandbox: 'allow-same-origin' });
     const stage = h('div', { class: 'rp-be-stage' }, [frame]);
     const appender = h('button', { type: 'button', class: 'rp-be-appender', html: icon('plus') + '<span>Add block</span>', onclick: (e) => openInserter(e.currentTarget, { parent: root, index: root.blocks.length }) });
@@ -277,19 +288,128 @@
 
     let idoc = null;
     let canvas = null;
-    frame.srcdoc = '<!DOCTYPE html><html><head><meta charset="utf-8"><base target="_blank">' +
+    const selCss = ':root{--rp-sel:' + (getComputedStyle(document.documentElement).getPropertyValue('--rp-accent').trim() || '#3858e9') + '}';
+    // Stand-in canvas: core block styles and the theme's style.css.
+    const plainDoc = () => '<!DOCTYPE html><html><head><meta charset="utf-8"><base target="_blank">' +
       (cfg.coreCss ? '<link rel="stylesheet" href="' + esc(cfg.coreCss) + '">' : '') +
       (cfg.themeCss ? '<link rel="stylesheet" href="' + esc(cfg.themeCss) + '">' : '') +
-      '<style>:root{--rp-sel:' + (getComputedStyle(document.documentElement).getPropertyValue('--rp-accent').trim() || '#3858e9') + '}' + CANVAS_CSS + '</style></head><body class="rp-canvas editor-styles-wrapper"><div class="rp-doc entry-content is-layout-constrained"></div></body></html>';
+      '<style>' + selCss + CANVAS_LAYOUT + CANVAS_CSS + '</style></head><body class="rp-canvas editor-styles-wrapper"><div class="rp-doc entry-content is-layout-constrained"></div></body></html>';
+    // The theme's own page for this post (cfg.shellUrl), reduced to what styles the content:
+    // its stylesheets, the html/body classes and the wrappers around the content. Parsed inert
+    // (DOMParser loads and runs nothing); scripts, other tags and attributes are left out, and
+    // the canvas iframe never runs scripts. '' when the page has no content spot.
+    let themed = false;
+    let themeDoc = null; // the theme's canvas: null until fetched, '' when unavailable
+    // Shows the theme's canvas or the plain one; the theme's page is fetched once, only when
+    // theme styles are wanted.
+    function showCanvas() {
+      if (wantTheme && themeDoc === null) { loadTheme().then(showCanvas); return; }
+      if (themeDoc === '') bTheme.hidden = true;
+      const useTheme = wantTheme && !!themeDoc;
+      if (idoc && useTheme === themed) return;
+      themed = useTheme;
+      frame.srcdoc = useTheme ? themeDoc : plainDoc();
+    }
+    function themedDoc(html) {
+      const d = new DOMParser().parseFromString(html, 'text/html');
+      // Exactly one content spot, or the plain canvas (a widget or plugin can't place its own).
+      const marks = d.querySelectorAll('rp-editor-content');
+      const mark = marks.length === 1 ? marks[0] : null;
+      const holder = mark && mark.parentElement;
+      if (!holder || holder === d.body || holder === d.documentElement) return '';
+      const base = new URL(cfg.homeUrl || '/', location.href).href;
+      const attrs = (el, extra) => {
+        let out = '';
+        for (const n of ['id', 'class', 'style', 'lang', 'dir']) {
+          let v = el.getAttribute(n);
+          if (n === 'class' && extra) v = (v ? v + ' ' : '') + extra;
+          if (v !== null && v !== undefined) out += ' ' + n + '="' + esc(v) + '"';
+        }
+        if (extra && !el.hasAttribute('class')) out += ' class="' + esc(extra) + '"';
+        return out;
+      };
+      const BOX = ['div', 'main', 'article', 'section', 'aside', 'header', 'footer', 'figure', 'nav'];
+      const chain = [];
+      for (let el = holder; el && el !== d.body; el = el.parentElement) chain.unshift(el);
+      let open = '', close = '';
+      chain.forEach((el) => {
+        const tag = BOX.includes(el.localName) ? el.localName : 'div';
+        open += '<' + tag + attrs(el, el === holder ? 'rp-doc' : '') + '>';
+        close = '</' + tag + '>' + close;
+      });
+      let styles = '';
+      d.querySelectorAll('link[rel~="stylesheet"][href], style').forEach((el) => {
+        if (el.localName === 'style') {
+          styles += '<style' + (el.media ? ' media="' + esc(el.media) + '"' : '') + '>' + el.textContent.replace(/<\/style/gi, '<\\/style') + '</style>';
+          return;
+        }
+        let href;
+        try { href = new URL(el.getAttribute('href'), base); } catch (e) { return; }
+        if (href.protocol !== 'https:' && href.protocol !== 'http:') return;
+        styles += '<link rel="stylesheet" href="' + esc(href.href) + '"' + (el.media ? ' media="' + esc(el.media) + '"' : '') + '>';
+      });
+      const html0 = d.documentElement;
+      return '<!DOCTYPE html><html' + attrs(html0, '') + '><head><meta charset="utf-8"><base href="' + esc(base) + '" target="_blank">' + styles +
+        '<style>' + selCss + CANVAS_CSS + '</style></head><body' + attrs(d.body, 'editor-styles-wrapper rp-themed') + '>' + open + close + '</body></html>';
+    }
+    // One fetch at a time; a slow page falls back to the plain canvas after 1.5 s.
+    let loading = null;
+    function loadTheme() {
+      if (loading) return loading;
+      if (!cfg.shellUrl || !window.DOMParser || !window.fetch) { themeDoc = ''; return Promise.resolve(); }
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 1500);
+      return loading = fetch(cfg.shellUrl, { credentials: 'same-origin', signal: ctl.signal })
+        .then((r) => (r.status === 200 ? r.text() : ''))
+        .then((t) => { themeDoc = t ? themedDoc(t) : ''; })
+        .catch(() => { themeDoc = ''; })
+        .finally(() => clearTimeout(timer));
+    }
+    showCanvas();
+
+    // Keep this editor's lock on the post while it is open, and say when someone else edits it.
+    if (cfg.postId > 0) {
+      let lockNote = null;
+      const lockPing = () => {
+        if (document.hidden) return;
+        const body = new URLSearchParams({ action: 'rp-edit-lock', _ajax_nonce: cfg.previewNonce || '', post_id: cfg.postId });
+        fetch(cfg.ajaxUrl, { method: 'POST', credentials: 'same-origin', body }).then((r) => r.json()).then((r) => {
+          const who = r.success && r.data && r.data.editing;
+          if (who && !lockNote) {
+            lockNote = h('div', { class: 'notice notice-warning', role: 'status' }, [h('p', { text: who + ' is also editing this now. If you both save, the last save wins (the other version is kept in Revisions).' })]);
+            mount.parentNode.insertBefore(lockNote, mount);
+          } else if (!who && lockNote) { lockNote.remove(); lockNote = null; }
+        }).catch(() => {});
+      };
+      setInterval(lockPing, 60000);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) lockPing(); });
+    }
+    let booted = false;
+    let sizer = null;
     frame.addEventListener('load', () => {
-      idoc = frame.contentDocument;
+      const d = frame.contentDocument;
+      // The first load can be the empty frame, before the canvas document is set.
+      if (!d || !d.querySelector('.rp-doc') || idoc === d) return;
+      idoc = d;
       canvas = idoc.querySelector('.rp-doc');
+      if (booted) {
+        // Switched between theme and plain canvas: same blocks, new document.
+        wireCanvas();
+        draw();
+        if (sizer) sizer.disconnect();
+        sizer = new ResizeObserver(() => fit());
+        sizer.observe(idoc.body);
+        fit();
+        return;
+      }
+      booted = true;
       wireCanvas();
       if (!root.blocks.length) insert(root, 0, fromMarkup(P())[0]);
       draw();
       initial = value();
       remember(true);
-      new ResizeObserver(() => fit()).observe(idoc.body);
+      sizer = new ResizeObserver(() => fit());
+      sizer.observe(idoc.body);
       fit();
       const first = root.blocks[0];
       if (first && !ta.value.trim()) setTimeout(() => focusNode(first), 50);
@@ -297,7 +417,11 @@
 
     function fit() {
       if (!idoc) return;
-      const hgt = Math.ceil(idoc.body.getBoundingClientRect().height);
+      // The theme's page: up to where the content ends, not the wrapper (a wrapper sized to the
+      // window, such as a sticky footer layout, would grow with the frame forever).
+      const hgt = themed && canvas
+        ? Math.ceil((canvas.lastElementChild || canvas).getBoundingClientRect().bottom + idoc.defaultView.scrollY + (parseFloat(idoc.defaultView.getComputedStyle(canvas).paddingBottom) || 0)) + 48
+        : Math.ceil(idoc.body.getBoundingClientRect().height);
       frame.style.height = Math.max(mount.classList.contains('is-full') ? window.innerHeight - 120 : 360, hgt) + 'px';
       place();
     }
@@ -1827,7 +1951,7 @@
     }
     let submitting = false;
     if (ta.form) ta.form.addEventListener('submit', () => { ta.value = value(); submitting = true; });
-    window.addEventListener('beforeunload', (e) => { if (!submitting && value() !== initial) { e.preventDefault(); e.returnValue = ''; } });
+    window.addEventListener('beforeunload', (e) => { if (!submitting && initial !== undefined && value() !== initial) { e.preventDefault(); e.returnValue = ''; } });
 
     // For scripts and browser agents: read and change the post as block markup.
     window.rpEditor = {
@@ -1841,10 +1965,14 @@
   }
 
   // The canvas's own styles: selection, placeholders, editor-only parts. Theme styles come first.
-  const CANVAS_CSS = [
+  // The stand-in layout, when the theme's own page isn't available.
+  const CANVAS_LAYOUT = [
     ':root{--wp--style--global--content-size:740px;--wp--style--global--wide-size:1100px;--wp--style--block-gap:1.25em}',
     'html{background:#fff}body.rp-canvas{margin:0;padding:48px 24px 120px;box-sizing:border-box}',
     '.rp-doc>*+*{margin-block-start:var(--wp--style--block-gap)}',
+  ].join('\n') + '\n';
+  // The editor's own marks (selection, placeholders, previews), on either canvas.
+  const CANVAS_CSS = [
     '[data-rp]{position:relative;outline:1px solid transparent;outline-offset:2px;transition:outline-color .12s}',
     '[data-rp]:hover{outline-color:color-mix(in srgb,var(--rp-sel,#3858e9) 30%,transparent)}',
     '[data-rp][data-rp-sel]{outline:1.5px solid var(--rp-sel,#3858e9)}',

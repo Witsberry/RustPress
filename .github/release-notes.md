@@ -8,11 +8,15 @@
 
 **Plugin workers stop when the plugin restarts or is turned off.** A plugin program could leave workers running when it exited; they survived turning the plugin off and let it start more processes each time it restarted.
 
-**Smaller fixes.** Queued AI chat messages keep only real attachments, and a queued or scheduled turn doesn't start once its owner is no longer an administrator. Latest posts, latest comments and tag cloud blocks show at most 100 items, so a preview can't load every post.
+**Smaller fixes.** On MySQL, a custom field named like a protected one with a look-alike character or a trailing space (`＿thumbnail_id`, `_edit_lock `) in the editor's Custom Fields box could change that protected value; such names are now refused, as the REST API already did. Queued AI chat messages keep only real attachments, and a queued or scheduled turn doesn't start once its owner is no longer an administrator. Latest posts, latest comments and tag cloud blocks show at most 100 items, so a preview can't load every post.
 
 ### New
 
-**A new block editor.** Posts and pages open in a light, fast block editor that edits WordPress block content in place, styled by your theme. Content made in Gutenberg comes back exactly as it was: blocks you don't touch are saved byte for byte, and changed blocks are saved the way WordPress saves them, so you can move between the two. Nested layouts (groups, columns, covers, quotes, nested lists) are edited on the page instead of in code.
+**A new block editor.** Posts and pages open in a light, fast block editor that edits WordPress block content in place, styled by your theme. Content made in Gutenberg comes back exactly as it was: blocks you don't touch are saved byte for byte, and changed blocks are saved the way WordPress saves them, so you can move between the two. Nested layouts (groups, columns, covers, quotes, nested lists) are edited on the page instead of in code. The editing area uses your theme's real page around the content (its stylesheets, fonts, colours and the boxes the content sits in), so a post looks while you write the way it looks on the site; the *Theme styles* button switches to a plain page and back. Theme code never runs in the editor.
+
+**Two people on one post.** When someone else has a post open, the editor says who ("Sam is editing this now"), as WordPress does, using the same `_edit_lock` record. If they saved after you opened the post, your save still goes through, their version is kept in Revisions, and the editor tells you so you can check nothing of theirs is missing.
+
+<img src="https://raw.githubusercontent.com/Witsberry/RustPress/v0.1.23/docs/screenshots/block-editor.webp" width="800" alt="The block editor editing a post, styled by the site's theme">
 
 - Drag blocks by their handle or in the list view, into columns and groups; drop images from your computer to upload them.
 - Type `/` to pick a block, `#`, `-`, `1.` or `>` and a space for headings, lists and quotes, `---` for a separator; Enter and Backspace split and join blocks as in a word processor.
@@ -20,7 +24,7 @@
 - A Block panel for each block: heading level, alignment, width, your theme's colours, font size, padding, links, image alt text, cover overlay, columns, anchor and CSS classes, and the raw attributes.
 - Undo and redo, list view, a word count, full screen, the code editor, keyboard shortcuts for everything, and a warning before leaving with unsaved changes.
 - Widgets such as Latest Posts, Categories and Navigation, and plugin blocks, show on the canvas as they will on the site.
-- 35 KB compressed, no frameworks, and only loaded on the edit screen.
+- 37 KB compressed, no frameworks, and only loaded on the edit screen.
 
 AI agents keep writing block markup; their drafts open in the editor like any other content.
 
@@ -30,11 +34,16 @@ AI agents keep writing block markup; their drafts open in the editor like any ot
 
 **Static publishing.** Tools › Static publishing pushes the public site, as plain files, to a branch of a Git repository served by GitHub Pages, GitLab Pages, Codeberg Pages, Netlify or Cloudflare Pages. You keep writing in RustPress, even on your own computer; visitors get the static copy. Publish with a button, after every change (a minute later, once per burst), or with `rp publish`. Only changed files are sent, the access token is stored encrypted and never leaves the request header, and the screen lists what a static copy can't do on your site (comments, search, forms). Git doesn't need to be installed.
 
+<img src="https://raw.githubusercontent.com/Witsberry/RustPress/v0.1.23/docs/screenshots/static-publish.webp" width="800" alt="Tools › Static publishing">
+
 **Blocks in theme templates.** Themes can place a block anywhere in a template, `{{ block("shop/card", title="Hi") }}`, and it renders exactly as it does in a post: core's dynamic blocks (archives, categories, latest posts, navigation, search) and plugin blocks. Attributes are checked against the block's declared types, so a misspelt or wrong value is a clear template error instead of a silent default. `{% call block(...) %}…{% endcall %}` passes inner HTML, and `block_exists("shop/card")` lets a theme use an optional plugin's block only when it's there.
 
 ### Improved
 
 - **Moving a whole WordPress site, step by step.** HOSTING.md › Moving from WordPress (the whole site) now walks through it in order: back up and work on a copy, install, copy `wp-content`, find the database details in `wp-config.php`, connect, log in with your WordPress password, migrate, finish and switch the domain. RustPress plugins that replace WordPress ones can be installed first: tell the migration agent to use them and it works on their data instead of rebuilding them. The setup wizard has a *WordPress content folder* field (under *Moving a WordPress site?*), filled in when a `wp-content` folder is in the site folder.
+
+  <img src="https://raw.githubusercontent.com/Witsberry/RustPress/v0.1.23/docs/screenshots/wp-migrate.webp" width="800" alt="Tools › Migrate from WordPress">
+
 - **JavaScript, Python and Rust plugins can use a moved site's tables.** Tables a plugin lists and is allowed to use (WooCommerce's `wc_orders`, for example) now work with `rp.db.select`, `count`, `insert`, `update`, `delete` and transactions, not only with PHP's `$wpdb`. Same rules: never core, private or other sites' tables. ([#20](https://github.com/Witsberry/RustPress/issues/20))
 - **Static export for any static host.** `rp export DIR --base https://me.github.io/blog` writes links for the address the site will live at, a custom domain or a subpath, with absolute sitemap and canonical addresses. It now includes the child sitemaps, a feed static hosts serve, `_redirects` from your redirects (plus pages that forward the old addresses on hosts without redirects), `.nojekyll`, `CNAME` for a custom domain, and each post's Markdown copy.
 - **Faster plugin database calls.** Each `rp.db.*` call on a plugin's own table no longer re-reads the list of plugin tables: about 1 µs instead of 48 µs before the query runs.
@@ -42,6 +51,7 @@ AI agents keep writing block markup; their drafts open in the editor like any ot
 - **Plugins keep working next to rootless containers.** On servers that also run rootless podman or docker (a database in a container, for example), plugin programs could fail to start with "Cannot fork": the plugin process limit now counts the containers the way the kernel does.
 - **Dark mode everywhere.** Code boxes, badges and notes on the AI, Logs, Realtime and theme options screens no longer stay light in dark mode.
 
+- **Setup wizard on a moved site.** When the database you connect still names another address, the wizard says so and shows the two commands to point it at the one you are using, instead of sending you to sign in on the old site.
 - **Show-password button centred.** On the login screen the eye button sat below the middle of the password field; it's centred again, and the field keeps the same width as the others.
 ## What's new in 0.1.22
 

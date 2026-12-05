@@ -611,11 +611,44 @@ fn paged_url(app: &App, base: &str, n: i64) -> String {
     }
 }
 
+thread_local! {
+    /// The post whose editor is asking for the theme's page around its content (0: none).
+    static EDITOR_SHELL: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+/// Where the content goes in the page the block editor builds its canvas from.
+pub const EDITOR_MARK: &str = "<rp-editor-content></rp-editor-content>";
+
+/// The theme's real page for a post, with `EDITOR_MARK` in place of its content: the block
+/// editor copies its stylesheets and the wrappers around the content, so blocks look as on the
+/// site. Rendered as the editor (drafts and protected posts too), as on the front end (not in
+/// the admin), never cached. None when the theme doesn't show the content exactly once.
+pub fn editor_shell(app: &App, post_id: i64) -> Option<String> {
+    struct Restore(crate::app::RequestCtx);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            crate::app::set_ctx(std::mem::take(&mut self.0));
+            EDITOR_SHELL.with(|c| c.set(0));
+        }
+    }
+    let saved = ctx();
+    let mut c = saved.clone();
+    c.is_admin = false;
+    crate::app::set_ctx(c);
+    let _restore = Restore(saved);
+    EDITOR_SHELL.with(|c| c.set(post_id));
+    match render_path(app, &format!("/?p={post_id}&rp_frame=1")) {
+        Ok((200, html)) if html.matches(EDITOR_MARK).count() == 1 => Some(html),
+        _ => None,
+    }
+}
+
 /// A post as templates see it.
 pub fn post_card(app: &App, p: &Post, full: bool) -> Value {
     let author = app.get_user(p.author);
     let date = util::parse_mysql(&p.date);
-    let password_required = !p.password.is_empty() && !crate::login::post_password_ok(app, p);
+    let shell = full && EDITOR_SHELL.with(|c| c.get()) == p.id;
+    let password_required = !shell && !p.password.is_empty() && !crate::login::post_password_ok(app, p);
     let terms = |tax: &str| -> Value { json!(app.object_terms(p.id, tax).iter().map(|t| json!({"name": t.name, "url": app.term_link(t), "slug": t.slug})).collect::<Vec<_>>()) };
     let featured = app.featured_image(p.id).map(|a| {
         let mut f = json!({"url": crate::media::attachment_url(app, &a), "alt": app.post_meta(a.id, "_wp_attachment_image_alt")});
@@ -630,7 +663,13 @@ pub fn post_card(app: &App, p: &Post, full: bool) -> Value {
         }
         f
     });
-    let content = if full && !password_required { app.the_content(p) } else { String::new() };
+    let content = if shell {
+        EDITOR_MARK.to_string()
+    } else if full && !password_required {
+        app.the_content(p)
+    } else {
+        String::new()
+    };
     let excerpt = if password_required { "<p>There is no excerpt because this is a protected post.</p>".to_string() } else { hooks::filter_str(app, "the_excerpt", &app.the_excerpt(p), &[]) };
     json!({
         "id": p.id,
