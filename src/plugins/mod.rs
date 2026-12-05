@@ -816,7 +816,15 @@ impl PluginManager {
         }
     }
 
+    /// Turn a plugin on. Active plugins that require it load again too: add-ons that were waiting
+    /// for it, or still running against the version it replaced.
     pub fn activate(&self, app: &App, slug: &str) -> Result<(), String> {
+        self.activate_with(app, slug, true)
+    }
+
+    /// `activate`; with `dependents` false the caller reloads them itself (a package, or to
+    /// report their errors).
+    pub fn activate_with(&self, app: &App, slug: &str, dependents: bool) -> Result<(), String> {
         let _turn = CHANGING.lock();
         self.rediscover();
         if self.is_active(slug) {
@@ -862,6 +870,12 @@ impl PluginManager {
         crate::dbtools::note_plugin(app, slug);
         crate::cgi::bump_state(app);
         hooks::do_action(app, "activated_plugin", &[json!(slug)]);
+        if dependents {
+            for (d, e) in self.reload_dependents(app, &[slug.to_string()], &[]) {
+                app.log(&format!("plugin {d}: {e}"));
+                self.errors.write().insert(d, e);
+            }
+        }
         Ok(())
     }
 

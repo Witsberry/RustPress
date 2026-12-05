@@ -340,7 +340,7 @@
       let styles = '';
       d.querySelectorAll('link[rel~="stylesheet"][href], style').forEach((el) => {
         if (el.localName === 'style') {
-          styles += '<style' + (el.media ? ' media="' + esc(el.media) + '"' : '') + '>' + el.textContent.replace(VH_BODY, vhFix).replace(/<\/style/gi, '<\\/style') + '</style>';
+          styles += '<style' + (el.media ? ' media="' + esc(el.media) + '"' : '') + '>' + vhCss(el.textContent).replace(/<\/style/gi, '<\\/style') + '</style>';
           return;
         }
         let href;
@@ -374,10 +374,12 @@
     // stays a link.
     // vh inside rule bodies (not selectors or media queries) follows the editor window, not the
     // frame: a frame sized to its content would otherwise grow with every 100vh section.
+    // Comments go first (a "}" in one would end a body early); text in quotes is left alone.
     const VH_BODY = /\{([^{}]*)\}/g;
     function vhFix(m, body) {
-      return '{' + body.replace(/(^|[^\w.\\+-])(-?(?:\d+\.?\d*|\.\d+))[sld]?vh\b/gi, '$1calc($2 * var(--rp-vh, 1vh))') + '}';
+      return '{' + body.split(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/).map((part, i) => (i % 2 ? part : part.replace(/(^|[^\w.\\+-])([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)[sld]?vh\b/gi, '$1calc($2 * var(--rp-vh, 1vh))'))).join('') + '}';
     }
+    const vhCss = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '').replace(VH_BODY, vhFix);
     function inlineSheets(doc) {
       if (!doc) return doc;
       const tags = doc.match(/<link rel="stylesheet" href="[^"]*"(?: media="[^"]*")? data-rp-inline>/g) || [];
@@ -393,8 +395,8 @@
             if (css === null) return [tag, tag.replace(' data-rp-inline', '')];
             css = css
               .replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (m, q, u) => (/^(data:|[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(u.trim()) ? m : 'url(' + q + new URL(u.trim(), href).href + q + ')'))
-              .replace(/@import\s+(['"])([^'"]+)\1/g, (m, q, u) => '@import ' + q + new URL(u, href).href + q)
-              .replace(VH_BODY, vhFix)
+              .replace(/@import\s+(['"])([^'"]+)\1/g, (m, q, u) => '@import ' + q + new URL(u, href).href + q);
+            css = vhCss(css)
               .replace(/<\/style/gi, '<\\/style');
             return [tag, '<style' + (media ? ' media="' + media[1] + '"' : '') + '>' + css + '</style>'];
           })
@@ -469,6 +471,8 @@
 
     function fit() {
       if (!idoc) return;
+      // vh in the theme's CSS follows the editor window (see vhCss), also after a resize.
+      idoc.documentElement.style.setProperty('--rp-vh', (window.innerHeight / 100).toFixed(2) + 'px');
       // The theme's page: up to where the content ends, not the wrapper (a wrapper sized to the
       // window, such as a sticky footer layout, would grow with the frame forever).
       const hgt = themed && canvas

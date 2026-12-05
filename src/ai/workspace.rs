@@ -671,6 +671,25 @@ mod tests {
     fn code_named_like_credentials_is_flagged_frozen() {
         let kept: Vec<String> = ["config.js", "keys/", "secrets.json", ".env", "lib/tokens.PHP", ".eslintrc.js", "node_modules/x/config.js", "data.php"].iter().map(|s| s.to_string()).collect();
         assert_eq!(super::frozen_code(&kept), vec!["config.js".to_string(), "lib/tokens.PHP".to_string()]);
+        for (name, visible) in [
+            ("lost-password.php", true),
+            ("api-key-field.js", true),
+            ("password-strength.js", true),
+            ("db-password.php", false),
+            ("passwords.php", false),
+            ("config.js", false),
+            ("secrets-form.json", false),
+            ("stripe-secret.php", false),
+            ("secret-page.php", false),
+            ("credentials-template.php", false),
+            ("aws-credentials.template.php", false),
+            ("db-password.page.php", false),
+            ("smtp-password.form.js", false),
+            ("api-keys-view.php", false),
+            ("stripe-secret-field.php", false),
+        ] {
+            assert_eq!(super::agent_visible(name), visible, "{name}");
+        }
         let note = super::frozen_note(&["config.js".to_string()]);
         assert!(note.contains("config.js") && note.contains("another name"));
     }
@@ -750,6 +769,21 @@ static CREDENTIALS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new
     regex::Regex::new(r"^(wp-)?(config|secrets?|credentials?|keys?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?|tokens?)(\.[a-z0-9]+)+$|(^|[-_.])(secrets?|credentials?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?)([-_.])|(secrets?|credentials?)[-_.]").unwrap()
 });
 
+/// Whether a (lowercase) file name looks like it holds credentials. Code for a screen or form
+/// about them (lost-password.php, api-key-field.js, password-strength.js) doesn't: it names what
+/// the page is for. A bare credentials name (config.js, passwords.php, db-password.php) does.
+fn credentials_name(file: &str, code: bool) -> bool {
+    static UI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(^|[-_])(lost|reset|forgot|forgotten|change|form|field|fields|strength|meter|toggle|input|validate|validation|validator|policy|protected|protection|modal|hint|notice|prompt|confirm)([-_.])").unwrap()
+    });
+    static BARE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^(wp-)?(config|secrets?|credentials?|keys?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?|tokens?)(\.[a-z0-9]+)+$").unwrap());
+    // `secret`, `credential` and service accounts stay private whatever else the name says (as
+    // in imports: wpmigrate::private_name).
+    let always = file.contains("secret") || file.contains("credential") || file.contains("service-account") || file.contains("service_account");
+    CREDENTIALS.is_match(file) && !(code && !always && !BARE.is_match(file) && UI.is_match(file))
+}
+
 /// Whether an agent may see a file of an installed theme or plugin (read it, or get it in a
 /// workspace copy): code, templates, manifests, translations and images/fonts, and only when its
 /// name doesn't look like settings or credentials. Everything else (config.*, keys, .env, data
@@ -786,10 +820,10 @@ pub fn agent_visible(rel: &str) -> bool {
     if manifests.contains(&file.as_str()) {
         return true;
     }
-    if CREDENTIALS.is_match(&file) {
+    let code = ["php", "js", "mjs", "cjs", "ts", "tsx", "jsx", "css", "scss", "html", "htm", "twig", "py", "rs", "rb", "go", "wat", "svg", "md", "vue", "svelte"];
+    if credentials_name(&file, code.contains(&ext)) {
         return false;
     }
-    let code = ["php", "js", "mjs", "cjs", "ts", "tsx", "jsx", "css", "scss", "html", "htm", "twig", "py", "rs", "rb", "go", "wat", "svg", "md", "vue", "svelte"];
     let assets = ["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "woff", "woff2", "ttf", "otf", "eot", "wasm"];
     // Translations: languages/<domain>-<locale>.json, .po, .pot. Other data (json, yml, ini, txt,
     // csv, xml, env, databases, logs) is the plugin's settings or records: private.
@@ -1106,8 +1140,8 @@ pub fn frozen_code(kept: &[String]) -> Vec<String> {
             let file = r.rsplit('/').next().unwrap_or(r).to_ascii_lowercase();
             !r.ends_with('/')
                 && !r.split('/').any(|s| s.starts_with('.') || s == "node_modules" || s == "vendor")
-                && CREDENTIALS.is_match(&file)
                 && code.contains(&file.rsplit('.').next().unwrap_or(""))
+                && credentials_name(&file, true)
         })
         .cloned()
         .collect()

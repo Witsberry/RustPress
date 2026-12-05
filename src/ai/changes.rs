@@ -436,7 +436,7 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
                     crate::themes::switch(app, project)?;
                     msg.push_str(" Activated it.");
                 } else {
-                    match app.plugins.activate(app, project) {
+                    match app.plugins.activate_with(app, project, false) {
                         Ok(()) => {
                             msg.push_str(" Activated it.");
                             // Add-ons built on it load its new version too.
@@ -749,9 +749,9 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
                         let _ = workspace::write_origin(&ws, kind, &workspace::installed_version(kind, &target), &workspace::file_hashes(&target).unwrap_or_default(), &[]);
                     }
                 }
-                if kind == "plugin" && undo["plugin_was_active"] == json!(true) && app.plugins.activate(app, project).is_ok() {
-                    // Add-ons built on it go back to its old version too.
-                    let _ = app.plugins.reload_dependents(app, &[project.to_string()], &[]);
+                if kind == "plugin" && undo["plugin_was_active"] == json!(true) {
+                    // Add-ons built on it go back to its old version too (activate reloads them).
+                    let _ = app.plugins.activate(app, project);
                 }
                 if kind == "theme" && undo["prev_theme"].as_str() == Some(project) {
                     let _ = crate::themes::switch(app, project);

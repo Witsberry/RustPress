@@ -438,17 +438,15 @@ pub fn activate_package(app: &App, installed: &[Installed], was_active: &[String
     let (mut on, mut errors) = (Vec::new(), Vec::new());
     for s in activation_order(app, &want) {
         // An update of an active plugin reloads it; a new one is activated (its routine runs).
-        let r = if was_active.contains(&s) { app.plugins.reload(app, &s) } else { app.plugins.activate(app, &s) };
+        let r = if was_active.contains(&s) { app.plugins.reload(app, &s) } else { app.plugins.activate_with(app, &s, false) };
         match r {
             Ok(()) => on.push(s),
             Err(e) => errors.push(format!("{s}: {e}")),
         }
     }
-    // Active plugins outside the package that need an updated one load its new version too.
-    // Once each; the package's own plugins were reloaded above.
-    let updated: Vec<String> = installed.iter().map(|i| i.slug.clone()).filter(|s| was_active.contains(s)).collect();
+    // Active plugins outside the package that need one of these load again, once each.
     let package: Vec<String> = installed.iter().map(|i| i.slug.clone()).collect();
-    for (d, e) in app.plugins.reload_dependents(app, &updated, &package) {
+    for (d, e) in app.plugins.reload_dependents(app, &on, &package) {
         errors.push(format!("{d}: {e}"));
     }
     (on, errors)
