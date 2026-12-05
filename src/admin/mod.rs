@@ -463,7 +463,7 @@ fn plugin_menus(s: &Screen, m: &mut Vec<MenuItem>) {
             title: p.menu_title.clone(),
             url: link(&p.slug),
             icon: icons::resolve(&p.icon).unwrap_or_else(|| "plugins".into()),
-            subs: vec![(p.menu_title.clone(), link(&p.slug))],
+            subs: vec![(if p.submenu_title.is_empty() { p.menu_title.clone() } else { p.submenu_title.clone() }, link(&p.slug))],
             badge: 0,
             pos: p.position.unwrap_or(99.0),
         });
@@ -1921,5 +1921,31 @@ mod hidden_taxonomy_tests {
         let editor = get("/post-new.php");
         assert!(editor.contains("tax_present_zz_shown") && editor.contains("tax_present_zz_forced"));
         assert!(!editor.contains("tax_present_zz_hidden") && !editor.contains("tax_present_zz_private"));
+    }
+}
+
+#[cfg(test)]
+mod submenu_title_tests {
+    /// A plugin names its menu's first sub-item (WordPress: add_submenu_page with the menu's own
+    /// slug); unset, it repeats the menu title.
+    #[test]
+    fn first_sub_item_takes_the_plugins_label() {
+        let app = crate::testsite::site("submenu-title");
+        let d: crate::plugins::Describe = serde_json::from_value(serde_json::json!({"admin_pages": [
+            {"slug": "zzshop", "title": "Shop", "top_level": true, "submenu_title": "Orders"},
+            {"slug": "zzshop-settings", "title": "Settings", "parent": "zzshop"},
+            {"slug": "zzforms", "title": "Forms", "top_level": true}
+        ]}))
+        .unwrap();
+        crate::plugins::register_for_test(&app, "zzshop", d);
+        let mut h = std::collections::HashMap::new();
+        h.insert("host".to_string(), "localhost".to_string());
+        crate::app::set_current_user(1);
+        let r = super::handle(&app, &crate::http::Req::new("GET", &format!("{}/", crate::routes::ADMIN), h, vec![], "192.0.2.9"));
+        crate::app::set_current_user(0);
+        let body = String::from_utf8_lossy(&r.body).to_string();
+        let menu = |slug: &str| body.matches(&format!("page={slug}\"")).count();
+        assert!(body.contains(">Orders<"), "first item renamed");
+        assert!(menu("zzshop") >= 2 && body.contains(">Forms<"), "{}", menu("zzshop"));
     }
 }

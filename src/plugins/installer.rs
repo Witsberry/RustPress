@@ -444,6 +444,13 @@ pub fn activate_package(app: &App, installed: &[Installed], was_active: &[String
             Err(e) => errors.push(format!("{s}: {e}")),
         }
     }
+    // Active plugins outside the package that need an updated one load its new version too.
+    // Once each; the package's own plugins were reloaded above.
+    let updated: Vec<String> = installed.iter().map(|i| i.slug.clone()).filter(|s| was_active.contains(s)).collect();
+    let package: Vec<String> = installed.iter().map(|i| i.slug.clone()).collect();
+    for (d, e) in app.plugins.reload_dependents(app, &updated, &package) {
+        errors.push(format!("{d}: {e}"));
+    }
     (on, errors)
 }
 

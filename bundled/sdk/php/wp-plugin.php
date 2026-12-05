@@ -912,6 +912,7 @@ function add_submenu_page( $parent, $page_title, $menu_title, $capability, $menu
 	$existing = $GLOBALS['__wprs']['admin_pages'][ $menu_slug ] ?? null;
 	if ( $existing && $existing['top_level'] && $parent === $menu_slug ) {
 		// WordPress's way to name a menu's first item: the top-level page stays as it is.
+		$GLOBALS['__wprs']['admin_pages'][ $menu_slug ]['submenu_title'] = (string) $menu_title;
 		if ( $callback ) {
 			$GLOBALS['__wprs']['admin_pages'][ $menu_slug ]['cb'] = $callback;
 		}

@@ -258,10 +258,10 @@ module.exports = function createPlugin() {
 
   // menuPage(slug, title, cb, 'manage_options') goes under Plugins; with options:
   // {capability, menuTitle, parent: 'options-general.php' | 'edit.php?post_type=product' | 'my-shop' | 'none',
-  //  topLevel: true, icon, position, fullscreen: true}.
+  //  topLevel: true, icon, position, fullscreen: true, submenuTitle: first sub-item's label}.
   function menuPage(slug, title, callback, opts = 'manage_options') {
     const o = typeof opts === 'string' ? { capability: opts } : (opts || {});
-    state.adminPages[slug] = { slug, title, menu_title: o.menuTitle || title, capability: o.capability || 'manage_options', parent: o.parent || '', top_level: !!o.topLevel, icon: o.icon || '', position: typeof o.position === 'number' ? o.position : null, fullscreen: !!o.fullscreen, callback };
+    state.adminPages[slug] = { slug, title, menu_title: o.menuTitle || title, capability: o.capability || 'manage_options', parent: o.parent || '', top_level: !!o.topLevel, icon: o.icon || '', position: typeof o.position === 'number' ? o.position : null, fullscreen: !!o.fullscreen, submenu_title: o.submenuTitle || '', callback };
   }
 
   // Hooks across packages: this plugin's own callbacks run here, then (when anyone else listens:
@@ -378,6 +378,13 @@ module.exports = function createPlugin() {
     },
     addSubmenuPage: (parent, slug, title, callback, opts = 'manage_options') => {
       const o = typeof opts === 'string' ? { capability: opts } : (opts || {});
+      const page = state.adminPages[slug];
+      if (page && page.top_level && parent === slug) {
+        // WordPress's way to name a menu's first item: the top-level page stays as it is.
+        page.submenu_title = o.menuTitle || title;
+        if (callback) page.callback = callback;
+        return;
+      }
       menuPage(slug, title, callback, Object.assign({}, o, { parent: parent || 'none', topLevel: false }));
     },
     // A public address at the site root: registerPage('/sitemap.xml', (req) => ({ status: 200, body, headers: { 'Content-Type': 'application/xml' } })).

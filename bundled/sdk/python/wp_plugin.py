@@ -142,9 +142,9 @@ def register_taxonomy(name, object_types, **args):
     _state["taxonomies"].append(dict({"name": name, "label": name, "object_types": list(object_types) if not isinstance(object_types, str) else [object_types]}, **args))
 
 
-def _menu_page(slug, title, callback, capability="manage_options", menu_title="", parent="", top_level=False, icon="", position=None, fullscreen=False):
+def _menu_page(slug, title, callback, capability="manage_options", menu_title="", parent="", top_level=False, icon="", position=None, fullscreen=False, submenu_title=""):
     _state.setdefault("admin_pages", {})[slug] = {"slug": slug, "title": title, "menu_title": menu_title or title, "capability": capability, "parent": parent,
-                                                  "top_level": top_level, "icon": icon, "position": position, "fullscreen": fullscreen, "cb": callback}
+                                                  "top_level": top_level, "icon": icon, "position": position, "fullscreen": fullscreen, "submenu_title": submenu_title, "cb": callback}
 
 
 def add_menu_page(slug, title, callback, capability="manage_options", **opts):
@@ -154,6 +154,13 @@ def add_menu_page(slug, title, callback, capability="manage_options", **opts):
 
 
 def add_submenu_page(parent, slug, title, callback, capability="manage_options", **opts):
+    page = _state.get("admin_pages", {}).get(slug)
+    if page and page["top_level"] and parent == slug:
+        # WordPress's way to name a menu's first item: the top-level page stays as it is.
+        page["submenu_title"] = opts.get("menu_title") or title
+        if callback:
+            page["cb"] = callback
+        return
     _menu_page(slug, title, callback, capability, parent=parent or "none", **opts)
 
 

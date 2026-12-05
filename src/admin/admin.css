@@ -552,7 +552,8 @@ body.rp-mm-lock{overflow:hidden}
 .rp-be-sp{flex:1}
 .rp-be-count{font-size:var(--rp-text-sm);color:var(--rp-text-muted);margin-inline-end:6px;white-space:nowrap}
 .rp-be-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:32px;height:32px;padding:0 6px;background:none;border:1px solid transparent;border-radius:var(--rp-radius);color:var(--rp-text-strong);cursor:pointer}
-.rp-be-btn:hover:not(:disabled),.rp-be-btn[aria-pressed=true]{background:var(--rp-surface-2);border-color:var(--rp-border)}
+.rp-be-btn:hover:not(:disabled){background:var(--rp-surface-2);border-color:var(--rp-border)}
+.rp-be-btn[aria-pressed=true]{background:var(--rp-accent-tint);border-color:var(--rp-accent-border);color:var(--rp-accent)}
 .rp-be-btn:focus-visible{outline:2px solid var(--rp-accent);outline-offset:1px}
 .rp-be-btn:disabled{opacity:.35;cursor:default}
 .rp-be-btn svg{flex:none}

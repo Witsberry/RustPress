@@ -437,7 +437,13 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
                     msg.push_str(" Activated it.");
                 } else {
                     match app.plugins.activate(app, project) {
-                        Ok(()) => msg.push_str(" Activated it."),
+                        Ok(()) => {
+                            msg.push_str(" Activated it.");
+                            // Add-ons built on it load its new version too.
+                            for (s, e) in app.plugins.reload_dependents(app, &[project.to_string()], &[]) {
+                                msg.push_str(&format!(" “{s}”, which needs it, could not be reloaded: {e}"));
+                            }
+                        }
                         Err(e) => {
                             undo["activate_error"] = json!(e);
                             msg.push_str(&format!(" It could not be activated: {e}"));
@@ -743,8 +749,9 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
                         let _ = workspace::write_origin(&ws, kind, &workspace::installed_version(kind, &target), &workspace::file_hashes(&target).unwrap_or_default(), &[]);
                     }
                 }
-                if kind == "plugin" && undo["plugin_was_active"] == json!(true) {
-                    let _ = app.plugins.activate(app, project);
+                if kind == "plugin" && undo["plugin_was_active"] == json!(true) && app.plugins.activate(app, project).is_ok() {
+                    // Add-ons built on it go back to its old version too.
+                    let _ = app.plugins.reload_dependents(app, &[project.to_string()], &[]);
                 }
                 if kind == "theme" && undo["prev_theme"].as_str() == Some(project) {
                     let _ = crate::themes::switch(app, project);

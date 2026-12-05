@@ -1,3 +1,19 @@
+## What's new in 0.1.25
+
+### New
+
+**Plugins can name their menu's first item.** A plugin menu such as "Shop" can label its first item "Orders" instead of repeating "Shop": `submenuTitle` in JavaScript, `submenu_title` in Python, or WordPress's own way, a submenu page with the menu's own slug, in all three.
+
+### Fixes
+
+**The block editor shows pages as the site does.** A theme that chooses a page's layout from what's in it (a full-width landing page instead of the usual article column) got the usual layout in the editor, because the editor's canvas was built without the page's content. Now it's built with it, so the canvas has the same layout, styles and width as the live page. Full-screen sections (`min-height: 100vh`) are as tall as your screen, as on the site, instead of stretching the canvas.
+
+**You can see when Theme styles is on.** The toolbar's toggles (Theme styles, the preview widths, List view) now show their on state in the accent colour.
+
+**Code in files named like credentials is flagged.** Files named `config`, `secrets`, `keys`, `tokens` and the like stay private: agents never see them and installs keep the installed copy. When such a file holds code, the agent is now told plainly that this code can't change and that it should move it into a file with another name, and `check_project` reports it, instead of an update silently running the old code.
+
+**Add-ons reload when what they're built on is updated.** Updating a plugin now also reloads the active plugins that require it, so an add-on (say a payment method for a shop) doesn't keep running against the shop's old code.
+
 ## What's new in 0.1.24
 
 ### Security

@@ -816,6 +816,10 @@ pub fn check_project(app: &App, project: &str) -> Result<Report, String> {
     let mut report = check_dir(&dir, workspace::project_kind(&dir));
     // Installed under the same name: what the core ignored of its registrations when it last
     // started, each with the fix (a plugin bug to fix here, not a core issue to report).
+    let frozen = workspace::frozen_code(&workspace::installed_private(app, project));
+    if !frozen.is_empty() {
+        report.findings.push(Finding { severity: "high", file: frozen[0].clone(), line: 0, message: workspace::frozen_note(&frozen) });
+    }
     for problem in app.plugins.takeover_problems(app, project) {
         report.findings.push(Finding { severity: "error", file: "plugin.json".into(), line: 0, message: problem });
     }

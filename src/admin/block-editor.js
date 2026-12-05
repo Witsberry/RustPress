@@ -340,13 +340,14 @@
       let styles = '';
       d.querySelectorAll('link[rel~="stylesheet"][href], style').forEach((el) => {
         if (el.localName === 'style') {
-          styles += '<style' + (el.media ? ' media="' + esc(el.media) + '"' : '') + '>' + el.textContent.replace(/<\/style/gi, '<\\/style') + '</style>';
+          styles += '<style' + (el.media ? ' media="' + esc(el.media) + '"' : '') + '>' + el.textContent.replace(VH_BODY, vhFix).replace(/<\/style/gi, '<\\/style') + '</style>';
           return;
         }
         let href;
         try { href = new URL(el.getAttribute('href'), base); } catch (e) { return; }
         if (href.protocol !== 'https:' && href.protocol !== 'http:') return;
-        styles += '<link rel="stylesheet" href="' + esc(href.href) + '"' + (el.media ? ' media="' + esc(el.media) + '"' : '') + '>';
+        // The site's own sheets are inlined by loadTheme (viewport units, see inlineSheets).
+        styles += '<link rel="stylesheet" href="' + esc(href.href) + '"' + (el.media ? ' media="' + esc(el.media) + '"' : '') + (href.origin === location.origin ? ' data-rp-inline' : '') + '>';
       });
       const html0 = d.documentElement;
       return '<!DOCTYPE html><html' + attrs(html0, '') + '><head><meta charset="utf-8"><base href="' + esc(base) + '" target="_blank">' + styles +
@@ -361,9 +362,48 @@
       const timer = setTimeout(() => ctl.abort(), 1500);
       return loading = fetch(cfg.shellUrl, { credentials: 'same-origin', signal: ctl.signal })
         .then((r) => (r.status === 200 ? r.text() : ''))
-        .then((t) => { themeDoc = t ? themedDoc(t) : ''; })
+        .then((t) => (t ? inlineSheets(themedDoc(t)) : ''))
+        .then((d) => { themeDoc = d; })
         .catch(() => { themeDoc = ''; })
         .finally(() => clearTimeout(timer));
+    }
+    // The canvas grows to fit its content, so inside it 100vh would be the whole page and a
+    // full-screen section (min-height:100vh) would grow with it, forever. The theme's own
+    // stylesheets are inlined with vh (svh, lvh, dvh) counted against this window's height, as
+    // visitors see it; their relative url()s made absolute. A sheet that can't be read in time
+    // stays a link.
+    // vh inside rule bodies (not selectors or media queries) follows the editor window, not the
+    // frame: a frame sized to its content would otherwise grow with every 100vh section.
+    const VH_BODY = /\{([^{}]*)\}/g;
+    function vhFix(m, body) {
+      return '{' + body.replace(/(^|[^\w.\\+-])(-?(?:\d+\.?\d*|\.\d+))[sld]?vh\b/gi, '$1calc($2 * var(--rp-vh, 1vh))') + '}';
+    }
+    function inlineSheets(doc) {
+      if (!doc) return doc;
+      const tags = doc.match(/<link rel="stylesheet" href="[^"]*"(?: media="[^"]*")? data-rp-inline>/g) || [];
+      const unesc = (s) => s.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 1500);
+      return Promise.all(tags.map((tag) => {
+        const href = unesc(/href="([^"]*)"/.exec(tag)[1]);
+        const media = /media="([^"]*)"/.exec(tag);
+        return fetch(href, { credentials: 'same-origin', signal: ctl.signal })
+          .then((r) => (r.ok && /css/.test(r.headers.get('content-type') || '') ? r.text() : null))
+          .then((css) => {
+            if (css === null) return [tag, tag.replace(' data-rp-inline', '')];
+            css = css
+              .replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (m, q, u) => (/^(data:|[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(u.trim()) ? m : 'url(' + q + new URL(u.trim(), href).href + q + ')'))
+              .replace(/@import\s+(['"])([^'"]+)\1/g, (m, q, u) => '@import ' + q + new URL(u, href).href + q)
+              .replace(VH_BODY, vhFix)
+              .replace(/<\/style/gi, '<\\/style');
+            return [tag, '<style' + (media ? ' media="' + media[1] + '"' : '') + '>' + css + '</style>'];
+          })
+          .catch(() => [tag, tag.replace(' data-rp-inline', '')]);
+      })).then((pairs) => {
+        clearTimeout(timer);
+        pairs.forEach(([a, b]) => { doc = doc.replace(a, () => b); });
+        return doc.replace('<style>' + selCss, () => '<style>:root{--rp-vh:' + (window.innerHeight / 100).toFixed(2) + 'px}' + selCss);
+      });
     }
     showCanvas();
 

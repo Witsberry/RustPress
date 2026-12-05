@@ -667,6 +667,14 @@ pub fn list_imports(app: &App) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn code_named_like_credentials_is_flagged_frozen() {
+        let kept: Vec<String> = ["config.js", "keys/", "secrets.json", ".env", "lib/tokens.PHP", ".eslintrc.js", "node_modules/x/config.js", "data.php"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(super::frozen_code(&kept), vec!["config.js".to_string(), "lib/tokens.PHP".to_string()]);
+        let note = super::frozen_note(&["config.js".to_string()]);
+        assert!(note.contains("config.js") && note.contains("another name"));
+    }
+
     use super::*;
     #[test]
     fn paths_stay_inside() {
@@ -736,17 +744,18 @@ mod tests {
 
 // ------------------------------------------------------------ copies of installed themes and plugins
 
+// A file named like credentials, whatever its kind: config.php, secrets.js, api-keys.json,
+// service-account.json, private.pem, keys.php. (Not settings.php or auth.php: those are code.)
+static CREDENTIALS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"^(wp-)?(config|secrets?|credentials?|keys?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?|tokens?)(\.[a-z0-9]+)+$|(^|[-_.])(secrets?|credentials?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?)([-_.])|(secrets?|credentials?)[-_.]").unwrap()
+});
+
 /// Whether an agent may see a file of an installed theme or plugin (read it, or get it in a
 /// workspace copy): code, templates, manifests, translations and images/fonts, and only when its
 /// name doesn't look like settings or credentials. Everything else (config.*, keys, .env, data
 /// files, databases, logs, hidden files, node_modules, vendor) stays with the installed copy and
 /// is kept when a workspace copy is installed over it.
 pub fn agent_visible(rel: &str) -> bool {
-    // A file named like credentials, whatever its kind: config.php, secrets.js, api-keys.json,
-    // service-account.json, private.pem, keys.php. (Not settings.php or auth.php: those are code.)
-    static CREDENTIALS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^(wp-)?(config|secrets?|credentials?|keys?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?|tokens?)(\.[a-z0-9]+)+$|(^|[-_.])(secrets?|credentials?|api[-_]?keys?|service[-_]?account|private[-_]?key|passwords?)([-_.])|(secrets?|credentials?)[-_.]").unwrap()
-    });
     // Judge the path the file is actually read from (` config.php` reads `config.php`).
     let Ok(cleaned) = clean_rel_depth(rel, 32) else { return false };
     let cleaned = cleaned.to_string_lossy().replace('\\', "/");
@@ -914,6 +923,10 @@ pub fn copy_installed(app: &App, project: &str, replace: bool) -> Result<String,
             kept.len(),
             kept.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
         ));
+        let frozen = frozen_code(&kept);
+        if !frozen.is_empty() {
+            msg.push_str(&format!(" {}", frozen_note(&frozen)));
+        }
     }
     Ok(msg)
 }
@@ -1084,6 +1097,36 @@ pub fn stale(app: &App, project: &str) -> Option<String> {
     (file_hashes(&src).is_some_and(|h| h != base)).then(|| format!("The installed “{project}” changed since the workspace copy was last brought up to date."))
 }
 
+/// Code files among the private entries (`config.js`, `keys.php`): named like credentials, so
+/// agents never see them and installs keep the installed copy. Their code never changes.
+pub fn frozen_code(kept: &[String]) -> Vec<String> {
+    let code = ["php", "js", "mjs", "cjs", "ts", "tsx", "jsx", "css", "scss", "py", "rb", "go", "rs", "html", "htm", "twig", "vue", "svelte", "svg", "md", "wat"];
+    kept.iter()
+        .filter(|r| {
+            let file = r.rsplit('/').next().unwrap_or(r).to_ascii_lowercase();
+            !r.ends_with('/')
+                && !r.split('/').any(|s| s.starts_with('.') || s == "node_modules" || s == "vendor")
+                && CREDENTIALS.is_match(&file)
+                && code.contains(&file.rsplit('.').next().unwrap_or(""))
+        })
+        .cloned()
+        .collect()
+}
+
+/// What an agent must know about `frozen_code`.
+pub fn frozen_note(frozen: &[String]) -> String {
+    format!(
+        "Warning: {} named like credentials: you can't see or change {}, and installing keeps the installed version, so the plugin goes on running that code. To change it, move the code into a file with another name (not config, secrets, keys, tokens…) and update the imports; secrets belong in the plugin's settings.",
+        frozen.iter().take(8).cloned().collect::<Vec<_>>().join(", "),
+        if frozen.len() == 1 { "it" } else { "them" }
+    )
+}
+
+/// The private entries of an installed theme or plugin (for check_project).
+pub fn installed_private(app: &App, project: &str) -> Vec<String> {
+    installed(app, project).map(|(_, dir)| private_entries(&dir)).unwrap_or_default()
+}
+
 /// Move an installed folder's private files and folders aside (into `aside`) before it is
 /// replaced. All or nothing: if one can't be moved, the ones moved go back and it's an error, so
 /// the installed folder is never removed with its settings still in it.
@@ -1194,7 +1237,9 @@ pub fn compare_installed(app: &App, project: &str, path: &str) -> Result<String,
     if !path.trim().is_empty() {
         let rel = clean_rel(path)?.to_string_lossy().replace('\\', "/");
         if !agent_visible(&rel) {
-            return Err(format!("“{rel}” is a settings, credentials or data file: it stays with the installed copy."));
+            return Err(format!(
+                "“{rel}” is named like a settings, credentials or data file: it stays private with the installed copy and installs never replace it. Code belongs in a file with another name."
+            ));
         }
         // Through resolve(): no links anywhere along either path.
         let live = resolve(&src, &rel).ok().and_then(|p| std::fs::read_to_string(p).ok());
@@ -1234,7 +1279,9 @@ pub fn take_installed_file(app: &App, project: &str, path: &str) -> Result<Strin
     let (_, src) = installed(app, project).ok_or_else(|| format!("“{project}” isn't installed."))?;
     let rel = clean_rel(path)?.to_string_lossy().replace('\\', "/");
     if !agent_visible(&rel) {
-        return Err(format!("“{rel}” is a settings, credentials or data file: it stays with the installed copy."));
+        return Err(format!(
+            "“{rel}” is named like a settings, credentials or data file: it stays private with the installed copy and installs never replace it. Code belongs in a file with another name."
+        ));
     }
     let from = resolve(&src, &rel)?;
     if !from.is_file() {

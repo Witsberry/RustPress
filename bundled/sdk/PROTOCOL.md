@@ -72,7 +72,8 @@ PHP header comment (and a theme's `style.css`): `Requires Plugins: shop-core, pa
 installed, active and at least the version given, and the site runs that RustPress. A required
 plugin can't be deactivated or deleted while something active needs it (the Plugins screen says
 which). Active plugins load requirements first; one whose requirement is gone doesn't load (its
-row shows why) instead of failing half way.
+row shows why) instead of failing half way. Updating a plugin reloads the active plugins that
+require it, so none keeps running against its old code.
 
 A minimum version is `(>=1.2)`, `>=1.2`, `(>=v2)` or `(>=1.2-beta)`; ranges and other operators
 (`>=2, <3`, `<3`, `~1.2`) aren't supported, and a requirement RustPress can't read keeps the
@@ -448,6 +449,9 @@ it then owns that plugin's settings, metadata, hooks (`elementor_…`, `_element
 that plugin is inactive, one plugin per name, never a name RustPress or WordPress uses. The owner
 sees it at install; "Remove plugin data" keeps the taken-over data.
 Taxonomies take `show_ui` too (its menu entry and the editor's box; unset: follows `public`).
+A top-level page's `submenu_title` names its menu's first sub-item (`Shop` › `Orders`); unset: the
+menu title. JS `submenuTitle`, Python `submenu_title=`, PHP `add_submenu_page( 'shop', $t, 'Orders', $cap, 'shop' )`
+(a submenu page with the menu's own slug, as in WordPress; works in every SDK).
 
 Post statuses: `"post_statuses": [{"name": "wc-processing", "label": "Processing", "post_types": ["shop_order"],
 "show_in_admin_all_list": true}]` (SDKs: `rp.registerPostStatus(name, {label, postTypes, showInAdminAllList})`,

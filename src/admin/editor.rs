@@ -1095,6 +1095,41 @@ mod shell_tests {
         r
     }
 
+    /// A theme that picks its layout from the content (`"zz-flag" in post.content`) gets the
+    /// real content in the editor's canvas too, so the canvas has the site's wrappers; the
+    /// content itself is swapped for the mark.
+    #[test]
+    fn editor_shell_follows_layouts_chosen_from_the_content() {
+        let app = crate::testsite::site("editor-shell-layout");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        let theme = app.cfg.themes_dir().join("zzlayout");
+        std::fs::create_dir_all(theme.join("templates")).unwrap();
+        std::fs::write(theme.join("style.css"), "/*\nTheme Name: ZZ Layout\n*/").unwrap();
+        std::fs::write(
+            theme.join("templates/singular.html"),
+            r#"<!DOCTYPE html><html><head><title>t</title></head><body>{% if "zz-flag" in post.content %}<main class="zz-wide">{{ post.content|safe }}</main>{% else %}<main class="zz-narrow">{{ post.content|safe }}</main>{% endif %}</body></html>"#,
+        )
+        .unwrap();
+        crate::themes::forget_list();
+        app.update_option("stylesheet", "zzlayout");
+        app.update_option("template", "zzlayout");
+        let id = app
+            .save_post(PostInput {
+                title: Some("Funnel".into()),
+                status: Some("publish".into()),
+                post_type: Some("page".into()),
+                content: Some("<div class=\"zz-flag\"><p>Hello there, this is the body</p></div>".into()),
+                author: Some(admin),
+                ..Default::default()
+            })
+            .unwrap();
+        let r = get(&app, admin, &format!("/rp-admin/editor-shell?post={id}"));
+        let body = String::from_utf8_lossy(&r.body).to_string();
+        assert_eq!(r.status, 200, "{body}");
+        assert!(body.contains(&format!("<main class=\"zz-wide\">{}</main>", crate::frontend::EDITOR_MARK)), "{body}");
+        assert!(!body.contains("Hello there"), "{body}");
+    }
+
     /// The block editor's canvas comes from the theme's real page: the content spot is marked
     /// for the edited post only (a draft too), its text never sent; only people who may edit
     /// the post get it, never cached, sandboxed if opened directly.

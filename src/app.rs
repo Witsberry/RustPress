@@ -130,6 +130,8 @@ pub struct AdminPage {
     pub slug: String,
     pub title: String,
     pub menu_title: String,
+    /// Label of the menu's first sub-item; empty: the menu title.
+    pub submenu_title: String,
     pub capability: String,
     pub parent: String,
     pub top_level: bool,

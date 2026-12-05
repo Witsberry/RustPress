@@ -184,7 +184,7 @@ impl Registration {
     }
     /// An admin page with every option: `json!({"slug", "title", "menu_title", "capability",
     /// "parent": "options-general.php" | "edit.php?post_type=product" | "<slug>" | "none",
-    /// "top_level": true, "icon", "position", "fullscreen": true})`.
+    /// "top_level": true, "icon", "position", "fullscreen": true, "submenu_title"})`.
     pub fn admin_page_with(&mut self, definition: Value) -> &mut Self {
         self.admin_pages.push(definition);
         self

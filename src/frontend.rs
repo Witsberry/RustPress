@@ -614,6 +614,9 @@ fn paged_url(app: &App, base: &str, n: i64) -> String {
 thread_local! {
     /// The post whose editor is asking for the theme's page around its content (0: none).
     static EDITOR_SHELL: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    /// First try of the shell: templates get the real content (a theme may choose its layout
+    /// from it: `"gp-section" in post.content`); what they print of it is swapped for the mark.
+    static SHELL_CONTENT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Where the content goes in the page the block editor builds its canvas from.
@@ -637,7 +640,18 @@ pub fn editor_shell(app: &App, post_id: i64) -> Option<String> {
     crate::app::set_ctx(c);
     let _restore = Restore(saved);
     EDITOR_SHELL.with(|c| c.set(post_id));
-    match render_path(app, &format!("/?p={post_id}&rp_frame=1")) {
+    let path = format!("/?p={post_id}&rp_frame=1");
+    // The page as the theme renders it, then its content swapped for the mark: printed once,
+    // unchanged. A theme that filters the content as it prints it gets the mark in its place.
+    SHELL_CONTENT.with(|c| *c.borrow_mut() = Some(String::new()));
+    let real = render_path(app, &path);
+    let content = SHELL_CONTENT.with(|c| c.borrow_mut().take()).unwrap_or_default();
+    if let Ok((200, html)) = &real {
+        if content.trim().len() > 20 && html.matches(content.as_str()).count() == 1 && !html.contains(EDITOR_MARK) {
+            return Some(html.replacen(content.as_str(), EDITOR_MARK, 1));
+        }
+    }
+    match render_path(app, &path) {
         Ok((200, html)) if html.matches(EDITOR_MARK).count() == 1 => Some(html),
         _ => None,
     }
@@ -663,7 +677,12 @@ pub fn post_card(app: &App, p: &Post, full: bool) -> Value {
         }
         f
     });
-    let content = if shell {
+    let real_shell = shell && SHELL_CONTENT.with(|c| c.borrow().is_some());
+    let content = if real_shell {
+        let html = app.the_content(p);
+        SHELL_CONTENT.with(|c| *c.borrow_mut() = Some(html.clone()));
+        html
+    } else if shell {
         EDITOR_MARK.to_string()
     } else if full && !password_required {
         app.the_content(p)

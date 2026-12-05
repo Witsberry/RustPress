@@ -220,6 +220,10 @@ pub struct AdminPageDecl {
     pub title: String,
     #[serde(default)]
     pub menu_title: String,
+    /// The menu's first sub-item label, when it differs (WooCommerce's "Shop" › "Orders"):
+    /// WordPress's add_submenu_page with the menu's own slug. Top-level pages only.
+    #[serde(default)]
+    pub submenu_title: String,
     #[serde(default)]
     pub capability: String,
     /// Where the page sits in the admin menu: a core screen ("options-general.php", "tools.php",
@@ -885,6 +889,24 @@ impl PluginManager {
         r
     }
 
+    /// After `updated` plugins were updated: active plugins that require one of them load again
+    /// too (once each), so none keeps running against old code (an add-on calling its shop's new
+    /// functions). Those in `skip` (already reloaded, say the rest of a package) are left alone.
+    /// Returns the ones that failed, with the error.
+    pub fn reload_dependents(&self, app: &App, updated: &[String], skip: &[String]) -> Vec<(String, String)> {
+        let mut failed = Vec::new();
+        for p in self.discover(app).into_iter().filter(|p| p.active && !skip.contains(&p.slug) && !updated.contains(&p.slug) && updated.iter().any(|u| deps::needs(&p.manifest.requires, u))) {
+            // Same rule as at start: one whose requirements aren't met now waits.
+            let unmet = deps::missing(app, &p.manifest.requires, &p.manifest.requires_rustpress);
+            if !unmet.is_empty() {
+                failed.push((p.slug, format!("Not reloaded: it requires {}.", unmet.join(", "))));
+            } else if let Err(e) = self.reload(app, &p.slug) {
+                failed.push((p.slug, e));
+            }
+        }
+        failed
+    }
+
     /// Turn off a plugin that keeps failing to start (health.rs decides when). Its deactivation
     /// routine isn't run (it can't start). A plugin listening on a security hook stays on: while
     /// it can't run those checks refuse, and turning it off would let everyone through.
@@ -1251,6 +1273,12 @@ fn ignore(app: &App, slug: &str, what: String) {
     }
 }
 
+/// `register` for tests elsewhere in the crate.
+#[cfg(test)]
+pub fn register_for_test(app: &App, slug: &str, d: Describe) {
+    register(app, slug, d)
+}
+
 fn register(app: &App, slug: &str, d: Describe) {
     app.plugins.ignored.write().remove(slug);
     // One handler per hook and priority: a call into the plugin runs all its callbacks registered
@@ -1370,6 +1398,7 @@ fn register(app: &App, slug: &str, d: Describe) {
             icon: p.icon.to_ascii_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | ':')).take(48).collect(),
             position: p.position.filter(|x| x.is_finite()),
             fullscreen: p.fullscreen,
+            submenu_title: if p.top_level { p.submenu_title.chars().filter(|c| !c.is_control()).take(80).collect() } else { String::new() },
             slug: p.slug,
             source: slug.into(),
         });
@@ -2938,5 +2967,31 @@ mod takeover_tests {
         app.update_option("zzcanvas_color", "red");
         let d = crate::dbtools::plugin_data(&app, "zzcanvas");
         assert!(d.options.contains(&"zzcanvas_color".to_string()) && !d.options.iter().any(|o| o.starts_with("zzbuilder")), "{:?}", d.options);
+    }
+}
+
+#[cfg(test)]
+mod dependents_tests {
+    /// Updating a plugin reloads the active plugins that require it: none keeps its old code.
+    #[test]
+    fn add_ons_reload_with_what_they_need() {
+        let app = crate::testsite::site("reload-dependents");
+        let dir = app.cfg.plugins_dir();
+        for (slug, json) in [
+            ("zzbase", r#"{"name":"Base","runtime":"none","permissions":[]}"#),
+            ("zzaddon", r#"{"name":"Add-on","runtime":"none","permissions":[],"requires":["zzbase"]}"#),
+            ("zzother", r#"{"name":"Other","runtime":"none","permissions":[]}"#),
+        ] {
+            std::fs::create_dir_all(dir.join(slug)).unwrap();
+            std::fs::write(dir.join(slug).join("plugin.json"), json).unwrap();
+        }
+        for s in ["zzbase", "zzaddon", "zzother"] {
+            app.plugins.activate(&app, s).unwrap();
+        }
+        let loaded = |s: &str| app.plugins.active.read().get(s).cloned().unwrap();
+        let (addon, other) = (loaded("zzaddon"), loaded("zzother"));
+        assert!(app.plugins.reload_dependents(&app, &["zzbase".to_string()], &[]).is_empty());
+        assert!(!std::sync::Arc::ptr_eq(&addon, &loaded("zzaddon")), "the add-on was loaded again");
+        assert!(std::sync::Arc::ptr_eq(&other, &loaded("zzother")), "others are left alone");
     }
 }
