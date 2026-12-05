@@ -183,7 +183,8 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
   recent comments, archives, categories, tag cloud, text, HTML). Stored exactly like WordPress
   (`nav_menu` terms and `nav_menu_item` posts; `sidebars_widgets` and `widget_block`).
 * **Themes**: `style.css` header, Jinja-style HTML templates, the template hierarchy, child
-  themes. Bundled: *Twenty Rust* and its dark child theme.
+  themes, blocks placed in templates (`{{ block("core/search") }}`). Bundled: *Twenty Rust* and
+  its dark child theme.
 * **Admin** (`/rp-admin/`): dashboard, posts/pages lists with bulk actions, a block editor
   that edits Gutenberg content in place and keeps it byte for byte (nested layouts, drag and
   drop, slash commands, theme colours, undo, list view, a code editor; 35 KB compressed), media
@@ -653,6 +654,10 @@ programs while compiling. Without the sandbox, nothing is built.
   comments to moderate, new versions and failed jobs. Updates arrive live, with polling as a
   fallback. Plugins can notify administrators too.
 * **Import and export** of WordPress export files (WXR), with attachments, in the background.
+* **Static publishing** (Tools › Static publishing, `rp publish`): the public site as plain files,
+  pushed to a Git branch that GitHub Pages, GitLab Pages, Netlify or Cloudflare Pages serves. By
+  hand or a minute after each change; only changed files are sent. `rp export DIR` writes the
+  same files to a folder for any other static host.
 * **Personal data requests** (Tools › Export Personal Data, Tools › Erase Personal Data), as in
   WordPress, for administrators only:
   - add a request by email address; the person can be asked to confirm by a link that works for

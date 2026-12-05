@@ -151,7 +151,8 @@ pub fn sitemap_page(app: &App, path: &str) -> Resp {
     let urls: Vec<(String, Option<String>)> = match kind {
         "posts" => {
             let (posts, _) = app.query_posts(&PostQuery { post_type: vec![sub.to_string()], per_page: SITEMAP_PAGE, page, orderby: "id".into(), order: "ASC".into(), ..Default::default() });
-            posts.iter().map(|p| (app.permalink(p), Some(util::rest_date(&p.modified_gmt)))).collect()
+            // Password-protected posts aren't listed (WordPress: has_password => false).
+            posts.iter().filter(|p| p.password.is_empty()).map(|p| (app.permalink(p), Some(util::rest_date(&p.modified_gmt)))).collect()
         }
         "taxonomies" => app.get_terms(sub, &TermQuery { hide_empty: true, ..Default::default() }).0.iter().map(|t| (app.term_link(t), None)).collect(),
         // `/sitemap-users-2.xml`: the page number is what follows `users-`.

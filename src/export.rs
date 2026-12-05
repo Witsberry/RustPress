@@ -29,6 +29,8 @@ pub struct Report {
     pub files: Vec<String>,
     /// Posts left out because they have a password.
     pub skipped_password: usize,
+    /// Uploaded SVG files pages use, left out (they can't be served safely on every host).
+    pub skipped_svg: usize,
 }
 
 /// Most files one export copies besides pages (a guard against a page referencing endless
@@ -91,7 +93,7 @@ pub fn export_with(app: &App, out: &Path, opts: &Options) -> Result<Report, Stri
     let _ctx = CtxGuard(crate::app::ctx(), crate::app::REQUEST_COOKIES.with(|c| c.borrow().clone()));
     set_ctx(RequestCtx { user_id: 0, export: true, export_base: base.clone(), ..Default::default() });
     crate::app::REQUEST_COOKIES.with(|c| c.borrow_mut().clear());
-    let mut w = Writer { app, out: out.to_path_buf(), base: base.clone(), live, files: BTreeSet::new(), assets: BTreeSet::new(), queue: Vec::new() };
+    let mut w = Writer { app, out: out.to_path_buf(), base: base.clone(), live, files: BTreeSet::new(), assets: BTreeSet::new(), queue: Vec::new(), skipped_svg: 0 };
     let mut report = Report::default();
 
     let mut urls: BTreeSet<String> = BTreeSet::new();
@@ -126,12 +128,22 @@ pub fn export_with(app: &App, out: &Path, opts: &Options) -> Result<Report, Stri
         months.insert(format!("/{}/{}/", &p.date[0..4], &p.date[5..7]));
     }
     urls.extend(months);
-    for url in &urls {
+    // Every listing, then the further pages each one links to (/category/x/page/2/ …).
+    let mut todo: Vec<String> = urls.iter().rev().cloned().collect();
+    let mut seen: BTreeSet<String> = urls.clone();
+    while let Some(url) = todo.pop() {
         let path = url.split(['?', '#']).next().unwrap_or("/").to_string();
         let resp = crate::frontend::handle(app, &get(&path));
         if resp.status != 200 {
             continue;
         }
+        for c in PAGED.captures_iter(&String::from_utf8_lossy(&resp.body)) {
+            let p = w.local(&crate::util::decode_entities(&c[1]));
+            if p.starts_with('/') && !p.starts_with("//") && seen.len() < 100_000 && seen.insert(p.clone()) {
+                todo.push(p);
+            }
+        }
+        urls.insert(path.clone());
         w.page(&path, &resp.body)?;
     }
     // 404 page, feed (served as feed/index.html by hosts that only look for that, with its type
@@ -142,6 +154,11 @@ pub fn export_with(app: &App, out: &Path, opts: &Options) -> Result<Report, Stri
     if feed.status == 200 {
         w.text_file("feed/index.html", &feed.body, "/feed/")?;
         w.text_file("feed/index.xml", &feed.body, "/feed/")?;
+    }
+    let cfeed = crate::frontend::handle(app, &get("/comments/feed/"));
+    if cfeed.status == 200 {
+        w.text_file("comments/feed/index.html", &cfeed.body, "/comments/feed/")?;
+        w.text_file("comments/feed/index.xml", &cfeed.body, "/comments/feed/")?;
     }
     let sm = crate::frontend::handle(app, &get("/sitemap.xml"));
     if sm.status == 200 {
@@ -169,6 +186,7 @@ pub fn export_with(app: &App, out: &Path, opts: &Options) -> Result<Report, Stri
         }
         w.asset(&path)?;
     }
+    report.skipped_svg = w.skipped_svg;
     report.files = w.files.into_iter().collect();
     Ok(report)
 }
@@ -183,6 +201,7 @@ static REFS: LazyLock<Regex> = LazyLock::new(|| {
 static ATTR_ROOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(\b(?:href|src|action|poster|data-src)\s*=\s*["'])/([^/"'])"#).unwrap());
 static SRCSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)(\bsrcset\s*=\s*["'])([^"'<>]*)"#).unwrap());
 static CSS_ROOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(url\(\s*["']?)/([^/"')])"#).unwrap());
+static PAGED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)\bhref\s*=\s*["']([^"'<>?#]*/page/[0-9]{1,6}/)["']"#).unwrap());
 static LOC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<loc>\s*([^<\s]+)\s*</loc>").unwrap());
 
 struct Writer<'a> {
@@ -193,6 +212,7 @@ struct Writer<'a> {
     files: BTreeSet<String>,
     assets: BTreeSet<String>,
     queue: Vec<String>,
+    skipped_svg: usize,
 }
 
 impl Writer<'_> {
@@ -200,14 +220,14 @@ impl Writer<'_> {
     fn local(&self, link: &str) -> String {
         let mut l = link;
         if !self.base.is_empty() {
-            if let Some(rest) = l.strip_prefix(self.base.as_str()) {
+            if let Some(rest) = strip_at(l, &self.base) {
                 l = rest;
-            } else if let Some(rest) = base_path(&self.base).and_then(|p| l.strip_prefix(p)) {
+            } else if let Some(rest) = base_path(&self.base).and_then(|p| strip_at(l, p)) {
                 l = rest;
             }
         }
         for h in &self.live {
-            if let Some(rest) = l.strip_prefix(h.as_str()) {
+            if let Some(rest) = strip_at(l, h) {
                 l = rest;
             }
         }
@@ -225,8 +245,12 @@ impl Writer<'_> {
             if *h == self.base {
                 continue;
             }
-            s = s.replace(h.as_str(), &self.base);
-            s = s.replace(&h.replace('/', "\\/"), &self.base.replace('/', "\\/"));
+            // Only the whole address (`https://example.co` isn't `https://example.com`), plain
+            // and JSON-escaped.
+            for (from, to) in [(h.clone(), self.base.clone()), (h.replace('/', "\\/"), self.base.replace('/', "\\/"))] {
+                let re = Regex::new(&format!(r#"{}([/?#"'\s<>)\\,]|$)"#, regex::escape(&from))).unwrap();
+                s = re.replace_all(&s, |c: &regex::Captures| format!("{to}{}", &c[1])).to_string();
+            }
         }
         s
     }
@@ -253,10 +277,16 @@ impl Writer<'_> {
     /// A safe file path inside the folder for a site path, or None.
     fn target(&self, rel: &str) -> Option<PathBuf> {
         let rel = crate::util::url_decode(rel.trim_start_matches('/').replace('+', "%2B").as_str());
-        if rel.contains('\0') || rel.contains('\\') || rel.split('/').any(|s| s == ".." || s == "." || s.starts_with('.') && !s.is_empty()) || rel.starts_with('/') {
+        // Plain names only: no `..`, hidden files, backslashes or drive letters (`C:/x` would
+        // replace the folder on Windows), and the result must stay inside the folder.
+        if rel.contains(['\0', '\\', ':']) || rel.split('/').any(|s| s == ".." || s == "." || s.starts_with('.') && !s.is_empty()) || rel.starts_with('/') {
             return None;
         }
-        Some(self.out.join(rel))
+        let p = std::path::Path::new(&rel);
+        if !p.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            return None;
+        }
+        Some(self.out.join(p))
     }
 
     fn write(&mut self, rel: &str, data: &[u8]) -> Result<(), String> {
@@ -328,6 +358,12 @@ impl Writer<'_> {
 
     /// Copy one file a page uses, served exactly as the server would serve it to a visitor.
     fn asset(&mut self, path: &str) -> Result<(), String> {
+        // An uploaded SVG opened on its own is a page in the site's origin; the live site serves
+        // it sandboxed, which GitHub/GitLab Pages can't. Left out.
+        if (path.starts_with("/rp-content/uploads/") || path.starts_with("/wp-content/uploads/")) && path.to_ascii_lowercase().ends_with(".svg") {
+            self.skipped_svg += 1;
+            return Ok(());
+        }
         let resp = if path.starts_with("/rp-content/") || path.starts_with("/wp-content/") {
             crate::media::serve_static(self.app, path)
         } else if path.ends_with(".md") {
@@ -378,14 +414,28 @@ impl Writer<'_> {
                 if !to_ok {
                     continue;
                 }
-                let to = if to.starts_with('/') { format!("{}{to}", base_path(&self.base).unwrap_or("")) } else { to };
                 let code = if matches!(r.code, 301 | 302 | 303 | 307 | 308) { r.code } else { 301 };
-                lines.push_str(&format!("{src} {to} {code}\n"));
+                // The live site only redirects addresses it has nothing at: a page or file the
+                // export wrote (a post, /robots.txt, /feed/) keeps being served, so no redirect.
                 let page = if src.ends_with('/') { src.to_string() } else { format!("{src}/") };
-                if !pages.contains(&page) && !pages.contains(src) {
+                let bare = src.trim_start_matches('/').trim_end_matches('/');
+                let ext_page = bare.rsplit('/').next().is_some_and(|f| f.ends_with(".html") || f.ends_with(".htm"));
+                let rel = if ext_page { bare.to_string() } else { format!("{}index.html", page.trim_start_matches('/')) };
+                let parts: Vec<&str> = rel.split('/').collect();
+                let served =
+                    pages.contains(&page) || pages.contains(src) || self.files.contains(bare) || self.files.contains(&rel) || (1..parts.len()).any(|i| self.files.contains(&parts[..i].join("/")));
+                if served {
+                    continue;
+                }
+                // _redirects is read by hosts that serve the site at a domain's root (Netlify,
+                // Cloudflare Pages): its paths are from that root, like _headers'.
+                lines.push_str(&format!("{src} {to} {code}\n"));
+                // Hosts without redirects (GitHub Pages): a page that sends the browser on.
+                if !rel.starts_with("rp-content/") && !rel.starts_with("wp-content/") {
+                    let to = if to.starts_with('/') { format!("{}{to}", base_path(&self.base).unwrap_or("")) } else { to };
                     let a = crate::util::esc_attr(&to);
                     let html = format!("<!doctype html><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\"><link rel=\"canonical\" href=\"{a}\"><meta http-equiv=\"refresh\" content=\"0; url={a}\"><a href=\"{a}\">{a}</a>\n");
-                    self.write(&format!("{}index.html", page.trim_start_matches('/')), html.as_bytes())?;
+                    let _ = self.write(&rel, html.as_bytes());
                 }
             }
             if offset >= total {
@@ -401,10 +451,12 @@ impl Writer<'_> {
     /// `_headers` (the feed's type), `.nojekyll` (GitHub Pages: serve every file as it is) and
     /// `CNAME` for a custom domain at its root.
     fn host_files(&mut self) -> Result<(), String> {
-        let feed = format!("{}/feed/*", base_path(&self.base).unwrap_or(""));
+        // Uploads are content, never scripts in the site's origin (as on the live site).
+        let mut headers = format!("/rp-content/uploads/*\n  X-Content-Type-Options: nosniff\n  Content-Security-Policy: script-src 'none'; object-src 'none'; base-uri 'none'\n");
         if self.files.contains("feed/index.html") {
-            self.write("_headers", format!("{feed}\n  Content-Type: application/rss+xml; charset=UTF-8\n").as_bytes())?;
+            headers.push_str(&format!("/feed/*\n  Content-Type: application/rss+xml; charset=UTF-8\n"));
         }
+        self.write("_headers", headers.as_bytes())?;
         let dest = self.out.join(".nojekyll");
         std::fs::write(&dest, b"").map_err(|e| e.to_string())?;
         self.files.insert(".nojekyll".into());
@@ -416,6 +468,13 @@ impl Writer<'_> {
         }
         Ok(())
     }
+}
+
+/// `l` without `prefix` when the prefix ends at a path boundary (`/blog` in `/blog/x`, not in
+/// `/blogroll`).
+fn strip_at<'a>(l: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = l.strip_prefix(prefix)?;
+    (rest.is_empty() || rest.starts_with(['/', '?', '#'])).then_some(rest)
 }
 
 /// The path of a public address ("/blog" for https://me.github.io/blog), None at a domain root.
@@ -471,17 +530,31 @@ mod tests {
         std::fs::write(up.join("2026/12/shown.png"), b"png").unwrap();
         std::fs::write(up.join("2026/12/private.pdf"), b"secret").unwrap();
         std::fs::write(up.join("2026/12/evil.php"), b"<?php").unwrap();
-        post(&app, "Open", "open-post", "publish", "", &format!("<p><img src=\"{live}/rp-content/uploads/2026/12/shown.png\"><a href=\"{live}/open-post/\">self</a><a href=\"/about/\">about</a><img srcset=\"/rp-content/a.png 1x, /rp-content/b.png 2x\"></p>"));
+        post(&app, "Open", "open-post", "publish", "", &format!("<p><img src=\"{live}/rp-content/uploads/2026/12/shown.png\"><a href=\"{live}/open-post/\">self</a><a href=\"/about/\">about</a><img srcset=\"/rp-content/a.png 1x, /rp-content/b.png 2x\"><img src=\"/rp-content/uploads/2026/12/evil.svg\"></p>"));
         post(&app, "Draft", "draft-post", "draft", "", "<p>draft text</p>");
         post(&app, "Private", "private-post", "private", "", "<a href=\"/rp-content/uploads/2026/12/private.pdf\">x</a>");
         post(&app, "Locked", "locked-post", "publish", "pw", "<p>locked text</p>");
         crate::redirects::save(&app, 0, "/old-page/", "/open-post/", 301, "").unwrap();
         crate::redirects::save(&app, 0, "/gone/", "", 410, "").unwrap();
+        crate::redirects::save(&app, 0, "/open-post/", "/elsewhere/", 301, "").unwrap();
+        app.update_option("posts_per_page", "1");
+        // Sources on files the export writes, or that aren't plain paths: never break the export.
+        for src in ["/robots.txt", "/feed/", "/sitemap.xml/x", "/C:/Users/Public/x", "/rp-content/uploads/2026/12/shown.png"] {
+            let _ = crate::redirects::save(&app, 0, src, "/open-post/", 301, "");
+        }
+        std::fs::write(up.join("2026/12/evil.svg"), b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>").unwrap();
         let out = std::env::temp_dir().join(format!("rp-export-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         let base = "https://me.github.io/blog";
         let r = super::export_with(&app, &out, &super::Options { base: base.into() }).unwrap();
         assert_eq!(r.skipped_password, 1);
+        // Uploaded SVG left out; uploads keep the live site's protections where hosts read _headers.
+        assert_eq!(r.skipped_svg, 1);
+        assert!(!out.join("rp-content/uploads/2026/12/evil.svg").exists());
+        assert!(read(&out, "_headers").contains("/rp-content/uploads/*\n  X-Content-Type-Options: nosniff"));
+        assert!(read(&out, "robots.txt").starts_with("User-agent") || !read(&out, "robots.txt").contains("refresh"));
+        assert!(!read(&out, "feed/index.html").contains("http-equiv"));
+        assert!(!out.join("C:").exists() && !std::path::Path::new("/C:").exists());
         let all = r.files.join("\n");
         // Visitors' content only.
         assert!(out.join("open-post/index.html").is_file(), "{all}");
@@ -498,6 +571,7 @@ mod tests {
         assert!(!everything.contains(&live), "the live address leaked");
         let sitemap = read(&out, "sitemap.xml");
         assert!(sitemap.contains(&format!("<loc>{base}/")), "{sitemap}");
+        assert!(!everything.contains("locked-post/</loc>"), "password-protected posts aren't in sitemaps");
         for loc in super::LOC.captures_iter(&sitemap) {
             let child = loc[1].strip_prefix(base).unwrap();
             if child.starts_with("/sitemap-") {
@@ -514,8 +588,20 @@ mod tests {
         assert!(out.join("404.html").is_file() && out.join("feed/index.html").is_file() && out.join(".nojekyll").is_file());
         assert!(!out.join("CNAME").exists());
         let red = read(&out, "_redirects");
-        assert!(red.contains("/old-page /blog/open-post/ 301") && red.contains("/gone /404.html 404"), "{red}");
+        assert!(red.contains("/old-page /open-post/ 301") && red.contains("/gone /404.html 404"), "{red}");
+        assert!(!red.contains("/robots.txt ") && !red.contains("/feed") && !red.contains("/open-post/ /"), "served paths aren't redirected: {red}");
+        // Pages of every listing, the comments feed; no API link on a copy without one.
+        assert!(out.join("category/uncategorized/page/2/index.html").is_file(), "{all}");
+        assert!(out.join("comments/feed/index.xml").is_file());
+        assert!(!page.contains("api.w.org"));
         assert!(read(&out, "old-page/index.html").contains("url=/blog/open-post/"));
+        // A base path that is a prefix of /rp-content: files are still found.
+        let out4 = out.with_extension("d");
+        let _ = std::fs::remove_dir_all(&out4);
+        super::export_with(&app, &out4, &super::Options { base: "https://me.github.io/rp".into() }).unwrap();
+        assert!(out4.join("rp-content/uploads/2026/12/shown.png").is_file());
+        assert!(read(&out4, "open-post/index.html").contains("src=\"https://me.github.io/rp/rp-content/uploads/2026/12/shown.png\""));
+        let _ = std::fs::remove_dir_all(&out4);
         // A custom domain at its root gets CNAME; no base keeps root-relative links.
         let out2 = out.with_extension("b");
         let _ = std::fs::remove_dir_all(&out2);
@@ -538,5 +624,19 @@ mod tests {
         assert_eq!(super::check_base("https://me.github.io/blog/").unwrap(), "https://me.github.io/blog");
         assert_eq!(super::check_base("").unwrap(), "");
         assert_eq!(super::normalize("/a/b/../../../c/./d"), "/c/d");
+        let w = super::Writer {
+            app: &crate::testsite::site("export-target"),
+            out: "/tmp/x".into(),
+            base: String::new(),
+            live: vec![],
+            files: Default::default(),
+            assets: Default::default(),
+            queue: vec![],
+            skipped_svg: 0,
+        };
+        for bad in ["C:/x", "/D:x", "%43:/x", "a/%2e%2e/b", "a\\b", ".git/config", "a/../../b", "%00"] {
+            assert!(w.target(bad).is_none(), "{bad}");
+        }
+        assert_eq!(w.target("/a/b/index.html").unwrap(), std::path::PathBuf::from("/tmp/x/a/b/index.html"));
     }
 }

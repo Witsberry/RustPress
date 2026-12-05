@@ -340,7 +340,14 @@ pub fn recent_reasons() -> Vec<(i64, String)> {
 /// Something visitors may see changed: every cached page is stale.
 pub fn content_changed() {
     crate::cache::bump_page_generation();
-    PURGED.store(true, Ordering::Relaxed);
+    // Writes inside `quietly` (a static export rendering pages a plugin counts views on) don't
+    // tell the CDN or static publishing that anything changed: otherwise each publish's own
+    // renders would queue the next one.
+    if !QUIET.with(|q| q.get()) {
+        PURGED.store(true, Ordering::Relaxed);
+        #[cfg(test)]
+        SIGNALLED.with(|n| n.set(n.get() + 1));
+    }
     for s in CACHE.iter() {
         // Freed after the lock is let go.
         let old = std::mem::take(&mut *s.lock());
@@ -396,6 +403,12 @@ pub fn option_is_internal(name: &str) -> bool {
 
 thread_local! {
     static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Changes this thread signalled (PURGED is shared by tests running at once).
+    pub static SIGNALLED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Run `f` without its writes emptying the page cache: bookkeeping rows in content tables that

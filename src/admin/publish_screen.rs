@@ -27,7 +27,14 @@ pub fn screen(s: &Screen) -> Resp {
                 msg = match crate::publish::queue(app, 0) {
                     Ok(()) => {
                         crate::queue::kick(app);
-                        notice("success", "Publishing started. It runs in the background; reload this page to see the result below.")
+                        notice(
+                            "success",
+                            if crate::publish::running(app) {
+                                "A publish is running now; another follows it with your latest changes. Reload this page to see the results below."
+                            } else {
+                                "Publishing started. It runs in the background; reload this page to see the result below."
+                            },
+                        )
                     }
                     Err(e) => notice("error", &esc_html(&e)),
                 };

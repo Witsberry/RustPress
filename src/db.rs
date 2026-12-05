@@ -1128,7 +1128,21 @@ impl Db {
                     use mysql::prelude::Queryable;
                     Self::my_conn(pool)?.query_drop(stmt).map_err(|e| e.to_string())
                 }
-                Backend::Postgres { .. } => self.with_pg(|c| c.batch_execute(stmt).map_err(|e| e.to_string())),
+                Backend::Postgres { .. } => {
+                    // CREATE … IF NOT EXISTS isn't safe against itself in Postgres: when several
+                    // processes apply a new schema at once, the loser fails on the catalog's
+                    // unique index. A moment later the object exists and the statement passes.
+                    let mut tries = 0;
+                    loop {
+                        match self.with_pg(|c| c.batch_execute(stmt).map_err(|e| e.to_string())) {
+                            Err(_) if tries < 3 => {
+                                tries += 1;
+                                std::thread::sleep(std::time::Duration::from_millis(200 * tries));
+                            }
+                            r => break r,
+                        }
+                    }
+                }
             };
             r.map_err(|e| format!("{e} in {stmt}"))?;
         }

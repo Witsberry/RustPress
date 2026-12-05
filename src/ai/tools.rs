@@ -1753,6 +1753,7 @@ Other files (css, js, images, fonts) are served from the theme folder via {{ the
 - Required hook output (print with |safe): wp_head in <head>; admin_bar and wp_body_open right after <body> (the toolbar is fixed at the top; a sticky or fixed header uses top: var(--wp-admin--admin-bar--height, 0px) to sit below it); wp_footer before </body>.
 - {{ x }} escapes once and leaves existing entities (&amp; &#39;) as they are; never add |e or escape again. Plain characters (’ ' & —) in templates and theme-options.json.
 - Filters: |date("F j, Y") on MySQL dates, |excerpt(30), |urlencode, |tojson and the standard Jinja filters.
+- Blocks: {{ block("ns/name", attr=…) }} renders a dynamic block (plugin, core/archives, categories, latest-posts, navigation, search) as in content; {% call block("ns/box") %}inner{% endcall %} passes inner HTML; wrong attributes are template errors; optional plugin's block inside {% if block_exists("ns/name") %}.
 
 ## Languages and right-to-left
 - Theme strings: {{ __("Read more") }}, {{ __("%s items", count) }}, {{ __("Add to cart", domain="my-shop") }}; looked up in the theme's, then parent's, then core packs: languages/<slug>-<locale>.json. Never hard-code visible text without __().

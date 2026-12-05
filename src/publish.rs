@@ -20,7 +20,9 @@ const LOG: &str = "rp_static_publish_log";
 const LOCK: &str = "rp_static_publish_lock";
 pub const JOB_HOOK: &str = "static_publish";
 /// A publish taking longer than this is taken to have died.
-const LOCK_SECS: i64 = 30 * 60;
+/// Longer than a job may run with its retry (2 × 30 min + 5 min), so a slow publish is never
+/// joined by a second one working in the same folder.
+const LOCK_SECS: i64 = 2 * 3600;
 const LOG_KEEP: usize = 20;
 /// Seconds after a change before the queued publish runs.
 const AUTO_DELAY: i64 = 60;
@@ -67,6 +69,11 @@ pub fn save(app: &App, repo: &str, branch: &str, user: &str, token: Option<&str>
     let mut v = app.opt_json(OPTION);
     if !v.is_object() {
         v = json!({});
+    }
+    // The token was given for one repository: a new address needs it again, so it can't be
+    // sent to a host nobody gave it for.
+    if v["repo"].as_str().is_some_and(|old| old != repo) {
+        v.as_object_mut().map(|o| o.remove("token"));
     }
     v["repo"] = json!(repo);
     v["branch"] = json!(branch);
@@ -243,6 +250,7 @@ pub fn publish(app: &App, dry_run: bool) -> Result<Done, String> {
                 Some(c) => format!("Published commit {} to {} ({} new objects).", &c[..7], s.branch, o.objects_sent),
                 None => "Up to date: nothing changed since the last publish.".into(),
             };
+            let text = if report.skipped_svg > 0 { format!("{text} {} uploaded SVG file(s) left out (a static host can't serve them sandboxed).", report.skipped_svg) } else { text };
             log(app, true, &text, report.files.len(), o.bytes_sent);
             Ok(Done { files: report.files.len(), bytes, commit: o.commit, sent: o.bytes_sent })
         }
@@ -254,19 +262,22 @@ pub fn publish(app: &App, dry_run: bool) -> Result<Done, String> {
 }
 
 /// Queue a publish (the admin's button, and after changes): one waits at a time.
+///
+/// Only a waiting job counts as "already queued": a running one may have exported before the
+/// change, so another is queued behind it. A publish asked for now brings a waiting one forward.
 pub fn queue(app: &App, delay: i64) -> Result<(), String> {
+    let src = Val::Text(crate::wpmigrate::finish::JOB_SOURCE.into());
+    let hook = Val::Text(JOB_HOOK.into());
+    let waiting = app.db.query_i64("SELECT COUNT(*) FROM {job_queue} WHERE source = ? AND hook = ? AND status = 'pending'", &[src.clone(), hook.clone()]);
+    if waiting > 0 {
+        if delay == 0 {
+            let _ = app.db.execute("UPDATE {job_queue} SET available_at = ? WHERE source = ? AND hook = ? AND status = 'pending'", &[Val::Int(chrono::Utc::now().timestamp()), src, hook]);
+        }
+        return Ok(());
+    }
     crate::queue::push(
         app,
-        crate::queue::NewJob {
-            source: crate::wpmigrate::finish::JOB_SOURCE.into(),
-            hook: JOB_HOOK.into(),
-            delay,
-            attempts: 2,
-            backoff: vec![300],
-            timeout: 1800,
-            unique: JOB_HOOK.into(),
-            ..Default::default()
-        },
+        crate::queue::NewJob { source: crate::wpmigrate::finish::JOB_SOURCE.into(), hook: JOB_HOOK.into(), delay, attempts: 2, backoff: vec![300], timeout: 1800, ..Default::default() },
     )
     .map(|_| ())
 }
@@ -275,8 +286,9 @@ pub fn queue(app: &App, delay: i64) -> Result<(), String> {
 pub fn run_job(app: &App) -> Result<(), String> {
     match publish(app, false) {
         Ok(_) => Ok(()),
-        // Another run holds the lock: it publishes the same site, nothing to retry.
-        Err(e) if e.starts_with("A publish is already running") => Ok(()),
+        // Another run holds the lock and may have exported before the change that queued this
+        // one: try again after it.
+        Err(e) if e.starts_with("A publish is already running") => queue(app, AUTO_DELAY),
         Err(e) => Err(e),
     }
 }
@@ -309,6 +321,10 @@ mod tests {
         super::save(&app, "https://github.com/me/site.git", "main", "", Some(""), "", true).unwrap();
         assert_eq!(super::settings(&app).token.as_deref(), Some("tok_SECRET_42"));
         assert!(!app.opt(super::OPTION).contains("tok_SECRET_42"));
+        // Another repository: the token isn't carried over to it.
+        super::save(&app, "https://evil.example.com/x/y.git", "main", "", None, "", true).unwrap();
+        assert!(super::settings(&app).token.is_none());
+        super::save(&app, "https://github.com/me/site.git", "main", "", Some("tok_SECRET_42"), "", true).unwrap();
         // Plugins can't read or change any of it.
         for name in [super::OPTION, super::LOG, super::LOCK] {
             assert!(!crate::plugins::permissions::option_allowed(&Some(vec!["options".into(), "site".into()]), "zz", name, false), "{name}");
@@ -334,9 +350,29 @@ mod tests {
         }
         let n = app.db.query_i64("SELECT COUNT(*) FROM {job_queue} WHERE hook = ? AND status = 'pending'", &[crate::db::Val::Text(super::JOB_HOOK.into())]);
         assert_eq!(n, 1);
+        // A change while that publish runs queues one more behind it.
+        app.db.execute("UPDATE {job_queue} SET status = 'running' WHERE hook = ?", &[crate::db::Val::Text(super::JOB_HOOK.into())]).unwrap();
+        super::changed(&app);
+        super::changed(&app);
+        let pending = || app.db.query_i64("SELECT COUNT(*) FROM {job_queue} WHERE hook = ? AND status = 'pending'", &[crate::db::Val::Text(super::JOB_HOOK.into())]);
+        assert_eq!(pending(), 1);
+        // "Publish now" brings the waiting one forward instead of queuing another.
+        super::queue(&app, 0).unwrap();
+        assert_eq!(pending(), 1);
+        let at = app.db.query_i64("SELECT available_at FROM {job_queue} WHERE hook = ? AND status = 'pending'", &[crate::db::Val::Text(super::JOB_HOOK.into())]);
+        assert!(at <= chrono::Utc::now().timestamp());
+        // The export's own renders (a plugin counting views) don't count as a change.
+        app.hooks.add_native("wp_footer", 10, "views", |app, _| {
+            let n = app.opt_i64("zz_views", 0) + 1;
+            app.update_option("zz_views", &n.to_string());
+            serde_json::Value::Null
+        });
+        let before = crate::pagecache::SIGNALLED.with(|n| n.get());
         // A dry run exports without the repository being reachable.
         let d = super::publish(&app, true).unwrap();
         assert!(d.files > 3 && d.bytes > 0 && d.commit.is_none());
+        assert!(app.opt_i64("zz_views", 0) > 0, "the counter ran");
+        assert_eq!(crate::pagecache::SIGNALLED.with(|n| n.get()), before, "export renders requeued a publish");
         assert!(!crate::plugins::permissions::option_allowed(&None, "zz", super::OPTION, false));
         super::forget(&app);
         assert!(super::settings(&app).token.is_none() && !super::work_dir(&app).exists());

@@ -15,12 +15,13 @@ server to run a site: SQLite is built in.
 | Shared hosting (Hostinger, cPanel, Plesk, DirectAdmin…) | **Yes, with limits** (FastCGI is fast; plain CGI works with fewer features) | [Shared hosting](#6-shared-hosting-cgi-and-fastcgi) |
 | AWS Lambda, Google Cloud Run | **Partly** (untested; no background work between requests) | [Serverless](#serverless-aws-lambda-cloud-run) |
 | Cloudflare Workers, Vercel/Netlify functions | **No** (not for the site itself) | [Cloudflare](#cloudflare) |
+| Static hosts (GitHub Pages, GitLab Pages, Netlify, Cloudflare Pages) | **The public site only**, as a static copy; RustPress runs elsewhere (even your computer) | [Static publishing](#static-publishing) |
 
 1. [Download](#1-download)
 2. [Try it on your computer](#2-try-it-on-your-computer)
 3. [The setup wizard](#3-the-setup-wizard)
 4. [Host it on a server](#4-host-it-on-a-server) (Linux with systemd, HTTPS with Caddy or nginx)
-5. [Docker and container platforms](#5-docker-and-container-platforms): Render, Railway, Fly.io, DigitalOcean, Cloudflare, AWS
+5. [Docker and container platforms](#5-docker-and-container-platforms): Render, Railway, Fly.io, DigitalOcean, Cloudflare, static publishing, AWS
 6. [Shared hosting](#6-shared-hosting-cgi-and-fastcgi) (Hostinger, cPanel…): FastCGI and CGI, cron jobs, what works and what doesn't
 7. [Windows, macOS and Android](#7-windows-macos-and-android)
 8. [After setup](#8-after-setup): moving from WordPress, email, site address, AI agents, logs, optional programs
@@ -423,10 +424,12 @@ with a database, uploads and plugins. What works well:
 Keep RustPress where you write (your computer, a small server) and serve visitors a static copy
 from GitHub Pages, GitLab Pages, Codeberg Pages, Netlify or Cloudflare Pages. **Tools › Static
 publishing**: the repository's https address, a branch (`gh-pages`), an access token that can
-write to it (GitHub: fine-grained, this repository only, Contents read and write), and the public
-address the copy is served at (`https://you.github.io/site` or your domain). **Publish now**, or
-let every change publish a minute later. `rp publish` does the same from the command line
-(`--dry-run` shows what would go out).
+write to it (GitHub: fine-grained, this repository only, Contents read and write), its user name
+(GitHub: leave `x-access-token`; GitLab: `oauth2`; Codeberg: yours), and the public address the
+copy is served at (`https://you.github.io/site` or your domain). Needs pretty permalinks.
+**Publish now**, or let every change publish a minute later. `rp publish` does the same from the
+command line (`--dry-run` shows what would go out). Another static host: `rp export DIR --base
+URL` writes the same files to a folder.
 
 * Each publish replaces the branch's files with the site as visitors see it: no drafts, private or
   password-protected posts, and only the files the pages use. Only changed files are sent.
@@ -578,6 +581,7 @@ reverse proxy to `rp serve` (IIS's own FastCGI isn't supported). On a server of 
 | Building WebAssembly plugins from Rust (needs Rust) | not on shared hosting | no | build on your computer (`rp plugin build`), upload the .zip |
 | Tailwind theme builds (downloads a program) | usually works | usually works | build on your computer, upload the theme |
 | Updates without downtime | yes | yes (each request starts the new version) | |
+| Static publishing (Tools › Static publishing) | yes | yes, but a big site may take longer than a request may run | `rp publish` from cron or SSH |
 
 Two things your host may limit: **how long a background process may run** (some hosts stop long
 AI chats; send a message to continue, or work on your computer) and **how many processes you
@@ -594,6 +598,8 @@ agents build and test themes and plugins, then move the result:
 * **Content:** Tools › Export on your computer, Tools › Import on the host (WordPress XML, with
   media).
 * **Everything:** `rp backup` makes one zip of every theme and plugin.
+* **No host at all:** publish a static copy to GitHub Pages, Netlify or Cloudflare Pages
+  ([Static publishing](#static-publishing)).
 
 ## 7. Windows, macOS and Android
 

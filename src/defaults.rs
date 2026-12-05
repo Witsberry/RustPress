@@ -186,7 +186,13 @@ pub fn register_core(app: &App) {
         json!(crate::assets::print(app, false))
     });
     h.add_native("wp_footer", 20, "wp_print_footer_scripts", |app, _| json!(crate::assets::print(app, true)));
-    h.add_native("wp_head", 10, "rest_output_link_wp_head", |app, _| json!(format!("<link rel=\"https://api.w.org/\" href=\"{}\" />\n", esc_attr(&app.rest_url("/")))));
+    // Not in a static export: the copy has no API.
+    h.add_native("wp_head", 10, "rest_output_link_wp_head", |app, _| {
+        if crate::app::ctx().export {
+            return json!("");
+        }
+        json!(format!("<link rel=\"https://api.w.org/\" href=\"{}\" />\n", esc_attr(&app.rest_url("/"))))
+    });
     // Description, robots, Open Graph, Twitter cards and JSON-LD (Settings › SEO).
     h.add_native("wp_head", 1, "rp_seo", |app, _| json!(crate::seo::head(app)));
     h.add_native("pre_get_document_title", 10, "rp_seo_title", |app, a| {

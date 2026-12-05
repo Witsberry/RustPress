@@ -247,12 +247,9 @@ pub fn check_attrs(bt: Option<&BlockType>, attrs: &Map<String, Value>) -> Result
             }
             continue;
         }
-        let Some(bt) = bt else {
-            if v.is_object() || v.is_array() {
-                return Err(format!("attribute '{k}' must be text, a number or true/false"));
-            }
-            continue;
-        };
+        // Core's dynamic blocks declare no types: their callbacks read what they know
+        // (`core/latest-posts` takes `categories` as a list).
+        let Some(bt) = bt else { continue };
         let Some(f) = bt.fields.iter().find(|f| f.key == *k) else {
             let has: Vec<&str> = bt.fields.iter().map(|f| f.key.as_str()).collect();
             return Err(format!("unknown attribute '{k}' (has: {})", if has.is_empty() { "none".into() } else { has.join(", ") }));

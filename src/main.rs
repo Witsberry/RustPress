@@ -483,6 +483,9 @@ fn main() {
             match export::export_with(&app, &out, &opts) {
                 Ok(r) => {
                     println!("Exported {} files to {}", r.files.len(), out.display());
+                    if r.skipped_svg > 0 {
+                        println!("Left out {} uploaded SVG file(s): static hosts can't serve them sandboxed as the live site does.", r.skipped_svg);
+                    }
                     if r.skipped_password > 0 {
                         println!("Left out {} password-protected post(s).", r.skipped_password);
                     }

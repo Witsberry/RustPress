@@ -710,8 +710,9 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
         Ok(crate::i18n::fill_args(&t, &args.iter().map(|v| v.to_string()).collect::<Vec<_>>()))
     });
     env.add_function("block", template_block);
-    // `{% if has_block("acme/card") %}`: an optional plugin's block, only when it can render.
-    env.add_function("has_block", |name: String| {
+    // `{% if block_exists("acme/card") %}`: an optional plugin's block, only when it can render.
+    // (Not WordPress's has_block(), which looks for a block in the post's content.)
+    env.add_function("block_exists", |name: String| {
         let app = RENDERING.with(|r| r.get());
         if app.is_null() {
             return false;
@@ -1159,7 +1160,6 @@ mod block_fn_tests {
             (r#"block("zz/nope")"#, "block zz/nope can't be rendered from a template"),
             (r#"block("core/paragraph")"#, "block core/paragraph can't be rendered"),
             (r#"block("<script>")"#, "block (invalid name) can't be rendered"),
-            (r#"block("core/archives", x=[1])"#, "attribute 'x' must be text, a number or true/false"),
         ]
         .iter()
         .enumerate()
@@ -1183,7 +1183,7 @@ mod block_fn_tests {
         assert!(out.contains("block() nested more than 8 deep"), "{out}");
         let e = render("zz-6.html", r#"{% for i in range(201) %}{{ block("zz/card") }}{% endfor %}"#, json!({})).unwrap_err();
         assert!(e.contains("more than 200 block() calls in one page"), "{e}");
-        let out = render("zz-8.html", r#"{% if has_block("zz/card") %}a{% endif %}{% if has_block("zz/gone") %}b{% endif %}"#, json!({})).unwrap();
+        let out = render("zz-8.html", r#"{% if block_exists("zz/card") %}a{% endif %}{% if block_exists("zz/gone") %}b{% endif %}"#, json!({})).unwrap();
         assert_eq!(out, "a");
         // The count starts again with the next page.
         assert!(render("zz-7.html", r#"{{ block("zz/card") }}"#, json!({})).is_ok());
