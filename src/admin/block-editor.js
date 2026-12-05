@@ -367,11 +367,17 @@
     }
     showCanvas();
 
-    // Keep this editor's lock on the post while it is open, and say when someone else edits it.
+    // Keep this editor's lock on the post while it is open (also in a background tab, as
+    // WordPress does), and say when someone else edits it. Untouched for an hour: let it go.
+    let lastActive = Date.now();
+    const active = () => { lastActive = Date.now(); };
+    const IDLE_MS = 3600000;
+    let lockWake = active;
+    document.addEventListener('input', active, true);
     if (cfg.postId > 0) {
       let lockNote = null;
       const lockPing = () => {
-        if (document.hidden) return;
+        if (Date.now() - lastActive > IDLE_MS) return;
         const body = new URLSearchParams({ action: 'rp-edit-lock', _ajax_nonce: cfg.previewNonce || '', post_id: cfg.postId });
         fetch(cfg.ajaxUrl, { method: 'POST', credentials: 'same-origin', body }).then((r) => r.json()).then((r) => {
           const who = r.success && r.data && r.data.editing;
@@ -382,6 +388,10 @@
         }).catch(() => {});
       };
       setInterval(lockPing, 60000);
+      // Back after a long break: take the lock again at once (if it is still free).
+      const wake = () => { const idle = Date.now() - lastActive > IDLE_MS; active(); if (idle) lockPing(); };
+      for (const t of ['keydown', 'pointerdown']) document.addEventListener(t, wake, true);
+      lockWake = wake;
       document.addEventListener('visibilitychange', () => { if (!document.hidden) lockPing(); });
     }
     let booted = false;
@@ -392,6 +402,8 @@
       if (!d || !d.querySelector('.rp-doc') || idoc === d) return;
       idoc = d;
       canvas = idoc.querySelector('.rp-doc');
+      idoc.addEventListener('input', active, true);
+      for (const t of ['keydown', 'pointerdown']) idoc.addEventListener(t, (e) => lockWake(e), true);
       if (booted) {
         // Switched between theme and plain canvas: same blocks, new document.
         wireCanvas();

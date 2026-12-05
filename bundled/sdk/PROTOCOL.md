@@ -534,7 +534,8 @@ Content list columns, bulk actions and filters (as in WordPress, at most one cal
 ## Calling the core
 
 On the front end, `context.query` describes the page being rendered: `url`, `is` (home,
-front_page, single, page, singular, archive, search, 404, paged), `title`, `template`,
+front_page, single, page, singular, archive, search, 404, paged, preview: the block editor's
+canvas, Theme Options or a signed-in preview, not a visit, so analytics and view counters skip it), `title`, `template`,
 `status`, `post` (id, type, slug, title, url, excerpt, date, modified, author, categories,
 tags, featured_image), `archive` (title, description), `search` and `paged`. It is null in the
 admin and in REST calls.

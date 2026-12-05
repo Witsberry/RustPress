@@ -852,7 +852,8 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     let mut candidates: Vec<String> = Vec::new();
     let mut body_class: Vec<String> = Vec::new();
     let mut title_parts: Vec<String> = Vec::new();
-    let mut is = json!({"home": false, "front_page": false, "single": false, "page": false, "singular": false, "archive": false, "search": false, "404": false, "paged": r.paged > 1});
+    let mut is =
+        json!({"home": false, "front_page": false, "single": false, "page": false, "singular": false, "archive": false, "search": false, "404": false, "paged": r.paged > 1, "preview": false});
     let mut current_url = app.home_url(&req.path);
     let mut edit: Option<(i64, String)> = None;
     let mut show_sidebar = true;
@@ -1035,6 +1036,9 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     }
     // Inside the Theme Options preview the page is shown as visitors see it: no toolbar.
     let framed = (req.method == "POST" && req.post.str("rp_customize") == "1") || req.param("rp_frame") == "1";
+    // Not a visit (the block editor's canvas, Theme Options, a signed-in preview): analytics and
+    // view counters skip it (is_preview() in PHP).
+    is["preview"] = json!(framed || EDITOR_SHELL.with(|c| c.get()) != 0 || (req.param("preview") == "true" && current_user_id() > 0));
     if current_user_id() > 0 && !ctx().export {
         body_class.push("logged-in".into());
         if !framed {

@@ -475,7 +475,11 @@ const LOCK_SECS: i64 = 150;
 /// Who else is editing this post now: their name, from `_edit_lock` (`time:user`, as WordPress
 /// stores it) when it is fresh and not ours.
 pub fn lock_holder(app: &crate::app::App, id: i64, me: i64) -> Option<String> {
-    let v = app.post_meta(id, "_edit_lock");
+    held_by_other(app, &app.post_meta(id, "_edit_lock"), me)
+}
+
+/// The other editor's name when the lock value `time:user` is fresh and not ours.
+fn held_by_other(app: &crate::app::App, v: &str, me: i64) -> Option<String> {
     let (ts, uid) = v.split_once(':')?;
     let (ts, uid) = (ts.trim().parse::<i64>().ok()?, uid.trim().parse::<i64>().ok()?);
     let age = chrono::Utc::now().timestamp() - ts;
@@ -488,13 +492,59 @@ pub fn lock_holder(app: &crate::app::App, id: i64, me: i64) -> Option<String> {
 
 /// Take or refresh the lock unless someone else holds a fresh one (never taken from them).
 /// Returns the other editor's name when they hold it.
+///
+/// Taken atomically: two editors opening the post at the same moment can't both get it. One
+/// transaction per post at a time (SQLite: the write lock; MySQL and PostgreSQL: the post's row,
+/// locked FOR UPDATE), so reading the lock and writing ours can't interleave with another taker.
 pub fn touch_lock(app: &crate::app::App, id: i64, me: i64) -> Option<String> {
-    if let Some(other) = lock_holder(app, id, me) {
-        return Some(other);
-    }
+    use crate::db::{params, Dialect};
+    let db = &app.db;
+    let mine = format!("{}:{me}", chrono::Utc::now().timestamp());
     // Bookkeeping, not content: no page cache flush, CDN purge or static publish.
-    crate::pagecache::quietly(|| app.set_post_meta(id, "_edit_lock", &format!("{}:{me}", chrono::Utc::now().timestamp())));
-    None
+    crate::pagecache::quietly(|| {
+        db.transaction(|| {
+            if db.dialect != Dialect::Sqlite {
+                db.rows("SELECT ID FROM {posts} WHERE ID=?1 FOR UPDATE", &params![id]);
+            }
+            let rows = db.rows("SELECT meta_id, meta_value FROM {postmeta} WHERE post_id=?1 AND meta_key='_edit_lock' ORDER BY meta_id", &params![id]);
+            if let Some(other) = rows.first().and_then(|r| held_by_other(app, &r.str(1), me)) {
+                return Ok(Some(other));
+            }
+            match rows.first() {
+                None => db.insert("INSERT INTO {postmeta} (post_id, meta_key, meta_value) VALUES (?1, '_edit_lock', ?2)", &params![id, mine.as_str()]).map(|_| ()),
+                Some(first) => {
+                    // One lock row (an old duplicate goes).
+                    if rows.len() > 1 {
+                        db.execute("DELETE FROM {postmeta} WHERE post_id=?1 AND meta_key='_edit_lock' AND meta_id>?2", &params![id, first.i64(0)])?;
+                    }
+                    db.execute("UPDATE {postmeta} SET meta_value=?1 WHERE meta_id=?2", &params![mine.as_str(), first.i64(0)]).map(|_| ())
+                }
+            }?;
+            Ok(None)
+        })
+        .unwrap_or(None)
+    })
+}
+
+/// The post as an editor opened it: its modified time and a fingerprint of what it says, so a
+/// change saved in the same second is noticed too (`2026-01-02 03:04:05|9f2c…`).
+fn opened_token(p: &Post) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for part in [&p.title, &p.content, &p.excerpt, &p.status, &p.password, &p.date_gmt, &p.name] {
+        h.update(part.as_bytes());
+        h.update([0u8]);
+    }
+    format!("{}|{}", p.modified_gmt, &hex::encode(h.finalize())[..16])
+}
+
+/// Whether the post is still as the editor opened it (a form from before the fingerprint
+/// carries only the time).
+fn same_state(opened: &str, now: &str) -> bool {
+    match opened.split_once('|') {
+        Some(_) => opened == now,
+        None => now.split('|').next() == Some(opened),
+    }
 }
 
 fn save(s: &Screen, id: i64) -> Resp {
@@ -589,9 +639,13 @@ fn save(s: &Screen, id: i64) -> Resp {
     let conflict = if id > 0 && !opened.is_empty() {
         // Named only when the last change was a save here (scheduled publishing, REST, plugins and
         // agents don't say who): otherwise 0, "changed".
-        app.get_post(id)
-            .filter(|cur| cur.modified_gmt != opened)
-            .map(|cur| if app.post_meta(id, "_rp_saved_at") == cur.modified_gmt { app.post_meta(id, "_edit_last").parse::<i64>().unwrap_or(0) } else { 0 })
+        app.get_post(id).map(|cur| opened_token(&cur)).filter(|now| !same_state(&opened, now)).map(|now| {
+            if app.post_meta(id, "_rp_saved_at") == now {
+                app.post_meta(id, "_edit_last").parse::<i64>().unwrap_or(0)
+            } else {
+                0
+            }
+        })
     } else {
         None
     };
@@ -603,7 +657,7 @@ fn save(s: &Screen, id: i64) -> Resp {
         Ok(new_id) => {
             app.set_post_meta(new_id, "_edit_last", &s.uid.to_string());
             if let Some(now) = app.get_post(new_id) {
-                app.set_post_meta(new_id, "_rp_saved_at", &now.modified_gmt);
+                app.set_post_meta(new_id, "_rp_saved_at", &opened_token(&now));
             }
             touch_lock(app, new_id, s.uid);
             let mut to = util::add_query_arg(&edit_link(s, new_id), "message", if id == 0 { "6" } else { "1" });
@@ -923,7 +977,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
             String::new()
         },
         msg = format!("{}{warning}", notice("success", &message)),
-        opened = esc_attr(&p.modified_gmt),
+        opened = esc_attr(&opened_token(&p)),
         action = esc_attr(&s.url("post.php")),
         nonce = s.nonce_field(&format!("update-post_{id}")),
         pt = esc_attr(&pt.name),
@@ -1049,9 +1103,18 @@ mod shell_tests {
         let id = app
             .save_post(PostInput { title: Some("Draft title".into()), status: Some("draft".into()), content: Some("<p>SECRET_BODY</p>".into()), author: Some(admin), ..Default::default() })
             .unwrap();
+        // Plugins see the editor's render as a preview, not a visit (analytics skip it).
+        app.hooks.add_native("wp_footer", 10, "zz_seen", |app, _| {
+            let p = crate::frontend::current_query()["is"]["preview"].as_bool().unwrap_or(false);
+            app.update_option("zz_seen", if p { "preview" } else { "visit" });
+            serde_json::Value::Null
+        });
         let r = get(&app, admin, &format!("/rp-admin/editor-shell?post={id}"));
         let body = String::from_utf8_lossy(&r.body).to_string();
         assert_eq!(r.status, 200, "{body}");
+        assert_eq!(app.opt("zz_seen"), "preview");
+        crate::frontend::render_path(&app, "/").unwrap();
+        assert_eq!(app.opt("zz_seen"), "visit");
         assert_eq!(body.matches(crate::frontend::EDITOR_MARK).count(), 1, "{body}");
         assert!(!body.contains("<p>SECRET_BODY</p>") && body.contains("<link") && !body.contains("admin-bar"), "{body}");
         let h = |k: &str| r.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone()).unwrap_or_default();
@@ -1066,7 +1129,14 @@ mod shell_tests {
         assert!(page.contains("SECRET_BODY") && !page.contains(crate::frontend::EDITOR_MARK));
         // A password-protected post: its editor gets the spot; visitors still get the form.
         let locked = app
-            .save_post(PostInput { title: Some("Locked".into()), status: Some("publish".into()), content: Some("<p>LOCKED_BODY</p>".into()), password: Some("pw".into()), author: Some(admin), ..Default::default() })
+            .save_post(PostInput {
+                title: Some("Locked".into()),
+                status: Some("publish".into()),
+                content: Some("<p>LOCKED_BODY</p>".into()),
+                password: Some("pw".into()),
+                author: Some(admin),
+                ..Default::default()
+            })
             .unwrap();
         let r = get(&app, admin, &format!("/rp-admin/editor-shell?post={locked}"));
         let body = String::from_utf8_lossy(&r.body).to_string();
@@ -1110,20 +1180,23 @@ mod lock_tests {
         assert_eq!(super::lock_holder(&app, id, admin).as_deref(), Some("eddie"));
         // The conflict: opened at one version, someone saved since; this save goes through, theirs
         // is kept as a revision, and the editor says who.
-        let opened = app.get_post(id).unwrap().modified_gmt;
+        let opened = super::opened_token(&app.get_post(id).unwrap());
         app.db.execute("UPDATE {posts} SET post_modified_gmt='2001-01-01 00:00:00', post_content='theirs' WHERE ID=?1", &crate::db::params![id]).unwrap();
         app.set_post_meta(id, "_edit_last", &ed.to_string());
-        app.set_post_meta(id, "_rp_saved_at", "2001-01-01 00:00:00");
-        let nonce = app.create_nonce(&format!("update-post_{id}"), admin, "");
-        let mut h = HashMap::new();
-        h.insert("content-type".to_string(), "application/x-www-form-urlencoded".to_string());
-        h.insert("host".to_string(), "localhost".to_string());
-        let body = format!("action=editpost&post={id}&post_type=post&post_status=publish&post_title=Shared&content=mine&rp_opened={}&_wpnonce={nonce}", crate::util::url_encode(&opened));
-        crate::app::set_current_user(admin);
-        let r = crate::admin::handle(&app, &Req::new("POST", "/rp-admin/post.php", h, body.into_bytes(), "192.0.2.63"));
-        crate::app::set_current_user(0);
-        let to = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.clone()).unwrap_or_default();
-        assert!(to.contains("conflict=1") && !to.contains(&format!("conflict={ed}")), "{} {to}", r.status);
+        app.set_post_meta(id, "_rp_saved_at", &super::opened_token(&app.get_post(id).unwrap()));
+        let save = |opened: &str, content: &str| {
+            let nonce = app.create_nonce(&format!("update-post_{id}"), admin, "");
+            let mut h = HashMap::new();
+            h.insert("content-type".to_string(), "application/x-www-form-urlencoded".to_string());
+            h.insert("host".to_string(), "localhost".to_string());
+            let body = format!("action=editpost&post={id}&post_type=post&post_status=publish&post_title=Shared&content={content}&rp_opened={}&_wpnonce={nonce}", crate::util::url_encode(opened));
+            crate::app::set_current_user(admin);
+            let r = crate::admin::handle(&app, &Req::new("POST", "/rp-admin/post.php", h, body.into_bytes(), "192.0.2.63"));
+            crate::app::set_current_user(0);
+            r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.clone()).unwrap_or_default()
+        };
+        let to = save(&opened, "mine");
+        assert!(to.contains("conflict=1") && !to.contains(&format!("conflict={ed}")), "{to}");
         assert_eq!(app.get_post(id).unwrap().content, "mine");
         assert!(app.revisions(id).iter().any(|r| r.content == "theirs"), "their version is kept");
         let path = to.split_once("/rp-admin").map(|(_, p)| format!("/rp-admin{p}")).unwrap_or(to.clone());
@@ -1134,6 +1207,36 @@ mod lock_tests {
         assert!(!again.contains("saved this post after you opened it"));
         let sub = crate::testsite::user(&app, "secretsub", "subscriber");
         assert!(!get(&app, admin, &format!("{edit}&conflict={sub}")).contains("secretsub"));
+        // Changed in the same second it was opened (same modified time): still noticed, and not
+        // named (not saved in the editor).
+        let opened = super::opened_token(&app.get_post(id).unwrap());
+        app.db.execute("UPDATE {posts} SET post_content='same second' WHERE ID=?1", &crate::db::params![id]).unwrap();
+        let to = save(&opened, "mine2");
+        assert!(to.contains("conflict=1"), "{to}");
+        let path = to.split_once("/rp-admin").map(|(_, p)| format!("/rp-admin{p}")).unwrap_or(to.clone());
+        assert!(get(&app, admin, &path).contains("was changed after you opened it"));
+        // Unchanged since opened: no notice; a form from before the fingerprint (time only) still works.
+        let p = app.get_post(id).unwrap();
+        assert!(!save(&super::opened_token(&p), "mine3").contains("conflict"));
+        let p = app.get_post(id).unwrap();
+        assert!(!save(&p.modified_gmt, "mine4").contains("conflict"));
+        // Two editors opening a post at the very same moment: exactly one gets the lock.
+        for round in 0..6 {
+            let post = app.save_post(PostInput { title: Some(format!("Race {round}")), status: Some("draft".into()), author: Some(admin), ..Default::default() }).unwrap();
+            let got: Vec<Option<String>> = std::thread::scope(|sc| {
+                let hs: Vec<_> = [admin, ed]
+                    .into_iter()
+                    .map(|u| {
+                        let app = &app;
+                        sc.spawn(move || super::touch_lock(app, post, u))
+                    })
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            assert_eq!(got.iter().filter(|g| g.is_none()).count(), 1, "round {round}: {got:?}");
+            let rows = app.db.query_i64("SELECT COUNT(*) FROM {postmeta} WHERE post_id=?1 AND meta_key='_edit_lock'", &crate::db::params![post]);
+            assert_eq!(rows, 1);
+        }
         // A lock refresh is bookkeeping: no cache flush, CDN purge or static publish.
         let before = crate::pagecache::SIGNALLED.with(|n| n.get());
         super::touch_lock(&app, id, admin);

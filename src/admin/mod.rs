@@ -1194,7 +1194,11 @@ fn database_step(app: &App, req: &Req) -> Option<Resp> {
                             String::new()
                         };
                         // Straight on to the next step once the server is back, unless there is something to read first.
-                        let auto = if moved { String::new() } else { format!("<script>(function t(){{setTimeout(()=>fetch('{next}',{{redirect:'manual'}}).then(()=>location.href='{next}').catch(t),700);}})();</script>") };
+                        let auto = if moved {
+                            String::new()
+                        } else {
+                            format!("<script>(function t(){{setTimeout(()=>fetch('{next}',{{redirect:'manual'}}).then(()=>location.href='{next}').catch(t),700);}})();</script>")
+                        };
                         let body = format!(
                             "<h1>Connected</h1><p>{} The settings are saved in <code>{}</code>; the server is restarting on the new database.</p>{moved_note}<p class=\"step\"><a class=\"button button-primary\" id=\"next\" href=\"{next}\">{}</a></p>{auto}",
                             esc_html(&format!("Connected to {}.", db_label(&url))),
@@ -1270,7 +1274,9 @@ fn check_content_dir(root: &std::path::Path, raw: &str) -> Result<Option<String>
     if given.is_empty() {
         return Ok(None);
     }
-    let bad = || Err(format!("The WordPress content folder “{raw}” wasn't found. Copy the old site's wp-content folder into the site folder ({}) and enter its name, or leave the field empty.", root.display()));
+    let bad = || {
+        Err(format!("The WordPress content folder “{raw}” wasn't found. Copy the old site's wp-content folder into the site folder ({}) and enter its name, or leave the field empty.", root.display()))
+    };
     // "//" or "C:\" trimmed to nothing or a bare drive: not a folder anyone meant.
     if raw.is_empty() || raw.ends_with(':') || raw.chars().any(|c| c.is_control()) || raw.len() > 4096 {
         return bad();

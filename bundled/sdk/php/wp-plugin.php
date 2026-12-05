@@ -127,6 +127,8 @@ function is_archive() { return (bool) rp_query( 'is.archive', false ); }
 function is_search() { return (bool) rp_query( 'is.search', false ); }
 function is_404() { return (bool) rp_query( 'is.404', false ); }
 function is_paged() { return (int) rp_query( 'paged', 1 ) > 1; }
+/** The block editor's canvas, Theme Options or a signed-in preview: not a visit (don't count it). */
+function is_preview() { return (bool) rp_query( 'is.preview', false ); }
 function get_queried_object_id() { return (int) rp_query( 'post.id', 0 ); }
 function get_the_ID() { return ! empty( $GLOBALS['post'] ) && is_object( $GLOBALS['post'] ) ? (int) $GLOBALS['post']->ID : get_queried_object_id(); }
 function get_post_type() { return rp_query( 'post.type', false ); }

@@ -19,6 +19,7 @@ description: Plugin work in any language: runtime and call costs, declarative fe
 - **Page builders:** layout = registered meta `revisions: true`; output saved as `<!-- rp:raw -->` content; per-page CSS: `rp.files.putPublic` on save (hashed, cached), never per request; header/footer: one `rp_template_parts` call; Blank canvas or own `page_templates`; colours/fonts `designTokens`; user HTML `rp.kses`.
 - **Register at load,** top level of the plugin file, never in a hook callback: post types, taxonomies, hooks, routes, pages. Built from saved settings (attribute taxonomies): `await` the read at load, then register; the core waits. Post types: `show_ui: false` hides only the admin menu; REST follows `show_in_rest` (default: `public` or `show_ui`), so shop variations or coupons take `show_ui: false, show_in_rest: true`.
 - Speed and caches: web-performance (hooks, assets), data-access (no writes on visitor pages, indexes, batches).
+- **Counting visits** (analytics, view counters): skip `context.query.is.preview` (`is_preview()`: editor canvas, Theme Options, signed-in previews).
 - Test every address and screen as administrator, editor and visitor.
 
 ## Few calls into the plugin
