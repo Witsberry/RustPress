@@ -327,6 +327,7 @@ pub fn secret_option(name: &str) -> bool {
         || name == "rp_cdn"
         || name.starts_with("rp_static_publish")
         || name == "rp_plugin_signers"
+        || name == super::TYPE_OWNERS
         || name == super::health::GUARDS_OPTION
         || name == super::sandbox::UNSANDBOXED_OPTION
 }

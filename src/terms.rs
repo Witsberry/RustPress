@@ -99,11 +99,18 @@ impl App {
         // A slug as stored first, through the slug index (slugs are lower case); then ignoring case.
         let exact =
             (field == "slug").then(|| self.term_query(&format!("{SELECT} WHERE {col}=?1 AND tt.taxonomy=?2 ORDER BY t.term_id LIMIT 1"), &params![value, taxonomy]).into_iter().next()).flatten();
+        // MySQL's `=` already ignores case: asked again only on SQLite and PostgreSQL.
+        if field == "slug" && self.db.dialect == crate::db::Dialect::Mysql {
+            return exact;
+        }
         exact.or_else(|| self.term_query(&format!("{SELECT} WHERE LOWER({col})=LOWER(?1) AND tt.taxonomy=?2 ORDER BY t.term_id LIMIT 1"), &params![value, taxonomy]).into_iter().next())
     }
 
     /// get_terms()
     pub fn get_terms(&self, taxonomy: &str, q: &TermQuery) -> (Vec<Term>, i64) {
+        if q.limit > 0 {
+            return self.get_terms_page(taxonomy, q);
+        }
         let mut terms = self.term_query(&format!("{SELECT} WHERE tt.taxonomy=?1"), &params![taxonomy]);
         if q.hide_empty {
             terms.retain(|t| t.count > 0);
@@ -133,6 +140,45 @@ impl App {
         let total = terms.len() as i64;
         let limit = if q.limit <= 0 { usize::MAX } else { q.limit as usize };
         (terms.into_iter().skip(q.offset.max(0) as usize).take(limit).collect(), total)
+    }
+
+    /// One page of terms (REST `?per_page=10`, a tag list with a number): filtered, ordered and
+    /// cut by the database, so a taxonomy with thousands of tags isn't read whole for ten.
+    fn get_terms_page(&self, taxonomy: &str, q: &TermQuery) -> (Vec<Term>, i64) {
+        let mut wh = vec!["tt.taxonomy=?".to_string()];
+        let mut args: Vec<Val> = vec![Val::Text(taxonomy.to_string())];
+        if q.hide_empty {
+            wh.push("tt.count>0".into());
+        }
+        if let Some(p) = q.parent {
+            wh.push("tt.parent=?".into());
+            args.push(Val::Int(p));
+        }
+        if let Some(s) = q.search.as_ref().filter(|s| !s.is_empty()) {
+            let pat = format!("%{}%", crate::dbtools::like_escape(&s.to_lowercase()));
+            wh.push("(LOWER(t.name) LIKE ? ESCAPE '!' OR t.slug LIKE ? ESCAPE '!')".into());
+            args.extend([Val::Text(pat.clone()), Val::Text(pat)]);
+        }
+        if !q.include.is_empty() {
+            wh.push(format!("t.term_id IN ({})", q.include.iter().take(1000).map(|i| i.to_string()).collect::<Vec<_>>().join(",")));
+        }
+        if let Some(s) = &q.slug {
+            wh.push("t.slug=?".into());
+            args.push(Val::Text(s.clone()));
+        }
+        let dir = if q.order.eq_ignore_ascii_case("desc") { "DESC" } else { "ASC" };
+        let by = match q.orderby.as_str() {
+            "count" => "tt.count",
+            "id" | "term_id" => "t.term_id",
+            "slug" => "t.slug",
+            _ => "LOWER(t.name)",
+        };
+        // Numbered placeholders, as the rest of the core writes them.
+        let mut n = 0;
+        let wh: String = wh.join(" AND ").chars().map(|c| if c == '?' { n += 1; format!("?{n}") } else { c.to_string() }).collect();
+        let total = self.db.query_i64(&format!("SELECT COUNT(*) FROM {{terms}} t JOIN {{term_taxonomy}} tt ON tt.term_id=t.term_id WHERE {wh}"), &args);
+        let sql = format!("{SELECT} WHERE {wh} ORDER BY {by} {dir}, t.term_id {dir} LIMIT {} OFFSET {}", q.limit, q.offset.max(0));
+        (self.term_query(&sql, &args), total)
     }
 
     /// Terms ordered as a tree (parents first, children indented) for admin lists.

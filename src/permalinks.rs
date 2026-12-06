@@ -58,9 +58,12 @@ pub fn tax_base(app: &App, tx: &Taxonomy) -> String {
 
 /// Types and taxonomies from plugins whose base can be set: (name, label, current base, default).
 pub fn editable(app: &App) -> Vec<(String, String, String, String)> {
-    let reg = app.registry.read();
-    let types = reg.post_types.iter().filter(|p| p.source != "core" && p.public).map(|p| (p.name.clone(), p.label.clone(), type_base(app, p), p.rewrite_slug.clone()));
-    let taxes = reg.taxonomies.iter().filter(|t| t.source != "core" && t.public && t.name != "nav_menu").map(|t| (t.name.clone(), t.label.clone(), tax_base(app, t), t.rewrite_slug.clone()));
+    let (post_types, taxonomies) = {
+        let reg = app.registry.read();
+        (reg.post_types.clone(), reg.taxonomies.clone())
+    };
+    let types = post_types.iter().filter(|p| p.source != "core" && p.public).map(|p| (p.name.clone(), p.label.clone(), type_base(app, p), p.rewrite_slug.clone()));
+    let taxes = taxonomies.iter().filter(|t| t.source != "core" && t.public && t.name != "nav_menu").map(|t| (t.name.clone(), t.label.clone(), tax_base(app, t), t.rewrite_slug.clone()));
     types.chain(taxes).collect()
 }
 

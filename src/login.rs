@@ -170,9 +170,11 @@ fn login(app: &App, req: &Req) -> Resp {
         error = "<strong>Error:</strong> This sign-in came from another site. Sign in on this page.".into();
     } else if req.is_post() {
         user_login = req.post.str("log");
-        let result = match crate::throttle::blocked("login", &req.remote, &user_login) {
-            Some(wait) => Err(crate::throttle::wait_message(wait)),
-            None => app.authenticate(&user_login, &req.post.str("pwd")),
+        let counted = app.throttle_name(&user_login);
+        let result = match crate::throttle::gate("login", &req.remote, &counted) {
+            crate::throttle::Gate::Wait(wait) => Err(crate::throttle::wait_message(wait)),
+            crate::throttle::Gate::Hold => Err(app.refuse_sign_in(&user_login, &req.post.str("pwd"))),
+            crate::throttle::Gate::Go => app.authenticate(&user_login, &req.post.str("pwd")),
         };
         // authenticate: plugins may add a second factor or a policy once the password is right.
         // They get the other form fields (a code from login_form), never the password.
@@ -190,11 +192,11 @@ fn login(app: &App, req: &Req) -> Resp {
             }
         });
         if result.is_err() {
-            crate::throttle::failed("login", &req.remote, &user_login);
+            crate::throttle::failed("login", &req.remote, &counted);
         }
         match result {
             Ok(user) => {
-                crate::throttle::succeeded("login", &req.remote, &user_login);
+                crate::throttle::succeeded("login", &req.remote, &counted);
                 let cookie = app.create_session(user.id, req.post.has("rememberme"), &req.remote, &req.user_agent());
                 hooks::do_action(app, "wp_login", &[json!(user.login), json!(user.id)]);
                 let default = if app.user_can(user.id, "edit_posts", None) { app.admin_url("") } else { app.admin_url("profile.php") };

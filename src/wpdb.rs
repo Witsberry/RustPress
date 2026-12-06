@@ -304,7 +304,7 @@ fn columns_of(db: &crate::db::Db, full: &str) -> Result<Vec<crate::db::Row>, Str
             db.try_rows("SELECT column_name, data_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=?1 ORDER BY ordinal_position", &[Val::Text(full.to_string())])
         }
         Dialect::Postgres => {
-            db.try_rows("SELECT column_name, udt_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?1 ORDER BY ordinal_position", &[Val::Text(full.to_string())])
+            db.try_rows("SELECT column_name, udt_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?1 ORDER BY ordinal_position", &[Val::Text(db.catalog_name(full))])
         }
     }
 }

@@ -361,7 +361,10 @@ pub fn page_templates(app: &App, post_type: &str) -> Vec<(String, String)> {
         out.extend(names.into_iter().map(|n| (n.clone(), n)));
     }
     let scoped = plugin_template_dirs(app);
-    for t in app.registry.read().page_templates.iter() {
+    // A copy: the registry isn't held while the loop runs (a plugin loading meanwhile
+    // waits for it, and every later request waits behind that).
+    let page_templates_snapshot4: Vec<_> = app.registry.read().page_templates.iter().cloned().collect();
+    for t in page_templates_snapshot4.iter() {
         if t.applies_to(post_type) && scoped.iter().any(|(s, d)| *s == t.source && d.join(&t.file).is_file()) {
             out.push((t.value(), t.label.clone()));
         }

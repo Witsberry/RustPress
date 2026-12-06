@@ -105,12 +105,13 @@ impl App {
             use base64::Engine;
             let decoded = base64::engine::general_purpose::STANDARD.decode(basic.trim()).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
             let (login, pass) = decoded.split_once(':').unwrap_or(("", ""));
-            if crate::throttle::blocked("api", remote, login).is_some() {
+            let counted = self.throttle_name(login);
+            if crate::throttle::blocked("api", remote, &counted).is_some() {
                 return false;
             }
             let ok = self.check_app_password(login, pass).is_some();
             if !ok {
-                crate::throttle::failed("api", remote, login);
+                crate::throttle::failed("api", remote, &counted);
             }
             return ok;
         }

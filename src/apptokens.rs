@@ -216,13 +216,17 @@ pub fn rest(app: &App, method: &str, rest_of_route: &str, params: &serde_json::M
         ("POST", []) => {
             let login = [p("username"), p("email"), p("login")].into_iter().find(|v| !v.trim().is_empty()).unwrap_or_default();
             let login = login.trim();
-            if let Some(wait) = crate::throttle::blocked("login", ip, login) {
+            let counted = app.throttle_name(login);
+            let gate = crate::throttle::gate("login", ip, &counted);
+            if let crate::throttle::Gate::Wait(wait) = gate {
                 return e(429, "too_many_attempts", &crate::throttle::wait_message(wait));
             }
             // Second factors and sign-in policies (the login form's `authenticate` filter) apply
             // here too; plugins get the other fields (a code), never the password.
             // Err(None): wrong sign-in; Err(Some(message)): a plugin refused it.
-            let result = app.authenticate(login, &p("password")).map_err(|_| None).and_then(|user| {
+            // An account over its limit gets the wrong-password answer (see throttle::Gate::Hold).
+            let checked = if gate == crate::throttle::Gate::Go { app.authenticate(login, &p("password")) } else { Err(app.refuse_sign_in(login, &p("password"))) };
+            let result = checked.map_err(|_| None).and_then(|user| {
                 if !crate::hooks::checks(app, "authenticate") {
                     return Ok(user);
                 }
@@ -237,13 +241,13 @@ pub fn rest(app: &App, method: &str, rest_of_route: &str, params: &serde_json::M
             });
             match result {
                 Ok(user) => {
-                    crate::throttle::succeeded("login", ip, login);
+                    crate::throttle::succeeded("login", ip, &counted);
                     let out = issue(app, user.id, &app.get_user(user.id).map(|u| u.pass).unwrap_or(user.pass), &p("device"), ip);
                     crate::hooks::do_action(app, "rp_app_signed_in", &[json!(user.id), json!(p("device"))]);
                     (200, out)
                 }
                 Err(refused) => {
-                    crate::throttle::failed("login", ip, login);
+                    crate::throttle::failed("login", ip, &counted);
                     match refused {
                         // Second factor needed, policy: the plugin's words, so the app can ask.
                         Some(msg) => e(401, "rest_authenticate_refused", &msg),

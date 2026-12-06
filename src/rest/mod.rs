@@ -48,11 +48,15 @@ impl RestReq {
         }
     }
     /// A list of ids from `1,2,3`, `[1,2]` or repeated `x[]=` parameters.
+    /// An id list (`include`, `exclude`, terms): at most MAX_IDS, the rest ignored. Ordering by
+    /// a list costs more than its length (one CASE branch per id), so a visitor's list of
+    /// hundreds of thousands would hold the database for minutes.
     pub fn ids(&self, k: &str) -> Option<Vec<i64>> {
+        const MAX_IDS: usize = 1000;
         match self.params.get(k)? {
-            Value::Array(a) => Some(a.iter().filter_map(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).collect()),
+            Value::Array(a) => Some(a.iter().filter_map(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).take(MAX_IDS).collect()),
             Value::Number(n) => n.as_i64().map(|i| vec![i]),
-            Value::String(s) => Some(s.split(',').filter_map(|x| x.trim().parse().ok()).collect()),
+            Value::String(s) => Some(s.split(',').filter_map(|x| x.trim().parse().ok()).take(MAX_IDS).collect()),
             _ => None,
         }
     }
@@ -269,16 +273,21 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
             // As WordPress: a password sent in the clear can be read on the way.
             return to_resp(err(401, "application_passwords_disabled", "Application passwords need https. Serve the site over https (or use it from this computer)."));
         }
-        if let Some(wait) = crate::throttle::blocked("api", &req.remote, login) {
+        let counted = app.throttle_name(login);
+        let gate = crate::throttle::gate("api", &req.remote, &counted);
+        if let crate::throttle::Gate::Wait(wait) = gate {
             return to_resp(err(429, "too_many_attempts", &crate::throttle::wait_message(wait)));
         }
-        match app.check_app_password(login, pass) {
+        // An account over its limit gets the wrong-password answer (see throttle::Gate::Hold).
+        // The same work either way (a held account answering sooner would show it is held).
+        let checked = app.check_app_password(login, pass);
+        match if gate == crate::throttle::Gate::Go { checked } else { None } {
             Some(uid) => {
-                crate::throttle::succeeded("api", &req.remote, login);
+                crate::throttle::succeeded("api", &req.remote, &counted);
                 c.user_id = uid
             }
             None => {
-                crate::throttle::failed("api", &req.remote, login);
+                crate::throttle::failed("api", &req.remote, &counted);
                 return to_resp(err(401, "incorrect_password", "The provided password is an invalid application password."));
             }
         }
@@ -323,8 +332,11 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
             params.insert(key, json!(v));
         }
     }
-    if let Some(Value::Object(body)) = req.json() {
-        params.extend(body);
+    // A JSON body adds parameters to writes; a GET or HEAD body is ignored, as in WordPress.
+    if req.method != "GET" && req.method != "HEAD" {
+        if let Some(Value::Object(body)) = req.json() {
+            params.extend(body);
+        }
     }
     params.remove("rest_route");
     let method = match req.header("x-http-method-override") {

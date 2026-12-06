@@ -124,7 +124,7 @@ def rest_route(namespace, route, methods=("GET",), csrf=True):
 
 
 def register_post_type(name, **args):
-    _state["post_types"].append(dict({"name": name, "label": name.title() + "s"}, **args))
+    _state["post_types"].append(dict({"name": name, "label": name.title() + "s", "public": True}, **args))
 
 
 def register_page_template(file, label="", post_types=()):
@@ -945,7 +945,7 @@ def _serve(port):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             # Only the core may call: it sends the token it started this service with.
-            expect = os.environ.get("WP_RS_TOKEN") or ""
+            expect = os.environ.get("WP_RS_CALL_TOKEN") or os.environ.get("WP_RS_TOKEN") or ""
             if expect:
                 import hmac
                 if not hmac.compare_digest(expect.encode(), (self.headers.get("X-WP-RS-Token") or "").encode()):

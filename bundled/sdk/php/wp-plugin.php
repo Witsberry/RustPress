@@ -49,7 +49,7 @@ $GLOBALS['__wprs'] = array(
 
 // Served over HTTP, only the core may call: it sends the token it started this service with.
 if ( PHP_SAPI === 'cli-server' ) {
-	$__wprs_expect = (string) getenv( 'WP_RS_TOKEN' );
+	$__wprs_expect = (string) ( getenv( 'WP_RS_CALL_TOKEN' ) ?: getenv( 'WP_RS_TOKEN' ) );
 	if ( '' !== $__wprs_expect && ! hash_equals( $__wprs_expect, (string) ( $_SERVER['HTTP_X_WP_RS_TOKEN'] ?? '' ) ) ) {
 		http_response_code( 403 );
 		header( 'Content-Type: application/json' );
@@ -1505,8 +1505,9 @@ function __wprs_user_has_cap( $req, $args ) {
 			continue;
 		}
 		if ( null === $user && $h['args'] >= 4 ) {
-			$user = get_userdata( $uid );
-			$user = $user ? $user : new WP_User( $uid );
+			// Built from what the core sent; the rest of the user loads only if a callback reads it
+			// (a lookup per check made admin pages many times slower).
+			$user = new __WPRS_Lazy_User( $uid, array_values( (array) ( $info['roles'] ?? array() ) ), $allcaps );
 		}
 		$r = call_user_func_array( $h['cb'], array_slice( array( $allcaps, $caps, $wpargs, $user ), 0, max( 1, $h['args'] ) ) );
 		if ( is_array( $r ) ) {
@@ -2164,6 +2165,42 @@ class WP_User {
 	}
 	public function __get( $key ) {
 		return 'data' === $key ? $this : null;
+	}
+}
+/** A WP_User with ID, roles and allcaps set; its other fields load on first read. */
+class __WPRS_Lazy_User extends WP_User {
+	private $__loaded = false;
+	public $allcaps = array();
+	public function __construct( $id, $roles, $allcaps ) {
+		$this->ID      = (int) $id;
+		$this->roles   = $roles;
+		$this->allcaps = $allcaps;
+		$this->caps    = array_fill_keys( $roles, true );
+		unset( $this->user_login, $this->user_email, $this->user_nicename, $this->user_url, $this->display_name, $this->description );
+	}
+	public function __get( $key ) {
+		if ( 'data' === $key ) {
+			return $this;
+		}
+		if ( ! $this->__loaded && in_array( $key, array( 'user_login', 'user_email', 'user_nicename', 'user_url', 'display_name', 'description' ), true ) ) {
+			$this->__loaded = true;
+			foreach ( array( 'user_login', 'user_email', 'user_nicename', 'user_url', 'display_name', 'description' ) as $k ) {
+				$this->$k = '';
+			}
+			$u = $this->ID > 0 ? get_userdata( $this->ID ) : false;
+			if ( $u ) {
+				foreach ( get_object_vars( $u ) as $k => $v ) {
+					if ( ! in_array( $k, array( 'ID', 'roles', 'allcaps', 'caps' ), true ) ) {
+						$this->$k = $v;
+					}
+				}
+			}
+			return $this->$key;
+		}
+		return null;
+	}
+	public function __isset( $key ) {
+		return null !== $this->__get( $key );
 	}
 }
 function __wprs_pluggable_wp_get_current_user() {

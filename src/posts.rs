@@ -600,6 +600,12 @@ impl App {
     }
 
     pub fn query_posts(&self, q: &PostQuery) -> (Vec<Post>, i64) {
+        if q.sticky_first && q.orderby != "post__in" {
+            let sticky = self.sticky_posts();
+            if !sticky.is_empty() && sticky.len() <= 500 {
+                return self.query_sticky_first(q, &sticky);
+            }
+        }
         let mut wh = Vec::new();
         let mut args: Vec<Val> = Vec::new();
         let mut push = |w: String, a: Vec<Val>, wh: &mut Vec<String>| {
@@ -659,14 +665,36 @@ impl App {
                 &mut wh,
             );
         }
-        if let Some(y) = q.year {
-            push("substr(p.post_date,1,4) = ?".into(), vec![Val::Text(format!("{y:04}"))], &mut wh);
-        }
-        if let Some(m) = q.month {
-            push("substr(p.post_date,6,2) = ?".into(), vec![Val::Text(format!("{m:02}"))], &mut wh);
-        }
-        if let Some(d) = q.day {
-            push("substr(p.post_date,9,2) = ?".into(), vec![Val::Text(format!("{d:02}"))], &mut wh);
+        // A year (month, day) archive is a range of post_date, so the date index is used; a month
+        // or day without a year (rare) compares the part.
+        match (q.year, q.month, q.day) {
+            (Some(y), m, d) if (1..=9998).contains(&y) => {
+                // Whole timestamps: MySQL compares a DATETIME only with one.
+                let day = |y: i32, m: u32, d: u32| chrono::NaiveDate::from_ymd_opt(y, m, d);
+                let (from, to) = match (m, d) {
+                    (None, _) => (day(y, 1, 1), day(y + 1, 1, 1)),
+                    (Some(m), None) => (day(y, m, 1), if m == 12 { day(y + 1, 1, 1) } else { day(y, m + 1, 1) }),
+                    (Some(m), Some(d)) => (day(y, m, d), day(y, m, d).and_then(|x| x.succ_opt())),
+                };
+                match (from, to) {
+                    (Some(f), Some(t)) => push("p.post_date >= ? AND p.post_date < ?".into(), vec![Val::Text(format!("{f} 00:00:00")), Val::Text(format!("{t} 00:00:00"))], &mut wh),
+                    _ => push("1=0".into(), vec![], &mut wh),
+                }
+                if let (None, Some(d)) = (m, d) {
+                    push("substr(p.post_date,9,2) = ?".into(), vec![Val::Text(format!("{d:02}"))], &mut wh);
+                }
+            }
+            (y, m, d) => {
+                if let Some(y) = y {
+                    push("substr(p.post_date,1,4) = ?".into(), vec![Val::Text(format!("{y:04}"))], &mut wh);
+                }
+                if let Some(m) = m {
+                    push("substr(p.post_date,6,2) = ?".into(), vec![Val::Text(format!("{m:02}"))], &mut wh);
+                }
+                if let Some(d) = d {
+                    push("substr(p.post_date,9,2) = ?".into(), vec![Val::Text(format!("{d:02}"))], &mut wh);
+                }
+            }
         }
         if let Some(m) = &q.mime_prefix {
             push("p.post_mime_type LIKE ?".into(), vec![Val::Text(format!("{m}%"))], &mut wh);
@@ -807,6 +835,35 @@ impl App {
 
     pub fn count_posts(&self, post_type: &str) -> Vec<(String, i64)> {
         self.db.rows("SELECT post_status, COUNT(*) FROM {posts} WHERE post_type=?1 GROUP BY post_status", &params![post_type]).iter().map(|r| (r.str(0), r.i64(1))).collect()
+    }
+
+    /// Sticky posts first: those the query finds, then a page of the others. Two queries that
+    /// each use the date index, instead of one ordering every post by "is it sticky".
+    fn query_sticky_first(&self, q: &PostQuery, sticky: &[i64]) -> (Vec<Post>, i64) {
+        let mut s = q.clone();
+        s.sticky_first = false;
+        s.include = if q.include.is_empty() { sticky.to_vec() } else { q.include.iter().filter(|i| sticky.contains(i)).copied().collect() };
+        let stuck = if s.include.is_empty() {
+            Vec::new()
+        } else {
+            (s.per_page, s.offset, s.page, s.no_total) = (-1, None, 1, true);
+            self.query_posts(&s).0
+        };
+        let mut r = q.clone();
+        r.sticky_first = false;
+        r.exclude.extend(stuck.iter().map(|p| p.id));
+        let len = stuck.len() as i64;
+        if q.per_page < 0 {
+            let (rest, total) = self.query_posts(&r);
+            return (stuck.into_iter().chain(rest).collect(), total + len);
+        }
+        let o = q.offset.unwrap_or_else(|| (q.page.clamp(1, MAX_PAGE) - 1).saturating_mul(q.per_page)).max(0);
+        let first: Vec<Post> = stuck.into_iter().skip(o.min(len) as usize).take(q.per_page.max(0) as usize).collect();
+        let wanted = q.per_page - first.len() as i64;
+        r.offset = Some((o - len).max(0));
+        r.per_page = wanted.max(1);
+        let (rest, total) = self.query_posts(&r);
+        (first.into_iter().chain(rest.into_iter().take(wanted.max(0) as usize)).collect(), total + len)
     }
 
     pub fn sticky_posts(&self) -> Vec<i64> {
@@ -1186,6 +1243,10 @@ impl App {
     }
 
     pub fn untrash_post(&self, id: i64) -> bool {
+        // Only a trashed post comes back; anything else stays as it is (as in WordPress).
+        if self.get_post(id).is_none_or(|p| p.status != "trash") {
+            return false;
+        }
         let prev = self.post_meta(id, "_wp_trash_meta_status");
         let prev = if prev.is_empty() { "draft".to_string() } else { prev };
         let _ = self.db.execute("UPDATE {posts} SET post_status=?1 WHERE ID=?2", &params![prev, id]);

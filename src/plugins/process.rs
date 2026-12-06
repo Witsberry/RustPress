@@ -845,6 +845,15 @@ pub struct HttpPlugin {
     /// Talks over the service's stdin/stdout instead of a port (hosts that refuse local TCP;
     /// Node.js services written with the SDK).
     pipe: Option<PipeLink>,
+    /// The secret this launch of a managed service checks on each call (new every launch): the
+    /// plugin's API token never goes to whatever listens on the port.
+    call_token: Mutex<String>,
+    /// Started before: a restart takes a new port, so a program that took the old one when the
+    /// service stopped doesn't get the calls.
+    launched: std::sync::atomic::AtomicBool,
+    /// One start at a time: two calls finding the service down restart it once, not twice (the
+    /// second would stop the first's new service).
+    starting: Mutex<()>,
 }
 
 /// A service reached over its pipes: tagged lines, so calls running at the same time don't mix.
@@ -1009,7 +1018,7 @@ impl HttpPlugin {
             }
             let agent =
                 if crate::config::env("RP_PLUGIN_LOCAL_URLS", "WP_RS_PLUGIN_LOCAL_URLS").is_some_and(|v| v == "1") { agent } else { crate::util::public_http_with(timeout.as_secs().max(1), 0) };
-            return Ok(HttpPlugin { url: Mutex::new(url), child: Mutex::new(None), agent, spawn: None, sandbox: Mutex::new(None), info: None, pipe: None });
+            return Ok(HttpPlugin { url: Mutex::new(url), child: Mutex::new(None), agent, spawn: None, sandbox: Mutex::new(None), info: None, pipe: None, call_token: Mutex::new(String::new()), launched: Default::default(), starting: Mutex::new(()) });
         }
         let serve = info.manifest.serve.clone().filter(|s| !s.is_empty()).ok_or("http plugins need a `url` or a `serve` command")?;
         let piped = !crate::hostcheck::local_tcp_ok();
@@ -1017,7 +1026,8 @@ impl HttpPlugin {
             return Err("This host refuses local connections between programs, so this plugin service (runtime \"http\" with a `serve` command) can't run here; Node.js services written with the RustPress SDK can. Use a JavaScript (\"js\") or WebAssembly version of the plugin; Site Health › This host shows what the host allows.".into());
         }
         let port = if piped { 0 } else { free_port()? };
-        let mut args: Vec<String> = serve.iter().map(|a| a.replace("{port}", &port.to_string()).replace("{sdk}", &sdk.display().to_string())).collect();
+        // `{port}` stays in until each launch: a restart takes a new port.
+        let mut args: Vec<String> = serve.iter().map(|a| a.replace("{sdk}", &sdk.display().to_string())).collect();
         // Cap Node's heap unless the plugin set its own.
         if args.first().is_some_and(|a| a == "node" || a.ends_with("/node") || a.ends_with("node.exe")) && !args.iter().any(|a| a.starts_with("--max-old-space-size")) {
             args.insert(1, NODE_HEAP.into());
@@ -1052,6 +1062,9 @@ impl HttpPlugin {
             sandbox: Mutex::new(None),
             info: Some((info.clone(), sdk.to_path_buf())),
             pipe,
+            call_token: Mutex::new(String::new()),
+            launched: Default::default(),
+            starting: Mutex::new(()),
         };
         plugin.launch()?;
         Ok(plugin)
@@ -1059,17 +1072,28 @@ impl HttpPlugin {
 
     fn launch(&self) -> Result<(), String> {
         let Some((args, dir, env, first_port)) = &self.spawn else { return Ok(()) };
+        let secret = crate::util::random_token(40);
+        let mut env = env.clone();
+        env.push(("WP_RS_CALL_TOKEN".into(), secret.clone()));
+        let env = &env;
         if let Some(link) = &self.pipe {
-            return self.launch_piped(link, args, dir, env);
+            let args: Vec<String> = args.iter().map(|a| a.replace("{port}", "0")).collect();
+            *self.call_token.lock() = secret;
+            return self.launch_piped(link, &args, dir, env);
         }
+        let again = self.launched.swap(true, std::sync::atomic::Ordering::Relaxed);
         // Try the chosen port, then once more on a fresh one (the first may have been taken).
         let mut last_err = String::new();
         for attempt in 0..2 {
-            let port = if attempt == 0 { *first_port } else { free_port()? };
-            let args: Vec<String> = args.iter().map(|a| a.replace(&format!(":{first_port}"), &format!(":{port}"))).collect();
+            let port = if attempt == 0 && !again { *first_port } else { free_port()? };
+            let args: Vec<String> = args.iter().map(|a| a.replace("{port}", &port.to_string())).collect();
             match self.launch_on(&args, dir, env, port) {
                 Ok(()) => {
-                    *self.url.lock() = format!("http://127.0.0.1:{port}/");
+                    // Address and secret change together (post reads both under the url lock),
+                    // so the new secret never goes to the old port.
+                    let mut url = self.url.lock();
+                    *url = format!("http://127.0.0.1:{port}/");
+                    *self.call_token.lock() = secret;
                     return Ok(());
                 }
                 Err(e) => last_err = e,
@@ -1204,11 +1228,21 @@ impl HttpPlugin {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        // Something else may have taken the port between choosing and binding it: calls (with
+        // visitors' data) must reach the plugin, not another account's program.
+        if let Some(uid) = listener_uid(port).filter(|u| *u != own_uid()) {
+            self.stop();
+            return Err(format!("port {port} is held by another account's program (uid {uid})"));
+        }
         Ok(())
     }
 
     fn post(&self, request: &str, token: &str) -> Result<String, ureq::Error> {
-        let url = self.url.lock().clone();
+        let (url, secret) = {
+            let u = self.url.lock();
+            (u.clone(), self.call_token.lock().clone())
+        };
+        let token = if secret.is_empty() { token } else { secret.as_str() };
         let mut resp = self.agent.post(&url).header("Content-Type", "application/json").header("X-WP-RS-Token", token).send(request)?;
         // At most 10 MB (more reads as an empty answer).
         Ok(resp.body_mut().read_to_string().unwrap_or_default())
@@ -1242,6 +1276,11 @@ impl HttpPlugin {
     /// Start a service that stopped again. A start that fails counts toward turning the plugin off
     /// (health.rs: 3 within 10 minutes, never for a visitor's request failing).
     fn relaunch(&self) -> Result<(), String> {
+        let _one = self.starting.lock();
+        // Another call restarted it while this one waited.
+        if self.child.lock().as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
+            return Ok(());
+        }
         // The old service's workers go first: left running, they would outlive deactivation and
         // raise the next start's process limit (it counts this user's processes) by ~256 a time.
         self.stop();
@@ -1262,6 +1301,7 @@ impl HttpPlugin {
         if self.spawn.is_none() {
             return Err("an external service can't be restarted from here".into());
         }
+        let _one = self.starting.lock();
         self.stop();
         self.launch()
     }
@@ -1366,6 +1406,31 @@ impl Drop for HttpPlugin {
     }
 }
 
+/// The account holding a listening socket on 127.0.0.1:`port` that isn't ours, from
+/// /proc/net/tcp (Linux; None elsewhere or when every listener is ours).
+fn listener_uid(port: u16) -> Option<u32> {
+    let want = format!(":{port:04X}");
+    ["/proc/net/tcp", "/proc/net/tcp6"].iter().filter_map(|f| std::fs::read_to_string(f).ok()).find_map(|t| {
+        t.lines().skip(1).find_map(|l| {
+            let c: Vec<&str> = l.split_whitespace().collect();
+            // local address, state 0A (listening), uid
+            (c.len() > 7 && c[1].ends_with(&want) && c[3] == "0A").then(|| c[7].parse::<u32>().ok()).flatten().filter(|u| *u != own_uid())
+        })
+    })
+}
+
+fn own_uid() -> u32 {
+    #[cfg(unix)]
+    {
+        // SAFETY: getuid has no preconditions and can't fail.
+        unsafe { libc::getuid() }
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
 fn free_port() -> Result<u16, String> {
     let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     Ok(l.local_addr().map_err(|e| e.to_string())?.port())
@@ -1456,6 +1521,17 @@ pub fn runtimes_report() -> String {
 
 #[cfg(all(test, unix))]
 mod tests {
+    /// A port our own program listens on passes the owner check; nothing is said of a free one.
+    #[test]
+    fn port_owner_check_passes_our_own_listener() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert_eq!(super::listener_uid(port), None);
+        if let Ok(t) = std::fs::read_to_string("/proc/net/tcp") {
+            assert!(t.contains(&format!(":{port:04X}")), "the listener isn't in /proc/net/tcp");
+        }
+    }
+
     #[test]
     fn service_calls() {
         let agent = super::service_agent(std::time::Duration::from_secs(5));
@@ -1477,6 +1553,9 @@ mod tests {
             sandbox: parking_lot::Mutex::new(None),
             info: None,
             pipe: None,
+            call_token: parking_lot::Mutex::new(String::new()),
+            launched: Default::default(),
+            starting: parking_lot::Mutex::new(()),
         };
         assert_eq!(p.post("{}", "tok").unwrap(), "{\"ok\":true}");
         // An error status is the service answering: no restart.

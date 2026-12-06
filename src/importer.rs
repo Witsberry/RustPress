@@ -459,9 +459,21 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
                         continue;
                     }
                     let user = c.get("wp:comment_user_id").parse::<i64>().ok().filter(|u| *u > 0).and(Some(0));
+                    // Filtered like the posts around them: an untrusted file can't put scripts in
+                    // comments for someone who may not post unfiltered HTML.
+                    let filter = {
+                        let plugin = crate::app::ctx().plugin.is_some();
+                        let uid = crate::app::current_user_id();
+                        (plugin && crate::plugins::current_plugin_lacks(app, "site")) || (!plugin && uid > 0 && !app.user_can(uid, "unfiltered_html", None))
+                    };
+                    let (content, author_url) = if filter {
+                        (crate::util::kses(&c.raw("wp:comment_content")), crate::util::esc_url_raw(&c.get("wp:comment_author_url")))
+                    } else {
+                        (c.raw("wp:comment_content"), c.get("wp:comment_author_url"))
+                    };
                     let cid = app.db.insert(
                         "INSERT INTO {comments} (comment_post_ID, comment_author, comment_author_email, comment_author_url, comment_author_IP, comment_date, comment_date_gmt, comment_content, comment_approved, comment_type, comment_parent, user_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11)",
-                        &crate::db::params![id, c.raw("wp:comment_author"), c.get("wp:comment_author_email"), c.get("wp:comment_author_url"), c.get("wp:comment_author_IP"), c.get("wp:comment_date"), c.get("wp:comment_date_gmt"), c.raw("wp:comment_content"), if approved.is_empty() { "1".to_string() } else { approved }, { let t = c.get("wp:comment_type"); if t.is_empty() { "comment".to_string() } else { t } }, user.unwrap_or(0)],
+                        &crate::db::params![id, c.raw("wp:comment_author"), c.get("wp:comment_author_email"), author_url, c.get("wp:comment_author_IP"), c.get("wp:comment_date"), c.get("wp:comment_date_gmt"), content, if approved.is_empty() { "1".to_string() } else { approved }, { let t = c.get("wp:comment_type"); if t.is_empty() { "comment".to_string() } else { t } }, user.unwrap_or(0)],
                     );
                     if let Ok(cid) = cid {
                         r.comments += 1;

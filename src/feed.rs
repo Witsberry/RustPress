@@ -111,13 +111,19 @@ pub fn sitemap_index(app: &App) -> Resp {
         return Resp::text(404, "Sitemaps are disabled while search engines are discouraged.");
     }
     let mut entries = Vec::new();
-    for pt in app.registry.read().post_types.iter().filter(|p| p.queryable() && p.name != "attachment") {
+    // A copy: the registry isn't held while the loop runs (a plugin loading meanwhile
+    // waits for it, and every later request waits behind that).
+    let post_types_snapshot1: Vec<_> = app.registry.read().post_types.iter().filter(|p| p.queryable() && p.name != "attachment").cloned().collect();
+    for pt in post_types_snapshot1.iter() {
         let n = app.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_type=?1 AND post_status='publish'", &params![&pt.name]);
         for page in 1..=((n + SITEMAP_PAGE - 1) / SITEMAP_PAGE) {
             entries.push(app.home_url(&format!("/sitemap-posts-{}-{page}.xml", pt.name)));
         }
     }
-    for tx in app.registry.read().taxonomies.iter().filter(|t| t.queryable()) {
+    // A copy: the registry isn't held while the loop runs (a plugin loading meanwhile
+    // waits for it, and every later request waits behind that).
+    let taxonomies_snapshot2: Vec<_> = app.registry.read().taxonomies.iter().filter(|t| t.queryable()).cloned().collect();
+    for tx in taxonomies_snapshot2.iter() {
         if app.db.query_i64("SELECT COUNT(*) FROM {term_taxonomy} WHERE taxonomy=?1 AND count>0", &params![&tx.name]) > 0 {
             entries.push(app.home_url(&format!("/sitemap-taxonomies-{}-1.xml", tx.name)));
         }

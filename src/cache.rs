@@ -460,6 +460,11 @@ impl Cache {
         self.files.is_some() || self.remote.is_some()
     }
 
+    /// A folder of files (CGI and FastCGI without a cache server).
+    pub fn file_backed(&self) -> bool {
+        self.files.is_some()
+    }
+
     pub fn is_shared(&self) -> bool {
         self.remote.is_some() || self.files.is_some()
     }

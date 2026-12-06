@@ -185,6 +185,8 @@ static JS_MODULE: parking_lot::Mutex<Option<(Engine, Module)>> = parking_lot::Mu
 
 /// The most memory one instance may use (warm instances are dropped long before this).
 const MEMORY_LIMIT: usize = 64 << 20;
+/// Elements per table: a grow by billions would take the server's memory, not trap.
+const TABLE_LIMIT: usize = 100_000;
 
 struct HostState {
     limits: wasmtime::StoreLimits,
@@ -227,7 +229,7 @@ impl WasmPlugin {
 
     /// Start an instance: its host functions and, for JavaScript, the plugin's code.
     fn start(&self, app: &App, slug: &str) -> Result<Warm, String> {
-        let limits = wasmtime::StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT).instances(4).tables(16).build();
+        let limits = wasmtime::StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT).instances(4).tables(16).table_elements(TABLE_LIMIT).build();
         let mut store = Store::new(&self.engine, HostState { limits, app: app as *const App as usize, slug: slug.to_string() });
         store.limiter(|s| &mut s.limits);
         store.set_epoch_deadline(budget());
@@ -389,7 +391,7 @@ pub fn check_js_syntax(source: &str) -> Option<(usize, String)> {
                 }
             }
         };
-        let limits = wasmtime::StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT).instances(4).tables(16).build();
+        let limits = wasmtime::StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT).instances(4).tables(16).table_elements(TABLE_LIMIT).build();
         let mut store = Store::new(&*ENGINE, HostState { limits, app: 0, slug: String::new() });
         store.limiter(|s| &mut s.limits);
         store.set_epoch_deadline(budget());

@@ -1431,6 +1431,11 @@ fn run(app: &AppRef, id: &str, user: i64, agent: &Agent, stop: &Arc<AtomicBool>)
             if over_limit() {
                 return Err(limit_msg());
             }
+            // The daily limit holds for command-line agents too.
+            let limit = ai::daily_limit(app);
+            if limit > 0 && ai::tokens_today(app) >= limit {
+                return Err(format!("Today's AI token limit ({limit}) is used up. Raise it under AI › Agents › Settings."));
+            }
             run_cli(app, id, user, agent, &p, &pick, resume, stop)?;
             let Some(next) = update_meta(app, id, false, |m| m.as_object_mut().and_then(|o| o.remove("step_up")))
                 .flatten()

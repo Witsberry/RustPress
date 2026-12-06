@@ -68,6 +68,8 @@ static ALLOCATOR_SETUP: extern "C" fn() = allocator_setup;
 mod admin;
 mod ai;
 mod app;
+#[cfg(test)]
+mod audit_regress;
 mod apptokens;
 mod archive;
 mod assets;

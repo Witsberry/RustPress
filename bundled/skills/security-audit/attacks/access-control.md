@@ -5,6 +5,7 @@ Look for
 - `permission_callback` returning true on routes that read or change private data.
 - Mass assignment: a request field written straight to user, role, status, price, author or meta.
 - Role or capability changes, user creation, password or email changes for others.
+- Private post types (orders, entries) without `capability_type`: any author edits them. `map_meta_cap` / `user_has_cap` filters that grant more than they should.
 - Hooks other plugins fire with data: treated as input, capability checked (listeners run as the visitor).
 Core defends: capabilities and roles, REST status filtering, plugin permissions (`site`, `users`, `content:*`).
 Prove: call_route GET as visitor, a low role (subscriber, customer) and admin on each route; another user's id must give 404. Read each write handler for the check order: auth, capability, ownership, then work.

@@ -696,11 +696,11 @@ impl App {
             crate::pagecache::content_changed_by(&format!("setting {name}"));
             crate::headless::option_changed(self, name);
         }
-        let exists = self.db.query_i64("SELECT COUNT(*) FROM {options} WHERE option_name=?1", &params![name]) > 0;
-        if exists {
+        // Update, else add; option_name is unique, so a request that adds it at the same moment
+        // makes this insert fail, and the value is then written over it.
+        let n = self.db.execute("UPDATE {options} SET option_value=?1 WHERE option_name=?2", &params![value, name]).unwrap_or(0);
+        if n == 0 && self.db.insert("INSERT INTO {options} (option_name, option_value, autoload) VALUES (?1, ?2, 'yes')", &params![name, value]).is_err() {
             let _ = self.db.execute("UPDATE {options} SET option_value=?1 WHERE option_name=?2", &params![value, name]);
-        } else {
-            let _ = self.db.insert("INSERT INTO {options} (option_name, option_value, autoload) VALUES (?1, ?2, 'yes')", &params![name, value]);
         }
         if let Some(m) = self.options.write().as_mut() {
             m.insert(name.to_string(), value.clone());
@@ -790,6 +790,8 @@ impl App {
         self.opt("blogname")
     }
 
+    // A copy, so no read lock is held after: never call these while holding a registry read (a
+    // second read on one thread queues behind a plugin waiting to write and never returns).
     pub fn post_type(&self, name: &str) -> Option<PostType> {
         self.registry.read().post_type(name)
     }

@@ -2,7 +2,7 @@
 //! and the password scheme of pluggable.php.
 
 use crate::app::{current_user_id, App};
-use crate::db::{params, MetaType, Row};
+use crate::db::{params, MetaType, Row, Val};
 use crate::hooks;
 use crate::util;
 use serde::Serialize;
@@ -201,32 +201,49 @@ impl App {
             "slug" | "nicename" => "user_nicename",
             _ => return None,
         };
-        self.db.row(&format!("SELECT {COLS} FROM {{users}} WHERE LOWER({col})=LOWER(?1) ORDER BY ID LIMIT 1"), &params![value]).map(|r| row(&r))
+        // As stored first, through the column's index; then ignoring case (MySQL's `=` already
+        // does, so only SQLite and PostgreSQL ask again, and only on a miss).
+        self.db
+            .row(&format!("SELECT {COLS} FROM {{users}} WHERE {col}=?1 ORDER BY ID LIMIT 1"), &params![value])
+            .or_else(|| (self.db.dialect != crate::db::Dialect::Mysql).then(|| self.db.row(&format!("SELECT {COLS} FROM {{users}} WHERE LOWER({col})=LOWER(?1) ORDER BY ID LIMIT 1"), &params![value])).flatten())
+            .map(|r| row(&r))
     }
 
+    /// A page of users by login and the total: two queries whatever the number of users, their
+    /// meta (roles) loaded together. `role` as WordPress's role__in: the role's name in the
+    /// stored capabilities (`"editor"` is in both the PHP-serialized and the JSON form).
     pub fn users(&self, role: Option<&str>, search: Option<&str>, limit: i64, offset: i64) -> (Vec<User>, i64) {
-        let mut ids: Vec<i64> = self.db.col_i64("SELECT ID FROM {users} ORDER BY user_login", &[]);
+        let mut wh: Vec<String> = Vec::new();
+        let mut args: Vec<Val> = Vec::new();
         if let Some(role) = role.filter(|r| !r.is_empty()) {
-            ids.retain(|id| self.user_roles(*id).iter().any(|r| r == role));
+            args.push(Val::Text(format!("{}capabilities", self.db.prefix)));
+            args.push(Val::Text(format!("%\"{}\"%", crate::dbtools::like_escape(role))));
+            wh.push(format!("EXISTS (SELECT 1 FROM {{usermeta}} m WHERE m.user_id=u.ID AND m.meta_key=?{} AND m.meta_value LIKE ?{} ESCAPE '!')", args.len() - 1, args.len()));
         }
-        let mut users: Vec<User> = ids.into_iter().filter_map(|id| self.get_user(id)).collect();
         if let Some(s) = search.filter(|s| !s.is_empty()) {
-            let s = s.to_lowercase();
             // Email addresses are searched only for people allowed to list users (otherwise anyone
             // could recover an author's address one character at a time).
             let by_email = self.user_can(crate::app::current_user_id(), "list_users", None);
-            users.retain(|u| {
-                u.login.to_lowercase().contains(&s) || u.nicename.to_lowercase().contains(&s) || u.display_name.to_lowercase().contains(&s) || (by_email && u.email.to_lowercase().contains(&s))
-            });
+            args.push(Val::Text(format!("%{}%", crate::dbtools::like_escape(&s.to_lowercase()))));
+            let n = args.len();
+            let mut cols = vec!["u.user_login", "u.user_nicename", "u.display_name"];
+            if by_email {
+                cols.push("u.user_email");
+            }
+            wh.push(format!("({})", cols.iter().map(|c| format!("LOWER({c}) LIKE ?{n} ESCAPE '!'")).collect::<Vec<_>>().join(" OR ")));
         }
-        let total = users.len() as i64;
-        let users = users.into_iter().skip(offset.max(0) as usize).take(if limit < 0 { usize::MAX } else { limit as usize }).collect();
+        let wh = if wh.is_empty() { String::new() } else { format!(" WHERE {}", wh.join(" AND ")) };
+        let total = self.db.query_i64(&format!("SELECT COUNT(*) FROM {{users}} u{wh}"), &args);
+        let page = if limit < 0 { String::new() } else { format!(" LIMIT {} OFFSET {}", limit, offset.max(0)) };
+        let cols = COLS.split(", ").map(|c| format!("u.{c}")).collect::<Vec<_>>().join(", ");
+        let users: Vec<User> = self.db.rows(&format!("SELECT {cols} FROM {{users}} u{wh} ORDER BY u.user_login, u.ID{page}"), &args).iter().map(row).collect();
+        self.db.prime_meta(crate::db::MetaType::User, &users.iter().map(|u| u.id).collect::<Vec<_>>());
         (users, total)
     }
 
     /// People who have published something in a public post type, the only ones listed to
     /// visitors (as in WordPress), by login: one page and the total, in two queries whatever
-    /// the number of users. `search` looks in login, slug and display name; `slug` and
+    /// the number of users. `search` looks in slug and display name; `slug` and
     /// `include` narrow the list.
     pub fn published_authors(&self, search: Option<&str>, slug: Option<&str>, include: Option<&[i64]>, limit: i64, offset: i64) -> (Vec<User>, i64) {
         let types: Vec<String> = self.registry.read().post_types.iter().filter(|t| t.public && t.name != "attachment").map(|t| t.name.clone()).collect();
@@ -238,8 +255,10 @@ impl App {
             format!("EXISTS (SELECT 1 FROM {{posts}} p WHERE p.post_author = u.ID AND p.post_status = 'publish' AND p.post_type IN ({}))", types.iter().map(|_| "?").collect::<Vec<_>>().join(","));
         if let Some(s) = search.map(str::trim).filter(|s| !s.is_empty()) {
             let like = format!("%{}%", s.to_lowercase().replace('!', "!!").replace('%', "!%").replace('_', "!_"));
-            wh.push_str(" AND (LOWER(u.user_login) LIKE ? ESCAPE '!' OR LOWER(u.user_nicename) LIKE ? ESCAPE '!' OR LOWER(u.display_name) LIKE ? ESCAPE '!')");
-            args.extend([like.clone(), like.clone(), like].map(crate::db::Val::Text));
+            // Not the sign-in name: a visitor could spell it out a letter at a time (WordPress
+            // leaves it out of search for those who can't list users).
+            wh.push_str(" AND (LOWER(u.user_nicename) LIKE ? ESCAPE '!' OR LOWER(u.display_name) LIKE ? ESCAPE '!')");
+            args.extend([like.clone(), like].map(crate::db::Val::Text));
         }
         if let Some(slug) = slug {
             wh.push_str(" AND u.user_nicename = ?");
@@ -313,7 +332,10 @@ impl App {
     /// capability_type "product"), after its `capabilities` map; "create_posts" defaults to the
     /// type's edit capability, as in WordPress.
     pub fn type_cap(&self, post_type: &str, generic: &str) -> String {
-        if let Some(c) = self.post_type(post_type).and_then(|t| t.capabilities.get(generic).cloned()).filter(|c| !c.is_empty()) {
+        // Read in place: copying the whole type on every capability check is a measurable part
+        // of an admin list.
+        let own = self.registry.read().post_types.iter().find(|t| t.name == post_type).and_then(|t| t.capabilities.get(generic).filter(|c| !c.is_empty()).cloned());
+        if let Some(c) = own {
             return c;
         }
         if generic == "create_posts" {
@@ -327,7 +349,8 @@ impl App {
     /// "assign_terms", after its `capabilities` map (manage_product_terms); unset as WordPress's
     /// defaults, manage_categories and edit_posts to assign.
     pub fn tax_cap(&self, taxonomy: &str, which: &str) -> String {
-        if let Some(c) = self.taxonomy(taxonomy).and_then(|t| t.capabilities.get(which).cloned()).filter(|c| !c.is_empty()) {
+        let own = self.registry.read().taxonomies.iter().find(|t| t.name == taxonomy).and_then(|t| t.capabilities.get(which).filter(|c| !c.is_empty()).cloned());
+        if let Some(c) = own {
             return c;
         }
         if which == "assign_terms" { "edit_posts" } else { "manage_categories" }.into()
@@ -335,7 +358,10 @@ impl App {
 
     /// Capability plurals of content types with their own capability_type ("books").
     fn custom_plurals(&self) -> Vec<String> {
-        self.registry.read().post_types.iter().map(|t| t.name.clone()).collect::<Vec<_>>().iter().map(|n| self.cap_plural(n)).filter(|p| p != "posts" && p != "pages").collect()
+        // The names first, in their own statement: cap_plural reads the registry again, and a
+        // second read while a plugin waits to write would hang.
+        let names: Vec<String> = self.registry.read().post_types.iter().map(|t| t.name.clone()).collect();
+        names.iter().map(|n| self.cap_plural(n)).filter(|p| p != "posts" && p != "pages").collect()
     }
 
     /// Whether the user may edit some content type that has its own capabilities.
@@ -353,7 +379,12 @@ impl App {
 
     /// The same, shared: worked out once per request.
     fn user_caps_shared(&self, id: i64) -> std::sync::Arc<Vec<String>> {
-        let types = { let r = self.registry.read(); r.post_types.len() + r.taxonomies.len() * 1000 };
+        // Callers never hold a registry read while checking capabilities (a second read on the
+        // same thread would wait behind a plugin waiting to write, and never return).
+        let types = {
+            let r = self.registry.read();
+            r.post_types.len() + (r.taxonomies.len() << 16)
+        };
         crate::reqcache::caps(id, types, || self.user_caps_uncached(id))
     }
 
@@ -417,7 +448,7 @@ impl App {
         for r in &required {
             have.entry(r.clone()).or_insert(json!(false));
         }
-        hooks::filter_bool(self, "user_has_cap", allowed, &[json!(user_id), json!(cap), json!(object_id), json!({"caps": required, "allcaps": have})])
+        hooks::filter_bool(self, "user_has_cap", allowed, &[json!(user_id), json!(cap), json!(object_id), json!({"caps": required, "allcaps": have, "roles": self.user_roles(user_id)})])
     }
 
     pub fn current_user_can(&self, cap: &str) -> bool {
@@ -433,9 +464,10 @@ impl App {
         if post_type == "page" {
             return "pages".into();
         }
-        match self.post_type(post_type).filter(|t| !t.capability_type.is_empty() && t.capability_type != "post") {
+        let reg = self.registry.read();
+        match reg.post_types.iter().find(|t| t.name == post_type).filter(|t| !t.capability_type.is_empty() && t.capability_type != "post") {
             Some(t) if t.capability_type == "page" => "pages".into(),
-            Some(t) if !t.capability_plural.is_empty() => t.capability_plural,
+            Some(t) if !t.capability_plural.is_empty() => t.capability_plural.clone(),
             Some(t) => format!("{}s", t.capability_type),
             None => "posts".into(),
         }
@@ -494,11 +526,18 @@ impl App {
                 }
             }
             ("edit_comment", Some(id)) => {
-                let post = self.get_comment(id).map(|c| c.post_id).unwrap_or(0);
-                let mut v = post_caps("edit", post);
-                v.push("moderate_comments".into());
-                v.retain(|c| c == "moderate_comments");
-                v
+                // The post's edit capabilities too, as in WordPress: a moderator of blog comments
+                // doesn't get the notes on a type with its own capabilities (a shop's orders).
+                // A comment whose post is gone: edit_posts, as WordPress falls back to. No such
+                // comment: nobody.
+                match self.get_comment(id).map(|c| c.post_id) {
+                    None => vec!["do_not_allow".into()],
+                    Some(post) => {
+                        let mut v = if post > 0 && self.get_post(post).is_some() { post_caps("edit", post) } else { vec!["edit_posts".into()] };
+                        v.push("moderate_comments".into());
+                        v
+                    }
+                }
             }
             ("upload_files", _) => vec!["upload_files".into()],
             // As in WordPress: the config switches win over every role.
@@ -603,6 +642,30 @@ impl App {
     }
 
     /// wp_authenticate(): login or email plus password.
+    /// The name failed sign-ins count against: the account's own login when the typed name or
+    /// email finds one, so another spelling of the same account (its email, a case or width the
+    /// database folds) shares one count instead of starting a fresh one.
+    pub fn throttle_name(&self, typed: &str) -> String {
+        let t = typed.trim();
+        if t.is_empty() {
+            return String::new();
+        }
+        let user = if t.contains('@') { self.get_user_by("email", t) } else { self.get_user_by("login", t) };
+        user.map(|u| u.login).unwrap_or_else(|| t.to_string())
+    }
+
+    /// A sign-in refused without looking at the account: the wrong-password answer, after the
+    /// same work a password check does (against a stand-in hash).
+    pub fn refuse_sign_in(&self, login: &str, password: &str) -> String {
+        static STAND_IN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| hash_password(&util::random_token(24)));
+        let _ = check_password(password, &STAND_IN);
+        hooks::do_action(self, "wp_login_failed", &[json!(login.trim())]);
+        format!(
+            "<strong>Error:</strong> The username, email address or password is incorrect. <a href=\"{}\">Lost your password?</a>",
+            util::esc_attr(&self.site_url("/rp-login?action=lostpassword"))
+        )
+    }
+
     pub fn authenticate(&self, login: &str, password: &str) -> Result<User, String> {
         let login = login.trim();
         if login.is_empty() || password.is_empty() {
@@ -619,10 +682,7 @@ impl App {
             )
         };
         let Some(user) = user else {
-            static STAND_IN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| hash_password(&util::random_token(24)));
-            let _ = check_password(password, &STAND_IN);
-            hooks::do_action(self, "wp_login_failed", &[json!(login)]);
-            return Err(wrong());
+            return Err(self.refuse_sign_in(login, password));
         };
         if !check_password(password, &user.pass) {
             hooks::do_action(self, "wp_login_failed", &[json!(login)]);
@@ -741,6 +801,21 @@ mod tests {
         let (status, _, headers) = crate::rest::internal_request(&app, "GET", "/wp/v2/zz_coupon?status=draft&search=secretcustomer", json!(null));
         assert!(status >= 400 || headers.contains(&("X-WP-Total".into(), "0".into())), "{status} {headers:?}");
         crate::app::set_current_user(0);
+    }
+
+    #[test]
+    fn user_lists_page_and_filter_in_the_database() {
+        let app = crate::testsite::site("users-list");
+        for (login, role) in [("zz_ann", "editor"), ("zz_bob", "author"), ("zz_cat", "editor"), ("zz_dan", "subscriber")] {
+            crate::testsite::user(&app, login, role);
+        }
+        let logins = |r: (Vec<User>, i64)| (r.0.into_iter().map(|u| u.login).filter(|l| l.starts_with("zz_")).collect::<Vec<_>>(), r.1);
+        assert_eq!(logins(app.users(Some("editor"), None, -1, 0)), (vec!["zz_ann".to_string(), "zz_cat".to_string()], 2));
+        assert_eq!(logins(app.users(None, Some("ZZ_"), 2, 1)), (vec!["zz_bob".to_string(), "zz_cat".to_string()], 4), "search ignores case; a page and the total");
+        assert_eq!(app.users(Some("edit"), None, -1, 0).1, 0, "a role is matched whole");
+        assert_eq!(app.users(None, Some("100%_"), -1, 0).1, 0, "LIKE characters are literal");
+        // Found by login as stored and ignoring case.
+        assert!(app.get_user_by("login", "zz_ann").is_some() && app.get_user_by("login", "ZZ_Ann").is_some());
     }
 
     #[test]

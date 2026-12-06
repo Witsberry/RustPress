@@ -171,6 +171,10 @@ pub fn comments(s: &Screen) -> Resp {
         let action = s.req.param("bulk_action");
         let ids = s.req.post.all_i64("selected_comments");
         for id in &ids {
+            // Moderators change only comments on posts they may edit, as WordPress does.
+            if !s.can_for("edit_comment", *id) {
+                continue;
+            }
             match action.as_str() {
                 "remove" => {
                     app.delete_comment(*id, true);
@@ -210,6 +214,10 @@ pub fn comments(s: &Screen) -> Resp {
     let mod_nonce = s.nonce("moderate-comments");
     let mut rows = String::new();
     for c in &list {
+        // Comments on posts this user can't edit (someone else's private post) stay hidden.
+        if !s.can_for("edit_comment", c.id) {
+            continue;
+        }
         let p = app.get_post(c.post_id);
         // Plain links still work without JavaScript; Alpine turns them into in-place actions.
         let link = |action: &str, label: &str, class: &str, show: &str| {
@@ -269,6 +277,9 @@ pub fn comment_action(s: &Screen) -> Resp {
     let id = s.req.param("c").parse::<i64>().unwrap_or(0);
     let action = s.req.param("action");
     let Some(c) = app.get_comment(id) else { return crate::login::die(app, "Invalid comment ID.", "<p>Invalid comment ID.</p>", 404) };
+    if !s.can_for("edit_comment", id) {
+        return die_forbidden(app);
+    }
     if action == "editcomment" {
         let body = format!(
             r#"<div class="wrap"><h1>Edit Comment</h1><hr class="wp-header-end"><form method="post" action="{}">{}<input type="hidden" name="action" value="editedcomment"><input type="hidden" name="c" value="{}">
@@ -352,6 +363,9 @@ pub fn terms(s: &Screen) -> Resp {
         if !s.check("add-tag") {
             return expired(app);
         }
+        if !s.can(&app.tax_cap(&tax.name, "edit_terms")) {
+            return die_forbidden(app);
+        }
         let f = &s.req.post;
         match app.insert_term(&f.str("tag-name"), &tax.name, &f.str("slug"), &f.str("description"), f.i64("parent").max(0)) {
             Ok(_) => msg = notice("success", &format!("{} added.", esc_html(&tax.singular))),
@@ -363,6 +377,9 @@ pub fn terms(s: &Screen) -> Resp {
         if !s.check(&format!("remove-tag_{id}")) {
             return expired(app);
         }
+        if !s.can(&app.tax_cap(&tax.name, "delete_terms")) {
+            return die_forbidden(app);
+        }
         msg = match app.delete_term(id, &tax.name) {
             Ok(()) => notice("success", &format!("{} removed.", esc_html(&tax.singular))),
             Err(e) => notice("error", &esc_html(&e)),
@@ -373,13 +390,14 @@ pub fn terms(s: &Screen) -> Resp {
     }
     let default_cat = app.opt_i64("default_category", 1);
     let search = s.req.get.str("s").to_lowercase();
+    let can_delete = s.can(&app.tax_cap(&tax.name, "delete_terms"));
     let mut rows = String::new();
     for (depth, t) in app.terms_tree(&tax.name) {
         if !search.is_empty() && !t.name.to_lowercase().contains(&search) {
             continue;
         }
         let mut acts = vec![format!("<span class=\"edit\"><a href=\"{}\">Edit</a></span>", esc_attr(&s.url(&format!("term.php?taxonomy={}&tag_ID={}", tax.name, t.term_id))))];
-        if !(tax.name == "category" && t.term_id == default_cat) {
+        if can_delete && !(tax.name == "category" && t.term_id == default_cat) {
             acts.push(format!(
                 "<span class=\"delete\"><a href=\"{}\" onclick=\"return confirm('Remove this term?')\">Remove</a></span>",
                 esc_attr(&s.action_url(&format!("edit-tags.php?taxonomy={}&action=remove&tag_ID={}", tax.name, t.term_id), &format!("remove-tag_{}", t.term_id)))
@@ -1087,7 +1105,10 @@ pub fn plugins(s: &Screen) -> Resp {
             let mut acts = Vec::new();
             if active {
                 acts.push(format!("<span class=\"deactivate\" x-show=\"active\"><a href=\"{}\" @click.prevent=\"toggle()\">Deactivate</a></span><span class=\"activate\" x-show=\"!active\" x-cloak><a href=\"{}\" @click.prevent=\"toggle()\">Activate</a></span>", esc_attr(&s.action_url(&format!("plugins.php?action=deactivate&plugin={}", p.slug), &format!("deactivate-plugin_{}", p.slug))), esc_attr(&s.action_url(&format!("plugins.php?action=activate&plugin={}", p.slug), &format!("activate-plugin_{}", p.slug)))));
-                for pg in app.registry.read().admin_pages.iter().filter(|x| x.source == p.slug) {
+                // A copy: the registry isn't held while the loop runs (a plugin loading meanwhile
+                // waits for it, and every later request waits behind that).
+                let admin_pages_snapshot10: Vec<_> = app.registry.read().admin_pages.iter().filter(|x| x.source == p.slug).cloned().collect();
+                for pg in admin_pages_snapshot10.iter() {
                     acts.push(format!("<a href=\"{}\">{}</a>", esc_attr(&s.url(&format!("admin.php?page={}", pg.slug))), esc_html(&pg.menu_title)));
                 }
             } else {

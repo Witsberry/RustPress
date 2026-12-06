@@ -15,7 +15,10 @@ pub fn index(app: &App) -> Value {
         let ns = route.trim_start_matches('/').split('/').take(2).collect::<Vec<_>>().join("/");
         routes.insert(route, json!({"namespace": ns, "methods": methods}));
     }
-    for pr in app.registry.read().routes.iter() {
+    // A copy: the registry isn't held while the loop runs (a plugin loading meanwhile
+    // waits for it, and every later request waits behind that).
+    let routes_snapshot6: Vec<_> = app.registry.read().routes.iter().cloned().collect();
+    for pr in routes_snapshot6.iter() {
         if !namespaces.contains(&pr.namespace) {
             namespaces.push(pr.namespace.clone());
         }
@@ -39,11 +42,17 @@ pub fn index(app: &App) -> Value {
 
 fn core_routes(app: &App) -> Vec<(String, Vec<&'static str>)> {
     let mut v = Vec::new();
-    for p in app.registry.read().post_types.iter().filter(|p| p.in_rest()) {
+    // A copy: the registry isn't held while the loop runs (a plugin loading meanwhile
+    // waits for it, and every later request waits behind that).
+    let post_types_snapshot7: Vec<_> = app.registry.read().post_types.iter().filter(|p| p.in_rest()).cloned().collect();
+    for p in post_types_snapshot7.iter() {
         v.push((format!("/wp/v2/{}", p.rest_base), vec!["GET", "POST"]));
         v.push((format!("/wp/v2/{}/(?P<id>[\\d]+)", p.rest_base), vec!["GET", "POST", "PUT", "PATCH", "DELETE"]));
     }
-    for t in app.registry.read().taxonomies.iter().filter(|t| t.in_rest()) {
+    // A copy: the registry isn't held while the loop runs (a plugin loading meanwhile
+    // waits for it, and every later request waits behind that).
+    let taxonomies_snapshot8: Vec<_> = app.registry.read().taxonomies.iter().filter(|t| t.in_rest()).cloned().collect();
+    for t in taxonomies_snapshot8.iter() {
         v.push((format!("/wp/v2/{}", t.rest_base), vec!["GET", "POST"]));
         v.push((format!("/wp/v2/{}/(?P<id>[\\d]+)", t.rest_base), vec!["GET", "POST", "PUT", "PATCH", "DELETE"]));
     }
@@ -114,7 +123,10 @@ pub fn site_route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
                 .filter(|(s, _)| *s != "trash")
                 .map(|(s, n)| (s.to_string(), json!({"name": n, "slug": s, "public": *s == "publish", "queryable": *s == "publish"})))
                 .collect();
-            for st in app.registry.read().post_statuses.iter() {
+            // A copy: the registry isn't held while the loop runs (a plugin loading meanwhile
+            // waits for it, and every later request waits behind that).
+            let post_statuses_snapshot9: Vec<_> = app.registry.read().post_statuses.iter().cloned().collect();
+            for st in post_statuses_snapshot9.iter() {
                 all.insert(
                     st.name.clone(),
                     json!({"name": crate::posts::status_label(app, &st.name), "slug": st.name, "public": false, "queryable": false, "show_in_list": st.show_in_admin_all_list}),

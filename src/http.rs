@@ -3,12 +3,16 @@
 
 use std::collections::HashMap;
 
+pub const MAX_FIELDS: usize = 10_000;
+
 #[derive(Debug, Clone, Default)]
 pub struct Params(pub Vec<(String, String)>);
 
 impl Params {
+    /// At most MAX_FIELDS pairs (PHP's max_input_vars is 1000): a body of "&&&…" was millions of
+    /// empty fields, each looked up linearly.
     pub fn parse(qs: &str) -> Params {
-        Params(form_urlencoded::parse(qs.as_bytes()).map(|(k, v)| (k.to_string(), v.to_string())).collect())
+        Params(form_urlencoded::parse(qs.as_bytes()).filter(|(k, _)| !k.is_empty()).take(MAX_FIELDS).map(|(k, v)| (k.to_string(), v.to_string())).collect())
     }
     pub fn get(&self, k: &str) -> Option<&str> {
         self.0.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str())

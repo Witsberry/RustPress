@@ -1017,6 +1017,11 @@ impl PluginManager {
         // Removed: its publisher key is no longer pinned, its notices go.
         signing::unpin(app, slug);
         health::clear(app, slug);
+        // Its content type and taxonomy names are free again.
+        if let Some(mut owners) = app.option(TYPE_OWNERS).and_then(|v| serde_json::from_str::<serde_json::Map<String, Value>>(&v).ok()) {
+            owners.retain(|_, o| o.as_str() != Some(slug));
+            app.update_option(TYPE_OWNERS, &Value::Object(owners).to_string());
+        }
         Ok(())
     }
 
@@ -1324,7 +1329,14 @@ fn register(app: &App, slug: &str, d: Describe) {
         }
     }
     // Before the registry lock: finding the plugin may read the registry.
-    let perms = app.plugins.find(app, slug).map(|p| p.manifest.permissions).unwrap_or(Some(vec![]));
+    let me = app.plugins.find(app, slug);
+    let perms = me.as_ref().map(|p| p.manifest.permissions.clone()).unwrap_or(Some(vec![]));
+    // A drop-in replacement (takes_over) inherits the names of the plugin it replaces; an owner
+    // whose folder is gone (deleted by hand) no longer holds its names.
+    let takes_over = me.map(|p| p.manifest.takes_over).unwrap_or_default();
+    let dir = app.plugins.plugins_dir.clone();
+    let gone = move |owner: &str| !dir.join(owner).exists() && !dir.join(format!("{owner}.php")).exists();
+    let ctx = NameCtx { slug, takes_over: &takes_over, gone: &gone };
     for ((hook, priority), (args, kind)) in seen {
         if !permissions::hook_allowed(&perms, slug, &hook, &[]) {
             ignore(app, slug, format!("not called on “{hook}”: {}", permissions::hook_refusal(&perms, slug, &hook)));
@@ -1332,6 +1344,10 @@ fn register(app: &App, slug: &str, d: Describe) {
         }
         app.hooks.add(&hook, priority, args, Callback::Plugin(slug.into()), slug, &format!("{slug}: {kind}"));
     }
+    // Who owns each content type and taxonomy name: the first plugin to claim it keeps it until
+    // it is deleted, even when it is off or loads later (its content stays its own).
+    let mut owners: serde_json::Map<String, Value> = app.option(TYPE_OWNERS).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let owners_before = owners.clone();
     let mut reg = app.registry.write();
     for s in d.shortcodes {
         reg.shortcodes.insert(s, Callback::Plugin(slug.into()));
@@ -1355,17 +1371,31 @@ fn register(app: &App, slug: &str, d: Describe) {
     const WP_TYPES: [&str; 12] = ["post", "page", "attachment", "revision", "nav_menu_item", "custom_css", "customize_changeset", "oembed_cache", "user_request", "wp_block", "wp_template", "wp_navigation"];
     const WP_TAXONOMIES: [&str; 6] = ["category", "post_tag", "nav_menu", "link_category", "post_format", "wp_theme"];
     for mut pt in d.post_types {
-        if WP_TYPES.contains(&pt.name.as_str()) || reg.post_types.iter().any(|p| p.name == pt.name && p.source != slug) {
-            ignore(app, slug, format!("content type “{}” ignored: the name belongs to WordPress or another plugin", pt.name));
-            continue;
+        match content_name_refused(&reg, &mut owners, &ctx, "type", &pt.name, &pt.rest_base, 20, &WP_TYPES) {
+            Err(why) => {
+                ignore(app, slug, format!("content type “{}” ignored: {why}", pt.name));
+                continue;
+            }
+            Ok(Some(why)) if pt.in_rest() => {
+                ignore(app, slug, format!("content type “{}” left out of the REST API: {why}", pt.name));
+                pt.show_in_rest = Some(false);
+            }
+            Ok(_) => {}
         }
         pt.source = slug.into();
         reg.register_post_type(pt);
     }
     for mut tx in d.taxonomies {
-        if WP_TAXONOMIES.contains(&tx.name.as_str()) || reg.taxonomies.iter().any(|t| t.name == tx.name && t.source != slug) {
-            ignore(app, slug, format!("taxonomy “{}” ignored: the name belongs to WordPress or another plugin", tx.name));
-            continue;
+        match content_name_refused(&reg, &mut owners, &ctx, "taxonomy", &tx.name, &tx.rest_base, 32, &WP_TAXONOMIES) {
+            Err(why) => {
+                ignore(app, slug, format!("taxonomy “{}” ignored: {why}", tx.name));
+                continue;
+            }
+            Ok(Some(why)) if tx.in_rest() => {
+                ignore(app, slug, format!("taxonomy “{}” left out of the REST API: {why}", tx.name));
+                tx.show_in_rest = Some(false);
+            }
+            Ok(_) => {}
         }
         tx.source = slug.into();
         reg.register_taxonomy(tx);
@@ -1597,6 +1627,76 @@ fn register(app: &App, slug: &str, d: Describe) {
         let pattern = Regex::new(&format!("^(?:{})$", route_regex(&route))).ok();
         reg.routes.push(PluginRoute { namespace: ns, route, methods: if r.methods.is_empty() { vec!["GET".into()] } else { r.methods }, source: slug.into(), pattern, csrf: r.csrf });
     }
+    drop(reg);
+    if owners != owners_before {
+        app.update_option(TYPE_OWNERS, &Value::Object(owners).to_string());
+    }
+}
+
+/// The option keeping which plugin owns each content type and taxonomy name.
+pub(crate) const TYPE_OWNERS: &str = "rp_plugin_content_owners";
+
+/// REST bases the core answers under /wp/v2 (besides those of core types and taxonomies).
+const CORE_REST_BASES: [&str; 22] = [
+    "posts", "pages", "media", "categories", "tags", "comments", "users", "types", "taxonomies", "statuses", "settings", "search", "plugins", "themes", "menus", "menu-items",
+    "menu-locations", "blocks", "block-types", "templates", "template-parts", "sidebars",
+];
+
+/// Why a plugin may not register a content type or taxonomy by this name, if it may not. Names
+/// are WordPress keys (lowercase a-z, 0-9, _ and -, as sanitize_key leaves them), so a name can't
+/// be a look-alike of a core or another plugin's name that the database compares as equal
+/// ("Category" on MySQL). A name belongs to the first plugin that claims it (recorded in
+/// `owners`), and its REST base can't stand in for a core route or another type's.
+/// Err: the name is refused. Ok(Some(why)): the name is fine but its REST base isn't, so it
+/// stays out of the REST API.
+fn content_name_refused(reg: &crate::app::Registry, owners: &mut serde_json::Map<String, Value>, ctx: &NameCtx, kind: &str, name: &str, rest_base: &str, max: usize, core: &[&str]) -> Result<Option<String>, String> {
+    let slug = ctx.slug;
+    // Letters of either case: a plugin that registered "Book" keeps its posts (stored as "Book").
+    // Every comparison ignores case, as MySQL's collation does.
+    if name.is_empty() || name.len() > max || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return Err(format!("names are 1-{max} characters: letters, digits, _ and -"));
+    }
+    if core.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+        return Err("the name belongs to WordPress".into());
+    }
+    let key = format!("{kind}:{}", name.to_ascii_lowercase());
+    let in_registry = |owner: &str| reg.post_types.iter().any(|p| p.source == owner) || reg.taxonomies.iter().any(|t| t.source == owner);
+    // A drop-in (takes_over) uses its original's names without taking them: switched back, the
+    // original still owns them.
+    let mut claim = true;
+    if let Some(owner) = owners.get(&key).and_then(|o| o.as_str()).filter(|o| *o != slug) {
+        if ctx.takes_over.iter().any(|t| t == owner) {
+            claim = false;
+        } else if !((ctx.gone)(owner) && !in_registry(owner)) {
+            return Err(format!("the name belongs to the plugin “{owner}”"));
+        }
+    }
+    let taken = |source: &str| source != slug && !ctx.takes_over.iter().any(|t| t == source);
+    let taken = if kind == "type" {
+        reg.post_types.iter().any(|p| p.name.eq_ignore_ascii_case(name) && taken(&p.source))
+    } else {
+        reg.taxonomies.iter().any(|t| t.name.eq_ignore_ascii_case(name) && taken(&t.source))
+    };
+    if taken {
+        return Err("the name belongs to WordPress or another plugin".into());
+    }
+    if claim {
+        owners.insert(key, Value::String(slug.into()));
+    }
+    let base = if rest_base.is_empty() { name } else { rest_base };
+    let base_used = reg.post_types.iter().filter(|p| !p.name.eq_ignore_ascii_case(name) || kind != "type").any(|p| p.in_rest() && p.rest_base.eq_ignore_ascii_case(base))
+        || reg.taxonomies.iter().filter(|t| !t.name.eq_ignore_ascii_case(name) || kind != "taxonomy").any(|t| t.in_rest() && t.rest_base.eq_ignore_ascii_case(base));
+    if CORE_REST_BASES.iter().any(|b| b.eq_ignore_ascii_case(base)) || base_used || base.contains('/') {
+        return Ok(Some(format!("its REST base “{base}” is the core's or another type's")));
+    }
+    Ok(None)
+}
+
+/// Who is registering names, for content_name_refused.
+struct NameCtx<'a> {
+    slug: &'a str,
+    takes_over: &'a [String],
+    gone: &'a dyn Fn(&str) -> bool,
 }
 
 /// `/items/(?P<id>\d+)` keeps working as written; `{id}` and `:id` become named groups.

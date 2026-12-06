@@ -647,10 +647,13 @@ module.exports = function createPlugin() {
         http
           .createServer((req, res) => {
             // Only the core may call: it sends the token it started this service with.
-            const expect = process.env.WP_RS_TOKEN || '';
-            const got = String(req.headers['x-wp-rs-token'] || '');
+            const expect = process.env.WP_RS_CALL_TOKEN || process.env.WP_RS_TOKEN || '';
+            // Bytes, not characters: a header with non-ASCII bytes but the right number of
+            // characters would make timingSafeEqual throw and stop the service.
+            const got = Buffer.from(String(req.headers['x-wp-rs-token'] || ''));
+            const want = Buffer.from(expect);
             const crypto = require('crypto');
-            if (expect && (got.length !== expect.length || !crypto.timingSafeEqual(Buffer.from(got), Buffer.from(expect)))) {
+            if (expect && (got.length !== want.length || !crypto.timingSafeEqual(got, want))) {
               res.writeHead(403, { 'Content-Type': 'application/json' });
               res.end('{"error":"forbidden"}');
               req.resume();

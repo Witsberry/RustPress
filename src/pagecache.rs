@@ -467,6 +467,16 @@ fn key(app: &App, req: &Req) -> String {
     v.as_str().map(|s| s.chars().take(500).collect()).unwrap_or(k)
 }
 
+/// No query, or only the core's own query arguments (`?p=12`, `?cat=3&paged=2`), once each.
+fn plain_query(req: &Req) -> bool {
+    let mut seen = Vec::new();
+    req.get.0.iter().all(|(k, _)| {
+        let first = !seen.contains(k);
+        seen.push(k.clone());
+        first && (crate::rewrite::CORE_VARS.contains(&k.as_str()) || k == "page" || k == "cpage")
+    })
+}
+
 /// A page as bytes for the cache server: status, when it was rendered (Unix time), headers
 /// (JSON), body. Only the page as rendered travels; each server compresses its own copies once.
 fn encode(status: u16, at: i64, headers: &[(String, String)], body: &[u8]) -> Vec<u8> {
@@ -679,7 +689,9 @@ fn fill(app: &App, req: &Req, k: &str, ttl: u64, generation: u64, render: impl F
         return (private(resp).header("X-Cache", "MISS"), None);
     }
     let headers: Vec<(String, String)> = resp.headers.into_iter().filter(|(h, _)| !["server-timing", "content-length"].iter().any(|n| h.eq_ignore_ascii_case(n))).collect();
-    if shared {
+    // On disk (CGI), a page is written only for an address the core reads all of: otherwise every
+    // made-up query (?x=1, ?x=2…) was a new file of up to 2 MB until the daily sweep.
+    if shared && (!crate::cache::get().file_backed() || plain_query(req)) {
         crate::cache::get().set(&remote_key(generation, k), &encode(resp.status, chrono::Utc::now().timestamp(), &headers, &resp.body), ttl);
     }
     let e = Arc::new(Entry::new(resp.status, headers, resp.body, generation, Instant::now()));
@@ -1070,6 +1082,18 @@ mod search_tests {
         assert!(!super::eligible(&app, &mk("/category/a/?s=x&paged=2")));
         assert!(super::eligible(&app, &mk("/?cat=3")));
         assert!(super::eligible(&app, &mk("/?s=")), "an empty search is the front page");
+    }
+
+    /// On disk (CGI), only addresses made of the core's query arguments are written.
+    #[test]
+    fn disk_keeps_only_core_queries() {
+        let mk = |path: &str| crate::http::Req::new("GET", path, Default::default(), Vec::new(), "127.0.0.1");
+        for ok in ["/", "/about/", "/?p=12", "/?cat=3&paged=2", "/?page_id=4&cpage=2"] {
+            assert!(super::plain_query(&mk(ok)), "{ok}");
+        }
+        for no in ["/?x=1", "/?utm_source=a", "/?p=1&p=2", "/about/?fbclid=zz"] {
+            assert!(!super::plain_query(&mk(no)), "{no}");
+        }
     }
 }
 

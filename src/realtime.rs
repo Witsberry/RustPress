@@ -36,6 +36,10 @@ const ACTIVITY_TIMEOUT: u64 = 120;
 /// Channels across the whole server, and subscribe requests a connection may make per minute.
 const MAX_CHANNELS_TOTAL: usize = 50_000;
 const MAX_SUBSCRIBES_PER_MIN: u32 = 120;
+/// Connections across the whole server, and channel subscriptions from one address (all its
+/// connections together): one address can't take the whole server's channels.
+const MAX_CONNECTIONS: usize = 20_000;
+const MAX_SUBS_PER_IP: usize = 2_000;
 
 /// A message on a channel, already encoded as the Pusher JSON frame. `except` is a socket that
 /// sent it (client events don't echo back).
@@ -51,6 +55,47 @@ struct Hub {
     /// presence channel → socket id → (user_id, user_info)
     presence: HashMap<String, HashMap<String, (String, Value)>>,
     per_ip: HashMap<IpAddr, usize>,
+    /// Subscriptions held by each address's connections.
+    subs_per_ip: HashMap<IpAddr, usize>,
+    connections: usize,
+}
+
+/// An IPv6 address as its /64 (the block one visitor usually holds); IPv4 as it is.
+fn address_group(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let s = v6.segments();
+                IpAddr::V6(std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+            }
+        },
+        v4 => v4,
+    }
+}
+
+/// Count one subscription for this address (false: over its budget), or give `n` back.
+fn take_sub(ip: IpAddr) -> bool {
+    let mut h = HUB.lock().unwrap();
+    let n = h.subs_per_ip.entry(ip).or_insert(0);
+    if *n >= MAX_SUBS_PER_IP {
+        return false;
+    }
+    *n += 1;
+    true
+}
+
+fn give_subs(ip: IpAddr, count: usize) {
+    if count == 0 {
+        return;
+    }
+    let mut h = HUB.lock().unwrap();
+    if let Some(n) = h.subs_per_ip.get_mut(&ip) {
+        *n = n.saturating_sub(count);
+        if *n == 0 {
+            h.subs_per_ip.remove(&ip);
+        }
+    }
 }
 
 static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(Default::default);
@@ -337,13 +382,18 @@ pub async fn upgrade(app: AppRef, key: String, origin: String, ip: IpAddr, ws: W
         .await
         .unwrap_or(Err(4000))
     };
+    let ip = address_group(ip);
     {
         let mut h = HUB.lock().unwrap();
+        if h.connections >= MAX_CONNECTIONS {
+            return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "The realtime server is full").into_response();
+        }
         let n = h.per_ip.entry(ip).or_insert(0);
         if *n >= MAX_PER_IP {
             return (axum::http::StatusCode::TOO_MANY_REQUESTS, "Too many connections").into_response();
         }
         *n += 1;
+        h.connections += 1;
     }
     // Freed when the connection ends, and also when the upgrade never happens (the client went
     // away first): the closure holding it is then simply dropped.
@@ -351,7 +401,7 @@ pub async fn upgrade(app: AppRef, key: String, origin: String, ip: IpAddr, ws: W
     ws.max_message_size(MAX_MESSAGE * 2).on_upgrade(move |socket| async move {
         let _slot = slot;
         match check {
-            Ok(a) => run(app, a, socket).await,
+            Ok(a) => run(app, a, socket, ip).await,
             Err(code) => {
                 let mut socket = socket;
                 let msg = if code == 4001 {
@@ -373,6 +423,7 @@ struct IpSlot(IpAddr);
 impl Drop for IpSlot {
     fn drop(&mut self) {
         let mut h = HUB.lock().unwrap();
+        h.connections = h.connections.saturating_sub(1);
         if let Some(n) = h.per_ip.get_mut(&self.0) {
             *n = n.saturating_sub(1);
             if *n == 0 {
@@ -387,7 +438,7 @@ fn origin_of(url: &str) -> String {
     format!("{scheme}://{}", rest.split('/').next().unwrap_or(""))
 }
 
-async fn run(app: AppRef, a: RtApp, mut socket: WebSocket) {
+async fn run(app: AppRef, a: RtApp, mut socket: WebSocket, ip: IpAddr) {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let socket_id: Arc<str> = format!("{}.{}", 1_000_000 + (std::process::id() as u64 % 1_000_000), n).into();
     let _ = socket.send(Message::Text(frame("pusher:connection_established", None, &json!({"socket_id": &*socket_id, "activity_timeout": ACTIVITY_TIMEOUT})).into())).await;
@@ -431,12 +482,12 @@ async fn run(app: AppRef, a: RtApp, mut socket: WebSocket) {
                                     let _ = socket.send(Message::Text(frame("pusher:error", None, &json!({"code": 4301, "message": "Too many subscriptions; slow down"})).into())).await;
                                     break;
                                 }
-                                let reply = subscribe(&app, &a, &socket_id, &channel, &data, &mut subs, &mut presence_in, &out_tx).await;
+                                let reply = subscribe(&app, &a, &socket_id, &channel, &data, &mut subs, &mut presence_in, &out_tx, ip).await;
                                 let _ = socket.send(Message::Text(reply.into())).await;
                             }
                             "pusher:unsubscribe" => {
                                 let channel = data["channel"].as_str().unwrap_or("").to_string();
-                                if let Some(h) = subs.remove(&channel) { h.abort(); let _ = h.await; }
+                                if let Some(h) = subs.remove(&channel) { h.abort(); let _ = h.await; give_subs(ip, 1); }
                                 leave_presence(&a, &channel, &socket_id, &mut presence_in);
                                 prune_one(&key_of(&a.key, &channel));
                             }
@@ -464,6 +515,7 @@ async fn run(app: AppRef, a: RtApp, mut socket: WebSocket) {
             }
         }
     }
+    give_subs(ip, subs.len());
     for (_, h) in subs {
         h.abort();
         let _ = h.await;
@@ -484,6 +536,7 @@ async fn subscribe(
     subs: &mut HashMap<String, tokio::task::JoinHandle<()>>,
     presence_in: &mut Vec<String>,
     out: &mpsc::Sender<Arc<str>>,
+    ip: IpAddr,
 ) -> String {
     let err = |code: u16, msg: &str| frame("pusher:subscription_error", Some(channel), &json!({"type": "AuthError", "error": msg, "status": code}));
     if !valid_channel(channel) {
@@ -497,6 +550,11 @@ async fn subscribe(
     }
     let private = channel.starts_with("private-");
     let presence = channel.starts_with("presence-");
+    // The admin key only carries each signed-in user's private channel: no public channels
+    // there for anyone to fill.
+    if a.key == ADMIN_KEY && !private {
+        return err(403, "The admin key has private channels only");
+    }
     let channel_data = data["channel_data"].as_str().map(String::from);
     if private || presence {
         let auth = data["auth"].as_str().unwrap_or("");
@@ -508,7 +566,13 @@ async fn subscribe(
     // The admin's own channels: only the signed-in user's (the signature above came from the
     // admin auth endpoint, which checks that).
     let _ = app;
-    let Some(tx) = sender(&key_of(&a.key, channel)) else { return err(503, "The realtime server is at its channel limit") };
+    if !take_sub(ip) {
+        return err(429, "Too many channels from this address");
+    }
+    let Some(tx) = sender(&key_of(&a.key, channel)) else {
+        give_subs(ip, 1);
+        return err(503, "The realtime server is at its channel limit");
+    };
     let mut rx = tx.subscribe();
     let out = out.clone();
     let me = socket_id.clone();
@@ -626,6 +690,24 @@ pub fn authorize(app: &App, key: &str, socket_id: &str, channel: &str) -> Result
 
 #[cfg(test)]
 mod tests {
+    /// IPv6 counts per /64; one address's subscriptions have a budget, given back when closed.
+    #[test]
+    fn addresses_group_and_budget_subscriptions() {
+        let a: std::net::IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
+        let b: std::net::IpAddr = "2001:db8:1:2:bbbb::9".parse().unwrap();
+        assert_eq!(super::address_group(a), super::address_group(b));
+        let m: std::net::IpAddr = "::ffff:203.0.113.5".parse().unwrap();
+        assert_eq!(super::address_group(m), "203.0.113.5".parse::<std::net::IpAddr>().unwrap());
+        let ip: std::net::IpAddr = "198.51.100.77".parse().unwrap();
+        for _ in 0..super::MAX_SUBS_PER_IP {
+            assert!(super::take_sub(ip));
+        }
+        assert!(!super::take_sub(ip));
+        super::give_subs(ip, super::MAX_SUBS_PER_IP);
+        assert!(super::take_sub(ip));
+        super::give_subs(ip, 1);
+    }
+
     use super::*;
 
     /// Pusher's documented example: key 278d425bdf160c739803, secret 7ad3773142a6692b25b8,

@@ -75,15 +75,20 @@ fn list_comments(app: &App, r: &RestReq) -> Result {
     let (list, total) = app.query_comments(&q);
     let visible: Vec<Value> = list
         .iter()
-        .filter(|c| moderator || app.get_post(c.post_id).map(|p| p.status == "publish" && p.password.is_empty()).unwrap_or(false))
-        .map(|c| comment_json(app, c, r.edit_context() && moderator))
+        .filter_map(|c| {
+            // A moderator sees, in full, comments on posts they may edit (as WordPress's
+            // edit_comment): not the notes on another type with its own capabilities.
+            let full = moderator && app.current_user_can_for("edit_comment", c.id);
+            let public = c.approved == "1" && app.get_post(c.post_id).is_some_and(|p| p.status == "publish" && p.password.is_empty());
+            (full || public).then(|| comment_json(app, c, r.edit_context() && full))
+        })
         .collect();
     paged(json!(visible), total, per)
 }
 
 fn get_comment(app: &App, r: &RestReq, id: Option<i64>) -> Result {
     let c = id.and_then(|i| app.get_comment(i)).ok_or_else(|| err(404, "rest_comment_invalid_id", "Invalid comment ID."))?;
-    let moderator = app.current_user_can("moderate_comments");
+    let moderator = app.current_user_can_for("edit_comment", c.id);
     if c.approved != "1" && !moderator {
         return Err(forbidden("Sorry, you are not allowed to read this comment."));
     }
@@ -123,7 +128,7 @@ fn create_comment(app: &App, r: &RestReq) -> Result {
 
 fn update_comment(app: &App, r: &RestReq, id: Option<i64>) -> Result {
     let c = id.and_then(|i| app.get_comment(i)).ok_or_else(|| err(404, "rest_comment_invalid_id", "Invalid comment ID."))?;
-    if !app.current_user_can("moderate_comments") {
+    if !app.current_user_can_for("edit_comment", c.id) {
         return Err(forbidden("Sorry, you are not allowed to edit this comment."));
     }
     app.update_comment(c.id, r.text("content").as_deref(), r.s("author_name").as_deref(), r.s("author_email").as_deref(), r.s("author_url").as_deref());
@@ -135,7 +140,7 @@ fn update_comment(app: &App, r: &RestReq, id: Option<i64>) -> Result {
 
 fn delete_comment(app: &App, r: &RestReq, id: Option<i64>) -> Result {
     let c = id.and_then(|i| app.get_comment(i)).ok_or_else(|| err(404, "rest_comment_invalid_id", "Invalid comment ID."))?;
-    if !app.current_user_can("moderate_comments") {
+    if !app.current_user_can_for("edit_comment", c.id) {
         return Err(forbidden("Sorry, you are not allowed to delete this comment."));
     }
     let previous = comment_json(app, &c, true);

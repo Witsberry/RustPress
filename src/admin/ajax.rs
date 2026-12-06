@@ -136,6 +136,9 @@ pub fn handle(app: &App, req: &Req) -> Resp {
             if app.get_comment(id).is_none() {
                 return failure(404, "Invalid comment ID.");
             }
+            if !s.can_for("edit_comment", id) {
+                return failure(403, "Sorry, you are not allowed to edit this comment.");
+            }
             match req.post.str("status").as_str() {
                 "remove" => {
                     app.delete_comment(id, true);
@@ -261,9 +264,12 @@ pub fn handle(app: &App, req: &Req) -> Resp {
                 blocks.iter().for_each(|b| collect(b, &mut names));
                 // A plugin's block (described or plain `blocks`) isn't run here when the plugin is
                 // kept out of the admin.
-                let owner_out = |n: &String| match app.registry.read().blocks.get(n) {
-                    Some(crate::hooks::Callback::Plugin(slug)) => !crate::plugins::scope::allows(app, slug),
-                    _ => false,
+                let owner_out = |n: &String| {
+                    let owner = app.registry.read().blocks.get(n).cloned();
+                    match owner {
+                        Some(crate::hooks::Callback::Plugin(slug)) => !crate::plugins::scope::allows(app, &slug),
+                        _ => false,
+                    }
                 };
                 if names.iter().any(|n| owner_out(n) || crate::blocks::block_type(app, n).is_some_and(|bt| !crate::plugins::scope::allows(app, &bt.source))) {
                     return failure(404, "This block isn't offered by an active plugin.");
@@ -289,7 +295,10 @@ pub fn handle(app: &App, req: &Req) -> Resp {
                 return failure(403, "The link you followed has expired.");
             }
             let tax = req.post.str("taxonomy");
-            if !s.can(&app.tax_cap(&tax, "edit_terms")) {
+            // As on the terms screen: a taxonomy kept out of the admin (menus, a plugin's
+            // internal one) takes no terms from here. A non-public one with a screen (show_ui) does.
+            let open = app.taxonomy(&tax).is_some_and(|t| t.show_ui());
+            if !open || !s.can(&app.tax_cap(&tax, "edit_terms")) {
                 return failure(403, "Sorry, you are not allowed to add terms.");
             }
             match app.insert_term(&req.post.str("tag-name"), &tax, &req.post.str("slug"), &req.post.str("description"), req.post.i64("parent").max(0)) {

@@ -265,7 +265,11 @@ pub fn mcp_endpoint(app: &App, req: &Req) -> Resp {
             );
         }
     }
-    match crate::ai::mcp::handle(app, &rc, &msg) {
+    let read_only = c["mode"].as_str().unwrap_or("full") == "read";
+    tools::READ_ONLY_CALL.with(|r| r.set(read_only));
+    let handled = crate::ai::mcp::handle(app, &rc, &msg);
+    tools::READ_ONLY_CALL.with(|r| r.set(false));
+    match handled {
         Some(mut resp) => {
             if method == "tools/list" {
                 if let Some(t) = resp.pointer_mut("/result/tools").and_then(|t| t.as_array_mut()) {

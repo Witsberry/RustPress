@@ -347,8 +347,10 @@ RewriteEngine On
 RewriteBase /
 # Logins from apps and API keys reach RustPress (Apache hides this header from CGI).
 RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
-# Uploaded media is served straight from disk.
+# Uploaded media is served straight from disk, except files a browser could run as a page
+# (SVG, HTML, XML): RustPress serves those with headers that stop their scripts.
 RewriteCond %{REQUEST_URI} ^/rp-content/uploads/
+RewriteCond %{REQUEST_URI} !\.(svgz?|x?html?|xht|xml|xsl|xslt)$ [NC]
 RewriteCond %{REQUEST_FILENAME} -f
 RewriteRule ^ - [L]
 RewriteRule ^rp\.f?cgi$ - [L]
@@ -374,6 +376,7 @@ RewriteEngine On
 RewriteBase /
 RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 RewriteCond %{REQUEST_URI} ^/rp-content/uploads/
+RewriteCond %{REQUEST_URI} !\.(svgz?|x?html?|xht|xml|xsl|xslt)$ [NC]
 RewriteCond %{REQUEST_FILENAME} -f
 RewriteRule ^ - [L]
 RewriteRule ^rp\.php$ - [L]
@@ -454,6 +457,11 @@ Options -ExecCGI -Indexes
 SetHandler default-handler
 ForceType text/plain
 </FilesMatch>
+# Whatever the server sends from here runs no script and isn't read as another type.
+<IfModule mod_headers.c>
+Header set X-Content-Type-Options "nosniff"
+Header set Content-Security-Policy "script-src 'none'; object-src 'none'; base-uri 'none'"
+</IfModule>
 "#;
 
 /// `rp cgi-setup --public DIR [--force]`: the files a shared host needs in its public folder.
@@ -859,6 +867,17 @@ mod tests {
         let m = super::parse_pairs(&b);
         assert_eq!(m["REQUEST_METHOD"], "GET");
         assert_eq!(m["HTTP_COOKIE"].len(), 300);
+    }
+
+    #[test]
+    fn uploads_that_could_run_go_through_rustpress() {
+        // Apache serves uploads from disk; SVG, HTML and XML must reach RustPress, which sends
+        // them with a CSP that stops their scripts, and the folder adds nosniff and the CSP.
+        for h in [super::HTACCESS, super::HTACCESS_PHP] {
+            assert!(h.contains(r"RewriteCond %{REQUEST_URI} !\.(svgz?|x?html?|xht|xml|xsl|xslt)$ [NC]"), "{h}");
+        }
+        assert!(super::UPLOADS_HTACCESS.contains("X-Content-Type-Options \"nosniff\""));
+        assert!(super::UPLOADS_HTACCESS.contains("script-src 'none'"));
     }
 
     #[test]

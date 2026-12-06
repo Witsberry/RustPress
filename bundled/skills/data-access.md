@@ -15,7 +15,7 @@ description: Code that stores or reads data: visitor-page writes, storage, queri
 - Test with realistic volumes (thousands of rows), not three.
 
 ## Portable: SQLite, MySQL, PostgreSQL
-- Sites may switch databases. No SQL: `db_create_table`, `db_select` (`where`/`order`/`limit`), `db_insert`, `db_update`, `db_delete`, `db_count` (`rp_db_*` PHP, `rp.db.*` JS); content via WP_Query args (`meta_query`, `tax_query`, `date_query`, `orderby: meta_value_num` or named meta_query clauses; `new WP_Query`, `get_posts`, `rp.queryPosts`). Values always bound, never joined into SQL; numbers compare as numbers.
+- Sites may switch databases. No SQL: `db_create_table`, `db_select` (`where`/`order`/`limit`), `db_insert`, `db_update`, `db_delete`, `db_count` (`rp_db_*` PHP, `rp.db.*` JS); content via WP_Query args (`meta_query`, `tax_query`, `date_query` (also `dayofweek`, `week`), `orderby: meta_value_num` or named meta_query clauses; `new WP_Query`, `get_posts`, `rp.queryPosts`). Values always bound, never joined into SQL; numbers compare as numbers.
 - New plugins: no SQL strings, dialect functions (`GROUP_CONCAT`, `ILIKE`, `JSON_EXTRACT`) or `$wpdb->query()` text. `$wpdb` only for porting WordPress plugins unchanged (rewrite hot paths with the API when you can); every value through `$wpdb->prepare()` placeholders (the core checks each statement; secure-plugins A03). API can't express it: `report_core_issue` with the use case.
 
 ## Queries
@@ -43,6 +43,7 @@ Writes that must agree (order + items + stock; transfer; booking + slot; refund 
 - Read-dependent values: compare-and-set. Update `where` the value is still what you read (`{"sku": "a", "qty": 3}`) with `"expect": 1`. Lost race: nothing saved, `{"error", "failed_op"}` returned; re-read and retry once, or tell the visitor it's sold out. Never check-stock-then-insert as two calls.
 - `expect` counts changed rows: guards must always change a value (stock 3 to 2, pending to paid) so all three databases count alike (MySQL skips rows set to their existing value).
 - Nothing slow inside (HTTP, email): after commit or scheduled.
+- Run once per post (order processed, mail sent): `add_post_meta(id, '_<slug>_done', 1, true)` / `rp.addPostMeta(…, true)`; false: already done (atomic, even for two requests at once). Never get-then-update.
 - Payments: pending order in one transaction, call the provider, mark paid in another, idempotently (webhooks repeat: update `where` status is still `pending`, `expect` at most 1).
 
 ## Loops

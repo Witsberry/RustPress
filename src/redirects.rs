@@ -145,7 +145,7 @@ pub fn get(app: &App, id: i64) -> Option<Redirect> {
 
 pub fn find(app: &App, source: &str) -> Option<Redirect> {
     let s = normalize(source).ok()?;
-    app.db.row(&format!("SELECT {COLS} FROM {{rp_redirects}} WHERE LOWER(source) = ?"), &[Val::Text(s.to_ascii_lowercase())]).map(|r| row(&r))
+    app.db.row(&format!("SELECT {COLS} FROM {{rp_redirects}} WHERE LOWER(source) = ?"), &[Val::Text(s.to_lowercase())]).map(|r| row(&r))
 }
 
 /// Add a redirect, or change the one already set for that old address. Returns its id.

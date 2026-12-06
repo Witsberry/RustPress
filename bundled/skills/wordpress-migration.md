@@ -48,7 +48,7 @@ Go down in order, saying how sure you are:
 | block theme | convert first (convert_import or Add New Theme › Convert), then refine |
 | theme_mods, options frameworks | theme options, current values as defaults |
 | ACF/Meta Box/Pods/Toolset group | `rustpress_box` from read_field_definitions (manifest `meta_boxes`), same meta keys |
-| CPT UI, JetEngine post types and taxonomies | `register_post_type` / `register_taxonomy`, same names |
+| CPT UI, JetEngine, WooCommerce post types and taxonomies | `register_post_type` / `register_taxonomy`, same names, `capability_type`, `capabilities`, `has_archive`, `rewrite` |
 | repeater / group / flexible content | repeater / sub-fields / blocks |
 | page builder tree | blocks, patterns, template parts that look the same |
 

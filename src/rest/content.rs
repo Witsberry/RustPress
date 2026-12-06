@@ -228,12 +228,35 @@ fn list_posts(app: &App, r: &RestReq, post_type: &str) -> Result {
         if let Some(mt) = r.s("mime_type") {
             q.mime_prefix = Some(mt);
         }
+        // The total counts only media the reader may see: otherwise X-WP-Total with ?search
+        // tells a visitor about files on drafts and private posts (and hidden agent-made ones).
+        if !app.current_user_can("edit_others_posts") {
+            let uid = crate::app::current_user_id();
+            // A published parent of a public type: a plugin's private orders are published too.
+            let public: Vec<String> = app.registry.read().post_types.iter().filter(|t| t.public).map(|t| t.name.clone()).collect();
+            let mut vals = vec![crate::db::Val::Int(if uid > 0 { uid } else { -1 })];
+            vals.extend(public.iter().map(|n| crate::db::Val::Text(n.clone())));
+            q.extra_sql.push((
+                format!(
+                    "(p.post_author = ? OR (p.post_parent = 0 AND NOT EXISTS (SELECT 1 FROM {} am WHERE am.post_id = p.ID AND am.meta_key = '{}')) OR EXISTS (SELECT 1 FROM {} pp WHERE pp.ID = p.post_parent AND pp.post_status = 'publish' AND pp.post_type IN ({})))",
+                    app.db.t("postmeta"),
+                    crate::media::AGENT_MADE,
+                    app.db.t("posts"),
+                    if public.is_empty() { "''".to_string() } else { vec!["?"; public.len()].join(",") }
+                ),
+                vals,
+            ));
+        }
     }
     if r.b("sticky") == Some(true) {
         let s = app.sticky_posts();
         q.include = if s.is_empty() { vec![-1] } else { s };
     }
-    for t in app.registry.read().taxonomies.iter().filter(|t| t.in_rest() || crate::rest::plugin_call()).cloned().collect::<Vec<_>>() {
+    // Collected first: the read lock would otherwise be held for the whole loop.
+
+    let t_list: Vec<_> = app.registry.read().taxonomies.iter().filter(|t| t.in_rest() || crate::rest::plugin_call()).cloned().collect::<Vec<_>>();
+
+    for t in t_list {
         if let Some(ids) = r.ids(&t.rest_base) {
             q.tax.push(ids.iter().filter_map(|id| app.get_term_in(*id, &t.name)).map(|t| t.term_taxonomy_id).collect());
         }
@@ -336,9 +359,14 @@ fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result
         sticky: r.b("sticky").filter(|_| app.current_user_can(&app.type_cap(post_type, "edit_others_posts"))),
         ..Default::default()
     };
-    for t in app.registry.read().taxonomies.iter().filter(|t| t.in_rest() || crate::rest::plugin_call()).cloned().collect::<Vec<_>>() {
+    // Collected first: the read lock would otherwise be held for the whole loop.
+
+    let t_list: Vec<_> = app.registry.read().taxonomies.iter().filter(|t| t.in_rest() || crate::rest::plugin_call()).cloned().collect::<Vec<_>>();
+
+    for t in t_list {
         if let Some(ids) = r.ids(&t.rest_base) {
-            if !app.current_user_can(&app.tax_cap(&t.name, "assign_terms")) {
+            // Clearing the terms (an empty list) assigns none, so WordPress doesn't check it.
+            if !ids.is_empty() && !app.current_user_can(&app.tax_cap(&t.name, "assign_terms")) {
                 return Err(err(403, "rest_cannot_assign_term", "Sorry, you are not allowed to assign the provided terms."));
             }
             input.terms.push((t.name.clone(), ids));

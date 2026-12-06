@@ -115,6 +115,15 @@ pub struct NewComment {
     pub trusted_context: bool,
 }
 
+/// Held or spam comments added in this process (they don't move the page generation).
+static HELD_ADDED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// What kept comment counts are checked against: the page generation, and held comments added
+/// since (which leave the generation alone).
+pub fn counts_generation() -> i64 {
+    crate::cache::page_generation().wrapping_mul(1 << 24).wrapping_add(HELD_ADDED.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 impl App {
     pub fn get_comment(&self, id: i64) -> Option<Comment> {
         self.db.row(&format!("SELECT {COLS} FROM {{comments}} WHERE comment_ID=?1"), &params![id]).map(|r| row(&r))
@@ -188,11 +197,12 @@ impl App {
     /// Comments by status (approved, held, spam, trash): kept until content changes, per site,
     /// at most a minute.
     pub fn comment_counts(&self) -> Vec<(String, i64)> {
+        let generation = counts_generation();
         type Kept = std::collections::HashMap<String, (i64, std::time::Instant, Vec<(String, i64)>)>;
         static KEPT: std::sync::LazyLock<parking_lot::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
         let site = format!("{}|{}", self.db.description, self.db.prefix);
-        // Read before the query: a change while it runs leaves the answer under the old generation.
-        let generation = crate::cache::page_generation();
+        // `generation` is read before the query: a change while it runs leaves the answer under
+        // the old one.
         if let Some((g, at, v)) = KEPT.lock().get(&site) {
             if *g == generation && at.elapsed() < std::time::Duration::from_secs(60) {
                 return v.clone();
@@ -320,14 +330,27 @@ impl App {
         let approved = hooks::filter_str(self, "pre_comment_approved", &approved, &[json!({"comment_author": c.author, "comment_content": content})]);
         let now_local = util::mysql(&util::now_local(self.gmt_offset()));
         let now_gmt = util::mysql(&util::now_gmt());
-        let id = self
-            .db
-            .insert(
-                "INSERT INTO {comments} (comment_post_ID, comment_author, comment_author_email, comment_author_url, comment_author_IP, comment_date, comment_date_gmt, comment_content, comment_approved, comment_agent, comment_type, comment_parent, user_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'comment',?11,?12)",
-                &params![c.post_id, c.author.trim(), c.email.trim(), util::esc_url(&c.url), c.ip, now_local, now_gmt, content, approved, c.agent, c.parent, uid],
-            )
-            .map_err(|e| e.to_string())?;
-        self.update_comment_count(c.post_id);
+        let insert = || {
+            let id = self
+                .db
+                .insert(
+                    "INSERT INTO {comments} (comment_post_ID, comment_author, comment_author_email, comment_author_url, comment_author_IP, comment_date, comment_date_gmt, comment_content, comment_approved, comment_agent, comment_type, comment_parent, user_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'comment',?11,?12)",
+                    &params![c.post_id, c.author.trim(), c.email.trim(), util::esc_url(&c.url), c.ip, now_local, now_gmt, content, approved, c.agent, c.parent, uid],
+                )
+                .map_err(|e| e.to_string())?;
+            self.update_comment_count(c.post_id);
+            Ok::<i64, String>(id)
+        };
+        // A held or spam comment changes no public page: it doesn't empty the page cache, the
+        // CDN or start a static export (any visitor could otherwise do that at will). The
+        // admin's comment counts still see it.
+        let id = if approved == "1" {
+            insert()?
+        } else {
+            let id = crate::pagecache::quietly(insert)?;
+            HELD_ADDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            id
+        };
         hooks::do_action(self, "comment_post", &[json!(id), json!(approved)]);
         hooks::do_action(self, "wp_insert_comment", &[json!(id), serde_json::to_value(self.get_comment(id)).unwrap_or(Value::Null)]);
         crate::mail::comment_notice(self, id);

@@ -203,11 +203,13 @@ fn auth(r: &Remote) -> String {
 
 /// Text from the server or the network, with the token taken out.
 fn clean(r: &Remote, s: &str) -> String {
-    let mut s: String = s.chars().filter(|c| !c.is_control() || *c == '\n').take(300).collect();
+    // The token out first, then shortened: cut first, a token at the cut kept its first part.
+    let mut s = s.to_string();
     if r.token.len() >= 4 {
         s = s.replace(&r.token, "••••");
+        s = s.replace(auth(r).trim_start_matches("Basic "), "••••");
     }
-    s
+    s.chars().filter(|c| !c.is_control() || *c == '\n').take(300).collect()
 }
 
 fn status_error(r: &Remote, status: u16) -> String {
@@ -405,6 +407,15 @@ pub fn push_dir(agent: &ureq::Agent, r: &Remote, dir: &Path, state_dir: &Path, m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A token where the message is cut never shows its first part.
+    #[test]
+    fn errors_never_keep_part_of_the_token() {
+        let r = Remote { url: String::new(), user: "x".into(), token: "ghp_SECRETSECRETSECRET".into(), branch: String::new() };
+        let msg = format!("{}{}", "e".repeat(290), r.token);
+        let out = clean(&r, &msg);
+        assert!(!out.contains("ghp_"), "{out}");
+    }
 
     #[test]
     fn object_ids_match_git() {

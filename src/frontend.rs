@@ -212,7 +212,11 @@ fn resolve_core(app: &App, req: &Req) -> Resolved {
         }
     }
     // Taxonomies visitors may not query (a shop's internal product_type) have no archives.
-    for tx in app.registry.read().taxonomies.iter().filter(|t| t.has_query_var()).cloned().collect::<Vec<_>>() {
+    // Collected first: the read lock would otherwise be held for the whole loop.
+
+    let tx_list: Vec<_> = app.registry.read().taxonomies.iter().filter(|t| t.has_query_var()).cloned().collect::<Vec<_>>();
+
+    for tx in tx_list {
         if let Some(slug) = g.get(&tx.name) {
             return Resolved { view: app.get_term_by("slug", slug, &tx.name).map(View::Term).unwrap_or(View::NotFound), paged, feed };
         }

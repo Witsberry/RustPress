@@ -19,6 +19,11 @@ pub fn numeric(dialect: &Dialect, col: &str) -> String {
     }
 }
 
+/// A WP_Query number: PHP takes "10" the same as 10 (forms and query strings send strings).
+fn int(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
 fn is_numeric_type(t: &str) -> bool {
     matches!(t, "NUMERIC" | "SIGNED" | "UNSIGNED" | "DECIMAL" | "INT" | "INTEGER" | "FLOAT")
 }
@@ -280,7 +285,7 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
         // Media is "inherit" (it follows its post), so WordPress adds it to the default status.
         q.status.push("inherit".into());
     }
-    let per = a["posts_per_page"].as_i64().or_else(|| a["numberposts"].as_i64()).or_else(|| a["per_page"].as_i64());
+    let per = int(&a["posts_per_page"]).or_else(|| int(&a["numberposts"])).or_else(|| int(&a["per_page"]));
     if let Some(n) = per {
         q.per_page = if n < 0 { -1 } else { n.min(1000) };
     }
@@ -291,13 +296,13 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
         // Everything, but never an unbounded result for a plugin.
         q.per_page = 1000;
     }
-    q.page = a["paged"].as_i64().or_else(|| a["page"].as_i64()).unwrap_or(1).max(1);
-    if let Some(off) = a["offset"].as_i64().filter(|o| *o > 0) {
+    q.page = int(&a["paged"]).filter(|p| *p > 0).or_else(|| int(&a["page"])).unwrap_or(1).max(1);
+    if let Some(off) = int(&a["offset"]).filter(|o| *o > 0) {
         q.offset = Some(off);
     }
     q.include = ids(&a["post__in"]);
-    if a["p"].as_i64().is_some() {
-        q.include = vec![a["p"].as_i64().unwrap_or(0)];
+    if let Some(p) = int(&a["p"]).filter(|p| *p > 0) {
+        q.include = vec![p];
     }
     if a["post__in"].is_array() && q.include.is_empty() {
         q.include = vec![0]; // post__in: [] finds nothing, like WordPress
@@ -306,7 +311,7 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
     if let Some(n) = a["name"].as_str().or_else(|| a["pagename"].as_str()) {
         q.name = Some(n.rsplit('/').next().unwrap_or(n).to_string());
     }
-    if let Some(p) = a["post_parent"].as_i64() {
+    if let Some(p) = int(&a["post_parent"]) {
         q.parent = Some(p);
     }
     if let Some(au) = a["author"].as_i64().or_else(|| a["author"].as_str().and_then(|s| s.trim().parse().ok())).filter(|a| *a > 0) {
@@ -369,6 +374,11 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
         if !a["meta_value"].is_null() || a["meta_compare"].is_string() {
             let clause = json!({"key": k, "value": a["meta_value"], "compare": a["meta_compare"].as_str().unwrap_or("="), "type": a["meta_type"].as_str().unwrap_or(if a["meta_value_num"].is_null() { "CHAR" } else { "NUMERIC" })});
             meta = if meta.is_null() { json!([clause]) } else { json!([meta, clause]) };
+        } else if !k.is_empty() {
+            // meta_key alone (often for orderby meta_value) finds only posts that have the key,
+            // as WordPress's join on it does.
+            let clause = json!({"key": k, "compare": "EXISTS"});
+            meta = if meta.is_null() { json!([clause]) } else { json!([meta, clause]) };
         }
     }
     if !meta.is_null() {
@@ -387,8 +397,11 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
         o => q.orderby = o.trim_start_matches("post_").to_string(),
     }
     // How date_query reads week and weekday parts: the database's own date functions and the
-    // site's first day of the week (WordPress's start_of_week; 0 Sunday, else Monday).
-    let dates = DateSql { dialect: app.db.dialect, sunday_weeks: app.option("start_of_week").as_deref().unwrap_or("1").trim() == "0" };
+    // site's first day of the week (WordPress's start_of_week, as its _wp_mysql_week: Sunday
+    // and Monday weeks as MySQL counts them; Tuesday to Saturday, the date moved back to
+    // make that day a Sunday, then counted in Sunday weeks).
+    let sow = app.option("start_of_week").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(1);
+    let dates = DateSql { dialect: app.db.dialect, sunday_weeks: sow != 1, shift: if (2..=6).contains(&sow) { sow - 1 } else { 0 } };
     q.extra_sql = extra_conditions(a, &dates)?;
     Ok(q)
 }
@@ -490,7 +503,7 @@ fn extra_conditions(a: &Value, dates: &DateSql) -> Result<Vec<(String, Vec<Val>)
         Value::Bool(false) => out.push(("p.post_password = ''".into(), vec![])),
         _ => {}
     }
-    if let Some(n) = a["menu_order"].as_i64() {
+    if let Some(n) = int(&a["menu_order"]) {
         out.push(("p.menu_order = ?".into(), vec![Val::Int(n)]));
     }
     // year / monthnum / day / m (YYYYMMDD) on the post date.
@@ -509,6 +522,13 @@ fn extra_conditions(a: &Value, dates: &DateSql) -> Result<Vec<(String, Vec<Val>)
         }
     }
     for (k, to) in [("year", "year"), ("monthnum", "month"), ("day", "day")] {
+        // WordPress ignores 0 ("any year"), as from an empty archive form.
+        if let Some(n) = num(k).filter(|n| *n > 0) {
+            date[to] = json!(n);
+        }
+    }
+    // Week and time parts count from 0, so 0 is a value here (WordPress checks `'' !==`).
+    for (k, to) in [("w", "week"), ("hour", "hour"), ("minute", "minute"), ("second", "second")] {
         if let Some(n) = num(k) {
             date[to] = json!(n);
         }
@@ -541,6 +561,8 @@ fn days_in_month(y: i64, m: i64) -> i64 {
 pub(crate) struct DateSql {
     pub dialect: crate::db::Dialect,
     pub sunday_weeks: bool,
+    /// Days the date moves back before its week is counted (start_of_week 2-6).
+    pub shift: i64,
 }
 
 impl DateSql {
@@ -550,10 +572,23 @@ impl DateSql {
     /// every database. Dates are 'YYYY-MM-DD HH:MM:SS' text or DATETIME.
     fn part(&self, col: &str, key: &str) -> String {
         use crate::db::Dialect::*;
+        let shift = if matches!(key, "dayofyear" | "dayofweek" | "dayofweek_iso") { 0 } else { self.shift };
         let (doy, dow) = match self.dialect {
-            Sqlite => (format!("CAST(strftime('%j', {col}) AS INTEGER)"), format!("CAST(strftime('%w', {col}) AS INTEGER)")),
-            Mysql => (format!("DAYOFYEAR({col})"), format!("(DAYOFWEEK({col}) - 1)")),
-            Postgres => (format!("CAST(EXTRACT(DOY FROM CAST({col} AS TIMESTAMP)) AS INTEGER)"), format!("CAST(EXTRACT(DOW FROM CAST({col} AS TIMESTAMP)) AS INTEGER)")),
+            Sqlite => {
+                let d = if shift > 0 { format!("datetime({col}, '-{shift} days')") } else { col.to_string() };
+                (format!("CAST(strftime('%j', {d}) AS INTEGER)"), format!("CAST(strftime('%w', {d}) AS INTEGER)"))
+            }
+            Mysql => {
+                let d = if shift > 0 { format!("DATE_SUB({col}, INTERVAL {shift} DAY)") } else { col.to_string() };
+                (format!("DAYOFYEAR({d})"), format!("(DAYOFWEEK({d}) - 1)"))
+            }
+            // WordPress's zero date ('0000-00-00 00:00:00', in imported rows) isn't a timestamp:
+            // NULL, so the row just doesn't match instead of the whole query failing.
+            Postgres => {
+                let ts = format!("CAST(CASE WHEN {col} > '0001' THEN {col} END AS TIMESTAMP)");
+                let ts = if shift > 0 { format!("({ts} - INTERVAL '{shift} days')") } else { ts };
+                (format!("CAST(EXTRACT(DOY FROM {ts}) AS INTEGER)"), format!("CAST(EXTRACT(DOW FROM {ts}) AS INTEGER)"))
+            }
         };
         // dow: 0 Sunday … 6 Saturday. Integer division the same everywhere.
         let div7 = |x: String| match self.dialect {

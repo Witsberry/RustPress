@@ -17,6 +17,10 @@ ports (same requests and replies, host calls included): PHP plugins in a kept-ru
 forks a fresh copy per call, Node.js services in `WP_RS_MODE=pipe` (the SDK's `wp.run()` handles
 it; the plugin's own `console.log` goes to the site log). Nothing changes in plugin code.
 
+An `http` service answers only requests whose `X-WP-RS-Token` header equals `$WP_RS_CALL_TOKEN`
+(new each time the core starts it; unset: `$WP_RS_TOKEN`), compared in constant time; anything
+else gets 403. The SDKs do this; a service written without one must too.
+
 `stdio` and `http` (`serve`) programs run in the OS sandbox on Linux: they read their own folder,
 the SDK, uploads and their interpreter; they write only their data folder (`plugin-files/<slug>`,
 or the `files` host op) and `$TMPDIR` (also `$HOME`); TCP only to `WP_RS_API` (and a service's
@@ -425,6 +429,11 @@ never to or from administrator), `get_role`, `get_roles`, `user_can` (`user_id`,
 `object_id`: the core's check with ownership and custom types). Granting site-wide capabilities
 (manage_options, edit_users, install_plugins, unfiltered_html…) also needs `site`.
 
+Content type and taxonomy names are WordPress keys: lowercase `a-z`, `0-9`, `_`, `-`, at most 20
+characters for types and 32 for taxonomies. A name belongs to the first plugin that registers it
+until that plugin is deleted; core names, another plugin's names and a `rest_base` the core or
+another type uses are ignored with a note on the Plugins screen.
+
 A post type with `"capability_type": "book"` uses edit_books, edit_others_books,
 edit_published_books, publish_books, delete_books… for its items and screens; administrators have
 them all, other roles get them with `add_cap`. `"capabilities": {"create_posts": "do_not_allow",
@@ -486,8 +495,7 @@ Taxonomies take WordPress's `capabilities` too: `{"manage_terms": "manage_produc
 "edit_terms": …, "delete_terms": …, "assign_terms": "edit_products"}` (unset: manage_categories, and
 edit_posts to assign); administrators get them, other roles need them added.
 A plugin's own calls (its SDK, its token) still reach its types and taxonomies with `show_in_rest` off.
-A type or taxonomy named like WordPress's (post, page, category…) or another plugin's is ignored
-with a note; a plugin's own taxonomy can name core types in `object_types`.
+A plugin's taxonomy can name core types in `object_types` (names: Roles and capabilities).
 A drop-in for another plugin lists it in `"takes_over": ["elementor"]` (PHP header `Takes Over:`):
 it then owns that plugin's settings, metadata, hooks (`elementor_…`, `_elementor_…`,
 `elementor/…`) and REST namespace as if named after it, with no `options` permission. Only while

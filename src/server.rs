@@ -40,7 +40,7 @@ pub fn dispatch(app: &App, mut req: Req) -> Resp {
     let resp = if let Some(to) = legacy_redirect(&req) {
         Resp::redirect(&to).with_status(301)
     } else if path.starts_with("/rp-content/") || path.starts_with("/wp-content/") {
-        crate::media::serve_static(app, &path).map(|r| conditional(&req, r)).unwrap_or_else(|| Resp::text(404, "Not found"))
+        crate::media::serve_static_part(app, &path, plain_range(&req)).map(|r| conditional(&req, r)).unwrap_or_else(|| Resp::text(404, "Not found"))
     } else if !app.is_installed() {
         if path == "/rp-admin/install" {
             crate::admin::install_page(app, &req)
@@ -750,6 +750,20 @@ async fn prepare_handover(app: &AppRef, raw_fd: i32) -> Option<i32> {
         exec_handover(&a, fd);
     });
     Some(fd)
+}
+
+/// One byte range "bytes=a-b" or "bytes=a-" on a GET without validators (If-None-Match,
+/// If-Modified-Since, If-Range), which serve_static can read alone; anything else is answered by
+/// `conditional` from the whole file.
+fn plain_range(req: &Req) -> Option<(u64, Option<u64>)> {
+    if req.method != "GET" || ["if-none-match", "if-modified-since", "if-range"].iter().any(|h| !req.header(h).is_empty()) {
+        return None;
+    }
+    let spec = req.header("range").trim().strip_prefix("bytes=")?;
+    let (a, b) = spec.split_once('-')?;
+    let start = a.trim().parse::<u64>().ok()?;
+    let end = if b.trim().is_empty() { None } else { Some(b.trim().parse::<u64>().ok()?) };
+    (end.is_none_or(|e| e >= start) && !spec.contains(',')).then_some((start, end))
 }
 
 /// A file response for this request: 304 when the browser's copy is current (If-None-Match,

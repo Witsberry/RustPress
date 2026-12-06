@@ -108,7 +108,7 @@ pub(crate) fn table_exists(app: &App, short: &str) -> bool {
         crate::db::Dialect::Mysql => "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?",
         crate::db::Dialect::Postgres => "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?",
     };
-    app.db.query_i64(q, &params![name]) > 0
+    app.db.query_i64(q, &params![app.db.catalog_name(&name)]) > 0
 }
 
 /// Plugins `active_plugins` lists (a list, or the object form some sites keep), and on a network

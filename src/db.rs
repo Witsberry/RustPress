@@ -152,8 +152,18 @@ const SQLITE_CONNS: usize = 16;
 enum Backend {
     Sqlite { path: PathBuf, read_only: bool, pool: Mutex<SqlitePool>, freed: parking_lot::Condvar },
     Mysql(mysql::Pool),
-    Postgres { url: String, tls: tokio_postgres_rustls::MakeRustlsConnect, pool: Mutex<Vec<PgConn>> },
+    Postgres { url: String, tls: tokio_postgres_rustls::MakeRustlsConnect, pool: Mutex<PgPool>, freed: parking_lot::Condvar },
 }
+
+/// PostgreSQL connections: kept ones, and how many are open (kept or in use), at most PG_CONNS.
+struct PgPool {
+    idle: Vec<PgConn>,
+    open: usize,
+}
+
+/// Open PostgreSQL connections at most (the server allows 100 by default); a request beyond
+/// waits for one to be given back instead of opening, preparing and closing one of its own.
+const PG_CONNS: usize = 32;
 
 /// The connection a transaction runs on: every statement on this thread uses it until commit.
 enum Pin {
@@ -168,6 +178,11 @@ thread_local! {
 
 /// A MySQL connection: this thread's transaction's, or one from the pool.
 struct MyConn(Option<mysql::PooledConn>, bool);
+
+thread_local! {
+    /// MySQL named locks taken in the running transaction, released after it ends.
+    static MYSQL_LOCKS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 impl std::ops::Deref for MyConn {
     type Target = mysql::PooledConn;
@@ -320,13 +335,20 @@ pub const READ_ONLY_ERROR: &str = "The site is in read-only mode: nothing can be
 /// UPDATE, DELETE and CREATE TABLE; transactions always end with COMMIT or ROLLBACK), and the
 /// settings from `mysql_init` (read-only mode included) stay. `reset_connection=true` in the
 /// URL keeps the reset.
+///
+/// The driver's own pool keeps 10 connections open from the start (up to 100). Here connections
+/// open as they're needed, up to 32 (a CLI command or CGI request uses one). The driver still
+/// checks each one before handing it out, so one the server closed is replaced. `pool_min` and
+/// `pool_max` in the URL still decide.
 fn mysql_pool_opts(url: &str) -> mysql::PoolOpts {
-    let opts = mysql::Opts::from_url(url).map(|o| o.get_pool_opts().clone()).unwrap_or_default();
-    if url.contains("reset_connection=") {
-        opts
-    } else {
-        opts.with_reset_connection(false)
+    let mut opts = mysql::Opts::from_url(url).map(|o| o.get_pool_opts().clone()).unwrap_or_default();
+    if !url.contains("reset_connection=") {
+        opts = opts.with_reset_connection(false);
     }
+    if !url.contains("pool_min=") && !url.contains("pool_max=") {
+        opts = opts.with_constraints(mysql::PoolConstraints::new(0, 32).expect("0 <= 32"));
+    }
+    opts
 }
 
 fn mysql_init(read_only: bool) -> Vec<&'static str> {
@@ -555,7 +577,12 @@ impl Db {
             if let Some(ssl) = ssl {
                 builder = builder.ssl_opts(ssl);
             }
-            let builder = builder.init(mysql_init(read_only)).pool_opts(mysql_pool_opts(&url));
+            // CLIENT_FOUND_ROWS: an UPDATE counts the rows it matched, as SQLite and PostgreSQL do,
+            // not only those whose value changed (so `expect: 1` holds when the value was the same).
+            let builder = builder
+                .init(mysql_init(read_only))
+                .pool_opts(mysql_pool_opts(&url))
+                .additional_capabilities(mysql::consts::CapabilityFlags::CLIENT_FOUND_ROWS);
             let pool = mysql::Pool::new(builder).map_err(|e| format!("could not connect to MySQL/MariaDB: {e}"))?;
             let kind = if lower.starts_with("mariadb") { "MariaDB" } else { "MySQL" };
             return Ok(Db {
@@ -582,7 +609,7 @@ impl Db {
             let cfg: postgres::Config = url.parse().map_err(|e| format!("database URL: {e}"))?;
             let host = cfg.get_hosts().first().map(|h| format!("{h:?}")).unwrap_or_default();
             return Ok(Db {
-                backend: Backend::Postgres { url, tls, pool: Mutex::new(vec![client.into()]) },
+                backend: Backend::Postgres { url, tls, pool: Mutex::new(PgPool { idle: vec![client.into()], open: 1 }), freed: parking_lot::Condvar::new() },
                 dialect: Dialect::Postgres,
                 prefix: prefix.into(),
                 description: format!("PostgreSQL at {host}, database {}{}", cfg.get_dbname().unwrap_or(""), if read_only { " (read-only)" } else { "" }),
@@ -637,7 +664,10 @@ impl Db {
         if let Some(Pin::Mysql(c)) = PIN.with(|p| p.borrow_mut().take_if(|x| matches!(x, Pin::Mysql(_)))) {
             return Ok(MyConn(Some(c), true));
         }
-        pool.get_conn().map(|c| MyConn(Some(c), false)).map_err(|e| e.to_string())
+        // The driver checks each pooled connection before handing it out and replaces one the
+        // server closed (wait_timeout, a restart, a proxy).
+        let c = pool.get_conn().map_err(|e| e.to_string())?;
+        Ok(MyConn(Some(c), false))
     }
 
     /// Run `f` in one database transaction: every statement on this thread inside it uses the
@@ -661,16 +691,16 @@ impl Db {
             }
             Backend::Mysql(pool) => {
                 use mysql::prelude::Queryable;
-                let mut c = pool.get_conn().map_err(|e| e.to_string())?;
+                let mut c = Self::my_conn(pool)?.0.take().ok_or("no connection")?;
                 c.query_drop("START TRANSACTION").map_err(|e| e.to_string())?;
                 Pin::Mysql(c)
             }
-            Backend::Postgres { url, tls, pool } => {
-                let mut c = match pool.lock().pop().filter(|c| !c.is_closed()) {
-                    Some(c) => c,
-                    None => PgConn::from(postgres::Client::connect(url, tls.clone()).map_err(|e| e.to_string())?),
-                };
-                c.batch_execute("BEGIN").map_err(|e| e.to_string())?;
+            Backend::Postgres { .. } => {
+                let mut c = self.pg_take()?;
+                if let Err(e) = c.batch_execute("BEGIN") {
+                    self.pg_put(c);
+                    return Err(e.to_string());
+                }
                 Pin::Pg(c)
             }
         };
@@ -695,6 +725,11 @@ impl Db {
                 if res.is_err() {
                     let _ = c.query_drop("ROLLBACK");
                 }
+                // Named locks taken inside (add_meta's run-once lock) end with the transaction,
+                // on the connection that took them.
+                for name in MYSQL_LOCKS.with(|l| std::mem::take(&mut *l.borrow_mut())) {
+                    let _ = c.exec_drop("DO RELEASE_LOCK(?)", (name,));
+                }
                 res
             }
             Some(Pin::Pg(mut c)) => {
@@ -702,12 +737,7 @@ impl Db {
                 if res.is_err() {
                     let _ = c.batch_execute("ROLLBACK");
                 }
-                if let Backend::Postgres { pool, .. } = &self.backend {
-                    let mut p = pool.lock();
-                    if p.len() < 16 && !c.is_closed() {
-                        p.push(c);
-                    }
-                }
+                self.pg_put(c);
                 res
             }
             None => Err("the transaction's connection was lost".into()),
@@ -782,6 +812,23 @@ impl Db {
         // its parameters are cleared on its way back to the cache, and compiled again on every
         // use: on a page that was about a fifth of the processor time.
         c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true).ok();
+        // SQLite's LOWER (and LIKE) fold only A-Z: a search for "émile" missed "Émile", which
+        // MySQL's and Postgres's collations find. Searches lower both sides, so LOWER folding all
+        // of Unicode makes them agree. No index is built on LOWER(), so none goes stale.
+        c.create_scalar_function("lower", 1, rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+            Ok(match ctx.get_raw(0) {
+                rusqlite::types::ValueRef::Text(t) => match std::str::from_utf8(t) {
+                    Ok(s) if s.is_ascii() => rusqlite::types::Value::Text(s.to_ascii_lowercase()),
+                    Ok(s) => rusqlite::types::Value::Text(s.to_lowercase()),
+                    Err(_) => rusqlite::types::Value::Text(String::from_utf8_lossy(t).to_lowercase()),
+                },
+                rusqlite::types::ValueRef::Null => rusqlite::types::Value::Null,
+                rusqlite::types::ValueRef::Integer(i) => rusqlite::types::Value::Integer(i),
+                rusqlite::types::ValueRef::Real(f) => rusqlite::types::Value::Real(f),
+                rusqlite::types::ValueRef::Blob(b) => rusqlite::types::Value::Blob(b.to_vec()),
+            })
+        })
+        .ok();
         Ok(c)
     }
 
@@ -801,23 +848,77 @@ impl Db {
     }
 
     fn with_pg<T>(&self, f: impl FnOnce(&mut PgConn) -> Result<T, String>) -> Result<T, String> {
-        let Backend::Postgres { url, tls, pool } = &self.backend else { return Err("not postgres".into()) };
         if let Some(Pin::Pg(mut c)) = PIN.with(|p| p.borrow_mut().take_if(|x| matches!(x, Pin::Pg(_)))) {
             let r = f(&mut c);
             PIN.with(|p| *p.borrow_mut() = Some(Pin::Pg(c)));
             return r;
         }
-        let existing = pool.lock().pop();
-        let mut client = match existing.filter(|c| !c.is_closed()) {
-            Some(c) => c,
-            None => PgConn::from(postgres::Client::connect(url, tls.clone()).map_err(|e| e.to_string())?),
-        };
-        let r = f(&mut client);
-        let mut p = pool.lock();
-        if p.len() < 16 && !client.is_closed() {
-            p.push(client);
+        // Given back by the guard, also when `f` panics (then closed: it may be mid-transaction),
+        // so a panic can't use up the pool's slots.
+        struct Back<'a>(&'a Db, Option<PgConn>);
+        impl Drop for Back<'_> {
+            fn drop(&mut self) {
+                if let Some(c) = self.1.take() {
+                    if std::thread::panicking() {
+                        drop(c);
+                        self.0.pg_forget();
+                    } else {
+                        self.0.pg_put(c);
+                    }
+                }
+            }
         }
-        r
+        let mut back = Back(self, Some(self.pg_take()?));
+        let Some(client) = back.1.as_mut() else { return Err("no connection".into()) };
+        f(client)
+    }
+
+    /// A connection that was closed instead of given back: its slot is free again.
+    fn pg_forget(&self) {
+        let Backend::Postgres { pool, freed, .. } = &self.backend else { return };
+        pool.lock().open -= 1;
+        freed.notify_one();
+    }
+
+    /// A PostgreSQL connection: a kept one, a new one while fewer than PG_CONNS are open, or the
+    /// next one given back (up to 30 seconds).
+    fn pg_take(&self) -> Result<PgConn, String> {
+        let Backend::Postgres { url, tls, pool, freed } = &self.backend else { return Err("not postgres".into()) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut p = pool.lock();
+        loop {
+            while let Some(c) = p.idle.pop() {
+                if !c.is_closed() {
+                    return Ok(c);
+                }
+                p.open -= 1;
+            }
+            if p.open < PG_CONNS {
+                p.open += 1;
+                drop(p);
+                return postgres::Client::connect(url, tls.clone()).map(PgConn::from).map_err(|e| {
+                    pool.lock().open -= 1;
+                    freed.notify_one();
+                    e.to_string()
+                });
+            }
+            if freed.wait_until(&mut p, deadline).timed_out() {
+                return Err(format!("all {PG_CONNS} PostgreSQL connections stayed busy for 30 seconds"));
+            }
+        }
+    }
+
+    /// Give a PostgreSQL connection back (a closed one is counted out).
+    fn pg_put(&self, c: PgConn) {
+        let Backend::Postgres { pool, freed, .. } = &self.backend else { return };
+        let mut p = pool.lock();
+        if c.is_closed() {
+            p.open -= 1;
+        } else {
+            p.idle.push(c);
+        }
+        drop(p);
+        freed.notify_one();
     }
 
     /// Table name with the configured prefix: `t("posts")` → `wp_posts`.
@@ -1088,7 +1189,13 @@ impl Db {
             Dialect::Mysql => "SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?1",
             Dialect::Postgres => "SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=?1",
         };
-        self.try_rows(q, &[Val::Text(t)]).map(|r| !r.is_empty()).unwrap_or(false)
+        self.try_rows(q, &[Val::Text(self.catalog_name(&t))]).map(|r| !r.is_empty()).unwrap_or(false)
+    }
+
+    /// A table's name as the database's catalog keeps it: PostgreSQL folds unquoted names to lower
+    /// case, so a prefix like `Wp_` makes `wp_posts` there.
+    pub fn catalog_name(&self, table: &str) -> String {
+        if self.dialect == Dialect::Postgres { table.to_ascii_lowercase() } else { table.to_string() }
     }
 
     /// dbDelta(): create every WordPress table that does not exist yet.
@@ -1104,10 +1211,10 @@ impl Db {
         // Applied once per change of the schema, not on every start: each CREATE … IF NOT EXISTS
         // still waits for its table's lock (Postgres) or a write lock (SQLite), and under CGI every
         // request is a start.
-        let version = crate::util::sha256_hex(format!("{schema}{MYSQL_EXTRA_INDEXES:?}").as_bytes())[..16].to_string();
+        let version = crate::util::sha256_hex(format!("{schema}{MYSQL_EXTRA_INDEXES:?}utf8mb4").as_bytes())[..16].to_string();
         let opts = self.t("options");
         // Skipped only while every table is there (a restore or a partial dump may lack one).
-        let names: Vec<Val> = TABLES.iter().map(|t| Val::Text(self.t(t))).collect();
+        let names: Vec<Val> = TABLES.iter().map(|t| Val::Text(self.catalog_name(&self.t(t)))).collect();
         let marks = (1..=names.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
         let count = match self.dialect {
             Dialect::Sqlite => format!("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ({marks})"),
@@ -1167,8 +1274,36 @@ impl Db {
             Dialect::Mysql => "ON DUPLICATE KEY UPDATE option_value=VALUES(option_value)",
             _ => "ON CONFLICT (option_name) DO UPDATE SET option_value=excluded.option_value",
         };
+        if self.dialect == Dialect::Mysql {
+            self.mysql_utf8mb4();
+        }
         self.execute(&format!("INSERT INTO {opts} (option_name, option_value, autoload) VALUES ('rp_schema_version', ?1, 'no') {upsert}"), &params![version.as_str()])?;
         self.ensure_search_index()
+    }
+
+    /// WordPress's maybe_convert_table_to_utf8mb4(): an older WordPress table in utf8 (utf8mb3)
+    /// can't hold emoji, and MySQL's relaxed mode stores them as "?" with only a warning. Such
+    /// tables are converted (lossless: utf8mb4 is a superset). A table with other character sets
+    /// (latin1) is left as it is, as WordPress does, and logged: converting it could garble text
+    /// that was stored in it as UTF-8 bytes.
+    fn mysql_utf8mb4(&self) {
+        for t in TABLES {
+            let name = self.t(t);
+            let sets: Vec<String> = self
+                .try_rows("SELECT DISTINCT LOWER(character_set_name) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=?1 AND character_set_name IS NOT NULL", &[Val::Text(name.clone())])
+                .map(|r| r.iter().map(|r| r.str(0)).collect())
+                .unwrap_or_default();
+            if sets.is_empty() || sets.iter().all(|c| c == "utf8mb4") {
+                continue;
+            }
+            if sets.iter().all(|c| c == "utf8" || c == "utf8mb3" || c == "utf8mb4") {
+                if let Err(e) = self.batch(&format!("ALTER TABLE `{name}` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")) {
+                    eprintln!("RustPress: could not convert {name} to utf8mb4 (emoji will be stored as \"?\"): {e}");
+                }
+            } else {
+                eprintln!("RustPress: {name} uses {} rather than utf8mb4: characters it can't hold are stored as \"?\". Convert it to utf8mb4 after a backup.", sets.join(", "));
+            }
+        }
     }
 
     /// SQLite: a trigram index of post titles, excerpts and content (`{posts}_search`), so a
@@ -1716,11 +1851,15 @@ impl Db {
 
     pub fn update_meta(&self, mt: MetaType, id: i64, key: &str, value: &str) {
         let (t, col, _) = mt.table();
-        let exists = self.query_i64(&format!("SELECT COUNT(*) FROM {{{t}}} WHERE {col}=?1 AND meta_key=?2"), &params![id, key]) > 0;
-        if exists {
-            let _ = self.execute(&format!("UPDATE {{{t}}} SET meta_value=?1 WHERE {col}=?2 AND meta_key=?3"), &params![value, id, key]);
-        } else {
-            let _ = self.insert(&format!("INSERT INTO {{{t}}} ({col}, meta_key, meta_value) VALUES (?1, ?2, ?3)"), &params![id, key, value]);
+        // Update first (rows matched, also on MySQL with CLIENT_FOUND_ROWS), then add it in one
+        // statement only if still missing: two requests saving at once don't leave two rows.
+        let update = || self.execute(&format!("UPDATE {{{t}}} SET meta_value=?1 WHERE {col}=?2 AND meta_key=?3"), &params![value, id, key]).unwrap_or(0);
+        // Not added: another request added it first (or the lock was busy), so this value
+        // replaces theirs, as the later save does in WordPress.
+        // Still nothing to update after a failed add (the lock timed out): added without the
+        // check, so the value is never lost.
+        if update() == 0 && !self.add_meta(mt, id, key, value, true) && update() == 0 {
+            self.add_meta(mt, id, key, value, false);
         }
     }
 
@@ -1733,11 +1872,41 @@ impl Db {
     /// Returns whether it was added.
     pub fn add_meta(&self, mt: MetaType, id: i64, key: &str, value: &str, unique: bool) -> bool {
         let (t, col, _) = mt.table();
-        if unique && self.query_i64(&format!("SELECT COUNT(*) FROM {{{t}}} WHERE {col}=?1 AND meta_key=?2"), &params![id, key]) > 0 {
-            return false;
+        if unique {
+            // A run-once lock ("process this order once"): the check and the insert run under a
+            // lock held until the transaction ends, so two requests at the same moment can't both
+            // add it. SQLite's transaction takes the write lock at its start; PostgreSQL takes an
+            // advisory lock for the key, MySQL a named lock (released after the commit). Not a
+            // locking read: on a missing row InnoDB's gap lock makes inserts for other posts
+            // deadlock. Inside a caller's transaction that already read InnoDB tables, MySQL's
+            // check below sees that transaction's snapshot, so a row committed since can be
+            // missed; plain calls (the usual case) start their own transaction here.
+            let name = format!("rp_meta_{}", &crate::util::sha256_hex(format!("{}|{t}|{id}|{key}", self.prefix).as_bytes())[..24]);
+            return self
+                .transaction(|| {
+                    match self.dialect {
+                        Dialect::Postgres => {
+                            let n = i64::from_str_radix(&name[8..23], 16).unwrap_or(0);
+                            self.try_rows("SELECT pg_advisory_xact_lock(?1)", &[Val::Int(n)])?;
+                        }
+                        Dialect::Mysql => {
+                            if self.query_i64("SELECT GET_LOCK(?1, 10)", &params![name.as_str()]) != 1 {
+                                return Err("busy".to_string());
+                            }
+                            MYSQL_LOCKS.with(|l| l.borrow_mut().push(name.clone()));
+                        }
+                        Dialect::Sqlite => {}
+                    }
+                    let taken = self.try_rows(&format!("SELECT 1 FROM {{{t}}} WHERE {col}=?1 AND meta_key=?2 LIMIT 1"), &params![id, key])?;
+                    if !taken.is_empty() {
+                        return Ok(false);
+                    }
+                    self.insert(&format!("INSERT INTO {{{t}}} ({col}, meta_key, meta_value) VALUES (?1, ?2, ?3)"), &params![id, key, value])?;
+                    Ok(true)
+                })
+                .unwrap_or(false);
         }
-        let added = self.insert(&format!("INSERT INTO {{{t}}} ({col}, meta_key, meta_value) VALUES (?1, ?2, ?3)"), &params![id, key, value]).is_ok();
-        added
+        self.insert(&format!("INSERT INTO {{{t}}} ({col}, meta_key, meta_value) VALUES (?1, ?2, ?3)"), &params![id, key, value]).is_ok()
     }
 
     /// update_metadata() with $prev_value: only the rows holding that value. Returns whether any changed.
@@ -2166,5 +2335,80 @@ mod plan_tests {
             .unwrap();
         assert_eq!(app.get_page_by_path("parent/child", "page").map(|p| p.id), Some(child));
         assert_eq!(app.get_page_by_path("child", "page").map(|p| p.id), None, "a child isn't found at the top level");
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Found in the database audit (2026-12): term pages cut by the database, date archives as
+    /// ranges, meta written once, an unchanged update still counted, mixed-case prefixes.
+    #[test]
+    fn terms_dates_meta_and_counts_on_every_database() {
+        let app = crate::testsite::site("db-audit");
+        for n in ["Delta", "alpha", "Charlie", "bravo 100%"] {
+            app.insert_term(n, "post_tag", "", "", 0).unwrap();
+        }
+        let q = |search: Option<&str>, limit: i64, offset: i64| crate::terms::TermQuery { search: search.map(String::from), limit, offset, ..Default::default() };
+        let (page, total) = app.get_terms("post_tag", &q(None, 2, 1));
+        assert_eq!((page.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), total), (vec!["bravo 100%", "Charlie"], 4), "by name ignoring case, then a page");
+        assert_eq!(app.get_terms("post_tag", &q(Some("100%"), 10, 0)).1, 1);
+        assert_eq!(app.get_terms("post_tag", &q(Some("_"), 10, 0)).1, 0, "LIKE characters are literal");
+        // Year, month and day archives.
+        crate::app::set_current_user(1);
+        let mk = |date: &str| app.save_post(crate::posts::PostInput { title: Some(date.into()), status: Some("publish".into()), date: Some(date.into()), ..Default::default() }).unwrap();
+        let (a, b, c) = (mk("2025-12-31 23:59:59"), mk("2026-02-28 12:00:00"), mk("2026-03-01 00:00:00"));
+        crate::app::set_current_user(0);
+        let ids = |y: Option<i32>, m: Option<u32>, d: Option<u32>| {
+            let q = crate::posts::PostQuery { year: y, month: m, day: d, per_page: -1, ..Default::default() };
+            let mut v: Vec<i64> = app.query_posts(&q).0.into_iter().map(|p| p.id).filter(|i| [a, b, c].contains(i)).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(ids(Some(2026), None, None), vec![b, c]);
+        assert_eq!(ids(Some(2026), Some(2), None), vec![b]);
+        assert_eq!(ids(Some(2025), Some(12), Some(31)), vec![a]);
+        assert_eq!(ids(Some(2026), Some(2), Some(30)), Vec::<i64>::new(), "no such day");
+        assert_eq!(ids(None, Some(3), None), vec![c], "a month without a year");
+        // Sticky posts first, then the others, paged as one list.
+        app.update_option_json("sticky_posts", &json!([a]));
+        let page = |n: i64, per: i64| {
+            let q = crate::posts::PostQuery { year: Some(2026), sticky_first: true, per_page: per, page: n, ..Default::default() };
+            let (p, t) = app.query_posts(&q);
+            (p.into_iter().map(|p| p.id).collect::<Vec<_>>(), t)
+        };
+        assert_eq!(page(1, 2), (vec![b, c].into_iter().rev().collect::<Vec<_>>(), 2), "a sticky post outside the query isn't added");
+        let all = |n: i64, per: i64| {
+            let q = crate::posts::PostQuery { include: vec![a, b, c], sticky_first: true, per_page: per, page: n, ..Default::default() };
+            let (p, t) = app.query_posts(&q);
+            (p.into_iter().map(|p| p.id).collect::<Vec<_>>(), t)
+        };
+        assert_eq!(all(1, 2), (vec![a, c], 3), "sticky first, then the newest");
+        assert_eq!(all(2, 2), (vec![b], 3));
+        assert_eq!(all(1, -1), (vec![a, c, b], 3));
+        app.update_option_json("sticky_posts", &json!([]));
+        // Meta: one row however it's written, unique adds once, an unchanged update counts.
+        app.db.update_meta(MetaType::Post, a, "zz_k", "1");
+        app.db.update_meta(MetaType::Post, a, "zz_k", "2");
+        assert_eq!(app.db.get_meta_values(MetaType::Post, a, "zz_k"), vec!["2".to_string()]);
+        assert!(app.db.add_meta(MetaType::Post, b, "zz_once", "x", true));
+        assert!(!app.db.add_meta(MetaType::Post, b, "zz_once", "y", true));
+        assert_eq!(app.db.get_meta_values(MetaType::Post, b, "zz_once"), vec!["x".to_string()]);
+        assert_eq!(app.db.execute("UPDATE {postmeta} SET meta_value=?1 WHERE post_id=?2 AND meta_key=?3", &params!["x", b, "zz_once"]).unwrap(), 1, "rows matched, also on MySQL");
+        app.update_option("zz_opt", "1");
+        app.update_option("zz_opt", "2");
+        assert_eq!(app.db.query_i64("SELECT COUNT(*) FROM {options} WHERE option_name='zz_opt'", &[]), 1);
+    }
+
+    /// PostgreSQL keeps unquoted names in lower case: a prefix with capitals is still installed.
+    #[test]
+    fn table_names_are_found_as_the_database_keeps_them() {
+        let app = crate::testsite::site_with("db-audit-case", |c| c.table_prefix = format!("Mx{}", c.table_prefix));
+        let db = &app.db;
+        assert!(db.table_exists("posts"));
+        assert!(app.is_installed(), "a prefix with capitals is installed");
+        assert_eq!(db.catalog_name("Mx_posts"), if db.dialect == Dialect::Postgres { "mx_posts" } else { "Mx_posts" });
     }
 }

@@ -68,32 +68,55 @@ fn known(kind: &str, ip: &str, login: &str) -> bool {
     KNOWN.lock().as_ref().and_then(|m| m.get(&account(kind, login))).is_some_and(|v| v.iter().any(|x| x == ip))
 }
 
-/// Seconds to wait when the address or account has failed too often; None to go ahead.
-pub fn blocked(kind: &str, ip: &str, login: &str) -> Option<u64> {
+/// Each limit that is reached, as (an account limit?, seconds to wait).
+fn reached(kind: &str, ip: &str, login: &str) -> Vec<(bool, u64)> {
+    let trusted = known(kind, ip, login);
+    let ks = keys(kind, ip, login);
+    let ks = ks.iter().enumerate().filter(|(_, (k, _))| !(trusted && k.ends_with(":all")));
     if shared() {
-        let trusted = known(kind, ip, login);
-        return keys(kind, ip, login)
-            .iter()
-            .filter(|(k, _)| !(trusted && k.ends_with(":all")))
-            .filter_map(|(k, max)| {
+        return ks
+            .filter_map(|(i, (k, max))| {
                 let (n, wait) = shared_count(k);
-                (n >= *max).then_some(wait)
+                (n >= *max).then_some((i > 0, wait))
             })
-            .max();
+            .collect();
     }
     let mut g = FAILS.lock();
     let map = g.get_or_insert_with(HashMap::new);
     let t = now();
-    let trusted = known(kind, ip, login);
-    keys(kind, ip, login)
-        .iter()
-        .filter(|(k, _)| !(trusted && k.ends_with(":all")))
-        .filter_map(|(k, max)| {
-            let v = map.get_mut(k)?;
-            v.retain(|x| t - *x < WINDOW);
-            (v.len() >= *max).then(|| WINDOW - (t - v[0]))
-        })
-        .max()
+    ks.filter_map(|(i, (k, max))| {
+        let v = map.get_mut(k)?;
+        v.retain(|x| t - *x < WINDOW);
+        (v.len() >= *max).then(|| (i > 0, WINDOW - (t - v[0])))
+    })
+    .collect()
+}
+
+/// Seconds to wait when the address or account has failed too often; None to go ahead.
+pub fn blocked(kind: &str, ip: &str, login: &str) -> Option<u64> {
+    reached(kind, ip, login).into_iter().map(|(_, w)| w).max()
+}
+
+/// What a sign-in form does before checking a password.
+#[derive(Debug, PartialEq)]
+pub enum Gate {
+    Go,
+    /// This address failed too often: say so, with the wait.
+    Wait(u64),
+    /// This account failed too often: answer as for a wrong password. A distinct answer would
+    /// tell that two spellings (a login and an email) are one account.
+    Hold,
+}
+
+pub fn gate(kind: &str, ip: &str, login: &str) -> Gate {
+    let r = reached(kind, ip, login);
+    if let Some(w) = r.iter().filter(|(account, _)| !account).map(|(_, w)| *w).max() {
+        Gate::Wait(w)
+    } else if r.is_empty() {
+        Gate::Go
+    } else {
+        Gate::Hold
+    }
 }
 
 pub fn failed(kind: &str, ip: &str, login: &str) {

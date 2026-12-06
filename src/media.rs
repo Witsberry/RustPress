@@ -390,24 +390,48 @@ pub fn filter_content_images(app: &App, html: &str) -> String {
 /// Serve a file from rp-content/uploads or a theme folder (what the web server does ).
 /// A regular file under `root` with its metadata, opened without following a link anywhere on
 /// the way (and without blocking on a FIFO).
-fn open_static(root: &std::path::Path, rel: &str) -> Option<(std::fs::Metadata, Vec<u8>)> {
+/// With `part`, a big file gives only the bytes asked for (first and last, inclusive) and the
+/// span read; small files are read whole (the range is cut from them later).
+fn open_static(root: &std::path::Path, rel: &str, part: Option<(u64, Option<u64>)>) -> Option<(std::fs::Metadata, Vec<u8>, Option<(u64, u64)>)> {
     #[cfg(unix)]
     {
-        use std::io::Read;
+        use std::io::{Read, Seek};
         let mut f = crate::plugins::files::at::open_file_under(root, rel).ok()?;
         let meta = f.metadata().ok()?;
-        let mut data = Vec::with_capacity(meta.len() as usize);
+        let len = meta.len();
+        if let Some((start, end)) = part.filter(|_| len > PART_FROM) {
+            let end = end.unwrap_or(len.saturating_sub(1)).min(len.saturating_sub(1));
+            if start < len && start <= end {
+                f.seek(std::io::SeekFrom::Start(start)).ok()?;
+                let mut data = Vec::with_capacity((end - start + 1) as usize);
+                f.take(end - start + 1).read_to_end(&mut data).ok()?;
+                return Some((meta, data, Some((start, end))));
+            }
+        }
+        let mut data = Vec::with_capacity(len as usize);
         f.read_to_end(&mut data).ok()?;
-        Some((meta, data))
+        Some((meta, data, None))
     }
     #[cfg(not(unix))]
     {
+        let _ = part;
         let data = crate::archive::read_listed(root, rel).ok()?;
-        Some((std::fs::metadata(root.join(rel)).ok()?, data))
+        Some((std::fs::metadata(root.join(rel)).ok()?, data, None))
     }
 }
 
+/// Files bigger than this answer a byte range by reading only that range (video seeking read the
+/// whole file for every request).
+const PART_FROM: u64 = 1 << 20;
+
 pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
+    serve_static_part(app, path, None)
+}
+
+/// serve_static for one byte range (first, last inclusive; None = to the end): a big file answers
+/// 206 with just those bytes. Only for a plain Range request (no validators): server::conditional
+/// handles the rest.
+pub fn serve_static_part(app: &App, path: &str, part: Option<(u64, Option<u64>)>) -> Option<crate::http::Resp> {
     let rel = path.strip_prefix("/rp-content/").or_else(|| path.strip_prefix("/wp-content/"))?;
     if rel.contains("..") || rel.contains('\0') {
         return None;
@@ -499,9 +523,11 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     }
     // Never through a link: a link planted in uploads or a theme could point at any file the
     // server can read. Each folder is opened from the content folder down.
-    let (meta, data) = open_static(&std::fs::canonicalize(app.cfg.content_path()).ok()?, rel)?;
-    // Theme and plugin stylesheets go out minified (uploads are served as they are).
-    let data = if ext == "css" && !rel.starts_with("uploads/") && app.opt("rp_minify") != "0" { crate::minify::css_file(&file, data) } else { data };
+    // Theme and plugin stylesheets go out minified (uploads are served as they are): read whole.
+    let minified = ext == "css" && !rel.starts_with("uploads/") && app.opt("rp_minify") != "0";
+    let (meta, data, span) = open_static(&std::fs::canonicalize(app.cfg.content_path()).ok()?, rel, part.filter(|_| !minified && !workspace))?;
+    let data = if minified { crate::minify::css_file(&file, data) } else { data };
+    let full_len = if span.is_some() { meta.len() } else { data.len() as u64 };
     let mime = mime_guess::from_path(&file).first_or_octet_stream().to_string();
     // Hashed names never change: a year, immutable. An outdated hash gets today's file briefly.
     let cache = if workspace {
@@ -524,8 +550,12 @@ pub fn serve_static(app: &App, path: &str) -> Option<crate::http::Resp> {
     // Validators, so an expired copy is checked (304) instead of downloaded again; the server
     // answers If-None-Match / If-Modified-Since and byte ranges (server::conditional).
     let modified = meta.modified().ok().map(chrono::DateTime::<chrono::Utc>::from);
-    let etag = format!("\"{:x}-{:x}\"", data.len(), modified.map(|m| m.timestamp_nanos_opt().unwrap_or(0)).unwrap_or(0));
+    let etag = format!("\"{:x}-{:x}\"", full_len, modified.map(|m| m.timestamp_nanos_opt().unwrap_or(0)).unwrap_or(0));
     let mut r = crate::http::Resp::new(200, &mime, data).header("Cache-Control", cache);
+    if let Some((start, end)) = span {
+        r.status = 206;
+        r = r.header("Content-Range", &format!("bytes {start}-{end}/{full_len}"));
+    }
     if !workspace {
         r = r.header("ETag", &etag).header("Accept-Ranges", "bytes");
         if let Some(m) = modified {
@@ -632,6 +662,19 @@ mod link_tests {
         assert!(super::serve_static(&app, "/wp-content/uploads/linked/secret.png").is_none());
         assert!(super::serve_static(&app, &format!("/rp-content/themes/{}/logo-link.png", crate::themes::DEFAULT_THEME)).is_none());
         let _ = std::fs::remove_dir_all(&outside);
+        // A range of a big file reads just that range, with the whole file's validators.
+        let big: Vec<u8> = (0..(3u32 << 20)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(content.join("uploads/2024/big.mp4"), &big).unwrap();
+        let whole = super::serve_static(&app, "/rp-content/uploads/2024/big.mp4").unwrap();
+        let part = super::serve_static_part(&app, "/rp-content/uploads/2024/big.mp4", Some((1_000_000, Some(1_000_009)))).unwrap();
+        let h = |r: &crate::http::Resp, k: &str| r.headers.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone());
+        assert_eq!((part.status, part.body.as_slice()), (206, &big[1_000_000..=1_000_009]));
+        assert_eq!(h(&part, "Content-Range").as_deref(), Some(format!("bytes 1000000-1000009/{}", big.len()).as_str()));
+        assert_eq!(h(&part, "ETag"), h(&whole, "ETag"));
+        let tail = super::serve_static_part(&app, "/rp-content/uploads/2024/big.mp4", Some((big.len() as u64 - 4, None))).unwrap();
+        assert_eq!(tail.body, big[big.len() - 4..].to_vec());
+        // Past the end: the whole file, and server::conditional answers 416.
+        assert_eq!(super::serve_static_part(&app, "/rp-content/uploads/2024/big.mp4", Some((big.len() as u64, None))).unwrap().status, 200);
     }
 }
 

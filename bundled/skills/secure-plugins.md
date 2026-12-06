@@ -42,6 +42,8 @@ Writing rules. Auditing finished code for exploitable weaknesses: security-audit
 ## OWASP Top 10 (every item; any hit blocks)
 - **RCE first:** no `eval`, `new Function`, string `assert`, `create_function`, `preg_replace` /e; no function names or include paths from input (`call_user_func($_GET…)`); no shell (`exec`, `system`, backticks, `child_process`, `subprocess`, `os.system`); no `unserialize`/`pickle` of input; no files with executable extensions (.php, .phtml, .phar, .js run by Node, .py) written from input; no templates from input.
 - **A01 Access control:** capability (+ nonce) on every action and route; ownership (can A edit B's item by changing an ID?); allow-listed redirects; others' data out of reach.
+  - Types not for every author (orders, entries): `capability_type: '<type>'` (only administrators until roles get `edit_<type>s`…), `capabilities: {create_posts: 'do_not_allow'}` when only code creates them; taxonomies: `capabilities: {manage_terms, assign_terms}`.
+  - `current_user_can('read_post', id)` on an unpublished post (draft, order status): its author and editors of the type only. A customer's own order: check your owner field.
 - **A02 Crypto:** tokens from `random_bytes`, `crypto.getRandomValues` / `rp.randomToken()` (JS incl. sandbox), Python `secrets`; never `rand`/`mt_rand`/`uniqid`/`Math.random`. Passwords via the site's hashing, never md5/sha1. Constant-time comparison. HTTPS outside.
 - **A03 Injection:** SQL placeholders only; HTML escaped per context (text, attribute, URL, JS); XML without external entities (no LIBXML_NOENT/DTDLOAD); no input newlines in headers; LDAP/regex from input escaped.
 - **A04 Design:** off until configured; limits on all visitor-triggered work (sizes, counts, rates); no secrets in the browser.

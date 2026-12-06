@@ -552,6 +552,10 @@ pub fn tokens_today(app: &App) -> u64 {
 }
 
 pub fn add_usage(app: &App, tokens: u64) {
+    // One writer at a time: chats and teammates finishing together would each read the same
+    // count and the last write would drop the others' tokens.
+    static USAGE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one = USAGE.lock();
     let mut u = app.opt_json("rp_ai_usage");
     if !u.is_object() {
         u = json!({});

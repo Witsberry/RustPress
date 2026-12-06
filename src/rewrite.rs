@@ -101,7 +101,7 @@ pub struct Rule {
 }
 
 /// Query arguments the core understands (they choose what a page shows).
-const CORE_VARS: &[&str] =
+pub(crate) const CORE_VARS: &[&str] =
     &["p", "page_id", "pagename", "name", "post_type", "cat", "category_name", "tag", "s", "paged", "author", "author_name", "m", "year", "monthnum", "day", "attachment_id", "feed"];
 
 thread_local! {

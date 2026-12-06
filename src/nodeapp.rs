@@ -177,7 +177,11 @@ function forwardHeaders(req, up) {
   const ip = req.socket.remoteAddress || '';
   // Behind the host's own proxy (a local or private peer), its X-Forwarded-For already names the
   // visitor: pass it on as it is. Otherwise the peer is the visitor.
-  if (!(privatePeer(ip) && req.headers['x-forwarded-for'])) h['x-forwarded-for'] = ip || '127.0.0.1';
+  const trusted = privatePeer(ip);
+  if (!(trusted && req.headers['x-forwarded-for'])) h['x-forwarded-for'] = ip || '127.0.0.1';
+  // A visitor reaching this file directly can't say what scheme or host they used: only the
+  // host's own proxy (a private peer) can.
+  if (!trusted) { delete h['x-forwarded-host']; delete h['forwarded']; delete h['x-forwarded-proto']; }
   if (!h['x-forwarded-proto']) h['x-forwarded-proto'] = req.socket.encrypted ? 'https' : 'http';
   h['x-rp-proxy'] = up.secret;
   return h;

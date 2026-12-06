@@ -1,7 +1,7 @@
 //! The administration screens (/rp-admin): dashboard, posts and pages, media, comments,
 //! categories and tags, appearance, plugins, users, settings, tools and plugin-added pages.
 
-mod ajax;
+pub(crate) mod ajax;
 mod appearance;
 pub mod cron_screen;
 pub mod database_screen;
@@ -311,7 +311,10 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
     }
     // Types that sit under another menu (show_in_menu "woocommerce"): added after the plugins' menus.
     let mut under: Vec<(String, (String, String))> = Vec::new();
-    for pt in app.registry.read().post_types.iter().filter(|p| p.show_ui && p.name != "attachment") {
+    // A copy: the registry isn't held while the loop runs (a plugin loading meanwhile
+    // waits for it, and every later request waits behind that).
+    let post_types_snapshot3: Vec<_> = app.registry.read().post_types.iter().filter(|p| p.show_ui && p.name != "attachment").cloned().collect();
+    for pt in post_types_snapshot3.iter() {
         // Content types with their own capabilities (capability_type) show for roles that have them.
         if !s.can(&app.type_cap(&pt.name, "edit_posts")) {
             continue;
@@ -488,7 +491,8 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
 /// Plugin admin pages: menus of their own (add_menu_page), items under a core menu or another
 /// plugin's menu (add_submenu_page, add_options_page…), or under Plugins.
 fn plugin_menus(s: &Screen, m: &mut Vec<MenuItem>) {
-    let pages: Vec<crate::app::AdminPage> = s.app.registry.read().admin_pages.iter().filter(|p| s.can(&p.capability)).cloned().collect();
+    let all: Vec<crate::app::AdminPage> = s.app.registry.read().admin_pages.clone();
+    let pages: Vec<crate::app::AdminPage> = all.into_iter().filter(|p| s.can(&p.capability)).collect();
     let link = |slug: &str| s.url(&format!("admin.php?page={slug}"));
     for p in pages.iter().filter(|p| p.top_level) {
         m.push(MenuItem {
@@ -1006,7 +1010,7 @@ fn glance_counts(app: &crate::app::App) -> [i64; 4] {
     static KEPT: std::sync::LazyLock<parking_lot::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
     let site = format!("{}|{}", app.db.description, app.db.prefix);
     // Read before the queries: a change while they run leaves the answer under the old generation.
-    let generation = crate::cache::page_generation();
+    let generation = crate::comments::counts_generation();
     if let Some((g, at, n)) = KEPT.lock().get(&site) {
         if *g == generation && at.elapsed() < std::time::Duration::from_secs(60) {
             return *n;

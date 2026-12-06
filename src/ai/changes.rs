@@ -355,21 +355,7 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
         return Err(format!("This change is already {}.", c["status"].as_str().unwrap_or("")));
     }
     let args = c["args"].clone();
-    // Approving needs the right to make that change yourself, not only access to the AI screens.
-    let kind = c["kind"].as_str().unwrap_or("");
-    let pid = args["id"].as_i64();
-    let need: (&str, Option<i64>) = match kind {
-        "install" if c["project_kind"] == "theme" => ("install_themes", None),
-        "install" => ("install_plugins", None),
-        "activate_theme" => ("switch_themes", None),
-        "activate_plugin" | "deactivate_plugin" => ("activate_plugins", None),
-        "update_content" => ("edit_post", pid),
-        "publish_content" => ("publish_post", pid),
-        _ => ("manage_options", None),
-    };
-    if !app.user_can(user, need.0, need.1) {
-        return Err(format!("Approving this needs the “{}” capability, which your account doesn't have.", need.0));
-    }
+    may_change(app, &c, user, "Approving")?;
     if let Some(was) = c["base"].as_str() {
         if base(app, c["kind"].as_str().unwrap_or(""), &args).as_deref() != Some(was) {
             return Err("What this change edits was changed since it was proposed, so the diff you saw is out of date. Reject it and ask the agent to propose it again.".into());
@@ -702,10 +688,33 @@ pub fn can_roll_back(c: &Value) -> bool {
     !matches!(c["kind"].as_str().unwrap_or(""), "plugin_tool" | "mcp_tool" | "finish_migration")
 }
 
+/// Approving or undoing a change needs the right to make that change yourself, not only access
+/// to the AI screens.
+fn may_change(app: &App, c: &Value, user: i64, what: &str) -> Result<(), String> {
+    let pid = c["args"]["id"].as_i64();
+    let need: (&str, Option<i64>) = match c["kind"].as_str().unwrap_or("") {
+        "install" if c["project_kind"] == "theme" => ("install_themes", None),
+        "install" => ("install_plugins", None),
+        "activate_theme" => ("switch_themes", None),
+        "activate_plugin" | "deactivate_plugin" => ("activate_plugins", None),
+        "update_content" => ("edit_post", pid),
+        "publish_content" => ("publish_post", pid),
+        _ => ("manage_options", None),
+    };
+    if !app.user_can(user, need.0, need.1) {
+        return Err(format!("{what} this needs the “{}” capability, which your account doesn't have.", need.0));
+    }
+    Ok(())
+}
+
 pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
     let mut c = get(app, id).ok_or("No such change.")?;
     if c["status"] != "applied" {
         return Err("Only applied changes can be rolled back.".into());
+    }
+    may_change(app, &c, user, "Rolling back")?;
+    if c["kind"] == "install" && app.cfg.disallow_file_mods {
+        return Err("Changing installed code is turned off on this site (disallow_file_mods).".into());
     }
     let undo = c["undo"].clone();
     let res: Result<String, String> = (|| match c["kind"].as_str().unwrap_or("") {

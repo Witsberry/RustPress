@@ -17,7 +17,18 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
 pub const OUTPUT: &str = "assets/build.css";
+/// The Tailwind CLI RustPress downloads, and its SHA-256 for each build: pinned here, so a
+/// changed or compromised upstream release is never run (its own checksum file proves nothing).
 const FALLBACK_VERSION: &str = "v4.3.5";
+const PINNED_SHA256: [(&str, &str); 7] = [
+    ("tailwindcss-linux-x64", "e47695cee3f0d90623a91f3939b08bdee610eb5ad99340adff9d4145b284d6cc"),
+    ("tailwindcss-linux-x64-musl", "bb050edd13f15006d872a9bb1772b908618a8df6806d30bf095cba26a09e640b"),
+    ("tailwindcss-linux-arm64", "ffcd0d21dbd7c605dc12743ff0c0b47debc963c86b399674084c1c8f2c96ecad"),
+    ("tailwindcss-linux-arm64-musl", "564dad3028c029b0c69042c66a7a79873ed7289b73fcb7b37973fbf79cb9a32f"),
+    ("tailwindcss-macos-arm64", "f3f4f5d1727e2b693b8f1c9a1492b5dd87008c86ea286bee1589cb458e6235fc"),
+    ("tailwindcss-macos-x64", "a63702686a3ed048b3135d84a73be49ea9d47f880c9b20e54b3ef60934ad8cdf"),
+    ("tailwindcss-windows-x64.exe", "2803583268c53f4713e89943e211081fddb186c0a4a7d07b5c342c6ae853ec95"),
+];
 
 static BUILD_LOCK: Mutex<()> = Mutex::new(());
 static LAST_CHECK: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -67,13 +78,11 @@ pub fn cli(app: &App) -> Result<PathBuf, String> {
     if let Some(p) = crate::ai::which("tailwindcss") {
         return Ok(PathBuf::from(p));
     }
-    let dir = tools_dir(app);
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        let mut found: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("tailwindcss-v"))).collect();
-        found.sort();
-        if let Some(p) = found.pop() {
-            return Ok(p);
-        }
+    // Only the pinned version, written after its checksum matched (older downloads of "latest"
+    // weren't checked against a pinned hash, so they aren't used).
+    let pinned = tools_dir(app).join(format!("tailwindcss-{FALLBACK_VERSION}{}", if cfg!(windows) { ".exe" } else { "" }));
+    if pinned.is_file() {
+        return Ok(pinned);
     }
     download(app)
 }
@@ -81,23 +90,11 @@ pub fn cli(app: &App) -> Result<PathBuf, String> {
 fn download(app: &App) -> Result<PathBuf, String> {
     let asset = asset_name().ok_or("Tailwind has no standalone build for this system; install `tailwindcss` and put it on PATH.")?;
     let agent = crate::util::http_config().timeout_global(Some(Duration::from_secs(120))).user_agent("rustpress").build().new_agent();
-    // The latest release, or the version this build was tested with.
-    let tag = agent
-        .get("https://api.github.com/repos/tailwindlabs/tailwindcss/releases/latest")
-        .call()
-        .ok()
-        .and_then(|mut r| r.body_mut().read_json::<serde_json::Value>().ok())
-        .and_then(|v| v["tag_name"].as_str().map(String::from))
-        .filter(|t| t.starts_with("v4"))
-        .unwrap_or_else(|| FALLBACK_VERSION.to_string());
+    // The version this build was tested with, checked against the hash pinned above.
+    let tag = FALLBACK_VERSION;
     let base = format!("https://github.com/tailwindlabs/tailwindcss/releases/download/{tag}");
-    let sums = agent.get(&format!("{base}/sha256sums.txt")).call().map_err(|e| format!("Could not download the Tailwind checksums: {e}"))?.body_mut().read_to_string().map_err(|e| e.to_string())?;
-    let expected = sums.lines().find_map(|l| {
-        let mut parts = l.split_whitespace();
-        let (h, n) = (parts.next()?, parts.next()?);
-        (n.trim_start_matches(['*', '.', '/']) == asset.as_str()).then(|| h.to_lowercase())
-    });
-    let expected = expected.ok_or("The Tailwind release has no checksum for this system.")?;
+    let expected = PINNED_SHA256.iter().find(|(n, _)| *n == asset).map(|(_, h)| h.to_string());
+    let expected = expected.ok_or("Tailwind has no pinned build for this system; install `tailwindcss` and put it on PATH.")?;
     let mut data = Vec::new();
     use std::io::Read;
     agent
@@ -270,6 +267,51 @@ fn at_rules(css: &str) -> Vec<(String, String)> {
 }
 
 /// The first quoted string or url(…) target in a prelude.
+/// A glob's brace alternatives ("a/{b,c/{d,e}}" is a/b, a/c/d, a/c/e); None for a range, an
+/// unbalanced brace or more than 256 paths.
+fn expand_braces(t: &str) -> Option<Vec<String>> {
+    // A handful of groups at most: deep nesting would recurse once per level.
+    if t.matches('{').count() > 8 {
+        return None;
+    }
+    let Some(open) = t.find('{') else {
+        return (!t.contains('}')).then(|| vec![t.to_string()]);
+    };
+    // The matching close and the top-level commas between.
+    let (mut depth, mut close, mut cuts) = (0, None, vec![open]);
+    for (i, c) in t.char_indices().skip_while(|(i, _)| *i < open) {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(i);
+                    break;
+                }
+            }
+            ',' if depth == 1 => cuts.push(i),
+            _ => {}
+        }
+    }
+    let close = close?;
+    cuts.push(close);
+    let inner = &t[open + 1..close];
+    if inner.contains("..") && cuts.len() == 2 {
+        return None;
+    }
+    let (head, tail) = (&t[..open], &t[close + 1..]);
+    let mut out = Vec::new();
+    for w in cuts.windows(2) {
+        for rest in expand_braces(&format!("{head}{}{tail}", &t[w[0] + 1..w[1]]))? {
+            out.push(rest);
+            if out.len() > 256 {
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
 fn first_target(prelude: &str) -> Option<String> {
     let p = prelude.trim_start();
     let p = p.strip_prefix("url(").map(str::trim_start).unwrap_or(p);
@@ -292,7 +334,13 @@ pub fn check_css(dir: &Path) -> Result<(), String> {
     if let Some(n) = node_modules_in(dir).or_else(|| dir.parent().map(|p| p.join("node_modules")).filter(|p| p.symlink_metadata().is_ok())) {
         return Err(format!("{}: a node_modules folder can't be part of a Tailwind theme (the CLI has Tailwind built in). Remove it.", n.strip_prefix(dir).unwrap_or(&n).display()));
     }
-    let inside = |t: &str| crate::ai::workspace::clean_rel(t).is_ok() && !t.contains(':') && !t.contains('\\') && !t.split('/').any(|s| s == "node_modules");
+    // Tailwind expands braces ("{..,x}" is "..", "{/,x}" an absolute path) before reading: each
+    // alternative is checked, so every path scanned is a path checked. Ranges ("{a..z}" could make
+    // "/" and "."), character classes and negation are refused. `*` and `?` stay in it.
+    let plain = |t: &str| {
+        crate::ai::workspace::clean_rel(t).is_ok() && !t.contains(['{', '}', '[', ']', '!', ':', '\\']) && !t.starts_with('/') && !t.split('/').any(|s| s == "node_modules")
+    };
+    let inside = |t: &str| expand_braces(t).is_some_and(|all| all.iter().all(|a| plain(a)));
     // Every .css file, also in node_modules/ and target/ (the package walker skips those, and the
     // input or an import could point there).
     for rel in css_files(dir) {
@@ -317,13 +365,16 @@ pub fn check_css(dir: &Path) -> Result<(), String> {
                 if !ok {
                     return bad("only Tailwind and the theme's own .css files can be imported");
                 }
-                // `@import "tailwindcss" source("…")` may only point inside the theme (or none).
-                if let Some(pos) = lower.find("source(") {
-                    let arg = first_target(&prelude[pos + 7..]).unwrap_or_default();
-                    if arg != "none" && !inside(&arg) {
-                        return bad("source() may only point at the theme's own files");
-                    }
+            }
+            // `source("…")` (on @import, @tailwind or any other at-rule) may only point inside the
+            // theme (or none).
+            let mut from = 0;
+            while let Some(pos) = lower[from..].find("source(").map(|p| p + from) {
+                let arg = first_target(&prelude[pos + 7..]).unwrap_or_default();
+                if arg != "none" && !inside(&arg) {
+                    return bad("source() may only point at the theme's own files");
                 }
+                from = pos + 7;
             }
             if name == "source" {
                 let rest = lower.strip_prefix("not").map(str::trim_start).unwrap_or(&lower);
@@ -407,6 +458,29 @@ mod css_tests {
         assert!(super::check_css(&dir).is_ok());
         std::fs::create_dir_all(dir.join(".x/node_modules")).unwrap();
         assert!(super::check_css(&dir).is_err(), "hidden node_modules");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Paths Tailwind expands before reading (braces), and source() on any at-rule (audit 2026-12).
+        let dir = base.join("braces");
+        std::fs::create_dir_all(&dir).unwrap();
+        for css in [
+            "@tailwind utilities source(\"/etc\");",
+            "@source \"{..,x}/secret\";",
+            "@import \"tailwindcss\" source(\"{..,x}/secret\");",
+            "@source \"{/,x}etc/passwd\";",
+            "@source \"[.][.]/x\";",
+        ] {
+            std::fs::write(dir.join("tailwind.css"), css).unwrap();
+            assert!(super::check_css(&dir).is_err(), "{css}");
+        }
+        std::fs::write(dir.join("tailwind.css"), "@import \"tailwindcss\" source(\"./templates\");\n@source \"./parts/**/*.html\";").unwrap();
+        assert!(super::check_css(&dir).is_ok(), "the theme's own files, with globs");
+        assert!(super::expand_braces(&format!("{}{}", "{".repeat(100_000), "}".repeat(100_000))).is_none());
+        for css in ["@source \"{a..z}/x\";", "@source \"./{parts,{a,..}}/x\";", "@source \"./{parts\";"] {
+            std::fs::write(dir.join("tailwind.css"), css).unwrap();
+            assert!(super::check_css(&dir).is_err(), "{css}");
+        }
+        std::fs::write(dir.join("tailwind.css"), "@source \"./{parts,templates}/**/*.{html,j2}\";").unwrap();
+        assert!(super::check_css(&dir).is_ok(), "braces whose every path is the theme's own");
         let _ = std::fs::remove_dir_all(&dir);
         // A bare import that isn't a theme file would be looked up as a package.
         let dir = base.join("bare");

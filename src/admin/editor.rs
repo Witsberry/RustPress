@@ -107,7 +107,10 @@ pub fn list(s: &Screen) -> Resp {
     }
     // Filters: a term of this type's taxonomies (`?product_cat=shoes`, `category_name`), and
     // registered meta (`meta_key`, `meta_value`): the dropdowns restrict_manage_posts draws.
-    for t in app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)) {
+    // A copy: the registry isn't held while the loop runs (a plugin loading meanwhile
+    // waits for it, and every later request waits behind that).
+    let taxonomies_snapshot5: Vec<_> = app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)).cloned().collect();
+    for t in taxonomies_snapshot5.iter() {
         let slug = s.req.get.str(if t.name == "category" { "category_name" } else { &t.name });
         if !slug.is_empty() {
             query.tax.push(app.get_term_by("slug", &slug, &t.name).map(|x| vec![x.term_taxonomy_id]).unwrap_or_else(|| vec![0]));
@@ -122,7 +125,7 @@ pub fn list(s: &Screen) -> Resp {
         query.orderby = "menu_order".into();
         query.order = "ASC".into();
     }
-    if !s.can(if pt.name == "page" { "edit_others_pages" } else { "edit_others_posts" }) {
+    if !s.can(&app.type_cap(&pt.name, "edit_others_posts")) {
         query.author = Some(s.uid);
     }
     let (posts, total) = app.query_posts(&query);

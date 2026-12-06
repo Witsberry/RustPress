@@ -18,6 +18,12 @@ pub struct Tool {
     pub schema: fn() -> Value,
 }
 
+thread_local! {
+    /// Set while a read-only connection's call runs: nothing may be copied into or synced in the
+    /// workspace (reads see the workspace as it is; installed code through read_installed_file).
+    pub static READ_ONLY_CALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Who is calling: the person the agent acts for, and where results are reported.
 #[derive(Clone, Debug, Default)]
 pub struct RunCtx {
@@ -78,7 +84,7 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "remember", ability: "*", risk: "draft", description: "Save a lasting fact the person stated or confirmed, one short sentence; id replaces an outdated one. They see and edit it at AI › Memory.", schema: || obj(json!({"kind": {"type": "string", "enum": ["profile", "brand", "preference", "style", "decision"]}, "text": {"type": "string"}, "id": {"type": "string", "description": "replace this memory"}}), &["kind", "text"]) },
         Tool { name: "forget", ability: "*", risk: "draft", description: "Forget a wrong or outdated memory (id from recall).", schema: || obj(json!({"id": {"type": "string"}}), &["id"]) },
         Tool { name: "load_skill", ability: "*", risk: "read", description: "Load a skill (instructions for a kind of work, e.g. design-taste, accessibility, seo) before that work. `file`: a reference file the skill lists, when it tells you to.", schema: || obj(json!({"name": {"type": "string"}, "file": {"type": "string", "description": "e.g. references/cards.md"}}), &["name"]) },
-        Tool { name: "propose_skill", ability: "*", risk: "ask", description: "Propose a new or improved skill (reusable agent instructions) for something worth keeping: this site's conventions, a checklist, a workflow. Compact and complete; its readers are agents, so terse.", schema: || obj(json!({"name": {"type": "string", "description": "lowercase-with-dashes"}, "description": {"type": "string", "description": "when to use it, one sentence"}, "body": {"type": "string", "description": "Markdown instructions"}, "reason": {"type": "string"}}), &["name", "description", "body", "reason"]) },
+        Tool { name: "propose_skill", ability: "write", risk: "ask", description: "Propose a new or improved skill (reusable agent instructions) for something worth keeping: this site's conventions, a checklist, a workflow. Compact and complete; its readers are agents, so terse.", schema: || obj(json!({"name": {"type": "string", "description": "lowercase-with-dashes"}, "description": {"type": "string", "description": "when to use it, one sentence"}, "body": {"type": "string", "description": "Markdown instructions"}, "reason": {"type": "string"}}), &["name", "description", "body", "reason"]) },
         Tool { name: "list_agents", ability: "*", risk: "read", description: "Your teammates: what each is for and may do.", schema: || obj(json!({}), &[]) },
         Tool { name: "ask_agent", ability: "*", risk: "draft", description: "Hand a sub-task to the best-suited teammate (e.g. design to the theme agent, writing to the content agent); returns its report. It uses its own tools; its live changes still need approval. The reader is an agent: write the task terse and self-contained.", schema: || obj(json!({"agent": {"type": "string", "description": "teammate name or id"}, "task": {"type": "string", "description": "goal, exact names, paths, file:line, constraints, what to report; fragments ok, no pleasantries"}}), &["agent", "task"]) },
         Tool { name: "rustpress_docs", ability: "site", risk: "read", description: "RustPress reference. Topics: themes (templates, context variables), plugins (guide, task → API table), sdk-js/sdk-php/sdk-python/sdk-rust (SDK source), content (blocks), docs (AGENTS.md), design (admin design system: tokens, classes, responsive rules for plugin screens), protocol (wire format; only for writing an SDK). Long topics list contents; then ask for a section, search or part.", schema: || obj(json!({"topic": {"type": "string", "enum": ["themes", "plugins", "sdk-js", "sdk-php", "sdk-python", "sdk-rust", "content", "docs", "design", "protocol"]}, "section": {"type": "string", "description": "a heading or SDK function name"}, "search": {"type": "string", "description": "a word, e.g. register_post_type or rp_footer"}, "part": {"type": "integer", "description": "part number from the contents"}}), &["topic"]) },
@@ -169,6 +175,11 @@ const REVIEW_TOOLS: &[&str] = &[
 ];
 
 fn allowed(t: &Tool, abilities: &[String]) -> bool {
+    // "write": any agent that may change something (a skill joins every agent's instructions,
+    // so a read-only reviewer, perhaps steered by what it read, can't propose one).
+    if t.ability == "write" {
+        return abilities.iter().any(|a| a != "site" && a != "review");
+    }
     t.ability == "*" || abilities.iter().any(|a| a == t.ability) || (abilities.iter().any(|a| a == "review") && REVIEW_TOOLS.contains(&t.name))
 }
 
@@ -394,7 +405,7 @@ fn save_media_from_url(app: &App, rc: &RunCtx, args: &Value) -> Result<String, S
         return Err("Only files an external tool returned as links in this chat, or addresses the owner gave, can be saved.".into());
     }
     let max = app.opt_i64("upload_max_bytes", 64 << 20).max(1) as u64;
-    let resp = crate::util::public_http(300).get(url).header("User-Agent", "RustPress-agent").call().map_err(|e| format!("Couldn't download it: {e}"))?;
+    let resp = get_checked(app, rc, url, 300).map_err(|e| format!("Couldn't download it: {e}"))?;
     let ctype = crate::util::content_type(&resp).to_ascii_lowercase();
     if ctype.contains("html") || ctype.contains("svg") || ctype.contains("javascript") || ctype.contains("xml") {
         return Err(format!("That address is {ctype}, not a media file."));
@@ -546,6 +557,7 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Outpu
         if ["list_files", "search_files", "read_file", "write_file", "edit_file", "delete_file", "move_file", "restore_file", "check_project", "preview_theme", "propose_install", "compare_installed"]
             .contains(&name)
             && !a_str(args, "project").is_empty()
+            && !READ_ONLY_CALL.with(|r| r.get())
         {
             workspace::ensure_project(app, &a_str(args, "project"))
         } else {
@@ -582,6 +594,31 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Outpu
 
 /// Was this address in the conversation from someone other than the agent: the owner's messages
 /// (there the site alone is enough), or exactly, in web search results? (Not links in fetched pages.)
+/// GET a public address, following up to 4 redirects only to the same host or to addresses the
+/// chat already knows: an open redirect on a known site can't carry an address the agent composed
+/// (with the site's data in it) to another host.
+fn get_checked(app: &App, rc: &RunCtx, url: &str, timeout: u64) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let agent = crate::util::public_http_with(timeout, 0);
+    let mut at = url::Url::parse(url).map_err(|e| e.to_string())?;
+    for _ in 0..5 {
+        let resp = agent.get(at.as_str()).header("User-Agent", "RustPress-agent").call().map_err(|e| e.to_string())?;
+        if !resp.status().is_redirection() {
+            return Ok(resp);
+        }
+        let to = crate::util::header(&resp, "Location").ok_or("a redirect without an address")?;
+        let next = at.join(&to).map_err(|e| e.to_string())?;
+        if !matches!(next.scheme(), "http" | "https") || !next.username().is_empty() || next.password().is_some() {
+            return Err("it redirects to an address that can't be fetched".into());
+        }
+        let same_host = next.host_str() == at.host_str();
+        if !same_host && !rc.conversation.is_empty() && !url_known(app, &rc.conversation, next.as_str()) {
+            return Err(format!("it redirects to {next}, an address nobody gave in this chat"));
+        }
+        at = next;
+    }
+    Err("too many redirects".into())
+}
+
 fn url_known(app: &App, conversation: &str, url: &str) -> bool {
     let Some(c) = crate::ai::agent::load(app, conversation) else { return false };
     let Ok(parsed) = url::Url::parse(url) else { return false };
@@ -697,7 +734,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                 return Err("Only addresses from the owner's messages, search results or pages you already read can be fetched. Ask the owner for the address, or search for it.".into());
             }
             // Public addresses only (the same guard as plugins' network calls): no local or cloud-metadata hosts.
-            let resp = crate::util::public_http(15).get(url).header("User-Agent", "RustPress-agent").call().map_err(|e| format!("Couldn't fetch it: {e}"))?;
+            let resp = get_checked(app, rc, url, 15).map_err(|e| format!("Couldn't fetch it: {e}"))?;
             let ctype = crate::util::content_type(&resp);
             if !(ctype.contains("html") || ctype.starts_with("text/") || ctype.contains("json") || ctype.contains("xml")) {
                 return Err(format!("That address is {ctype}, not a page to read."));
@@ -1850,7 +1887,7 @@ Python (`import wp_plugin as wp`) has the same functions in snake_case (`wp.add_
 |---|---|---|
 | editor block with settings (product card, pricing table, slider, page-builder widgets) | `registerBlockType('shop/card', {title, description, icon, category, attributes: {heading: {type: 'string', default: ''}, count: {type: 'integer', minimum: 1}, size: {type: 'string', enum: ['s', 'm']}, dark: {type: 'boolean'}, tint: {type: 'string', control: 'color'}, photo: {type: 'integer', control: 'image'}, items: {type: 'array'}}, postTypes, render: (attrs, content) => html})`: the editor shows your render on its canvas and the attributes in its Block panel; `render` gets only declared attributes, type-checked (bad values become the default); still escape them | `register_block_type( 'shop/card', array( 'title', 'attributes', 'render_callback' ) )` or `register_block_type( __DIR__ . '/blocks/card' )` with a `block.json` (`"render": "file:./render.php"` gets `$attributes`, `$content`) |
 | own block editing UI, editor-only scripts | `enqueueScript('shop-editor', 'assets/editor.js', {where: 'editor'})`; in it `rpBlocks.registerEdit('shop/card', (el, ctx) => { … ctx.attributes, ctx.setAttributes({…}), ctx.images, ctx.chooseMedia() })` replaces the panel form (the only way to edit `type: 'array'/'object'` attributes) | `wp_enqueue_script` inside `enqueue_block_editor_assets` |
-| content types and taxonomies | `registerPostType('product', {label, singular, public, supports})`, `registerTaxonomy('product_cat', ['product'], {label, hierarchical})`; internal (no archives, menu or REST): `{public: false}`; archive address: `has_archive: 'shop'`; kept out of search: `exclude_from_search: true`; under your menu: `show_in_menu: 'shop'` (false: none), `menu_position`; order statuses: `registerPostStatus('wc-processing', {label: 'Processing', postTypes: ['shop_order']})` (never public); built from settings: register at load, then `rp.refreshRegistrations()` after the setting is saved | `register_post_type`, `register_taxonomy`, `register_post_status`, `rp_refresh_registrations()` |
+| content types and taxonomies | `registerPostType('product', {label, singular, public, supports})`, `registerTaxonomy('product_cat', ['product'], {label, hierarchical})`; internal taxonomy (no archives, menu or REST): `{public: false}`; archive address: `has_archive: 'shop'`; kept out of search: `exclude_from_search: true`; under your menu: `show_in_menu: 'shop'` (false: none), `menu_position`; order statuses: `registerPostStatus('wc-processing', {label: 'Processing', postTypes: ['shop_order']})` (never public); built from settings: register at load, then `rp.refreshRegistrations()` after the setting is saved | `register_post_type`, `register_taxonomy`, `register_post_status`, `rp_refresh_registrations()` |
 | columns, bulk actions, filters on its admin list (orders: total, status) | `addFilter('manage_shop_order_posts_columns', (c) => ({...c, total: 'Total'}))`, cells: `addFilter('manage_shop_order_posts_custom_column', (html, col, id) => …, 10, 3)` (one batch call per page), `bulk_actions-edit-shop_order` + `handle_bulk_actions-edit-shop_order` (gets `(msg, action, ids)`, returns the notice), dropdowns: `restrict_manage_posts` (return form controls) | the same WordPress hooks; `manage_edit-shop_order_columns`; columns `categories`, `tags`, `taxonomy-<name>` |
 | own capabilities for a content type | `registerPostType('book', {capability_type: 'book'})` gives edit_books, edit_others_books, publish_books…; administrators get them all; other roles need them added; single ones: `capabilities: {create_posts: 'do_not_allow'}` (no Add New); taxonomies: `capabilities: {manage_terms: 'manage_product_terms', assign_terms: 'edit_products'}`; `map_meta_cap` filter needs `full` | `register_post_type( 'book', array( 'capability_type' => 'book', 'capabilities' => array( 'create_posts' => 'do_not_allow' ) ) )` |
 | pages for your content types (product page, shop archive, listing grid) | ship `templates/single-product.html`, `archive-product.html`, `taxonomy-product_cat.html`: `{% extends layout %}{% block main %}…{% endblock %}` (the theme's layout), partials via `{% include "plugins/<slug>/templates/parts/x.html" %}`; add variables with `addFilter('template_context', (ctx, template) => ({...ctx, price: …}), 10, 2)`. Themes override them with the same file name | same files; `add_filter( 'template_context', $cb, 10, 2 )` |
@@ -1944,7 +1981,7 @@ Split code into small, loosely coupled files (one concern each: hooks, admin pag
  */
 
 ## Permissions
-Declare the fewest (PHP header comma-separated, or plugin.json "permissions"): content:read, content:write, options (any site option), users, site (settings/plugins/themes APIs), mail (sending email), network (other websites), admin (scripts, styles or raw HTML on admin and login screens). With `Permissions:` empty the plugin still has its own options (`<slug>_…`), public settings and its own REST routes. No header at all means full access, shown to the owner as a warning.
+Declare the fewest (PHP header comma-separated, or plugin.json "permissions"): content:read, content:write, options (any site option), users, site (settings/plugins/themes APIs), mail (sending email), network (other websites), admin (scripts, styles or raw HTML on admin and login screens), tables (existing database tables it names), full (everything, incl. `user_has_cap`/`map_meta_cap` and other plugins' data hooks; only when nothing narrower works). With `Permissions:` empty the plugin still has its own options (`<slug>_…`), public settings and its own REST routes. No header at all means full access, shown to the owner as a warning.
 
 ## Public addresses and REST
 registerPage(path, cb, methods) in JS, rp_register_page($path, $cb, $methods) in PHP answer at the site root (`/sitemap.xml`, `/feeds/{name}.json`, `/go/*`) with HTML or {status, body, headers}. Core paths (/rp-admin, /rp-json, /rp-content, /rp-login…) are reserved; pick a free address from list_endpoints (taking /sitemap.xml or /robots.txt replaces the core's: say so). APIs are REST routes under the plugin's own namespace (not wp/, rp/); a route may return XML/text: a string body with headers {"Content-Type": "application/xml"}.
@@ -2076,7 +2113,9 @@ mod docs_tests {
     #[test]
     fn read_only_abilities_only_read() {
         for abilities in [vec!["site".to_string()], vec!["site".to_string(), "review".to_string()]] {
-            for t in super::for_abilities(&abilities).iter().filter(|t| t.ability != "*") {
+            // Every tool, those open to all agents too: only memory and asking a teammate (which
+            // can't widen what the teammate may do) aren't reads.
+            for t in super::for_abilities(&abilities).iter().filter(|t| !["remember", "forget", "ask_agent"].contains(&t.name)) {
                 assert_eq!(t.risk, "read", "{} is reachable with {abilities:?}", t.name);
             }
         }

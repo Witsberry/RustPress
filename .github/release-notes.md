@@ -8,7 +8,35 @@
 
 **Plugins can't take over core content types.** A plugin that registered its own `post`, `page` or `category`, or a type another plugin owns, replaced it, and with this release's `capabilities` could have let any signed-in account edit and publish every post. Such a registration is now ignored with a note on the Plugins screen. Editors also can't search a type with its own capabilities, such as a shop's orders, through the REST API anymore.
 
+**A full security review of the whole code base.** Fixed:
+- Plugins can't register content types or taxonomies whose names only look like core ones (`CATEGORY`), which on MySQL reached the core categories.
+- A plugin's type name stays its own while the plugin is off. A drop-in replacement (`takes_over`) can use its original's names (they stay the original's), and names of a plugin whose folder was removed are free again. Names are compared ignoring case, as MySQL does.
+- A type whose REST address would replace a core one, such as `/wp/v2/users`, is still registered but kept out of the REST API, with a note on the Plugins screen.
+- Plugin services get a new port and a new call secret each time they start, so a program that grabbed the port after a crash gets nothing it can use. On Linux, a port held by another account's program isn't used. A malformed token no longer stops a JavaScript service. Plugins using the bundled SDKs need no change; a service that checks the `X-WP-RS-Token` header itself must compare it with `WP_RS_CALL_TOKEN` (falling back to `WP_RS_TOKEN`), as PROTOCOL.md says.
+- Failed sign-ins count against the account whatever spelling is typed, its email included. An account over its limit gets the usual wrong-password answer, so the limit can't tell which email belongs to which account.
+- Imported comments are filtered like imported posts.
+- The media list's total no longer counts files visitors can't see, including files on a plugin's non-public content such as form entries.
+- Editors no longer read or edit comments on content they can't edit, such as a shop's order notes: in the REST API, the Comments screen, bulk actions and the AI comment tools.
+- The terms screen checks the taxonomy's add and delete capabilities.
+- Visitors can't search sign-in names.
+- Tailwind builds can't read files outside the theme, and the Tailwind program is a pinned version checked against a built-in fingerprint. Brace globs such as `./{parts,templates}/**/*.html` work when every path they name is inside the theme.
+- A form can send at most 10,000 fields.
+- On Apache (CGI), uploaded SVG, HTML and XML files are served through RustPress with its safety headers, and the uploads folder sends `nosniff` and a no-scripts policy. **Existing CGI sites: run `rp cgi-setup` again** to update `.htaccess`.
+- REST id lists (`include`, `exclude`) take at most 1,000 ids, and GET requests ignore a body.
+- A comment held for moderation no longer empties the page cache, so a flood of comments can't keep the site uncached.
+- Realtime: IPv6 visitors are counted per /64 network, the server takes at most 20,000 connections and one address at most 2,000 channel subscriptions, and the admin key carries only private channels.
+- Git push errors never show part of the token.
+- The Node.js host file no longer takes a visitor's own `X-Forwarded-Proto` or `X-Forwarded-Host` as the proxy's.
+
 ### Fixes
+
+**Steadier on MySQL and PostgreSQL.** MySQL connections that the server closed while idle are replaced instead of failing a request. Both databases use a pool of 32 connections. Sites with uppercase letters in their table prefix are found on PostgreSQL. MySQL tables still in the old 3-byte `utf8` are converted to `utf8mb4`, so emoji save; tables in another character set get a warning. Date archives, term lists, user lists and sticky posts use indexed queries instead of reading everything. "Process this order once" (`add_post_meta( …, true )`) can't run twice when two requests arrive together. A site no longer hangs when a plugin registers something while a page is listing content types.
+
+**WP_Query takes WordPress's arguments as PHP does.** Numbers as strings (`'posts_per_page' => '10'`, `'paged' => '2'`) work, `year`, `monthnum` or `day` of 0 mean "any", `w`, `hour`, `minute` and `second` work, and `meta_key` with `orderby => meta_value` finds only posts that have the key. `untrash_post` only restores posts that are in the trash. Clearing a post's tags through the REST API no longer needs permission to assign them. Searching users and terms on SQLite ignores case in every language (`émile` finds `Émile`), as on MySQL and PostgreSQL.
+
+**Lighter on big files and CGI.** Video seeking and resumed downloads of files over 1 MB read only the part asked for, not the whole file. Under CGI, the page cache writes pages to disk only for addresses made of WordPress's own query arguments (`?p=12`, `?cat=3`), so made-up query strings can't fill the disk.
+
+**Faster admin pages with PHP plugins.** A PHP plugin's `user_has_cap` callback no longer looks the user up on every check, which made admin pages many times slower. The user's details load only if the callback reads them.
 
 **WordPress-style capability and meta code works.** `map_meta_cap` filters now apply, and PHP `user_has_cap` callbacks get WordPress's `$allcaps, $caps, $args, $user` (a callback that returned `$allcaps` used to deny everything). Meta keys can hold several values: `add_post_meta( $id, $key, $value, true )` adds only when the key is empty, so "process this order once" checks work, and `get_post_meta( $id, $key )` returns every value; `$prev_value` and deleting one value work too. The same for user, term and comment meta, and in JavaScript (`rp.addPostMeta`, `rp.getPostMeta(id, key, false)`), Python (`add_post_meta`, `single=False`) and Rust (`add_meta`, `get_meta_all`). Rust plugins can declare endpoints (`reg.endpoint`) and send copies (`send_mail_with_copies`).
 
@@ -24,7 +52,7 @@
 
 **Taxonomies have their own capabilities.** As in WordPress, `register_taxonomy( 'product_cat', 'product', array( 'capabilities' => array( 'manage_terms' => 'manage_product_terms', 'assign_terms' => 'edit_products' ) ) )` decides who manages a shop's categories and who may put products in them, in the admin and the REST API; a shop manager role no longer needs `manage_categories`. Taxonomies that don't say keep the current rules.
 
-**More dates in queries.** `date_query` also reads `week`, `dayofweek`, `dayofweek_iso` and `dayofyear` (an events calendar's "every Tuesday"), the same on SQLite, MySQL and PostgreSQL, with weeks starting on Sunday when the site's week starts on Sunday, otherwise on Monday.
+**More dates in queries.** `date_query` also reads `week`, `dayofweek`, `dayofweek_iso` and `dayofyear` (an events calendar's "every Tuesday"), the same on SQLite, MySQL and PostgreSQL, with weeks counted from the site's first day of the week, as WordPress counts them.
 
 **Email copies are sent.** `wp_mail` with `Cc:` or `Bcc:` headers (an order copy for the shop owner) now sends them; JavaScript and Python plugins pass `cc` and `bcc`.
 
