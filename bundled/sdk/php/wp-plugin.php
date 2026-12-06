@@ -505,6 +505,8 @@ function register_post_type( $name, $args = array() ) {
 		'rewrite'      => false === ( $args['rewrite'] ?? null ) ? false : null,
 		'rewrite_slug' => is_array( $args['rewrite'] ?? null ) ? ( $args['rewrite']['slug'] ?? $name ) : $name,
 		'menu_icon'    => $args['menu_icon'] ?? '',
+		'show_in_menu' => isset( $args['show_in_menu'] ) ? ( is_string( $args['show_in_menu'] ) ? $args['show_in_menu'] : (bool) $args['show_in_menu'] ) : null,
+		'menu_position' => isset( $args['menu_position'] ) ? (float) $args['menu_position'] : null,
 		// 'product' or array( 'product', 'products' ): edit_products, publish_products…
 		'capability_type' => is_array( $args['capability_type'] ?? null ) ? (string) reset( $args['capability_type'] ) : (string) ( $args['capability_type'] ?? '' ),
 		'capabilities' => (object) array_map( 'strval', (array) ( $args['capabilities'] ?? array() ) ),
@@ -719,7 +721,15 @@ function wp_restore_post_revision( $revision_id, $fields = null ) {
 	return isset( $r['post_id'] ) ? (int) $r['post_id'] : null;
 }
 function register_meta( $object_type, $meta_key, $args = array() ) {
-	return 'post' === $object_type ? register_post_meta( $args['object_subtype'] ?? '', $meta_key, $args ) : false;
+	if ( 'post' === $object_type ) {
+		return register_post_meta( $args['object_subtype'] ?? '', $meta_key, $args );
+	}
+	// User, term and comment meta: accepted (get_*_meta works without it); not typed or in the REST API.
+	$GLOBALS['__wprs']['meta'][] = array( 'object' => (string) $object_type, 'post_type' => '*', 'key' => $meta_key, 'show_in_rest' => ! empty( $args['show_in_rest'] ) );
+	return in_array( $object_type, array( 'user', 'term', 'comment' ), true );
+}
+function register_term_meta( $taxonomy, $meta_key, $args = array() ) {
+	return register_meta( 'term', $meta_key, $args );
 }
 /*
  * Meta read during this call: an object's fields come in one core call and are kept until it ends

@@ -101,6 +101,10 @@ pub struct RegisteredMeta {
     /// Kept with each revision of the post and restored with it (a page builder's layout).
     #[serde(default, alias = "revisions_enabled")]
     pub revisions: bool,
+    /// register_meta's object type: post (default), user, term or comment. Only post meta is
+    /// typed and in the REST API; the others are accepted and stay readable with get_*_meta.
+    #[serde(default, skip_serializing)]
+    pub object: String,
     #[serde(skip_deserializing)]
     pub source: String,
 }
@@ -220,6 +224,7 @@ pub fn registered_for(app: &App, post_type: &str) -> Vec<RegisteredMeta> {
                     show_in_rest: f.show_in_rest.unwrap_or(!f.key.starts_with('_')),
                     description: f.label.clone(),
                     revisions: false,
+                    object: String::new(),
                     source: b.source.clone(),
                 });
             }

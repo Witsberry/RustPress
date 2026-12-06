@@ -661,5 +661,9 @@ mod tests {
         assert_eq!(ids(json!({"post_name__in": ["bravo"]})), vec![b]);
         assert_eq!(ids(json!({"post_name__in": []})), Vec::<i64>::new());
         assert_eq!(ids(json!({"monthnum": 2, "year": 2026})), vec![b]);
+        // REST: orderby=include keeps the order the ids were given.
+        let (_, data, _) = crate::rest::internal_request(&app, "GET", &format!("/wp/v2/posts?include={c},{a},{b}&orderby=include"), Value::Null);
+        let got: Vec<i64> = data.as_array().unwrap().iter().map(|p| p["id"].as_i64().unwrap()).collect();
+        assert_eq!(got, vec![c, a, b]);
     }
 }

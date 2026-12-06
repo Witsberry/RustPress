@@ -307,6 +307,8 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
             m.push(item("Dashboard", "index.php", "dashboard", vec![]));
         }
     }
+    // Types that sit under another menu (show_in_menu "woocommerce"): added after the plugins' menus.
+    let mut under: Vec<(String, (String, String))> = Vec::new();
     for pt in app.registry.read().post_types.iter().filter(|p| p.show_ui && p.name != "attachment") {
         // Content types with their own capabilities (capability_type) show for roles that have them.
         if !s.can(&app.type_cap(&pt.name, "edit_posts")) {
@@ -328,7 +330,15 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
             "page" => "page".into(),
             _ => icons::resolve(&pt.menu_icon).unwrap_or_else(|| "folder".into()),
         };
-        m.push(MenuItem { title: pt.label.clone(), url: s.url(&format!("edit.php{q}")), icon, subs, badge: 0, pos: 0.0 });
+        match &pt.show_in_menu {
+            serde_json::Value::Bool(false) => continue,
+            serde_json::Value::String(parent) if !parent.is_empty() => {
+                under.push((parent.clone(), (pt.label.clone(), s.url(&format!("edit.php{q}")))));
+                continue;
+            }
+            _ => {}
+        }
+        m.push(MenuItem { title: pt.label.clone(), url: s.url(&format!("edit.php{q}")), icon, subs, badge: 0, pos: pt.menu_position.filter(|p| p.is_finite() && *p > 0.0).unwrap_or(0.0) });
         if pt.name == "post" && s.can("upload_files") {
             m.push(item("Media", "upload.php", "media", vec![("Library".into(), s.url("upload.php")), ("Add New Media File".into(), s.url("media-new.php"))]));
         }
@@ -446,6 +456,8 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
             "Users" | "Profile" => 70.0,
             "Tools" => 75.0,
             "Settings" => 80.0,
+            // A content type's own menu_position.
+            _ if it.pos > 0.0 => it.pos,
             _ => {
                 after_pages += 0.01;
                 after_pages
@@ -453,6 +465,19 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         };
     }
     plugin_menus(s, &mut m);
+    for (parent, entry) in under {
+        let target = if crate::routes::is_core_admin(&parent) { s.url(&parent) } else { s.url(&format!("admin.php?page={parent}")) };
+        match m.iter_mut().find(|g| g.url == target) {
+            Some(g) => {
+                if g.subs.is_empty() {
+                    g.subs.push((g.title.clone(), g.url.clone()));
+                }
+                g.subs.push(entry);
+            }
+            // The menu it belongs to isn't shown to this user: its own entry.
+            None => m.push(MenuItem { title: entry.0, url: entry.1, icon: "folder".into(), subs: vec![], badge: 0, pos: 99.0 }),
+        }
+    }
     m.sort_by(|a, b| a.pos.total_cmp(&b.pos));
     m
 }
@@ -1954,5 +1979,37 @@ mod submenu_title_tests {
         let menu = |slug: &str| body.matches(&format!("page={slug}\"")).count();
         assert!(body.contains(">Orders<"), "first item renamed");
         assert!(menu("zzshop") >= 2 && body.contains(">Forms<"), "{}", menu("zzshop"));
+    }
+}
+
+#[cfg(test)]
+mod type_menu_tests {
+    use serde_json::json;
+
+    /// show_in_menu false / a parent menu, and menu_position, as in WordPress.
+    #[test]
+    fn content_types_choose_their_menu() {
+        let app = crate::testsite::site("type-menus");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        for t in [
+            json!({"name": "zz_hidden_menu", "label": "Hidden Things", "show_in_menu": false, "source": "zz"}),
+            json!({"name": "zz_under", "label": "Under Tools", "show_in_menu": "tools.php", "source": "zz"}),
+            json!({"name": "zz_first", "label": "First Things", "menu_position": 3, "source": "zz"}),
+        ] {
+            let ty: crate::app::PostType = serde_json::from_value(t).unwrap();
+            app.registry.write().register_post_type(ty);
+        }
+        let mut h = std::collections::HashMap::new();
+        h.insert("host".to_string(), "localhost".to_string());
+        let req = crate::http::Req::new("GET", "/rp-admin/index.php", h, Vec::new(), "192.0.2.60");
+        crate::app::set_current_user(admin);
+        let html = String::from_utf8_lossy(&super::handle(&app, &req).body).to_string();
+        crate::app::set_current_user(0);
+        assert!(!html.contains("Hidden Things"), "show_in_menu false: no entry");
+        let tools = html.find("Site Health").unwrap();
+        let under = html.find("Under Tools").unwrap();
+        assert!(under > tools, "listed with the Tools items");
+        let first = html.find("First Things").unwrap();
+        assert!(first < html.find(">Posts<").unwrap(), "menu_position 3 comes before Posts (5)");
     }
 }

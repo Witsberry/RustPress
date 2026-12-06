@@ -119,6 +119,13 @@ pub struct PostType {
     pub rewrite: serde_json::Value,
     #[serde(default)]
     pub menu_icon: String,
+    /// WordPress's show_in_menu: false (screens without a menu entry), or a parent menu ("woocommerce",
+    /// "tools.php", "edit.php?post_type=product") to sit under. Unset or true: its own menu.
+    #[serde(default)]
+    pub show_in_menu: serde_json::Value,
+    /// Its own menu's place (WordPress positions: 5 Posts, 20 Pages, 60 Appearance…).
+    #[serde(default)]
+    pub menu_position: Option<f64>,
     /// Capabilities like a WordPress custom type: "product" → edit_products, edit_others_products,
     /// publish_products… (empty: the posts' capabilities; "page": the pages').
     #[serde(default, deserialize_with = "string_or_first")]

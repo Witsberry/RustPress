@@ -40,6 +40,8 @@ pub fn register_core(app: &App) {
             rewrite_slug: String::new(),
             rewrite: serde_json::Value::Null,
             menu_icon: "post".into(),
+            show_in_menu: serde_json::Value::Null,
+            menu_position: None,
             source: "core".into(),
         });
         r.register_post_type(PostType {
@@ -62,6 +64,8 @@ pub fn register_core(app: &App) {
             rewrite_slug: String::new(),
             rewrite: serde_json::Value::Null,
             menu_icon: "page".into(),
+            show_in_menu: serde_json::Value::Null,
+            menu_position: None,
             source: "core".into(),
         });
         r.register_post_type(PostType {
@@ -84,6 +88,8 @@ pub fn register_core(app: &App) {
             rewrite_slug: "attachment".into(),
             rewrite: serde_json::Value::Null,
             menu_icon: "media".into(),
+            show_in_menu: serde_json::Value::Null,
+            menu_position: None,
             source: "core".into(),
         });
         r.register_taxonomy(Taxonomy {
@@ -139,6 +145,8 @@ pub fn register_core(app: &App) {
             rewrite_slug: String::new(),
             rewrite: serde_json::Value::Null,
             menu_icon: String::new(),
+            show_in_menu: serde_json::Value::Null,
+            menu_position: None,
             source: "core".into(),
         });
         r.register_taxonomy(Taxonomy {

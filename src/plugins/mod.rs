@@ -1525,6 +1525,12 @@ fn register(app: &App, slug: &str, d: Describe) {
         }
     }
     for m in d.meta {
+        if !m.object.is_empty() && m.object != "post" {
+            if m.show_in_rest {
+                ignore(app, slug, format!("{} meta “{}” isn't shown in the REST API (only post meta is); read it with get_{}_meta", m.object, m.key, m.object));
+            }
+            continue;
+        }
         if let Some(m) = crate::fields::check_meta(slug, m) {
             // First come keeps a key: another plugin registering it again doesn't take it over.
             if let Some(other) = reg.registered_meta.iter().find(|x| x.key == m.key && x.post_type == m.post_type && x.source != slug) {

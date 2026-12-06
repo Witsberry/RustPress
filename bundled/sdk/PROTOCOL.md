@@ -336,7 +336,8 @@ SDKs: `rp.addMetaBox(id, {title, postTypes, context, fields, keys}, render?)`,
 `rp.registerMeta(type, key, {type, showInRest})`, `rp.getPostMeta / updatePostMeta /
 deletePostMeta`; PHP `rp_register_meta_box`, `add_meta_box`, `register_post_meta`,
 `get_post_meta`, `update_post_meta`, `delete_post_meta`; Python `add_meta_box`, `register_meta`,
-`get_post_meta`, `update_post_meta`.
+`get_post_meta`, `update_post_meta`. Registered meta is for posts; `register_meta` for users, terms or comments is
+accepted and their meta works through the host operations, but it isn't shown in the REST API.
 
 ## The visitor's request and cookies
 
@@ -468,7 +469,9 @@ a shop's variations or coupons, can still have REST routes with `"show_ui": fals
 Who may read or change its posts is checked per request either way.
 They also take `has_archive` (`true`, `false`, or the archive's own address such as `"shop"`; unset:
 an archive at the type's base), `publicly_queryable` (pages for visitors; unset: `public`),
-`exclude_from_search` (unset: when not public), `"rewrite": false` and `"query_var": false`. A
+`exclude_from_search` (unset: when not public), `"rewrite": false` and `"query_var": false`,
+`show_in_menu` (`false`: no menu of its own; a parent such as `"edit.php"` or the plugin's menu slug:
+listed under it) and `menu_position`. A
 plugin's own calls (its SDK, its token) still reach its types and taxonomies with `show_in_rest` off.
 Taxonomies take `show_ui` (its menu entry and the editor's box), `publicly_queryable` (term
 archives; these three unset: follow `public`), `show_in_rest` (unset: when `public` or `show_ui`),

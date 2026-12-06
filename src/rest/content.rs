@@ -214,7 +214,8 @@ fn list_posts(app: &App, r: &RestReq, post_type: &str) -> Result {
     q.include = r.ids("include").unwrap_or_default();
     q.exclude = r.ids("exclude").unwrap_or_default();
     if let Some(o) = r.s("orderby") {
-        q.orderby = if o == "include" { "id".into() } else { o };
+        // "include": in the order the ids were given, as WordPress.
+        q.orderby = if o == "include" { "post__in".into() } else { o };
     }
     if let Some(o) = r.s("order") {
         q.order = o;

@@ -16,6 +16,8 @@
 
 **More WordPress queries work as written.** WP_Query in plugins now understands `date_query`, `author__in` / `author__not_in`, `post_parent__in`, `post_name__in`, `category__not_in`, `tag__not_in`, `cat` with several or excluded categories, `year` / `monthnum` / `day`, `post_mime_type` and more. `orderby` can be a list (`'menu_order title'`, `array( 'price' => 'ASC', 'title' => 'DESC' )`) or a named meta clause, so a shop sorted by price no longer comes back sorted by date. An `orderby` or `date_query` it can't read is now an error instead of quietly giving a different list.
 
+**Content types choose their menu.** `show_in_menu => false` keeps a type out of the admin menu, a parent such as `'edit.php?post_type=product'` or the plugin's own menu slug lists it there, and `menu_position` places its menu. `/wp/v2/posts?include=…&orderby=include` keeps the order the ids were given. PHP `register_meta( 'user', … )` and `register_term_meta` no longer stop a plugin.
+
 **Email copies are sent.** `wp_mail` with `Cc:` or `Bcc:` headers (an order copy for the shop owner) now sends them; JavaScript and Python plugins pass `cc` and `bcc`.
 
 **Content types follow WordPress's visibility settings.** A plugin's content type with `has_archive` set to an address (a shop's `"shop"`) gets its archive there; with `has_archive: false` it gets none, and the address is free for a page. `publicly_queryable: false` (a page builder's templates) means visitors can't open its posts by any address, and they're left out of the sitemap. `exclude_from_search` keeps a type out of the site's search. A type that doesn't say anything keeps its archive, as before.

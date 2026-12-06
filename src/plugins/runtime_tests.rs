@@ -462,6 +462,7 @@ add_filter( 'zz_peek', function () { return false === @file_get_contents( __DIR_
 add_action( 'manage_post_posts_custom_column', function ( $col, $id ) { if ( 'zz_price' === $col ) { echo '<b>$' . (int) $id . '</b>'; } }, 10, 2 );
 register_taxonomy( 'zz_php_type', array( 'post' ), array( 'public' => false, 'publicly_queryable' => false, 'show_ui' => false, 'show_in_rest' => false, 'rewrite' => false, 'query_var' => false ) );
 register_post_type( 'zz_php_entry', array( 'public' => false ) );
+register_meta( 'user', 'zz_php_vip', array( 'type' => 'boolean', 'show_in_rest' => true ) );
 add_filter( 'zz_meta_multi', function ( $v, $id ) {
 	$lock = var_export( add_post_meta( $id, '_zz_php_lock', 1, true ), true ) . var_export( add_post_meta( $id, '_zz_php_lock', 1, true ), true );
 	add_post_meta( $id, 'zz_php_fav', 'a' );
@@ -499,6 +500,7 @@ add_filter( 'zz_pluggable', function () use ( $zz_early ) { return wp_generate_p
         {
             let t = app.taxonomy("zz_php_type").expect("registered");
             assert!(!t.queryable() && !t.in_rest() && !t.has_query_var() && !t.has_pretty_address(), "the SDK passes WordPress's visibility arguments: {t:?}");
+            assert!(app.plugins.ignored("zz-php").iter().any(|n| n.contains("zz_php_vip") && n.contains("get_user_meta")), "user meta in REST: a note, not a silent false");
         }
         // Its own internal taxonomy and type stay reachable from its SDK (which uses the REST API).
         let term = app.insert_term("Simple", "zz_php_type", "simple", "", 0).unwrap();

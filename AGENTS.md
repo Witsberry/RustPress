@@ -45,7 +45,7 @@ A WordPress-compatible CMS in one Rust binary: axum 0.8, SQLite (rusqlite, bundl
 - `src/ai/`: agents (`agent.rs` loop and prompt, `tools.rs` registry shared with MCP, `site_tools.rs`, `workspace.rs`, `changes.rs` approvals, `skills.rs`, `memory.rs`, `mcp.rs`, `connections.rs`, `browser*.rs`).
 - `src/plugins/`: runtimes, `sandbox.rs` (Landlock/seccomp), `permissions.rs`, `installer.rs`.
 - `src/admin/`: admin screens, `admin.css`, `admin.js`.
-- `bundled/skills/`: skills agents load (`load_skill`). `bundled/sdk/`: plugin SDKs (js, php, python, rust) and PROTOCOL.md. `bundled/themes`, `bundled/plugins`, `bundled/starters`.
+- `bundled/skills/`: skills agents load (`load_skill`). `bundled/sdk/`: plugin SDKs (js, php, python, rust) and PROTOCOL.md. `bundled/themes`, `bundled/plugins`, `bundled/starters`. The JS SDK is built into `bundled/js-runtime.wasm`: after changing `bundled/sdk/js/`, run `sh js-runtime/build.sh`.
 - `security/`: the core security playbook. `deploy/`: hosting templates. `examples/plugins/`.
 
 ## Agents' prompts and skills
