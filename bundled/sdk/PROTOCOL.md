@@ -509,9 +509,9 @@ before anything else. Keep them quick and free of side effects that shouldn't re
 
 Pluggable functions (`wp_mail`, `wp_logout`, `wp_clear_auth_cookie`, `wp_set_auth_cookie`, nonces and
 referer checks, `wp_redirect`, `wp_safe_redirect`, `wp_validate_redirect`, `wp_generate_password`,
-`wp_rand`) are defined after the plugin's main file has run, as WordPress loads `pluggable.php`: a plugin
-may define its own, guarded by `function_exists` or not. Don't call them from the main file's top level;
-call them from hooks.
+`wp_rand`, `get_userdata`, `get_user_by`, `wp_get_current_user`, `is_user_logged_in`): a plugin may define
+its own, guarded by `function_exists` or not, as in WordPress. The SDK reads the plugin's PHP files first;
+the ones it declares are defined after its main file has run (call those from hooks), the rest right away.
 
 Dashboard widgets: describe `"dashboard_widgets": [{"id", "title", "capability": "read", "context":
 "normal" | "side", "priority": "high" | "core" | "default" | "low"}]` (where it starts: its column, and

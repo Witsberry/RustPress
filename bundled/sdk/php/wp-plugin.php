@@ -1849,14 +1849,14 @@ function get_users( $args = array() ) {
 	}
 	return $users;
 }
-function get_userdata( $user_id ) {
+function __wprs_pluggable_get_userdata( $user_id ) {
 	list( $st, $u ) = __wprs_rest( 'GET', '/wp/v2/users/' . (int) $user_id . '?context=edit' );
 	if ( 200 !== $st ) {
 		list( $st, $u ) = __wprs_rest( 'GET', '/wp/v2/users/' . (int) $user_id );
 	}
 	return ( 200 === $st && ! empty( $u['id'] ) ) ? __wprs_user( $u ) : false;
 }
-function get_user_by( $field, $value ) {
+function __wprs_pluggable_get_user_by( $field, $value ) {
 	if ( 'id' === $field || 'ID' === $field ) {
 		return get_userdata( (int) $value );
 	}
@@ -2096,7 +2096,7 @@ class WP_User {
 		return 'data' === $key ? $this : null;
 	}
 }
-function wp_get_current_user() {
+function __wprs_pluggable_wp_get_current_user() {
 	$u        = new WP_User( get_current_user_id() );
 	$u->roles = array_values( (array) __wprs_ctx( 'user.roles', array() ) );
 	return $u;
@@ -2149,7 +2149,7 @@ function rp_set_user_role( $user_id, $role ) {
 function rp_current_user_roles() {
 	return array_values( (array) __wprs_ctx( 'user.roles', array() ) );
 }
-function is_user_logged_in() {
+function __wprs_pluggable_is_user_logged_in() {
 	return get_current_user_id() > 0;
 }
 function current_user_can( $capability, ...$args ) {
@@ -3703,15 +3703,61 @@ function __wprs_handle( $req ) {
 }
 
 // WordPress's pluggable functions: a plugin may define its own (an SMTP wp_mail, its own
-// wp_logout), as WordPress loads pluggable.php after plugins. So these names are made only after
-// the plugin's code has run, and only where it didn't define them.
-function __wprs_pluggables() {
-	foreach ( array( 'wp_mail', 'wp_set_auth_cookie', 'wp_logout', 'wp_clear_auth_cookie', 'wp_create_nonce', 'wp_verify_nonce', 'check_admin_referer', 'check_ajax_referer', 'wp_redirect', 'wp_safe_redirect', 'wp_validate_redirect', 'wp_generate_password', 'wp_rand' ) as $name ) {
+// wp_logout), as WordPress loads pluggable.php after plugins. The ones the plugin's files declare
+// are made after its code has run, only where it didn't define them; the others now, so its main
+// file can call them while it loads.
+const __WPRS_PLUGGABLE = array( 'wp_mail', 'wp_set_auth_cookie', 'wp_logout', 'wp_clear_auth_cookie', 'wp_create_nonce', 'wp_verify_nonce', 'check_admin_referer', 'check_ajax_referer', 'wp_redirect', 'wp_safe_redirect', 'wp_validate_redirect', 'wp_generate_password', 'wp_rand', 'get_userdata', 'get_user_by', 'wp_get_current_user', 'is_user_logged_in' );
+
+function __wprs_pluggables( $names = __WPRS_PLUGGABLE ) {
+	foreach ( $names as $name ) {
 		if ( ! function_exists( $name ) ) {
 			eval( 'function ' . $name . '( ...$a ) { return __wprs_pluggable_' . $name . '( ...$a ); }' );
 		}
 	}
 }
+
+/** Pluggable names the plugin's PHP files declare (`function wp_mail(`), read before it loads. */
+function __wprs_declared_pluggables( $dir ) {
+	$found = array();
+	if ( '' === $dir || ! is_dir( $dir ) ) {
+		return $found;
+	}
+	$pattern = '/\bfunction\s+&?\s*(' . implode( '|', __WPRS_PLUGGABLE ) . ')\s*\(/i';
+	$budget  = 64 << 20; // bytes read at most (a big plugin is a few MB of PHP)
+	$files   = 0;
+	try {
+		$it = new RecursiveIteratorIterator(
+			new RecursiveCallbackFilterIterator(
+				new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS ),
+				function ( $f ) {
+					return ! ( $f->isDir() && in_array( $f->getFilename(), array( 'node_modules', '.git', 'tests', 'test' ), true ) );
+				}
+			)
+		);
+		foreach ( $it as $f ) {
+			if ( ! $f->isFile() || 'php' !== strtolower( $f->getExtension() ) || ++$files > 5000 ) {
+				continue;
+			}
+			$budget -= $f->getSize();
+			if ( $budget < 0 ) {
+				break;
+			}
+			$code = @file_get_contents( $f->getPathname() );
+			if ( is_string( $code ) && preg_match_all( $pattern, $code, $m ) ) {
+				foreach ( $m[1] as $name ) {
+					$found[ strtolower( $name ) ] = true;
+				}
+			}
+		}
+	} catch ( Throwable $e ) {
+		// Unreadable folder: treat as none declared.
+	}
+	return array_keys( $found );
+}
+
+$__wprs_main = (string) ( $_SERVER['SCRIPT_FILENAME'] ?? '' );
+__wprs_pluggables( array_diff( __WPRS_PLUGGABLE, '' === $__wprs_main ? array() : __wprs_declared_pluggables( dirname( (string) realpath( $__wprs_main ) ) ) ) );
+unset( $__wprs_main );
 
 register_shutdown_function( function () {
 	// A worker's own process answers nothing: its copies do.
