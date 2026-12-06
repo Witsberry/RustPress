@@ -65,4 +65,4 @@ Go down in order, saying how sure you are:
 | WooCommerce widgets | the shop plugin's templates |
 
 ## Uploaded zips (no database)
-list_imports and read_import_file; convert_import for themes. The PHP SDK runs hooks, shortcodes, options, REST routes and custom post types as they are, unsandboxed: only if the owner prefers it.
+list_imports and read_import_file; convert_import for themes. The PHP SDK runs hooks, shortcodes, options, REST routes, custom post types and own pluggables (`wp_mail`, `wp_logout`…) as they are, unsandboxed: only if the owner prefers it.

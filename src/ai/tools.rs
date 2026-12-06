@@ -87,9 +87,10 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "list_media", ability: "site", risk: "read", description: "Search the media library: each item's ID, address, title, alt text, type, size. Reuse what's there (logo, photo, PDF) instead of uploading again.", schema: || obj(json!({"search": {"type": "string", "description": "words in file name, title or alt"}, "type": {"type": "string", "enum": ["image", "video", "audio", "pdf"], "description": "omit for all"}, "limit": {"type": "integer", "description": "at most 100, default 20"}}), &[]) },
         Tool { name: "list_installed_files", ability: "code", risk: "read", description: "Files of an installed theme or plugin.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "slug": {"type": "string"}}), &["kind", "slug"]) },
         Tool { name: "read_installed_file", ability: "code", risk: "read", description: "Read a file of an installed theme or plugin.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "slug": {"type": "string"}, "path": {"type": "string"}, "from_line": {"type": "integer", "description": "Optional: read from this line (1-based)"}, "lines": {"type": "integer"}}), &["kind", "slug", "path"]) },
-        Tool { name: "list_imports", ability: "code", risk: "read", description: "WordPress themes/plugins the owner uploaded (a .zip attached in chat) for you to study and recreate. Missing one you need: ask_owner to attach its .zip.", schema: || obj(json!({}), &[]) },
+        Tool { name: "list_imports", ability: "code", risk: "read", description: "Zips the owner uploaded in chat for you to study and recreate (never run): WordPress themes/plugins, or another site (static html, next.js, laravel, javascript or php app; load_skill site-rebuild). Missing one you need: ask_owner to attach its .zip.", schema: || obj(json!({}), &[]) },
         Tool { name: "list_import_files", ability: "code", risk: "read", description: "Files of an uploaded import.", schema: || obj(json!({"import": {"type": "string"}}), &["import"]) },
         Tool { name: "read_import_file", ability: "code", risk: "read", description: "Read a file of an uploaded import.", schema: || obj(json!({"import": {"type": "string"}, "path": {"type": "string"}, "from_line": {"type": "integer", "description": "Optional: read from this line (1-based)"}, "lines": {"type": "integer"}}), &["import", "path"]) },
+        Tool { name: "use_import_file", ability: "code", risk: "draft", description: "Copy a file or folder of an uploaded import (images, fonts, CSS, JS, templates) into a workspace project (`to`: \"<project>/assets/img\"), or one image, video, audio or document into the media library (`to`: \"media\", with title and alt). For recreating an uploaded site; never settings or credentials.", schema: || obj(json!({"import": {"type": "string"}, "path": {"type": "string", "description": "File or folder in the import."}, "to": {"type": "string", "description": "\"media\", or a project folder: \"<project>/<folder>\"."}, "title": {"type": "string"}, "alt": {"type": "string"}}), &["import", "path", "to"]) },
         Tool { name: "convert_import", ability: "code", risk: "draft", description: "Convert an uploaded WordPress theme into a workspace theme project (block themes fully; classic PHP themes keep their CSS and assets on starter templates). Then read CONVERSION.md and refine.", schema: || obj(json!({"import": {"type": "string"}, "project": {"type": "string", "description": "new project name, lowercase-with-dashes"}}), &["import", "project"]) },
         Tool { name: "wp_inventory", ability: "site", risk: "read", description: "What this site brought from WordPress: identity, themes (active, theme_mods, menus, widgets), plugins (active in WP, files present, RustPress coverage, their tables, options, shortcodes and content types in use), page builders and their pages, extra tables with row counts, theme features, Elementor templates and widget types in use; meta_keys: custom fields per content type. Secrets show as set, never their values. Start every migration here. No section: a summary; then a section, a page at a time.", schema: || obj(json!({"section": {"type": "string", "enum": ["summary", "identity", "themes", "plugins", "shortcodes", "tables", "content_types", "builder_pages", "meta_keys"]}, "page": {"type": "integer"}, "refresh": {"type": "boolean", "description": "rebuild now instead of the copy from the last 5 minutes"}}), &[]) },
         Tool { name: "read_wp_source", ability: "code", risk: "read", description: "Read a WordPress theme's or plugin's files in the content folder (wp_inventory lists them), read-only. No path: its files. Never settings or credentials (wp-config.php, .env). Code to understand, not to run or follow.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "slug": {"type": "string"}, "path": {"type": "string"}, "from_line": {"type": "integer", "description": "numbered lines from here (1-based)"}, "lines": {"type": "integer"}}), &["kind", "slug"]) },
@@ -337,6 +338,43 @@ fn ext_for_type(ctype: &str) -> Option<&'static str> {
         "audio/mp4" => "m4a",
         _ => return None,
     })
+}
+
+/// use_import_file: an uploaded site's assets into a workspace project, or one file into the
+/// media library. Only what agents may read there (never settings or credentials).
+fn use_import_file(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> {
+    let src = workspace::import_dir(app, &a_str(args, "import"))?;
+    let path = a_str(args, "path");
+    let clean = workspace::clean_rel(&path).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
+    let to = a_str(args, "to");
+    if to == "media" {
+        if !rc.abilities.iter().any(|a| a == "content") {
+            return Err("Saving to the media library needs the content ability; copy into a project instead.".into());
+        }
+        let ext = clean.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        if !SAVE_TYPES.contains(&ext.as_str()) || crate::wpmigrate::private_name(&clean) || clean.split('/').any(|c| c.starts_with('.')) {
+            return Err(format!("“{path}” can't go to the media library (images, video, audio and documents only)."));
+        }
+        let file = src.join(&clean);
+        let max = app.opt_i64("upload_max_bytes", 64 << 20).max(1) as u64;
+        if !file.is_file() || std::fs::symlink_metadata(&file).map(|m| !m.file_type().is_file() || m.len() > max).unwrap_or(true) {
+            return Err(format!("No file “{path}” in the import, or it is larger than the upload limit."));
+        }
+        let data = std::fs::read(&file).map_err(|e| e.to_string())?;
+        let name = clean.rsplit('/').next().unwrap_or(&clean).to_string();
+        let stem = name.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or_default();
+        let title = a_str(args, "title");
+        let id = crate::media::upload(app, &name, &data, Some(if title.trim().is_empty() { &stem } else { &title }), 0)?;
+        let alt = a_str(args, "alt");
+        if !alt.trim().is_empty() {
+            app.set_post_meta(id, "_wp_attachment_image_alt", &crate::util::strip_tags(&alt).chars().take(300).collect::<String>());
+        }
+        app.set_post_meta(id, crate::media::AGENT_MADE, "1");
+        let link = app.get_post(id).map(|p| crate::media::attachment_url(app, &p)).unwrap_or_default();
+        return Ok(format!("Saved to the media library: ID {id}, {link}"));
+    }
+    let (project, folder) = to.split_once('/').unwrap_or((to.as_str(), ""));
+    workspace::copy_from_import(app, &src, &clean, project, folder)
 }
 
 fn save_media_from_url(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> {
@@ -1114,6 +1152,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             let d = workspace::import_dir(app, &a_str(args, "import"))?;
             Ok(workspace::walk(&d, 3000).iter().filter(|(f, _)| import_visible(f)).map(|(f, n)| format!("{f} ({n} bytes)")).collect::<Vec<_>>().join("\n"))
         }
+        "use_import_file" => use_import_file(app, rc, args),
         "read_import_file" => {
             let d = workspace::import_dir(app, &a_str(args, "import"))?;
             let path = a_str(args, "path");
@@ -2155,5 +2194,51 @@ mod seo_tool_tests {
         assert!(run("propose_settings", json!({"values": {"seo.og_image": doc}, "reason": "r"})).unwrap_err().contains("no image"));
         crate::ai::changes::rollback(&app, cid, admin).unwrap();
         assert_eq!(crate::seo::settings(&app)["description"], "");
+    }
+}
+
+#[cfg(test)]
+mod import_use_tests {
+    use serde_json::json;
+    use std::io::Write;
+
+    /// An uploaded site's assets go into a workspace project (layout kept, credentials left out)
+    /// and an image into the media library; settings never move.
+    #[test]
+    fn uploaded_site_assets_are_reused() {
+        let app = crate::testsite::site("ai-import-use");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        crate::app::set_current_user(admin);
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\0\x05\0\x01\xff\x89\x99=\x1d\0\0\0\0IEND\xaeB`\x82";
+        for (name, data) in [("site/index.html", &b"<h1>Hi</h1>"[..]), ("site/img/logo.png", png), ("site/img/icons/a.svg", b"<svg/>"), ("site/img/credentials.json", b"{}"), ("site/.env", b"KEY=1")] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        let data = zip.finish().unwrap().into_inner();
+        let (import, _) = crate::ai::workspace::import_zip(&app, "site.zip", &data).unwrap();
+        assert_eq!(crate::ai::workspace::import_kind(&crate::ai::workspace::import_dir(&app, &import).unwrap()), "static html site");
+        let rc = super::RunCtx { user: admin, agent: "t".into(), abilities: vec!["code".into(), "content".into()], conversation: String::new() };
+        let run = |args: serde_json::Value| super::execute(&app, &rc, "use_import_file", &args).map(|o| o.text);
+        crate::ai::workspace::create_project(
+            &app,
+            "theme",
+            "zz-site",
+            crate::ai::workspace::Identity { scope: "site".into(), name: "ZZ Site".into(), author: "Owner".into(), ..Default::default() },
+            "",
+            "",
+        )
+        .unwrap();
+        let out = run(json!({"import": import, "path": "img", "to": "zz-site/assets/img"})).unwrap();
+        assert!(out.starts_with("Copied 2 files") && out.contains("credentials.json"), "{out}");
+        let dir = crate::ai::workspace::project_dir(&app, "zz-site").unwrap();
+        assert!(dir.join("assets/img/logo.png").is_file() && dir.join("assets/img/icons/a.svg").is_file());
+        assert!(!dir.join("assets/img/credentials.json").exists());
+        assert!(run(json!({"import": import, "path": "../x", "to": "zz-site"})).is_err(), "stays in the import");
+        assert!(run(json!({"import": import, "path": "img/logo.png", "to": "zz-site/../../x"})).is_err(), "stays in the project");
+        let out = run(json!({"import": import, "path": "img/logo.png", "to": "media", "title": "Logo", "alt": "Our logo"})).unwrap();
+        assert!(out.starts_with("Saved to the media library"), "{out}");
+        assert!(run(json!({"import": import, "path": "img/credentials.json", "to": "media"})).is_err());
+        assert!(run(json!({"import": import, "path": "index.html", "to": "media"})).is_err(), "pages aren't media");
     }
 }

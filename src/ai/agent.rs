@@ -913,7 +913,7 @@ The owner decides these. One ask_owner with the options, your recommendation mar
     p.push_str(
         "- Anything with a cost, an outside service or an account.\n\
 - Changing a live page's address, deleting or replacing anything live, anything that can't be undone.\n\
-- Moving from WordPress (wordpress-migration skill): light rebuild or full parity, per plugin; never drop a feature in use or change existing data.\n",
+- Moving from WordPress (wordpress-migration skill): light rebuild or full parity, per plugin; never drop a feature in use or change existing data.\n- Recreating another site from a zip (static HTML, Next.js, Laravel…): site-rebuild skill; its code never runs.\n",
     );
     p.push_str("\n## Who you work with\n");
     p.push_str(memory);

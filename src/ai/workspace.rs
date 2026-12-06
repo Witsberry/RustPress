@@ -197,6 +197,52 @@ pub fn list_projects(app: &App) -> Vec<Value> {
     out
 }
 
+/// Copy a file or folder of an uploaded import (`from`, cleaned) into a project folder, keeping the
+/// folder's layout: what agents may read there (code, templates, assets), within project limits.
+pub fn copy_from_import(app: &App, import: &Path, from: &str, project: &str, folder: &str) -> Result<String, String> {
+    crate::themes::flush_templates();
+    let dir = project_dir(app, project)?;
+    if !dir.is_dir() {
+        return Err(format!("Project “{project}” does not exist. Create it first with create_project."));
+    }
+    let base = import.join(from);
+    let meta = std::fs::symlink_metadata(&base).map_err(|_| format!("No “{from}” in the import."))?;
+    let files: Vec<(String, String)> = if meta.is_dir() {
+        walk(&base, 2000).into_iter().map(|(rel, _)| (format!("{from}/{rel}").trim_start_matches('/').to_string(), rel)).collect()
+    } else if meta.is_file() {
+        vec![(from.to_string(), from.rsplit('/').next().unwrap_or(from).to_string())]
+    } else {
+        return Err(format!("No “{from}” in the import."));
+    };
+    let (mut count, mut skipped) = (0usize, Vec::new());
+    let mut existing = walk(&dir, MAX_PROJECT_FILES + 1);
+    let mut total: u64 = existing.iter().map(|f| f.1).sum();
+    for (src_rel, rel) in files {
+        if !crate::ai::tools::import_visible(&src_rel) {
+            skipped.push(src_rel);
+            continue;
+        }
+        let Ok(data) = std::fs::read(import.join(&src_rel)) else { continue };
+        let dest_rel = if folder.is_empty() { rel.clone() } else { format!("{}/{rel}", folder.trim_end_matches('/')) };
+        let p = resolve(&dir, &dest_rel)?;
+        if data.len() > MAX_FILE.max(8 << 20) || total + data.len() as u64 > MAX_PROJECT_BYTES || (!p.is_file() && existing.len() >= MAX_PROJECT_FILES) {
+            return Err(format!("Copied {count} files; “{src_rel}” would make the project too large (at most {MAX_PROJECT_FILES} files, {}).", crate::util::size_format(MAX_PROJECT_BYTES)));
+        }
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        crate::ai::write_atomic(&p, &data)?;
+        total += data.len() as u64;
+        existing.push((dest_rel, data.len() as u64));
+        count += 1;
+    }
+    let mut msg = format!("Copied {count} file{} into “{project}”.", if count == 1 { "" } else { "s" });
+    if !skipped.is_empty() {
+        msg.push_str(&format!(" Left out (settings, credentials or data): {}.", skipped.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
+    }
+    Ok(msg)
+}
+
 pub fn write_file(app: &App, project: &str, rel: &str, content: &str) -> Result<String, String> {
     crate::themes::flush_templates();
     let dir = project_dir(app, project)?;
@@ -620,7 +666,8 @@ pub fn import_zip(app: &App, filename: &str, data: &[u8]) -> Result<(String, usi
         }
         let Some(rel) = f.enclosed_name() else { continue };
         let rel_s = rel.to_string_lossy().replace('\\', "/");
-        if rel_s.starts_with("__MACOSX") || rel_s.split('/').any(|c| c.starts_with('.')) {
+        // Hidden files (.env, .git, .next) and installed packages (node_modules) stay out.
+        if rel_s.starts_with("__MACOSX") || rel_s.split('/').any(|c| c.starts_with('.') || c == "node_modules") {
             continue;
         }
         let Ok(rel) = clean_rel(&rel_s) else { continue };
@@ -650,6 +697,39 @@ pub fn import_zip(app: &App, filename: &str, data: &[u8]) -> Result<(String, usi
     Ok((slug, count))
 }
 
+/// What an uploaded zip is, from its top-level files: a WordPress theme or plugin, or another
+/// site to recreate (its code never runs here).
+pub fn import_kind(dir: &Path) -> &'static str {
+    let head = |name: &str| -> String {
+        let mut s = String::new();
+        if let Ok(f) = std::fs::File::open(dir.join(name)) {
+            let _ = f.take(64 << 10).read_to_string(&mut s);
+        }
+        s
+    };
+    let top: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    let has = |name: &str| top.iter().any(|t| t == name);
+    let package = head("package.json");
+    let composer = head("composer.json");
+    if has("style.css") && head("style.css").contains("Theme Name:") {
+        "wordpress theme"
+    } else if top.iter().any(|t| t.ends_with(".php") && head(t).contains("Plugin Name:")) {
+        "wordpress plugin"
+    } else if has("artisan") || composer.contains("laravel/framework") {
+        "laravel app"
+    } else if package.contains("\"next\"") || top.iter().any(|t| t.starts_with("next.config.")) {
+        "next.js app"
+    } else if ["\"nuxt\"", "\"astro\"", "\"@sveltejs/kit\"", "\"gatsby\"", "\"react\"", "\"vue\"", "\"svelte\""].iter().any(|d| package.contains(d)) {
+        "javascript app"
+    } else if !composer.is_empty() || top.iter().any(|t| t.ends_with(".php")) {
+        "php app"
+    } else if walk(dir, 5000).iter().any(|(f, _)| f.ends_with(".html") || f.ends_with(".htm")) {
+        "static html site"
+    } else {
+        "files"
+    }
+}
+
 pub fn list_imports(app: &App) -> Vec<Value> {
     let mut out = Vec::new();
     if let Ok(rd) = std::fs::read_dir(imports_root(app)) {
@@ -658,8 +738,7 @@ pub fn list_imports(app: &App) -> Vec<Value> {
                 continue;
             }
             let dir = e.path();
-            let kind = if dir.join("style.css").is_file() { "wordpress theme" } else { "wordpress plugin" };
-            out.push(json!({"import": e.file_name().to_string_lossy(), "kind": kind, "files": walk(&dir, 5000).len()}));
+            out.push(json!({"import": e.file_name().to_string_lossy(), "kind": import_kind(&dir), "files": walk(&dir, 5000).len()}));
         }
     }
     out
@@ -667,6 +746,30 @@ pub fn list_imports(app: &App) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn uploads_say_what_they_are() {
+        let root = std::env::temp_dir().join(format!("rp-kinds-{}", crate::util::random_token(6)));
+        let cases: &[(&str, &[(&str, &str)])] = &[
+            ("wordpress theme", &[("style.css", "/*\nTheme Name: X\n*/")]),
+            ("wordpress plugin", &[("x.php", "<?php\n/*\nPlugin Name: X\n*/")]),
+            ("laravel app", &[("artisan", "#!/usr/bin/env php"), ("composer.json", "{}")]),
+            ("next.js app", &[("package.json", r#"{"dependencies": {"next": "15", "react": "19"}}"#)]),
+            ("javascript app", &[("package.json", r#"{"dependencies": {"vue": "3"}}"#)]),
+            ("php app", &[("index.php", "<?php echo 1;")]),
+            ("static html site", &[("about/index.html", "<p>Hi</p>"), ("style.css", "body{}")]),
+            ("files", &[("notes.txt", "x")]),
+        ];
+        for (kind, files) in cases {
+            let dir = root.join(kind.replace(' ', "-"));
+            for (f, text) in *files {
+                std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+                std::fs::write(dir.join(f), text).unwrap();
+            }
+            assert_eq!(super::import_kind(&dir), *kind);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn code_named_like_credentials_is_flagged_frozen() {
         let kept: Vec<String> = ["config.js", "keys/", "secrets.json", ".env", "lib/tokens.PHP", ".eslintrc.js", "node_modules/x/config.js", "data.php"].iter().map(|s| s.to_string()).collect();

@@ -449,13 +449,21 @@ pub fn query_posts(args: Value, meta_keys: &[&str]) -> Value {
 }
 
 /// A sign-out link for this visitor, then on to `redirect_to` on this site (wp_logout_url).
-pub fn logout_url(req: &Request, redirect_to: &str) -> String {
-    host(json!({"op": "logout_url", "request": req.request_id(), "redirect_to": redirect_to}))["url"].as_str().unwrap_or("").to_string()
+pub fn logout_url(req: &Request, redirect_to: &str) -> Result<String, String> {
+    let r = host(json!({"op": "logout_url", "request": req.request_id(), "redirect_to": redirect_to}));
+    match r["url"].as_str() {
+        Some(url) => Ok(url.to_string()),
+        None => Err(r["error"].as_str().unwrap_or("no sign-out link").to_string()),
+    }
 }
 
 /// Sign the visitor out ("users" permission), in your own form handler after your nonce check.
-pub fn logout_user(req: &Request) -> bool {
-    host(json!({"op": "logout_user", "request": req.request_id()}))["ok"] == true
+pub fn logout_user(req: &Request) -> Result<(), String> {
+    let r = host(json!({"op": "logout_user", "request": req.request_id()}));
+    if r["ok"] == true {
+        return Ok(());
+    }
+    Err(r["error"].as_str().unwrap_or("the visitor wasn't signed out").to_string())
 }
 
 /// A nonce for this plugin's form or AJAX call (namespaced to the plugin).

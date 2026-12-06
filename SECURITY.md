@@ -40,7 +40,7 @@ Node.js host) and the steps. We confirm within 3 working days and publish an adv
 | Guessing: limits per address, per account from one address, and per account overall. An address that signed in before isn't held back by the account-wide limit, so guessing can't lock the owner out | `src/throttle.rs`, tests `blocks_after_repeated_failures`, `guessing_from_many_addresses_cant_lock_the_owner_out` |
 | Client address: `X-Forwarded-For` only from trusted proxies (loopback by default), rightmost hop | `src/server.rs`, `src/config.rs` |
 | Every admin form and action checks a nonce tied to the user and session; plugin admin calls pass an Origin/Fetch-metadata check | `src/admin/`, `src/csrf.rs` |
-| Signing out needs a nonce (a confirmation page otherwise) | `src/login.rs` (`logout`) |
+| Signing out needs a nonce (a confirmation page otherwise); afterwards it goes only to an address on this site (`redirect_to`, the `logout_redirect` filter). Plugins sign a visitor out only with the `users` permission, and only that request's visitor | `src/login.rs` (`logout`), `src/visitor.rs` (`logout_op`) |
 | The login form refuses posts from other sites (Fetch metadata, then Origin, then Referer), so no login CSRF | `src/login.rs` (`same_site`), test `login_form_refuses_other_sites` |
 | Login and lost-password answer the same, in the same time, whether or not an account exists | `src/users.rs` (`authenticate`), `src/login.rs` (`send_reset`) |
 | Changing your own email or password needs the current password, on the profile screen and over REST | `src/admin/screens.rs` (`profile`), `src/rest/people.rs` (`update_user`) |

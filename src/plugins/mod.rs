@@ -633,6 +633,10 @@ impl PluginManager {
         // Under plain CGI (a new process per request) a plugin's registrations are kept on disk
         // and reused until its files change, instead of asking the plugin on every request.
         let stamp = crate::cgi::is_plain().then(|| describe_stamp(&info));
+        // So are the pluggables a PHP plugin declares (its files aren't read on every request).
+        if let Some(stamp) = &stamp {
+            keep_pluggables(app, &info, stamp);
+        }
         let runtime = self.start(&info)?;
         let slug = info.slug.clone();
         if let Some(stamp) = &stamp {
@@ -2667,6 +2671,30 @@ fn describe_stamp(info: &PluginInfo) -> String {
     hex::encode(h.finalize())
 }
 
+/// Plain CGI: the pluggables a PHP plugin declares, read from disk while its files are unchanged
+/// (`stamp`), else found and kept there.
+fn keep_pluggables(app: &App, info: &PluginInfo, stamp: &str) {
+    if !process::runs_php(info) {
+        return;
+    }
+    let path = app.cfg.content_path().join("cache").join("plugins").join("pluggables").join(format!("{}.json", info.slug));
+    let version = process::pluggables_scan_version();
+    let cached = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).filter(|v| v["stamp"] == stamp && v["version"] == version.as_str());
+    match cached.and_then(|v| v["found"].as_str().map(String::from)) {
+        Some(found) => process::remember_pluggables(&info.dir, found),
+        None => {
+            let found = process::php_own_pluggables(&info.dir);
+            if let Some(d) = path.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+            if std::fs::write(&tmp, json!({"stamp": stamp, "version": version, "found": found}).to_string()).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+}
+
 fn describe_cache_path(app: &App, slug: &str) -> std::path::PathBuf {
     app.cfg.content_path().join("cache").join("plugins").join(format!("{slug}.json"))
 }
@@ -3014,5 +3042,35 @@ mod dependents_tests {
         assert!(app.plugins.reload_dependents(&app, &["zzbase".to_string()], &[]).is_empty());
         assert!(!std::sync::Arc::ptr_eq(&addon, &loaded("zzaddon")), "the add-on was loaded again");
         assert!(std::sync::Arc::ptr_eq(&other, &loaded("zzother")), "others are left alone");
+    }
+}
+
+#[cfg(test)]
+mod cgi_pluggable_tests {
+    use super::*;
+
+    /// Plain CGI keeps what a PHP plugin's files declare on disk: a new process reuses it while
+    /// the files are unchanged, and reads them again when they change.
+    #[test]
+    fn pluggables_are_kept_between_requests() {
+        let app = crate::testsite::site("cgi-pluggables");
+        let dir = app.cfg.content_path().join("plugins").join("zz-cgi-pl");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin.json"), r#"{"name": "ZZ", "entry": "main.php"}"#).unwrap();
+        std::fs::write(dir.join("main.php"), "<?php function wp_mail() {}").unwrap();
+        let info = app.plugins.discover(&app).into_iter().find(|p| p.slug == "zz-cgi-pl").unwrap();
+        let stamp = describe_stamp(&info);
+        keep_pluggables(&app, &info, &stamp);
+        assert_eq!(process::php_own_pluggables(&dir), "wp_mail");
+        // The next request (a new process: nothing in memory) reads the kept answer, not the files.
+        process::forget_pluggables(&dir);
+        std::fs::write(dir.join("main.php"), "<?php function wp_rand() {}").unwrap();
+        keep_pluggables(&app, &info, &stamp);
+        assert_eq!(process::php_own_pluggables(&dir), "wp_mail", "same stamp: kept");
+        // Changed files (a new stamp): read again.
+        process::forget_pluggables(&dir);
+        keep_pluggables(&app, &info, "changed");
+        assert_eq!(process::php_own_pluggables(&dir), "wp_rand");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

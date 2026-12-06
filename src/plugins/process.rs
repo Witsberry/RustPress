@@ -161,6 +161,11 @@ pub fn php_own_pluggables(dir: &Path) -> String {
 
 static PLUGGABLES_FOUND: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<PathBuf, String>>> = std::sync::LazyLock::new(Default::default);
 
+/// What an earlier scan found (plain CGI keeps it on disk until the plugin's files change).
+pub fn remember_pluggables(dir: &Path, found: String) {
+    PLUGGABLES_FOUND.lock().insert(dir.to_path_buf(), found);
+}
+
 /// The plugin's files may have changed (an update, an edit): read them again next time.
 pub fn forget_pluggables(dir: &Path) {
     PLUGGABLES_FOUND.lock().remove(dir);
@@ -183,7 +188,8 @@ fn scan_pluggables(dir: &Path) -> String {
             let Ok(ft) = e.file_type() else { continue };
             let name = e.file_name().to_string_lossy().to_string();
             if ft.is_dir() {
-                if !["node_modules", ".git"].contains(&name.as_str()) {
+                // Same folders as the change stamp (plugins::describe_stamp) looks at.
+                if !name.starts_with('.') && name != "node_modules" {
                     stack.push(e.path());
                 }
             } else if ft.is_file() && name.to_ascii_lowercase().ends_with(".php") {
@@ -351,9 +357,22 @@ fn php_top_level_code(b: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A PHP plugin: a `.php` entry, or its own `command` that runs PHP (and may load the SDK).
+pub fn runs_php(info: &PluginInfo) -> bool {
+    match &info.manifest.command {
+        Some(c) => c.first().is_some_and(|p| Path::new(p).file_name().is_some_and(|n| n.to_string_lossy().starts_with("php"))),
+        None => info.manifest.entry.as_deref().is_some_and(|e| e.ends_with(".php")),
+    }
+}
+
+/// What the cached scan depends on besides the plugin's files: the names and the rules.
+pub fn pluggables_scan_version() -> String {
+    format!("1:{}", PHP_PLUGGABLES.join(","))
+}
+
 fn env_for(cmd: &mut Command, info: &PluginInfo, sdk: &Path) {
     clean_env(cmd, &info.slug);
-    if info.manifest.command.is_none() && info.manifest.entry.as_deref().is_some_and(|e| e.ends_with(".php")) {
+    if runs_php(info) {
         cmd.env("WP_RS_OWN_PLUGGABLES", php_own_pluggables(&info.dir));
     }
     // Where uploads live, for storage plugins (S3, R2…) that copy them.
@@ -1510,6 +1529,9 @@ mod pluggable_tests {
             "<?php\nclass Auth { public function is_user_logged_in() { $f = function () {}; } static function wp_rand() {} }\n// function wp_redirect( $to ) {}\n/* function wp_create_nonce() */ $s = 'function wp_verify_nonce('; $c = new class { function get_user_by() {} };",
         )
         .unwrap();
+        // Hidden folders don't (nor does the change stamp).
+        std::fs::create_dir_all(dir.join(".inc")).unwrap();
+        std::fs::write(dir.join(".inc/x.php"), "<?php function wp_redirect() {}").unwrap();
         // Deeper folders count (an entry in src/ requiring includes/).
         std::fs::create_dir_all(dir.join("includes/test")).unwrap();
         std::fs::write(dir.join("includes/test/m.php"), "<?php function wp_logout() {}").unwrap();

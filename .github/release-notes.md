@@ -2,7 +2,9 @@
 
 ### New
 
-**Plugins and themes can sign customers out and keep them on the site.** A store's "Sign out" link no longer shows the core's "Do you really want to log out?" screen or ends on the sign-in page. Plugins get a signed link with `rp.logoutUrl()` (JavaScript), `wp_logout_url()` (PHP) or `logout_url()` (Python), and can sign the visitor out in their own form handler with `rp.logoutUser()` / `wp_logout()` / `logout_user()`. Themes use `{{ wp_logout_url("/my-account/") }}`. After signing out, RustPress goes to `redirect_to` when it's on the same site, as WordPress does.
+**Recreate any site from its files.** Attach a zip of a static HTML site, a Next.js or React app, a Laravel or other PHP app, and the AI agents recognise what it is and rebuild it natively: pages and text become RustPress pages, the layout becomes a theme with the same styles, images go to the media library or the theme, forms and logins become plugins, and old addresses get redirects. Nothing in the zip is run, and hidden files such as `.env` are left out. A zip over 20 MB gets a tip to leave out `node_modules`, `vendor` and build folders.
+
+**Plugins and themes can sign customers out and keep them on the site.** A store's "Sign out" link no longer shows the core's "Do you really want to log out?" screen or ends on the sign-in page. Plugins get a signed link with `rp.logoutUrl()` (JavaScript), `wp_logout_url()` (PHP) or `logout_url()` (Python and Rust), and can sign the visitor out in their own form handler with `rp.logoutUser()` / `wp_logout()` / `logout_user()`. Themes use `{{ wp_logout_url("/my-account/") }}`. After signing out, RustPress goes to `redirect_to` when it's on the same site, as WordPress does.
 
 **PHP plugins can replace WordPress's pluggable functions.** A ported plugin that defines its own `wp_mail()`, `wp_logout()` or another pluggable function no longer fails with "Cannot redeclare": as in WordPress, the plugin's own version is used and RustPress's fills in the rest.
 

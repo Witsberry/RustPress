@@ -3706,6 +3706,7 @@ function __wprs_handle( $req ) {
 // wp_logout), as WordPress loads pluggable.php after plugins. The ones the plugin's files declare
 // are made after its code has run (or when it requires wp-includes/pluggable.php), only where it
 // didn't define them; the others now, so its main file can call them while it loads.
+// The SDK's own version of each is __wprs_pluggable_<name>().
 const __WPRS_PLUGGABLE = array( 'wp_mail', 'wp_set_auth_cookie', 'wp_logout', 'wp_clear_auth_cookie', 'wp_create_nonce', 'wp_verify_nonce', 'check_admin_referer', 'check_ajax_referer', 'wp_redirect', 'wp_safe_redirect', 'wp_validate_redirect', 'wp_generate_password', 'wp_rand', 'get_userdata', 'get_user_by', 'wp_get_current_user', 'is_user_logged_in' );
 
 function __wprs_pluggables( $names = __WPRS_PLUGGABLE ) {

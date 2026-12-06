@@ -39,7 +39,7 @@ fn kind_of(name: &str, data: &[u8]) -> Option<(&'static str, &'static str)> {
 /// Keep an attached file for this conversation; zips are imported for agents to study.
 pub fn store(app: &App, conversation: &str, filename: &str, data: &[u8]) -> Result<Value, String> {
     if data.len() > MAX_BYTES {
-        return Err(format!("{filename} is larger than 20 MB."));
+        return Err(format!("{filename} is larger than 20 MB. A site's source: zip it without node_modules, vendor and build folders (.next, dist, build)."));
     }
     let name: String = std::path::Path::new(filename)
         .file_name()
@@ -106,7 +106,7 @@ pub fn checked(app: &App, conversation: &str, list: &Value) -> Vec<Value> {
         .filter_map(|a| {
             let id = a["id"].as_str().unwrap_or("");
             if let Some(slug) = id.strip_prefix("import:") {
-                return crate::ai::workspace::import_dir(app, slug).ok().map(|_| json!({"id": id, "name": a["name"], "kind": "import", "import": slug}));
+                return crate::ai::workspace::import_dir(app, slug).ok().map(|d| json!({"id": id, "name": a["name"], "kind": "import", "import": slug, "is": crate::ai::workspace::import_kind(&d)}));
             }
             meta(app, conversation, id).map(|(m, _)| json!({"id": id, "name": m["name"], "kind": m["kind"], "mime": m["mime"]}))
         })
@@ -193,7 +193,9 @@ pub fn expand(app: &App, conversation: &str, msgs: Vec<Value>, cli: bool) -> Vec
                 let id = a["id"].as_str().unwrap_or("");
                 let name = a["name"].as_str().unwrap_or("file");
                 if let Some(slug) = id.strip_prefix("import:") {
-                    notes.push(format!("{name} (a WordPress theme or plugin, imported as “{slug}”: read it with list_import_files / read_import_file)"));
+                    let is = crate::ai::workspace::import_dir(app, slug).map(|d| crate::ai::workspace::import_kind(&d)).unwrap_or("files");
+                    let how = if is.starts_with("wordpress") { "" } else { "; to recreate it: load_skill site-rebuild" };
+                    notes.push(format!("{name} (a {is}, imported as “{slug}”: read it with list_import_files / read_import_file{how})"));
                     continue;
                 }
                 let Some((meta, path)) = meta(app, conversation, id) else {
