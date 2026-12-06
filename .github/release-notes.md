@@ -10,7 +10,7 @@
 
 ### Fixes
 
-**WordPress-style capability and meta code works.** `map_meta_cap` filters now apply, and PHP `user_has_cap` callbacks get WordPress's `$allcaps, $caps, $args, $user` (a callback that returned `$allcaps` used to deny everything). Meta keys can hold several values: `add_post_meta( $id, $key, $value, true )` adds only when the key is empty, so "process this order once" checks work, and `get_post_meta( $id, $key )` returns every value; `$prev_value` and deleting one value work too. The same for user, term and comment meta.
+**WordPress-style capability and meta code works.** `map_meta_cap` filters now apply, and PHP `user_has_cap` callbacks get WordPress's `$allcaps, $caps, $args, $user` (a callback that returned `$allcaps` used to deny everything). Meta keys can hold several values: `add_post_meta( $id, $key, $value, true )` adds only when the key is empty, so "process this order once" checks work, and `get_post_meta( $id, $key )` returns every value; `$prev_value` and deleting one value work too. The same for user, term and comment meta, and in JavaScript (`rp.addPostMeta`, `rp.getPostMeta(id, key, false)`), Python (`add_post_meta`, `single=False`) and Rust (`add_meta`, `get_meta_all`). Rust plugins can declare endpoints (`reg.endpoint`) and send copies (`send_mail_with_copies`).
 
 **Account tabs and other endpoints work.** `add_rewrite_endpoint( 'orders', EP_ROOT | EP_PAGES )` (JavaScript `rp.addRewriteEndpoint`, Python `add_rewrite_endpoint`) now works on the places it names, posts and the home page included, under every permalink structure. `get_query_var( 'orders', false )` is `''` on `/my-account/orders/` instead of `false`, so a shop can tell its Orders tab is open.
 

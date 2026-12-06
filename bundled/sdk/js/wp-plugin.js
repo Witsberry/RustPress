@@ -90,6 +90,20 @@ module.exports = function createPlugin() {
     return c.one.get(key);
   }
 
+  function metaApi(kind, K) {
+    const idf = kind + '_id';
+    const ok = (r) => { if (r && r.error) throw new Error(r.error); return !!r && r.ok !== false; };
+    return {
+      ['get' + K + 'Meta']: async (id, key = '', single = true) => {
+        if (key && single) return metaCached(kind, id, key);
+        const r = await host(Object.assign({ op: 'get_' + kind + '_meta', [idf]: id, key }, single ? {} : { all: true }));
+        return r ? r.value : null;
+      },
+      ['update' + K + 'Meta']: (id, key, value, prevValue) => host(Object.assign({ op: 'update_' + kind + '_meta', [idf]: id, key, value }, prevValue === undefined ? {} : { prev: prevValue })),
+      ['add' + K + 'Meta']: async (id, key, value, unique = false) => ok(await host({ op: 'add_' + kind + '_meta', [idf]: id, key, value, unique: !!unique })),
+      ['delete' + K + 'Meta']: (id, key, value) => host(Object.assign({ op: 'delete_' + kind + '_meta', [idf]: id, key }, value === undefined ? {} : { value })),
+    };
+  }
   async function host(op) {
     if (!READS.test(String((op && op.op) || ''))) metaCache = new Map();
     if (typeof __rp_host === 'function') return JSON.parse(__rp_host(JSON.stringify(op)));
@@ -409,27 +423,23 @@ module.exports = function createPlugin() {
     addMetaBox: (id, o, render) => { state.metaBoxes[id] = { id, title: o.title || id, object: o.object || 'post', post_types: [].concat(o.postTypes || o.post_types || 'post'), taxonomies: [].concat(o.taxonomies || []), context: o.context || 'normal', fields: o.fields || [], keys: o.keys || [], capability: o.capability || '', callback: render || null }; },
     // Post meta with a type (string, integer, number, boolean, array, object); showInRest puts it
     // in the REST API's `meta` (also for keys starting with _).
-    registerMeta: (postType, key, o = {}) => { state.meta.push({ post_type: postType || '*', key, type: o.type || 'string', default: o.default === undefined ? null : o.default, show_in_rest: !!o.showInRest, description: o.description || '', revisions: !!(o.revisions || o.revisionsEnabled) }); },
+    // registerMeta('book', key, …) for posts; registerMeta('user' | 'term' | 'comment', key, {objectType: 'user'}) for the others.
+    registerMeta: (postType, key, o = {}) => { state.meta.push({ object: o.objectType || 'post', post_type: o.objectType && o.objectType !== 'post' ? '*' : (postType || '*'), key, type: o.type || 'string', default: o.default === undefined ? null : o.default, show_in_rest: !!o.showInRest, description: o.description || '', revisions: !!(o.revisions || o.revisionsEnabled) }); },
     // The active theme's colours and fonts ({colors: [{name, value, css}], fonts, variables}): store css (var(--accent)).
     designTokens: async () => host({ op: 'design_tokens' }),
     // Revisions of a post, newest first ({id, author, date, title, content, excerpt}); content:read.
     revisions: async (postId) => { const r = await host({ op: 'revisions', id: postId }); if (r && r.error) throw new Error(r.error); return r.revisions; },
     // Put a revision back, with meta registered with {revisions: true}; content:write.
     restoreRevision: async (revisionId) => { const r = await host({ op: 'restore_revision', id: revisionId }); if (r && r.error) throw new Error(r.error); return r.post_id; },
-    getPostMeta: async (postId, key = '') => { if (key) return metaCached('post', postId, key); const r = await host({ op: 'get_post_meta', post_id: postId, key }); return r ? r.value : null; },
-    updatePostMeta: (postId, key, value) => host({ op: 'update_post_meta', post_id: postId, key, value }),
-    deletePostMeta: (postId, key) => host({ op: 'delete_post_meta', post_id: postId, key }),
+    // WordPress's meta functions for post, user, term and comment: get(id, key, single = true)
+    // (false: every value of the key), update(id, key, value, prevValue?), add(id, key, value,
+    // unique?) → false when unique and the key already has a value, delete(id, key, value?).
+    ...metaApi('post', 'Post'),
     // User, term and comment meta: keys named after the plugin need no permission (a user's own
     // when they're signed in); others need users / content:read / content:write.
-    getUserMeta: async (userId, key = '') => { if (key) return metaCached('user', userId, key); const r = await host({ op: 'get_user_meta', user_id: userId, key }); return r ? r.value : null; },
-    updateUserMeta: (userId, key, value) => host({ op: 'update_user_meta', user_id: userId, key, value }),
-    deleteUserMeta: (userId, key) => host({ op: 'delete_user_meta', user_id: userId, key }),
-    getTermMeta: async (termId, key = '') => { if (key) return metaCached('term', termId, key); const r = await host({ op: 'get_term_meta', term_id: termId, key }); return r ? r.value : null; },
-    updateTermMeta: (termId, key, value) => host({ op: 'update_term_meta', term_id: termId, key, value }),
-    deleteTermMeta: (termId, key) => host({ op: 'delete_term_meta', term_id: termId, key }),
-    getCommentMeta: async (commentId, key = '') => { if (key) return metaCached('comment', commentId, key); const r = await host({ op: 'get_comment_meta', comment_id: commentId, key }); return r ? r.value : null; },
-    updateCommentMeta: (commentId, key, value) => host({ op: 'update_comment_meta', comment_id: commentId, key, value }),
-    deleteCommentMeta: (commentId, key) => host({ op: 'delete_comment_meta', comment_id: commentId, key }),
+    ...metaApi('user', 'User'),
+    ...metaApi('term', 'Term'),
+    ...metaApi('comment', 'Comment'),
     // Scripts and styles. Called while the plugin loads: added on every page of `where` ('front',
     // 'admin', 'login'); called inside a hook (rp_enqueue_scripts / admin_enqueue_scripts): that
     // page only. `src`: a file in a folder of the plugin ('assets/app.js') or an https address.
@@ -528,7 +538,7 @@ module.exports = function createPlugin() {
     // template_include filter when a rule sets only your variables.
     // /my-account/orders/ and /my-account/orders/5/: rp.addRewriteEndpoint('orders', rp.EP_ROOT | rp.EP_PAGES); query var 'orders' is '' or '5'.
     addRewriteEndpoint: (name, places = 4096, queryVar = '') => { (state.endpoints = state.endpoints || []).push({ name: String(name), query_var: String(queryVar || name), places: Number(places) || 4096 }); },
-    EP_PERMALINK: 1, EP_ATTACHMENT: 2, EP_DATE: 4, EP_ROOT: 64, EP_SEARCH: 256, EP_CATEGORIES: 512, EP_TAGS: 1024, EP_AUTHORS: 2048, EP_PAGES: 4096, EP_ALL: 8191,
+    EP_NONE: 0, EP_PERMALINK: 1, EP_ATTACHMENT: 2, EP_DATE: 4, EP_YEAR: 8, EP_MONTH: 16, EP_DAY: 32, EP_ROOT: 64, EP_COMMENTS: 128, EP_SEARCH: 256, EP_CATEGORIES: 512, EP_TAGS: 1024, EP_AUTHORS: 2048, EP_PAGES: 4096, EP_ALL_ARCHIVES: 3644, EP_ALL: 8191,
     addRewriteRule: (regex, query, after = 'bottom') => { (state.rewriteRules = state.rewriteRules || []).push({ regex: String(regex), query: String(query), after: after === 'top' ? 'top' : 'bottom' }); },
     // Move addresses without a filter per link: rp.addLinkRewrite('/rpshop_attribute/brand/', '/brand/').
     // Links the core builds that start with the first path start with the second instead, the new

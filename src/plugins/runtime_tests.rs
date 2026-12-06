@@ -254,6 +254,15 @@ wp.registerPostType('zz_tpl', { public: true, publicly_queryable: false, exclude
 wp.registerPostType('zz_quiet', { public: true, exclude_from_search: true });
 wp.addRewriteEndpoint('zz-orders', wp.EP_ROOT | wp.EP_PAGES); // a shop's /my-account/orders/
 wp.addRewriteEndpoint('zz-tab', wp.EP_PAGES);
+wp.addFilter('zz_meta_multi_js', async (v, id) => {
+  const lock = String(await wp.addPostMeta(id, '_zz_js_lock', 1, true)) + String(await wp.addPostMeta(id, '_zz_js_lock', 1, true));
+  await wp.addPostMeta(id, 'zz_js_fav', 'a');
+  await wp.addPostMeta(id, 'zz_js_fav', 'b');
+  const both = (await wp.getPostMeta(id, 'zz_js_fav', false)).length;
+  await wp.deletePostMeta(id, 'zz_js_fav', 'a');
+  await wp.updatePostMeta(id, 'zz_js_fav', 'c', 'b');
+  return [lock, both, (await wp.getPostMeta(id, 'zz_js_fav', false)).join(''), wp.EP_ALL_ARCHIVES].join(',');
+}, 10, 2);
 wp.registerPostType('post', { capabilities: { edit_others_posts: 'read', publish_posts: 'read' } }); // not its to change
 wp.registerTaxonomy('category', ['zz_shop'], { public: false });
 wp.registerPostType('zz_docs', { public: true, hierarchical: true });
@@ -287,6 +296,14 @@ wp.run();"#,
     write(&plugins.join("zz-js"), &[("tsconfig.json", "{ // comments are fine here\n}")]);
     app.plugins.activate(&app, "zz-js").unwrap();
     check(&app, "zz-js");
+    {
+        // WordPress's meta functions in JavaScript: a unique add is a lock, keys hold several values.
+        crate::app::set_current_user(1);
+        let id = app.save_post(crate::posts::PostInput { title: Some("ZZ meta js".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        crate::app::set_current_user(0);
+        assert_eq!(crate::hooks::apply_filters(&app, "zz_meta_multi_js", json!(""), &[json!(id)]), json!("truefalse,2,c,3644"));
+        let _ = app.delete_post(id, true);
+    }
     {
         let reg = app.registry.read();
         let ty = |n: &str| reg.post_types.iter().find(|t| t.name == n).cloned();
@@ -599,6 +616,15 @@ def peek(v):
     except OSError:
         return "blocked"
 wp.add_filter("zz_peek", peek)
+def multi(v, pid):
+    lock = "%s%s" % (wp.add_post_meta(pid, "_zz_py_lock", 1, True), wp.add_post_meta(pid, "_zz_py_lock", 1, True))
+    wp.add_post_meta(pid, "zz_py_fav", "a")
+    wp.add_post_meta(pid, "zz_py_fav", "b")
+    both = len(wp.get_post_meta(pid, "zz_py_fav", single=False))
+    wp.delete_post_meta(pid, "zz_py_fav", "a")
+    wp.update_post_meta(pid, "zz_py_fav", "c", prev_value="b")
+    return "%s,%s,%s,%s" % (lock, both, "".join(wp.get_post_meta(pid, "zz_py_fav", single=False)), wp.EP_ALL_ARCHIVES)
+wp.add_filter("zz_meta_multi_py", multi, 10, 2)
 wp.run()
 "#,
                 ),
@@ -606,6 +632,11 @@ wp.run()
         );
         app.plugins.activate(&app, "zz-py").unwrap();
         check(&app, "zz-py");
+        crate::app::set_current_user(1);
+        let id = app.save_post(crate::posts::PostInput { title: Some("ZZ meta py".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        crate::app::set_current_user(0);
+        assert_eq!(crate::hooks::apply_filters(&app, "zz_meta_multi_py", json!(""), &[json!(id)]), json!("TrueFalse,2,c,3644"));
+        let _ = app.delete_post(id, true);
         app.plugins.deactivate(&app, "zz-py");
         // A service that leaves workers behind and exits: they end before it starts again (left
         // running, they outlived deactivation and raised its process limit on every restart).

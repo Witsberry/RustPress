@@ -235,7 +235,7 @@ by `/orders/` or `/orders/<value>/` shows that address with the query variable `
 empty is `""`, not the default, in every SDK: pass a default (`null`, `None`, `false`) to tell the
 tab from other pages. JS `rp.addRewriteEndpoint('orders', rp.EP_ROOT |
 rp.EP_PAGES)`, PHP `add_rewrite_endpoint( 'orders', EP_ROOT | EP_PAGES )`, Python
-`add_rewrite_endpoint("orders", EP_ROOT | EP_PAGES)`; the Rust SDK has no endpoint declaration yet.
+`add_rewrite_endpoint("orders", EP_ROOT | EP_PAGES)`, Rust `reg.endpoint("orders", EP_ROOT | EP_PAGES)`.
 
 ## Templates for your content types
 
@@ -334,12 +334,16 @@ holding that value. The same for `user`, `term` and `comment` meta. Keys named a
 `_<slug>_…`), need no permission; others, even ones it declared, need `content:read` / `content:write`. Keys starting
 with `_wp_` / `_rp_` belong to the core. A signed-in user must be allowed to edit the post.
 SDKs: `rp.addMetaBox(id, {title, postTypes, context, fields, keys}, render?)`,
-`rp.registerMeta(type, key, {type, showInRest})`, `rp.getPostMeta / updatePostMeta /
-deletePostMeta`; PHP `rp_register_meta_box`, `add_meta_box`, `register_post_meta`,
-`get_post_meta`, `update_post_meta`, `delete_post_meta`, `add_post_meta`; Python `add_meta_box`, `register_meta`,
-`get_post_meta`, `update_post_meta`. Only PHP has `add_*_meta`, `$prev_value` and every value of a key;
-Python (`wp.host`) and Rust (`host`) can send the host operations, JS can't yet. Registered meta is for posts; PHP `register_meta( 'user' | 'term' |
-'comment', … )` and `register_term_meta` are accepted, their meta works, but it isn't typed or in the REST API.
+`rp.registerMeta(type, key, {type, showInRest, objectType})`, `rp.getPostMeta(id, key, single = true) /
+updatePostMeta(id, key, value, prevValue?) / addPostMeta(id, key, value, unique?) / deletePostMeta(id, key, value?)`;
+PHP `rp_register_meta_box`, `add_meta_box`, `register_post_meta`, `get_post_meta`, `update_post_meta`,
+`delete_post_meta`, `add_post_meta` (WordPress's arguments); Python `add_meta_box`, `register_meta(...,
+object_type=)`, `get_post_meta(id, key, single=True)`, `update_post_meta(..., prev_value=)`,
+`add_post_meta(..., unique=)`, `delete_post_meta(..., value=)`; Rust `get_meta`, `get_meta_all`, `update_meta`,
+`update_meta_where`, `add_meta`, `delete_meta`, `delete_meta_value`. The same for user, term and comment meta
+(`getUserMeta`, `add_term_meta`…). Registered meta is for posts; user, term and comment meta registered
+(PHP `register_meta( 'user', … )`, `register_term_meta`, JS `objectType`, Python `object_type`) works but
+isn't typed or in the REST API.
 
 ## The visitor's request and cookies
 
@@ -716,8 +720,8 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   10 MB each, 20 MB together), checked when queued and read when sent. At most 20 recipients (to, cc and bcc together). SDKs:
   `rp.sendMail(to, subject, text, replyTo, {html, cc, bcc, attachments})`, `wp_mail()` (a `Content-Type: text/html`
   header or the `wp_mail_content_type` filter sends HTML; `Cc:` and `Bcc:` headers; attachments as paths in
-  the private files), `send_mail(..., html=, attachments=, cc=, bcc=)`; Rust `send_mail` has no cc or bcc
-  (send the `mail` operation with `host`).
+  the private files), `send_mail(..., html=, attachments=, cc=, bcc=)`; Rust `send_mail`,
+  `send_mail_with_copies(to, subject, text, &cc, &bcc)`.
 * Sign a customer in (the `users` permission): `{"op": "login_user", "request", "user_id", "remember": false}`
   during a visitor's request (after checkout made their account). Only accounts that can't change the
   site (customers, members): never authors, editors or administrators. A fresh session, one per request;

@@ -129,8 +129,27 @@ pub struct Registration {
     rewrite_rules: Vec<Value>,
     link_rewrites: Vec<Value>,
     query_vars: Vec<String>,
+    endpoints: Vec<Value>,
     csrf_except_ajax: Vec<String>,
 }
+
+/// Places for [`Registration::endpoint`], as WordPress's EP_* masks.
+pub const EP_NONE: u32 = 0;
+pub const EP_PERMALINK: u32 = 1;
+pub const EP_ATTACHMENT: u32 = 2;
+pub const EP_DATE: u32 = 4;
+pub const EP_YEAR: u32 = 8;
+pub const EP_MONTH: u32 = 16;
+pub const EP_DAY: u32 = 32;
+pub const EP_ROOT: u32 = 64;
+pub const EP_COMMENTS: u32 = 128;
+pub const EP_SEARCH: u32 = 256;
+pub const EP_CATEGORIES: u32 = 512;
+pub const EP_TAGS: u32 = 1024;
+pub const EP_AUTHORS: u32 = 2048;
+pub const EP_PAGES: u32 = 4096;
+pub const EP_ALL_ARCHIVES: u32 = 3644;
+pub const EP_ALL: u32 = 8191;
 
 impl Registration {
     pub fn filter(&mut self, hook: &str, priority: i32) -> &mut Self {
@@ -244,6 +263,12 @@ impl Registration {
     }
     pub fn query_var(&mut self, name: &str) -> &mut Self {
         self.query_vars.push(name.into());
+        self
+    }
+    /// `/my-account/orders/` and `/my-account/orders/5/`: `endpoint("orders", EP_ROOT | EP_PAGES)`;
+    /// the query var "orders" is "" on the tab, "5" with a value, and missing elsewhere.
+    pub fn endpoint(&mut self, name: &str, places: u32) -> &mut Self {
+        self.endpoints.push(json!({"name": name, "query_var": name, "places": places}));
         self
     }
     pub fn csrf_except_ajax(&mut self, action: &str) -> &mut Self {
@@ -442,6 +467,27 @@ pub fn delete_meta(kind: &str, id: i64, key: &str) -> Value {
     host(json!({"op": format!("delete_{kind}_meta"), format!("{kind}_id"): id, "key": key}))
 }
 
+/// Every value of a key (a key can hold several, as in WordPress).
+pub fn get_meta_all(kind: &str, id: i64, key: &str) -> Vec<Value> {
+    host(json!({"op": format!("get_{kind}_meta"), format!("{kind}_id"): id, "key": key, "all": true}))["value"].as_array().cloned().unwrap_or_default()
+}
+
+/// add_post_meta: another value for the key; `unique`: only when the key has none (false if it
+/// has, so "process this order once" checks work).
+pub fn add_meta(kind: &str, id: i64, key: &str, value: impl Into<Value>, unique: bool) -> bool {
+    host(json!({"op": format!("add_{kind}_meta"), format!("{kind}_id"): id, "key": key, "value": value.into(), "unique": unique}))["ok"] == true
+}
+
+/// Changes only the rows holding `prev` (update_post_meta's $prev_value).
+pub fn update_meta_where(kind: &str, id: i64, key: &str, value: impl Into<Value>, prev: impl Into<Value>) -> Value {
+    host(json!({"op": format!("update_{kind}_meta"), format!("{kind}_id"): id, "key": key, "value": value.into(), "prev": prev.into()}))
+}
+
+/// Deletes only the rows holding `value` (delete_post_meta's $meta_value).
+pub fn delete_meta_value(kind: &str, id: i64, key: &str, value: impl Into<Value>) -> Value {
+    host(json!({"op": format!("delete_{kind}_meta"), format!("{kind}_id"): id, "key": key, "value": value.into()}))
+}
+
 /// WP_Query: `query_posts(json!({"post_type": "product", "meta_query": [...], "posts_per_page": 12}), &["shop_price"])`
 /// → `{"posts": [...], "found_posts", "max_num_pages"}`.
 pub fn query_posts(args: Value, meta_keys: &[&str]) -> Value {
@@ -517,6 +563,11 @@ pub fn rate_limit(key: &str, max: i64, window: u64) -> Value {
 
 pub fn send_mail(to: &str, subject: &str, message: &str) -> bool {
     host(json!({"op": "mail", "to": to, "subject": subject, "message": message}))["ok"] == true
+}
+
+/// An email with copies (an order copy for the shop owner): at most 20 addresses in all.
+pub fn send_mail_with_copies(to: &str, subject: &str, message: &str, cc: &[&str], bcc: &[&str]) -> bool {
+    host(json!({"op": "mail", "to": to, "subject": subject, "message": message, "cc": cc.join(","), "bcc": bcc.join(",")}))["ok"] == true
 }
 
 pub fn rest(method: &str, path: &str, body: Value) -> Value {

@@ -482,42 +482,64 @@ def add_meta_box(box_id, title, post_types=("post",), fields=(), context="normal
     _state.setdefault("meta_boxes", []).append({"id": box_id, "title": title, "post_types": list(post_types), "fields": list(fields), "context": context, "keys": list(keys), "capability": capability, "object": object, "taxonomies": list(taxonomies)})
 
 
-def _meta(op, id_field, obj_id, key, value=None):
-    if op.startswith("get_") and key:
+def _meta(op, id_field, obj_id, key, value=None, **extra):
+    """WordPress's meta functions: single=False on get answers every value of the key, prev_value
+    on update and value on delete touch only rows holding it, unique on add only when it has none."""
+    if op.startswith("get_") and key and not extra.get("all"):
         return _meta_cached(id_field[:-3], obj_id, key)
     a = {"op": op, id_field: obj_id, "key": key}
     if value is not None:
         a["value"] = value
+    a.update({k: v for k, v in extra.items() if v is not None})
     r = host(a)
+    if op.startswith("add_"):
+        if isinstance(r, dict) and r.get("error"):
+            raise RuntimeError(r["error"])
+        return bool(r) and r.get("ok") is not False
     return (r or {}).get("value") if op.startswith("get_") else r
 
 
-def get_user_meta(user_id, key=""):
-    return _meta("get_user_meta", "user_id", user_id, key)
+def get_user_meta(user_id, key="", single=True):
+    return _meta("get_user_meta", "user_id", user_id, key, all=None if single else True)
 
 
-def update_user_meta(user_id, key, value):
-    return _meta("update_user_meta", "user_id", user_id, key, value)
+def update_user_meta(user_id, key, value, prev_value=None):
+    return _meta("update_user_meta", "user_id", user_id, key, value, prev=prev_value)
 
 
-def get_term_meta(term_id, key=""):
-    return _meta("get_term_meta", "term_id", term_id, key)
+def add_user_meta(user_id, key, value, unique=False):
+    return _meta("add_user_meta", "user_id", user_id, key, value, unique=bool(unique))
 
 
-def update_term_meta(term_id, key, value):
-    return _meta("update_term_meta", "term_id", term_id, key, value)
+def get_term_meta(term_id, key="", single=True):
+    return _meta("get_term_meta", "term_id", term_id, key, all=None if single else True)
 
 
-def get_comment_meta(comment_id, key=""):
-    return _meta("get_comment_meta", "comment_id", comment_id, key)
+def update_term_meta(term_id, key, value, prev_value=None):
+    return _meta("update_term_meta", "term_id", term_id, key, value, prev=prev_value)
 
 
-def update_comment_meta(comment_id, key, value):
-    return _meta("update_comment_meta", "comment_id", comment_id, key, value)
+def add_term_meta(term_id, key, value, unique=False):
+    return _meta("add_term_meta", "term_id", term_id, key, value, unique=bool(unique))
 
 
-def register_meta(post_type, key, type="string", default=None, show_in_rest=False, description="", revisions=False):
-    _state.setdefault("meta", []).append({"post_type": post_type or "*", "key": key, "type": type, "default": default, "show_in_rest": show_in_rest, "description": description, "revisions": bool(revisions)})
+def get_comment_meta(comment_id, key="", single=True):
+    return _meta("get_comment_meta", "comment_id", comment_id, key, all=None if single else True)
+
+
+def update_comment_meta(comment_id, key, value, prev_value=None):
+    return _meta("update_comment_meta", "comment_id", comment_id, key, value, prev=prev_value)
+
+
+def add_comment_meta(comment_id, key, value, unique=False):
+    return _meta("add_comment_meta", "comment_id", comment_id, key, value, unique=bool(unique))
+
+
+def register_meta(post_type, key, type="string", default=None, show_in_rest=False, description="", revisions=False, object_type="post"):
+    """Post meta for post_type; object_type "user", "term" or "comment" for the others."""
+    if object_type != "post":
+        post_type = "*"
+    _state.setdefault("meta", []).append({"object": object_type, "post_type": post_type or "*", "key": key, "type": type, "default": default, "show_in_rest": show_in_rest, "description": description, "revisions": bool(revisions)})
 
 
 def design_tokens():
@@ -538,19 +560,21 @@ def restore_revision(revision_id):
     return r.get("post_id")
 
 
-def get_post_meta(post_id, key=""):
-    if key:
-        return _meta_cached("post", post_id, key)
-    r = host({"op": "get_post_meta", "post_id": post_id, "key": key})
-    return r and r.get("value")
+def get_post_meta(post_id, key="", single=True):
+    return _meta("get_post_meta", "post_id", post_id, key, all=None if single else True)
 
 
-def update_post_meta(post_id, key, value):
-    return host({"op": "update_post_meta", "post_id": post_id, "key": key, "value": value})
+def update_post_meta(post_id, key, value, prev_value=None):
+    return _meta("update_post_meta", "post_id", post_id, key, value, prev=prev_value)
 
 
-def delete_post_meta(post_id, key):
-    return host({"op": "delete_post_meta", "post_id": post_id, "key": key})
+def add_post_meta(post_id, key, value, unique=False):
+    """False when unique and the key already has a value: "process this order once" checks."""
+    return _meta("add_post_meta", "post_id", post_id, key, value, unique=bool(unique))
+
+
+def delete_post_meta(post_id, key, value=None):
+    return _meta("delete_post_meta", "post_id", post_id, key, value)
 
 
 
@@ -625,7 +649,8 @@ def add_rewrite_rule(regex, query, after="bottom"):
     _state.setdefault("rewrite_rules", []).append({"regex": regex, "query": query, "after": "top" if after == "top" else "bottom"})
 
 
-EP_PERMALINK, EP_ATTACHMENT, EP_DATE, EP_ROOT, EP_SEARCH, EP_CATEGORIES, EP_TAGS, EP_AUTHORS, EP_PAGES, EP_ALL = 1, 2, 4, 64, 256, 512, 1024, 2048, 4096, 8191
+EP_NONE, EP_PERMALINK, EP_ATTACHMENT, EP_DATE, EP_YEAR, EP_MONTH, EP_DAY, EP_ROOT, EP_COMMENTS = 0, 1, 2, 4, 8, 16, 32, 64, 128
+EP_SEARCH, EP_CATEGORIES, EP_TAGS, EP_AUTHORS, EP_PAGES, EP_ALL_ARCHIVES, EP_ALL = 256, 512, 1024, 2048, 4096, 3644, 8191
 
 
 def add_rewrite_endpoint(name, places=EP_PAGES, query_var=""):
@@ -699,16 +724,16 @@ def http(method, url, headers=None, body=None, timeout=15):
     return host({"op": "http", "method": method, "url": url, "headers": headers or {}, "body": body, "timeout": timeout})
 
 
-def delete_user_meta(user_id, key):
-    return _meta("delete_user_meta", "user_id", user_id, key)
+def delete_user_meta(user_id, key, value=None):
+    return _meta("delete_user_meta", "user_id", user_id, key, value)
 
 
-def delete_term_meta(term_id, key):
-    return _meta("delete_term_meta", "term_id", term_id, key)
+def delete_term_meta(term_id, key, value=None):
+    return _meta("delete_term_meta", "term_id", term_id, key, value)
 
 
-def delete_comment_meta(comment_id, key):
-    return _meta("delete_comment_meta", "comment_id", comment_id, key)
+def delete_comment_meta(comment_id, key, value=None):
+    return _meta("delete_comment_meta", "comment_id", comment_id, key, value)
 
 
 def add_inline_style(handle, css):
