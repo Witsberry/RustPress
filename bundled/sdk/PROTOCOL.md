@@ -228,6 +228,14 @@ category_name, tag, s, paged, author, m) choose what is shown; the plugin's vari
 plugin's variables shows the home view: pick a template with the `template_include` filter (a
 template name that doesn't exist falls back to the core's choice).
 
+Endpoints: `"endpoints": [{"name": "orders", "places": 4160}]` (WordPress's EP_* mask: EP_ROOT 64,
+EP_PAGES 4096, EP_PERMALINK 1, EP_CATEGORIES 512…; 0: pages). Any address of those places followed
+by `/orders/` or `/orders/<value>/` shows that address with the query variable `orders` (or
+`query_var`) set to `""` or the value, under every permalink structure. A variable that is set but
+empty is `""`, not the default, in every SDK. JS `rp.addRewriteEndpoint('orders', rp.EP_ROOT |
+rp.EP_PAGES)`, PHP `add_rewrite_endpoint( 'orders', EP_ROOT | EP_PAGES )`, Python
+`add_rewrite_endpoint("orders", EP_ROOT | EP_PAGES)`.
+
 ## Templates for your content types
 
 A plugin that registers a content type or taxonomy can ship its pages as templates in

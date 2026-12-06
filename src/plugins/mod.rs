@@ -301,6 +301,9 @@ pub struct Describe {
     /// add_rewrite_rule: {"regex", "query", "after": "top"|"bottom"}.
     #[serde(default)]
     pub rewrite_rules: Vec<crate::rewrite::RuleDecl>,
+    /// add_rewrite_endpoint: {"name", "query_var", "places"}.
+    #[serde(default)]
+    pub endpoints: Vec<crate::rewrite::Endpoint>,
     /// Address maps: {"from": "/old-base/", "to": "/new-base/"} (links and incoming addresses).
     #[serde(default)]
     pub link_rewrites: Vec<crate::permalinks::LinkMapDecl>,
@@ -1479,6 +1482,14 @@ fn register(app: &App, slug: &str, d: Describe) {
     reg.rewrite_rules.retain(|r| r.source != slug);
     // A plugin's top rules go first in the order it gave them; another plugin's same pattern is kept too.
     reg.rewrite_rules.extend(rules);
+    let endpoints = crate::rewrite::check_endpoints(slug, d.endpoints);
+    reg.endpoints.retain(|e| e.source != slug);
+    for e in &endpoints {
+        if !reg.query_vars.iter().any(|(x, _)| *x == e.query_var) {
+            reg.query_vars.push((e.query_var.clone(), slug.to_string()));
+        }
+    }
+    reg.endpoints.extend(endpoints);
     for v in d.query_vars.into_iter().take(100) {
         if crate::rewrite::valid_var(&v) && !reg.query_vars.iter().any(|(x, _)| *x == v) {
             reg.query_vars.push((v, slug.to_string()));

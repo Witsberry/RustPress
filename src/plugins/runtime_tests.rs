@@ -252,6 +252,8 @@ wp.registerPostType('zz_shop', { public: true, has_archive: 'zz-store' }); // Wo
 wp.registerPostType('zz_noarch', { public: true, has_archive: false });
 wp.registerPostType('zz_tpl', { public: true, publicly_queryable: false, exclude_from_search: true }); // a builder's templates
 wp.registerPostType('zz_quiet', { public: true, exclude_from_search: true });
+wp.addRewriteEndpoint('zz-orders', wp.EP_ROOT | wp.EP_PAGES); // a shop's /my-account/orders/
+wp.registerPostType('zz_docs', { public: true, hierarchical: true });
 wp.registerPostStatus('wc-processing', { label: 'Processing <b>', postTypes: ['zz_hidden'] });
 wp.registerPostStatus('zz-js_hold', { label: 'On hold', showInAdminAllList: false });
 wp.registerPostStatus('bogus', { label: 'Not ours' });
@@ -393,7 +395,36 @@ wp.run();"#,
     let found = rest("/?s=Zebra").1;
     assert!(found.contains("Zebra shoe") && !found.contains("Zebra quiet") && !found.contains("Zebra template"), "search leaves excluded types out");
     assert!(!rest("/sitemap.xml").1.contains("zz_tpl"), "not queryable: not in the sitemap");
-    for id in [shop, noarch, tpl, quiet] {
+    // Endpoints: on pages and the root, with or without a value, whatever the permalinks.
+    crate::app::set_current_user(1);
+    let account = app
+        .save_post(crate::posts::PostInput { post_type: Some("page".into()), title: Some("ZZ Account".into()), name: Some("zz-account".into()), status: Some("publish".into()), ..Default::default() })
+        .unwrap();
+    crate::app::set_current_user(0);
+    let at = |path: &str| {
+        let res = crate::frontend::resolve(&app, &crate::http::Req::new("GET", path, Default::default(), Vec::new(), "198.51.100.7"));
+        (res.view, crate::rewrite::vars()["zz-orders"].clone())
+    };
+    assert!(matches!(at("/zz-account/zz-orders/"), (crate::frontend::View::Single(p), v) if p.id == account && v == json!("")), "set but empty");
+    assert!(matches!(at("/zz-account/zz-orders/5/"), (crate::frontend::View::Single(p), v) if p.id == account && v == json!("5")));
+    assert!(matches!(at("/zz-orders/"), (crate::frontend::View::Home, v) if v == json!("")), "EP_ROOT");
+    assert!(matches!(at(&format!("{}zz-orders/", path(shop))).0, crate::frontend::View::NotFound), "not on the places it didn't name");
+    assert_eq!(rest("/zz-account/zz-orders/5/").0, 200);
+    // A hierarchical type's child: its address has its parent's name, and opens.
+    crate::app::set_current_user(1);
+    let guide = mk("zz_docs", "Guide");
+    let install =
+        app.save_post(crate::posts::PostInput { post_type: Some("zz_docs".into()), title: Some("Install".into()), parent: Some(guide), status: Some("publish".into()), ..Default::default() }).unwrap();
+    crate::app::set_current_user(0);
+    assert_eq!(path(install), "/zz_docs/guide/install/");
+    assert_eq!(rest(&path(install)).0, 200);
+    // WP_Query for media finds it without naming a status (inherit).
+    let q = crate::query::from_wp_args(&app, &json!({"post_type": "attachment"})).unwrap();
+    assert!(q.status.contains(&"inherit".to_string()));
+    for id in [install, guide] {
+        let _ = app.delete_post(id, true);
+    }
+    for id in [shop, noarch, tpl, quiet, account] {
         let _ = app.delete_post(id, true);
     }
     app.update_option("permalink_structure", &saved);

@@ -264,6 +264,9 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
     let statuses = list(&a["post_status"]);
     if !statuses.is_empty() {
         q.status = statuses;
+    } else if q.post_type.iter().any(|t| t == "attachment" || t == "any") {
+        // Media is "inherit" (it follows its post), so WordPress adds it to the default status.
+        q.status.push("inherit".into());
     }
     let per = a["posts_per_page"].as_i64().or_else(|| a["numberposts"].as_i64()).or_else(|| a["per_page"].as_i64());
     if let Some(n) = per {

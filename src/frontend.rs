@@ -36,7 +36,7 @@ pub struct Resolved {
 /// WP::parse_request() + WP_Query: what does this URL ask for? Plugins' rewrite rules first ("top"),
 /// then the core's addresses, then their "bottom" rules for what nothing else matched.
 pub fn resolve(app: &App, req: &Req) -> Resolved {
-    let mut res = resolve_request(app, req);
+    let mut res = resolve_endpoint(app, req).unwrap_or_else(|| resolve_request(app, req));
     // A type visitors may not query (publicly_queryable off) has no pages, whatever the address
     // (?p=, ?post_type=, a plugin's rewrite rule); its editors still preview.
     if let View::Single(p) = &res.view {
@@ -45,6 +45,42 @@ pub fn resolve(app: &App, req: &Req) -> Resolved {
         }
     }
     res
+}
+
+/// `/<address>/<endpoint>/<value>/`: the address, when it is one of the endpoint's places, with
+/// the endpoint's query variable set (add_rewrite_endpoint).
+fn resolve_endpoint(app: &App, req: &Req) -> Option<Resolved> {
+    use crate::rewrite as rw;
+    let endpoints = app.registry.read().endpoints.clone();
+    if endpoints.is_empty() {
+        return None;
+    }
+    let (prefix, e, value) = rw::split_endpoint(&endpoints, &req.path)?;
+    if !crate::plugins::scope::allows(app, &e.source) {
+        return None;
+    }
+    let mut r = req.clone();
+    r.path = prefix;
+    let res = resolve_request(app, &r);
+    let place = match &res.view {
+        View::Home => rw::EP_ROOT,
+        View::FrontPage(_) => rw::EP_ROOT | rw::EP_PAGES,
+        View::PostsPage(_) => rw::EP_PAGES,
+        View::Single(p) if p.post_type == "page" => rw::EP_PAGES,
+        View::Single(p) if p.post_type == "attachment" => rw::EP_ATTACHMENT,
+        View::Single(_) => rw::EP_PERMALINK,
+        View::Term(t) if t.taxonomy == "category" => rw::EP_CATEGORIES,
+        View::Term(t) if t.taxonomy == "post_tag" => rw::EP_TAGS,
+        View::Author(_) => rw::EP_AUTHORS,
+        View::Date(..) => rw::EP_DATE,
+        View::Search(_) => rw::EP_SEARCH,
+        _ => 0,
+    };
+    if e.places & place == 0 {
+        return None;
+    }
+    rw::set_var(&e.query_var, &value);
+    Some(res)
 }
 
 fn resolve_request(app: &App, req: &Req) -> Resolved {
@@ -254,7 +290,15 @@ fn resolve_core(app: &App, req: &Req) -> Resolved {
     for pt in reg_pt.iter().filter(|p| p.source != "core" && p.has_pretty_address()) {
         // The base alone isn't the archive when has_archive is off: a page may have that address.
         if segs[0] == crate::permalinks::type_base(app, pt) && segs.len() > 1 {
-            let p = if pt.hierarchical { app.get_page_by_path(&segs[1..].join("/"), &pt.name) } else { app.get_post_by_name(&segs[1], &pt.name) };
+            // /base/slug/ (or /base/slug/2/, a page of it): nothing else after the slug.
+            let extra_ok = segs.len() == 2 || segs.len() == 3 && segs[2].bytes().all(|b| b.is_ascii_digit());
+            let p = if pt.hierarchical {
+                app.get_page_by_path(&segs[1..].join("/"), &pt.name)
+            } else if extra_ok {
+                app.get_post_by_name(&segs[1], &pt.name)
+            } else {
+                None
+            };
             return Resolved { view: p.filter(|p| visible(app, p) || can_preview(p)).map(View::Single).unwrap_or(View::NotFound), paged, feed };
         }
     }

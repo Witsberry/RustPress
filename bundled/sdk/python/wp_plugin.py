@@ -623,13 +623,21 @@ def add_rewrite_rule(regex, query, after="bottom"):
     _state.setdefault("rewrite_rules", []).append({"regex": regex, "query": query, "after": "top" if after == "top" else "bottom"})
 
 
+EP_PERMALINK, EP_ATTACHMENT, EP_DATE, EP_ROOT, EP_SEARCH, EP_CATEGORIES, EP_TAGS, EP_AUTHORS, EP_PAGES, EP_ALL = 1, 2, 4, 64, 256, 512, 1024, 2048, 4096, 8191
+
+
+def add_rewrite_endpoint(name, places=EP_PAGES, query_var=""):
+    """/my-account/orders/ and /my-account/orders/5/: add_rewrite_endpoint("orders", EP_ROOT | EP_PAGES); get_query_var("orders") is "" or "5"."""
+    _state.setdefault("endpoints", []).append({"name": name, "query_var": query_var or name, "places": int(places)})
+
+
 def add_query_var(name):
     _state.setdefault("query_vars", []).append(name)
 
 
 def get_query_var(name, default=""):
     v = ((context.get("query") or {}).get("vars") or {}).get(name)
-    return default if v in (None, "") else v
+    return default if v is None else v
 
 
 def create_nonce(action="-1"):
@@ -804,7 +812,7 @@ def _describe():
     decl = lambda t: [{"hook": f["hook"], "priority": f["priority"], "accepted_args": f["args"]} for f in _state["filters"] if f["type"] == t]
     return {"filters": decl("filter"), "actions": decl("action"), "shortcodes": list(_state["shortcodes"]),
             "blocks": [n for n in _state["blocks"] if n not in _state["block_types"]], "block_types": list(_state["block_types"].values()),
-            "rewrite_rules": _state.get("rewrite_rules", []), "link_rewrites": _state.get("link_rewrites", []), "filter_batch": True, "query_vars": _state.get("query_vars", []),
+            "rewrite_rules": _state.get("rewrite_rules", []), "endpoints": _state.get("endpoints", []), "link_rewrites": _state.get("link_rewrites", []), "filter_batch": True, "query_vars": _state.get("query_vars", []),
             "dashboard_widgets": [{k: v for k, v in w.items() if k != "cb"} for w in _state.get("dashboard_widgets", {}).values()],
             "admin_pages": [{k: v for k, v in p.items() if k != "cb"} for p in _state.get("admin_pages", {}).values()],
             "pages": [{"path": path, "methods": p["methods"], "csrf": p["csrf"]} for path, p in _state.get("pages", {}).items()],

@@ -134,6 +134,7 @@ module.exports = function createPlugin() {
       pages: Object.entries(state.pages).map(([path, p]) => ({ path, methods: p.methods, csrf: p.csrf !== false })),
       csrf_except_ajax: state.csrfExceptAjax || [],
       rewrite_rules: state.rewriteRules || [],
+      endpoints: state.endpoints || [],
       link_rewrites: state.linkRewrites || [],
       filter_batch: true,
       dashboard_widgets: Object.values(state.dashboardWidgets || {}).map(({ callback, ...w }) => w),
@@ -525,13 +526,16 @@ module.exports = function createPlugin() {
     // Custom addresses: rp.addRewriteRule('^events/([0-9]{4})/?$', 'index.php?post_type=event&event_year=$matches[1]', 'top');
     // rp.addQueryVar('event_year'); in a request: rp.getQueryVar('event_year'). Pick your template with the
     // template_include filter when a rule sets only your variables.
+    // /my-account/orders/ and /my-account/orders/5/: rp.addRewriteEndpoint('orders', rp.EP_ROOT | rp.EP_PAGES); query var 'orders' is '' or '5'.
+    addRewriteEndpoint: (name, places = 4096, queryVar = '') => { (state.endpoints = state.endpoints || []).push({ name: String(name), query_var: String(queryVar || name), places: Number(places) || 4096 }); },
+    EP_PERMALINK: 1, EP_ATTACHMENT: 2, EP_DATE: 4, EP_ROOT: 64, EP_SEARCH: 256, EP_CATEGORIES: 512, EP_TAGS: 1024, EP_AUTHORS: 2048, EP_PAGES: 4096, EP_ALL: 8191,
     addRewriteRule: (regex, query, after = 'bottom') => { (state.rewriteRules = state.rewriteRules || []).push({ regex: String(regex), query: String(query), after: after === 'top' ? 'top' : 'bottom' }); },
     // Move addresses without a filter per link: rp.addLinkRewrite('/rpshop_attribute/brand/', '/brand/').
     // Links the core builds that start with the first path start with the second instead, the new
     // addresses answer, and the old ones redirect there (301). Declared once; costs nothing per link.
     addLinkRewrite: (from, to) => { (state.linkRewrites = state.linkRewrites || []).push({ from: String(from), to: String(to) }); },
     addQueryVar: (name) => { (state.queryVars = state.queryVars || []).push(String(name)); },
-    getQueryVar: (name, dflt = '') => { const v = (((ctx && ctx.query) || {}).vars || {})[name]; return v === undefined || v === '' ? dflt : v; },
+    getQueryVar: (name, dflt = '') => { const v = (((ctx && ctx.query) || {}).vars || {})[name]; return v === undefined || v === null ? dflt : v; },
     csrfExceptAjax: (action) => { (state.csrfExceptAjax = state.csrfExceptAjax || []).push(String(action)); },
     onActivate: (cb) => state.activate.push(cb),
     onDeactivate: (cb) => state.deactivate.push(cb),

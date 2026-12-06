@@ -3050,10 +3050,15 @@ function add_rewrite_tag( $tag, $regex, $query = '' ) {
 	$GLOBALS['__wprs']['query_vars'][] = trim( (string) $tag, '%' );
 }
 /** /<any address>/<name>/<value>/ endpoints (my-account/orders/…): a rule for the given address prefix. */
-function add_rewrite_endpoint( $name, $places = 0, $query_var = true ) {
+foreach ( array( 'EP_NONE' => 0, 'EP_PERMALINK' => 1, 'EP_ATTACHMENT' => 2, 'EP_DATE' => 4, 'EP_YEAR' => 8, 'EP_MONTH' => 16, 'EP_DAY' => 32, 'EP_ROOT' => 64, 'EP_COMMENTS' => 128, 'EP_SEARCH' => 256, 'EP_CATEGORIES' => 512, 'EP_TAGS' => 1024, 'EP_AUTHORS' => 2048, 'EP_PAGES' => 4096, 'EP_ALL_ARCHIVES' => 3644, 'EP_ALL' => 8191 ) as $__wprs_ep => $__wprs_mask ) {
+	if ( ! defined( $__wprs_ep ) ) {
+		define( $__wprs_ep, $__wprs_mask );
+	}
+}
+/** /my-account/orders/ and /my-account/orders/5/ on the places named ( EP_ROOT | EP_PAGES… ); get_query_var( 'orders' ) is '' or '5'. */
+function add_rewrite_endpoint( $name, $places = EP_PAGES, $query_var = true ) {
 	$var = true === $query_var ? $name : ( $query_var ? (string) $query_var : $name );
-	$GLOBALS['__wprs']['query_vars'][] = $var;
-	$GLOBALS['__wprs']['rewrite_rules'][] = array( 'regex' => '^(.+?)/' . preg_quote( $name, '/' ) . '(?:/([^/]+))?/?$', 'query' => 'index.php?pagename=$matches[1]&' . $var . '=$matches[2]', 'after' => 'top' );
+	$GLOBALS['__wprs']['endpoints'][] = array( 'name' => (string) $name, 'query_var' => (string) $var, 'places' => (int) $places );
 }
 function flush_rewrite_rules( $hard = true ) {
 	// Rules apply as soon as the plugin is active; there is nothing to flush.
@@ -3061,7 +3066,8 @@ function flush_rewrite_rules( $hard = true ) {
 /** A query variable of this request (the plugin's from rewrite rules or the address, or paged). */
 function get_query_var( $var, $default = '' ) {
 	$vars = (array) rp_query( 'vars', array() );
-	if ( isset( $vars[ $var ] ) && '' !== $vars[ $var ] ) {
+	// Set but empty ( /my-account/orders/ ) is '', as in WordPress; only unset gives the default.
+	if ( array_key_exists( $var, $vars ) ) {
 		return $vars[ $var ];
 	}
 	if ( 'paged' === $var || 'page' === $var ) {
@@ -3482,6 +3488,7 @@ function __wprs_describe() {
 		'pages'       => array_map( function ( $path ) use ( $s ) { return array( 'path' => $path, 'methods' => $s['public_pages'][ $path ]['methods'], 'csrf' => $s['public_pages'][ $path ]['csrf'] ?? true ); }, array_keys( $s['public_pages'] ) ),
 		'csrf_except_ajax' => array_values( array_unique( $s['csrf_except_ajax'] ?? array() ) ),
 		'rewrite_rules'    => $s['rewrite_rules'] ?? array(),
+		'endpoints'        => $s['endpoints'] ?? array(),
 		'link_rewrites'    => $s['link_rewrites'] ?? array(),
 		'filter_batch'     => true,
 		'dashboard_widgets' => array_values( array_map( function ( $w ) { unset( $w['cb'], $w['args'] ); return $w; }, $s['dashboard_widgets'] ?? array() ) ),

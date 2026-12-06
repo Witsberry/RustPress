@@ -26,6 +26,71 @@ pub struct RuleDecl {
     pub after: String,
 }
 
+/// add_rewrite_endpoint(): `/<address>/<name>/` and `/<address>/<name>/<value>/` on the places it
+/// names (WordPress's EP_* mask; 0: pages), with `query_var` (default: the name) set to the value
+/// ("" without one). Works with every permalink structure.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Endpoint {
+    pub name: String,
+    #[serde(default)]
+    pub query_var: String,
+    #[serde(default)]
+    pub places: i64,
+    #[serde(skip)]
+    pub source: String,
+}
+
+pub const EP_PERMALINK: i64 = 1;
+pub const EP_ATTACHMENT: i64 = 2;
+pub const EP_DATE: i64 = 4 | 8 | 16 | 32;
+pub const EP_ROOT: i64 = 64;
+pub const EP_SEARCH: i64 = 256;
+pub const EP_CATEGORIES: i64 = 512;
+pub const EP_TAGS: i64 = 1024;
+pub const EP_AUTHORS: i64 = 2048;
+pub const EP_PAGES: i64 = 4096;
+
+/// A plugin's endpoints, checked: plain names, at most 50.
+pub fn check_endpoints(slug: &str, list: Vec<Endpoint>) -> Vec<Endpoint> {
+    list.into_iter()
+        .take(50)
+        .filter_map(|mut e| {
+            let ok = |s: &str| !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+            if !ok(&e.name) {
+                return None;
+            }
+            if e.query_var.is_empty() {
+                e.query_var = e.name.clone();
+            }
+            if !valid_var(&e.query_var) {
+                return None;
+            }
+            if e.places <= 0 {
+                e.places = EP_PAGES;
+            }
+            e.source = slug.to_string();
+            Some(e)
+        })
+        .collect()
+}
+
+/// The endpoint a path ends with: (address before it, endpoint, value).
+pub fn split_endpoint<'a>(endpoints: &'a [Endpoint], path: &str) -> Option<(String, &'a Endpoint, String)> {
+    let segs: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    for e in endpoints {
+        for back in [1usize, 2] {
+            if segs.len() < back || segs[segs.len() - back] != e.name {
+                continue;
+            }
+            let value = if back == 2 { crate::util::url_decode(segs[segs.len() - 1]) } else { String::new() };
+            let before = &segs[..segs.len() - back];
+            let prefix = if before.is_empty() { "/".to_string() } else { format!("/{}/", before.join("/")) };
+            return Some((prefix, e, value));
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone)]
 pub struct Rule {
     pub pattern: Regex,

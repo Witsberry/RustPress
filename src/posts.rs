@@ -1310,7 +1310,13 @@ impl App {
             other => {
                 let pt = self.post_type(other);
                 match pt {
-                    Some(pt) if pretty && !p.name.is_empty() && pt.has_pretty_address() => self.home_url(&format!("/{}/{}/", crate::permalinks::type_base(self, &pt), p.name)),
+                    Some(pt) if pretty && !p.name.is_empty() && pt.has_pretty_address() => {
+                        // A hierarchical type's child: its ancestors' names too (/docs/guide/install/),
+                        // which is what the router looks up.
+                        let mut parts: Vec<String> = if pt.hierarchical { self.post_ancestors(p).iter().rev().map(|a| a.name.clone()).collect() } else { Vec::new() };
+                        parts.push(p.name.clone());
+                        self.home_url(&format!("/{}/{}/", crate::permalinks::type_base(self, &pt), parts.join("/")))
+                    }
                     _ => self.home_url(&format!("/?post_type={other}&p={}", p.id)),
                 }
             }
