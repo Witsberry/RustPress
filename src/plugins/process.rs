@@ -408,7 +408,8 @@ fn php_ini(per_call: Option<&str>) -> Vec<String> {
         // own temp folder (a shared one would let one plugin plant compiled code for another).
         {
             let dir = super::sandbox::private_tmp(slug).join("opcache");
-            if private_dir(&dir) {
+            let dir = std::path::absolute(&dir).unwrap_or(dir);
+            if file_cache_usable(&dir) && private_dir(&dir) {
                 s.push(format!("opcache.file_cache={}", dir.display()));
             }
         }
@@ -417,6 +418,13 @@ fn php_ini(per_call: Option<&str>) -> Vec<String> {
         s.extend(app.cfg.php_options.iter().filter(|o| o.contains('=') && !o.contains(['\n', '\r'])).cloned());
     }
     s.into_iter().flat_map(|x| ["-d".to_string(), x]).collect()
+}
+
+/// PHP stops with a fatal error when `opcache.file_cache` is not a full path it can open. On
+/// Windows it checks the folder with the ANSI file API, which can't open a path with characters
+/// outside the system code page, so such a path gets no disk cache (slower, but it runs).
+fn file_cache_usable(dir: &Path) -> bool {
+    dir.is_absolute() && (!cfg!(windows) || dir.to_str().is_some_and(|s| s.is_ascii()))
 }
 
 static PHP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -1577,6 +1585,16 @@ mod tests {
         // Nothing listening: the service is gone, so a managed one is restarted.
         *p.url.lock() = "http://127.0.0.1:9/".into();
         assert!(super::unreachable(&p.post("{}", "tok").unwrap_err()));
+    }
+
+    /// PHP stops with a fatal error on a relative or (Windows) non-ANSI opcache.file_cache, so
+    /// such a folder is left out (issue #26).
+    #[test]
+    fn file_cache_needs_a_full_path() {
+        assert!(!super::file_cache_usable(std::path::Path::new("site/rp-content/cache/plugin-tmp/hello/opcache")));
+        let full = std::env::temp_dir().join("rp-plugin-tmp/hello/opcache");
+        assert!(super::file_cache_usable(&full));
+        assert_eq!(super::file_cache_usable(&std::env::temp_dir().join("café/opcache")), !cfg!(windows));
     }
 
     /// The opcache folder in a plugin's temp folder: a link the plugin put there is refused, not

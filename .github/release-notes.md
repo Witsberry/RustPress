@@ -30,6 +30,8 @@
 
 ### Fixes
 
+**PHP plugins start on Windows.** Activating a PHP plugin could fail with "opcache.file_cache must be a full path of an accessible directory" when the site folder was given as a relative path (`--root site`) or its path had characters outside Windows' code page. The site folder is now always used as a full path, and when PHP can't use the path for its compiled-code cache, plugins run without that cache instead of failing (#26).
+
 **Steadier on MySQL and PostgreSQL.** MySQL connections that the server closed while idle are replaced instead of failing a request. Both databases use a pool of 32 connections. Sites with uppercase letters in their table prefix are found on PostgreSQL. MySQL tables still in the old 3-byte `utf8` are converted to `utf8mb4`, so emoji save; tables in another character set get a warning. Date archives, term lists, user lists and sticky posts use indexed queries instead of reading everything. "Process this order once" (`add_post_meta( …, true )`) can't run twice when two requests arrive together. A site no longer hangs when a plugin registers something while a page is listing content types.
 
 **WP_Query takes WordPress's arguments as PHP does.** Numbers as strings (`'posts_per_page' => '10'`, `'paged' => '2'`) work, `year`, `monthnum` or `day` of 0 mean "any", `w`, `hour`, `minute` and `second` work, and `meta_key` with `orderby => meta_value` finds only posts that have the key. `untrash_post` only restores posts that are in the trash. Clearing a post's tags through the REST API no longer needs permission to assign them. Searching users and terms on SQLite ignores case in every language (`émile` finds `Émile`), as on MySQL and PostgreSQL.

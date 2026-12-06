@@ -208,6 +208,8 @@ fn main() {
         return;
     }
     let root = flag(&args, "--root").or_else(|| config::env("RP_ROOT", "WP_RS_ROOT")).map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap());
+    // Programs started from other folders (plugins, PHP's opcache.file_cache) need full paths.
+    let root = std::path::absolute(&root).unwrap_or(root);
     // These two don't touch a site (no config or database is created).
     if cmd == "version" || has(&args, "--version") {
         println!("{} {}", app::PRODUCT, app::VERSION);
