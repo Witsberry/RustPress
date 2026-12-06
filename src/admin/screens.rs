@@ -344,7 +344,7 @@ pub fn terms(s: &Screen) -> Resp {
     if !tax.show_ui() {
         return crate::login::die(app, "Not editable here", "<p>Sorry, you are not allowed to edit terms in this taxonomy.</p>", 403);
     }
-    if !s.can("manage_categories") {
+    if !s.can(&app.tax_cap(&tax.name, "manage_terms")) {
         return die_forbidden(app);
     }
     let mut msg = String::new();
@@ -433,7 +433,7 @@ pub fn term_edit(s: &Screen) -> Resp {
     let app = s.app;
     let tax_name = s.req.param("taxonomy");
     let id = s.req.param("tag_ID").parse::<i64>().unwrap_or(0);
-    if !s.can("manage_categories") {
+    if !s.can(&app.tax_cap(&tax_name, "edit_terms")) {
         return die_forbidden(app);
     }
     let (Some(tax), Some(t)) = (app.taxonomy(&tax_name), app.get_term_in(id, &tax_name)) else {

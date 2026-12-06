@@ -601,7 +601,8 @@ fn save(s: &Screen, id: i64) -> Resp {
         input.meta.push((crate::seo::META_NOINDEX.into(), if f.has("rp_seo_noindex") { "1".into() } else { String::new() }));
     }
     let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name)).cloned().collect();
-    for t in taxes {
+    // Terms only for taxonomies the user may assign (assign_terms), as WordPress's edit_post.
+    for t in taxes.into_iter().filter(|t| app.current_user_can(&app.tax_cap(&t.name, "assign_terms"))) {
         if t.hierarchical {
             if f.has(&format!("tax_present_{}", t.name)) {
                 input.terms.push((t.name.clone(), f.all_i64(&format!("tax_input_{}", t.name))));
@@ -825,7 +826,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
                 esc_html(&t.label),
                 t.name,
                 if items.is_empty() { "<li>None yet.</li>".into() } else { items },
-                if s.can("manage_categories") { format!("<p><a href=\"{}\">+ Add New {}</a></p>", esc_attr(&s.url(&format!("edit-tags.php?taxonomy={}", t.name))), esc_html(&t.singular)) } else { String::new() }
+                if s.can(&app.tax_cap(&t.name, "edit_terms")) { format!("<p><a href=\"{}\">+ Add New {}</a></p>", esc_attr(&s.url(&format!("edit-tags.php?taxonomy={}", t.name))), esc_html(&t.singular)) } else { String::new() }
             ));
         } else {
             let names: Vec<String> = app.object_terms(id, &t.name).iter().map(|x| x.name.clone()).collect();

@@ -323,6 +323,16 @@ impl App {
         generic.strip_suffix("_posts").map(|v| format!("{v}_{plural}")).unwrap_or_else(|| generic.to_string())
     }
 
+    /// The capability a taxonomy asks for: "manage_terms", "edit_terms", "delete_terms" or
+    /// "assign_terms", after its `capabilities` map (manage_product_terms); unset as WordPress's
+    /// defaults, manage_categories and edit_posts to assign.
+    pub fn tax_cap(&self, taxonomy: &str, which: &str) -> String {
+        if let Some(c) = self.taxonomy(taxonomy).and_then(|t| t.capabilities.get(which).cloned()).filter(|c| !c.is_empty()) {
+            return c;
+        }
+        if which == "assign_terms" { "edit_posts" } else { "manage_categories" }.into()
+    }
+
     /// Capability plurals of content types with their own capability_type ("books").
     fn custom_plurals(&self) -> Vec<String> {
         self.registry.read().post_types.iter().map(|t| t.name.clone()).collect::<Vec<_>>().iter().map(|n| self.cap_plural(n)).filter(|p| p != "posts" && p != "pages").collect()
@@ -343,7 +353,7 @@ impl App {
 
     /// The same, shared: worked out once per request.
     fn user_caps_shared(&self, id: i64) -> std::sync::Arc<Vec<String>> {
-        let types = self.registry.read().post_types.len();
+        let types = { let r = self.registry.read(); r.post_types.len() + r.taxonomies.len() * 1000 };
         crate::reqcache::caps(id, types, || self.user_caps_uncached(id))
     }
 
@@ -359,8 +369,11 @@ impl App {
                 }
             }
             // And the capabilities a type names for itself (manage_shop), except what it forbids.
-            for t in self.registry.read().post_types.iter() {
-                caps.extend(t.capabilities.values().filter(|c| c.as_str() != "do_not_allow" && !c.is_empty()).cloned());
+            let reg = self.registry.read();
+            for c in reg.post_types.iter().flat_map(|t| t.capabilities.values()).chain(reg.taxonomies.iter().flat_map(|t| t.capabilities.values())) {
+                if c != "do_not_allow" && !c.is_empty() {
+                    caps.push(c.clone());
+                }
             }
         }
         for r in user_roles {
@@ -494,6 +507,11 @@ impl App {
             // Single-site WordPress: the privacy tools are for whoever manages the site.
             ("export_others_personal_data" | "erase_others_personal_data" | "manage_privacy_options", _) => vec!["manage_options".into()],
             ("manage_terms" | "edit_terms" | "delete_terms" | "assign_terms", _) => vec![if cap == "assign_terms" { "edit_posts" } else { "manage_categories" }.into()],
+            // A term's own taxonomy decides, as WordPress's edit_term / delete_term / assign_term.
+            ("edit_term" | "delete_term" | "assign_term", Some(id)) => match self.get_term(id) {
+                Some(t) => vec![self.tax_cap(&t.taxonomy, &format!("{cap}s"))],
+                None => vec!["do_not_allow".into()],
+            },
             _ => vec![cap.to_string()],
         }
     }
@@ -723,6 +741,40 @@ mod tests {
         let (status, _, headers) = crate::rest::internal_request(&app, "GET", "/wp/v2/zz_coupon?status=draft&search=secretcustomer", json!(null));
         assert!(status >= 400 || headers.contains(&("X-WP-Total".into(), "0".into())), "{status} {headers:?}");
         crate::app::set_current_user(0);
+    }
+
+    #[test]
+    fn taxonomies_bring_their_own_capabilities() {
+        let app = crate::testsite::site("caps-taxes");
+        let editor = crate::testsite::user(&app, "ed", "editor");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        let tx: crate::app::Taxonomy = serde_json::from_value(json!({"name": "zz_brand", "label": "Brands", "object_types": ["post"], "hierarchical": true, "show_ui": true, "show_in_rest": true,
+            "capabilities": {"manage_terms": "zz_manage_brands", "edit_terms": "zz_manage_brands", "delete_terms": "zz_manage_brands", "assign_terms": "zz_assign_brands"}, "source": "zz"}))
+        .unwrap();
+        app.registry.write().register_taxonomy(tx);
+        let mut roles = app.roles();
+        roles["zz_brander"] = json!({"name": "Brander", "capabilities": {"read": true, "zz_manage_brands": true}});
+        app.update_option_json(&format!("{}user_roles", app.db.prefix), &roles);
+        let brander = crate::testsite::user(&app, "br", "zz_brander");
+        crate::reqcache::invalidate();
+        assert_eq!(app.tax_cap("zz_brand", "edit_terms"), "zz_manage_brands");
+        assert_eq!(app.tax_cap("category", "edit_terms"), "manage_categories");
+        assert!(app.user_can(admin, "zz_manage_brands", None) && app.user_can(admin, "zz_assign_brands", None), "administrators get a taxonomy's capabilities");
+        let req = |uid: i64, method: &str, path: &str, body: Value| {
+            crate::app::set_current_user(uid);
+            let r = crate::rest::internal_request(&app, method, path, body);
+            crate::app::set_current_user(0);
+            r.0
+        };
+        assert_eq!(req(editor, "POST", "/wp/v2/zz_brand", json!({"name": "Acme"})), 403, "manage_categories isn't the brand's capability");
+        assert_eq!(req(brander, "POST", "/wp/v2/zz_brand", json!({"name": "Acme"})), 201);
+        let term = app.get_terms("zz_brand", &Default::default()).0[0].term_id;
+        assert!(app.user_can(brander, "edit_term", Some(term)) && !app.user_can(editor, "edit_term", Some(term)));
+        // Assigning needs assign_terms: an editor can't tag a post with a brand.
+        assert_eq!(req(editor, "POST", "/wp/v2/posts", json!({"title": "x", "zz_brand": [term]})), 403);
+        assert_eq!(req(admin, "POST", "/wp/v2/posts", json!({"title": "x", "zz_brand": [term]})), 201);
+        assert_eq!(req(editor, "DELETE", &format!("/wp/v2/zz_brand/{term}?force=true"), Value::Null), 403);
+        assert_eq!(req(brander, "DELETE", &format!("/wp/v2/zz_brand/{term}?force=true"), Value::Null), 200);
     }
 
     #[test]

@@ -548,6 +548,8 @@ function register_taxonomy( $name, $object_type, $args = array() ) {
 		'rest_base'    => $args['rest_base'] ?? $name,
 		'rewrite'      => false === ( $args['rewrite'] ?? null ) ? false : null,
 		'rewrite_slug' => is_array( $args['rewrite'] ?? null ) ? ( $args['rewrite']['slug'] ?? $name ) : $name,
+		// manage_terms, edit_terms, delete_terms, assign_terms: the capability each needs.
+		'capabilities' => (object) array_map( 'strval', (array) ( $args['capabilities'] ?? array() ) ),
 	);
 	return true;
 }

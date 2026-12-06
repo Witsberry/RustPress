@@ -96,6 +96,7 @@ pub fn register_core(app: &App) {
             source: "core".into(),
         });
         r.register_taxonomy(Taxonomy {
+            capabilities: Default::default(),
             name: "category".into(),
             label: "Categories".into(),
             singular: "Category".into(),
@@ -112,6 +113,7 @@ pub fn register_core(app: &App) {
             source: "core".into(),
         });
         r.register_taxonomy(Taxonomy {
+            capabilities: Default::default(),
             name: "post_tag".into(),
             label: "Tags".into(),
             singular: "Tag".into(),
@@ -154,6 +156,7 @@ pub fn register_core(app: &App) {
             source: "core".into(),
         });
         r.register_taxonomy(Taxonomy {
+            capabilities: Default::default(),
             name: "nav_menu".into(),
             label: "Navigation Menus".into(),
             singular: "Navigation Menu".into(),

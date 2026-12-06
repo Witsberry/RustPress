@@ -288,10 +288,10 @@ pub fn handle(app: &App, req: &Req) -> Resp {
             if !nonce_ok("add-tag") {
                 return failure(403, "The link you followed has expired.");
             }
-            if !s.can("manage_categories") {
+            let tax = req.post.str("taxonomy");
+            if !s.can(&app.tax_cap(&tax, "edit_terms")) {
                 return failure(403, "Sorry, you are not allowed to add terms.");
             }
-            let tax = req.post.str("taxonomy");
             match app.insert_term(&req.post.str("tag-name"), &tax, &req.post.str("slug"), &req.post.str("description"), req.post.i64("parent").max(0)) {
                 Ok(t) => success(
                     json!({"id": t.term_id, "name": t.name, "slug": t.slug, "description": t.description, "count": t.count, "parent": t.parent, "edit_link": s.url(&format!("term.php?taxonomy={}&tag_ID={}", t.taxonomy, t.term_id)), "view_link": app.term_link(&t)}),

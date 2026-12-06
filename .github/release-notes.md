@@ -22,6 +22,10 @@
 
 **Smaller REST and meta fixes.** `/wp/v2/posts?include=…&orderby=include` keeps the order the ids were given. PHP `register_meta( 'user', … )` and `register_term_meta` no longer stop a plugin.
 
+**Taxonomies have their own capabilities.** As in WordPress, `register_taxonomy( 'product_cat', 'product', array( 'capabilities' => array( 'manage_terms' => 'manage_product_terms', 'assign_terms' => 'edit_products' ) ) )` decides who manages a shop's categories and who may put products in them, in the admin and the REST API; a shop manager role no longer needs `manage_categories`. Taxonomies that don't say keep the current rules.
+
+**More dates in queries.** `date_query` also reads `week`, `dayofweek`, `dayofweek_iso` and `dayofyear` (an events calendar's "every Tuesday"), the same on SQLite, MySQL and PostgreSQL, with weeks starting on Sunday when the site's week starts on Sunday, otherwise on Monday.
+
 **Email copies are sent.** `wp_mail` with `Cc:` or `Bcc:` headers (an order copy for the shop owner) now sends them; JavaScript and Python plugins pass `cc` and `bcc`.
 
 **Content types follow WordPress's visibility settings.** A plugin's content type with `has_archive` set to an address (a shop's `"shop"`) gets its archive there; with `has_archive: false` it gets none, and the address is free for a page. `publicly_queryable: false` (a page builder's templates) means visitors can't open its posts by any address, and they're left out of the sitemap. `exclude_from_search` keeps a type out of the site's search. A type that doesn't say anything keeps its archive, as before.

@@ -369,8 +369,8 @@ parent, menu_order, url, featured_media, protected, content?, meta?}], "found_po
 paged, offset, p, name, post_parent, post_parent__in / __not_in, post_name__in, author ("1,2,-3"),
 author__in / __not_in, s, post__in, post__not_in, post_mime_type, has_password, menu_order, cat
 ("1,-3"), category_name, category__in / __not_in / __and, tag, tag_id, tag__in / __not_in / __and,
-tag_slug__in / __and, year, monthnum, day, m, date_query (year, month, day, hour, minute, second
-with compare, after, before as `2026`, `2026-01`, `2026-01-31` or {year, month, day}, inclusive, column post_date / post_modified (_gmt), relation,
+tag_slug__in / __and, year, monthnum, day, m, date_query (year, month, day, hour, minute, second,
+week / w, dayofweek, dayofweek_iso, dayofyear with compare, after, before as `2026`, `2026-01`, `2026-01-31` or {year, month, day}, inclusive, column post_date / post_modified (_gmt), relation,
 nested), meta_key / meta_value / meta_compare, meta_query (nested `relation` AND/OR; a clause
 without value checks the key exists; named clauses (`'price' => array( 'key' => '_price' )`) can be
 ordered by; compare =, !=, >, >=,
@@ -482,6 +482,9 @@ Taxonomies take `show_ui` (its menu entry and the editor's box) and `publicly_qu
 archives; both unset: follow `public`), `show_in_rest` (unset: when `public` or `show_ui`),
 `"rewrite": false` (no `/base/term/`) and `"query_var": false` (no `?taxonomy=term`). An internal
 taxonomy, such as a shop's product type, takes `"public": false`: no archives, menu or REST route.
+Taxonomies take WordPress's `capabilities` too: `{"manage_terms": "manage_product_terms",
+"edit_terms": …, "delete_terms": …, "assign_terms": "edit_products"}` (unset: manage_categories, and
+edit_posts to assign); administrators get them, other roles need them added.
 A plugin's own calls (its SDK, its token) still reach its types and taxonomies with `show_in_rest` off.
 A type or taxonomy named like WordPress's (post, page, category…) or another plugin's is ignored
 with a note; a plugin's own taxonomy can name core types in `object_types`.

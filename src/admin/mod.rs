@@ -210,7 +210,9 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
     let file = file.as_str();
     // Subscribers only get their profile, as in WordPress. Roles made for a custom content type
     // (a librarian with edit_books) reach that type's screens, which check their own capabilities.
-    let custom_editor = matches!(file, "edit.php" | "post.php" | "post-new.php") && app.custom_type_editor(uid);
+    let custom_editor = (matches!(file, "edit.php" | "post.php" | "post-new.php") && app.custom_type_editor(uid))
+        // A taxonomy with its own capabilities (manage_product_terms): its screens check them.
+        || (matches!(file, "edit-tags.php" | "term.php") && app.taxonomy(&req.param("taxonomy")).is_some_and(|t| !t.capabilities.is_empty()));
     if !s.can("edit_posts") && !custom_editor && !matches!(file, "profile.php" | "index.php") {
         return die_forbidden(app);
     }
@@ -320,7 +322,8 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         if s.can(&app.type_cap(&pt.name, "create_posts")) {
             subs.push(("Add New".to_string(), s.url(&format!("post-new.php{q}"))));
         }
-        for tx in app.registry.read().taxonomies.iter().filter(|t| t.show_ui() && (t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name))) {
+        let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.show_ui() && (t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name))).cloned().collect();
+        for tx in taxes.iter().filter(|t| s.can(&app.tax_cap(&t.name, "manage_terms"))) {
             let extra = if pt.name == "post" { String::new() } else { format!("&post_type={}", pt.name) };
             subs.push((tx.label.clone(), s.url(&format!("edit-tags.php?taxonomy={}{extra}", tx.name))));
         }
@@ -1896,6 +1899,7 @@ mod hidden_taxonomy_tests {
 
     fn tax(name: &str, show_ui: Option<bool>, public: bool) -> Taxonomy {
         Taxonomy {
+            capabilities: Default::default(),
             name: name.into(),
             label: format!("Label {name}"),
             singular: name.into(),

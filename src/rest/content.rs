@@ -338,6 +338,9 @@ fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result
     };
     for t in app.registry.read().taxonomies.iter().filter(|t| t.in_rest() || crate::rest::plugin_call()).cloned().collect::<Vec<_>>() {
         if let Some(ids) = r.ids(&t.rest_base) {
+            if !app.current_user_can(&app.tax_cap(&t.name, "assign_terms")) {
+                return Err(err(403, "rest_cannot_assign_term", "Sorry, you are not allowed to assign the provided terms."));
+            }
             input.terms.push((t.name.clone(), ids));
         }
     }
@@ -498,8 +501,10 @@ fn list_terms(app: &App, r: &RestReq, taxonomy: &str) -> Result {
 }
 
 fn save_term(app: &App, r: &RestReq, taxonomy: &str, id: Option<i64>) -> Result {
-    let cap = if taxonomy == "post_tag" && id.is_none() { "edit_posts" } else { "manage_categories" };
-    if !app.current_user_can(cap) {
+    // New tags (a flat taxonomy) need assign_terms, as in WordPress; categories and changes edit_terms.
+    let flat = app.taxonomy(taxonomy).is_some_and(|t| !t.hierarchical);
+    let cap = app.tax_cap(taxonomy, if flat && id.is_none() { "assign_terms" } else { "edit_terms" });
+    if !app.current_user_can(&cap) {
         return Err(forbidden("Sorry, you are not allowed to create terms in this taxonomy."));
     }
     let t = match id {
@@ -521,7 +526,7 @@ fn save_term(app: &App, r: &RestReq, taxonomy: &str, id: Option<i64>) -> Result 
 }
 
 fn delete_term(app: &App, r: &RestReq, id: Option<i64>, taxonomy: &str) -> Result {
-    if !app.current_user_can("manage_categories") {
+    if !app.current_user_can(&app.tax_cap(taxonomy, "delete_terms")) {
         return Err(forbidden("Sorry, you are not allowed to delete this term."));
     }
     let t = id.and_then(|i| app.get_term_in(i, taxonomy)).ok_or_else(|| err(404, "rest_term_invalid", "Term does not exist."))?;

@@ -386,7 +386,10 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
         "post__in" => q.orderby = "post__in".into(),
         o => q.orderby = o.trim_start_matches("post_").to_string(),
     }
-    q.extra_sql = extra_conditions(a)?;
+    // How date_query reads week and weekday parts: the database's own date functions and the
+    // site's first day of the week (WordPress's start_of_week; 0 Sunday, else Monday).
+    let dates = DateSql { dialect: app.db.dialect, sunday_weeks: app.option("start_of_week").as_deref().unwrap_or("1").trim() == "0" };
+    q.extra_sql = extra_conditions(a, &dates)?;
     Ok(q)
 }
 
@@ -437,7 +440,7 @@ fn named_clause(meta: &Value, name: &str) -> Option<(String, bool)> {
 /// WP_Query arguments beyond types, statuses, terms and meta: date_query, author__in,
 /// author__not_in, post_parent__in, post_parent__not_in, post_name__in, post_mime_type,
 /// has_password, menu_order, year/monthnum/day. Values are bound; columns come from a fixed list.
-fn extra_conditions(a: &Value) -> Result<Vec<(String, Vec<Val>)>, String> {
+fn extra_conditions(a: &Value, dates: &DateSql) -> Result<Vec<(String, Vec<Val>)>, String> {
     let ids = |v: &Value| -> Vec<i64> {
         match v {
             Value::Array(x) => x.iter().filter_map(|i| i.as_i64().or_else(|| i.as_str().and_then(|s| s.trim().parse().ok()))).collect(),
@@ -511,12 +514,12 @@ fn extra_conditions(a: &Value) -> Result<Vec<(String, Vec<Val>)>, String> {
         }
     }
     if date.as_object().is_some_and(|o| !o.is_empty()) {
-        if let Some(c) = date_sql(&date, 0)? {
+        if let Some(c) = date_sql(&date, 0, dates)? {
             out.push(c);
         }
     }
     if !a["date_query"].is_null() {
-        if let Some(c) = date_sql(&a["date_query"], 0)? {
+        if let Some(c) = date_sql(&a["date_query"], 0, dates)? {
             out.push(c);
         }
     }
@@ -535,19 +538,53 @@ fn days_in_month(y: i64, m: i64) -> i64 {
     }
 }
 
-fn date_sql(q: &Value, depth: usize) -> Result<Option<(String, Vec<Val>)>, String> {
+pub(crate) struct DateSql {
+    pub dialect: crate::db::Dialect,
+    pub sunday_weeks: bool,
+}
+
+impl DateSql {
+    /// SQL for a part of a date column that substr can't read: the day of the year (1-366), the
+    /// weekday (1 Sunday … 7 Saturday, MySQL's DAYOFWEEK), the ISO weekday (1 Monday … 7 Sunday)
+    /// and the week (MySQL's WEEK(col, 0) or WEEK(col, 1), as WordPress asks for), the same on
+    /// every database. Dates are 'YYYY-MM-DD HH:MM:SS' text or DATETIME.
+    fn part(&self, col: &str, key: &str) -> String {
+        use crate::db::Dialect::*;
+        let (doy, dow) = match self.dialect {
+            Sqlite => (format!("CAST(strftime('%j', {col}) AS INTEGER)"), format!("CAST(strftime('%w', {col}) AS INTEGER)")),
+            Mysql => (format!("DAYOFYEAR({col})"), format!("(DAYOFWEEK({col}) - 1)")),
+            Postgres => (format!("CAST(EXTRACT(DOY FROM CAST({col} AS TIMESTAMP)) AS INTEGER)"), format!("CAST(EXTRACT(DOW FROM CAST({col} AS TIMESTAMP)) AS INTEGER)")),
+        };
+        // dow: 0 Sunday … 6 Saturday. Integer division the same everywhere.
+        let div7 = |x: String| match self.dialect {
+            Mysql => format!("(({x}) DIV 7)"),
+            _ => format!("(({x}) / 7)"),
+        };
+        match key {
+            "dayofyear" => doy,
+            "dayofweek" => format!("({dow} + 1)"),
+            "dayofweek_iso" => format!("((({dow}) + 6) % 7 + 1)"),
+            // Mode 0: Sunday first, week 1 starts on the year's first Sunday (strftime %U).
+            _ if self.sunday_weeks => div7(format!("{doy} - 1 + 7 - {dow}")),
+            // Mode 1: Monday first, week 1 is the first with four days in the year (0-53, no wrap).
+            _ => div7(format!("{doy} - ((({dow}) + 6) % 7 + 1) + 10")),
+        }
+    }
+}
+
+fn date_sql(q: &Value, depth: usize, dates: &DateSql) -> Result<Option<(String, Vec<Val>)>, String> {
     if depth > 3 {
         return Err("date_query is nested too deeply".into());
     }
     const PARTS: [&str; 7] = ["year", "month", "monthnum", "day", "hour", "minute", "second"];
-    const UNREAD: [&str; 5] = ["week", "w", "dayofweek", "dayofweek_iso", "dayofyear"];
-    let is_clause = |v: &Value| PARTS.iter().chain(UNREAD.iter()).chain(["after", "before", "column"].iter()).any(|k| !v[*k].is_null());
+    const NUMERIC: [&str; 5] = ["week", "w", "dayofweek", "dayofweek_iso", "dayofyear"];
+    let is_clause = |v: &Value| PARTS.iter().chain(NUMERIC.iter()).chain(["after", "before", "column"].iter()).any(|k| !v[*k].is_null());
     if !is_clause(q) {
         let (relation, list) = clauses(q);
         let mut parts = Vec::new();
         let mut args = Vec::new();
         for c in list.iter().take(20) {
-            if let Some((s, a)) = date_sql(c, depth + 1)? {
+            if let Some((s, a)) = date_sql(c, depth + 1, dates)? {
                 parts.push(format!("({s})"));
                 args.extend(a);
             }
@@ -564,15 +601,14 @@ fn date_sql(q: &Value, depth: usize) -> Result<Option<(String, Vec<Val>)>, Strin
     let num = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
     let mut parts: Vec<String> = Vec::new();
     let mut args: Vec<Val> = Vec::new();
-    if let Some(k) = UNREAD.iter().find(|k| !q[**k].is_null()) {
-        return Err(format!("date_query: “{k}” isn't supported (year, month, day, hour, minute, second, after, before)"));
-    }
     // year, month, day, hour, minute, second: one value with compare (=, !=, >, >=, <, <=), or a
     // list with IN, NOT IN, BETWEEN, NOT BETWEEN, as in WordPress.
     let compare = q["compare"].as_str().unwrap_or("=").trim().to_uppercase();
-    for (key, from, len) in [("year", 1, 4), ("month", 6, 2), ("monthnum", 6, 2), ("day", 9, 2), ("hour", 12, 2), ("minute", 15, 2), ("second", 18, 2)] {
+    // len 0: a computed number (week, weekday, day of the year), compared as a number.
+    let fields = [("year", 1, 4), ("month", 6, 2), ("monthnum", 6, 2), ("day", 9, 2), ("hour", 12, 2), ("minute", 15, 2), ("second", 18, 2)].into_iter().chain(NUMERIC.map(|k| (k, 0, 0)));
+    for (key, from, len) in fields {
         let v = &q[key];
-        if v.is_null() || (key == "monthnum" && !q["month"].is_null()) {
+        if v.is_null() || (key == "monthnum" && !q["month"].is_null()) || (key == "w" && !q["week"].is_null()) {
             continue;
         }
         let vals: Vec<i64> = match v {
@@ -582,8 +618,8 @@ fn date_sql(q: &Value, depth: usize) -> Result<Option<(String, Vec<Val>)>, Strin
         if vals.is_empty() {
             return Err(format!("date_query: {key} must be a number"));
         }
-        let text = |n: &i64| Val::Text(format!("{n:0len$}", len = len as usize));
-        let part = format!("substr({col},{from},{len})");
+        let text = |n: &i64| if len == 0 { Val::Int(*n) } else { Val::Text(format!("{n:0len$}", len = len as usize)) };
+        let part = if len == 0 { dates.part(col, if key == "w" { "week" } else { key }) } else { format!("substr({col},{from},{len})") };
         match compare.as_str() {
             "=" | "!=" | ">" | ">=" | "<" | "<=" => {
                 parts.push(format!("{part} {compare} ?"));
@@ -699,7 +735,21 @@ mod tests {
         assert_eq!(ids(json!({"date_query": [{"year": 2027, "compare": "<"}], "orderby": "title", "order": "ASC"})), vec![a, b, c]);
         assert_eq!(ids(json!({"date_query": [{"month": [1, 3], "compare": "IN"}], "orderby": "title", "order": "ASC"})), vec![a, c]);
         assert_eq!(ids(json!({"date_query": [{"hour": 10}], "orderby": "title", "order": "ASC"})), vec![a, b, c]);
-        assert!(from_wp_args(&app, &json!({"date_query": [{"week": 3}]})).is_err());
+        // Week and weekday parts, the same on every database (2026-01-10 is a Saturday, the
+        // others Tuesdays; weeks as MySQL's WEEK(date, 1) with the week starting on Monday).
+        let ttl = json!({"orderby": "title", "order": "ASC"});
+        let with = |dq: Value| { let mut a = ttl.clone(); a["date_query"] = json!([dq]); ids(a) };
+        assert_eq!(with(json!({"dayofweek": 3})), vec![b, c]);
+        assert_eq!(with(json!({"dayofweek_iso": 6})), vec![a]);
+        assert_eq!(with(json!({"dayofyear": 41})), vec![b]);
+        assert_eq!(with(json!({"week": 7})), vec![b]);
+        assert_eq!(with(json!({"w": 2})), vec![a]);
+        assert_eq!(with(json!({"week": [2, 11], "compare": "IN"})), vec![a, c]);
+        assert_eq!(with(json!({"dayofweek": [2, 6], "compare": "BETWEEN"})), vec![b, c]);
+        app.update_option("start_of_week", "0");
+        crate::reqcache::invalidate();
+        assert_eq!(with(json!({"week": 1})), vec![a], "Sunday weeks: Jan 4-10 is week 1");
+        app.update_option("start_of_week", "1");
         assert_eq!(ids(json!({"author__in": [other]})), vec![c]);
         assert_eq!(ids(json!({"author__not_in": [other], "orderby": "title", "order": "ASC"})), vec![a, b]);
         assert_eq!(ids(json!({"author": format!("-{other}"), "orderby": "title", "order": "ASC"})), vec![a, b]);

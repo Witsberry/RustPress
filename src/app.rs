@@ -213,6 +213,11 @@ pub struct Taxonomy {
     /// `false`: no ?taxonomy=slug address (WordPress's query_var).
     #[serde(default)]
     pub query_var: serde_json::Value,
+    /// WordPress's taxonomy `capabilities`: manage_terms, edit_terms, delete_terms, assign_terms to
+    /// the capability each needs ("manage_product_terms"). Unset: manage_categories, and
+    /// edit_posts to assign.
+    #[serde(default, deserialize_with = "string_map")]
+    pub capabilities: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub rest_base: String,
     #[serde(default)]
