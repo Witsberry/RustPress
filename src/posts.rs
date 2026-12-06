@@ -640,7 +640,9 @@ impl App {
         if let Some(s) = q.search.as_ref().filter(|s| !s.trim().is_empty()) {
             // The text of password-protected posts is searched only for those who may edit
             // others' posts: otherwise search would answer "is this word in it?" to anyone.
-            let protected_ok = self.current_user_can("edit_others_posts");
+            // Each type's own capability (edit_others_shop_orders): edit_others_posts isn't enough.
+            let types = if q.post_type.is_empty() { vec!["post".to_string()] } else { q.post_type.clone() };
+            let protected_ok = types.iter().all(|t| self.current_user_can(&self.type_cap(t, "edit_others_posts")));
             let index = self.db.has_search_index().then(|| self.db.t("posts_search"));
             for (w, a) in search_clauses(s, protected_ok, self.db.dialect, index.as_deref()) {
                 push(w, a, &mut wh);

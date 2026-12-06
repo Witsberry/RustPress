@@ -309,7 +309,7 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
     if let Some(p) = a["post_parent"].as_i64() {
         q.parent = Some(p);
     }
-    if let Some(au) = a["author"].as_i64().filter(|a| *a > 0) {
+    if let Some(au) = a["author"].as_i64().or_else(|| a["author"].as_str().and_then(|s| s.trim().parse().ok())).filter(|a| *a > 0) {
         q.author = Some(au);
     }
     if let Some(s) = a["s"].as_str() {
@@ -334,8 +334,9 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
         ("tag_slug__in", "post_tag", "IN", "slug"),
         ("tag_slug__and", "post_tag", "AND", "slug"),
     ] {
-        if a[arg].is_array() {
-            tax_extra.push(json!({"taxonomy": taxonomy, "terms": a[arg], "operator": op, "field": field}));
+        // An empty list is ignored, as in WordPress. category__* never takes child categories in.
+        if a[arg].as_array().is_some_and(|v| !v.is_empty()) {
+            tax_extra.push(json!({"taxonomy": taxonomy, "terms": a[arg], "operator": op, "field": field, "include_children": taxonomy != "category"}));
         }
     }
     if let Some(t) = a["tag_id"].as_i64() {
@@ -347,10 +348,10 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
     if let Some(t) = a["tag"].as_str() {
         tax_extra.push(json!({"taxonomy": "post_tag", "field": "slug", "terms": list(&json!(t))}));
     }
-    if a["category__in"].is_array() {
-        tax_extra.push(json!({"taxonomy": "category", "terms": a["category__in"]}));
+    if a["category__in"].as_array().is_some_and(|v| !v.is_empty()) {
+        tax_extra.push(json!({"taxonomy": "category", "terms": a["category__in"], "include_children": false}));
     }
-    if a["tag__in"].is_array() {
+    if a["tag__in"].as_array().is_some_and(|v| !v.is_empty()) {
         tax_extra.push(json!({"taxonomy": "post_tag", "terms": a["tag__in"]}));
     }
     let mut tax = a["tax_query"].clone();
@@ -455,14 +456,16 @@ fn extra_conditions(a: &Value) -> Result<Vec<(String, Vec<Val>)>, String> {
         author_in.extend(authors.iter().filter(|i| **i > 0));
         author_out.extend(authors.iter().filter(|i| **i < 0).map(|i| -i));
     }
-    if a["author__in"].is_array() || !author_in.is_empty() {
+    // Empty lists are ignored, as in WordPress (post__in: [] is the exception: nothing).
+    if !author_in.is_empty() {
         out.push((format!("p.post_author IN ({})", in_list(&author_in)), vec![]));
     }
     if !author_out.is_empty() {
         out.push((format!("p.post_author NOT IN ({})", in_list(&author_out)), vec![]));
     }
-    if a["post_parent__in"].is_array() {
-        out.push((format!("p.post_parent IN ({})", in_list(&ids(&a["post_parent__in"]))), vec![]));
+    let parents_in = ids(&a["post_parent__in"]);
+    if !parents_in.is_empty() {
+        out.push((format!("p.post_parent IN ({})", in_list(&parents_in)), vec![]));
     }
     let parents_out = ids(&a["post_parent__not_in"]);
     if !parents_out.is_empty() {
@@ -470,7 +473,9 @@ fn extra_conditions(a: &Value) -> Result<Vec<(String, Vec<Val>)>, String> {
     }
     if let Some(names) = a["post_name__in"].as_array() {
         let names: Vec<Val> = names.iter().filter_map(|n| n.as_str()).take(200).map(|n| Val::Text(n.to_string())).collect();
-        out.push(if names.is_empty() { ("1=0".into(), vec![]) } else { (format!("p.post_name IN ({})", vec!["?"; names.len()].join(",")), names) });
+        if !names.is_empty() {
+            out.push((format!("p.post_name IN ({})", vec!["?"; names.len()].join(",")), names));
+        }
     }
     if let Some(m) = a["post_mime_type"].as_str().filter(|m| !m.is_empty()) {
         // "image" or "image/png": a type, or a type and subtype.
@@ -521,11 +526,22 @@ fn extra_conditions(a: &Value) -> Result<Vec<(String, Vec<Val>)>, String> {
 /// SQL for a date_query (or one clause of it): year, month/monthnum, day, after, before (a
 /// "Y-m-d H:i:s"-like string or {year, month, day}), inclusive, column (post_date, post_modified,
 /// their _gmt), relation; nested groups.
+fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
 fn date_sql(q: &Value, depth: usize) -> Result<Option<(String, Vec<Val>)>, String> {
     if depth > 3 {
         return Err("date_query is nested too deeply".into());
     }
-    let is_clause = |v: &Value| ["year", "month", "monthnum", "day", "after", "before", "column"].iter().any(|k| !v[*k].is_null());
+    const PARTS: [&str; 7] = ["year", "month", "monthnum", "day", "hour", "minute", "second"];
+    const UNREAD: [&str; 5] = ["week", "w", "dayofweek", "dayofweek_iso", "dayofyear"];
+    let is_clause = |v: &Value| PARTS.iter().chain(UNREAD.iter()).chain(["after", "before", "column"].iter()).any(|k| !v[*k].is_null());
     if !is_clause(q) {
         let (relation, list) = clauses(q);
         let mut parts = Vec::new();
@@ -548,17 +564,41 @@ fn date_sql(q: &Value, depth: usize) -> Result<Option<(String, Vec<Val>)>, Strin
     let num = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
     let mut parts: Vec<String> = Vec::new();
     let mut args: Vec<Val> = Vec::new();
-    if let Some(y) = num(&q["year"]) {
-        parts.push(format!("substr({col},1,4) = ?"));
-        args.push(Val::Text(format!("{y:04}")));
+    if let Some(k) = UNREAD.iter().find(|k| !q[**k].is_null()) {
+        return Err(format!("date_query: “{k}” isn't supported (year, month, day, hour, minute, second, after, before)"));
     }
-    if let Some(m) = num(&q["month"]).or_else(|| num(&q["monthnum"])) {
-        parts.push(format!("substr({col},6,2) = ?"));
-        args.push(Val::Text(format!("{m:02}")));
-    }
-    if let Some(d) = num(&q["day"]) {
-        parts.push(format!("substr({col},9,2) = ?"));
-        args.push(Val::Text(format!("{d:02}")));
+    // year, month, day, hour, minute, second: one value with compare (=, !=, >, >=, <, <=), or a
+    // list with IN, NOT IN, BETWEEN, NOT BETWEEN, as in WordPress.
+    let compare = q["compare"].as_str().unwrap_or("=").trim().to_uppercase();
+    for (key, from, len) in [("year", 1, 4), ("month", 6, 2), ("monthnum", 6, 2), ("day", 9, 2), ("hour", 12, 2), ("minute", 15, 2), ("second", 18, 2)] {
+        let v = &q[key];
+        if v.is_null() || (key == "monthnum" && !q["month"].is_null()) {
+            continue;
+        }
+        let vals: Vec<i64> = match v {
+            Value::Array(a) => a.iter().filter_map(num).collect(),
+            other => num(other).into_iter().collect(),
+        };
+        if vals.is_empty() {
+            return Err(format!("date_query: {key} must be a number"));
+        }
+        let text = |n: &i64| Val::Text(format!("{n:0len$}", len = len as usize));
+        let part = format!("substr({col},{from},{len})");
+        match compare.as_str() {
+            "=" | "!=" | ">" | ">=" | "<" | "<=" => {
+                parts.push(format!("{part} {compare} ?"));
+                args.push(text(&vals[0]));
+            }
+            "IN" | "NOT IN" => {
+                parts.push(format!("{part} {compare} ({})", vec!["?"; vals.len().min(100)].join(",")));
+                args.extend(vals.iter().take(100).map(text));
+            }
+            "BETWEEN" | "NOT BETWEEN" if vals.len() == 2 => {
+                parts.push(format!("{part} {compare} ? AND ?"));
+                args.extend(vals.iter().map(text));
+            }
+            other => return Err(format!("date_query: compare “{other}” isn't supported for {key}")),
+        }
     }
     let inclusive = q["inclusive"] == true;
     for (k, op, end_of_day) in [("after", ">", true), ("before", "<", false)] {
@@ -566,32 +606,29 @@ fn date_sql(q: &Value, depth: usize) -> Result<Option<(String, Vec<Val>)>, Strin
         if v.is_null() {
             continue;
         }
-        let when = match v {
+        // The earliest or the latest moment the date names: "2026" is all of 2026, as in WordPress.
+        let latest = end_of_day == !inclusive;
+        let (y, m, d, time) = match v {
             Value::String(s) => {
                 let s = s.trim();
                 // Dates as WordPress stores them; relative dates ("1 week ago") aren't read.
-                let ok = s.len() >= 4 && s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b' ' | b':'));
-                if !ok {
-                    return Err(format!("date_query: {k} “{s}” isn't a date like 2026-01-31 or 2026-01-31 18:00:00"));
+                let bad = || format!("date_query: {k} “{s}” isn't a date like 2026, 2026-01, 2026-01-31 or 2026-01-31 18:00:00");
+                let (date, time) = s.split_once(' ').map(|(d, t)| (d, Some(t.trim()))).unwrap_or((s, None));
+                let mut it = date.split('-');
+                let y = it.next().and_then(|x| (x.len() == 4).then(|| x.parse::<i64>().ok()).flatten()).ok_or_else(bad)?;
+                let mut part = || it.next().map(|x| x.parse::<i64>().map_err(|_| bad())).transpose();
+                let (m, d) = (part()?, part()?);
+                if time.is_some_and(|t| t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit() || b == b':')) {
+                    return Err(bad());
                 }
-                if s.len() <= 10 && end_of_day == !inclusive {
-                    // A day without a time: after it means after its end; before it, before its start.
-                    format!("{s} 23:59:59")
-                } else {
-                    s.to_string()
-                }
+                (y, m, d, time.map(|t| if t.len() == 5 { format!("{t}:00") } else { t.to_string() }))
             }
-            Value::Object(_) => {
-                let y = num(&v["year"]).ok_or_else(|| format!("date_query: {k} needs a year"))?;
-                let (m, d) = (num(&v["month"]), num(&v["day"]));
-                let (m, d) = match (m, d, end_of_day == !inclusive) {
-                    (m, d, true) => (m.unwrap_or(12), d.unwrap_or(31)),
-                    (m, d, false) => (m.unwrap_or(1), d.unwrap_or(1)),
-                };
-                format!("{y:04}-{m:02}-{d:02} {}", if end_of_day == !inclusive { "23:59:59" } else { "00:00:00" })
-            }
+            Value::Object(_) => (num(&v["year"]).ok_or_else(|| format!("date_query: {k} needs a year"))?, num(&v["month"]), num(&v["day"]), None),
             _ => return Err(format!("date_query: {k} must be a date")),
         };
+        let m = m.unwrap_or(if latest { 12 } else { 1 }).clamp(1, 12);
+        let d = d.unwrap_or(if latest { 31 } else { 1 }).clamp(1, days_in_month(y, m));
+        let when = format!("{y:04}-{m:02}-{d:02} {}", time.unwrap_or_else(|| if latest { "23:59:59" } else { "00:00:00" }.into()));
         parts.push(format!("{col} {op}{} ?", if inclusive { "=" } else { "" }));
         args.push(Val::Text(when));
     }
@@ -655,11 +692,21 @@ mod tests {
         // date_query, author__in / author__not_in, post_name__in.
         assert_eq!(ids(json!({"date_query": [{"after": "2026-01-31", "before": {"year": 2026, "month": 3, "day": 1}}]})), vec![b]);
         assert_eq!(ids(json!({"date_query": {"year": 2026, "month": 3}})), vec![c]);
+        // A year or a month is all of it; compare; parts it can't read are an error.
+        assert_eq!(ids(json!({"date_query": [{"after": "2026"}]})), Vec::<i64>::new());
+        assert_eq!(ids(json!({"date_query": [{"before": "2026-02", "inclusive": true}], "orderby": "title", "order": "ASC"})), vec![a, b]);
+        assert_eq!(ids(json!({"date_query": [{"after": {"year": 2026, "month": 2}}]})), vec![c]);
+        assert_eq!(ids(json!({"date_query": [{"year": 2027, "compare": "<"}], "orderby": "title", "order": "ASC"})), vec![a, b, c]);
+        assert_eq!(ids(json!({"date_query": [{"month": [1, 3], "compare": "IN"}], "orderby": "title", "order": "ASC"})), vec![a, c]);
+        assert_eq!(ids(json!({"date_query": [{"hour": 10}], "orderby": "title", "order": "ASC"})), vec![a, b, c]);
+        assert!(from_wp_args(&app, &json!({"date_query": [{"week": 3}]})).is_err());
         assert_eq!(ids(json!({"author__in": [other]})), vec![c]);
         assert_eq!(ids(json!({"author__not_in": [other], "orderby": "title", "order": "ASC"})), vec![a, b]);
         assert_eq!(ids(json!({"author": format!("-{other}"), "orderby": "title", "order": "ASC"})), vec![a, b]);
         assert_eq!(ids(json!({"post_name__in": ["bravo"]})), vec![b]);
-        assert_eq!(ids(json!({"post_name__in": []})), Vec::<i64>::new());
+        // Empty lists are ignored, as in WordPress; author as a string.
+        assert_eq!(ids(json!({"post_name__in": [], "author__in": [], "post_parent__in": [], "tag__and": [], "orderby": "title", "order": "ASC"})), vec![a, b, c]);
+        assert_eq!(ids(json!({"author": other.to_string()})), vec![c]);
         assert_eq!(ids(json!({"monthnum": 2, "year": 2026})), vec![b]);
         // REST: orderby=include keeps the order the ids were given.
         let (_, data, _) = crate::rest::internal_request(&app, "GET", &format!("/wp/v2/posts?include={c},{a},{b}&orderby=include"), Value::Null);

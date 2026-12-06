@@ -508,7 +508,7 @@ function register_post_type( $name, $args = array() ) {
 		'show_in_menu' => isset( $args['show_in_menu'] ) ? ( is_string( $args['show_in_menu'] ) ? $args['show_in_menu'] : (bool) $args['show_in_menu'] ) : null,
 		'menu_position' => isset( $args['menu_position'] ) ? (float) $args['menu_position'] : null,
 		// 'product' or array( 'product', 'products' ): edit_products, publish_products…
-		'capability_type' => is_array( $args['capability_type'] ?? null ) ? (string) reset( $args['capability_type'] ) : (string) ( $args['capability_type'] ?? '' ),
+		'capability_type' => is_array( $args['capability_type'] ?? null ) ? array_map( 'strval', array_values( $args['capability_type'] ) ) : (string) ( $args['capability_type'] ?? '' ),
 		'capabilities' => (object) array_map( 'strval', (array) ( $args['capabilities'] ?? array() ) ),
 	);
 	return (object) array( 'name' => $name );
@@ -1494,6 +1494,10 @@ function __wprs_user_has_cap( $req, $args ) {
 	$allcaps = (array) ( $info['allcaps'] ?? array() );
 	$wpargs  = isset( $args[3] ) ? array( $cap, $uid, (int) $args[3] ) : array( $cap, $uid );
 	$user    = null;
+	// What earlier callbacks decided: a callback that hands back $allcaps unchanged keeps it.
+	if ( ! in_array( 'do_not_allow', $caps, true ) ) {
+		$allcaps = array_merge( $allcaps, array_fill_keys( $caps, $allowed ) );
+	}
 	foreach ( __wprs_sorted( 'user_has_cap' ) as $h ) {
 		if ( 'filter' !== $h['type'] || ( isset( $req['priority'] ) && (int) $h['priority'] !== (int) $req['priority'] ) ) {
 			continue;

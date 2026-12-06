@@ -104,10 +104,10 @@ pub struct PostType {
     #[serde(default)]
     pub has_archive: serde_json::Value,
     /// Pages for visitors. Unset: follows `public`, as in WordPress.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "loose_bool")]
     pub publicly_queryable: Option<bool>,
     /// Left out of the site's search. Unset: when not public, as in WordPress.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "loose_bool")]
     pub exclude_from_search: Option<bool>,
     /// `false`: no ?type=slug address (WordPress's query_var).
     #[serde(default)]
@@ -124,15 +124,18 @@ pub struct PostType {
     #[serde(default)]
     pub show_in_menu: serde_json::Value,
     /// Its own menu's place (WordPress positions: 5 Posts, 20 Pages, 60 Appearance…).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "loose_number")]
     pub menu_position: Option<f64>,
     /// Capabilities like a WordPress custom type: "product" → edit_products, edit_others_products,
     /// publish_products… (empty: the posts' capabilities; "page": the pages').
     #[serde(default, deserialize_with = "string_or_first")]
     pub capability_type: String,
+    /// The plural of an array capability_type (["story", "stories"]); empty: capability_type + "s".
+    #[serde(default)]
+    pub capability_plural: String,
     /// WordPress's `capabilities`: a generic capability to the type's own ("create_posts" →
     /// "do_not_allow", "edit_posts" → "manage_shop"). Unset ones follow capability_type.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_map")]
     pub capabilities: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub source: String,
@@ -142,12 +145,42 @@ fn yes() -> bool {
     true
 }
 
-/// capability_type as WordPress takes it: "product" or ["product", "products"] (the singular).
+/// capability_type as WordPress takes it: "product" or ["story", "stories"]. An array comes in
+/// as "story\nstories"; register_post_type splits off the plural.
 fn string_or_first<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(match serde_json::Value::deserialize(d)? {
         serde_json::Value::String(s) => s,
-        serde_json::Value::Array(a) => a.first().and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+        serde_json::Value::Array(a) => a.iter().take(2).filter_map(|v| v.as_str()).collect::<Vec<_>>().join("\n"),
         _ => String::new(),
+    })
+}
+
+// Plugin arguments as PHP and JavaScript code passes them ("25", 1, "1"): a value of the wrong
+// kind is read the way WordPress would, or left unset, never a failed registration.
+fn loose_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    use serde_json::Value as V;
+    Ok(match V::deserialize(d)? {
+        V::Bool(b) => Some(b),
+        V::Number(n) => Some(n.as_f64().is_some_and(|f| f != 0.0)),
+        V::String(s) => Some(!matches!(s.trim(), "" | "0" | "false")),
+        _ => None,
+    })
+}
+fn loose_yes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(loose_bool(d)?.unwrap_or(true))
+}
+fn loose_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    use serde_json::Value as V;
+    Ok(match V::deserialize(d)? {
+        V::Number(n) => n.as_f64(),
+        V::String(s) => s.trim().parse().ok(),
+        _ => None,
+    })
+}
+fn string_map<'de, D: serde::Deserializer<'de>>(d: D) -> Result<std::collections::BTreeMap<String, String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Object(m) => m.into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect(),
+        _ => Default::default(),
     })
 }
 fn default_supports() -> Vec<String> {
@@ -171,11 +204,11 @@ pub struct Taxonomy {
     #[serde(default)]
     pub show_ui: Option<bool>,
     /// Term archives for visitors. Unset: follows `public`, as in WordPress.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "loose_bool")]
     pub publicly_queryable: Option<bool>,
     /// In the REST API (/wp/v2/taxonomies, its own route, the posts' term fields). Unset: when
     /// public or shown in the admin.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "loose_bool")]
     pub show_in_rest: Option<bool>,
     /// `false`: no ?taxonomy=slug address (WordPress's query_var).
     #[serde(default)]
@@ -285,11 +318,11 @@ pub struct PostStatus {
     #[serde(default = "yes")]
     pub show_in_admin_all_list: bool,
     /// Has its own link above the admin list ("Processing (3)").
-    #[serde(default = "yes")]
+    #[serde(default = "yes", deserialize_with = "loose_yes")]
     pub show_in_admin_status_list: bool,
     /// What a plugin asked for (WordPress's public/private/protected): plugin statuses are never
     /// public here, so asking makes a note on the Plugins screen.
-    #[serde(default, skip_serializing)]
+    #[serde(default, skip_serializing, deserialize_with = "loose_bool")]
     pub public: Option<bool>,
     #[serde(default)]
     pub source: String,
@@ -369,6 +402,9 @@ impl Registry {
         }
         if pt.rewrite_slug.is_empty() {
             pt.rewrite_slug = crate::permalinks::requested(&pt.rewrite).unwrap_or_else(|| pt.name.clone());
+        }
+        if let Some((one, many)) = pt.capability_type.split_once('\n') {
+            (pt.capability_plural, pt.capability_type) = (many.to_string(), one.to_string());
         }
         self.post_types.retain(|p| p.name != pt.name);
         self.post_types.push(pt);

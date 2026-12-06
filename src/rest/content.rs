@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 pub fn posts_route(app: &App, r: &RestReq, post_type: &str, seg: &[&str], id: Option<i64>) -> Result {
     // A type that isn't public (shown in the admin only) is listed only to people who can edit posts.
     let public = app.post_type(post_type).is_some_and(|t| t.public || t.name == "attachment");
-    if !public && matches!(r.method.as_str(), "GET" | "HEAD") && !app.current_user_can("edit_posts") {
+    if !public && matches!(r.method.as_str(), "GET" | "HEAD") && !app.current_user_can(&app.type_cap(post_type, "edit_posts")) {
         return Err(err(if current_user_id() > 0 { 403 } else { 401 }, "rest_cannot_read", "Sorry, you are not allowed to list these items."));
     }
     match (r.method.as_str(), seg.len(), seg.get(4).copied()) {
@@ -192,7 +192,8 @@ pub fn post_json(app: &App, p: &Post, edit: bool, embed: bool) -> Value {
 }
 
 fn q_needs_own(app: &App, status: &[String], post_type: &str) -> bool {
-    status.iter().any(|s| s != "publish" && s != "inherit") && !app.current_user_can(if post_type == "page" { "edit_others_pages" } else { "edit_others_posts" })
+    // The type's own capability (edit_others_shop_orders), so an editor can't search a shop's orders.
+    status.iter().any(|s| s != "publish" && s != "inherit") && !app.current_user_can(&app.type_cap(post_type, "edit_others_posts"))
 }
 
 fn list_posts(app: &App, r: &RestReq, post_type: &str) -> Result {
@@ -200,7 +201,7 @@ fn list_posts(app: &App, r: &RestReq, post_type: &str) -> Result {
     let mut q = PostQuery { post_type: vec![post_type.into()], per_page: per, page, ..Default::default() };
     let status: Vec<String> =
         r.s("status").map(|s| s.split(',').map(|x| x.trim().to_string()).collect()).unwrap_or_else(|| vec![if post_type == "attachment" { "inherit".into() } else { "publish".into() }]);
-    if status.iter().any(|s| s != "publish" && s != "inherit") && !app.current_user_can(if post_type == "page" { "edit_pages" } else { "edit_posts" }) {
+    if status.iter().any(|s| s != "publish" && s != "inherit") && !app.current_user_can(&app.type_cap(post_type, "edit_posts")) {
         return Err(err(if current_user_id() > 0 { 403 } else { 400 }, "rest_invalid_param", "Status is forbidden."));
     }
     // Without edit_others_*: only their own non-public posts are queried at all, so neither the

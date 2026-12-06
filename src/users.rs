@@ -331,7 +331,9 @@ impl App {
     /// Whether the user may edit some content type that has its own capabilities.
     pub fn custom_type_editor(&self, id: i64) -> bool {
         let caps = self.user_caps(id);
-        self.custom_plurals().iter().any(|p| caps.iter().any(|c| c == &format!("edit_{p}")))
+        // The type's edit capability, as its `capabilities` map names it (edit_posts → manage_shop).
+        let names: Vec<String> = self.registry.read().post_types.iter().map(|t| t.name.clone()).collect();
+        names.iter().map(|n| self.type_cap(n, "edit_posts")).filter(|c| c != "edit_posts" && c != "edit_pages").any(|cap| caps.contains(&cap))
     }
 
     /// All primitive capabilities a user has through their roles.
@@ -418,9 +420,10 @@ impl App {
         if post_type == "page" {
             return "pages".into();
         }
-        match self.post_type(post_type).map(|t| t.capability_type).filter(|c| !c.is_empty() && c != "post") {
-            Some(c) if c == "page" => "pages".into(),
-            Some(c) => format!("{c}s"),
+        match self.post_type(post_type).filter(|t| !t.capability_type.is_empty() && t.capability_type != "post") {
+            Some(t) if t.capability_type == "page" => "pages".into(),
+            Some(t) if !t.capability_plural.is_empty() => t.capability_plural,
+            Some(t) => format!("{}s", t.capability_type),
             None => "posts".into(),
         }
     }
@@ -458,8 +461,9 @@ impl App {
             ("edit_post" | "edit_page", Some(id)) => post_caps("edit", id),
             ("delete_post" | "delete_page", Some(id)) => post_caps("delete", id),
             ("read_post" | "read_page", Some(id)) => match self.get_post(id) {
-                Some(p) if p.status == "private" && p.author != user_id => vec![if p.post_type == "page" { "read_private_pages" } else { "read_private_posts" }.into()],
-                Some(p) if ["publish", "private", "inherit"].contains(&p.status.as_str()) => vec!["read".into()],
+                // As WordPress's map_meta_cap: published, the reader's own, then private.
+                Some(p) if ["publish", "inherit"].contains(&p.status.as_str()) || (p.author == user_id && user_id > 0) => vec!["read".into()],
+                Some(p) if p.status == "private" => vec![self.type_cap(&p.post_type, "read_private_posts")],
                 // Drafts, pending and scheduled posts and plugins' statuses (a shop's orders): only
                 // for people who may edit it, as in WordPress, not every signed-in visitor.
                 Some(_) => self.map_meta_cap(user_id, "edit_post", Some(id)),
@@ -672,6 +676,7 @@ mod tests {
         crate::reqcache::invalidate();
         assert!(!app.user_can(b, "read_post", Some(id)), "another customer's order");
         assert!(app.user_can(editor, "read_post", Some(id)));
+        assert!(app.user_can(a, "read_post", Some(id)), "the customer's own order");
         app.db.execute("UPDATE {posts} SET post_status='publish' WHERE ID=?1", &crate::params![id]).unwrap();
         crate::reqcache::invalidate();
         assert!(app.user_can(b, "read_post", Some(id)), "published: anyone");
@@ -692,6 +697,32 @@ mod tests {
         assert!(app.user_can(admin, "edit_zz_coupons", None));
         assert!(!app.user_can(admin, &app.type_cap("zz_coupon", "create_posts"), None), "create_posts do_not_allow: nobody adds one by hand");
         assert_eq!(app.type_cap("post", "create_posts"), "edit_posts");
+        // An irregular plural, and arguments as PHP or JavaScript pass them, don't fail.
+        let ty: crate::app::PostType = serde_json::from_value(json!({"name": "zz_story", "label": "Stories", "capability_type": ["zz_story", "zz_stories"],
+            "capabilities": {"edit_posts": "zz_tell", "create_posts": false}, "menu_position": "25", "publicly_queryable": 1, "exclude_from_search": "", "source": "zz"}))
+        .unwrap();
+        assert_eq!((ty.menu_position, ty.publicly_queryable, ty.exclude_from_search), (Some(25.0), Some(true), Some(false)));
+        app.registry.write().register_post_type(ty);
+        crate::reqcache::invalidate();
+        assert_eq!(app.type_cap("zz_story", "publish_posts"), "publish_zz_stories");
+        assert_eq!(app.type_cap("zz_story", "create_posts"), "zz_tell");
+        // A role with only the mapped capability reaches the type's screens.
+        assert!(!app.custom_type_editor(author));
+        let mut roles = app.roles();
+        roles["zz_teller"] = json!({"name": "Teller", "capabilities": {"read": true, "zz_tell": true}});
+        app.update_option_json(&format!("{}user_roles", app.db.prefix), &roles);
+        let teller = crate::testsite::user(&app, "tl", "zz_teller");
+        crate::reqcache::invalidate();
+        assert!(app.custom_type_editor(teller));
+        // An editor can't search a type with its own capabilities (a shop's orders) through REST,
+        // not even by the list's total.
+        crate::app::set_current_user(admin);
+        app.save_post(crate::posts::PostInput { post_type: Some("zz_coupon".into()), title: Some("secretcustomer".into()), status: Some("draft".into()), ..Default::default() }).unwrap();
+        let editor = crate::testsite::user(&app, "ed2", "editor");
+        crate::app::set_current_user(editor);
+        let (status, _, headers) = crate::rest::internal_request(&app, "GET", "/wp/v2/zz_coupon?status=draft&search=secretcustomer", json!(null));
+        assert!(status >= 400 || headers.contains(&("X-WP-Total".into(), "0".into())), "{status} {headers:?}");
+        crate::app::set_current_user(0);
     }
 
     #[test]

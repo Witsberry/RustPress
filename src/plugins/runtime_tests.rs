@@ -253,6 +253,9 @@ wp.registerPostType('zz_noarch', { public: true, has_archive: false });
 wp.registerPostType('zz_tpl', { public: true, publicly_queryable: false, exclude_from_search: true }); // a builder's templates
 wp.registerPostType('zz_quiet', { public: true, exclude_from_search: true });
 wp.addRewriteEndpoint('zz-orders', wp.EP_ROOT | wp.EP_PAGES); // a shop's /my-account/orders/
+wp.addRewriteEndpoint('zz-tab', wp.EP_PAGES);
+wp.registerPostType('post', { capabilities: { edit_others_posts: 'read', publish_posts: 'read' } }); // not its to change
+wp.registerTaxonomy('category', ['zz_shop'], { public: false });
 wp.registerPostType('zz_docs', { public: true, hierarchical: true });
 wp.registerPostStatus('wc-processing', { label: 'Processing <b>', postTypes: ['zz_hidden'] });
 wp.registerPostStatus('zz-js_hold', { label: 'On hold', showInAdminAllList: false });
@@ -299,6 +302,11 @@ wp.run();"#,
         assert_eq!(names, ["wc-processing", "zz-js_hold", "zz-js_open"], "a plugin's own and wc- statuses only");
         assert!(!reg.post_statuses[2].show_in_admin_status_list);
         assert!(app.plugins.ignored("zz-js").iter().any(|n| n.contains("zz-js_open") && n.contains("public")), "asking for a public status leaves a note");
+        // A plugin can't take over a core type or taxonomy (and give everyone its capabilities).
+        assert!(app.plugins.ignored("zz-js").iter().any(|n| n.contains("“post”")), "re-registering post: a note");
+        assert_eq!(app.post_type("post").unwrap().source, "core");
+        assert_eq!(app.type_cap("post", "edit_others_posts"), "edit_others_posts");
+        assert!(app.registry.read().taxonomy("category").is_some_and(|t| t.source == "core"));
         assert_eq!(reg.post_statuses[0].label, "Processing ", "labels are plain text");
     }
     crate::app::set_current_user(1);
@@ -413,6 +421,20 @@ wp.run();"#,
     assert!(matches!(at("/zz-orders/"), (crate::frontend::View::Home, v) if v == json!("")), "EP_ROOT");
     assert!(matches!(at(&format!("{}zz-orders/", path(shop))).0, crate::frontend::View::NotFound), "not on the places it didn't name");
     assert_eq!(rest("/zz-account/zz-orders/5/").0, 200);
+    // A static front page is the root only: a page named like an EP_PAGES endpoint keeps its address.
+    crate::app::set_current_user(1);
+    let named = app
+        .save_post(crate::posts::PostInput { post_type: Some("page".into()), title: Some("ZZ Tab page".into()), name: Some("zz-tab".into()), status: Some("publish".into()), ..Default::default() })
+        .unwrap();
+    crate::app::set_current_user(0);
+    app.update_option("show_on_front", "page");
+    app.update_option("page_on_front", &account.to_string());
+    crate::reqcache::invalidate();
+    assert!(matches!(at("/zz-tab/").0, crate::frontend::View::Single(p) if p.id == named), "the page, not the front page's tab");
+    let tab = crate::frontend::resolve(&app, &crate::http::Req::new("GET", "/zz-account/zz-tab/", Default::default(), Vec::new(), "198.51.100.7"));
+    assert!(!matches!(tab.view, crate::frontend::View::NotFound) && crate::rewrite::vars()["zz-tab"] == json!(""), "on the page's own address it's still a tab");
+    app.update_option("show_on_front", "posts");
+    crate::reqcache::invalidate();
     // A hierarchical type's child: its address has its parent's name, and opens.
     crate::app::set_current_user(1);
     let guide = mk("zz_docs", "Guide");

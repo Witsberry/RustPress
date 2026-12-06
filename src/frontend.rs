@@ -64,7 +64,9 @@ fn resolve_endpoint(app: &App, req: &Req) -> Option<Resolved> {
     let res = resolve_request(app, &r);
     let place = match &res.view {
         View::Home => rw::EP_ROOT,
-        View::FrontPage(_) => rw::EP_ROOT | rw::EP_PAGES,
+        // As in WordPress: /orders/ on a static front page is the root endpoint; a page named
+        // like the endpoint keeps its address.
+        View::FrontPage(_) => rw::EP_ROOT,
         View::PostsPage(_) => rw::EP_PAGES,
         View::Single(p) if p.post_type == "page" => rw::EP_PAGES,
         View::Single(p) if p.post_type == "attachment" => rw::EP_ATTACHMENT,

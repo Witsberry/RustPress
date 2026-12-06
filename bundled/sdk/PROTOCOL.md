@@ -232,9 +232,10 @@ Endpoints: `"endpoints": [{"name": "orders", "places": 4160}]` (WordPress's EP_*
 EP_PAGES 4096, EP_PERMALINK 1, EP_CATEGORIES 512…; 0: pages). Any address of those places followed
 by `/orders/` or `/orders/<value>/` shows that address with the query variable `orders` (or
 `query_var`) set to `""` or the value, under every permalink structure. A variable that is set but
-empty is `""`, not the default, in every SDK. JS `rp.addRewriteEndpoint('orders', rp.EP_ROOT |
+empty is `""`, not the default, in every SDK: pass a default (`null`, `None`, `false`) to tell the
+tab from other pages. JS `rp.addRewriteEndpoint('orders', rp.EP_ROOT |
 rp.EP_PAGES)`, PHP `add_rewrite_endpoint( 'orders', EP_ROOT | EP_PAGES )`, Python
-`add_rewrite_endpoint("orders", EP_ROOT | EP_PAGES)`.
+`add_rewrite_endpoint("orders", EP_ROOT | EP_PAGES)`; the Rust SDK has no endpoint declaration yet.
 
 ## Templates for your content types
 
@@ -335,9 +336,10 @@ with `_wp_` / `_rp_` belong to the core. A signed-in user must be allowed to edi
 SDKs: `rp.addMetaBox(id, {title, postTypes, context, fields, keys}, render?)`,
 `rp.registerMeta(type, key, {type, showInRest})`, `rp.getPostMeta / updatePostMeta /
 deletePostMeta`; PHP `rp_register_meta_box`, `add_meta_box`, `register_post_meta`,
-`get_post_meta`, `update_post_meta`, `delete_post_meta`; Python `add_meta_box`, `register_meta`,
-`get_post_meta`, `update_post_meta`. Registered meta is for posts; `register_meta` for users, terms or comments is
-accepted and their meta works through the host operations, but it isn't shown in the REST API.
+`get_post_meta`, `update_post_meta`, `delete_post_meta`, `add_post_meta`; Python `add_meta_box`, `register_meta`,
+`get_post_meta`, `update_post_meta`. Only PHP has `add_*_meta`, `$prev_value` and every value of a key;
+Python (`wp.host`) and Rust (`host`) can send the host operations, JS can't yet. Registered meta is for posts; PHP `register_meta( 'user' | 'term' |
+'comment', … )` and `register_term_meta` are accepted, their meta works, but it isn't typed or in the REST API.
 
 ## The visitor's request and cookies
 
@@ -363,8 +365,8 @@ parent, menu_order, url, featured_media, protected, content?, meta?}], "found_po
 paged, offset, p, name, post_parent, post_parent__in / __not_in, post_name__in, author ("1,2,-3"),
 author__in / __not_in, s, post__in, post__not_in, post_mime_type, has_password, menu_order, cat
 ("1,-3"), category_name, category__in / __not_in / __and, tag, tag_id, tag__in / __not_in / __and,
-tag_slug__in / __and, year, monthnum, day, m, date_query (year, month, day, after, before as
-`2026-01-31` or {year, month, day}, inclusive, column post_date / post_modified (_gmt), relation,
+tag_slug__in / __and, year, monthnum, day, m, date_query (year, month, day, hour, minute, second
+with compare, after, before as `2026`, `2026-01`, `2026-01-31` or {year, month, day}, inclusive, column post_date / post_modified (_gmt), relation,
 nested), meta_key / meta_value / meta_compare, meta_query (nested `relation` AND/OR; a clause
 without value checks the key exists; named clauses (`'price' => array( 'key' => '_price' )`) can be
 ordered by; compare =, !=, >, >=,
@@ -471,12 +473,14 @@ They also take `has_archive` (`true`, `false`, or the archive's own address such
 an archive at the type's base), `publicly_queryable` (pages for visitors; unset: `public`),
 `exclude_from_search` (unset: when not public), `"rewrite": false` and `"query_var": false`,
 `show_in_menu` (`false`: no menu of its own; a parent such as `"edit.php"` or the plugin's menu slug:
-listed under it) and `menu_position`. A
-plugin's own calls (its SDK, its token) still reach its types and taxonomies with `show_in_rest` off.
-Taxonomies take `show_ui` (its menu entry and the editor's box), `publicly_queryable` (term
-archives; these three unset: follow `public`), `show_in_rest` (unset: when `public` or `show_ui`),
+listed under it) and `menu_position`.
+Taxonomies take `show_ui` (its menu entry and the editor's box) and `publicly_queryable` (term
+archives; both unset: follow `public`), `show_in_rest` (unset: when `public` or `show_ui`),
 `"rewrite": false` (no `/base/term/`) and `"query_var": false` (no `?taxonomy=term`). An internal
 taxonomy, such as a shop's product type, takes `"public": false`: no archives, menu or REST route.
+A plugin's own calls (its SDK, its token) still reach its types and taxonomies with `show_in_rest` off.
+A type or taxonomy named like WordPress's (post, page, category…) or another plugin's is ignored
+with a note; a plugin's own taxonomy can name core types in `object_types`.
 A drop-in for another plugin lists it in `"takes_over": ["elementor"]` (PHP header `Takes Over:`):
 it then owns that plugin's settings, metadata, hooks (`elementor_…`, `_elementor_…`,
 `elementor/…`) and REST namespace as if named after it, with no `options` permission. Only while
@@ -709,10 +713,11 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   "reply_to", "attachments": ["invoices/7.pdf"]}` → `{"ok"}`. Queued and sent in the background with
   retries (1, 5, 30 minutes, 2 hours), through Settings › Email. `html` adds an HTML part (the text part
   is made from it when `message` is empty); attachments are the plugin's private files (at most 10,
-  10 MB each, 20 MB together), checked when queued and read when sent. At most 20 recipients (to, cc and bcc together); PHP `wp_mail` reads `Cc:` and `Bcc:` headers. SDKs:
-  `rp.sendMail(to, subject, text, replyTo, {html, attachments})`, `wp_mail()` (a `Content-Type: text/html`
-  header or the `wp_mail_content_type` filter sends HTML; attachments as paths in the private files),
-  `send_mail(..., html=, attachments=)`.
+  10 MB each, 20 MB together), checked when queued and read when sent. At most 20 recipients (to, cc and bcc together). SDKs:
+  `rp.sendMail(to, subject, text, replyTo, {html, cc, bcc, attachments})`, `wp_mail()` (a `Content-Type: text/html`
+  header or the `wp_mail_content_type` filter sends HTML; `Cc:` and `Bcc:` headers; attachments as paths in
+  the private files), `send_mail(..., html=, attachments=, cc=, bcc=)`; Rust `send_mail` has no cc or bcc
+  (send the `mail` operation with `host`).
 * Sign a customer in (the `users` permission): `{"op": "login_user", "request", "user_id", "remember": false}`
   during a visitor's request (after checkout made their account). Only accounts that can't change the
   site (customers, members): never authors, editors or administrators. A fresh session, one per request;

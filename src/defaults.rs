@@ -22,6 +22,7 @@ pub fn register_core(app: &App) {
         let mut r = app.registry.write();
         r.register_post_type(PostType {
             capability_type: String::new(),
+            capability_plural: String::new(),
             capabilities: Default::default(),
             name: "post".into(),
             label: "Posts".into(),
@@ -46,6 +47,7 @@ pub fn register_core(app: &App) {
         });
         r.register_post_type(PostType {
             capability_type: String::new(),
+            capability_plural: String::new(),
             capabilities: Default::default(),
             name: "page".into(),
             label: "Pages".into(),
@@ -70,6 +72,7 @@ pub fn register_core(app: &App) {
         });
         r.register_post_type(PostType {
             capability_type: String::new(),
+            capability_plural: String::new(),
             capabilities: Default::default(),
             name: "attachment".into(),
             label: "Media".into(),
@@ -127,6 +130,7 @@ pub fn register_core(app: &App) {
         // Navigation menus: items are posts, menus are terms (as in WordPress).
         r.register_post_type(PostType {
             capability_type: String::new(),
+            capability_plural: String::new(),
             capabilities: Default::default(),
             name: "nav_menu_item".into(),
             label: "Navigation Menu Items".into(),

@@ -583,7 +583,7 @@ module.exports = function createPlugin() {
     // Write to the site log (Tools › Logs) under this plugin's name: level 'error', 'warning' or 'info'.
     log: (message, level = 'info') => host({ op: 'log', message: String(message), level }),
     // Email through the site (needs the "mail" permission); queued and retried in the background.
-    // sendMail(to, subject, text, replyTo, {html, attachments: ['invoices/7.pdf']}): attachments are
+    // sendMail(to, subject, text, replyTo, {html, cc, bcc, attachments: ['invoices/7.pdf']}): attachments are
     // the plugin's private files (filePut); html adds an HTML part (text is made from it when empty).
     sendMail: async (to, subject, message, replyTo, o = {}) => { const r = await host({ op: 'mail', to: Array.isArray(to) ? to.join(',') : to, subject, message, reply_to: replyTo, html: o.html, cc: [].concat(o.cc || []).join(','), bcc: [].concat(o.bcc || []).join(','), attachments: o.attachments || [] }); if (r && r.error) throw new Error(r.error); return !!(r && r.ok); },
     // Scheduled events (wp-cron): the hook runs as an action.

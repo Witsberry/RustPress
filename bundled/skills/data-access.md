@@ -15,7 +15,7 @@ description: Code that stores or reads data: visitor-page writes, storage, queri
 - Test with realistic volumes (thousands of rows), not three.
 
 ## Portable: SQLite, MySQL, PostgreSQL
-- Sites may switch databases. No SQL: `db_create_table`, `db_select` (`where`/`order`/`limit`), `db_insert`, `db_update`, `db_delete`, `db_count` (`rp_db_*` PHP, `rp.db.*` JS); content via WP_Query args (`meta_query`, `tax_query`, `orderby: meta_value_num`; `new WP_Query`, `get_posts`, `rp.queryPosts`). Values always bound, never joined into SQL; numbers compare as numbers.
+- Sites may switch databases. No SQL: `db_create_table`, `db_select` (`where`/`order`/`limit`), `db_insert`, `db_update`, `db_delete`, `db_count` (`rp_db_*` PHP, `rp.db.*` JS); content via WP_Query args (`meta_query`, `tax_query`, `date_query`, `orderby: meta_value_num` or named meta_query clauses; `new WP_Query`, `get_posts`, `rp.queryPosts`). Values always bound, never joined into SQL; numbers compare as numbers.
 - New plugins: no SQL strings, dialect functions (`GROUP_CONCAT`, `ILIKE`, `JSON_EXTRACT`) or `$wpdb->query()` text. `$wpdb` only for porting WordPress plugins unchanged (rewrite hot paths with the API when you can); every value through `$wpdb->prepare()` placeholders (the core checks each statement; secure-plugins A03). API can't express it: `report_core_issue` with the use case.
 
 ## Queries
@@ -28,7 +28,7 @@ description: Code that stores or reads data: visitor-page writes, storage, queri
 ## Few calls into the core (no call per item: the most common slowdown)
 Every option, query, cache or REST call is a round trip.
 - Never in a loop, `.map()`, `.forEach()` or per-item callback: `getPostMeta`, `get_post_meta`, `getOption`, `get_option`, `queryPosts`, `get_posts`, `new WP_Query`, `db.select`, `rp_db_select`, `$wpdb->get_*`, `getTerms`, `get_the_terms`, `wp.http`, REST calls.
-- Instead: posts with fields `queryPosts(args, { metaKeys: ['price', 'sku'] })` / `get_posts()` (the core loads a list's meta together); related rows `db.select('table', { id: { in: ids } })` or REST `include=` + `_fields=`; fields themes show in post lists: one `rp_post_data` filter (plugin-builder).
+- Instead: posts with fields `queryPosts(args, { metaKeys: ['price', 'sku'] })` / `get_posts()` (the core loads a list's meta together); related rows `db.select('table', { id: { in: ids } })` or REST `include=` + `_fields=` (`orderby=include` keeps their order); fields themes show in post lists: one `rp_post_data` filter (plugin-builder).
 - Settings read once per request: memo keyed by `rp.request().id`, replaced when the id changes (never grows).
 - Top-level variables persist between calls and visitors (sandbox, Node): caches keyed by something safe, never one visitor's data.
 - Rarely changing values (page links, image addresses, exchange rates, settings-derived): object cache (`rp.cache.set(key, value, {group, ttl})`, `wp_cache_set`), empty answers too; empty the group when the source changes (`rp_settings_saved`, save hooks).

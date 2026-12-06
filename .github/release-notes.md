@@ -4,19 +4,23 @@
 
 **Content types' own capabilities work from PHP plugins too.** `register_post_type( 'shop_coupon', array( 'capability_type' => 'shop_coupon' ) )` lost its capability type in the PHP SDK, so authors could create and publish coupons. It's kept now, and WordPress's `capabilities` (such as `'create_posts' => 'do_not_allow'`, which also hides Add New) works in every SDK.
 
-**A plugin's check that a visitor may read a post now refuses unpublished ones.** `current_user_can('read_post', $id)` was true for any signed-in account on a draft, a pending post or a plugin's own status such as a shop's orders, so a plugin that relied on it could show one customer another's order. As in WordPress, such posts are now readable only by people who may edit them. RustPress's own pages didn't rely on this check.
+**A plugin's check that a visitor may read a post now refuses unpublished ones.** `current_user_can('read_post', $id)` was true for any signed-in account on a draft, a pending post or a plugin's own status such as a shop's orders, so a plugin that relied on it could show one customer another's order. As in WordPress, such posts are now readable only by their author and people who may edit them. RustPress's own pages didn't rely on this check.
+
+**Plugins can't take over core content types.** A plugin that registered its own `post`, `page` or `category`, or a type another plugin owns, replaced it, and with this release's `capabilities` could have let any signed-in account edit and publish every post. Such a registration is now ignored with a note on the Plugins screen. Editors also can't search a type with its own capabilities, such as a shop's orders, through the REST API anymore.
 
 ### Fixes
 
 **WordPress-style capability and meta code works.** `map_meta_cap` filters now apply, and PHP `user_has_cap` callbacks get WordPress's `$allcaps, $caps, $args, $user` (a callback that returned `$allcaps` used to deny everything). Meta keys can hold several values: `add_post_meta( $id, $key, $value, true )` adds only when the key is empty, so "process this order once" checks work, and `get_post_meta( $id, $key )` returns every value; `$prev_value` and deleting one value work too. The same for user, term and comment meta.
 
-**Account tabs and other endpoints work.** `add_rewrite_endpoint( 'orders', EP_ROOT | EP_PAGES )` (JavaScript `rp.addRewriteEndpoint`, Python `add_rewrite_endpoint`) now works on the places it names, posts and the home page included, under every permalink structure. `get_query_var( 'orders' )` is `''` on `/my-account/orders/` instead of the default, so a shop can tell its Orders tab is open.
+**Account tabs and other endpoints work.** `add_rewrite_endpoint( 'orders', EP_ROOT | EP_PAGES )` (JavaScript `rp.addRewriteEndpoint`, Python `add_rewrite_endpoint`) now works on the places it names, posts and the home page included, under every permalink structure. `get_query_var( 'orders', false )` is `''` on `/my-account/orders/` instead of `false`, so a shop can tell its Orders tab is open.
 
 **Pages of hierarchical content types open.** A child item of a content type like docs or courses linked to `/docs/install/` and got a "not found" page. It now links to `/docs/guide/install/`, which opens. An address with extra parts after an item's name (`/product/shoe/anything/`) is now a "not found" page instead of the item. A plugin asking WordPress-style for media without naming a status now finds it.
 
 **More WordPress queries work as written.** WP_Query in plugins now understands `date_query`, `author__in` / `author__not_in`, `post_parent__in`, `post_name__in`, `category__not_in`, `tag__not_in`, `cat` with several or excluded categories, `year` / `monthnum` / `day`, `post_mime_type` and more. `orderby` can be a list (`'menu_order title'`, `array( 'price' => 'ASC', 'title' => 'DESC' )`) or a named meta clause, so a shop sorted by price no longer comes back sorted by date. An `orderby` or `date_query` it can't read is now an error instead of quietly giving a different list.
 
-**Content types choose their menu.** `show_in_menu => false` keeps a type out of the admin menu, a parent such as `'edit.php?post_type=product'` or the plugin's own menu slug lists it there, and `menu_position` places its menu. `/wp/v2/posts?include=…&orderby=include` keeps the order the ids were given. PHP `register_meta( 'user', … )` and `register_term_meta` no longer stop a plugin.
+**Content types choose their menu.** `show_in_menu => false` keeps a type out of the admin menu, a parent such as `'edit.php?post_type=product'` or the plugin's own menu slug lists it there, and `menu_position` places its menu. A plugin's post status with `show_in_admin_status_list => false` gets no view above the admin list.
+
+**Smaller REST and meta fixes.** `/wp/v2/posts?include=…&orderby=include` keeps the order the ids were given. PHP `register_meta( 'user', … )` and `register_term_meta` no longer stop a plugin.
 
 **Email copies are sent.** `wp_mail` with `Cc:` or `Bcc:` headers (an order copy for the shop owner) now sends them; JavaScript and Python plugins pass `cc` and `bcc`.
 

@@ -1350,11 +1350,23 @@ fn register(app: &App, slug: &str, d: Describe) {
             reg.block_types.push(b);
         }
     }
+    // A plugin's types and taxonomies are its own: one named like a core type or another plugin's
+    // would replace it, with capabilities of the plugin's choosing (post editable by anyone).
+    const WP_TYPES: [&str; 12] = ["post", "page", "attachment", "revision", "nav_menu_item", "custom_css", "customize_changeset", "oembed_cache", "user_request", "wp_block", "wp_template", "wp_navigation"];
+    const WP_TAXONOMIES: [&str; 6] = ["category", "post_tag", "nav_menu", "link_category", "post_format", "wp_theme"];
     for mut pt in d.post_types {
+        if WP_TYPES.contains(&pt.name.as_str()) || reg.post_types.iter().any(|p| p.name == pt.name && p.source != slug) {
+            ignore(app, slug, format!("content type “{}” ignored: the name belongs to WordPress or another plugin", pt.name));
+            continue;
+        }
         pt.source = slug.into();
         reg.register_post_type(pt);
     }
     for mut tx in d.taxonomies {
+        if WP_TAXONOMIES.contains(&tx.name.as_str()) || reg.taxonomies.iter().any(|t| t.name == tx.name && t.source != slug) {
+            ignore(app, slug, format!("taxonomy “{}” ignored: the name belongs to WordPress or another plugin", tx.name));
+            continue;
+        }
         tx.source = slug.into();
         reg.register_taxonomy(tx);
     }
@@ -1763,8 +1775,10 @@ fn post_meta_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) 
     }
     let verb = name.split('_').next().unwrap_or("get");
     if let Some(out) = meta_multi(app, crate::db::MetaType::Post, verb, id, key, op, &|k: &str| !k.starts_with("_wp_") && !k.starts_with("_rp_")) {
-        if verb != "get" && !key.starts_with('_') && app.hooks.has("updated_post_meta") {
-            hooks::do_action(app, "updated_post_meta", &[json!(id), json!(key), op["value"].clone()]);
+        // added_post_meta / updated_post_meta / deleted_post_meta, as in WordPress.
+        let hook = match verb { "add" => "added_post_meta", "delete" => "deleted_post_meta", _ => "updated_post_meta" };
+        if verb != "get" && !key.starts_with('_') && out["ok"] != false && app.hooks.has(hook) {
+            hooks::do_action(app, hook, &[json!(id), json!(key), op["value"].clone()]);
         }
         return out;
     }
