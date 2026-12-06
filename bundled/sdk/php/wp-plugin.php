@@ -142,7 +142,7 @@ function wp_get_canonical_url() { return (string) ( rp_query( 'post.url' ) ?: rp
  * Send email through the site's mail settings (needs the "mail" permission). The message is
  * queued and sent in the background with retries; true means it was accepted.
  */
-function wp_mail( $to, $subject, $message, $headers = '', $attachments = array() ) {
+function __wprs_pluggable_wp_mail( $to, $subject, $message, $headers = '', $attachments = array() ) {
 	$reply = '';
 	$html  = false;
 	foreach ( (array) $headers as $h ) {
@@ -1200,7 +1200,7 @@ function rp_refresh_registrations() {
 }
 
 /** Sign the visitor in as a customer the plugin just made (needs "users"; never staff accounts). */
-function wp_set_auth_cookie( $user_id, $remember = false, $secure = '', $token = '' ) {
+function __wprs_pluggable_wp_set_auth_cookie( $user_id, $remember = false, $secure = '', $token = '' ) {
 	$r = __wprs_host( array( 'op' => 'login_user', 'request' => __wprs_ctx( 'request.id', '' ), 'user_id' => (int) $user_id, 'remember' => (bool) $remember ) );
 	return ! empty( $r['ok'] );
 }
@@ -1211,7 +1211,7 @@ function wp_logout_url( $redirect = '' ) {
 	return (string) ( $r['url'] ?? '' );
 }
 /** Sign the visitor out (needs "users"): in your own form handler, after your nonce check. */
-function wp_logout() {
+function __wprs_pluggable_wp_logout() {
 	$r = __wprs_host( array( 'op' => 'logout_user', 'request' => __wprs_ctx( 'request.id', '' ) ) );
 	if ( ! empty( $r['ok'] ) ) {
 		// As in WordPress: nobody is signed in for the rest of this request.
@@ -1220,7 +1220,7 @@ function wp_logout() {
 		trigger_error( (string) $r['error'], E_USER_WARNING );
 	}
 }
-function wp_clear_auth_cookie() {
+function __wprs_pluggable_wp_clear_auth_cookie() {
 	wp_logout();
 }
 
@@ -2490,11 +2490,11 @@ function wp_doing_ajax() {
 // visitor's request being answered: wp_create_nonce() in a form or script, wp_verify_nonce() /
 // check_admin_referer() / check_ajax_referer() when it comes back.
 
-function wp_create_nonce( $action = -1 ) {
+function __wprs_pluggable_wp_create_nonce( $action = -1 ) {
 	$r = __wprs_host( array( 'op' => 'nonce_create', 'request' => __wprs_ctx( 'request.id', '' ), 'action' => (string) $action ) );
 	return (string) ( $r['nonce'] ?? '' );
 }
-function wp_verify_nonce( $nonce, $action = -1 ) {
+function __wprs_pluggable_wp_verify_nonce( $nonce, $action = -1 ) {
 	if ( ! is_string( $nonce ) || '' === $nonce ) {
 		return false;
 	}
@@ -2515,14 +2515,14 @@ function wp_nonce_field( $action = -1, $name = '_wpnonce', $referer = true, $dis
 function wp_nonce_url( $url, $action = -1, $name = '_wpnonce' ) {
 	return add_query_arg( $name, wp_create_nonce( $action ), str_replace( '&amp;', '&', (string) $url ) );
 }
-function check_admin_referer( $action = -1, $query_arg = '_wpnonce' ) {
+function __wprs_pluggable_check_admin_referer( $action = -1, $query_arg = '_wpnonce' ) {
 	$r = wp_verify_nonce( (string) ( $_REQUEST[ $query_arg ] ?? '' ), $action );
 	if ( ! $r ) {
 		wp_die( 'The link you followed has expired.', 'Something went wrong.', array( 'response' => 403 ) );
 	}
 	return $r;
 }
-function check_ajax_referer( $action = -1, $query_arg = false, $stop = true ) {
+function __wprs_pluggable_check_ajax_referer( $action = -1, $query_arg = false, $stop = true ) {
 	if ( $query_arg ) {
 		$nonce = $_REQUEST[ $query_arg ] ?? '';
 	} else {
@@ -3034,19 +3034,19 @@ function set_query_var( $var, $value ) {
 // ------------------------------------------------------------------ redirects
 
 /** Send the visitor elsewhere (any http(s) address, e.g. a payment page). `exit;` after it is fine. */
-function wp_redirect( $location, $status = 302, $x_redirect_by = 'RustPress' ) {
+function __wprs_pluggable_wp_redirect( $location, $status = 302, $x_redirect_by = 'RustPress' ) {
 	$r = __wprs_host( array( 'op' => 'redirect', 'request' => __wprs_ctx( 'request.id', '' ), 'url' => (string) $location, 'status' => (int) $status ) );
 	return ! empty( $r['ok'] );
 }
 /** Only to this site (falls back to the admin dashboard, like WordPress). */
-function wp_safe_redirect( $location, $status = 302, $x_redirect_by = 'RustPress' ) {
+function __wprs_pluggable_wp_safe_redirect( $location, $status = 302, $x_redirect_by = 'RustPress' ) {
 	$r = __wprs_host( array( 'op' => 'redirect', 'request' => __wprs_ctx( 'request.id', '' ), 'url' => (string) $location, 'status' => (int) $status, 'safe' => true ) );
 	if ( empty( $r['ok'] ) ) {
 		return wp_redirect( admin_url(), $status );
 	}
 	return true;
 }
-function wp_validate_redirect( $location, $fallback = '' ) {
+function __wprs_pluggable_wp_validate_redirect( $location, $fallback = '' ) {
 	$host = function ( $u ) { return strtolower( (string) parse_url( (string) $u, PHP_URL_HOST ) ); };
 	$location = (string) $location;
 	if ( '' !== $location && ( '/' === $location[0] && '//' !== substr( $location, 0, 2 ) || $host( $location ) === $host( home_url() ) ) ) {
@@ -3174,7 +3174,7 @@ function wp_kses( $content, $allowed_html = array(), $allowed_protocols = array(
 function wp_kses_data( $content ) {
 	return wp_kses_post( $content );
 }
-function wp_generate_password( $length = 12, $special_chars = true, $extra_special_chars = false ) {
+function __wprs_pluggable_wp_generate_password( $length = 12, $special_chars = true, $extra_special_chars = false ) {
 	$chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' . ( $special_chars ? '!@#$%^&*()' : '' ) . ( $extra_special_chars ? '-_ []{}<>~`+=,.;:/?|' : '' );
 	$out   = '';
 	for ( $i = 0; $i < $length; $i++ ) {
@@ -3182,7 +3182,7 @@ function wp_generate_password( $length = 12, $special_chars = true, $extra_speci
 	}
 	return $out;
 }
-function wp_rand( $min = 0, $max = 0 ) {
+function __wprs_pluggable_wp_rand( $min = 0, $max = 0 ) {
 	return random_int( (int) $min, $max ? (int) $max : 4294967295 );
 }
 function wp_generate_uuid4() {
@@ -3702,6 +3702,17 @@ function __wprs_handle( $req ) {
 	return array( 'error' => "unknown request kind $kind" );
 }
 
+// WordPress's pluggable functions: a plugin may define its own (an SMTP wp_mail, its own
+// wp_logout), as WordPress loads pluggable.php after plugins. So these names are made only after
+// the plugin's code has run, and only where it didn't define them.
+function __wprs_pluggables() {
+	foreach ( array( 'wp_mail', 'wp_set_auth_cookie', 'wp_logout', 'wp_clear_auth_cookie', 'wp_create_nonce', 'wp_verify_nonce', 'check_admin_referer', 'check_ajax_referer', 'wp_redirect', 'wp_safe_redirect', 'wp_validate_redirect', 'wp_generate_password', 'wp_rand' ) as $name ) {
+		if ( ! function_exists( $name ) ) {
+			eval( 'function ' . $name . '( ...$a ) { return __wprs_pluggable_' . $name . '( ...$a ); }' );
+		}
+	}
+}
+
 register_shutdown_function( function () {
 	// A worker's own process answers nothing: its copies do.
 	if ( ! empty( $GLOBALS['__wprs_worker_parent'] ) ) {
@@ -3714,6 +3725,7 @@ register_shutdown_function( function () {
 	if ( $fatal && in_array( $fatal['type'], array( E_ERROR, E_PARSE, E_COMPILE_ERROR, E_CORE_ERROR ), true ) ) {
 		$reply = array( 'error' => 'PHP fatal error: ' . $fatal['message'] . ' in ' . basename( $fatal['file'] ) . ':' . $fatal['line'] );
 	} else {
+		__wprs_pluggables();
 		$GLOBALS['__wprs_dispatching'] = true;
 		// WordPress code often ends with `exit;` (after wp_redirect, wp_send_json or printing a
 		// page). PHP then skips the rest of this function, but still flushes output buffers: this

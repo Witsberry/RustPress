@@ -377,6 +377,9 @@ add_filter( 'zz_meta', function () { return get_post_meta( 1, 'zz_a', true ) . '
 add_filter( 'zz_peek', function () { return false === @file_get_contents( __DIR__ . '/../../../zz-secret.txt' ) ? 'blocked' : 'read'; } );
 add_action( 'manage_post_posts_custom_column', function ( $col, $id ) { if ( 'zz_price' === $col ) { echo '<b>$' . (int) $id . '</b>'; } }, 10, 2 );
 add_action( 'restrict_manage_posts', function ( $type ) { echo '<select name="zz_f"><option>' . esc_html( $type ) . '</option></select>'; } );
+// Its own pluggable, unguarded (as WordPress allows: pluggable.php loads after plugins).
+function wp_generate_password( $length = 12 ) { return 'zz-own'; }
+add_filter( 'zz_pluggable', function () { return wp_generate_password() . ',' . wp_rand( 5, 5 ); } );
 "#,
             )],
         );
@@ -388,6 +391,7 @@ add_action( 'restrict_manage_posts', function ( $type ) { echo '<select name="zz
         assert_eq!(cells, vec![json!("<b>$7</b>"), json!("")]);
         let f = crate::hooks::apply_filters(&app, "restrict_manage_posts", json!(""), &[json!("post"), json!("top")]);
         assert_eq!(f, json!("<select name=\"zz_f\"><option>post</option></select>"));
+        assert_eq!(crate::hooks::apply_filters(&app, "zz_pluggable", json!(""), &[]), json!("zz-own,5"), "its own pluggable wins; the others are the SDK's");
         app.plugins.deactivate(&app, "zz-php");
     } else {
         eprintln!("PHP not installed: skipped");

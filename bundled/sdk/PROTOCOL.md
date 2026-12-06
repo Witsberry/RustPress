@@ -507,6 +507,12 @@ WordPress-style registration in hooks works: the PHP SDK runs a plugin's `plugin
 `widgets_init` while describing and before the calls that need them), like WordPress runs them
 before anything else. Keep them quick and free of side effects that shouldn't repeat.
 
+Pluggable functions (`wp_mail`, `wp_logout`, `wp_clear_auth_cookie`, `wp_set_auth_cookie`, nonces and
+referer checks, `wp_redirect`, `wp_safe_redirect`, `wp_validate_redirect`, `wp_generate_password`,
+`wp_rand`) are defined after the plugin's main file has run, as WordPress loads `pluggable.php`: a plugin
+may define its own, guarded by `function_exists` or not. Don't call them from the main file's top level;
+call them from hooks.
+
 Dashboard widgets: describe `"dashboard_widgets": [{"id", "title", "capability": "read", "context":
 "normal" | "side", "priority": "high" | "core" | "default" | "low"}]` (where it starts: its column, and
 higher priority first). The dashboard asks `{"kind": "dashboard_widget", "hook": "<id>", "args":
