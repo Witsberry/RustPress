@@ -1368,7 +1368,8 @@ fn register(app: &App, slug: &str, d: Describe) {
     }
     // A plugin's types and taxonomies are its own: one named like a core type or another plugin's
     // would replace it, with capabilities of the plugin's choosing (post editable by anyone).
-    const WP_TYPES: [&str; 12] = ["post", "page", "attachment", "revision", "nav_menu_item", "custom_css", "customize_changeset", "oembed_cache", "user_request", "wp_block", "wp_template", "wp_navigation"];
+    const WP_TYPES: [&str; 12] =
+        ["post", "page", "attachment", "revision", "nav_menu_item", "custom_css", "customize_changeset", "oembed_cache", "user_request", "wp_block", "wp_template", "wp_navigation"];
     const WP_TAXONOMIES: [&str; 6] = ["category", "post_tag", "nav_menu", "link_category", "post_format", "wp_theme"];
     for mut pt in d.post_types {
         match content_name_refused(&reg, &mut owners, &ctx, "type", &pt.name, &pt.rest_base, 20, &WP_TYPES) {
@@ -1638,8 +1639,28 @@ pub(crate) const TYPE_OWNERS: &str = "rp_plugin_content_owners";
 
 /// REST bases the core answers under /wp/v2 (besides those of core types and taxonomies).
 const CORE_REST_BASES: [&str; 22] = [
-    "posts", "pages", "media", "categories", "tags", "comments", "users", "types", "taxonomies", "statuses", "settings", "search", "plugins", "themes", "menus", "menu-items",
-    "menu-locations", "blocks", "block-types", "templates", "template-parts", "sidebars",
+    "posts",
+    "pages",
+    "media",
+    "categories",
+    "tags",
+    "comments",
+    "users",
+    "types",
+    "taxonomies",
+    "statuses",
+    "settings",
+    "search",
+    "plugins",
+    "themes",
+    "menus",
+    "menu-items",
+    "menu-locations",
+    "blocks",
+    "block-types",
+    "templates",
+    "template-parts",
+    "sidebars",
 ];
 
 /// Why a plugin may not register a content type or taxonomy by this name, if it may not. Names
@@ -1649,7 +1670,16 @@ const CORE_REST_BASES: [&str; 22] = [
 /// `owners`), and its REST base can't stand in for a core route or another type's.
 /// Err: the name is refused. Ok(Some(why)): the name is fine but its REST base isn't, so it
 /// stays out of the REST API.
-fn content_name_refused(reg: &crate::app::Registry, owners: &mut serde_json::Map<String, Value>, ctx: &NameCtx, kind: &str, name: &str, rest_base: &str, max: usize, core: &[&str]) -> Result<Option<String>, String> {
+fn content_name_refused(
+    reg: &crate::app::Registry,
+    owners: &mut serde_json::Map<String, Value>,
+    ctx: &NameCtx,
+    kind: &str,
+    name: &str,
+    rest_base: &str,
+    max: usize,
+    core: &[&str],
+) -> Result<Option<String>, String> {
     let slug = ctx.slug;
     // Letters of either case: a plugin that registered "Book" keeps its posts (stored as "Book").
     // Every comparison ignores case, as MySQL's collation does.
@@ -1876,7 +1906,11 @@ fn post_meta_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) 
     let verb = name.split('_').next().unwrap_or("get");
     if let Some(out) = meta_multi(app, crate::db::MetaType::Post, verb, id, key, op, &|k: &str| !k.starts_with("_wp_") && !k.starts_with("_rp_")) {
         // added_post_meta / updated_post_meta / deleted_post_meta, as in WordPress.
-        let hook = match verb { "add" => "added_post_meta", "delete" => "deleted_post_meta", _ => "updated_post_meta" };
+        let hook = match verb {
+            "add" => "added_post_meta",
+            "delete" => "deleted_post_meta",
+            _ => "updated_post_meta",
+        };
         if verb != "get" && !key.starts_with('_') && out["ok"] != false && app.hooks.has(hook) {
             hooks::do_action(app, hook, &[json!(id), json!(key), op["value"].clone()]);
         }

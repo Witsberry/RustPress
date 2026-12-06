@@ -579,10 +579,7 @@ impl Db {
             }
             // CLIENT_FOUND_ROWS: an UPDATE counts the rows it matched, as SQLite and PostgreSQL do,
             // not only those whose value changed (so `expect: 1` holds when the value was the same).
-            let builder = builder
-                .init(mysql_init(read_only))
-                .pool_opts(mysql_pool_opts(&url))
-                .additional_capabilities(mysql::consts::CapabilityFlags::CLIENT_FOUND_ROWS);
+            let builder = builder.init(mysql_init(read_only)).pool_opts(mysql_pool_opts(&url)).additional_capabilities(mysql::consts::CapabilityFlags::CLIENT_FOUND_ROWS);
             let pool = mysql::Pool::new(builder).map_err(|e| format!("could not connect to MySQL/MariaDB: {e}"))?;
             let kind = if lower.starts_with("mariadb") { "MariaDB" } else { "MySQL" };
             return Ok(Db {
@@ -1195,7 +1192,11 @@ impl Db {
     /// A table's name as the database's catalog keeps it: PostgreSQL folds unquoted names to lower
     /// case, so a prefix like `Wp_` makes `wp_posts` there.
     pub fn catalog_name(&self, table: &str) -> String {
-        if self.dialect == Dialect::Postgres { table.to_ascii_lowercase() } else { table.to_string() }
+        if self.dialect == Dialect::Postgres {
+            table.to_ascii_lowercase()
+        } else {
+            table.to_string()
+        }
     }
 
     /// dbDelta(): create every WordPress table that does not exist yet.
@@ -1290,7 +1291,10 @@ impl Db {
         for t in TABLES {
             let name = self.t(t);
             let sets: Vec<String> = self
-                .try_rows("SELECT DISTINCT LOWER(character_set_name) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=?1 AND character_set_name IS NOT NULL", &[Val::Text(name.clone())])
+                .try_rows(
+                    "SELECT DISTINCT LOWER(character_set_name) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=?1 AND character_set_name IS NOT NULL",
+                    &[Val::Text(name.clone())],
+                )
                 .map(|r| r.iter().map(|r| r.str(0)).collect())
                 .unwrap_or_default();
             if sets.is_empty() || sets.iter().all(|c| c == "utf8mb4") {

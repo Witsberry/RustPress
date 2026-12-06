@@ -337,9 +337,7 @@ pub fn check_css(dir: &Path) -> Result<(), String> {
     // Tailwind expands braces ("{..,x}" is "..", "{/,x}" an absolute path) before reading: each
     // alternative is checked, so every path scanned is a path checked. Ranges ("{a..z}" could make
     // "/" and "."), character classes and negation are refused. `*` and `?` stay in it.
-    let plain = |t: &str| {
-        crate::ai::workspace::clean_rel(t).is_ok() && !t.contains(['{', '}', '[', ']', '!', ':', '\\']) && !t.starts_with('/') && !t.split('/').any(|s| s == "node_modules")
-    };
+    let plain = |t: &str| crate::ai::workspace::clean_rel(t).is_ok() && !t.contains(['{', '}', '[', ']', '!', ':', '\\']) && !t.starts_with('/') && !t.split('/').any(|s| s == "node_modules");
     let inside = |t: &str| expand_braces(t).is_some_and(|all| all.iter().all(|a| plain(a)));
     // Every .css file, also in node_modules/ and target/ (the package walker skips those, and the
     // input or an import could point there).
@@ -462,13 +460,9 @@ mod css_tests {
         // Paths Tailwind expands before reading (braces), and source() on any at-rule (audit 2026-12).
         let dir = base.join("braces");
         std::fs::create_dir_all(&dir).unwrap();
-        for css in [
-            "@tailwind utilities source(\"/etc\");",
-            "@source \"{..,x}/secret\";",
-            "@import \"tailwindcss\" source(\"{..,x}/secret\");",
-            "@source \"{/,x}etc/passwd\";",
-            "@source \"[.][.]/x\";",
-        ] {
+        for css in
+            ["@tailwind utilities source(\"/etc\");", "@source \"{..,x}/secret\";", "@import \"tailwindcss\" source(\"{..,x}/secret\");", "@source \"{/,x}etc/passwd\";", "@source \"[.][.]/x\";"]
+        {
             std::fs::write(dir.join("tailwind.css"), css).unwrap();
             assert!(super::check_css(&dir).is_err(), "{css}");
         }

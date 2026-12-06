@@ -1018,7 +1018,18 @@ impl HttpPlugin {
             }
             let agent =
                 if crate::config::env("RP_PLUGIN_LOCAL_URLS", "WP_RS_PLUGIN_LOCAL_URLS").is_some_and(|v| v == "1") { agent } else { crate::util::public_http_with(timeout.as_secs().max(1), 0) };
-            return Ok(HttpPlugin { url: Mutex::new(url), child: Mutex::new(None), agent, spawn: None, sandbox: Mutex::new(None), info: None, pipe: None, call_token: Mutex::new(String::new()), launched: Default::default(), starting: Mutex::new(()) });
+            return Ok(HttpPlugin {
+                url: Mutex::new(url),
+                child: Mutex::new(None),
+                agent,
+                spawn: None,
+                sandbox: Mutex::new(None),
+                info: None,
+                pipe: None,
+                call_token: Mutex::new(String::new()),
+                launched: Default::default(),
+                starting: Mutex::new(()),
+            });
         }
         let serve = info.manifest.serve.clone().filter(|s| !s.is_empty()).ok_or("http plugins need a `url` or a `serve` command")?;
         let piped = !crate::hostcheck::local_tcp_ok();

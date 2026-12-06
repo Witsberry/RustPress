@@ -325,7 +325,8 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         if s.can(&app.type_cap(&pt.name, "create_posts")) {
             subs.push(("Add New".to_string(), s.url(&format!("post-new.php{q}"))));
         }
-        let taxes: Vec<crate::app::Taxonomy> = app.registry.read().taxonomies.iter().filter(|t| t.show_ui() && (t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name))).cloned().collect();
+        let taxes: Vec<crate::app::Taxonomy> =
+            app.registry.read().taxonomies.iter().filter(|t| t.show_ui() && (t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name))).cloned().collect();
         for tx in taxes.iter().filter(|t| s.can(&app.tax_cap(&t.name, "manage_terms"))) {
             let extra = if pt.name == "post" { String::new() } else { format!("&post_type={}", pt.name) };
             subs.push((tx.label.clone(), s.url(&format!("edit-tags.php?taxonomy={}{extra}", tx.name))));

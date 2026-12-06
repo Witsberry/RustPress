@@ -175,7 +175,18 @@ impl App {
         };
         // Numbered placeholders, as the rest of the core writes them.
         let mut n = 0;
-        let wh: String = wh.join(" AND ").chars().map(|c| if c == '?' { n += 1; format!("?{n}") } else { c.to_string() }).collect();
+        let wh: String = wh
+            .join(" AND ")
+            .chars()
+            .map(|c| {
+                if c == '?' {
+                    n += 1;
+                    format!("?{n}")
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect();
         let total = self.db.query_i64(&format!("SELECT COUNT(*) FROM {{terms}} t JOIN {{term_taxonomy}} tt ON tt.term_id=t.term_id WHERE {wh}"), &args);
         let sql = format!("{SELECT} WHERE {wh} ORDER BY {by} {dir}, t.term_id {dir} LIMIT {} OFFSET {}", q.limit, q.offset.max(0));
         (self.term_query(&sql, &args), total)

@@ -205,7 +205,11 @@ impl App {
         // does, so only SQLite and PostgreSQL ask again, and only on a miss).
         self.db
             .row(&format!("SELECT {COLS} FROM {{users}} WHERE {col}=?1 ORDER BY ID LIMIT 1"), &params![value])
-            .or_else(|| (self.db.dialect != crate::db::Dialect::Mysql).then(|| self.db.row(&format!("SELECT {COLS} FROM {{users}} WHERE LOWER({col})=LOWER(?1) ORDER BY ID LIMIT 1"), &params![value])).flatten())
+            .or_else(|| {
+                (self.db.dialect != crate::db::Dialect::Mysql)
+                    .then(|| self.db.row(&format!("SELECT {COLS} FROM {{users}} WHERE LOWER({col})=LOWER(?1) ORDER BY ID LIMIT 1"), &params![value]))
+                    .flatten()
+            })
             .map(|r| row(&r))
     }
 
@@ -660,10 +664,7 @@ impl App {
         static STAND_IN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| hash_password(&util::random_token(24)));
         let _ = check_password(password, &STAND_IN);
         hooks::do_action(self, "wp_login_failed", &[json!(login.trim())]);
-        format!(
-            "<strong>Error:</strong> The username, email address or password is incorrect. <a href=\"{}\">Lost your password?</a>",
-            util::esc_attr(&self.site_url("/rp-login?action=lostpassword"))
-        )
+        format!("<strong>Error:</strong> The username, email address or password is incorrect. <a href=\"{}\">Lost your password?</a>", util::esc_attr(&self.site_url("/rp-login?action=lostpassword")))
     }
 
     pub fn authenticate(&self, login: &str, password: &str) -> Result<User, String> {

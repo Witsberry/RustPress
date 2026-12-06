@@ -125,7 +125,8 @@ fn plugin_type_names_are_plain_owned_and_keep_off_core_routes() {
     let shop: crate::plugins::Describe = serde_json::from_value(json!({"post_types": [{"name": "zz_order", "label": "Orders", "capability_type": "zz_order"}]})).unwrap();
     crate::plugins::register_for_test(&app, "zz-shop", shop.clone());
     app.registry.write().remove_source("zz-shop");
-    let squat: crate::plugins::Describe = serde_json::from_value(json!({"post_types": [{"name": "zz_order", "label": "Orders", "show_in_rest": true, "capabilities": {"edit_posts": "read"}}]})).unwrap();
+    let squat: crate::plugins::Describe =
+        serde_json::from_value(json!({"post_types": [{"name": "zz_order", "label": "Orders", "show_in_rest": true, "capabilities": {"edit_posts": "read"}}]})).unwrap();
     crate::plugins::register_for_test(&app, "aaa-nothing", squat);
     assert!(app.post_type("zz_order").is_none(), "another plugin took the shop's type");
     crate::plugins::register_for_test(&app, "zz-shop", shop.clone());
@@ -152,8 +153,10 @@ fn plugin_type_names_are_plain_owned_and_keep_off_core_routes() {
 fn comments_follow_their_posts_capabilities() {
     let app = crate::testsite::site("audit-notes");
     let editor = crate::testsite::user(&app, "ed2", "editor");
-    let ty: crate::app::PostType =
-        serde_json::from_value(json!({"name": "zz_order", "label": "Orders", "capability_type": ["zz_order", "zz_orders"], "public": false, "show_in_rest": true, "rest_base": "zz_orders", "source": "zz"})).unwrap();
+    let ty: crate::app::PostType = serde_json::from_value(
+        json!({"name": "zz_order", "label": "Orders", "capability_type": ["zz_order", "zz_orders"], "public": false, "show_in_rest": true, "rest_base": "zz_orders", "source": "zz"}),
+    )
+    .unwrap();
     app.registry.write().register_post_type(ty);
     crate::reqcache::invalidate();
     crate::app::set_current_user(1);
@@ -210,7 +213,15 @@ fn media_total_counts_only_what_a_visitor_sees() {
     let draft = app.save_post(PostInput { title: Some("Secret launch".into()), status: Some("draft".into()), ..Default::default() }).unwrap();
     let publ = app.save_post(PostInput { title: Some("Out".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
     let file = |parent: i64, t: &str| {
-        app.save_post(PostInput { title: Some(t.into()), status: Some("inherit".into()), post_type: Some("attachment".into()), parent: Some(parent), mime_type: Some("image/png".into()), ..Default::default() }).unwrap()
+        app.save_post(PostInput {
+            title: Some(t.into()),
+            status: Some("inherit".into()),
+            post_type: Some("attachment".into()),
+            parent: Some(parent),
+            mime_type: Some("image/png".into()),
+            ..Default::default()
+        })
+        .unwrap()
     };
     file(draft, "zzmegacorp deck");
     file(publ, "zzmegacorp logo");
@@ -315,7 +326,10 @@ fn term_screens_check_the_taxonomy_capabilities() {
     crate::reqcache::invalidate();
     crate::app::set_current_user(viewer);
     let nonce = app.create_nonce(&format!("remove-tag_{term}"), viewer, &crate::app::session_token());
-    crate::admin::handle(&app, &crate::http::Req::new("GET", &format!("/rp-admin/edit-tags.php?taxonomy=zz_brand&action=remove&tag_ID={term}&_wpnonce={nonce}"), Default::default(), Vec::new(), "127.0.0.1"));
+    crate::admin::handle(
+        &app,
+        &crate::http::Req::new("GET", &format!("/rp-admin/edit-tags.php?taxonomy=zz_brand&action=remove&tag_ID={term}&_wpnonce={nonce}"), Default::default(), Vec::new(), "127.0.0.1"),
+    );
     let n2 = app.create_nonce("add-tag", viewer, &crate::app::session_token());
     crate::admin::handle(&app, &form("POST", "/rp-admin/edit-tags.php?taxonomy=zz_brand", format!("action=add-tag&_wpnonce={n2}&taxonomy=zz_brand&tag-name=ViaAdmin")));
     crate::app::set_current_user(0);

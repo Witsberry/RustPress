@@ -773,7 +773,11 @@ mod tests {
         // Week and weekday parts, the same on every database (2026-01-10 is a Saturday, the
         // others Tuesdays; weeks as MySQL's WEEK(date, 1) with the week starting on Monday).
         let ttl = json!({"orderby": "title", "order": "ASC"});
-        let with = |dq: Value| { let mut a = ttl.clone(); a["date_query"] = json!([dq]); ids(a) };
+        let with = |dq: Value| {
+            let mut a = ttl.clone();
+            a["date_query"] = json!([dq]);
+            ids(a)
+        };
         assert_eq!(with(json!({"dayofweek": 3})), vec![b, c]);
         assert_eq!(with(json!({"dayofweek_iso": 6})), vec![a]);
         assert_eq!(with(json!({"dayofyear": 41})), vec![b]);
