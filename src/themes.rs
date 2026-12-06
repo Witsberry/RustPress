@@ -726,8 +726,9 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
             None => false,
         }
     });
-    // {{ logout_url("/my-account/") }}: sign out this visitor, then back to that page.
-    env.add_function("logout_url", |redirect: Option<String>| {
+    // {{ wp_logout_url("/my-account/") }}: sign out this visitor, then back to that page. (Not
+    // `logout_url`: themes and plugins' template_context may already use that name.)
+    env.add_function("wp_logout_url", |redirect: Option<String>| {
         crate::ai::app_ref()
             .map(|app| {
                 let uid = crate::app::current_user_id();

@@ -2,7 +2,7 @@
 
 ### New
 
-**Plugins and themes can sign customers out and keep them on the site.** A store's "Sign out" link no longer shows the core's "Do you really want to log out?" screen or ends on the sign-in page. Plugins get a signed link with `rp.logoutUrl()` (JavaScript), `wp_logout_url()` (PHP) or `logout_url()` (Python), and can sign the visitor out in their own form handler with `rp.logoutUser()` / `wp_logout()` / `logout_user()`. Themes use `{{ logout_url("/my-account/") }}`. After signing out, RustPress goes to `redirect_to` when it's on the same site, as WordPress does.
+**Plugins and themes can sign customers out and keep them on the site.** A store's "Sign out" link no longer shows the core's "Do you really want to log out?" screen or ends on the sign-in page. Plugins get a signed link with `rp.logoutUrl()` (JavaScript), `wp_logout_url()` (PHP) or `logout_url()` (Python), and can sign the visitor out in their own form handler with `rp.logoutUser()` / `wp_logout()` / `logout_user()`. Themes use `{{ wp_logout_url("/my-account/") }}`. After signing out, RustPress goes to `redirect_to` when it's on the same site, as WordPress does.
 
 ## What's new in 0.1.25
 

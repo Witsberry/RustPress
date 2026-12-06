@@ -679,7 +679,7 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
 * Sign-out link (no permission needed): `{"op": "logout_url", "request", "redirect_to"}` → `{"url"}`: signed for
   this visitor, so the core doesn't ask "Do you really want to log out?"; then on to `redirect_to` when it is on
   this site (else the sign-in page; the `logout_redirect` filter can change it). SDKs: `rp.logoutUrl(to)`,
-  `wp_logout_url( $to )`, `logout_url(to)`; templates `{{ logout_url("/my-account/") }}`.
+  `wp_logout_url( $to )`, `logout_url(to)`; templates `{{ wp_logout_url("/my-account/") }}`.
 * Sign out (the `users` permission): `{"op": "logout_user", "request"}` in your own form handler, after your
   nonce check: ends this visitor's session and clears the cookie; `wp_logout` fires. SDKs: `rp.logoutUser()`,
   `wp_logout()`, `logout_user()`.

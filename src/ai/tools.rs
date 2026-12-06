@@ -1754,7 +1754,7 @@ Other files (css, js, images, fonts) are served from the theme folder via {{ the
 - {{ x }} escapes once and leaves existing entities (&amp; &#39;) as they are; never add |e or escape again. Plain characters (’ ' & —) in templates and theme-options.json.
 - Filters: |date("F j, Y") on MySQL dates, |excerpt(30), |urlencode, |tojson and the standard Jinja filters.
 - Blocks: {{ block("ns/name", attr=…) }} renders a dynamic block (plugin, core/archives, categories, latest-posts, navigation, search) as in content; {% call block("ns/box") %}inner{% endcall %} passes inner HTML; wrong attributes are template errors; optional plugin's block inside {% if block_exists("ns/name") %}.
-- Sign-out link: {{ logout_url("/my-account/") }} (signed; back to that page after).
+- Sign-out link: {{ wp_logout_url("/my-account/") }} (signed; back to that page after).
 
 ## Languages and right-to-left
 - Theme strings: {{ __("Read more") }}, {{ __("%s items", count) }}, {{ __("Add to cart", domain="my-shop") }}; looked up in the theme's, then parent's, then core packs: languages/<slug>-<locale>.json. Never hard-code visible text without __().

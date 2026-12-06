@@ -1212,7 +1212,13 @@ function wp_logout_url( $redirect = '' ) {
 }
 /** Sign the visitor out (needs "users"): in your own form handler, after your nonce check. */
 function wp_logout() {
-	__wprs_host( array( 'op' => 'logout_user', 'request' => __wprs_ctx( 'request.id', '' ) ) );
+	$r = __wprs_host( array( 'op' => 'logout_user', 'request' => __wprs_ctx( 'request.id', '' ) ) );
+	if ( ! empty( $r['ok'] ) ) {
+		// As in WordPress: nobody is signed in for the rest of this request.
+		$GLOBALS['__wprs_request']['context']['user'] = array( 'id' => 0, 'roles' => array() );
+	} elseif ( ! empty( $r['error'] ) ) {
+		trigger_error( (string) $r['error'], E_USER_WARNING );
+	}
 }
 function wp_clear_auth_cookie() {
 	wp_logout();
