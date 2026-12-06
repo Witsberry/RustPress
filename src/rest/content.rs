@@ -139,7 +139,7 @@ pub fn post_json(app: &App, p: &Post, edit: bool, embed: bool) -> Value {
             .read()
             .taxonomies
             .iter()
-            .filter(|t| t.in_rest())
+            .filter(|t| (t.in_rest() || crate::rest::plugin_call()))
             .filter(|t| t.object_types.contains(&p.post_type) || pt.as_ref().map(|x| x.taxonomies.contains(&t.name)).unwrap_or(false))
             .cloned()
             .collect();
@@ -231,7 +231,7 @@ fn list_posts(app: &App, r: &RestReq, post_type: &str) -> Result {
         let s = app.sticky_posts();
         q.include = if s.is_empty() { vec![-1] } else { s };
     }
-    for t in app.registry.read().taxonomies.iter().filter(|t| t.in_rest()).cloned().collect::<Vec<_>>() {
+    for t in app.registry.read().taxonomies.iter().filter(|t| (t.in_rest() || crate::rest::plugin_call())).cloned().collect::<Vec<_>>() {
         if let Some(ids) = r.ids(&t.rest_base) {
             q.tax.push(ids.iter().filter_map(|id| app.get_term_in(*id, &t.name)).map(|t| t.term_taxonomy_id).collect());
         }
@@ -335,7 +335,7 @@ fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result
         sticky: r.b("sticky").filter(|_| app.current_user_can(&format!("edit_others_{plural}"))),
         ..Default::default()
     };
-    for t in app.registry.read().taxonomies.iter().filter(|t| t.in_rest()).cloned().collect::<Vec<_>>() {
+    for t in app.registry.read().taxonomies.iter().filter(|t| (t.in_rest() || crate::rest::plugin_call())).cloned().collect::<Vec<_>>() {
         if let Some(ids) = r.ids(&t.rest_base) {
             input.terms.push((t.name.clone(), ids));
         }

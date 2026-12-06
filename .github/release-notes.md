@@ -2,7 +2,9 @@
 
 ### Fixes
 
-**Internal taxonomies stay internal.** A taxonomy a plugin registers for its own bookkeeping, such as a shop's product type or visibility (`public`, `publicly_queryable`, `rewrite` or `query_var` off), no longer gets term archives that visitors and search engines can open, and isn't listed in the sitemap. One registered with `show_in_rest` off is no longer listed in `/wp/v2/taxonomies`, has no REST route of its own, and can't be used to filter posts in the REST API, as in WordPress.
+**Content types follow WordPress's visibility settings.** A plugin's content type with `has_archive` set to an address (a shop's `"shop"`) gets its archive there; with `has_archive: false` it gets none, and the address is free for a page. `publicly_queryable: false` (a page builder's templates) means visitors can't open its posts by any address, and they're left out of the sitemap. `exclude_from_search` keeps a type out of the site's search. A type that doesn't say anything keeps its archive, as before.
+
+**Internal taxonomies stay internal.** A taxonomy a plugin registers for its own bookkeeping, such as a shop's product type or visibility (`public`, `publicly_queryable`, `rewrite` or `query_var` off), no longer gets term archives that visitors and search engines can open, and isn't listed in the sitemap. One registered with `show_in_rest` off is no longer listed in `/wp/v2/taxonomies`, has no REST route of its own, and can't be used to filter posts in the REST API, as in WordPress. The plugin itself still reaches them.
 
 ## What's new in 0.1.26
 

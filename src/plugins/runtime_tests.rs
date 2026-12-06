@@ -248,6 +248,10 @@ wp.registerPostType('zz_hidden', { show_ui: false, show_in_rest: true }); // a s
 wp.registerPostType('zz_norest', { show_in_rest: false });
 wp.registerTaxonomy('zz_internal', ['zz_hidden'], { public: false, publicly_queryable: false, show_ui: false, show_in_rest: false, rewrite: false, query_var: false }); // a shop's product_type
 wp.registerTaxonomy('zz_open', ['post']);
+wp.registerPostType('zz_shop', { public: true, has_archive: 'zz-store' }); // WooCommerce's shop page
+wp.registerPostType('zz_noarch', { public: true, has_archive: false });
+wp.registerPostType('zz_tpl', { public: true, publicly_queryable: false, exclude_from_search: true }); // a builder's templates
+wp.registerPostType('zz_quiet', { public: true, exclude_from_search: true });
 wp.registerPostStatus('wc-processing', { label: 'Processing <b>', postTypes: ['zz_hidden'] });
 wp.registerPostStatus('zz-js_hold', { label: 'On hold', showInAdminAllList: false });
 wp.registerPostStatus('bogus', { label: 'Not ours' });
@@ -368,6 +372,31 @@ wp.run();"#,
     assert!(!rest("/sitemap.xml").1.contains("zz_internal"));
     let _ = app.delete_term(internal.term_id, "zz_internal");
     let _ = app.delete_term(open.term_id, "zz_open");
+    // Post types honour has_archive, publicly_queryable and exclude_from_search.
+    let saved = app.opt("permalink_structure");
+    app.update_option("permalink_structure", "/%postname%/");
+    crate::app::set_current_user(1);
+    let mk = |ty: &str, title: &str| app.save_post(crate::posts::PostInput { post_type: Some(ty.into()), title: Some(title.into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+    let (shop, noarch, tpl, quiet) = (mk("zz_shop", "Zebra shoe"), mk("zz_noarch", "Zebra page"), mk("zz_tpl", "Zebra template"), mk("zz_quiet", "Zebra quiet"));
+    crate::app::set_current_user(0);
+    let path = |id: i64| app.permalink(&app.get_post(id).unwrap()).replace(&app.home_url("/"), "/");
+    let (status, page) = rest("/zz-store/");
+    assert!(status == 200 && page.contains("Zebra shoe"), "has_archive names the archive's address");
+    assert!(!rest("/zz_shop/").1.contains("Zebra shoe"), "not at the base too");
+    assert_eq!(rest(&path(shop)).0, 200, "its posts keep their addresses");
+    assert_eq!(rest("/zz_noarch/").0, 404, "has_archive false: no archive");
+    assert_eq!(rest(&path(noarch)).0, 200);
+    assert_eq!(rest("/zz_tpl/zebra-template/").0, 404, "publicly_queryable false: no pages");
+    assert_eq!(rest(&format!("/?p={tpl}")).0, 404);
+    assert!(!rest("/?zz_tpl=zebra-template").1.contains("Zebra template"));
+    assert_eq!(rest(&path(quiet)).0, 200, "exclude_from_search keeps its pages");
+    let found = rest("/?s=Zebra").1;
+    assert!(found.contains("Zebra shoe") && !found.contains("Zebra quiet") && !found.contains("Zebra template"), "search leaves excluded types out");
+    assert!(!rest("/sitemap.xml").1.contains("zz_tpl"), "not queryable: not in the sitemap");
+    for id in [shop, noarch, tpl, quiet] {
+        let _ = app.delete_post(id, true);
+    }
+    app.update_option("permalink_structure", &saved);
     // Never public: a visitor can't read posts in a plugin's status.
     assert_ne!(rest(&format!("/wp-json/wp/v2/zz_hidden/{order}")).0, 200);
     assert_ne!(rest(&format!("/wp-json/wp/v2/zz_hidden/{held}")).0, 200);
@@ -398,6 +427,12 @@ add_filter( 'zz_meta', function () { return get_post_meta( 1, 'zz_a', true ) . '
 add_filter( 'zz_peek', function () { return false === @file_get_contents( __DIR__ . '/../../../zz-secret.txt' ) ? 'blocked' : 'read'; } );
 add_action( 'manage_post_posts_custom_column', function ( $col, $id ) { if ( 'zz_price' === $col ) { echo '<b>$' . (int) $id . '</b>'; } }, 10, 2 );
 register_taxonomy( 'zz_php_type', array( 'post' ), array( 'public' => false, 'publicly_queryable' => false, 'show_ui' => false, 'show_in_rest' => false, 'rewrite' => false, 'query_var' => false ) );
+register_post_type( 'zz_php_entry', array( 'public' => false ) );
+add_filter( 'zz_internal', function ( $v, $entry_id ) {
+	$terms = get_terms( array( 'taxonomy' => 'zz_php_type', 'hide_empty' => false ) );
+	$entry = get_post( (int) $entry_id );
+	return ( is_array( $terms ) ? implode( ',', wp_list_pluck( $terms, 'slug' ) ) : 'error' ) . '|' . ( $entry ? $entry->post_title : 'none' );
+}, 10, 2 );
 add_action( 'restrict_manage_posts', function ( $type ) { echo '<select name="zz_f"><option>' . esc_html( $type ) . '</option></select>'; } );
 // Its own pluggable, unguarded (as WordPress allows: pluggable.php loads after plugins).
 function wp_generate_password( $length = 12 ) { return 'zz-own'; }
@@ -421,6 +456,14 @@ add_filter( 'zz_pluggable', function () use ( $zz_early ) { return wp_generate_p
             let t = app.taxonomy("zz_php_type").expect("registered");
             assert!(!t.queryable() && !t.in_rest() && !t.has_query_var() && !t.has_pretty_address(), "the SDK passes WordPress's visibility arguments: {t:?}");
         }
+        // Its own internal taxonomy and type stay reachable from its SDK (which uses the REST API).
+        let term = app.insert_term("Simple", "zz_php_type", "simple", "", 0).unwrap();
+        crate::app::set_current_user(1);
+        let entry = app.save_post(crate::posts::PostInput { post_type: Some("zz_php_entry".into()), title: Some("Entry".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        crate::app::set_current_user(0);
+        assert_eq!(crate::hooks::apply_filters(&app, "zz_internal", json!(""), &[json!(entry)]), json!("simple|Entry"), "a plugin reads its own internal terms and posts");
+        let _ = app.delete_term(term.term_id, "zz_php_type");
+        let _ = app.delete_post(entry, true);
         // WordPress list hooks are actions that print: their output is the cell and the dropdowns.
         let cells = crate::hooks::apply_filters_batch(&app, "manage_post_posts_custom_column", vec![(json!(""), vec![json!("zz_price"), json!(7)]), (json!(""), vec![json!("other"), json!(8)])]);
         assert_eq!(cells, vec![json!("<b>$7</b>"), json!("")]);

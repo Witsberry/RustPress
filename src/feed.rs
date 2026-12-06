@@ -111,7 +111,7 @@ pub fn sitemap_index(app: &App) -> Resp {
         return Resp::text(404, "Sitemaps are disabled while search engines are discouraged.");
     }
     let mut entries = Vec::new();
-    for pt in app.registry.read().post_types.iter().filter(|p| p.public && p.name != "attachment") {
+    for pt in app.registry.read().post_types.iter().filter(|p| p.queryable() && p.name != "attachment") {
         let n = app.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_type=?1 AND post_status='publish'", &params![&pt.name]);
         for page in 1..=((n + SITEMAP_PAGE - 1) / SITEMAP_PAGE) {
             entries.push(app.home_url(&format!("/sitemap-posts-{}-{page}.xml", pt.name)));
@@ -141,7 +141,7 @@ pub fn sitemap_page(app: &App, path: &str) -> Resp {
     let page: i64 = page.parse().unwrap_or(1);
     // Only public post types and taxonomies are listed.
     let public = match kind {
-        "posts" => app.post_type(sub).is_some_and(|p| p.public && p.name != "attachment"),
+        "posts" => app.post_type(sub).is_some_and(|p| p.queryable() && p.name != "attachment"),
         "taxonomies" => app.taxonomy(sub).is_some_and(|t| t.queryable()),
         _ => true,
     };

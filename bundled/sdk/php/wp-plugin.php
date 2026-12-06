@@ -491,7 +491,12 @@ function register_post_type( $name, $args = array() ) {
 		'rest_base'    => $args['rest_base'] ?? $name,
 		'supports'     => $args['supports'] ?? array( 'title', 'editor' ),
 		'taxonomies'   => $args['taxonomies'] ?? array(),
-		'has_archive'  => (bool) ( $args['has_archive'] ?? false ),
+		// true, false or the archive's own address ('shop'); unset: an archive at the type's base.
+		'has_archive'  => isset( $args['has_archive'] ) ? ( is_string( $args['has_archive'] ) ? $args['has_archive'] : (bool) $args['has_archive'] ) : null,
+		'publicly_queryable'  => isset( $args['publicly_queryable'] ) ? (bool) $args['publicly_queryable'] : null,
+		'exclude_from_search' => isset( $args['exclude_from_search'] ) ? (bool) $args['exclude_from_search'] : null,
+		'query_var'    => false === ( $args['query_var'] ?? null ) ? false : null,
+		'rewrite'      => false === ( $args['rewrite'] ?? null ) ? false : null,
 		'rewrite_slug' => is_array( $args['rewrite'] ?? null ) ? ( $args['rewrite']['slug'] ?? $name ) : $name,
 		'menu_icon'    => $args['menu_icon'] ?? '',
 	);

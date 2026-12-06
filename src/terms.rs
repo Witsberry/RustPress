@@ -399,7 +399,7 @@ impl App {
     fn term_link_raw(&self, t: &Term) -> String {
         let pretty = !self.opt("permalink_structure").is_empty();
         let tax = self.taxonomy(&t.taxonomy);
-        if !pretty {
+        if !pretty || tax.as_ref().is_some_and(|x| x.source != "core" && !x.has_pretty_address()) {
             return match t.taxonomy.as_str() {
                 "category" => self.home_url(&format!("/?cat={}", t.term_id)),
                 "post_tag" => self.home_url(&format!("/?tag={}", t.slug)),

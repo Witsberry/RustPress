@@ -36,6 +36,18 @@ pub struct Resolved {
 /// WP::parse_request() + WP_Query: what does this URL ask for? Plugins' rewrite rules first ("top"),
 /// then the core's addresses, then their "bottom" rules for what nothing else matched.
 pub fn resolve(app: &App, req: &Req) -> Resolved {
+    let mut res = resolve_request(app, req);
+    // A type visitors may not query (publicly_queryable off) has no pages, whatever the address
+    // (?p=, ?post_type=, a plugin's rewrite rule); its editors still preview.
+    if let View::Single(p) = &res.view {
+        if app.post_type(&p.post_type).is_some_and(|t| !t.queryable()) && !app.current_user_can_for("edit_post", p.id) {
+            res.view = View::NotFound;
+        }
+    }
+    res
+}
+
+fn resolve_request(app: &App, req: &Req) -> Resolved {
     let rewritten = crate::rewrite::rewrite(app, req, true);
     let r = rewritten.as_ref().unwrap_or(req);
     crate::rewrite::set_vars(app, r);
@@ -87,7 +99,7 @@ fn typed_query(app: &App, req: &Req, paged: i64, feed: bool) -> Option<Resolved>
     let (types, taxes) = {
         let reg = app.registry.read();
         (
-            reg.post_types.iter().filter(|p| p.source != "core" && p.public).cloned().collect::<Vec<_>>(),
+            reg.post_types.iter().filter(|p| p.source != "core" && p.has_query_var()).cloned().collect::<Vec<_>>(),
             reg.taxonomies.iter().filter(|t| t.source != "core" && t.has_query_var()).cloned().collect::<Vec<_>>(),
         )
     };
@@ -157,7 +169,7 @@ fn resolve_core(app: &App, req: &Req) -> Resolved {
         return Resolved { view: View::Date(y, mo, d), paged, feed };
     }
     if let Some(pt) = g.get("post_type") {
-        if app.post_type(pt).is_some_and(|t| t.public) {
+        if app.post_type(pt).is_some_and(|t| t.queryable() && t.name != "attachment") {
             return Resolved { view: View::TypeArchive(pt.to_string()), paged, feed };
         }
     }
@@ -232,11 +244,16 @@ fn resolve_core(app: &App, req: &Req) -> Resolved {
         }
     }
     let reg_pt = app.registry.read().post_types.clone();
-    for pt in reg_pt.iter().filter(|p| p.source != "core" && p.public) {
-        if segs[0] == crate::permalinks::type_base(app, pt) {
-            if segs.len() == 1 {
-                return Resolved { view: View::TypeArchive(pt.name.clone()), paged, feed };
-            }
+    // Archives first: has_archive may name an address of its own (WooCommerce's "shop").
+    let joined = segs.join("/");
+    for pt in reg_pt.iter().filter(|p| p.source != "core") {
+        if pt.archive_slug(&crate::permalinks::type_base(app, pt)).is_some_and(|a| a == joined) {
+            return Resolved { view: View::TypeArchive(pt.name.clone()), paged, feed };
+        }
+    }
+    for pt in reg_pt.iter().filter(|p| p.source != "core" && p.has_pretty_address()) {
+        // The base alone isn't the archive when has_archive is off: a page may have that address.
+        if segs[0] == crate::permalinks::type_base(app, pt) && segs.len() > 1 {
             let p = if pt.hierarchical { app.get_page_by_path(&segs[1..].join("/"), &pt.name) } else { app.get_post_by_name(&segs[1], &pt.name) };
             return Resolved { view: p.filter(|p| visible(app, p) || can_preview(p)).map(View::Single).unwrap_or(View::NotFound), paged, feed };
         }
@@ -331,7 +348,7 @@ pub fn visible(app: &App, p: &Post) -> bool {
 
 fn visible_at(app: &App, p: &Post, depth: u8) -> bool {
     // A type that isn't public has no public pages (as WordPress's publicly_queryable).
-    if !app.post_type(&p.post_type).is_some_and(|t| t.public || t.name == "attachment") {
+    if !app.post_type(&p.post_type).is_some_and(|t| t.public || t.queryable()) {
         return false;
     }
     match p.status.as_str() {
@@ -567,16 +584,13 @@ fn listing_query(app: &App, req: &Req, r: &Resolved) -> (PostQuery, String, Stri
         }
         View::TypeArchive(pt) => {
             let label = app.post_type(pt).map(|p| p.label).unwrap_or_default();
-            let link =
-                app.post_type(pt)
-                    .map(|p| {
-                        if app.opt("permalink_structure").is_empty() {
-                            app.home_url(&format!("/?post_type={}", p.name))
-                        } else {
-                            app.home_url(&format!("/{}/", crate::permalinks::type_base(app, &p)))
-                        }
-                    })
-                    .unwrap_or_default();
+            let link = app
+                .post_type(pt)
+                .map(|p| match p.archive_slug(&crate::permalinks::type_base(app, &p)).filter(|_| !app.opt("permalink_structure").is_empty()) {
+                    Some(a) => app.home_url(&format!("/{a}/")),
+                    None => app.home_url(&format!("/?post_type={}", p.name)),
+                })
+                .unwrap_or_default();
             (PostQuery { post_type: vec![pt.clone()], ..base }, format!("Archives: <span>{}</span>", esc_html(&label)), link)
         }
         View::PostsPage(p) => (PostQuery { sticky_first: r.paged == 1, ..base }, app.the_title(p), app.permalink(p)),
@@ -601,7 +615,7 @@ fn is_descendant(app: &App, t: &Term, ancestor: i64) -> bool {
 }
 
 fn searchable_types(app: &App) -> Vec<String> {
-    app.registry.read().post_types.iter().filter(|p| p.public && p.name != "attachment").map(|p| p.name.clone()).collect()
+    app.registry.read().post_types.iter().filter(|p| p.searchable()).map(|p| p.name.clone()).collect()
 }
 
 fn paged_url(app: &App, base: &str, n: i64) -> String {

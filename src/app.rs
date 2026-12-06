@@ -43,6 +43,38 @@ impl PostType {
     pub fn in_rest(&self) -> bool {
         self.name == "attachment" || self.show_in_rest.unwrap_or(self.public || self.show_ui)
     }
+    /// Visitors may open its pages (publicly_queryable, default `public`).
+    pub fn queryable(&self) -> bool {
+        self.name == "attachment" || self.publicly_queryable.unwrap_or(self.public)
+    }
+    /// In the site's search results (exclude_from_search, default: not public).
+    pub fn searchable(&self) -> bool {
+        self.queryable() && self.name != "attachment" && !self.exclude_from_search.unwrap_or(!self.public)
+    }
+    /// Answers ?type=slug.
+    pub fn has_query_var(&self) -> bool {
+        self.queryable() && self.query_var != serde_json::Value::Bool(false)
+    }
+    /// Answers /base/slug/.
+    pub fn has_pretty_address(&self) -> bool {
+        self.queryable() && self.rewrite != serde_json::Value::Bool(false)
+    }
+    /// The address of its archive under pretty permalinks: `has_archive` "shop" → shop, true or
+    /// unset → its base (unset kept for plugins written before RustPress read it), false → none.
+    pub fn archive_slug(&self, base: &str) -> Option<String> {
+        if !self.has_pretty_address() {
+            return None;
+        }
+        match &self.has_archive {
+            serde_json::Value::Bool(false) => None,
+            serde_json::Value::String(s) => {
+                let s = s.trim_matches('/');
+                let ok = !s.is_empty() && s.len() <= 100 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/')) && !s.contains("//");
+                Some(if ok { s.to_ascii_lowercase() } else { base.to_string() })
+            }
+            _ => Some(base.to_string()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -67,8 +99,19 @@ pub struct PostType {
     pub supports: Vec<String>,
     #[serde(default)]
     pub taxonomies: Vec<String>,
+    /// WordPress's has_archive: true, false, or the archive's own address ("shop"). Unset: an
+    /// archive at the type's base.
     #[serde(default)]
-    pub has_archive: bool,
+    pub has_archive: serde_json::Value,
+    /// Pages for visitors. Unset: follows `public`, as in WordPress.
+    #[serde(default)]
+    pub publicly_queryable: Option<bool>,
+    /// Left out of the site's search. Unset: when not public, as in WordPress.
+    #[serde(default)]
+    pub exclude_from_search: Option<bool>,
+    /// `false`: no ?type=slug address (WordPress's query_var).
+    #[serde(default)]
+    pub query_var: serde_json::Value,
     #[serde(default)]
     pub rewrite_slug: String,
     /// What a plugin passed as `rewrite` ({slug: "product"}); read into `rewrite_slug`.

@@ -116,6 +116,13 @@ pub fn paged(data: Value, total: i64, per: i64) -> Result {
 }
 
 /// The administrator that plugin tokens act as.
+/// A plugin's own call (its SDK's get_terms or wp_insert_post, or its token): it reaches its
+/// internal types and taxonomies (show_in_rest off) that the public REST API leaves out. Who may
+/// read or change them is still checked per route.
+pub fn plugin_call() -> bool {
+    crate::app::ctx().plugin.is_some()
+}
+
 pub fn plugin_acting_user(app: &App) -> i64 {
     // Asked on every host call from a plugin process: worked out at most once a minute (it used
     // to read every user's roles, which grows with the number of customers).
@@ -547,11 +554,11 @@ fn route_request(app: &App, r: &RestReq) -> Result {
         return ok(site::namespace_index(app, "wp/v2"));
     }
     let id_of = |i: usize| -> Option<i64> { seg.get(i).and_then(|s| s.parse().ok()) };
-    let pt = app.registry.read().post_types.iter().find(|p| p.rest_base == base && p.in_rest()).cloned();
+    let pt = app.registry.read().post_types.iter().find(|p| p.rest_base == base && (p.in_rest() || crate::rest::plugin_call())).cloned();
     if let Some(pt) = pt {
         return content::posts_route(app, r, &pt.name, &seg, id_of(3));
     }
-    let tax = app.registry.read().taxonomies.iter().find(|t| t.rest_base == base && t.in_rest()).cloned();
+    let tax = app.registry.read().taxonomies.iter().find(|t| t.rest_base == base && (t.in_rest() || crate::rest::plugin_call())).cloned();
     if let Some(tax) = tax {
         return content::terms_route(app, r, &tax.name, &seg, id_of(3));
     }

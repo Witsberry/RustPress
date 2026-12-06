@@ -1310,7 +1310,7 @@ impl App {
             other => {
                 let pt = self.post_type(other);
                 match pt {
-                    Some(pt) if pretty && !p.name.is_empty() => self.home_url(&format!("/{}/{}/", crate::permalinks::type_base(self, &pt), p.name)),
+                    Some(pt) if pretty && !p.name.is_empty() && pt.has_pretty_address() => self.home_url(&format!("/{}/{}/", crate::permalinks::type_base(self, &pt), p.name)),
                     _ => self.home_url(&format!("/?post_type={other}&p={}", p.id)),
                 }
             }

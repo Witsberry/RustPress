@@ -443,6 +443,10 @@ Post types take WordPress's `show_ui` (in the admin menu; default true) and `sho
 routes and `/wp/v2/types`; unset: when `public` or `show_ui`). A type kept out of the menu, such as
 a shop's variations or coupons, can still have REST routes with `"show_ui": false, "show_in_rest": true`.
 Who may read or change its posts is checked per request either way.
+They also take `has_archive` (`true`, `false`, or the archive's own address such as `"shop"`; unset:
+an archive at the type's base), `publicly_queryable` (pages for visitors; unset: `public`),
+`exclude_from_search` (unset: when not public), `"rewrite": false` and `"query_var": false`. A
+plugin's own calls (its SDK, its token) still reach its types and taxonomies with `show_in_rest` off.
 Taxonomies take `show_ui` (its menu entry and the editor's box), `publicly_queryable` (term
 archives; these three unset: follow `public`), `show_in_rest` (unset: when `public` or `show_ui`),
 `"rewrite": false` (no `/base/term/`) and `"query_var": false` (no `?taxonomy=term`). An internal
