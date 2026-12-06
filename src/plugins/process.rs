@@ -124,8 +124,139 @@ fn command_for(info: &PluginInfo, sdk: &Path) -> Result<Vec<String>, String> {
     })
 }
 
+/// WordPress's pluggable functions the PHP SDK lets a plugin replace (same list as
+/// `__WPRS_PLUGGABLE` in sdk/php/wp-plugin.php).
+pub const PHP_PLUGGABLES: &[&str] = &[
+    "wp_mail",
+    "wp_set_auth_cookie",
+    "wp_logout",
+    "wp_clear_auth_cookie",
+    "wp_create_nonce",
+    "wp_verify_nonce",
+    "check_admin_referer",
+    "check_ajax_referer",
+    "wp_redirect",
+    "wp_safe_redirect",
+    "wp_validate_redirect",
+    "wp_generate_password",
+    "wp_rand",
+    "get_userdata",
+    "get_user_by",
+    "wp_get_current_user",
+    "is_user_logged_in",
+];
+
+/// The pluggables a PHP plugin's files declare as functions (`function wp_mail(`; not class
+/// methods, comments or strings), comma-separated: the SDK defines those only after the plugin's
+/// code has run. Read once when its process starts (not on every request of a kept-running
+/// server), files in name order; at most 5000 files and 64 MB.
+pub fn php_own_pluggables(dir: &Path) -> String {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(&format!(r"(?i)\bfunction\s+&?\s*({})\s*\(", PHP_PLUGGABLES.join("|"))).unwrap());
+    let (mut found, mut files, mut budget) = (std::collections::BTreeSet::new(), 0usize, 64u64 << 20);
+    let mut stack = vec![dir.to_path_buf()];
+    'walk: while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+        for e in entries {
+            let Ok(ft) = e.file_type() else { continue };
+            let name = e.file_name().to_string_lossy().to_string();
+            if ft.is_dir() {
+                if !["node_modules", ".git"].contains(&name.as_str()) {
+                    stack.push(e.path());
+                }
+            } else if ft.is_file() && name.to_ascii_lowercase().ends_with(".php") {
+                files += 1;
+                let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                if files > 5000 || size > budget {
+                    break 'walk;
+                }
+                budget -= size;
+                if let Ok(code) = std::fs::read(e.path()) {
+                    let code = php_top_level_code(&String::from_utf8_lossy(&code));
+                    for c in RE.captures_iter(&code) {
+                        found.insert(c[1].to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+    }
+    found.into_iter().collect::<Vec<_>>().join(",")
+}
+
+/// PHP source without comments, string contents and class/trait/interface/enum bodies: what's
+/// left declares global functions (also inside `if` blocks).
+fn php_top_level_code(src: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let (mut i, mut depth, mut skip_from) = (0usize, 0usize, None::<usize>);
+    let mut pending_class = false;
+    let word = |at: usize, w: &str| {
+        b[at..].len() >= w.len()
+            && b[at..at + w.len()].eq_ignore_ascii_case(w.as_bytes())
+            && (at == 0 || !(b[at - 1].is_ascii_alphanumeric() || b[at - 1] == b'_' || b[at - 1] == b'$' || b[at - 1] == b'>' || b[at - 1] == b':'))
+            && b.get(at + w.len()).is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+    };
+    while i < b.len() {
+        let c = b[i];
+        if c == b'#' || (c == b'/' && b.get(i + 1) == Some(&b'/')) {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        if c == b'\'' || c == b'"' {
+            i += 1;
+            while i < b.len() && b[i] != c {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+            out.push_str("''");
+            continue;
+        }
+        if skip_from.is_none() && ["class", "trait", "interface", "enum"].iter().any(|w| word(i, w)) {
+            pending_class = true;
+        }
+        match c {
+            b';' if pending_class => pending_class = false, // `class_exists` aside: `use X;`-like, no body
+            b'{' => {
+                if pending_class && skip_from.is_none() {
+                    skip_from = Some(depth);
+                    pending_class = false;
+                }
+                depth += 1;
+            }
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if skip_from == Some(depth) {
+                    skip_from = None;
+                    i += 1;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        if skip_from.is_none() {
+            out.push(c as char);
+        }
+        i += 1;
+    }
+    out
+}
+
 fn env_for(cmd: &mut Command, info: &PluginInfo, sdk: &Path) {
     clean_env(cmd, &info.slug);
+    if info.manifest.command.is_none() && info.manifest.entry.as_deref().is_some_and(|e| e.ends_with(".php")) {
+        cmd.env("WP_RS_OWN_PLUGGABLES", php_own_pluggables(&info.dir));
+    }
     // Where uploads live, for storage plugins (S3, R2…) that copy them.
     if let Some(app) = crate::ai::app_ref() {
         cmd.env("RP_UPLOADS_DIR", app.cfg.uploads_dir()).env("RP_UPLOADS_URL", crate::media::local_uploads_url(&app));
@@ -781,6 +912,8 @@ impl HttpPlugin {
             ("WP_RS_MODE".to_string(), if piped { "pipe" } else { "http" }.to_string()),
             // PHP's built-in server answers several requests at once with workers.
             ("PHP_CLI_SERVER_WORKERS".to_string(), "4".to_string()),
+            // Read once here, not by the SDK on every request of the server.
+            ("WP_RS_OWN_PLUGGABLES".to_string(), if info.manifest.entry.as_deref().is_some_and(|e| e.ends_with(".php")) { php_own_pluggables(&info.dir) } else { String::new() }),
         ];
         let mut env = env;
         if let Some(app) = crate::ai::app_ref() {
@@ -1254,5 +1387,34 @@ mod tests {
         assert!(super::private_dir(&root.join("real/opcache")));
         assert_eq!(std::fs::metadata(root.join("real/opcache")).unwrap().permissions().mode() & 0o777, 0o700);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod pluggable_tests {
+    /// The core's list is the SDK's, and its scan finds a plugin's own pluggables once.
+    #[test]
+    fn own_pluggables_are_found_once() {
+        let sdk = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/bundled/sdk/php/wp-plugin.php")).unwrap();
+        let line = sdk.lines().find(|l| l.starts_with("const __WPRS_PLUGGABLE")).unwrap();
+        let names: Vec<&str> = line.split('\'').skip(1).step_by(2).collect();
+        assert_eq!(names, super::PHP_PLUGGABLES, "same list as the PHP SDK");
+        let dir = std::env::temp_dir().join(format!("rp-pluggables-{}", crate::util::random_token(6)));
+        std::fs::create_dir_all(dir.join("inc")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules")).unwrap();
+        std::fs::write(dir.join("main.php"), "<?php\nfunction wp_mail( $to ) {}\nfunction shop_mail() {}").unwrap();
+        std::fs::write(dir.join("inc/user.php"), "<?php if ( ! function_exists( 'get_userdata' ) ) { function  &GET_USERDATA ( $id ) {} }").unwrap();
+        std::fs::write(dir.join("node_modules/x.php"), "<?php function wp_logout() {}").unwrap();
+        // Not its own functions: methods, comments, strings.
+        std::fs::write(
+            dir.join("inc/cls.php"),
+            "<?php\nclass Auth { public function is_user_logged_in() { $f = function () {}; } static function wp_rand() {} }\n// function wp_redirect( $to ) {}\n/* function wp_create_nonce() */ $s = 'function wp_verify_nonce('; $c = new class { function get_user_by() {} };",
+        )
+        .unwrap();
+        // Deeper folders count (an entry in src/ requiring includes/).
+        std::fs::create_dir_all(dir.join("includes/test")).unwrap();
+        std::fs::write(dir.join("includes/test/m.php"), "<?php function wp_logout() {}").unwrap();
+        assert_eq!(super::php_own_pluggables(&dir), "get_userdata,wp_logout,wp_mail");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

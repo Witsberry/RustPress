@@ -361,9 +361,10 @@ wp.run();"#,
     if have(&crate::plugins::process::php()) {
         write(
             &plugins.join("zz-php"),
-            &[(
-                "zz-php.php",
-                r#"<?php
+            &[
+                (
+                    "zz-php.php",
+                    r#"<?php
 /**
  * Plugin Name: ZZ PHP
  * Permissions: content:read
@@ -382,10 +383,13 @@ function wp_generate_password( $length = 12 ) { return 'zz-own'; }
 if ( ! function_exists( 'get_userdata' ) ) {
 	function get_userdata( $id ) { return 'zz-user'; }
 }
+require_once __DIR__ . '/zz-auth.php'; // a class method with a pluggable's name isn't its own
 $zz_early = is_user_logged_in() ? 'in' : 'out'; // the others work while the main file loads
 add_filter( 'zz_pluggable', function () use ( $zz_early ) { return wp_generate_password() . ',' . wp_rand( 5, 5 ) . ',' . get_userdata( 1 ) . ',' . $zz_early; } );
 "#,
-            )],
+                ),
+                ("zz-auth.php", "<?php class ZZ_Auth { public function is_user_logged_in() { return true; } }"),
+            ],
         );
         app.plugins.activate(&app, "zz-php").unwrap();
         check(&app, "zz-php");
