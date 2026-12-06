@@ -628,6 +628,8 @@ impl PluginManager {
 
     /// Start a plugin, ask what it wants and register it. Used on boot and on activation.
     fn load(&self, app: &App, info: PluginInfo) -> Result<(), String> {
+        // Its files may have changed since it last ran (an update, an edit).
+        process::forget_pluggables(&info.dir);
         // Under plain CGI (a new process per request) a plugin's registrations are kept on disk
         // and reused until its files change, instead of asking the plugin on every request.
         let stamp = crate::cgi::is_plain().then(|| describe_stamp(&info));

@@ -1221,7 +1221,7 @@ function __wprs_pluggable_wp_logout() {
 	}
 }
 function __wprs_pluggable_wp_clear_auth_cookie() {
-	wp_logout();
+	__wprs_pluggable_wp_logout();
 }
 
 function rp_db_transaction( $ops ) {
@@ -1858,7 +1858,7 @@ function __wprs_pluggable_get_userdata( $user_id ) {
 }
 function __wprs_pluggable_get_user_by( $field, $value ) {
 	if ( 'id' === $field || 'ID' === $field ) {
-		return get_userdata( (int) $value );
+		return __wprs_pluggable_get_userdata( (int) $value );
 	}
 	$search = array( 'search' => (string) $value, 'number' => 20 );
 	foreach ( get_users( $search ) as $u ) {

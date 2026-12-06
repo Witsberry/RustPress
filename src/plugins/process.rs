@@ -148,11 +148,32 @@ pub const PHP_PLUGGABLES: &[&str] = &[
 
 /// The pluggables a PHP plugin's files declare as functions (`function wp_mail(`; not class
 /// methods, comments or strings), comma-separated: the SDK defines those only after the plugin's
-/// code has run. Read once when its process starts (not on every request of a kept-running
-/// server), files in name order; at most 5000 files and 64 MB.
+/// code has run. Read once per plugin folder (kept until the plugin loads again, `forget_pluggables`),
+/// files in name order; files over 2 MB are skipped, at most 5000 files and 16 MB in all.
 pub fn php_own_pluggables(dir: &Path) -> String {
-    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(&format!(r"(?i)\bfunction\s+&?\s*({})\s*\(", PHP_PLUGGABLES.join("|"))).unwrap());
-    let (mut found, mut files, mut budget) = (std::collections::BTreeSet::new(), 0usize, 64u64 << 20);
+    if let Some(found) = PLUGGABLES_FOUND.lock().get(dir) {
+        return found.clone();
+    }
+    let found = scan_pluggables(dir);
+    PLUGGABLES_FOUND.lock().insert(dir.to_path_buf(), found.clone());
+    found
+}
+
+static PLUGGABLES_FOUND: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<PathBuf, String>>> = std::sync::LazyLock::new(Default::default);
+
+/// The plugin's files may have changed (an update, an edit): read them again next time.
+pub fn forget_pluggables(dir: &Path) {
+    PLUGGABLES_FOUND.lock().remove(dir);
+}
+
+/// The pluggables one PHP file declares as functions.
+fn scan_pluggables_in(code: &[u8]) -> Vec<String> {
+    static RE: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| regex::bytes::Regex::new(&format!(r"(?i)\bfunction\s+&?\s*({})\s*\(", PHP_PLUGGABLES.join("|"))).unwrap());
+    RE.captures_iter(&php_top_level_code(code)).map(|c| String::from_utf8_lossy(&c[1]).to_ascii_lowercase()).collect()
+}
+
+fn scan_pluggables(dir: &Path) -> String {
+    let (mut found, mut files, mut budget) = (std::collections::BTreeSet::new(), 0usize, 16u64 << 20);
     let mut stack = vec![dir.to_path_buf()];
     'walk: while let Some(d) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
@@ -167,16 +188,16 @@ pub fn php_own_pluggables(dir: &Path) -> String {
                 }
             } else if ft.is_file() && name.to_ascii_lowercase().ends_with(".php") {
                 files += 1;
-                let size = e.metadata().map(|m| m.len()).unwrap_or(0);
-                if files > 5000 || size > budget {
+                let size = e.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+                if files > 5000 || budget < 2 << 20 {
                     break 'walk;
                 }
-                budget -= size;
+                if size > 2 << 20 {
+                    continue; // not hand-written code (generated data, a bundle)
+                }
                 if let Ok(code) = std::fs::read(e.path()) {
-                    let code = php_top_level_code(&String::from_utf8_lossy(&code));
-                    for c in RE.captures_iter(&code) {
-                        found.insert(c[1].to_ascii_lowercase());
-                    }
+                    budget = budget.saturating_sub(code.len() as u64);
+                    found.extend(scan_pluggables_in(&code[..code.len().min(2 << 20)]));
                 }
             }
         }
@@ -184,49 +205,127 @@ pub fn php_own_pluggables(dir: &Path) -> String {
     found.into_iter().collect::<Vec<_>>().join(",")
 }
 
-/// PHP source without comments, string contents and class/trait/interface/enum bodies: what's
-/// left declares global functions (also inside `if` blocks).
-fn php_top_level_code(src: &str) -> String {
-    let b = src.as_bytes();
-    let mut out = String::with_capacity(src.len());
-    let (mut i, mut depth, mut skip_from) = (0usize, 0usize, None::<usize>);
-    let mut pending_class = false;
-    let word = |at: usize, w: &str| {
-        b[at..].len() >= w.len()
-            && b[at..at + w.len()].eq_ignore_ascii_case(w.as_bytes())
-            && (at == 0 || !(b[at - 1].is_ascii_alphanumeric() || b[at - 1] == b'_' || b[at - 1] == b'$' || b[at - 1] == b'>' || b[at - 1] == b':'))
-            && b.get(at + w.len()).is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
-    };
+/// PHP source without HTML outside `<?php … ?>`, comments, attributes, string, heredoc and
+/// nowdoc contents, and class/trait/interface/enum bodies: what's left declares global functions
+/// (also inside `if` blocks). A heuristic for `php_own_pluggables`, not a parser.
+fn php_top_level_code(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len());
+    let (mut i, mut depth, mut skip_from, mut pending_class, mut php) = (0usize, 0usize, None::<usize>, false, false);
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
+    let at = |i: usize, w: &[u8]| b.len() >= i + w.len() && b[i..i + w.len()].eq_ignore_ascii_case(w);
+    let word = |i: usize, w: &[u8]| at(i, w) && (i == 0 || !(ident(b[i - 1]) || matches!(b[i - 1], b'$' | b'>' | b':'))) && b.get(i + w.len()).is_none_or(|c| !ident(*c) && *c != b':');
     while i < b.len() {
+        if !php {
+            // HTML until an opening tag.
+            if at(i, b"<?php") || at(i, b"<?=") || at(i, b"<?") {
+                php = true;
+                i += if at(i, b"<?php") {
+                    5
+                } else if at(i, b"<?=") {
+                    3
+                } else {
+                    2
+                };
+            } else {
+                i += 1;
+            }
+            continue;
+        }
         let c = b[i];
-        if c == b'#' || (c == b'/' && b.get(i + 1) == Some(&b'/')) {
-            while i < b.len() && b[i] != b'\n' {
+        if at(i, b"?>") {
+            php = false;
+            i += 2;
+            out.push(b';');
+            continue;
+        }
+        if at(i, b"#[") {
+            // An attribute: up to its closing bracket.
+            let mut n = 0usize;
+            while i < b.len() {
+                match b[i] {
+                    b'[' => n += 1,
+                    b']' => {
+                        n -= 1;
+                        if n == 0 {
+                            i += 1;
+                            break;
+                        }
+                    }
+                    q @ (b'\'' | b'"') => {
+                        i += 1;
+                        while i < b.len() && b[i] != q {
+                            i += if b[i] == b'\\' { 2 } else { 1 };
+                        }
+                    }
+                    _ => {}
+                }
                 i += 1;
             }
             continue;
         }
-        if c == b'/' && b.get(i + 1) == Some(&b'*') {
+        if c == b'#' || at(i, b"//") {
+            // A line comment ends at the line's end or a closing tag.
+            while i < b.len() && b[i] != b'\n' && !at(i, b"?>") {
+                i += 1;
+            }
+            continue;
+        }
+        if at(i, b"/*") {
             i += 2;
-            while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+            while i < b.len() && !at(i, b"*/") {
                 i += 1;
             }
             i += 2;
             continue;
         }
-        if c == b'\'' || c == b'"' {
+        if at(i, b"<<<") {
+            // Heredoc / nowdoc: up to the line starting (after indentation) with its label.
+            let mut j = i + 3;
+            while j < b.len() && matches!(b[j], b' ' | b'\t' | b'"' | b'\'') {
+                j += 1;
+            }
+            let start = j;
+            while j < b.len() && ident(b[j]) {
+                j += 1;
+            }
+            let label = &b[start..j];
+            if !label.is_empty() {
+                i = j;
+                loop {
+                    while i < b.len() && b[i] != b'\n' {
+                        i += 1;
+                    }
+                    if i >= b.len() {
+                        break;
+                    }
+                    i += 1;
+                    let mut k = i;
+                    while k < b.len() && matches!(b[k], b' ' | b'\t') {
+                        k += 1;
+                    }
+                    if at(k, label) && b.get(k + label.len()).is_none_or(|c| !ident(*c)) {
+                        i = k + label.len();
+                        break;
+                    }
+                }
+                out.extend_from_slice(b"''");
+                continue;
+            }
+        }
+        if matches!(c, b'\'' | b'"' | b'`') {
             i += 1;
             while i < b.len() && b[i] != c {
                 i += if b[i] == b'\\' { 2 } else { 1 };
             }
             i += 1;
-            out.push_str("''");
+            out.extend_from_slice(b"''");
             continue;
         }
-        if skip_from.is_none() && ["class", "trait", "interface", "enum"].iter().any(|w| word(i, w)) {
+        if skip_from.is_none() && [&b"class"[..], b"trait", b"interface", b"enum"].iter().any(|w| word(i, w)) {
             pending_class = true;
         }
         match c {
-            b';' if pending_class => pending_class = false, // `class_exists` aside: `use X;`-like, no body
+            b';' if pending_class => pending_class = false,
             b'{' => {
                 if pending_class && skip_from.is_none() {
                     skip_from = Some(depth);
@@ -245,7 +344,7 @@ fn php_top_level_code(src: &str) -> String {
             _ => {}
         }
         if skip_from.is_none() {
-            out.push(c as char);
+            out.push(c);
         }
         i += 1;
     }
@@ -1414,7 +1513,28 @@ mod pluggable_tests {
         // Deeper folders count (an entry in src/ requiring includes/).
         std::fs::create_dir_all(dir.join("includes/test")).unwrap();
         std::fs::write(dir.join("includes/test/m.php"), "<?php function wp_logout() {}").unwrap();
+        // A huge file of junk is skipped, not read (the server's own memory).
+        std::fs::write(dir.join("blob.php"), vec![0xFFu8; 3 << 20]).unwrap();
         assert_eq!(super::php_own_pluggables(&dir), "get_userdata,wp_logout,wp_mail");
+        // Declarations after HTML with apostrophes, heredocs, backticks or attributes still count;
+        // `class` in HTML or a heredoc isn't a class.
+        for src in [
+            "<?php ?>\n<p>Don't have an account?</p>\n<?php\nfunction wp_mail($t){}",
+            "<?php\n$t = <<<EOT\nIt's {\nEOT;\nfunction wp_mail($t){}",
+            "<?php\n$t = <<<'EOT'\n  It's\n  EOT;\nfunction wp_mail($t){}",
+            "<?php\n$x = `echo it's`;\nfunction wp_mail($t){}",
+            "<?php\n#[\\JetBrains\\PhpStorm\\Pure] function wp_mail($t){}",
+            "<div class=\"wrap\"></div>\n<?php if (!function_exists('wp_mail')) { function wp_mail($t){} }",
+            "<?php class A { function m() { $h = <<<X\n{ class\nX;\n } }\nfunction wp_mail($t){}",
+            "<?php // a comment ?><?php function wp_mail($t){}",
+        ] {
+            assert_eq!(super::scan_pluggables_in(src.as_bytes()), vec!["wp_mail".to_string()], "{src}");
+        }
+        // Read once: a change shows after the plugin loads again.
+        std::fs::write(dir.join("late.php"), "<?php function wp_rand() {}").unwrap();
+        assert_eq!(super::php_own_pluggables(&dir), "get_userdata,wp_logout,wp_mail");
+        super::forget_pluggables(&dir);
+        assert_eq!(super::php_own_pluggables(&dir), "get_userdata,wp_logout,wp_mail,wp_rand");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
