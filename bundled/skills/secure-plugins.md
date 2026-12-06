@@ -25,6 +25,7 @@ Writing rules. Auditing finished code for exploitable weaknesses: security-audit
 - Opt out only for another site posting through the visitor's browser (payment return): `rp_register_page( $path, $cb, array( 'POST' ), array( 'csrf' => false ) )`, `registerPage(path, cb, ['POST'], {csrf: false})`, `'csrf' => false` on a REST route, `rp_csrf_except_ajax( $action )`; then verify the gateway's signature. Server-to-server webhooks need no exception.
 - Webhooks: HMAC of the raw body (`rp.hmac`, `hash_hmac`), compare with `rp.safeEqual` / `hash_equals`, never `==`; reject stale timestamps; idempotent.
 - `loginUser` / `wp_set_auth_cookie`: only the account this checkout created; never an id from input.
+- `logoutUser` / `wp_logout` in an own route: your nonce check first (else any site signs customers out); redirect same-site only.
 - Sign-in for apps used by people: core app sign-in (api-builder); servers: application passwords; site browsers: login cookie + REST nonce. Never a password or token in a URL.
 - Capability (`manage_options` for settings) checked inside the handler, not only the menu.
 
