@@ -65,11 +65,20 @@ pub fn die(app: &App, title: &str, message: &str, status: u16) -> Resp {
 /// The log-out link carries a nonce, so another site can't sign people out.
 pub fn logout_url(app: &App) -> String {
     let uid = crate::app::current_user_id();
-    if uid > 0 {
-        let n = app.create_nonce("log-out", uid, &crate::app::session_token());
-        return app.site_url(&format!("/rp-login?action=logout&_wpnonce={n}"));
+    logout_url_for(app, (uid > 0).then(|| (uid, crate::app::session_token())), "")
+}
+
+/// wp_logout_url( $redirect ): the log-out link for this session, then on to `redirect` (this
+/// site only; empty: the sign-in page).
+pub fn logout_url_for(app: &App, session: Option<(i64, String)>, redirect: &str) -> String {
+    let mut url = app.site_url("/rp-login?action=logout");
+    if !redirect.is_empty() {
+        url.push_str(&format!("&redirect_to={}", crate::util::url_encode(redirect)));
     }
-    app.site_url("/rp-login?action=logout")
+    if let Some((uid, token)) = session {
+        url.push_str(&format!("&_wpnonce={}", app.create_nonce("log-out", uid, &token)));
+    }
+    url
 }
 
 fn nav(app: &App, current: &str) -> String {
@@ -237,12 +246,20 @@ fn login(app: &App, req: &Req) -> Resp {
 }
 
 fn logout(app: &App, req: &Req) -> Resp {
-    let mut r = Resp::redirect(&app.site_url("/rp-login?loggedout=true"));
-    if let Some((uid, token)) = app.validate_cookie(req) {
+    // Afterwards: `redirect_to` when it stays on this site (a shop's My account page), else the
+    // sign-in page; the logout_redirect filter has the last word, as in WordPress.
+    let asked = req.param("redirect_to");
+    let fallback = app.site_url("/rp-login?loggedout=true");
+    let to = if asked.is_empty() || safe_redirect(app, &asked) != asked { fallback.clone() } else { asked.clone() };
+    let session = app.validate_cookie(req);
+    let uid = session.as_ref().map(|s| s.0).unwrap_or(0);
+    let filtered = hooks::filter_str(app, "logout_redirect", &to, &[json!(asked), json!(uid)]);
+    let to = if safe_redirect(app, &filtered) == filtered { filtered } else { fallback };
+    let mut r = Resp::redirect(&to);
+    if let Some((uid, token)) = session {
         // Without a valid nonce (a link from another site), ask first, as WordPress does.
         if !app.verify_nonce(&req.param("_wpnonce"), "log-out", uid, &token) {
-            let n = app.create_nonce("log-out", uid, &token);
-            let url = app.site_url(&format!("/rp-login?action=logout&_wpnonce={n}"));
+            let url = logout_url_for(app, Some((uid, token)), &asked);
             return page(
                 app,
                 "Log Out",
@@ -486,6 +503,44 @@ mod tests {
             r.headers.insert((*k).into(), (*v).into());
         }
         r
+    }
+
+    /// A signed log-out link (plugins: logoutUrl / wp_logout_url) signs out without asking and
+    /// goes on to `redirect_to` on this site; other sites' addresses fall back to the sign-in page.
+    #[test]
+    fn logout_goes_back_to_the_site() {
+        let app = crate::testsite::site("logout-redirect");
+        let uid = app.insert_user("buyer", "buyer@example.com", &crate::util::random_token(16), "subscriber", "Buyer").unwrap();
+        let get = |url: &str, cookie: &str| {
+            let path = url.split_once("/rp-login").map(|(_, q)| format!("/rp-login{q}")).unwrap();
+            let mut h = std::collections::HashMap::new();
+            h.insert("cookie".to_string(), cookie.to_string());
+            handle(&app, &Req::new("GET", &path, h, Vec::new(), "198.51.100.7"))
+        };
+        let location = |r: &Resp| r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.clone()).unwrap_or_default();
+        let session = || {
+            let c = app.create_session(uid, false, "198.51.100.7", "");
+            let pair = c.split(';').next().unwrap().to_string();
+            let token = app.validate_cookie(&Req::new("GET", "/", [("cookie".to_string(), pair.clone())].into(), Vec::new(), "")).unwrap().1;
+            (pair, token)
+        };
+        // Signed: no question, out, and back to the shop.
+        let (cookie, token) = session();
+        let url = logout_url_for(&app, Some((uid, token.clone())), "/my-account/");
+        let r = get(&url, &cookie);
+        assert_eq!((r.status, location(&r)), (302, "/my-account/".to_string()));
+        assert!(app.validate_cookie(&Req::new("GET", "/", [("cookie".to_string(), cookie.clone())].into(), Vec::new(), "")).is_none(), "signed out");
+        // Unsigned: asked first, and the question's link keeps where to go.
+        let (cookie, _) = session();
+        let r = get(&app.site_url("/rp-login?action=logout&redirect_to=%2Fmy-account%2F"), &cookie);
+        let body = String::from_utf8_lossy(&r.body);
+        assert!(body.contains("Do you really want to log out?") && body.contains("redirect_to=%2Fmy%2Daccount%2F"), "{body}");
+        // Another site: the sign-in page instead.
+        let (cookie, token) = session();
+        let r = get(&logout_url_for(&app, Some((uid, token)), "https://evil.example/"), &cookie);
+        assert!(location(&r).ends_with("/rp-login?loggedout=true"), "{}", location(&r));
+        // A visitor who isn't signed in just goes on.
+        assert_eq!(location(&get(&app.site_url("/rp-login?action=logout&redirect_to=%2Fshop%2F"), "")), "/shop/");
     }
 
     #[test]

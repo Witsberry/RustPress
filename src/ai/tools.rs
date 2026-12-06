@@ -1754,6 +1754,7 @@ Other files (css, js, images, fonts) are served from the theme folder via {{ the
 - {{ x }} escapes once and leaves existing entities (&amp; &#39;) as they are; never add |e or escape again. Plain characters (’ ' & —) in templates and theme-options.json.
 - Filters: |date("F j, Y") on MySQL dates, |excerpt(30), |urlencode, |tojson and the standard Jinja filters.
 - Blocks: {{ block("ns/name", attr=…) }} renders a dynamic block (plugin, core/archives, categories, latest-posts, navigation, search) as in content; {% call block("ns/box") %}inner{% endcall %} passes inner HTML; wrong attributes are template errors; optional plugin's block inside {% if block_exists("ns/name") %}.
+- Sign-out link: {{ logout_url("/my-account/") }} (signed; back to that page after).
 
 ## Languages and right-to-left
 - Theme strings: {{ __("Read more") }}, {{ __("%s items", count) }}, {{ __("Add to cart", domain="my-shop") }}; looked up in the theme's, then parent's, then core packs: languages/<slug>-<locale>.json. Never hard-code visible text without __().
@@ -1829,6 +1830,7 @@ Python (`import wp_plugin as wp`) has the same functions in snake_case (`wp.add_
 | private files (invoices, paid downloads, exports), file or image responses | `await rp.files.put('invoices/42.pdf', b64, {base64: true})`, `rp.files.get/delete/exists/list`; from a page or route after your checks: `return {file: 'invoices/42.pdf', download_name: 'Invoice 42.pdf'}` (`inline: true` to show it); bytes you made: `{body_base64, headers: {'Content-Type': 'image/png'}}` | `rp_file_put( 'invoices/42.pdf', $pdf )`, `rp_file_get/delete/exists/list`; return `array( 'file' => …, 'download_name' => … )` or `array( 'body_base64' => base64_encode( $png ), 'headers' => … )` |
 | public files the plugin makes (a builder's per-page CSS, self-hosted fonts, generated images) | `const url = await rp.files.putPublic('css/post-7.css', css)` (css, fonts, images only; hashed address, cached a year), `rp.files.publicUrl`, `rp.files.deletePublic` | `rp_public_file_put( 'css/post-7.css', $css )` |
 | roles and capabilities (shop manager, members) | `addRole('librarian', 'Librarian', ['read', 'edit_books'])`, `addCap(role, cap)`, `removeCap`, `removeRole` (own roles), `setUserRole(id, role)`, `await currentUserCan('edit_books', postId)`; needs the `users` permission (site-wide caps also `site`) | `add_role`, `get_role( 'administrator' )->add_cap( … )`, `remove_role`, `rp_set_user_role`, `current_user_can`, `user_can` |
+| sign-out link on a customer page (no core confirmation screen) | `await rp.logoutUrl('/my-account/')`; in your POST handler after your nonce check: `await rp.logoutUser()` (`users`) | `wp_logout_url( home_url( '/my-account/' ) )`, `wp_logout()` |
 | sign in the customer account just made at checkout | `await rp.loginUser(userId, {remember: true})` (`users` permission; never staff accounts; once per request) | `wp_set_auth_cookie( $user_id, true )` |
 
 ### Outside services, jobs, notices

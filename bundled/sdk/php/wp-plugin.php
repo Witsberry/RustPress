@@ -1205,6 +1205,19 @@ function wp_set_auth_cookie( $user_id, $remember = false, $secure = '', $token =
 	return ! empty( $r['ok'] );
 }
 
+/** A sign-out link for this visitor, then on to $redirect on this site (no confirmation screen). */
+function wp_logout_url( $redirect = '' ) {
+	$r = __wprs_host( array( 'op' => 'logout_url', 'request' => __wprs_ctx( 'request.id', '' ), 'redirect_to' => (string) $redirect ) );
+	return (string) ( $r['url'] ?? '' );
+}
+/** Sign the visitor out (needs "users"): in your own form handler, after your nonce check. */
+function wp_logout() {
+	__wprs_host( array( 'op' => 'logout_user', 'request' => __wprs_ctx( 'request.id', '' ) ) );
+}
+function wp_clear_auth_cookie() {
+	wp_logout();
+}
+
 function rp_db_transaction( $ops ) {
 	return __wprs_host( array( 'op' => 'db_transaction', 'ops' => array_values( $ops ) ) );
 }

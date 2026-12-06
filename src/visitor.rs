@@ -335,6 +335,27 @@ pub fn login_op(app: &crate::app::App, slug: &str, perms: &Option<Vec<String>>, 
     json!({"ok": true})
 }
 
+/// `{"op": "logout_user", "request"}`: wp_logout() in a plugin's own form handler (after its
+/// nonce check): ends the visitor's session and clears the sign-in cookie, with the "users"
+/// permission. Only the session of the request being answered.
+pub fn logout_op(app: &crate::app::App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Value {
+    if !crate::plugins::permissions::has(perms, "users") {
+        return json!({"error": crate::plugins::permissions::denied(slug, "users", "sign a visitor out")});
+    }
+    let id = op["request"].as_str().map(String::from).filter(|s| !s.is_empty()).or_else(|| CURRENT.with(|c| c.borrow().as_ref().map(|i| i.id.clone())));
+    let Some(id) = id.filter(|i| live(i)) else {
+        return json!({"error": "There's no visitor request to sign out (scheduled tasks and the command line have none)."});
+    };
+    let Some((uid, token)) = SESSIONS.lock().remove(&id).filter(|s| s.0 > 0) else {
+        return json!({"ok": true}); // nobody signed in
+    };
+    let cookie = app.destroy_session(uid, &token);
+    PENDING.lock().entry(id).or_default().push(cookie);
+    crate::hooks::do_action(app, "wp_logout", &[json!(uid)]);
+    app.log(&format!("plugin {slug} signed out user {uid}"));
+    json!({"ok": true})
+}
+
 pub fn set_cookie_op(slug: &str, op: &Value) -> Value {
     let name = op["name"].as_str().unwrap_or("");
     if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') || name.contains("__") || name.starts_with('_') {
@@ -380,6 +401,28 @@ pub fn set_cookie_op(slug: &str, op: &Value) -> Value {
 #[cfg(test)]
 mod login_tests {
     use serde_json::json;
+
+    /// A plugin signs out the visitor of the request it answers (with "users"): the session ends
+    /// and the sign-in cookie is cleared; nobody signed in is fine.
+    #[test]
+    fn plugins_sign_out_the_visitor() {
+        let app = crate::testsite::site("visitor-logout");
+        let uid = app.insert_user("buyer2", "buyer2@example.com", &crate::util::random_token(16), "subscriber", "Buyer").unwrap();
+        let cookie = app.create_session(uid, false, "198.51.100.7", "");
+        let pair = cookie.split(';').next().unwrap().to_string();
+        let req = crate::http::Req::new("POST", "/my-account/", [("cookie".to_string(), pair.clone())].into(), Vec::new(), "198.51.100.7");
+        let token = app.validate_cookie(&req).unwrap().1;
+        let users = Some(vec!["users".to_string()]);
+        let op = json!({"op": "logout_user"});
+        let _g = super::begin(&req);
+        super::remember_session(uid, &token);
+        assert!(super::logout_op(&app, "shop", &Some(vec![]), &op)["error"].as_str().unwrap().contains("users"));
+        assert_eq!(super::logout_op(&app, "shop", &users, &op)["ok"], true);
+        assert!(app.validate_cookie(&req).is_none(), "the session is over");
+        assert_eq!(super::logout_op(&app, "shop", &users, &op)["ok"], true, "already out");
+        let cleared = super::end();
+        assert!(cleared.iter().any(|c| c.starts_with(&format!("{}=", app.logged_in_cookie_name()))), "{cleared:?}");
+    }
 
     /// A plugin signs in a customer it made (a fresh session the core accepts); never staff, never
     /// twice in one request, never outside a visitor's request, never without "users".

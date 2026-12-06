@@ -448,6 +448,16 @@ pub fn query_posts(args: Value, meta_keys: &[&str]) -> Value {
     host(json!({"op": "query_posts", "args": args, "meta_keys": meta_keys}))
 }
 
+/// A sign-out link for this visitor, then on to `redirect_to` on this site (wp_logout_url).
+pub fn logout_url(req: &Request, redirect_to: &str) -> String {
+    host(json!({"op": "logout_url", "request": req.request_id(), "redirect_to": redirect_to}))["url"].as_str().unwrap_or("").to_string()
+}
+
+/// Sign the visitor out ("users" permission), in your own form handler after your nonce check.
+pub fn logout_user(req: &Request) -> bool {
+    host(json!({"op": "logout_user", "request": req.request_id()}))["ok"] == true
+}
+
 /// A nonce for this plugin's form or AJAX call (namespaced to the plugin).
 pub fn create_nonce(req: &Request, action: &str) -> String {
     host(json!({"op": "nonce_create", "request": req.request_id(), "action": action}))["nonce"].as_str().unwrap_or("").to_string()

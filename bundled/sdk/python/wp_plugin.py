@@ -425,6 +425,22 @@ def login_user(user_id, remember=False):
     return bool(r and r.get("ok"))
 
 
+def logout_url(redirect_to=""):
+    """A sign-out link for this visitor, then on to redirect_to on this site (wp_logout_url)."""
+    r = host({"op": "logout_url", "request": request().get("id"), "redirect_to": redirect_to or ""}) or {}
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return r.get("url", "")
+
+
+def logout_user():
+    """Sign the visitor out, in your own form handler after your nonce check (needs "users")."""
+    r = host({"op": "logout_user", "request": request().get("id")}) or {}
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return True
+
+
 def send_mail(to, subject, message, reply_to=None, html=None, attachments=()):
     """Send email via the site (needs the "mail" permission); queued with retries. html adds an HTML
     part; attachments are paths in the plugin's private files."""

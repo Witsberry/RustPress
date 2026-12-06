@@ -726,6 +726,15 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
             None => false,
         }
     });
+    // {{ logout_url("/my-account/") }}: sign out this visitor, then back to that page.
+    env.add_function("logout_url", |redirect: Option<String>| {
+        crate::ai::app_ref()
+            .map(|app| {
+                let uid = crate::app::current_user_id();
+                crate::login::logout_url_for(&app, (uid > 0).then(|| (uid, crate::app::session_token())), &redirect.unwrap_or_default())
+            })
+            .unwrap_or_default()
+    });
     env.add_function("is_rtl", || crate::ai::app_ref().is_some_and(|app| crate::i18n::is_rtl(&crate::i18n::current(&app))));
     env.add_filter("date", |v: String, fmt: String| crate::util::parse_mysql(&v).map(|d| crate::util::php_date(&fmt, &d)).unwrap_or(v));
     env.add_filter("excerpt", |v: String, n: Option<usize>| crate::util::trim_words(&v, n.unwrap_or(55), "…"));

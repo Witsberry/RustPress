@@ -2154,6 +2154,11 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             };
             json!({"posts": list, "found_posts": total, "max_num_pages": (total + per - 1) / per})
         }
+        // wp_logout_url(): a sign-out link for the visitor of this request (with the core's
+        // log-out nonce, so there's no "Do you really want to log out?"), then on to `redirect_to`
+        // on this site.
+        "logout_url" => json!({"url": crate::login::logout_url_for(app, crate::visitor::session_of(op["request"].as_str()).filter(|s| s.0 > 0), op["redirect_to"].as_str().unwrap_or(""))}),
+        "logout_user" => crate::visitor::logout_op(app, slug, &perms, op),
         "nonce_create" | "nonce_verify" => {
             let action = op["action"].as_str().unwrap_or("-1");
             if action.len() > 200 {

@@ -456,6 +456,11 @@ module.exports = function createPlugin() {
     // and the core asks the plugin again what it registers (at most every 10 seconds).
     refreshRegistrations: () => host({ op: 'refresh_registrations' }),
     // Sign the visitor in as a customer the plugin just made (needs "users"; never staff accounts).
+    // A sign-out link for this visitor, then back to redirectTo on this site (no "Do you really
+    // want to log out?"): rp.logoutUrl('/my-account/'). In your own POST handler, after
+    // your nonce check: await rp.logoutUser() ("users" permission).
+    logoutUrl: async (redirectTo = '') => { const r = await host({ op: 'logout_url', request: ((ctx && ctx.request) || {}).id, redirect_to: String(redirectTo || '') }); if (r && r.error) throw new Error(r.error); return r.url; },
+    logoutUser: async () => { const r = await host({ op: 'logout_user', request: ((ctx && ctx.request) || {}).id }); if (r && r.error) throw new Error(r.error); return true; },
     loginUser: async (userId, o = {}) => { const r = await host({ op: 'login_user', request: ((ctx && ctx.request) || {}).id, user_id: userId, remember: !!o.remember }); if (r && r.error) throw new Error(r.error); return true; },
     setCookie: (name, value, o = {}) => host({ op: 'set_cookie', request: ((ctx && ctx.request) || {}).id, name, value: String(value), max_age: o.maxAge || 0, path: o.path || '/', http_only: o.httpOnly !== false, same_site: o.sameSite || 'Lax' }),
     // Nonces for your own forms and AJAX (namespaced to this plugin): put createNonce('save-cart')

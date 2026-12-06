@@ -676,6 +676,13 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   during a visitor's request (after checkout made their account). Only accounts that can't change the
   site (customers, members): never authors, editors or administrators. A fresh session, one per request;
   `wp_login` fires. SDKs: `rp.loginUser(id, {remember})`, `wp_set_auth_cookie( $id, $remember )`, `login_user(id)`.
+* Sign-out link (no permission needed): `{"op": "logout_url", "request", "redirect_to"}` → `{"url"}`: signed for
+  this visitor, so the core doesn't ask "Do you really want to log out?"; then on to `redirect_to` when it is on
+  this site (else the sign-in page; the `logout_redirect` filter can change it). SDKs: `rp.logoutUrl(to)`,
+  `wp_logout_url( $to )`, `logout_url(to)`; templates `{{ logout_url("/my-account/") }}`.
+* Sign out (the `users` permission): `{"op": "logout_user", "request"}` in your own form handler, after your
+  nonce check: ends this visitor's session and clears the cookie; `wp_logout` fires. SDKs: `rp.logoutUser()`,
+  `wp_logout()`, `logout_user()`.
 * HTML sanitizer (no permission needed): `{"op": "kses", "html", "mode": "post" | "form" | "title"}` →
   `{"value"}`: the core's cleaner, the one post content goes through (no scripts, event handlers,
   `javascript:` links, frames or SVG). Plugin output on the front end isn't cleaned by the core, so a
