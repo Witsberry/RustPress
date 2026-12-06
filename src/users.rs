@@ -420,7 +420,10 @@ impl App {
             ("delete_post" | "delete_page", Some(id)) => post_caps("delete", id),
             ("read_post" | "read_page", Some(id)) => match self.get_post(id) {
                 Some(p) if p.status == "private" && p.author != user_id => vec![if p.post_type == "page" { "read_private_pages" } else { "read_private_posts" }.into()],
-                Some(_) => vec!["read".into()],
+                Some(p) if ["publish", "private", "inherit"].contains(&p.status.as_str()) => vec!["read".into()],
+                // Drafts, pending and scheduled posts and plugins' statuses (a shop's orders): only
+                // for people who may edit it, as in WordPress, not every signed-in visitor.
+                Some(_) => self.map_meta_cap(user_id, "edit_post", Some(id)),
                 None => vec!["do_not_allow".into()],
             },
             ("publish_post", Some(id)) => match self.get_post(id) {
@@ -615,6 +618,24 @@ mod tests {
         }
         let admin = app.get_user_by("login", "admin").unwrap().id;
         assert!(app.user_can(admin, "delete_post", Some(id)));
+    }
+
+    #[test]
+    fn unpublished_posts_are_read_by_their_editors_only() {
+        let app = crate::testsite::site("caps-read-draft");
+        let a = crate::testsite::user(&app, "sa", "subscriber");
+        let b = crate::testsite::user(&app, "sb", "subscriber");
+        let editor = crate::testsite::user(&app, "ed", "editor");
+        crate::app::set_current_user(1);
+        let id = app.save_post(crate::posts::PostInput { title: Some("Order".into()), status: Some("draft".into()), ..Default::default() }).unwrap();
+        crate::app::set_current_user(0);
+        app.db.execute("UPDATE {posts} SET post_author=?1, post_status='wc-processing' WHERE ID=?2", &crate::params![a, id]).unwrap();
+        crate::reqcache::invalidate();
+        assert!(!app.user_can(b, "read_post", Some(id)), "another customer's order");
+        assert!(app.user_can(editor, "read_post", Some(id)));
+        app.db.execute("UPDATE {posts} SET post_status='publish' WHERE ID=?1", &crate::params![id]).unwrap();
+        crate::reqcache::invalidate();
+        assert!(app.user_can(b, "read_post", Some(id)), "published: anyone");
     }
 
     #[test]

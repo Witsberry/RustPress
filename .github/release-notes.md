@@ -1,5 +1,9 @@
 ## What's new in 0.1.27
 
+### Security
+
+**A plugin's check that a visitor may read a post now refuses unpublished ones.** `current_user_can('read_post', $id)` was true for any signed-in account on a draft, a pending post or a plugin's own status such as a shop's orders, so a plugin that relied on it could show one customer another's order. As in WordPress, such posts are now readable only by people who may edit them. RustPress's own pages didn't rely on this check.
+
 ### Fixes
 
 **Content types follow WordPress's visibility settings.** A plugin's content type with `has_archive` set to an address (a shop's `"shop"`) gets its archive there; with `has_archive: false` it gets none, and the address is free for a page. `publicly_queryable: false` (a page builder's templates) means visitors can't open its posts by any address, and they're left out of the sitemap. `exclude_from_search` keeps a type out of the site's search. A type that doesn't say anything keeps its archive, as before.
