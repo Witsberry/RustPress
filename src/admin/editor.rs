@@ -25,7 +25,7 @@ pub fn list(s: &Screen) -> Resp {
     let app = s.app;
     let pt_name = post_type_of(s);
     let Some(pt) = app.post_type(&pt_name) else { return crate::login::die(app, "Invalid post type.", "<p>Invalid post type.</p>", 400) };
-    let cap = format!("edit_{}", app.cap_plural(&pt.name));
+    let cap = app.type_cap(&pt.name, "edit_posts");
     if !s.can(&cap) {
         return super::die_forbidden(app);
     }
@@ -556,12 +556,11 @@ fn save(s: &Screen, id: i64) -> Resp {
     }
     let pt_name = if id > 0 { app.get_post(id).map(|p| p.post_type).unwrap_or_default() } else { f.str("post_type") };
     let Some(pt) = app.post_type(&pt_name) else { return expired(app) };
-    if id > 0 && !s.can_for("edit_post", id) || id == 0 && !s.can(&format!("edit_{}", app.cap_plural(&pt.name))) {
+    if id > 0 && !s.can_for("edit_post", id) || id == 0 && !s.can(&app.type_cap(&pt.name, "create_posts")) {
         return super::die_forbidden(app);
     }
     let mut status = f.str("post_status");
-    let plural = app.cap_plural(&pt.name);
-    let can_publish = s.can(&format!("publish_{plural}"));
+    let can_publish = s.can(&app.type_cap(&pt.name, "publish_posts"));
     if (status == "publish" || status == "private" || status == "future") && !can_publish {
         status = "pending".into();
     }
@@ -583,10 +582,10 @@ fn save(s: &Screen, id: i64) -> Resp {
         date: Some(f.str("post_date")).filter(|d| !d.is_empty()),
         featured_media: if f.has("_thumbnail_id") { Some(f.i64("_thumbnail_id")) } else { None },
         // Sticky is an editor's call, as in WordPress.
-        sticky: if pt.name == "post" && s.can(&format!("edit_others_{plural}")) { Some(f.has("sticky")) } else { None },
+        sticky: if pt.name == "post" && s.can(&app.type_cap(&pt.name, "edit_others_posts")) { Some(f.has("sticky")) } else { None },
         ..Default::default()
     };
-    if f.has("post_author") && s.can(&format!("edit_others_{plural}")) {
+    if f.has("post_author") && s.can(&app.type_cap(&pt.name, "edit_others_posts")) {
         input.author = Some(f.i64("post_author"));
     }
     if pt.hierarchical {
@@ -681,7 +680,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
     let is_page = pt.name == "page";
     match &existing {
         Some(p) if !s.can_for("edit_post", p.id) => return super::die_forbidden(app),
-        None if !s.can(&format!("edit_{}", app.cap_plural(&pt.name))) => return super::die_forbidden(app),
+        None if !s.can(&app.type_cap(&pt.name, "create_posts")) => return super::die_forbidden(app),
         _ => {}
     }
     let p = existing.clone().unwrap_or(Post {

@@ -309,11 +309,15 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
     }
     for pt in app.registry.read().post_types.iter().filter(|p| p.show_ui && p.name != "attachment") {
         // Content types with their own capabilities (capability_type) show for roles that have them.
-        if !s.can(&format!("edit_{}", app.cap_plural(&pt.name))) {
+        if !s.can(&app.type_cap(&pt.name, "edit_posts")) {
             continue;
         }
         let q = if pt.name == "post" { String::new() } else { format!("?post_type={}", pt.name) };
-        let mut subs = vec![(format!("All {}", pt.label), s.url(&format!("edit.php{q}"))), ("Add New".to_string(), s.url(&format!("post-new.php{q}")))];
+        let mut subs = vec![(format!("All {}", pt.label), s.url(&format!("edit.php{q}")))];
+        // A type whose posts come from elsewhere (a shop's orders: create_posts "do_not_allow").
+        if s.can(&app.type_cap(&pt.name, "create_posts")) {
+            subs.push(("Add New".to_string(), s.url(&format!("post-new.php{q}"))));
+        }
         for tx in app.registry.read().taxonomies.iter().filter(|t| t.show_ui() && (t.object_types.contains(&pt.name) || pt.taxonomies.contains(&t.name))) {
             let extra = if pt.name == "post" { String::new() } else { format!("&post_type={}", pt.name) };
             subs.push((tx.label.clone(), s.url(&format!("edit-tags.php?taxonomy={}{extra}", tx.name))));

@@ -1311,6 +1311,11 @@ fn register(app: &App, slug: &str, d: Describe) {
         // An action asked as a filter (WordPress's printing list hooks) gets the value first, so
         // one more argument reaches it.
         e.0 = e.0.max(f.accepted_args.max(1) + usize::from(kind == "action"));
+        // user_has_cap's last argument (the caps required and the user's) is what the PHP SDK
+        // hands WordPress-style callbacks, whatever they declared.
+        if f.hook == "user_has_cap" {
+            e.0 = e.0.max(5);
+        }
         if e.1 != kind {
             e.1 = "filter and action";
         }
@@ -1653,6 +1658,56 @@ fn own_meta_key(slug: &str, key: &str) -> bool {
     !key.is_empty() && permissions::own_option(slug, key.trim_start_matches('_'))
 }
 
+/// A meta value a plugin sends: strings as they are, anything else as JSON.
+fn meta_value(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// The multi-value side of the meta operations, as WordPress: `get` with `"all": true` (every
+/// value: a list, or for no key a map of lists), `add` (`"unique": true` adds only when the key
+/// has none; answers ok false otherwise), `update` with `"prev"` (only rows holding it), `delete`
+/// with `"value"` (only rows holding it). None: the plain single-value operation.
+fn meta_multi(app: &App, mt: crate::db::MetaType, verb: &str, id: i64, key: &str, op: &Value, keep: &dyn Fn(&str) -> bool) -> Option<Value> {
+    match verb {
+        "get" if op["all"] == true && key.is_empty() => {
+            let mut all = serde_json::Map::new();
+            for (k, v) in app.db.get_all_meta(mt, id).into_iter().filter(|(k, _)| keep(k)) {
+                if let Value::Array(a) = all.entry(k).or_insert_with(|| json!([])) {
+                    a.push(json!(v));
+                }
+            }
+            Some(json!({"value": all}))
+        }
+        "get" if op["all"] == true => Some(json!({"value": app.db.get_meta_values(mt, id, key)})),
+        "add" => {
+            let v = meta_value(&op["value"]);
+            if v.len() > 1 << 20 {
+                return Some(json!({"error": "Meta values are at most 1 MB."}));
+            }
+            if app.db.get_meta_values(mt, id, key).len() >= 1000 {
+                return Some(json!({"error": format!("“{key}” already has 1000 values.")}));
+            }
+            Some(json!({"ok": app.db.add_meta(mt, id, key, &v, op["unique"] == true)}))
+        }
+        "update" if !op["prev"].is_null() && op["prev"] != "" => {
+            let v = meta_value(&op["value"]);
+            if v.len() > 1 << 20 {
+                return Some(json!({"error": "Meta values are at most 1 MB."}));
+            }
+            Some(json!({"ok": app.db.update_meta_where(mt, id, key, &v, &meta_value(&op["prev"]))}))
+        }
+        "delete" if !op["value"].is_null() && op["value"] != "" => {
+            app.db.delete_meta_value(mt, id, key, &meta_value(&op["value"]));
+            Some(json!({"ok": true}))
+        }
+        _ => None,
+    }
+}
+
 /// Operations plugins may ask the core for (WASM `host_call`, or the `wp-rs/v1` REST routes).
 /// Post meta for plugins: keys named after the plugin (`<slug>_…`, `_<slug>_…`) need no
 /// permission; other keys, declared or not, need content:read / content:write. Core keys (_wp_…,
@@ -1678,6 +1733,13 @@ fn post_meta_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) 
     }
     if !write && !declared && post.status != "publish" && uid > 0 && !app.current_user_can_for("edit_post", post.id) {
         return json!({"error": "The current user can't see this post."});
+    }
+    let verb = name.split('_').next().unwrap_or("get");
+    if let Some(out) = meta_multi(app, crate::db::MetaType::Post, verb, id, key, op, &|k: &str| !k.starts_with("_wp_") && !k.starts_with("_rp_")) {
+        if verb != "get" && !key.starts_with('_') && app.hooks.has("updated_post_meta") {
+            hooks::do_action(app, "updated_post_meta", &[json!(id), json!(key), op["value"].clone()]);
+        }
+        return out;
     }
     match name {
         "get_post_meta" if key.is_empty() => {
@@ -2027,6 +2089,12 @@ fn other_meta_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value)
         "term" => crate::db::MetaType::Term,
         _ => crate::db::MetaType::Comment,
     };
+    if let Some(out) = meta_multi(app, mt, verb, id, key, op, &|k: &str| !sensitive(k)) {
+        if verb != "get" && kind != "user" {
+            crate::pagecache::content_changed_by(&format!("{kind} meta {key}"));
+        }
+        return out;
+    }
     match verb {
         "get" if key.is_empty() => {
             let all: serde_json::Map<String, Value> = app.db.get_all_meta(mt, id).into_iter().filter(|(k, _)| !sensitive(k)).map(|(k, v)| (k, json!(v))).collect();
@@ -2277,7 +2345,7 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         }
         // The plugin's own tables (declared columns, bound values; no SQL from plugins).
         n if n.starts_with("db_") => crate::dbtools::plugin_op(app, slug, op),
-        "get_post_meta" | "update_post_meta" | "delete_post_meta" => post_meta_op(app, slug, &perms, op),
+        "get_post_meta" | "update_post_meta" | "delete_post_meta" | "add_post_meta" => post_meta_op(app, slug, &perms, op),
         // The theme's colours and fonts as CSS variables (public: they are in its stylesheet).
         "design_tokens" => crate::themes::design_tokens(app),
         "revisions" | "restore_revision" => {
@@ -2304,9 +2372,18 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
             }
         }
         "http" => http_op(app, slug, &perms, op),
-        "get_user_meta" | "update_user_meta" | "delete_user_meta" | "get_term_meta" | "update_term_meta" | "delete_term_meta" | "get_comment_meta" | "update_comment_meta" | "delete_comment_meta" => {
-            other_meta_op(app, slug, &perms, op)
-        }
+        "get_user_meta"
+        | "update_user_meta"
+        | "delete_user_meta"
+        | "add_user_meta"
+        | "get_term_meta"
+        | "update_term_meta"
+        | "delete_term_meta"
+        | "add_term_meta"
+        | "get_comment_meta"
+        | "update_comment_meta"
+        | "delete_comment_meta"
+        | "add_comment_meta" => other_meta_op(app, slug, &perms, op),
         "set_cookie" => crate::visitor::set_cookie_op(slug, op),
         // `{"op": "refresh_registrations"}`: describe the plugin again after this call (new
         // attribute taxonomies from a saved setting). At most once per 10 seconds per plugin.

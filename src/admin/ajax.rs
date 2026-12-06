@@ -239,7 +239,7 @@ pub fn handle(app: &App, req: &Req) -> Resp {
             }
             let post_id = req.post.i64("post_id");
             let post_type = req.post.str("post_type");
-            let allowed = if post_id > 0 { s.can_for("edit_post", post_id) } else { s.can(&format!("edit_{}", app.cap_plural(if post_type.is_empty() { "post" } else { &post_type }))) };
+            let allowed = if post_id > 0 { s.can_for("edit_post", post_id) } else { s.can(&app.type_cap(if post_type.is_empty() { "post" } else { &post_type }, "create_posts")) };
             if !allowed {
                 return failure(403, "Sorry, you are not allowed to edit this.");
             }

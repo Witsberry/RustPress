@@ -1724,6 +1724,35 @@ impl Db {
         }
     }
 
+    /// Every value of a key, oldest first (WordPress's get_*_meta with $single false).
+    pub fn get_meta_values(&self, mt: MetaType, id: i64, key: &str) -> Vec<String> {
+        self.get_all_meta(mt, id).into_iter().filter(|(k, _)| k == key).map(|(_, v)| v).collect()
+    }
+
+    /// add_metadata(): one more value for the key; with `unique`, only if the key has none.
+    /// Returns whether it was added.
+    pub fn add_meta(&self, mt: MetaType, id: i64, key: &str, value: &str, unique: bool) -> bool {
+        let (t, col, _) = mt.table();
+        if unique && self.query_i64(&format!("SELECT COUNT(*) FROM {{{t}}} WHERE {col}=?1 AND meta_key=?2"), &params![id, key]) > 0 {
+            return false;
+        }
+        let added = self.insert(&format!("INSERT INTO {{{t}}} ({col}, meta_key, meta_value) VALUES (?1, ?2, ?3)"), &params![id, key, value]).is_ok();
+        added
+    }
+
+    /// update_metadata() with $prev_value: only the rows holding that value. Returns whether any changed.
+    pub fn update_meta_where(&self, mt: MetaType, id: i64, key: &str, value: &str, prev: &str) -> bool {
+        let (t, col, _) = mt.table();
+        let n = self.execute(&format!("UPDATE {{{t}}} SET meta_value=?1 WHERE {col}=?2 AND meta_key=?3 AND meta_value=?4"), &params![value, id, key, prev]).unwrap_or(0);
+        n > 0
+    }
+
+    /// delete_metadata() with $meta_value: only the rows holding that value.
+    pub fn delete_meta_value(&self, mt: MetaType, id: i64, key: &str, value: &str) {
+        let (t, col, _) = mt.table();
+        let _ = self.execute(&format!("DELETE FROM {{{t}}} WHERE {col}=?1 AND meta_key=?2 AND meta_value=?3"), &params![id, key, value]);
+    }
+
     pub fn delete_meta(&self, mt: MetaType, id: i64, key: &str) {
         let (t, col, _) = mt.table();
         let _ = self.execute(&format!("DELETE FROM {{{t}}} WHERE {col}=?1 AND meta_key=?2"), &params![id, key]);

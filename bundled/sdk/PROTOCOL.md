@@ -318,7 +318,10 @@ plugin need no permission (for users: the signed-in user's own account); others 
 `rp_`/`wp_` keys are never readable or writable.
 
 Host operations: `{"op": "get_post_meta", "post_id", "key"}` (empty key: all), `update_post_meta`
-(`value`), `delete_post_meta`. Keys named after the plugin (`<slug>_…`,
+(`value`), `delete_post_meta`, `add_post_meta` (`value`, `unique`: only when the key has none,
+else ok false). A key can hold several values, as in WordPress: `"all": true` on get answers every
+value (a list; no key: a map of lists), `prev` on update and `value` on delete touch only rows
+holding that value. The same for `user`, `term` and `comment` meta. Keys named after the plugin (`<slug>_…`,
 `_<slug>_…`), need no permission; others, even ones it declared, need `content:read` / `content:write`. Keys starting
 with `_wp_` / `_rp_` belong to the core. A signed-in user must be allowed to edit the post.
 SDKs: `rp.addMetaBox(id, {title, postTypes, context, fields, keys}, render?)`,
@@ -401,7 +404,11 @@ never to or from administrator), `get_role`, `get_roles`, `user_can` (`user_id`,
 
 A post type with `"capability_type": "book"` uses edit_books, edit_others_books,
 edit_published_books, publish_books, delete_books… for its items and screens; administrators have
-them all, other roles get them with `add_cap`.
+them all, other roles get them with `add_cap`. `"capabilities": {"create_posts": "do_not_allow",
+"edit_posts": "manage_shop"}` replaces single ones (`create_posts`, the Add New button, defaults to
+the edit capability). `map_meta_cap` (`($caps, $cap, $user_id, $args)` → the caps required) and
+`user_has_cap` need `full`. `user_has_cap` gets `(allowed, user_id, cap, object_id, {caps, allcaps})`
+and answers yes or no; PHP callbacks get WordPress's `($allcaps, $caps, $args, $user)`.
 
 ## Public addresses
 
@@ -801,7 +808,7 @@ is stopped. Document every hook you fire in AGENTS.md: it is your plugin's API.
   it those hooks aren't called and the plugin's admin pages and dashboard widgets are cleaned to
   plain HTML and forms (no scripts).
 * **Hooks that need permissions** (not called otherwise; a warning is logged): `user_has_cap`,
-  `retrieve_password_key` and `wp_mail` need `full`; `option_<name>`, `pre_option_<name>`,
+  `map_meta_cap`, `retrieve_password_key` and `wp_mail` need `full`; `option_<name>`, `pre_option_<name>`,
   `pre_update_option_<name>` and `update_option_<name>` need what changing that option needs (own
   options: nothing; site options: `site`; others: `options`; AI, mail and other secret options:
   never); `realtime_authorize` is called only for the plugin's own channels (`private-<slug>-…`);

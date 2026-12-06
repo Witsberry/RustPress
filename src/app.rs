@@ -121,14 +121,27 @@ pub struct PostType {
     pub menu_icon: String,
     /// Capabilities like a WordPress custom type: "product" → edit_products, edit_others_products,
     /// publish_products… (empty: the posts' capabilities; "page": the pages').
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_first")]
     pub capability_type: String,
+    /// WordPress's `capabilities`: a generic capability to the type's own ("create_posts" →
+    /// "do_not_allow", "edit_posts" → "manage_shop"). Unset ones follow capability_type.
+    #[serde(default)]
+    pub capabilities: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub source: String,
 }
 
 fn yes() -> bool {
     true
+}
+
+/// capability_type as WordPress takes it: "product" or ["product", "products"] (the singular).
+fn string_or_first<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) => s,
+        serde_json::Value::Array(a) => a.first().and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+        _ => String::new(),
+    })
 }
 fn default_supports() -> Vec<String> {
     vec!["title".into(), "editor".into(), "author".into(), "excerpt".into(), "thumbnail".into(), "comments".into()]

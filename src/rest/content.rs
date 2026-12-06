@@ -139,7 +139,7 @@ pub fn post_json(app: &App, p: &Post, edit: bool, embed: bool) -> Value {
             .read()
             .taxonomies
             .iter()
-            .filter(|t| (t.in_rest() || crate::rest::plugin_call()))
+            .filter(|t| t.in_rest() || crate::rest::plugin_call())
             .filter(|t| t.object_types.contains(&p.post_type) || pt.as_ref().map(|x| x.taxonomies.contains(&t.name)).unwrap_or(false))
             .cloned()
             .collect();
@@ -231,7 +231,7 @@ fn list_posts(app: &App, r: &RestReq, post_type: &str) -> Result {
         let s = app.sticky_posts();
         q.include = if s.is_empty() { vec![-1] } else { s };
     }
-    for t in app.registry.read().taxonomies.iter().filter(|t| (t.in_rest() || crate::rest::plugin_call())).cloned().collect::<Vec<_>>() {
+    for t in app.registry.read().taxonomies.iter().filter(|t| t.in_rest() || crate::rest::plugin_call()).cloned().collect::<Vec<_>>() {
         if let Some(ids) = r.ids(&t.rest_base) {
             q.tax.push(ids.iter().filter_map(|id| app.get_term_in(*id, &t.name)).map(|t| t.term_taxonomy_id).collect());
         }
@@ -273,29 +273,28 @@ fn get_post(app: &App, r: &RestReq, id: Option<i64>, post_type: &str) -> Result 
 
 fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result {
     // The type's own capabilities (edit_products for capability_type "product"), as the editor uses.
-    let plural = app.cap_plural(post_type);
     let existing = match id {
         Some(i) => Some(app.get_post(i).filter(|p| p.post_type == post_type).ok_or_else(|| err(404, "rest_post_invalid_id", "Invalid post ID."))?),
         None => None,
     };
     match &existing {
         Some(p) if !app.current_user_can_for("edit_post", p.id) => return Err(forbidden("Sorry, you are not allowed to edit this post.")),
-        None if !app.current_user_can(&format!("edit_{plural}")) => return Err(forbidden("Sorry, you are not allowed to create posts as this user.")),
+        None if !app.current_user_can(&app.type_cap(post_type, "create_posts")) => return Err(forbidden("Sorry, you are not allowed to create posts as this user.")),
         _ => {}
     }
     let status = r.s("status");
     if let Some(s) = &status {
-        if (s == "publish" || s == "future" || s == "private") && !app.current_user_can(&format!("publish_{plural}")) {
+        if (s == "publish" || s == "future" || s == "private") && !app.current_user_can(&app.type_cap(post_type, "publish_posts")) {
             return Err(forbidden("Sorry, you are not allowed to publish posts in this post type."));
         }
     }
     // A scheduled post goes out when its date passes (a new date in the past publishes it now):
     // changing one is publishing.
-    if existing.as_ref().is_some_and(|p| p.status == "future") && !app.current_user_can(&format!("publish_{plural}")) {
+    if existing.as_ref().is_some_and(|p| p.status == "future") && !app.current_user_can(&app.type_cap(post_type, "publish_posts")) {
         return Err(forbidden("Sorry, you are not allowed to publish posts in this post type."));
     }
     if let Some(a) = r.i("author") {
-        if a != current_user_id() && !app.current_user_can(&format!("edit_others_{plural}")) {
+        if a != current_user_id() && !app.current_user_can(&app.type_cap(post_type, "edit_others_posts")) {
             return Err(forbidden("Sorry, you are not allowed to create posts as this user."));
         }
     }
@@ -332,10 +331,10 @@ fn save_post(app: &App, r: &RestReq, post_type: &str, id: Option<i64>) -> Result
         date: r.s("date").or_else(|| r.s("date_gmt").and_then(|d| util::parse_mysql(&d)).map(|d| util::mysql(&(d + chrono::Duration::seconds((offset * 3600.0) as i64))))),
         featured_media: r.i("featured_media"),
         // Sticky is an editor's call, as in WordPress.
-        sticky: r.b("sticky").filter(|_| app.current_user_can(&format!("edit_others_{plural}"))),
+        sticky: r.b("sticky").filter(|_| app.current_user_can(&app.type_cap(post_type, "edit_others_posts"))),
         ..Default::default()
     };
-    for t in app.registry.read().taxonomies.iter().filter(|t| (t.in_rest() || crate::rest::plugin_call())).cloned().collect::<Vec<_>>() {
+    for t in app.registry.read().taxonomies.iter().filter(|t| t.in_rest() || crate::rest::plugin_call()).cloned().collect::<Vec<_>>() {
         if let Some(ids) = r.ids(&t.rest_base) {
             input.terms.push((t.name.clone(), ids));
         }

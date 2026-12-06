@@ -81,7 +81,7 @@ pub fn post_data_hook(hook: &str) -> bool {
 /// plugin is called on them (cheap test first, so other hooks cost nothing).
 pub fn sensitive_hook(hook: &str) -> bool {
     admin_output_hook(hook)
-        || matches!(hook, "user_has_cap" | "retrieve_password_key" | "wp_mail" | "realtime_authorize")
+        || matches!(hook, "user_has_cap" | "map_meta_cap" | "retrieve_password_key" | "wp_mail" | "realtime_authorize")
         || option_hook(hook).is_some()
         || generic_option_hook(hook)
         || post_data_hook(hook)
@@ -124,7 +124,7 @@ pub fn hook_allowed(perms: &Option<Vec<String>>, slug: &str, hook: &str, extra: 
     if admin_output_hook(hook) {
         return has(perms, "admin");
     }
-    if matches!(hook, "user_has_cap" | "retrieve_password_key" | "wp_mail") {
+    if matches!(hook, "user_has_cap" | "map_meta_cap" | "retrieve_password_key" | "wp_mail") {
         return has(perms, "full");
     }
     if hook == "realtime_authorize" {
@@ -157,7 +157,7 @@ pub fn hook_refusal(perms: &Option<Vec<String>>, slug: &str, hook: &str) -> Stri
     if admin_output_hook(hook) {
         return add("admin");
     }
-    if matches!(hook, "user_has_cap" | "retrieve_password_key" | "wp_mail") {
+    if matches!(hook, "user_has_cap" | "map_meta_cap" | "retrieve_password_key" | "wp_mail") {
         return add("full");
     }
     if privacy_hook(hook) {
@@ -806,7 +806,7 @@ mod tests {
         let none: Option<Vec<String>> = Some(vec![]);
         let opts: Option<Vec<String>> = Some(vec!["options".into()]);
         let full: Option<Vec<String>> = Some(vec!["full".into()]);
-        for h in ["user_has_cap", "retrieve_password_key", "wp_mail"] {
+        for h in ["user_has_cap", "map_meta_cap", "retrieve_password_key", "wp_mail"] {
             assert!(!hook_allowed(&none, "evil", h, &[]) && !hook_allowed(&opts, "evil", h, &[]), "{h}");
             assert!(hook_allowed(&full, "evil", h, &[]) && hook_allowed(&None, "evil", h, &[]), "{h}");
         }

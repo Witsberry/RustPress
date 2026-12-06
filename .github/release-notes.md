@@ -2,9 +2,13 @@
 
 ### Security
 
+**Content types' own capabilities work from PHP plugins too.** `register_post_type( 'shop_coupon', array( 'capability_type' => 'shop_coupon' ) )` lost its capability type in the PHP SDK, so authors could create and publish coupons. It's kept now, and WordPress's `capabilities` (such as `'create_posts' => 'do_not_allow'`, which also hides Add New) works in every SDK.
+
 **A plugin's check that a visitor may read a post now refuses unpublished ones.** `current_user_can('read_post', $id)` was true for any signed-in account on a draft, a pending post or a plugin's own status such as a shop's orders, so a plugin that relied on it could show one customer another's order. As in WordPress, such posts are now readable only by people who may edit them. RustPress's own pages didn't rely on this check.
 
 ### Fixes
+
+**WordPress-style capability and meta code works.** `map_meta_cap` filters now apply, and PHP `user_has_cap` callbacks get WordPress's `$allcaps, $caps, $args, $user` (a callback that returned `$allcaps` used to deny everything). Meta keys can hold several values: `add_post_meta( $id, $key, $value, true )` adds only when the key is empty, so "process this order once" checks work, and `get_post_meta( $id, $key )` returns every value; `$prev_value` and deleting one value work too. The same for user, term and comment meta.
 
 **Content types follow WordPress's visibility settings.** A plugin's content type with `has_archive` set to an address (a shop's `"shop"`) gets its archive there; with `has_archive: false` it gets none, and the address is free for a page. `publicly_queryable: false` (a page builder's templates) means visitors can't open its posts by any address, and they're left out of the sitemap. `exclude_from_search` keeps a type out of the site's search. A type that doesn't say anything keeps its archive, as before.
 

@@ -428,6 +428,16 @@ add_filter( 'zz_peek', function () { return false === @file_get_contents( __DIR_
 add_action( 'manage_post_posts_custom_column', function ( $col, $id ) { if ( 'zz_price' === $col ) { echo '<b>$' . (int) $id . '</b>'; } }, 10, 2 );
 register_taxonomy( 'zz_php_type', array( 'post' ), array( 'public' => false, 'publicly_queryable' => false, 'show_ui' => false, 'show_in_rest' => false, 'rewrite' => false, 'query_var' => false ) );
 register_post_type( 'zz_php_entry', array( 'public' => false ) );
+add_filter( 'zz_meta_multi', function ( $v, $id ) {
+	$lock = var_export( add_post_meta( $id, '_zz_php_lock', 1, true ), true ) . var_export( add_post_meta( $id, '_zz_php_lock', 1, true ), true );
+	add_post_meta( $id, 'zz_php_fav', 'a' );
+	add_post_meta( $id, 'zz_php_fav', array( 'b' ) );
+	$both = count( get_post_meta( $id, 'zz_php_fav' ) );
+	delete_post_meta( $id, 'zz_php_fav', 'a' );
+	update_post_meta( $id, 'zz_php_fav', 'c', array( 'b' ) );
+	$all = get_post_meta( $id );
+	return $lock . ',' . $both . ',' . implode( '', get_post_meta( $id, 'zz_php_fav' ) ) . ',' . get_post_meta( $id, 'zz_php_fav', true ) . ',' . count( $all['zz_php_fav'] ?? array() );
+}, 10, 2 );
 add_filter( 'zz_internal', function ( $v, $entry_id ) {
 	$terms = get_terms( array( 'taxonomy' => 'zz_php_type', 'hide_empty' => false ) );
 	$entry = get_post( (int) $entry_id );
@@ -462,6 +472,7 @@ add_filter( 'zz_pluggable', function () use ( $zz_early ) { return wp_generate_p
         let entry = app.save_post(crate::posts::PostInput { post_type: Some("zz_php_entry".into()), title: Some("Entry".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
         crate::app::set_current_user(0);
         assert_eq!(crate::hooks::apply_filters(&app, "zz_internal", json!(""), &[json!(entry)]), json!("simple|Entry"), "a plugin reads its own internal terms and posts");
+        assert_eq!(crate::hooks::apply_filters(&app, "zz_meta_multi", json!(""), &[json!(entry)]), json!("truefalse,2,c,c,1"), "add_post_meta unique is a lock; keys hold several values");
         let _ = app.delete_term(term.term_id, "zz_php_type");
         let _ = app.delete_post(entry, true);
         // WordPress list hooks are actions that print: their output is the cell and the dropdowns.
@@ -475,6 +486,35 @@ add_filter( 'zz_pluggable', function () use ( $zz_early ) { return wp_generate_p
             "its own pluggables win (guarded or not); the others are the SDK's, also while it loads"
         );
         app.plugins.deactivate(&app, "zz-php");
+        // WordPress-style capability filters: map_meta_cap to a shop's own cap, user_has_cap grants it.
+        write(
+            &plugins.join("zz-caps"),
+            &[(
+                "zz-caps.php",
+                r#"<?php
+/**
+ * Plugin Name: ZZ Caps
+ * Permissions: full
+ */
+add_filter( 'map_meta_cap', function ( $caps, $cap, $user_id, $args ) {
+	return 'zz_view_order' === $cap ? array( 'zz_view_order' ) : $caps;
+}, 10, 4 );
+add_filter( 'user_has_cap', function ( $allcaps, $caps, $args, $user ) {
+	if ( 'zz_view_order' === $args[0] ) {
+		$allcaps['zz_view_order'] = isset( $args[2] ) && 7 === $args[2] && 'zzbuyer' === $user->user_login;
+	}
+	return $allcaps;
+}, 10, 4 );
+"#,
+            )],
+        );
+        let buyer = crate::testsite::user(&app, "zzbuyer", "subscriber");
+        let other = crate::testsite::user(&app, "zzother", "subscriber");
+        app.plugins.activate(&app, "zz-caps").unwrap();
+        assert!(app.user_can(buyer, "zz_view_order", Some(7)), "granted through allcaps");
+        assert!(!app.user_can(other, "zz_view_order", Some(7)) && !app.user_can(buyer, "zz_view_order", Some(8)));
+        assert!(app.user_can(1, "manage_options", None) && !app.user_can(buyer, "manage_options", None), "other capabilities unchanged");
+        app.plugins.deactivate(&app, "zz-caps");
     } else {
         eprintln!("PHP not installed: skipped");
     }

@@ -309,6 +309,20 @@ impl App {
         self.set_user_meta(id, &format!("{}user_level", self.db.prefix), &level.to_string());
     }
 
+    /// A content type's own capability for a generic one ("edit_posts" → "edit_products" for
+    /// capability_type "product"), after its `capabilities` map; "create_posts" defaults to the
+    /// type's edit capability, as in WordPress.
+    pub fn type_cap(&self, post_type: &str, generic: &str) -> String {
+        if let Some(c) = self.post_type(post_type).and_then(|t| t.capabilities.get(generic).cloned()).filter(|c| !c.is_empty()) {
+            return c;
+        }
+        if generic == "create_posts" {
+            return self.type_cap(post_type, "edit_posts");
+        }
+        let plural = self.cap_plural(post_type);
+        generic.strip_suffix("_posts").map(|v| format!("{v}_{plural}")).unwrap_or_else(|| generic.to_string())
+    }
+
     /// Capability plurals of content types with their own capability_type ("books").
     fn custom_plurals(&self) -> Vec<String> {
         self.registry.read().post_types.iter().map(|t| t.name.clone()).collect::<Vec<_>>().iter().map(|n| self.cap_plural(n)).filter(|p| p != "posts" && p != "pages").collect()
@@ -342,6 +356,10 @@ impl App {
                     caps.push(format!("{verb}_{p}"));
                 }
             }
+            // And the capabilities a type names for itself (manage_shop), except what it forbids.
+            for t in self.registry.read().post_types.iter() {
+                caps.extend(t.capabilities.values().filter(|c| c.as_str() != "do_not_allow" && !c.is_empty()).cloned());
+            }
         }
         for r in user_roles {
             if let Some(m) = roles[&r]["capabilities"].as_object() {
@@ -359,10 +377,32 @@ impl App {
         if user_id <= 0 {
             return false;
         }
-        let required: Vec<String> = self.map_meta_cap(user_id, cap, object_id);
+        let mut required: Vec<String> = self.map_meta_cap(user_id, cap, object_id);
+        // WordPress's map_meta_cap filter: ($caps, $cap, $user_id, $args) → the caps required. A
+        // failing or malformed answer refuses.
+        if self.hooks.has("map_meta_cap") {
+            let args = json!(object_id.into_iter().collect::<Vec<_>>());
+            required = match hooks::apply_filters_strict(self, "map_meta_cap", json!(required), &[json!(cap), json!(user_id), args]) {
+                Ok(Value::Array(a)) => a.iter().map(|c| c.as_str().map(String::from).unwrap_or_else(|| "do_not_allow".into())).collect(),
+                _ => vec!["do_not_allow".into()],
+            };
+            if required.is_empty() {
+                required.push("do_not_allow".into());
+            }
+        }
         let caps = self.user_caps_shared(user_id);
         let allowed = required.iter().all(|r| r != "do_not_allow" && caps.binary_search(r).is_ok());
-        hooks::filter_bool(self, "user_has_cap", allowed, &[json!(user_id), json!(cap), json!(object_id)])
+        if !self.hooks.has("user_has_cap") {
+            return allowed;
+        }
+        // The value stays a yes/no (JavaScript, Python, Rust plugins); the last argument has what
+        // WordPress's user_has_cap gets: the primitive caps required and which the user has (the
+        // PHP SDK calls WordPress-style callbacks with it).
+        let mut have: serde_json::Map<String, Value> = caps.iter().map(|c| (c.clone(), json!(true))).collect();
+        for r in &required {
+            have.entry(r.clone()).or_insert(json!(false));
+        }
+        hooks::filter_bool(self, "user_has_cap", allowed, &[json!(user_id), json!(cap), json!(object_id), json!({"caps": required, "allcaps": have})])
     }
 
     pub fn current_user_can(&self, cap: &str) -> bool {
@@ -388,8 +428,7 @@ impl App {
     fn map_meta_cap(&self, user_id: i64, cap: &str, object_id: Option<i64>) -> Vec<String> {
         let post_caps = |verb: &str, id: i64| -> Vec<String> {
             let Some(p) = self.get_post(id) else { return vec!["do_not_allow".into()] };
-            let plural = self.cap_plural(&p.post_type);
-            let plural = plural.as_str();
+            let cap = |generic: String| self.type_cap(&p.post_type, &generic);
             if p.post_type == "attachment" && verb == "edit" {
                 // Your own media needs upload_files; other people's needs edit_others_posts.
                 return if p.author == user_id { vec!["upload_files".into()] } else { vec!["upload_files".into(), "edit_others_posts".into()] };
@@ -401,12 +440,12 @@ impl App {
             let status = if p.status == "trash" { self.post_meta(p.id, "_wp_trash_meta_status") } else { p.status.clone() };
             let mut req = Vec::new();
             if !own {
-                req.push(format!("{verb}_others_{plural}"));
+                req.push(cap(format!("{verb}_others_posts")));
             }
             match status.as_str() {
-                "publish" | "future" => req.push(format!("{verb}_published_{plural}")),
-                "private" => req.push(format!("{verb}_private_{plural}")),
-                _ if own => req.push(format!("{verb}_{plural}")),
+                "publish" | "future" => req.push(cap(format!("{verb}_published_posts"))),
+                "private" => req.push(cap(format!("{verb}_private_posts"))),
+                _ if own => req.push(cap(format!("{verb}_posts"))),
                 _ => {}
             }
             req
@@ -427,7 +466,7 @@ impl App {
                 None => vec!["do_not_allow".into()],
             },
             ("publish_post", Some(id)) => match self.get_post(id) {
-                Some(p) => vec![format!("publish_{}", self.cap_plural(&p.post_type))],
+                Some(p) => vec![self.type_cap(&p.post_type, "publish_posts")],
                 None => vec!["do_not_allow".into()],
             },
             ("edit_user", Some(id)) | ("delete_user", Some(id)) | ("promote_user", Some(id)) => {
@@ -636,6 +675,23 @@ mod tests {
         app.db.execute("UPDATE {posts} SET post_status='publish' WHERE ID=?1", &crate::params![id]).unwrap();
         crate::reqcache::invalidate();
         assert!(app.user_can(b, "read_post", Some(id)), "published: anyone");
+    }
+
+    #[test]
+    fn content_types_bring_their_own_capabilities() {
+        let app = crate::testsite::site("caps-types");
+        let author = crate::testsite::user(&app, "au", "author");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        let ty: crate::app::PostType =
+            serde_json::from_value(json!({"name": "zz_coupon", "label": "Coupons", "capability_type": ["zz_coupon", "zz_coupons"], "capabilities": {"create_posts": "do_not_allow"}, "source": "zz"}))
+                .unwrap();
+        app.registry.write().register_post_type(ty);
+        crate::reqcache::invalidate();
+        assert_eq!(app.type_cap("zz_coupon", "edit_posts"), "edit_zz_coupons");
+        assert!(!app.user_can(author, "edit_zz_coupons", None), "an author can't make coupons");
+        assert!(app.user_can(admin, "edit_zz_coupons", None));
+        assert!(!app.user_can(admin, &app.type_cap("zz_coupon", "create_posts"), None), "create_posts do_not_allow: nobody adds one by hand");
+        assert_eq!(app.type_cap("post", "create_posts"), "edit_posts");
     }
 
     #[test]

@@ -100,13 +100,13 @@ pub fn site_route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
     match (seg[2], m, seg.len()) {
         ("settings", "GET", 3) => get_settings(app),
         ("settings", "POST" | "PUT" | "PATCH", 3) => update_settings(app, r),
-        ("types", "GET", 3) => ok(Value::Object(app.registry.read().post_types.iter().filter(|p| (p.in_rest() || crate::rest::plugin_call())).map(|p| (p.name.clone(), type_json(p))).collect())),
+        ("types", "GET", 3) => ok(Value::Object(app.registry.read().post_types.iter().filter(|p| p.in_rest() || crate::rest::plugin_call()).map(|p| (p.name.clone(), type_json(p))).collect())),
         ("types", "GET", 4) => {
-            app.post_type(seg[3]).filter(|p| (p.in_rest() || crate::rest::plugin_call())).map(|p| ok(type_json(&p))).unwrap_or_else(|| Err(err(404, "rest_type_invalid", "Invalid post type.")))
+            app.post_type(seg[3]).filter(|p| p.in_rest() || crate::rest::plugin_call()).map(|p| ok(type_json(&p))).unwrap_or_else(|| Err(err(404, "rest_type_invalid", "Invalid post type.")))
         }
-        ("taxonomies", "GET", 3) => ok(Value::Object(app.registry.read().taxonomies.iter().filter(|t| (t.in_rest() || crate::rest::plugin_call())).map(|t| (t.name.clone(), tax_json(t))).collect())),
+        ("taxonomies", "GET", 3) => ok(Value::Object(app.registry.read().taxonomies.iter().filter(|t| t.in_rest() || crate::rest::plugin_call()).map(|t| (t.name.clone(), tax_json(t))).collect())),
         ("taxonomies", "GET", 4) => {
-            app.taxonomy(seg[3]).filter(|t| (t.in_rest() || crate::rest::plugin_call())).map(|t| ok(tax_json(&t))).unwrap_or_else(|| Err(err(404, "rest_taxonomy_invalid", "Invalid taxonomy.")))
+            app.taxonomy(seg[3]).filter(|t| t.in_rest() || crate::rest::plugin_call()).map(|t| ok(tax_json(&t))).unwrap_or_else(|| Err(err(404, "rest_taxonomy_invalid", "Invalid taxonomy.")))
         }
         ("statuses", "GET", 3) => {
             let mut all: serde_json::Map<String, Value> = crate::posts::STATUSES

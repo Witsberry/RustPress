@@ -499,6 +499,9 @@ function register_post_type( $name, $args = array() ) {
 		'rewrite'      => false === ( $args['rewrite'] ?? null ) ? false : null,
 		'rewrite_slug' => is_array( $args['rewrite'] ?? null ) ? ( $args['rewrite']['slug'] ?? $name ) : $name,
 		'menu_icon'    => $args['menu_icon'] ?? '',
+		// 'product' or array( 'product', 'products' ): edit_products, publish_products…
+		'capability_type' => is_array( $args['capability_type'] ?? null ) ? (string) reset( $args['capability_type'] ) : (string) ( $args['capability_type'] ?? '' ),
+		'capabilities' => (object) array_map( 'strval', (array) ( $args['capabilities'] ?? array() ) ),
 	);
 	return (object) array( 'name' => $name );
 }
@@ -738,66 +741,64 @@ function __wprs_meta_cache( $kind, $id, $key ) {
 function __wprs_meta_forget( $kind, $id ) {
 	unset( $GLOBALS['__wprs']['meta_cache'][ $kind . ':' . (int) $id ] );
 }
-function get_post_meta( $post_id, $key = '', $single = false ) {
-	$r = '' === (string) $key ? __wprs_host( array( 'op' => 'get_post_meta', 'post_id' => (int) $post_id, 'key' => '' ) ) : __wprs_meta_cache( 'post', $post_id, (string) $key );
-	$v = $r['value'] ?? null;
-	if ( '' === $key ) {
-		return array_map( function ( $x ) { return array( maybe_unserialize( $x ) ); }, (array) $v );
-	}
-	if ( null === $v ) {
-		return $single ? '' : array();
-	}
-	$v = maybe_unserialize( $v );
-	return $single ? $v : array( $v );
+/* Meta as WordPress keeps it: a key may hold several values ( add_*_meta, get_*_meta( $id, $key ) ). */
+function __wprs_meta_str( $value ) {
+	return is_scalar( $value ) || null === $value ? (string) $value : serialize( $value );
 }
-function update_post_meta( $post_id, $key, $value, $prev_value = '' ) {
-	__wprs_meta_forget( 'post', $post_id );
-	$r = __wprs_host( array( 'op' => 'update_post_meta', 'post_id' => (int) $post_id, 'key' => (string) $key, 'value' => is_scalar( $value ) ? (string) $value : serialize( $value ) ) );
-	return ! empty( $r['ok'] );
-}
-function __wprs_meta( $op, $id_field, $id, $key, $value = null ) {
+function __wprs_meta( $op, $id_field, $id, $key, $value = null, $extra = array() ) {
 	if ( 0 !== strpos( $op, 'get_' ) ) {
 		__wprs_meta_forget( substr( $id_field, 0, -3 ), $id );
 	}
-	$a = array( 'op' => $op, $id_field => (int) $id, 'key' => (string) $key );
+	$a = array_merge( array( 'op' => $op, $id_field => (int) $id, 'key' => (string) $key ), $extra );
 	if ( null !== $value ) {
-		$a['value'] = is_scalar( $value ) ? (string) $value : serialize( $value );
+		$a['value'] = __wprs_meta_str( $value );
 	}
 	return __wprs_host( $a );
 }
 function __wprs_meta_get( $kind, $id, $key, $single ) {
+	if ( ! $single ) {
+		// Every value of the key (or of every key), oldest first.
+		$r = __wprs_meta( "get_{$kind}_meta", "{$kind}_id", $id, $key, null, array( 'all' => true ) );
+		$v = $r['value'] ?? array();
+		if ( '' === (string) $key ) {
+			return array_map( function ( $vals ) { return array_map( 'maybe_unserialize', (array) $vals ); }, (array) $v );
+		}
+		return array_map( 'maybe_unserialize', (array) $v );
+	}
 	$r = '' === (string) $key ? __wprs_meta( "get_{$kind}_meta", "{$kind}_id", $id, $key ) : __wprs_meta_cache( $kind, $id, (string) $key );
 	$v = $r['value'] ?? null;
-	if ( '' === $key ) {
+	if ( '' === (string) $key ) {
 		return array_map( function ( $x ) { return array( maybe_unserialize( $x ) ); }, (array) $v );
 	}
-	if ( null === $v ) {
-		return $single ? '' : array();
-	}
-	$v = maybe_unserialize( $v );
-	return $single ? $v : array( $v );
+	return null === $v ? '' : maybe_unserialize( $v );
 }
+function __wprs_meta_update( $kind, $id, $key, $value, $prev ) {
+	$extra = '' === $prev || null === $prev ? array() : array( 'prev' => __wprs_meta_str( $prev ) );
+	return ! empty( __wprs_meta( "update_{$kind}_meta", "{$kind}_id", $id, $key, $value, $extra )['ok'] );
+}
+function __wprs_meta_add( $kind, $id, $key, $value, $unique ) {
+	return ! empty( __wprs_meta( "add_{$kind}_meta", "{$kind}_id", $id, $key, $value, array( 'unique' => (bool) $unique ) )['ok'] );
+}
+function __wprs_meta_delete( $kind, $id, $key, $value ) {
+	$extra = '' === $value || null === $value ? array() : array( 'value' => __wprs_meta_str( $value ) );
+	return ! empty( __wprs_meta( "delete_{$kind}_meta", "{$kind}_id", $id, $key, null, $extra )['ok'] );
+}
+function get_post_meta( $post_id, $key = '', $single = false ) { return __wprs_meta_get( 'post', $post_id, $key, $single ); }
+function update_post_meta( $post_id, $key, $value, $prev_value = '' ) { return __wprs_meta_update( 'post', $post_id, $key, $value, $prev_value ); }
+function add_post_meta( $post_id, $key, $value, $unique = false ) { return __wprs_meta_add( 'post', $post_id, $key, $value, $unique ); }
+function delete_post_meta( $post_id, $key, $value = '' ) { return __wprs_meta_delete( 'post', $post_id, $key, $value ); }
 function get_user_meta( $user_id, $key = '', $single = false ) { return __wprs_meta_get( 'user', $user_id, $key, $single ); }
-function update_user_meta( $user_id, $key, $value, $prev = '' ) { return ! empty( __wprs_meta( 'update_user_meta', 'user_id', $user_id, $key, $value )['ok'] ); }
-function add_user_meta( $user_id, $key, $value, $unique = false ) { return update_user_meta( $user_id, $key, $value ); }
-function delete_user_meta( $user_id, $key, $value = '' ) { return ! empty( __wprs_meta( 'delete_user_meta', 'user_id', $user_id, $key )['ok'] ); }
+function update_user_meta( $user_id, $key, $value, $prev = '' ) { return __wprs_meta_update( 'user', $user_id, $key, $value, $prev ); }
+function add_user_meta( $user_id, $key, $value, $unique = false ) { return __wprs_meta_add( 'user', $user_id, $key, $value, $unique ); }
+function delete_user_meta( $user_id, $key, $value = '' ) { return __wprs_meta_delete( 'user', $user_id, $key, $value ); }
 function get_term_meta( $term_id, $key = '', $single = false ) { return __wprs_meta_get( 'term', $term_id, $key, $single ); }
-function update_term_meta( $term_id, $key, $value, $prev = '' ) { return ! empty( __wprs_meta( 'update_term_meta', 'term_id', $term_id, $key, $value )['ok'] ); }
-function add_term_meta( $term_id, $key, $value, $unique = false ) { return update_term_meta( $term_id, $key, $value ); }
-function delete_term_meta( $term_id, $key, $value = '' ) { return ! empty( __wprs_meta( 'delete_term_meta', 'term_id', $term_id, $key )['ok'] ); }
+function update_term_meta( $term_id, $key, $value, $prev = '' ) { return __wprs_meta_update( 'term', $term_id, $key, $value, $prev ); }
+function add_term_meta( $term_id, $key, $value, $unique = false ) { return __wprs_meta_add( 'term', $term_id, $key, $value, $unique ); }
+function delete_term_meta( $term_id, $key, $value = '' ) { return __wprs_meta_delete( 'term', $term_id, $key, $value ); }
 function get_comment_meta( $comment_id, $key = '', $single = false ) { return __wprs_meta_get( 'comment', $comment_id, $key, $single ); }
-function update_comment_meta( $comment_id, $key, $value, $prev = '' ) { return ! empty( __wprs_meta( 'update_comment_meta', 'comment_id', $comment_id, $key, $value )['ok'] ); }
-function add_comment_meta( $comment_id, $key, $value, $unique = false ) { return update_comment_meta( $comment_id, $key, $value ); }
-function delete_comment_meta( $comment_id, $key, $value = '' ) { return ! empty( __wprs_meta( 'delete_comment_meta', 'comment_id', $comment_id, $key )['ok'] ); }
-
-function add_post_meta( $post_id, $key, $value, $unique = false ) {
-	return update_post_meta( $post_id, $key, $value );
-}
-function delete_post_meta( $post_id, $key, $value = '' ) {
-	__wprs_meta_forget( 'post', $post_id );
-	$r = __wprs_host( array( 'op' => 'delete_post_meta', 'post_id' => (int) $post_id, 'key' => (string) $key ) );
-	return ! empty( $r['ok'] );
-}
+function update_comment_meta( $comment_id, $key, $value, $prev = '' ) { return __wprs_meta_update( 'comment', $comment_id, $key, $value, $prev ); }
+function add_comment_meta( $comment_id, $key, $value, $unique = false ) { return __wprs_meta_add( 'comment', $comment_id, $key, $value, $unique ); }
+function delete_comment_meta( $comment_id, $key, $value = '' ) { return __wprs_meta_delete( 'comment', $comment_id, $key, $value ); }
 
 /* ------------------------------------------------------------------ scripts and styles */
 
@@ -1462,6 +1463,42 @@ function get_page_by_path( $page_path, $output = 'OBJECT', $post_type = 'page' )
 // terms and comments; users to change users). Errors come back as WP_Error like WordPress.
 
 /** A REST call that returns [status, data]. */
+/**
+ * user_has_cap as WordPress calls it: ( $allcaps, $caps, $args, $user ) → $allcaps. The core sends
+ * ( $allowed, $user_id, $cap, $object_id, { caps, allcaps } ) and gets a yes or no back.
+ */
+function __wprs_user_has_cap( $req, $args ) {
+	$allowed = (bool) ( $args[0] ?? false );
+	$uid     = (int) ( $args[1] ?? 0 );
+	$cap     = (string) ( $args[2] ?? '' );
+	$info    = (array) ( $args[4] ?? array() );
+	$caps    = array_values( (array) ( $info['caps'] ?? array( $cap ) ) );
+	$allcaps = (array) ( $info['allcaps'] ?? array() );
+	$wpargs  = isset( $args[3] ) ? array( $cap, $uid, (int) $args[3] ) : array( $cap, $uid );
+	$user    = null;
+	foreach ( __wprs_sorted( 'user_has_cap' ) as $h ) {
+		if ( 'filter' !== $h['type'] || ( isset( $req['priority'] ) && (int) $h['priority'] !== (int) $req['priority'] ) ) {
+			continue;
+		}
+		if ( null === $user && $h['args'] >= 4 ) {
+			$user = get_userdata( $uid );
+			$user = $user ? $user : new WP_User( $uid );
+		}
+		$r = call_user_func_array( $h['cb'], array_slice( array( $allcaps, $caps, $wpargs, $user ), 0, max( 1, $h['args'] ) ) );
+		if ( is_array( $r ) ) {
+			$allcaps = $r;
+			$allowed = ! in_array( 'do_not_allow', $caps, true );
+			foreach ( $caps as $c ) {
+				$allowed = $allowed && ! empty( $allcaps[ $c ] );
+			}
+		} elseif ( is_bool( $r ) ) {
+			// A callback that answers yes or no for the capability asked.
+			$allowed = $r;
+			$allcaps = array_merge( $allcaps, array_fill_keys( $caps, $r ) );
+		}
+	}
+	return $allowed;
+}
 function __wprs_rest( $method, $path, $body = null ) {
 	$r = __wprs_host( array( 'op' => 'rest', 'method' => $method, 'path' => $path, 'body' => $body ) );
 	return array( (int) ( $r['status'] ?? 500 ), $r['data'] ?? null );
@@ -3546,6 +3583,9 @@ function __wprs_handle( $req ) {
 
 		case 'filter':
 			$value = $args[0] ?? null;
+			if ( 'user_has_cap' === $hook ) {
+				return array( 'result' => __wprs_user_has_cap( $req, $args ) );
+			}
 			foreach ( __wprs_sorted( $hook ) as $h ) {
 				// The core calls once per priority and names it; without it, every priority.
 				if ( 'filter' !== $h['type'] || ( isset( $req['priority'] ) && (int) $h['priority'] !== (int) $req['priority'] ) ) {
