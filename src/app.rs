@@ -107,12 +107,23 @@ pub struct Taxonomy {
     /// `public`, as WordPress does. A taxonomy a plugin manages itself can be public but hidden.
     #[serde(default)]
     pub show_ui: Option<bool>,
+    /// Term archives for visitors. Unset: follows `public`, as in WordPress.
+    #[serde(default)]
+    pub publicly_queryable: Option<bool>,
+    /// In the REST API (/wp/v2/taxonomies, its own route, the posts' term fields). Unset: when
+    /// public or shown in the admin.
+    #[serde(default)]
+    pub show_in_rest: Option<bool>,
+    /// `false`: no ?taxonomy=slug address (WordPress's query_var).
+    #[serde(default)]
+    pub query_var: serde_json::Value,
     #[serde(default)]
     pub rest_base: String,
     #[serde(default)]
     pub rewrite_slug: String,
-    /// What a plugin passed as `rewrite` ({slug: "product"}); read into `rewrite_slug`.
-    #[serde(default, skip_serializing)]
+    /// What a plugin passed as `rewrite` ({slug: "product"}, or false: no /base/term/ address);
+    /// read into `rewrite_slug`.
+    #[serde(default)]
     pub rewrite: serde_json::Value,
     #[serde(default)]
     pub source: String,
@@ -122,6 +133,22 @@ impl Taxonomy {
     /// Whether it appears in the admin. Defaults to `public` when unset, as in WordPress.
     pub fn show_ui(&self) -> bool {
         self.show_ui.unwrap_or(self.public)
+    }
+    /// Visitors may open its term archives (publicly_queryable, default `public`).
+    pub fn queryable(&self) -> bool {
+        self.publicly_queryable.unwrap_or(self.public)
+    }
+    /// Answers ?taxonomy=slug.
+    pub fn has_query_var(&self) -> bool {
+        self.queryable() && self.query_var != serde_json::Value::Bool(false)
+    }
+    /// Answers /base/term/.
+    pub fn has_pretty_address(&self) -> bool {
+        self.queryable() && self.rewrite != serde_json::Value::Bool(false)
+    }
+    /// Listed in /wp/v2/taxonomies with its own route (who may read is checked per route).
+    pub fn in_rest(&self) -> bool {
+        self.show_in_rest.unwrap_or(self.public || self.show_ui())
     }
 }
 

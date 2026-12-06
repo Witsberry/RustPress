@@ -1,3 +1,9 @@
+## What's new in 0.1.27
+
+### Fixes
+
+**Internal taxonomies stay internal.** A taxonomy a plugin registers for its own bookkeeping, such as a shop's product type or visibility (`public`, `publicly_queryable`, `rewrite` or `query_var` off), no longer gets term archives that visitors and search engines can open, and isn't listed in the sitemap. One registered with `show_in_rest` off is no longer listed in `/wp/v2/taxonomies`, has no REST route of its own, and can't be used to filter posts in the REST API, as in WordPress.
+
 ## What's new in 0.1.26
 
 ### New

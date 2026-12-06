@@ -551,7 +551,7 @@ fn route_request(app: &App, r: &RestReq) -> Result {
     if let Some(pt) = pt {
         return content::posts_route(app, r, &pt.name, &seg, id_of(3));
     }
-    let tax = app.registry.read().taxonomies.iter().find(|t| t.rest_base == base).cloned();
+    let tax = app.registry.read().taxonomies.iter().find(|t| t.rest_base == base && t.in_rest()).cloned();
     if let Some(tax) = tax {
         return content::terms_route(app, r, &tax.name, &seg, id_of(3));
     }

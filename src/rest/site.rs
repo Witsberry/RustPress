@@ -43,7 +43,7 @@ fn core_routes(app: &App) -> Vec<(String, Vec<&'static str>)> {
         v.push((format!("/wp/v2/{}", p.rest_base), vec!["GET", "POST"]));
         v.push((format!("/wp/v2/{}/(?P<id>[\\d]+)", p.rest_base), vec!["GET", "POST", "PUT", "PATCH", "DELETE"]));
     }
-    for t in app.registry.read().taxonomies.iter() {
+    for t in app.registry.read().taxonomies.iter().filter(|t| t.in_rest()) {
         v.push((format!("/wp/v2/{}", t.rest_base), vec!["GET", "POST"]));
         v.push((format!("/wp/v2/{}/(?P<id>[\\d]+)", t.rest_base), vec!["GET", "POST", "PUT", "PATCH", "DELETE"]));
     }
@@ -102,8 +102,8 @@ pub fn site_route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
         ("settings", "POST" | "PUT" | "PATCH", 3) => update_settings(app, r),
         ("types", "GET", 3) => ok(Value::Object(app.registry.read().post_types.iter().filter(|p| p.in_rest()).map(|p| (p.name.clone(), type_json(p))).collect())),
         ("types", "GET", 4) => app.post_type(seg[3]).filter(|p| p.in_rest()).map(|p| ok(type_json(&p))).unwrap_or_else(|| Err(err(404, "rest_type_invalid", "Invalid post type."))),
-        ("taxonomies", "GET", 3) => ok(Value::Object(app.registry.read().taxonomies.iter().map(|t| (t.name.clone(), tax_json(t))).collect())),
-        ("taxonomies", "GET", 4) => app.taxonomy(seg[3]).map(|t| ok(tax_json(&t))).unwrap_or_else(|| Err(err(404, "rest_taxonomy_invalid", "Invalid taxonomy."))),
+        ("taxonomies", "GET", 3) => ok(Value::Object(app.registry.read().taxonomies.iter().filter(|t| t.in_rest()).map(|t| (t.name.clone(), tax_json(t))).collect())),
+        ("taxonomies", "GET", 4) => app.taxonomy(seg[3]).filter(|t| t.in_rest()).map(|t| ok(tax_json(&t))).unwrap_or_else(|| Err(err(404, "rest_taxonomy_invalid", "Invalid taxonomy."))),
         ("statuses", "GET", 3) => {
             let mut all: serde_json::Map<String, Value> = crate::posts::STATUSES
                 .iter()

@@ -246,6 +246,8 @@ wp.addFilter('zz_i18n', () => wp.__('Hello') + '|' + wp.isRtl() + '|' + wp.local
 wp.addFilter('rp_post_data', (data, posts, where) => data.map((d, i) => ({ ...d, n: posts[i].id, where })), 10, 3);
 wp.registerPostType('zz_hidden', { show_ui: false, show_in_rest: true }); // a shop's variations
 wp.registerPostType('zz_norest', { show_in_rest: false });
+wp.registerTaxonomy('zz_internal', ['zz_hidden'], { public: false, publicly_queryable: false, show_ui: false, show_in_rest: false, rewrite: false, query_var: false }); // a shop's product_type
+wp.registerTaxonomy('zz_open', ['post']);
 wp.registerPostStatus('wc-processing', { label: 'Processing <b>', postTypes: ['zz_hidden'] });
 wp.registerPostStatus('zz-js_hold', { label: 'On hold', showInAdminAllList: false });
 wp.registerPostStatus('bogus', { label: 'Not ours' });
@@ -348,6 +350,24 @@ wp.run();"#,
     assert_eq!(rest("/wp-json/wp/v2/zz_hidden").0, 200, "a type hidden from the menu has its REST route");
     assert_eq!(rest("/wp-json/wp/v2/zz_norest").0, 404, "show_in_rest false: no route");
     assert_eq!(rest("/wp-json/wp/v2/types/zz_norest").0, 404);
+    // An internal taxonomy (a shop's product_type) has no archives and isn't in the REST API (#25).
+    let internal = app.insert_term("Simple", "zz_internal", "simple", "", 0).unwrap();
+    let open = app.insert_term("Open", "zz_open", "open", "", 0).unwrap();
+    let (_, taxes) = rest("/wp-json/wp/v2/taxonomies");
+    assert!(taxes.contains("\"zz_open\"") && taxes.contains("\"category\"") && !taxes.contains("zz_internal"), "/wp/v2/taxonomies: {taxes}");
+    assert_eq!(rest("/wp-json/wp/v2/taxonomies/zz_internal").0, 404);
+    assert_eq!(rest("/wp-json/wp/v2/zz_internal").0, 404, "show_in_rest false: no route");
+    assert_eq!(rest("/wp-json/wp/v2/zz_open").0, 200);
+    // WordPress ignores a query variable that isn't registered: the home page, not the term's archive.
+    assert!(!rest("/?zz_internal=simple").1.contains("Simple"), "not publicly queryable: no archive");
+    assert_eq!(rest("/zz_internal/simple/").0, 404);
+    let (status, page) = rest("/?zz_open=open");
+    assert!(status == 200 && page.contains("Open"), "a public taxonomy keeps its archives");
+    assert_eq!(rest("/zz_open/open/").0, 200);
+    assert!(!rest("/?nav_menu=main").1.contains("taxonomy-nav_menu"), "menus have no archives");
+    assert!(!rest("/sitemap.xml").1.contains("zz_internal"));
+    let _ = app.delete_term(internal.term_id, "zz_internal");
+    let _ = app.delete_term(open.term_id, "zz_open");
     // Never public: a visitor can't read posts in a plugin's status.
     assert_ne!(rest(&format!("/wp-json/wp/v2/zz_hidden/{order}")).0, 200);
     assert_ne!(rest(&format!("/wp-json/wp/v2/zz_hidden/{held}")).0, 200);
@@ -377,6 +397,7 @@ add_filter( 'zz_kses', function ( $v ) { return wp_kses_post( $v ); } );
 add_filter( 'zz_meta', function () { return get_post_meta( 1, 'zz_a', true ) . ',' . get_post_meta( 1, 'zz_b', true ); } );
 add_filter( 'zz_peek', function () { return false === @file_get_contents( __DIR__ . '/../../../zz-secret.txt' ) ? 'blocked' : 'read'; } );
 add_action( 'manage_post_posts_custom_column', function ( $col, $id ) { if ( 'zz_price' === $col ) { echo '<b>$' . (int) $id . '</b>'; } }, 10, 2 );
+register_taxonomy( 'zz_php_type', array( 'post' ), array( 'public' => false, 'publicly_queryable' => false, 'show_ui' => false, 'show_in_rest' => false, 'rewrite' => false, 'query_var' => false ) );
 add_action( 'restrict_manage_posts', function ( $type ) { echo '<select name="zz_f"><option>' . esc_html( $type ) . '</option></select>'; } );
 // Its own pluggable, unguarded (as WordPress allows: pluggable.php loads after plugins).
 function wp_generate_password( $length = 12 ) { return 'zz-own'; }
@@ -396,6 +417,10 @@ add_filter( 'zz_pluggable', function () use ( $zz_early ) { return wp_generate_p
         app.plugins.activate(&app, "zz-php").unwrap();
         check(&app, "zz-php");
         kses_contract(&app, "zz-php");
+        {
+            let t = app.taxonomy("zz_php_type").expect("registered");
+            assert!(!t.queryable() && !t.in_rest() && !t.has_query_var() && !t.has_pretty_address(), "the SDK passes WordPress's visibility arguments: {t:?}");
+        }
         // WordPress list hooks are actions that print: their output is the cell and the dropdowns.
         let cells = crate::hooks::apply_filters_batch(&app, "manage_post_posts_custom_column", vec![(json!(""), vec![json!("zz_price"), json!(7)]), (json!(""), vec![json!("other"), json!(8)])]);
         assert_eq!(cells, vec![json!("<b>$7</b>"), json!("")]);

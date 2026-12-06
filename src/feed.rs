@@ -117,7 +117,7 @@ pub fn sitemap_index(app: &App) -> Resp {
             entries.push(app.home_url(&format!("/sitemap-posts-{}-{page}.xml", pt.name)));
         }
     }
-    for tx in app.registry.read().taxonomies.iter().filter(|t| t.public) {
+    for tx in app.registry.read().taxonomies.iter().filter(|t| t.queryable()) {
         if app.db.query_i64("SELECT COUNT(*) FROM {term_taxonomy} WHERE taxonomy=?1 AND count>0", &params![&tx.name]) > 0 {
             entries.push(app.home_url(&format!("/sitemap-taxonomies-{}-1.xml", tx.name)));
         }
@@ -142,7 +142,7 @@ pub fn sitemap_page(app: &App, path: &str) -> Resp {
     // Only public post types and taxonomies are listed.
     let public = match kind {
         "posts" => app.post_type(sub).is_some_and(|p| p.public && p.name != "attachment"),
-        "taxonomies" => app.taxonomy(sub).is_some_and(|t| t.public),
+        "taxonomies" => app.taxonomy(sub).is_some_and(|t| t.queryable()),
         _ => true,
     };
     if !public {

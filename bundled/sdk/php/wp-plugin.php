@@ -524,7 +524,11 @@ function register_taxonomy( $name, $object_type, $args = array() ) {
 		'hierarchical' => (bool) ( $args['hierarchical'] ?? false ),
 		'public'       => (bool) ( $args['public'] ?? true ),
 		'show_ui'      => isset( $args['show_ui'] ) ? (bool) $args['show_ui'] : null,
+		'publicly_queryable' => isset( $args['publicly_queryable'] ) ? (bool) $args['publicly_queryable'] : null,
+		'show_in_rest' => isset( $args['show_in_rest'] ) ? (bool) $args['show_in_rest'] : null,
+		'query_var'    => false === ( $args['query_var'] ?? null ) ? false : null,
 		'rest_base'    => $args['rest_base'] ?? $name,
+		'rewrite'      => false === ( $args['rewrite'] ?? null ) ? false : null,
 		'rewrite_slug' => is_array( $args['rewrite'] ?? null ) ? ( $args['rewrite']['slug'] ?? $name ) : $name,
 	);
 	return true;

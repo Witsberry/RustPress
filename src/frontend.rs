@@ -86,7 +86,10 @@ fn typed_query(app: &App, req: &Req, paged: i64, feed: bool) -> Option<Resolved>
     let g = &req.get;
     let (types, taxes) = {
         let reg = app.registry.read();
-        (reg.post_types.iter().filter(|p| p.source != "core" && p.public).cloned().collect::<Vec<_>>(), reg.taxonomies.iter().filter(|t| t.source != "core" && t.public).cloned().collect::<Vec<_>>())
+        (
+            reg.post_types.iter().filter(|p| p.source != "core" && p.public).cloned().collect::<Vec<_>>(),
+            reg.taxonomies.iter().filter(|t| t.source != "core" && t.has_query_var()).cloned().collect::<Vec<_>>(),
+        )
     };
     for pt in types {
         let Some(v) = g.get(&pt.name).map(|v| v.trim_matches('/')).filter(|v| !v.is_empty()) else { continue };
@@ -158,7 +161,8 @@ fn resolve_core(app: &App, req: &Req) -> Resolved {
             return Resolved { view: View::TypeArchive(pt.to_string()), paged, feed };
         }
     }
-    for tx in app.registry.read().taxonomies.clone() {
+    // Taxonomies visitors may not query (a shop's internal product_type) have no archives.
+    for tx in app.registry.read().taxonomies.iter().filter(|t| t.has_query_var()).cloned().collect::<Vec<_>>() {
         if let Some(slug) = g.get(&tx.name) {
             return Resolved { view: app.get_term_by("slug", slug, &tx.name).map(View::Term).unwrap_or(View::NotFound), paged, feed };
         }
@@ -222,7 +226,7 @@ fn resolve_core(app: &App, req: &Req) -> Resolved {
         return Resolved { view: View::Search(segs[1].clone()), paged, feed };
     }
     let reg_tax = app.registry.read().taxonomies.clone();
-    for tx in reg_tax.iter().filter(|t| t.source != "core") {
+    for tx in reg_tax.iter().filter(|t| t.source != "core" && t.has_pretty_address()) {
         if segs[0] == crate::permalinks::tax_base(app, tx) && segs.len() > 1 {
             return Resolved { view: app.get_term_by("slug", segs.last().unwrap(), &tx.name).map(View::Term).unwrap_or(View::NotFound), paged, feed };
         }
