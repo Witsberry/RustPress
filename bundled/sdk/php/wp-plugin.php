@@ -145,9 +145,15 @@ function wp_get_canonical_url() { return (string) ( rp_query( 'post.url' ) ?: rp
 function __wprs_pluggable_wp_mail( $to, $subject, $message, $headers = '', $attachments = array() ) {
 	$reply = '';
 	$html  = false;
+	$cc    = array();
+	$bcc   = array();
 	foreach ( (array) $headers as $h ) {
 		foreach ( preg_split( '/\r?\n/', (string) $h ) as $line ) {
-			if ( stripos( $line, 'reply-to:' ) === 0 ) {
+			if ( stripos( $line, 'cc:' ) === 0 ) {
+				$cc[] = trim( substr( $line, 3 ) );
+			} elseif ( stripos( $line, 'bcc:' ) === 0 ) {
+				$bcc[] = trim( substr( $line, 4 ) );
+			} elseif ( stripos( $line, 'reply-to:' ) === 0 ) {
 				$reply = trim( substr( $line, 9 ) );
 			} elseif ( stripos( $line, 'content-type:' ) === 0 && stripos( $line, 'text/html' ) !== false ) {
 				$html = true;
@@ -166,7 +172,7 @@ function __wprs_pluggable_wp_mail( $to, $subject, $message, $headers = '', $atta
 		}
 		$files[] = ltrim( $a, '/' );
 	}
-	$args = array( 'op' => 'mail', 'to' => implode( ',', (array) $to ), 'subject' => (string) $subject, 'reply_to' => $reply, 'attachments' => $files );
+	$args = array( 'op' => 'mail', 'to' => implode( ',', (array) $to ), 'cc' => implode( ',', $cc ), 'bcc' => implode( ',', $bcc ), 'subject' => (string) $subject, 'reply_to' => $reply, 'attachments' => $files );
 	if ( $html ) {
 		$args['message'] = '';
 		$args['html']    = (string) $message;
@@ -518,6 +524,8 @@ function register_post_status( $name, $args = array() ) {
 		'label'                  => (string) ( $args['label'] ?? $name ),
 		'post_types'             => array_values( (array) ( $args['post_types'] ?? array() ) ),
 		'show_in_admin_all_list' => (bool) ( $args['show_in_admin_all_list'] ?? true ),
+		'show_in_admin_status_list' => (bool) ( $args['show_in_admin_status_list'] ?? true ),
+		'public'                 => ! empty( $args['public'] ),
 	);
 	return (object) array( 'name' => $name );
 }

@@ -256,6 +256,7 @@ wp.addRewriteEndpoint('zz-orders', wp.EP_ROOT | wp.EP_PAGES); // a shop's /my-ac
 wp.registerPostType('zz_docs', { public: true, hierarchical: true });
 wp.registerPostStatus('wc-processing', { label: 'Processing <b>', postTypes: ['zz_hidden'] });
 wp.registerPostStatus('zz-js_hold', { label: 'On hold', showInAdminAllList: false });
+wp.registerPostStatus('zz-js_open', { label: 'Open', public: true, showInAdminStatusList: false });
 wp.registerPostStatus('bogus', { label: 'Not ours' });
 wp.addFilter('zz_sig', async () => [await wp.hmac('sha256', 'Jefe', 'what do ya want for nothing?'), await wp.safeEqual('a', 'a'), await wp.safeEqual('a', 'b')].join(','));
 wp.addFilter('manage_zz_hidden_posts_columns', (cols) => { delete cols.comments; return Object.assign(cols, { price: 'Price <i>' }); });
@@ -295,7 +296,9 @@ wp.run();"#,
     {
         let reg = app.registry.read();
         let names: Vec<&str> = reg.post_statuses.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["wc-processing", "zz-js_hold"], "a plugin's own and wc- statuses only");
+        assert_eq!(names, ["wc-processing", "zz-js_hold", "zz-js_open"], "a plugin's own and wc- statuses only");
+        assert!(!reg.post_statuses[2].show_in_admin_status_list);
+        assert!(app.plugins.ignored("zz-js").iter().any(|n| n.contains("zz-js_open") && n.contains("public")), "asking for a public status leaves a note");
         assert_eq!(reg.post_statuses[0].label, "Processing ", "labels are plain text");
     }
     crate::app::set_current_user(1);

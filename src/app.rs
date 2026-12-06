@@ -277,6 +277,13 @@ pub struct PostStatus {
     /// Counted in the admin list's "All" view.
     #[serde(default = "yes")]
     pub show_in_admin_all_list: bool,
+    /// Has its own link above the admin list ("Processing (3)").
+    #[serde(default = "yes")]
+    pub show_in_admin_status_list: bool,
+    /// What a plugin asked for (WordPress's public/private/protected): plugin statuses are never
+    /// public here, so asking makes a note on the Plugins screen.
+    #[serde(default, skip_serializing)]
+    pub public: Option<bool>,
     #[serde(default)]
     pub source: String,
 }

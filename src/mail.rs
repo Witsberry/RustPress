@@ -45,6 +45,11 @@ pub struct Mail {
     pub html: Option<String>,
     #[serde(default)]
     pub reply_to: Option<String>,
+    /// Copies (comma-separated), as wp_mail's Cc: and Bcc: headers.
+    #[serde(default)]
+    pub cc: String,
+    #[serde(default)]
+    pub bcc: String,
     /// (plugin slug, path in its private files)
     #[serde(default)]
     pub attachments: Vec<(String, String)>,
@@ -67,7 +72,7 @@ pub fn send_mail(app: &App, mut m: Mail) -> Result<(), String> {
     let args = crate::hooks::apply_filters(
         app,
         "wp_mail",
-        json!({"to": m.to, "subject": m.subject, "message": m.text, "html": m.html, "headers": m.reply_to.as_ref().map(|r| format!("Reply-To: {r}")).unwrap_or_default()}),
+        json!({"to": m.to, "subject": m.subject, "message": m.text, "html": m.html, "headers": m.reply_to.as_ref().map(|r| format!("Reply-To: {r}")).unwrap_or_default(), "cc": m.cc, "bcc": m.bcc}),
         &[],
     );
     if let Some(v) = args["to"].as_str() {
@@ -78,6 +83,12 @@ pub fn send_mail(app: &App, mut m: Mail) -> Result<(), String> {
     }
     if let Some(v) = args["message"].as_str() {
         m.text = v.to_string();
+    }
+    if let Some(v) = args["cc"].as_str() {
+        m.cc = v.to_string();
+    }
+    if let Some(v) = args["bcc"].as_str() {
+        m.bcc = v.to_string();
     }
     if args.get("html").is_some() {
         m.html = args["html"].as_str().filter(|h| !h.is_empty()).map(String::from);
@@ -222,6 +233,12 @@ fn build_message(app: &App, s: &Value, m: &Mail) -> Result<Message, String> {
     if !any {
         return Err("No recipient.".into());
     }
+    for addr in m.cc.split(',').map(|a| a.trim()).filter(|a| !a.is_empty()) {
+        b = b.cc(addr.parse::<Mailbox>().map_err(|e| format!("Invalid Cc “{addr}”: {e}"))?);
+    }
+    for addr in m.bcc.split(',').map(|a| a.trim()).filter(|a| !a.is_empty()) {
+        b = b.bcc(addr.parse::<Mailbox>().map_err(|e| format!("Invalid Bcc “{addr}”: {e}"))?);
+    }
     if let Some(r) = reply_to {
         if let Ok(m) = r.parse::<Mailbox>() {
             b = b.reply_to(m);
@@ -359,6 +376,12 @@ mod tests {
         assert!(raw.contains("multipart/alternative") && raw.contains("text/html") && raw.contains("Thanks Ann") && raw.contains("7.pdf") && raw.contains("application/pdf"), "{raw}");
         let missing = Mail { attachments: vec![("zz-mail".into(), "invoices/8.pdf".into())], ..m.clone() };
         assert!(build_message(&app, &json!({}), &missing).is_err());
+        // Cc shows in the message; Bcc goes in the envelope only.
+        let copies = Mail { cc: "c@example.com".into(), bcc: "boss@example.com".into(), ..m.clone() };
+        let built = build_message(&app, &json!({}), &copies).unwrap();
+        let raw = String::from_utf8_lossy(&built.formatted()).to_string();
+        assert!(raw.contains("Cc: c@example.com") && !raw.contains("boss@example.com"), "{raw}");
+        assert!(built.envelope().to().iter().any(|a| a.to_string() == "boss@example.com"));
         assert!(crate::plugins::files::attachment(&app, "zz-mail", "../secret").is_err());
 
         queue_mail(&app, Mail { to: "b@example.com".into(), subject: "Reset".into(), text: "secret-link-123".into(), ..Default::default() });

@@ -132,9 +132,10 @@ def register_page_template(file, label="", post_types=()):
     _state["page_templates"].append({"file": file, "label": label, "post_types": list(post_types)})
 
 
-def register_post_status(name, label="", post_types=(), show_in_admin_all_list=True):
+def register_post_status(name, label="", post_types=(), show_in_admin_all_list=True, show_in_admin_status_list=True, public=False):
     """A status for your types (never public: like drafts); names <plugin>_... or wc-..., at most 20 characters."""
-    _state["post_statuses"].append({"name": name, "label": label or name, "post_types": list(post_types), "show_in_admin_all_list": bool(show_in_admin_all_list)})
+    _state["post_statuses"].append({"name": name, "label": label or name, "post_types": list(post_types), "show_in_admin_all_list": bool(show_in_admin_all_list),
+                                    "show_in_admin_status_list": bool(show_in_admin_status_list), "public": bool(public)})
 
 
 def register_taxonomy(name, object_types, **args):
@@ -441,10 +442,11 @@ def logout_user():
     return True
 
 
-def send_mail(to, subject, message, reply_to=None, html=None, attachments=()):
+def send_mail(to, subject, message, reply_to=None, html=None, attachments=(), cc=(), bcc=()):
     """Send email via the site (needs the "mail" permission); queued with retries. html adds an HTML
     part; attachments are paths in the plugin's private files."""
-    r = host({"op": "mail", "to": ",".join(to) if isinstance(to, (list, tuple)) else to, "subject": subject, "message": message, "reply_to": reply_to, "html": html, "attachments": list(attachments)})
+    r = host({"op": "mail", "to": ",".join(to) if isinstance(to, (list, tuple)) else to, "subject": subject, "message": message, "reply_to": reply_to, "html": html, "attachments": list(attachments),
+              "cc": ",".join(cc) if isinstance(cc, (list, tuple)) else cc, "bcc": ",".join(bcc) if isinstance(bcc, (list, tuple)) else bcc})
     return bool(r and r.get("ok"))
 
 

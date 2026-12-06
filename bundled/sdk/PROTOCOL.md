@@ -359,12 +359,20 @@ the page cache or the Cloudflare rule, and a page that sets one isn't cached.
 "content": false}` → `{"posts": [{id, type, status, slug, title, excerpt, date, modified, author,
 parent, menu_order, url, featured_media, protected, content?, meta?}], "found_posts",
 "max_num_pages"}`. Arguments: post_type (or "any"), post_status, posts_per_page (at most 1000),
-paged, offset, p, name, post_parent, author, s, post__in, post__not_in, cat, category_name, tag,
-meta_key / meta_value / meta_compare, meta_query (nested `relation` AND/OR; compare =, !=, >, >=,
+paged, offset, p, name, post_parent, post_parent__in / __not_in, post_name__in, author ("1,2,-3"),
+author__in / __not_in, s, post__in, post__not_in, post_mime_type, has_password, menu_order, cat
+("1,-3"), category_name, category__in / __not_in / __and, tag, tag_id, tag__in / __not_in / __and,
+tag_slug__in / __and, year, monthnum, day, m, date_query (year, month, day, after, before as
+`2026-01-31` or {year, month, day}, inclusive, column post_date / post_modified (_gmt), relation,
+nested), meta_key / meta_value / meta_compare, meta_query (nested `relation` AND/OR; a clause
+without value checks the key exists; named clauses (`'price' => array( 'key' => '_price' )`) can be
+ordered by; compare =, !=, >, >=,
 <, <=, LIKE, NOT LIKE, IN, NOT IN, BETWEEN, NOT BETWEEN, EXISTS, NOT EXISTS; type CHAR, NUMERIC,
 DECIMAL, DATE…), tax_query (taxonomy, field term_id/slug/name/term_taxonomy_id, terms, operator
 IN/NOT IN/AND/EXISTS/NOT EXISTS, include_children), orderby (date, modified, title, menu_order,
-id, name, rand, meta_value, meta_value_num, post__in), order. Published content of public types
+id, name, author, parent, type, comment_count, rand, meta_value, meta_value_num, post__in, a named
+meta clause; several: "menu_order title" or {"price": "ASC", "title": "DESC"}), order. An orderby
+or date_query that can't be read is an error, never a silently different list. Published content of public types
 needs no permission; other statuses, non-public types and private (`_`) meta keys other than the
 plugin's own `_<slug>_…` need `content:read`.
 
@@ -476,11 +484,12 @@ menu title. JS `submenuTitle`, Python `submenu_title=`, PHP `add_submenu_page( '
 (a submenu page with the menu's own slug, as in WordPress; works in every SDK).
 
 Post statuses: `"post_statuses": [{"name": "wc-processing", "label": "Processing", "post_types": ["shop_order"],
-"show_in_admin_all_list": true}]` (SDKs: `rp.registerPostStatus(name, {label, postTypes, showInAdminAllList})`,
+"show_in_admin_all_list": true, "show_in_admin_status_list": true}]` (SDKs: `rp.registerPostStatus(name, {label, postTypes, showInAdminAllList, showInAdminStatusList})`,
 `register_post_status( $name, $args )`, `register_post_status(name, label=, post_types=)`). Names: at most 20
 characters (a-z, 0-9, _, -), starting with the plugin's name (`shop_`, `shop-`) or `wc-` (shops moved from
 WooCommerce); core statuses and another plugin's are refused (logged). No `post_types`: the types the same plugin registers. Never
-public: posts in them are seen only by people who may edit them, as drafts. The admin list gets a view per
+public: posts in them are seen only by people who may edit them, as drafts (`public: true` leaves a note
+on the Plugins screen). The admin list gets a view per
 status, the editor keeps the status on Update and offers the others, and `/wp/v2/statuses` lists them.
 
 Registrations built from settings (attribute taxonomies the owner adds): after saving the setting,
@@ -693,11 +702,11 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   `crypto.getRandomValues` and `crypto.randomUUID` built on it, and the JavaScript SDK has
   `rp.randomBytes(n)` (hex) and `rp.randomToken(n)` (URL-safe). PHP has `random_bytes()`, Python
   `secrets`, and Rust plugins `getrandom` (WASI `random_get`).
-* Email (the `mail` permission): `{"op": "mail", "to": "a@x.com,b@y.com", "subject", "message", "html",
+* Email (the `mail` permission): `{"op": "mail", "to": "a@x.com,b@y.com", "cc", "bcc", "subject", "message", "html",
   "reply_to", "attachments": ["invoices/7.pdf"]}` → `{"ok"}`. Queued and sent in the background with
   retries (1, 5, 30 minutes, 2 hours), through Settings › Email. `html` adds an HTML part (the text part
   is made from it when `message` is empty); attachments are the plugin's private files (at most 10,
-  10 MB each, 20 MB together), checked when queued and read when sent. At most 20 recipients. SDKs:
+  10 MB each, 20 MB together), checked when queued and read when sent. At most 20 recipients (to, cc and bcc together); PHP `wp_mail` reads `Cc:` and `Bcc:` headers. SDKs:
   `rp.sendMail(to, subject, text, replyTo, {html, attachments})`, `wp_mail()` (a `Content-Type: text/html`
   header or the `wp_mail_content_type` filter sends HTML; attachments as paths in the private files),
   `send_mail(..., html=, attachments=)`.

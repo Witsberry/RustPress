@@ -129,7 +129,7 @@ pub fn list(s: &Screen) -> Resp {
     let counts = app.count_posts(&pt.name);
     let all: i64 = counts.iter().filter(|(st, _)| st != "trash" && st != "auto-draft" && st != "inherit" && !hidden.contains(st)).map(|(_, n)| n).sum();
     let mut views = vec![format!("<li><a href=\"{}\"{}>All <span class=\"count\">({all})</span></a></li>", esc_attr(&base("")), if status.is_empty() { " class=\"current\"" } else { "" })];
-    let plugin_views: Vec<(String, String)> = plugin_statuses.iter().map(|x| (x.name.clone(), crate::posts::status_label(app, &x.name))).collect();
+    let plugin_views: Vec<(String, String)> = plugin_statuses.iter().filter(|x| x.show_in_admin_status_list).map(|x| (x.name.clone(), crate::posts::status_label(app, &x.name))).collect();
     for (st, label) in STATUSES.iter().map(|(a, b)| (a.to_string(), b.to_string())).chain(plugin_views) {
         let (st, label) = (st.as_str(), esc_html(&label));
         if let Some((_, n)) = counts.iter().find(|(x, _)| x == st) {

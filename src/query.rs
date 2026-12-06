@@ -73,7 +73,19 @@ pub fn meta_sql(app: &App, q: &Value, depth: usize) -> Result<Option<(String, Ve
             continue;
         }
         let key = c["key"].as_str().unwrap_or("");
-        let compare = c["compare"].as_str().unwrap_or(if c["value"].is_array() { "IN" } else { "=" }).trim().to_ascii_uppercase();
+        // No value and no compare: only the key is checked, as WordPress does (a named clause
+        // that exists to sort by).
+        let compare = c["compare"]
+            .as_str()
+            .unwrap_or(if c["value"].is_array() {
+                "IN"
+            } else if c.get("value").is_none_or(|v| v.is_null()) {
+                "EXISTS"
+            } else {
+                "="
+            })
+            .trim()
+            .to_ascii_uppercase();
         let ty = c["type"].as_str().unwrap_or("CHAR").trim().to_ascii_uppercase();
         let num = is_numeric_type(&ty);
         let val_col = if num { numeric(&app.db.dialect, "meta_value") } else { "meta_value".into() };
@@ -297,7 +309,7 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
     if let Some(p) = a["post_parent"].as_i64() {
         q.parent = Some(p);
     }
-    if let Some(au) = a["author"].as_i64() {
+    if let Some(au) = a["author"].as_i64().filter(|a| *a > 0) {
         q.author = Some(au);
     }
     if let Some(s) = a["s"].as_str() {
@@ -305,8 +317,29 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
     }
     // Simple category/tag arguments become a tax_query.
     let mut tax_extra = Vec::new();
-    if let Some(c) = a["cat"].as_i64().or_else(|| a["category__in"].as_i64()) {
-        tax_extra.push(json!({"taxonomy": "category", "terms": [c]}));
+    // cat: 5, or "1,2,-3" (negative: not in that category).
+    let cats: Vec<i64> = list(&a["cat"]).iter().filter_map(|s| s.parse().ok()).chain(a["category__in"].as_i64()).collect();
+    let (cat_in, cat_out): (Vec<i64>, Vec<i64>) = cats.into_iter().partition(|c| *c > 0);
+    if !cat_in.is_empty() {
+        tax_extra.push(json!({"taxonomy": "category", "terms": cat_in}));
+    }
+    if !cat_out.is_empty() {
+        tax_extra.push(json!({"taxonomy": "category", "terms": cat_out.iter().map(|c| -c).collect::<Vec<_>>(), "operator": "NOT IN"}));
+    }
+    for (arg, taxonomy, op, field) in [
+        ("category__not_in", "category", "NOT IN", "term_id"),
+        ("category__and", "category", "AND", "term_id"),
+        ("tag__not_in", "post_tag", "NOT IN", "term_id"),
+        ("tag__and", "post_tag", "AND", "term_id"),
+        ("tag_slug__in", "post_tag", "IN", "slug"),
+        ("tag_slug__and", "post_tag", "AND", "slug"),
+    ] {
+        if a[arg].is_array() {
+            tax_extra.push(json!({"taxonomy": taxonomy, "terms": a[arg], "operator": op, "field": field}));
+        }
+    }
+    if let Some(t) = a["tag_id"].as_i64() {
+        tax_extra.push(json!({"taxonomy": "post_tag", "terms": [t]}));
     }
     if let Some(c) = a["category_name"].as_str() {
         tax_extra.push(json!({"taxonomy": "category", "field": "slug", "terms": list(&json!(c))}));
@@ -342,7 +375,9 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
     }
     let order = a["order"].as_str().unwrap_or("DESC");
     q.order = if order.eq_ignore_ascii_case("asc") { "ASC".into() } else { "DESC".into() };
+    q.order_parts = order_parts(a, &q.order, &meta)?;
     match a["orderby"].as_str().unwrap_or("date") {
+        _ if !q.order_parts.is_empty() => {}
         "meta_value" | "meta_value_num" => {
             let k = a["meta_key"].as_str().ok_or("orderby meta_value needs meta_key")?;
             q.order_meta = Some((k.to_string(), a["orderby"] == "meta_value_num"));
@@ -350,7 +385,217 @@ pub fn from_wp_args(app: &App, a: &Value) -> Result<PostQuery, String> {
         "post__in" => q.orderby = "post__in".into(),
         o => q.orderby = o.trim_start_matches("post_").to_string(),
     }
+    q.extra_sql = extra_conditions(a)?;
     Ok(q)
+}
+
+/// The columns WP_Query orders by (without their `post_` prefix).
+const ORDER_KEYS: &[&str] = &["date", "title", "modified", "menu_order", "ID", "id", "name", "slug", "comment_count", "author", "parent", "type", "rand", "post__in", "none", "relevance"];
+
+/// orderby as a list: "menu_order title" or {"price_clause": "ASC", "title": "DESC"}, naming
+/// columns, meta_value / meta_value_num (with meta_key) or a named meta_query clause. Empty: a
+/// single orderby, handled as before.
+fn order_parts(a: &Value, default_order: &str, meta: &Value) -> Result<Vec<crate::posts::OrderPart>, String> {
+    let pairs: Vec<(String, String)> = match &a["orderby"] {
+        Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or(default_order).to_string())).collect(),
+        Value::String(s) if s.trim().contains(' ') || named_clause(meta, s.trim()).is_some() => s.split_whitespace().map(|k| (k.to_string(), default_order.to_string())).collect(),
+        _ => return Ok(Vec::new()),
+    };
+    let mut out = Vec::new();
+    for (key, dir) in pairs.into_iter().take(10) {
+        let desc = !dir.eq_ignore_ascii_case("asc");
+        let key = key.trim_start_matches("post_").to_string();
+        let meta_part = if key == "meta_value" || key == "meta_value_num" {
+            let k = a["meta_key"].as_str().ok_or("orderby meta_value needs meta_key")?;
+            Some((k.to_string(), key == "meta_value_num" || a["meta_type"].as_str().is_some_and(|t| is_numeric_type(&t.to_ascii_uppercase()))))
+        } else {
+            named_clause(meta, &key)
+        };
+        if meta_part.is_none() && !ORDER_KEYS.contains(&key.as_str()) {
+            return Err(format!("orderby “{key}” isn't supported: a column (date, title, menu_order, ID…), meta_value, meta_value_num or a named meta_query clause"));
+        }
+        if key == "none" || key == "relevance" {
+            continue;
+        }
+        out.push(crate::posts::OrderPart { by: key, meta: meta_part, desc });
+    }
+    Ok(out)
+}
+
+/// A named meta_query clause ('price_clause' => array( 'key' => '_price', 'type' => 'NUMERIC' )):
+/// its key and whether it compares as a number. Looks one level of nesting deep too.
+fn named_clause(meta: &Value, name: &str) -> Option<(String, bool)> {
+    let o = meta.as_object()?;
+    if let Some(c) = o.get(name).filter(|c| c["key"].is_string()) {
+        let t = c["type"].as_str().unwrap_or("CHAR").to_ascii_uppercase();
+        return Some((c["key"].as_str()?.to_string(), is_numeric_type(&t)));
+    }
+    o.values().filter(|v| v.is_object()).find_map(|v| named_clause(v, name))
+}
+
+/// WP_Query arguments beyond types, statuses, terms and meta: date_query, author__in,
+/// author__not_in, post_parent__in, post_parent__not_in, post_name__in, post_mime_type,
+/// has_password, menu_order, year/monthnum/day. Values are bound; columns come from a fixed list.
+fn extra_conditions(a: &Value) -> Result<Vec<(String, Vec<Val>)>, String> {
+    let ids = |v: &Value| -> Vec<i64> {
+        match v {
+            Value::Array(x) => x.iter().filter_map(|i| i.as_i64().or_else(|| i.as_str().and_then(|s| s.trim().parse().ok()))).collect(),
+            Value::String(s) => s.split(',').filter_map(|x| x.trim().parse().ok()).collect(),
+            Value::Number(n) => n.as_i64().into_iter().collect(),
+            _ => Vec::new(),
+        }
+    };
+    let in_list = |v: &[i64]| if v.is_empty() { "0".to_string() } else { v.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",") };
+    let mut out: Vec<(String, Vec<Val>)> = Vec::new();
+    // author: "1,2,-3" (negative: not by), author__in, author__not_in.
+    let authors = ids(&a["author"]);
+    let mut author_in: Vec<i64> = ids(&a["author__in"]);
+    let mut author_out: Vec<i64> = ids(&a["author__not_in"]);
+    if authors.len() > 1 || authors.iter().any(|i| *i < 0) {
+        author_in.extend(authors.iter().filter(|i| **i > 0));
+        author_out.extend(authors.iter().filter(|i| **i < 0).map(|i| -i));
+    }
+    if a["author__in"].is_array() || !author_in.is_empty() {
+        out.push((format!("p.post_author IN ({})", in_list(&author_in)), vec![]));
+    }
+    if !author_out.is_empty() {
+        out.push((format!("p.post_author NOT IN ({})", in_list(&author_out)), vec![]));
+    }
+    if a["post_parent__in"].is_array() {
+        out.push((format!("p.post_parent IN ({})", in_list(&ids(&a["post_parent__in"]))), vec![]));
+    }
+    let parents_out = ids(&a["post_parent__not_in"]);
+    if !parents_out.is_empty() {
+        out.push((format!("p.post_parent NOT IN ({})", in_list(&parents_out)), vec![]));
+    }
+    if let Some(names) = a["post_name__in"].as_array() {
+        let names: Vec<Val> = names.iter().filter_map(|n| n.as_str()).take(200).map(|n| Val::Text(n.to_string())).collect();
+        out.push(if names.is_empty() { ("1=0".into(), vec![]) } else { (format!("p.post_name IN ({})", vec!["?"; names.len()].join(",")), names) });
+    }
+    if let Some(m) = a["post_mime_type"].as_str().filter(|m| !m.is_empty()) {
+        // "image" or "image/png": a type, or a type and subtype.
+        let m: String = m.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '+' | '.')).collect();
+        out.push(if m.contains('/') { ("p.post_mime_type = ?".into(), vec![Val::Text(m)]) } else { ("p.post_mime_type LIKE ?".into(), vec![Val::Text(format!("{m}/%"))]) });
+    }
+    match &a["has_password"] {
+        Value::Bool(true) => out.push(("p.post_password <> ''".into(), vec![])),
+        Value::Bool(false) => out.push(("p.post_password = ''".into(), vec![])),
+        _ => {}
+    }
+    if let Some(n) = a["menu_order"].as_i64() {
+        out.push(("p.menu_order = ?".into(), vec![Val::Int(n)]));
+    }
+    // year / monthnum / day / m (YYYYMMDD) on the post date.
+    let num = |k: &str| a[k].as_i64().or_else(|| a[k].as_str().and_then(|s| s.parse().ok()));
+    let mut date = json!({});
+    let m_arg = a["m"].as_str().map(String::from).or_else(|| a["m"].as_i64().map(|n| n.to_string())).unwrap_or_default();
+    if let Some(m) = Some(m_arg.as_str()).filter(|m| !m.is_empty()) {
+        if let Some(y) = m.get(0..4).and_then(|y| y.parse::<i64>().ok()) {
+            date["year"] = json!(y);
+        }
+        if let Some(mo) = m.get(4..6).and_then(|x| x.parse::<i64>().ok()) {
+            date["month"] = json!(mo);
+        }
+        if let Some(d) = m.get(6..8).and_then(|x| x.parse::<i64>().ok()) {
+            date["day"] = json!(d);
+        }
+    }
+    for (k, to) in [("year", "year"), ("monthnum", "month"), ("day", "day")] {
+        if let Some(n) = num(k) {
+            date[to] = json!(n);
+        }
+    }
+    if date.as_object().is_some_and(|o| !o.is_empty()) {
+        if let Some(c) = date_sql(&date, 0)? {
+            out.push(c);
+        }
+    }
+    if !a["date_query"].is_null() {
+        if let Some(c) = date_sql(&a["date_query"], 0)? {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// SQL for a date_query (or one clause of it): year, month/monthnum, day, after, before (a
+/// "Y-m-d H:i:s"-like string or {year, month, day}), inclusive, column (post_date, post_modified,
+/// their _gmt), relation; nested groups.
+fn date_sql(q: &Value, depth: usize) -> Result<Option<(String, Vec<Val>)>, String> {
+    if depth > 3 {
+        return Err("date_query is nested too deeply".into());
+    }
+    let is_clause = |v: &Value| ["year", "month", "monthnum", "day", "after", "before", "column"].iter().any(|k| !v[*k].is_null());
+    if !is_clause(q) {
+        let (relation, list) = clauses(q);
+        let mut parts = Vec::new();
+        let mut args = Vec::new();
+        for c in list.iter().take(20) {
+            if let Some((s, a)) = date_sql(c, depth + 1)? {
+                parts.push(format!("({s})"));
+                args.extend(a);
+            }
+        }
+        return Ok((!parts.is_empty()).then(|| (parts.join(&format!(" {relation} ")), args)));
+    }
+    let col = match q["column"].as_str().unwrap_or("post_date") {
+        "post_date" | "date" => "p.post_date",
+        "post_date_gmt" => "p.post_date_gmt",
+        "post_modified" | "modified" => "p.post_modified",
+        "post_modified_gmt" => "p.post_modified_gmt",
+        other => return Err(format!("date_query: column “{other}” isn't supported (post_date, post_modified and their _gmt)")),
+    };
+    let num = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
+    let mut parts: Vec<String> = Vec::new();
+    let mut args: Vec<Val> = Vec::new();
+    if let Some(y) = num(&q["year"]) {
+        parts.push(format!("substr({col},1,4) = ?"));
+        args.push(Val::Text(format!("{y:04}")));
+    }
+    if let Some(m) = num(&q["month"]).or_else(|| num(&q["monthnum"])) {
+        parts.push(format!("substr({col},6,2) = ?"));
+        args.push(Val::Text(format!("{m:02}")));
+    }
+    if let Some(d) = num(&q["day"]) {
+        parts.push(format!("substr({col},9,2) = ?"));
+        args.push(Val::Text(format!("{d:02}")));
+    }
+    let inclusive = q["inclusive"] == true;
+    for (k, op, end_of_day) in [("after", ">", true), ("before", "<", false)] {
+        let v = &q[k];
+        if v.is_null() {
+            continue;
+        }
+        let when = match v {
+            Value::String(s) => {
+                let s = s.trim();
+                // Dates as WordPress stores them; relative dates ("1 week ago") aren't read.
+                let ok = s.len() >= 4 && s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b' ' | b':'));
+                if !ok {
+                    return Err(format!("date_query: {k} “{s}” isn't a date like 2026-01-31 or 2026-01-31 18:00:00"));
+                }
+                if s.len() <= 10 && end_of_day == !inclusive {
+                    // A day without a time: after it means after its end; before it, before its start.
+                    format!("{s} 23:59:59")
+                } else {
+                    s.to_string()
+                }
+            }
+            Value::Object(_) => {
+                let y = num(&v["year"]).ok_or_else(|| format!("date_query: {k} needs a year"))?;
+                let (m, d) = (num(&v["month"]), num(&v["day"]));
+                let (m, d) = match (m, d, end_of_day == !inclusive) {
+                    (m, d, true) => (m.unwrap_or(12), d.unwrap_or(31)),
+                    (m, d, false) => (m.unwrap_or(1), d.unwrap_or(1)),
+                };
+                format!("{y:04}-{m:02}-{d:02} {}", if end_of_day == !inclusive { "23:59:59" } else { "00:00:00" })
+            }
+            _ => return Err(format!("date_query: {k} must be a date")),
+        };
+        parts.push(format!("{col} {op}{} ?", if inclusive { "=" } else { "" }));
+        args.push(Val::Text(when));
+    }
+    Ok((!parts.is_empty()).then(|| (parts.join(" AND "), args)))
 }
 
 /// A post as plugins get it from a query.
@@ -374,4 +619,47 @@ pub fn post_json(app: &App, p: &crate::posts::Post, meta_keys: &[String], with_c
         v["meta"] = Value::Object(m);
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wp_query_arguments_plugins_use() {
+        let app = crate::testsite::site("wp-query-args");
+        let other = crate::testsite::user(&app, "qa", "author");
+        crate::app::set_current_user(1);
+        let mk = |title: &str, date: &str, order: i64, price: &str| {
+            let id =
+                app.save_post(crate::posts::PostInput { title: Some(title.into()), status: Some("publish".into()), date: Some(date.into()), menu_order: Some(order), ..Default::default() }).unwrap();
+            app.set_post_meta(id, "_price", price);
+            id
+        };
+        let a = mk("Alpha", "2026-01-10 10:00:00", 2, "10");
+        let b = mk("Bravo", "2026-02-10 10:00:00", 1, "9");
+        let c = mk("Charlie", "2026-03-10 10:00:00", 1, "100");
+        app.db.execute("UPDATE {posts} SET post_author=?1 WHERE ID=?2", &crate::params![other, c]).unwrap();
+        crate::app::set_current_user(0);
+        let ids = |args: Value| -> Vec<i64> {
+            let q = from_wp_args(&app, &args).unwrap();
+            app.query_posts(&q).0.into_iter().map(|p| p.id).filter(|id| [a, b, c].contains(id)).collect()
+        };
+        // A named meta_query clause, as a number (100 after 10, not before 9).
+        assert_eq!(ids(json!({"meta_query": {"price_clause": {"key": "_price", "type": "NUMERIC"}}, "orderby": "price_clause", "order": "ASC"})), vec![b, a, c]);
+        // An array orderby, and "menu_order title".
+        assert_eq!(ids(json!({"orderby": {"menu_order": "ASC", "title": "DESC"}})), vec![c, b, a]);
+        assert_eq!(ids(json!({"orderby": "menu_order title", "order": "ASC"})), vec![b, c, a]);
+        assert_eq!(ids(json!({"meta_key": "_price", "orderby": {"meta_value_num": "DESC"}})), vec![c, a, b]);
+        assert!(from_wp_args(&app, &json!({"orderby": "price; DROP"})).is_err(), "unknown orderby is an error, not the date");
+        // date_query, author__in / author__not_in, post_name__in.
+        assert_eq!(ids(json!({"date_query": [{"after": "2026-01-31", "before": {"year": 2026, "month": 3, "day": 1}}]})), vec![b]);
+        assert_eq!(ids(json!({"date_query": {"year": 2026, "month": 3}})), vec![c]);
+        assert_eq!(ids(json!({"author__in": [other]})), vec![c]);
+        assert_eq!(ids(json!({"author__not_in": [other], "orderby": "title", "order": "ASC"})), vec![a, b]);
+        assert_eq!(ids(json!({"author": format!("-{other}"), "orderby": "title", "order": "ASC"})), vec![a, b]);
+        assert_eq!(ids(json!({"post_name__in": ["bravo"]})), vec![b]);
+        assert_eq!(ids(json!({"post_name__in": []})), Vec::<i64>::new());
+        assert_eq!(ids(json!({"monthnum": 2, "year": 2026})), vec![b]);
+    }
 }

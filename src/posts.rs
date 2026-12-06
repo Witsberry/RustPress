@@ -84,6 +84,32 @@ pub struct PostInput {
     pub sticky: Option<bool>,
 }
 
+/// One key of an ordering: a column name as WP_Query's orderby takes it, or a meta key.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct OrderPart {
+    pub by: String,
+    /// Order by this meta key's value (as a number when `numeric`).
+    pub meta: Option<(String, bool)>,
+    pub desc: bool,
+}
+
+/// The column WP_Query's orderby names.
+fn order_column(by: &str) -> &'static str {
+    match by {
+        "title" => "p.post_title",
+        "modified" => "p.post_modified",
+        "menu_order" => "p.menu_order",
+        "id" | "ID" => "p.ID",
+        "name" | "slug" => "p.post_name",
+        "comment_count" => "p.comment_count",
+        "author" => "p.post_author",
+        "parent" => "p.post_parent",
+        "type" => "p.post_type",
+        "rand" => "RANDOM()",
+        _ => "p.post_date",
+    }
+}
+
 /// A WP_Query-like request.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -117,6 +143,12 @@ pub struct PostQuery {
     pub tax_sql: Option<(String, Vec<Val>)>,
     /// Order by a meta value: (key, as a number).
     pub order_meta: Option<(String, bool)>,
+    /// WP_Query's orderby as a list ("menu_order title", or {"price_clause": "ASC", "title": "DESC"}):
+    /// used instead of orderby/order when set.
+    pub order_parts: Vec<OrderPart>,
+    /// More conditions on `p` from WP_Query arguments (date_query, author__in…), already SQL.
+    #[serde(skip)]
+    pub extra_sql: Vec<(String, Vec<Val>)>,
     /// Skip this many (overrides page).
     pub offset: Option<i64>,
     /// Titles and links only (sitemaps, sidebars, dropdowns): their terms aren't loaded ahead.
@@ -153,6 +185,8 @@ impl Default for PostQuery {
             meta_sql: None,
             tax_sql: None,
             order_meta: None,
+            order_parts: vec![],
+            extra_sql: vec![],
             offset: None,
             light: false,
             no_total: false,
@@ -641,26 +675,33 @@ impl App {
                 None => push(format!("p.ID IN (SELECT post_id FROM {} WHERE meta_key=?)", self.db.t("postmeta")), vec![Val::Text(k.clone())], &mut wh),
             }
         }
-        for (sql, a) in [&q.meta_sql, &q.tax_sql].into_iter().flatten() {
+        for (sql, a) in [&q.meta_sql, &q.tax_sql].into_iter().flatten().chain(q.extra_sql.iter()) {
             push(format!("({sql})"), a.clone(), &mut wh);
         }
         let where_sql = if wh.is_empty() { "1=1".to_string() } else { wh.join(" AND ") };
         let order = if q.order.eq_ignore_ascii_case("asc") { "ASC" } else { "DESC" };
-        let col = match q.orderby.as_str() {
-            "title" => "p.post_title",
-            "modified" => "p.post_modified",
-            "menu_order" => "p.menu_order",
-            "id" | "ID" => "p.ID",
-            "name" | "slug" => "p.post_name",
-            "comment_count" => "p.comment_count",
-            "author" => "p.post_author",
-            "parent" => "p.post_parent",
-            "rand" => "RANDOM()",
-            _ => "p.post_date",
-        };
+        let col = order_column(&q.orderby);
         let mut order_args: Vec<Val> = Vec::new();
         let mut order_sql = format!("{col} {order}, p.ID {order}");
-        if let Some((k, num)) = &q.order_meta {
+        if !q.order_parts.is_empty() && q.order_meta.is_none() {
+            let mut keys = Vec::new();
+            for part in q.order_parts.iter().take(10) {
+                let dir = if part.desc { "DESC" } else { "ASC" };
+                match &part.meta {
+                    Some((k, num)) => {
+                        let v = if *num { crate::query::numeric(&self.db.dialect, "m.meta_value") } else { "m.meta_value".into() };
+                        keys.push(format!("(SELECT MIN({v}) FROM {} m WHERE m.post_id=p.ID AND m.meta_key=?) {dir}", self.db.t("postmeta")));
+                        order_args.push(Val::Text(k.clone()));
+                    }
+                    None if part.by == "post__in" && !q.include.is_empty() => {
+                        keys.push(format!("CASE p.ID {} END", q.include.iter().enumerate().map(|(i, id)| format!("WHEN {id} THEN {i}")).collect::<Vec<_>>().join(" ")));
+                    }
+                    None => keys.push(format!("{} {dir}", order_column(&part.by))),
+                }
+            }
+            keys.push(format!("p.ID {order}"));
+            order_sql = keys.join(", ");
+        } else if let Some((k, num)) = &q.order_meta {
             let v = if *num { crate::query::numeric(&self.db.dialect, "m.meta_value") } else { "m.meta_value".into() };
             order_sql = format!("(SELECT MIN({v}) FROM {} m WHERE m.post_id=p.ID AND m.meta_key=?) {order}, p.ID {order}", self.db.t("postmeta"));
             order_args.push(Val::Text(k.clone()));

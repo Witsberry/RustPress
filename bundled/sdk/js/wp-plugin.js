@@ -356,7 +356,7 @@ module.exports = function createPlugin() {
     // Names: <plugin>_… or wc-…, at most 20 characters.
     // A template in the editor's Template list, from your templates/ folder: registerPageTemplate('landing.html', {label: 'Landing page', postTypes: ['page', 'post']}). Extend "rp/canvas.html" for a page without the theme's header and footer.
     registerPageTemplate: (file, o = {}) => state.pageTemplates.push({ file, label: o.label || '', post_types: [].concat(o.postTypes || o.post_types || []) }),
-    registerPostStatus: (name, o = {}) => state.postStatuses.push({ name, label: o.label || name, post_types: [].concat(o.postTypes || o.post_types || []), show_in_admin_all_list: o.showInAdminAllList !== false && o.show_in_admin_all_list !== false }),
+    registerPostStatus: (name, o = {}) => state.postStatuses.push({ name, label: o.label || name, post_types: [].concat(o.postTypes || o.post_types || []), show_in_admin_all_list: o.showInAdminAllList !== false && o.show_in_admin_all_list !== false, show_in_admin_status_list: o.showInAdminStatusList !== false && o.show_in_admin_status_list !== false, public: !!o.public }),
     registerTaxonomy: (name, objectTypes, args = {}) => state.taxonomies.push(Object.assign({ name, label: name, object_types: [].concat(objectTypes) }, args)),
     addMenuPage: menuPage,
     // An admin screen's full address: adminUrl('page?page=shop-orders'), adminUrl('posts?post_type=product'),
@@ -585,7 +585,7 @@ module.exports = function createPlugin() {
     // Email through the site (needs the "mail" permission); queued and retried in the background.
     // sendMail(to, subject, text, replyTo, {html, attachments: ['invoices/7.pdf']}): attachments are
     // the plugin's private files (filePut); html adds an HTML part (text is made from it when empty).
-    sendMail: async (to, subject, message, replyTo, o = {}) => { const r = await host({ op: 'mail', to: Array.isArray(to) ? to.join(',') : to, subject, message, reply_to: replyTo, html: o.html, attachments: o.attachments || [] }); if (r && r.error) throw new Error(r.error); return !!(r && r.ok); },
+    sendMail: async (to, subject, message, replyTo, o = {}) => { const r = await host({ op: 'mail', to: Array.isArray(to) ? to.join(',') : to, subject, message, reply_to: replyTo, html: o.html, cc: [].concat(o.cc || []).join(','), bcc: [].concat(o.bcc || []).join(','), attachments: o.attachments || [] }); if (r && r.error) throw new Error(r.error); return !!(r && r.ok); },
     // Scheduled events (wp-cron): the hook runs as an action.
     scheduleEvent: async (timestamp, recurrence, hook, args = []) => { const r = await host({ op: 'cron_schedule', timestamp: Math.floor(timestamp), recurrence, hook, args }); return !!(r && r.ok); },
     scheduleSingleEvent: async (timestamp, hook, args = []) => { const r = await host({ op: 'cron_schedule', timestamp: Math.floor(timestamp), hook, args }); return !!(r && r.ok); },

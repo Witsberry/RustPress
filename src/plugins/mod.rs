@@ -1362,6 +1362,16 @@ fn register(app: &App, slug: &str, d: Describe) {
         match post_status_refused(&reg, slug, &st) {
             Some(why) => ignore(app, slug, format!("post status “{}” ignored: {why}", st.name)),
             None => {
+                if st.public == Some(true) {
+                    ignore(
+                        app,
+                        slug,
+                        format!(
+                            "post status “{}”: public statuses aren't supported, so its posts are seen only by people who may edit them; for posts visitors see, use publish with your own field",
+                            st.name
+                        ),
+                    );
+                }
                 st.source = slug.into();
                 st.label = crate::util::strip_tags(&st.label).chars().take(60).collect();
                 st.post_types.truncate(50);
@@ -2292,7 +2302,8 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
                 return json!({"ok": false, "error": permissions::denied(slug, "mail", "send email")});
             }
             let to = op["to"].as_str().unwrap_or("");
-            if to.split(',').filter(|a| !a.trim().is_empty()).count() > 20 {
+            let (cc, bcc) = (op["cc"].as_str().unwrap_or(""), op["bcc"].as_str().unwrap_or(""));
+            if [to, cc, bcc].iter().flat_map(|l| l.split(',')).filter(|a| !a.trim().is_empty()).count() > 20 {
                 return json!({"ok": false, "error": "At most 20 recipients per message."});
             }
             // Attachments: the plugin's own private files (invoices), checked now and read when sent.
@@ -2312,6 +2323,8 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
                     text: op["message"].as_str().unwrap_or("").into(),
                     html: op["html"].as_str().filter(|h| !h.is_empty()).map(String::from),
                     reply_to: op["reply_to"].as_str().map(String::from),
+                    cc: cc.into(),
+                    bcc: bcc.into(),
                     attachments,
                 },
             );
