@@ -601,6 +601,7 @@ body.rp-mm-lock{overflow:hidden}
 .rp-be-keys{width:100%;font-size:var(--rp-text-sm)}.rp-be-keys td{padding:3px 4px}.rp-be-keys td:last-child{text-align:end}
 .rp-be-chip{position:fixed;top:-100px;left:0;display:flex;gap:6px;align-items:center;padding:6px 10px;background:var(--rp-accent);color:var(--rp-text-on-accent);border-radius:var(--rp-radius);font-size:var(--rp-text-sm)}
 .rp-be-panel .inside{overflow-wrap:anywhere}
+@media (min-width:961px){#poststuff>.side.rp-be-side{position:sticky;top:calc(var(--rp-bar-h) + var(--rp-space-2));align-self:start;max-height:calc(100vh - var(--rp-bar-h) - var(--rp-space-4));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}}
 .rp-be-head{display:flex;gap:8px;align-items:flex-start;margin-bottom:8px}.rp-be-head svg{flex:none;margin-top:2px}.rp-be-head p{margin:2px 0 0}
 .rp-be-field{margin:10px 0}.rp-be-label{display:flex;flex-direction:column;gap:4px;font-weight:var(--rp-weight-bold);font-size:var(--rp-text-sm)}
 .rp-be-label input:not([type=checkbox]):not([type=color]):not(.small-text),.rp-be-label select,.rp-be-label textarea,.rp-be-plugin input[type=text],.rp-be-plugin textarea,.rp-be-plugin select{width:100%;font-weight:400}

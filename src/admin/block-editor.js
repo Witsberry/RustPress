@@ -283,7 +283,10 @@
     // The block settings sit at the top of the side column.
     const panel = h('div', { class: 'postbox rp-be-panel' }, [h('h2', { class: 'hndle', text: 'Block' }), h('div', { class: 'inside' })]);
     const side = document.querySelector('#poststuff .side');
-    if (side) side.prepend(panel); else mount.append(panel);
+    // The side column stays in view while the page scrolls (scrolling on its own when taller than
+    // the window), so a block's settings are beside it wherever it is on the page.
+    if (side) { side.prepend(panel); side.classList.add('rp-be-side'); } else mount.append(panel);
+    let panelFor = null;
     const panelIn = panel.querySelector('.inside');
 
     let idoc = null;
@@ -1424,6 +1427,8 @@
     function buildPanel() {
       panelIn.replaceChildren();
       const n = sel;
+      // Another block chosen: back to the top of the side column, where its settings are.
+      if (n !== panelFor) { panelFor = n; if (side && side.scrollTop > 0) side.scrollTop = 0; }
       if (!n) { panelIn.append(h('p', { class: 'rp-be-muted', text: 'Select a block to see its settings.' })); return; }
       const t = pluginTypes[n.name];
       panelIn.append(h('div', { class: 'rp-be-head', html: iconFor(n) + '<div><strong>' + esc(title(n)) + '</strong>' + (t && t.description ? '<p class="rp-be-muted">' + esc(t.description) + '</p>' : '') + '</div>' }));
