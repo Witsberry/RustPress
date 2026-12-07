@@ -1381,8 +1381,8 @@ pub fn read_confined(base: &Path, rel: &str, max: usize) -> Result<(Vec<u8>, u64
     #[cfg(not(unix))]
     {
         let p = crate::ai::workspace::resolve(base, &shown)?;
-        let canon = std::fs::canonicalize(&p).map_err(|_| format!("No such file: {shown}"))?;
-        if !canon.starts_with(std::fs::canonicalize(base).map_err(|e| e.to_string())?) || !canon.is_file() {
+        let canon = crate::config::real_path(&p).map_err(|_| format!("No such file: {shown}"))?;
+        if !canon.starts_with(crate::config::real_path(base).map_err(|e| e.to_string())?) || !canon.is_file() {
             return Err(format!("No such file: {shown}"));
         }
         let data = std::fs::read(&canon).map_err(|e| e.to_string())?;

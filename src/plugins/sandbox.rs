@@ -264,14 +264,14 @@ pub fn check_program(program: &str, plugin_dir: &Path) -> Result<(), String> {
         return Ok(());
     }
     let path = if Path::new(program).is_absolute() { PathBuf::from(program) } else { plugin_dir.join(program) };
-    let Ok(real) = std::fs::canonicalize(&path) else { return Ok(()) }; // fails to start anyway
-    let own = std::fs::canonicalize(plugin_dir).unwrap_or(plugin_dir.to_path_buf());
+    let Ok(real) = crate::config::real_path(&path) else { return Ok(()) }; // fails to start anyway
+    let own = crate::config::real_path(plugin_dir).unwrap_or(plugin_dir.to_path_buf());
     if real.starts_with(&own) {
         return Ok(());
     }
     if let Some(app) = crate::ai::app_ref() {
         for s in [app.cfg.root.clone(), app.cfg.content_path()] {
-            if real.starts_with(std::fs::canonicalize(&s).unwrap_or(s)) {
+            if real.starts_with(crate::config::real_path(&s).unwrap_or(s)) {
                 return Err(format!("the plugin's program {program} is inside the site but not in the plugin's own folder"));
             }
         }
@@ -353,10 +353,10 @@ fn interpreter(program: &str) -> Interp {
     // The site's own folders: a program there is the plugin's (or another's) code, never run to
     // ask it anything (that would run it outside the sandbox), and never granted as a prefix.
     let site: Vec<PathBuf> = crate::ai::app_ref()
-        .map(|a| vec![std::fs::canonicalize(&a.cfg.root).unwrap_or(a.cfg.root.clone()), std::fs::canonicalize(a.cfg.content_path()).unwrap_or(a.cfg.content_path())])
+        .map(|a| vec![crate::config::real_path(&a.cfg.root).unwrap_or(a.cfg.root.clone()), crate::config::real_path(a.cfg.content_path()).unwrap_or(a.cfg.content_path())])
         .unwrap_or_default();
     let inside_site = |p: &Path| site.iter().any(|s| p.starts_with(s) || s.starts_with(p));
-    let target = which(program).and_then(|p| std::fs::canonicalize(p).ok());
+    let target = which(program).and_then(|p| crate::config::real_path(p).ok());
     // Only a program found on the server's PATH or given as an absolute path outside the site.
     let trusted = target.as_ref().is_some_and(|t| !inside_site(t) && (!program.contains('/') || Path::new(program).is_absolute()));
     if !trusted {
@@ -385,10 +385,10 @@ fn interpreter(program: &str) -> Interp {
     };
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let found = lines.first().map(PathBuf::from).unwrap_or_else(|| target.clone());
-    let real = std::fs::canonicalize(found).ok().filter(|r| !inside_site(r));
+    let real = crate::config::real_path(found).ok().filter(|r| !inside_site(r));
     let mut prefixes: Vec<PathBuf> = Vec::new();
     let mut add = |p: PathBuf| {
-        let p = std::fs::canonicalize(&p).unwrap_or(p);
+        let p = crate::config::real_path(&p).unwrap_or(p);
         // Never a whole home folder (or what contains it), nor the site: only the install's own folder.
         if p.parent().is_none() || home.as_ref().is_some_and(|h| h.starts_with(&p)) || inside_site(&p) {
             return;

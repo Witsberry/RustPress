@@ -190,7 +190,7 @@ fn sandbox(cargo: &Path, base: &Path, sdk: &Path, src_dir: &Path) -> Option<Comm
     let mut ro = vec![cargo_home.join("bin"), rustup_home, sdk.to_path_buf()];
     // The cargo program and wherever its link points (rustup's proxy).
     ro.extend(cargo.parent().map(Path::to_path_buf));
-    ro.extend(std::fs::canonicalize(cargo).ok().and_then(|p| p.parent().map(Path::to_path_buf)));
+    ro.extend(crate::config::real_path(cargo).ok().and_then(|p| p.parent().map(Path::to_path_buf)));
     for p in ro.iter().filter(|p| p.exists()) {
         c.arg("--ro-bind").arg(p).arg(p);
     }

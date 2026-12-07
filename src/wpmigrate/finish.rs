@@ -54,12 +54,12 @@ pub(crate) fn save(app: &App, st: &mut Value) {
 
 /// An absolute, link-free form of `p`, also when it doesn't exist yet (its parent's form + name).
 fn canonical(p: &Path) -> Result<PathBuf, String> {
-    if let Ok(c) = std::fs::canonicalize(p) {
+    if let Ok(c) = crate::config::real_path(p) {
         return Ok(c);
     }
     let parent = p.parent().ok_or("A folder without a parent.")?;
     let name = p.file_name().ok_or("A folder without a name.")?;
-    Ok(std::fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?.join(name))
+    Ok(crate::config::real_path(parent).map_err(|e| format!("{}: {e}", parent.display()))?.join(name))
 }
 
 /// The SQLite file of a `database_url`, if it is SQLite.
@@ -192,7 +192,7 @@ pub fn plan(app: &App, check_space: bool) -> Result<Plan, String> {
     if app.cfg.disallow_file_mods {
         return Err("Installing themes and plugins is turned off on this site (disallow_file_mods), and finishing installs them into the new folder.".into());
     }
-    let from = std::fs::canonicalize(app.cfg.content_path()).map_err(|e| format!("The content folder can't be read: {e}"))?;
+    let from = crate::config::real_path(app.cfg.content_path()).map_err(|e| format!("The content folder can't be read: {e}"))?;
     let to = canonical(&app.cfg.root.join(TARGET))?;
     if from == to {
         return Err(format!("The site already uses {TARGET}; there's nothing to move."));
@@ -249,14 +249,14 @@ pub fn plan(app: &App, check_space: bool) -> Result<Plan, String> {
     plugin_list.sort();
     let db = match sqlite_file(app) {
         Some(f) => {
-            let f = std::fs::canonicalize(&f).unwrap_or(f);
+            let f = crate::config::real_path(&f).unwrap_or(f);
             if f.starts_with(&from) {
                 if std::env::var_os("RP_DATABASE_URL").is_some() || std::env::var_os("WP_RS_DATABASE_URL").is_some() {
                     return Err("The database is set by the RP_DATABASE_URL environment variable and lives in the old folder: copy it and change that variable instead.".into());
                 }
                 let rel = f.strip_prefix(&from).map_err(|e| e.to_string())?.to_path_buf();
                 let dest = to.join(&rel);
-                let url = match dest.strip_prefix(std::fs::canonicalize(&app.cfg.root).unwrap_or(app.cfg.root.clone())) {
+                let url = match dest.strip_prefix(crate::config::real_path(&app.cfg.root).unwrap_or(app.cfg.root.clone())) {
                     Ok(r) => format!("sqlite://{}", r.to_string_lossy().replace('\\', "/")),
                     Err(_) => format!("sqlite://{}", dest.display()),
                 };

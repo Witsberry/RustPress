@@ -1322,7 +1322,7 @@ fn check_content_dir(root: &std::path::Path, raw: &str) -> Result<Option<String>
     if !dir.is_dir() {
         return bad();
     }
-    if std::fs::canonicalize(&dir).ok() == std::fs::canonicalize(root).ok() {
+    if crate::config::real_path(&dir).ok() == crate::config::real_path(root).ok() {
         return Err("The WordPress content folder can't be the site folder itself: enter the wp-content folder inside it.".into());
     }
     if !["uploads", "plugins", "themes"].iter().any(|d| dir.join(d).is_dir()) {

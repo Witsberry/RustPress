@@ -976,8 +976,8 @@ fn why_denied(program: &str, dir: &Path, sandboxed: bool) -> String {
     // Start the system program alone, outside the sandbox, to tell the two apart: never a file
     // of the plugin's or anything else inside the site (that would run plugin code unsandboxed).
     let site: Vec<PathBuf> = crate::ai::app_ref().map(|a| vec![a.cfg.root.clone(), a.cfg.content_path()]).unwrap_or_default();
-    let real = std::fs::canonicalize(prog).unwrap_or(prog.to_path_buf());
-    let outside = prog.is_absolute() && !real.starts_with(dir) && !site.iter().any(|s| real.starts_with(std::fs::canonicalize(s).unwrap_or(s.clone())));
+    let real = crate::config::real_path(prog).unwrap_or(prog.to_path_buf());
+    let outside = prog.is_absolute() && !real.starts_with(dir) && !site.iter().any(|s| real.starts_with(crate::config::real_path(s).unwrap_or(s.clone())));
     if !outside {
         return "The plugin sandbox may have refused it (see Tools › Site Health › This host).".into();
     }
@@ -1101,9 +1101,9 @@ impl HttpPlugin {
             return self.launch_piped(link, &args, dir, env);
         }
         let again = self.launched.swap(true, std::sync::atomic::Ordering::Relaxed);
-        // Try the chosen port, then once more on a fresh one (the first may have been taken).
+        // Try the chosen port, then fresh ones (it may have been taken since it was chosen).
         let mut last_err = String::new();
-        for attempt in 0..2 {
+        for attempt in 0..3 {
             let port = if attempt == 0 && !again { *first_port } else { free_port()? };
             let args: Vec<String> = args.iter().map(|a| a.replace("{port}", &port.to_string())).collect();
             match self.launch_on(&args, dir, env, port) {
@@ -1451,6 +1451,17 @@ fn own_uid() -> u32 {
 }
 
 fn free_port() -> Result<u16, String> {
+    // Windows gives outgoing connections the same dynamic range (49152-65535) that binding port 0
+    // picks from, and Hyper-V, WSL and Docker reserve blocks of it, so PHP's server often can't
+    // listen on a port that was free a moment earlier ("Failed to listen ... (reason: ?)"). Pick
+    // one below that range there.
+    #[cfg(windows)]
+    for _ in 0..20 {
+        let port = 20000 + rand::random::<u16>() % 10000;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return Ok(port);
+        }
+    }
     let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     Ok(l.local_addr().map_err(|e| e.to_string())?.port())
 }

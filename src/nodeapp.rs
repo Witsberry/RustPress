@@ -368,8 +368,8 @@ async function get(url) {
 
 /// Write server.js and package.json into `dir`, pointing at this program and this site.
 pub fn setup(app: &crate::app::App, dir: &std::path::Path) -> Result<Vec<String>, String> {
-    let exe = std::fs::canonicalize(crate::update::current_exe()).map_err(|e| e.to_string())?;
-    let root = std::fs::canonicalize(&app.cfg.root).map_err(|e| e.to_string())?;
+    let exe = crate::config::real_path(crate::update::current_exe()).map_err(|e| e.to_string())?;
+    let root = crate::config::real_path(&app.cfg.root).map_err(|e| e.to_string())?;
     write(dir, Some(&exe), Some(&root))
 }
 

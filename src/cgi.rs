@@ -466,8 +466,8 @@ Header set Content-Security-Policy "script-src 'none'; object-src 'none'; base-u
 
 /// `rp cgi-setup --public DIR [--force]`: the files a shared host needs in its public folder.
 pub fn setup(app: &App, public: &std::path::Path, force: bool, php: bool) -> Result<Vec<String>, String> {
-    let public = std::fs::canonicalize(public).map_err(|e| format!("{}: {e}", public.display()))?;
-    let root = std::fs::canonicalize(&app.cfg.root).map_err(|e| e.to_string())?;
+    let public = crate::config::real_path(public).map_err(|e| format!("{}: {e}", public.display()))?;
+    let root = crate::config::real_path(&app.cfg.root).map_err(|e| e.to_string())?;
     // The site folder holds the configuration, the database and the logs: never under the web root.
     if root.starts_with(&public) {
         return Err(format!(
@@ -477,7 +477,7 @@ pub fn setup(app: &App, public: &std::path::Path, force: bool, php: bool) -> Res
             public.parent().map(|p| p.join("rustpress-site").display().to_string()).unwrap_or_default()
         ));
     }
-    let exe = std::fs::canonicalize(crate::update::current_exe()).map_err(|e| e.to_string())?;
+    let exe = crate::config::real_path(crate::update::current_exe()).map_err(|e| e.to_string())?;
     let q = |p: &std::path::Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
     let script = format!("#!/bin/sh\n# RustPress, started by the web server (FastCGI as rp.fcgi, CGI as rp.cgi).\nexec {} cgi --root {}\n", q(&exe), q(&root));
     let mut done = Vec::new();

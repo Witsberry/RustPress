@@ -19,6 +19,8 @@
 - Agents can read TypeScript, JSX, Vue, Svelte and Astro files in uploaded sites; before, `.tsx` and similar files were taken for binary files, so agents asked for `.txt` copies. They can also be attached in the agent chat now.
 - Agents' prompt cache lasts an hour instead of five minutes on Anthropic's API, so a pause (a teammate's review, a build, the owner's answer) no longer sends the whole conversation again at full price.
 - The review step before `propose_install` no longer loops: a reviewer's preview rebuilding `assets/build.css` no longer counts as a change to the project (#29).
+- PHP plugins start on Windows again (#26). The site folder was handed to PHP as `\\?\C:\…`, a path form PHP can't open, so every call failed with "Failed opening required … wp-plugin.php". Core now spells real paths the ordinary way (`C:\…`) everywhere.
+- On Windows, PHP plugin services take a port below the range Windows gives outgoing connections and Hyper-V, WSL and Docker reserve, and a failed start tries two fresh ports instead of one ("Failed to listen on 127.0.0.1:… (reason: ?)").
 
 ## What's new in 0.1.28
 

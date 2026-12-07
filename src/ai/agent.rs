@@ -2127,7 +2127,7 @@ pub fn trusted_program(p: &std::path::Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let Ok(real) = std::fs::canonicalize(p) else { return false };
+        let Ok(real) = crate::config::real_path(p) else { return false };
         if !real.is_file() || !p.is_absolute() {
             return false;
         }
@@ -2249,7 +2249,7 @@ fn run_with_timeout(cmd: &mut std::process::Command, limit: std::time::Duration)
 
 /// The real path, or the path as given when it doesn't exist (yet).
 fn canon(p: &std::path::Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    crate::config::real_path(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// What any program needs from the system, read-only: programs and libraries, certificates, name

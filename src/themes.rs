@@ -754,14 +754,14 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
                 if !p.is_file() {
                     continue;
                 }
-                let (Ok(real), Ok(root)) = (p.canonicalize(), td.canonicalize()) else { continue };
+                let (Ok(real), Ok(root)) = (crate::config::real_path(&p), crate::config::real_path(&td)) else { continue };
                 if !real.starts_with(&root) {
                     return Err(bad("points outside the theme"));
                 }
                 return std::fs::read_to_string(real).map(Some).map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e.to_string()));
             }
             let p = d.join(sub);
-            let (Ok(real), Ok(root)) = (p.canonicalize(), d.canonicalize()) else { return Ok(None) };
+            let (Ok(real), Ok(root)) = (crate::config::real_path(&p), crate::config::real_path(&d)) else { return Ok(None) };
             if !real.starts_with(&root) {
                 return Err(bad("points outside the plugin's templates folder"));
             }
@@ -772,7 +772,7 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
             if !p.exists() {
                 continue;
             }
-            let (Ok(real), Ok(root)) = (p.canonicalize(), d.canonicalize()) else { continue };
+            let (Ok(real), Ok(root)) = (crate::config::real_path(&p), crate::config::real_path(&d)) else { continue };
             if !real.starts_with(&root) {
                 return Err(bad("points outside the theme"));
             }

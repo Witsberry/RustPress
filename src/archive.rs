@@ -59,7 +59,7 @@ pub fn pack(items: &[(String, PathBuf)]) -> Result<Vec<u8>, String> {
             continue;
         }
         // The package's own folder may be a link the owner made; nothing inside it is followed.
-        let root = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
+        let root = crate::config::real_path(dir).map_err(|e| e.to_string())?;
         for rel in files(&root) {
             let data = read_listed(&root, &rel.to_string_lossy())?;
             zip.start_file(format!("{name}/{}", rel.to_string_lossy().replace('\\', "/")), opts).map_err(|e| e.to_string())?;

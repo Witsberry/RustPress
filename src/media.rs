@@ -525,7 +525,7 @@ pub fn serve_static_part(app: &App, path: &str, part: Option<(u64, Option<u64>)>
     // server can read. Each folder is opened from the content folder down.
     // Theme and plugin stylesheets go out minified (uploads are served as they are): read whole.
     let minified = ext == "css" && !rel.starts_with("uploads/") && app.opt("rp_minify") != "0";
-    let (meta, data, span) = open_static(&std::fs::canonicalize(app.cfg.content_path()).ok()?, rel, part.filter(|_| !minified && !workspace))?;
+    let (meta, data, span) = open_static(&crate::config::real_path(app.cfg.content_path()).ok()?, rel, part.filter(|_| !minified && !workspace))?;
     let data = if minified { crate::minify::css_file(&file, data) } else { data };
     let full_len = if span.is_some() { meta.len() } else { data.len() as u64 };
     let mime = mime_guess::from_path(&file).first_or_octet_stream().to_string();

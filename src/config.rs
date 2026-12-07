@@ -136,7 +136,7 @@ impl Config {
     pub fn load_or_create(root: &Path) -> anyhow_lite::Result<Config> {
         // Plugins run in their own folders, so every path handed to them must be absolute.
         std::fs::create_dir_all(root)?;
-        let root_buf = std::fs::canonicalize(root).unwrap_or_else(|_| std::env::current_dir().map(|d| d.join(root)).unwrap_or_else(|_| root.to_path_buf()));
+        let root_buf = real_path(root).unwrap_or_else(|_| std::env::current_dir().map(|d| d.join(root)).unwrap_or_else(|_| root.to_path_buf()));
         let root = root_buf.as_path();
         // rp-config.toml; an older wp-config.toml is still read if that is what the site has.
         let file = if !root.join("rp-config.toml").exists() && root.join("wp-config.toml").exists() { root.join("wp-config.toml") } else { root.join("rp-config.toml") };
@@ -288,6 +288,29 @@ pub mod anyhow_lite {
 }
 
 /// An environment variable by its RustPress name, falling back to the older name.
+/// `canonicalize` without Windows' `\\?\` prefix (`\\?\C:\site` becomes `C:\site`,
+/// `\\?\UNC\server\share` becomes `\\server\share`). PHP and other programs can't open
+/// verbatim paths, and every path compared with the site's root must be spelled the same way,
+/// so all of core resolves real paths through this.
+pub fn real_path(p: impl AsRef<Path>) -> std::io::Result<std::path::PathBuf> {
+    let real = std::fs::canonicalize(p)?;
+    Ok(match real.to_str() {
+        Some(s) if cfg!(windows) => std::path::PathBuf::from(plain_windows_path(s)),
+        _ => real,
+    })
+}
+
+fn plain_windows_path(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    match s.strip_prefix(r"\\?\") {
+        // A drive path (C:\…); other verbatim forms (volume GUIDs) stay as they are.
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') && rest.as_bytes()[0].is_ascii_alphabetic() => rest.to_string(),
+        _ => s.to_string(),
+    }
+}
+
 /// The config holds the secret key and the database password: readable by its owner only.
 pub fn private_file(path: &Path) {
     #[cfg(unix)]
@@ -386,5 +409,17 @@ mod private_files_tests {
         write_private(&root.join("secret"), b"s").unwrap();
         assert_eq!(mode("secret"), 0o600);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod real_path_tests {
+    #[test]
+    fn windows_verbatim_prefix_is_dropped() {
+        assert_eq!(super::plain_windows_path(r"\\?\C:\rustpress\sdk\php\wp-plugin.php"), r"C:\rustpress\sdk\php\wp-plugin.php");
+        assert_eq!(super::plain_windows_path(r"\\?\UNC\server\share\site"), r"\\server\share\site");
+        assert_eq!(super::plain_windows_path(r"\\?\Volume{abc}\site"), r"\\?\Volume{abc}\site");
+        assert_eq!(super::plain_windows_path(r"C:\site"), r"C:\site");
+        assert_eq!(super::plain_windows_path("/srv/site"), "/srv/site");
     }
 }
