@@ -14,6 +14,7 @@
 
 ### Fixes
 
+- PHP plugins start on Windows without turning off the folder limit (#26). PHP read only the first folder in the list of folders a plugin may open (`;` starts a comment in PHP settings), so loading the SDK failed with "open_basedir restriction in effect"; `php_options = ["-d", "open_basedir="]` is no longer needed, and should be removed: it lets every PHP plugin read the whole disk.
 - PHP plugins that use curl or sockets start on Windows. Windows writes names like `SystemRoot` and `Path` in mixed case, and plugin programs lost them, so PHP stopped with "Unable to start curl module".
 - A sign-out link fetched ahead (the browser's Speculation Rules, or Turbo's hover prefetch) no longer signs anyone out: only a real click does.
 - The Node.js SDK keeps each request's user, context and caches apart when a service answers several requests at once. Before, a second request arriving while the first waited on the core could make the first act for the wrong user.

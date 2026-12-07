@@ -26,14 +26,13 @@ fn php_guard(dir: &Path, sdk: &Path, slug: &str) -> Vec<String> {
         }
         allowed.push(app.cfg.uploads_dir().display().to_string());
     }
-    let sep = if cfg!(windows) { ";" } else { ":" };
     vec![
         "-d".into(),
         "disable_functions=exec,passthru,shell_exec,system,proc_open,popen,proc_nice,pcntl_exec,pcntl_fork,pcntl_signal,pcntl_alarm,putenv,dl,mail,posix_kill,posix_setuid,posix_setgid,posix_setsid,apache_setenv,ini_alter".into(),
         "-d".into(),
         "ffi.enable=0".into(),
         "-d".into(),
-        format!("open_basedir={}", allowed.join(sep)),
+        basedir(&allowed, cfg!(windows)),
         "-d".into(),
         "allow_url_include=0".into(),
         "-d".into(),
@@ -41,6 +40,16 @@ fn php_guard(dir: &Path, sdk: &Path, slug: &str) -> Vec<String> {
         "-d".into(),
         format!("upload_tmp_dir={tmp}"),
     ]
+}
+
+/// `open_basedir` for `-d`. Windows separates folders with `;`, which starts a comment in PHP's
+/// ini syntax, so PHP kept only the first folder (#26): the list goes in quotes there.
+fn basedir(allowed: &[String], windows: bool) -> String {
+    if windows {
+        format!("open_basedir=\"{}\"", allowed.join(";"))
+    } else {
+        format!("open_basedir={}", allowed.join(":"))
+    }
 }
 
 /// Environment variables a plugin program keeps from the server's own (the rest, such as
@@ -1780,5 +1789,18 @@ mod env_tests {
         assert!(!super::kept("RP_DATABASE_URL", true) && !super::kept("AWS_SECRET_ACCESS_KEY", true));
         // Unix names are case-sensitive.
         assert!(super::kept("PATH", false) && !super::kept("Path", false) && !super::kept("RP_DATABASE_URL", false));
+    }
+
+    /// Every allowed folder reaches PHP on Windows, where `;` would start an ini comment (#26).
+    #[test]
+    fn every_basedir_folder_reaches_php() {
+        let dirs = [r"C:\site\rp-content\plugins\zz".to_string(), r"C:\site\sdk".to_string()];
+        assert_eq!(super::basedir(&dirs, true), r#"open_basedir="C:\site\rp-content\plugins\zz;C:\site\sdk""#);
+        assert_eq!(super::basedir(&["/a".to_string(), "/b".to_string()], false), "open_basedir=/a:/b");
+        // PHP itself reads the quoted list whole (here with `:`, as this system separates).
+        if let Ok(php) = std::env::var("RP_PHP") {
+            let out = std::process::Command::new(php).args(["-n", "-d", "open_basedir=\"/a:/b;/c\"", "-r", "echo ini_get('open_basedir');"]).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "/a:/b;/c");
+        }
     }
 }
