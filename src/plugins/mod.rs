@@ -3281,7 +3281,8 @@ mod bundled_sdk_tests {
     /// here until every SDK offers it.
     #[test]
     fn sdks_offer_every_host_operation() {
-        let src = include_str!("mod.rs");
+        // A Windows checkout may have CRLF line ends.
+        let src = &include_str!("mod.rs").replace("\r\n", "\n");
         let body = &src[src.find("\nfn host_op_inner").unwrap()..];
         let body = &body[..body.find("\n}\n").unwrap()];
         let mut ops: Vec<String> = Vec::new();
@@ -3334,7 +3335,8 @@ mod bundled_sdk_tests {
     /// widgets…) can be made from every SDK.
     #[test]
     fn sdks_offer_every_registration() {
-        let src = include_str!("mod.rs");
+        // A Windows checkout may have CRLF line ends.
+        let src = &include_str!("mod.rs").replace("\r\n", "\n");
         let body = &src[src.find("pub struct Describe {").unwrap()..];
         let body = &body[..body.find("\n}\n").unwrap()];
         let fields: Vec<&str> = body.lines().skip(1).filter_map(|l| l.trim().strip_prefix("pub ")?.split(':').next()).collect();

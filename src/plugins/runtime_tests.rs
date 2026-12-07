@@ -226,8 +226,12 @@ fn archive_data(app: &App) {
 #[test]
 fn every_runtime_answers_the_contract() {
     let (app, root) = site();
-    // Plugin programs run in the OS sandbox (sandbox.rs) when this system has it.
+    // Plugin programs run in the OS sandbox (sandbox.rs) when this system has it; elsewhere
+    // (Windows, macOS) only with the owner's consent, given here.
     crate::ai::set_app(&app);
+    if !super::sandbox::status().available() {
+        app.update_option(super::sandbox::UNSANDBOXED_OPTION, "1");
+    }
     let plugins = app.cfg.plugins_dir();
 
     // Sandboxed JavaScript: always.
