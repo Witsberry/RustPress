@@ -63,6 +63,16 @@ const ENV_KEEP: &[&str] = &[
     "WINDIR",
     "COMSPEC",
     "PATHEXT",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES",
+    "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
     "NODE_PATH",
     "PYTHONPATH",
     "PHPRC",
@@ -79,10 +89,23 @@ fn clean_env(cmd: &mut Command, _slug: &str) {
     cmd.env_clear();
     for (k, v) in std::env::vars_os() {
         let Some(name) = k.to_str() else { continue };
-        if ENV_KEEP.contains(&name) || ENV_KEEP_PREFIX.iter().any(|p| name.starts_with(p)) {
+        if kept(name, cfg!(windows)) {
             cmd.env(&k, v);
         }
     }
+}
+
+/// Windows names keep their own capitals (`SystemRoot`, `windir`, `Path`) but match in any case:
+/// without SystemRoot, Windows networking (PHP's curl, sockets) can't start.
+fn kept(name: &str, any_case: bool) -> bool {
+    let upper;
+    let name = if any_case {
+        upper = name.to_ascii_uppercase();
+        upper.as_str()
+    } else {
+        name
+    };
+    ENV_KEEP.contains(&name) || ENV_KEEP_PREFIX.iter().any(|p| name.starts_with(p))
 }
 
 /// Resource limits for plugin programs (Unix): bounded file sizes and open files, no core dumps.
@@ -1742,5 +1765,20 @@ mod pluggable_tests {
         super::forget_pluggables(&dir);
         assert_eq!(super::php_own_pluggables(&dir), "get_userdata,wp_logout,wp_mail,wp_rand");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    /// Windows spells SystemRoot, windir and Path its own way; they must still reach plugin
+    /// programs (PHP's curl stopped with "Unable to start curl module" without SystemRoot).
+    #[test]
+    fn windows_names_are_kept_in_any_case() {
+        for name in ["SystemRoot", "windir", "Path", "ComSpec", "TEMP", "USERPROFILE", "LC_ALL"] {
+            assert!(super::kept(name, true), "{name}");
+        }
+        assert!(!super::kept("RP_DATABASE_URL", true) && !super::kept("AWS_SECRET_ACCESS_KEY", true));
+        // Unix names are case-sensitive.
+        assert!(super::kept("PATH", false) && !super::kept("Path", false) && !super::kept("RP_DATABASE_URL", false));
     }
 }
