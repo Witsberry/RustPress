@@ -814,7 +814,8 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
             Ok("Deactivated the plugin again.".into())
         }
         "deactivate_plugin" => {
-            app.plugins.activate(app, c["args"]["slug"].as_str().unwrap_or(""))?;
+            let slug = c["args"]["slug"].as_str().unwrap_or("");
+            app.plugins.activate(app, slug)?;
             Ok("Activated the plugin again.".into())
         }
         "update_content" | "publish_content" => {

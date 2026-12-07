@@ -1,6 +1,6 @@
 ---
 name: site-rebuild
-description: Recreating a site uploaded as a zip or files that isn't WordPress (static HTML, Next.js, React, Vue, Astro, Laravel, other PHP or JS apps) natively in RustPress.
+description: Rebuilding an uploaded non-WordPress site (static, Next.js, React, Vue, Astro, Laravel, other apps) natively.
 ---
 # Rebuild an uploaded site
 

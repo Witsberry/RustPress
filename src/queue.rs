@@ -432,6 +432,7 @@ fn run_job(app: &App, job: &Job, me: &str) {
             }),
             crate::mail::JOB_HOOK => crate::mail::run_job(app, &job.args),
             crate::publish::JOB_HOOK => crate::publish::run_job(app),
+            crate::webp::JOB_HOOK => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::webp::run_job(app))).unwrap_or_else(|_| Err("The job crashed.".into())),
             other => Err(format!("Unknown core job {other}.")),
         }
     } else if !app.plugins.is_active(&job.source) {

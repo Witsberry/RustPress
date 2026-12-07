@@ -247,6 +247,11 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
         let path = dir.join(rel);
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        // A library add_library saved, unchanged: the checked official build, not the project's
+        // own code (an edited copy is checked like any file).
+        if crate::ai::tools::is_shipped_library(rel, &text) {
+            continue;
+        }
         let lines = text.lines().count();
         // Characters that reorder or hide code on screen (Trojan Source): what a reviewer reads
         // isn't what runs.

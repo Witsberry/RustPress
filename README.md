@@ -191,7 +191,10 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
   (`nav_menu` terms and `nav_menu_item` posts; `sidebars_widgets` and `widget_block`).
 * **Themes**: `style.css` header, Jinja-style HTML templates, the template hierarchy, child
   themes, blocks placed in templates (`{{ block("core/search") }}`). Bundled: *Twenty Rust* and
-  its dark child theme.
+  its dark child theme. App-like themes can ship Hotwired Turbo (agents add the checked official
+  build to the theme with `add_library`, so each theme keeps the version it was tested with; no
+  CDN): page changes without reloads, regions updated in place, forms and live events answered
+  with Turbo Streams from plugin pages.
 * **Admin** (`/rp-admin/`): dashboard, posts/pages lists with bulk actions, a block editor
   that edits Gutenberg content in place and keeps it byte for byte (nested layouts, drag and
   drop, slash commands, theme colours, undo, list view, a code editor; written inside the
@@ -540,13 +543,24 @@ they follow each user's colour scheme, dark mode and phone layout.
 | `js` | JavaScript inside the core: QuickJS compiled to WebAssembly, same sandbox as `wasm`; nothing to install | most plugins: filters, shortcodes, blocks, REST routes, admin pages |
 | `wasm` | WebAssembly module inside the core (wasmtime, sandboxed, a time limit per call; loaded copies are reused for up to 100 calls) | Rust, C, Zig, AssemblyScript… |
 | `stdio` | a program started per request: JSON on stdin, JSON on stdout | PHP, Python, Node, Ruby, binaries |
-| `http` | a long-running service; an external `url`, or a `serve` command the core starts | busy plugins, any web stack |
+| `http` | a long-running service; a `serve` command the core starts, or a vendor's `url` (a remote plugin) | busy plugins, any web stack |
 
 **Installing:** Plugins › Add New Plugin uploads a `.zip` (or a single `.php` file), unpacks it
 safely into `rp-content/plugins/` and can activate it straight away; `POST /rp-json/wp/v2/plugins`
 does the same (multipart field `pluginzip`, `status=active`). Set `disallow_file_mods = true` in
 `rp-config.toml` to turn installing and removing off. Large WordPress plugins built on WordPress
 internals (WooCommerce, Yoast, Elementor) install but won't activate; the installer says so.
+
+**Remote plugins** run on their vendor's server, in any language, like Shopify apps: the site
+gets only a `plugin.json` with the vendor's https address, so premium code stays private. The
+owner sees whose server it runs on and what it receives before turning it on; every call is
+signed with a secret made for that site, and a slow or offline vendor never holds up a page. The
+protocol is plain HTTPS and JSON (`sdk/PROTOCOL.md`, "Remote plugins"); the Node.js SDK does it
+with `rp.serveRemote()`.
+
+**Media elsewhere:** storage plugins (S3, Cloudflare R2, a CDN) copy uploads as they arrive, in
+any runtime including the sandbox (the `uploads` permission, files streamed from disk), then
+`rp_media_url_base` serves every image from there.
 
 **Speed:** a plugin is only called for the hooks, shortcodes and routes it registered, and its
 filters and actions only where it's needed: a plugin declares a scope (`"scope"` in plugin.json:
@@ -703,7 +717,9 @@ programs while compiling. Without the sandbox, nothing is built.
 * **Logs** (Tools › Logs) and a **daily cleanup** of stale working files, old backups, trash and
   old logs (`rp cleanup`; storage shown in Site Health).
 * **Email** through SMTP or sendmail, sent from a background queue with retries.
-* **Image sizes** (thumbnail, medium, large…) with `srcset`.
+* **Image sizes** (thumbnail, medium, large…) with `srcset`, and **WebP** (Settings › Media):
+  uploads saved as WebP, existing images converted in the background with links in content,
+  widgets and theme settings updated; originals deleted or kept.
 * **Scheduled events** (WP-Cron compatible), run by the server itself.
 
 ## Not in this version

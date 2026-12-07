@@ -17,6 +17,7 @@ const BUILTIN: &[&str] = &[
     include_str!("../../bundled/skills/site-rebuild.md"),
     include_str!("../../bundled/skills/responsive-layout.md"),
     include_str!("../../bundled/skills/theme-builder.md"),
+    include_str!("../../bundled/skills/turbo.md"),
     include_str!("../../bundled/skills/memory-safety.md"),
     include_str!("../../bundled/skills/data-access.md"),
     include_str!("../../bundled/skills/plugin-builder.md"),

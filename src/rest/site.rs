@@ -71,6 +71,7 @@ fn core_routes(app: &App) -> Vec<(String, Vec<&'static str>)> {
         ("/wp/v2/plugins/(?P<plugin>[^/]+)", vec!["POST", "PUT", "PATCH", "DELETE"]),
         ("/wp/v2/themes", vec!["GET"]),
         ("/rp/v1/host", vec!["POST"]),
+        ("/rp/v1/remote-install/(?P<id>[A-Za-z0-9]+)", vec!["GET"]),
         ("/rp/v1/hooks", vec!["GET"]),
         ("/rp/v1/options/(?P<name>[^/]+)", vec!["GET", "POST"]),
         ("/rp/v1/themes/(?P<theme>[^/]+)/activate", vec!["POST"]),
@@ -347,6 +348,11 @@ pub fn rustpress_routes(app: &App, r: &RestReq, seg: &[&str]) -> Result {
             let Some(slug) = ctx().plugin else { return Err(err(401, "rest_forbidden", "Only plugins (with their token) may call the host.")) };
             ok(crate::plugins::host_op(app, &slug, &Value::Object(r.params.clone())))
         }
+        // A remote plugin's vendor confirms an install really is this site's (remote.rs).
+        ("GET", ["remote-install", id]) => match crate::plugins::remote::proof(app, id) {
+            Some(proof) => ok(json!({"proof": proof})),
+            None => Err(err(404, "rest_not_found", "No such install.")),
+        },
         ("GET", ["hooks"]) => {
             if !app.current_user_can("manage_options") {
                 return Err(forbidden("Sorry, you are not allowed to do that."));

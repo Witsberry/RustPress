@@ -130,8 +130,11 @@ fn safety_check(app: &crate::app::App, kind: &str, slug: &str) -> Result<(), Str
         if !app.plugins.is_active(slug) {
             return Ok(());
         }
+        // A remote plugin goes back on without asking only while its vendor is the same.
+        let before = crate::plugins::remote::installed_url(app, slug);
         app.plugins.deactivate(app, slug);
-        app.plugins.activate(app, slug).map_err(|e| format!("the plugin failed to load: {e}"))?;
+        let same_vendor = before.is_some() && app.plugins.find(app, slug).and_then(|p| p.manifest.url) == before;
+        if same_vendor { app.plugins.activate_consented(app, slug) } else { app.plugins.activate(app, slug) }.map_err(|e| format!("the plugin failed to load: {e}"))?;
     } else {
         let active = crate::themes::active(app).map(|t| (t.slug, t.template)).unwrap_or_default();
         if active.0 != slug && active.1 != slug {
@@ -291,7 +294,8 @@ pub fn screen(s: &Screen, kind: &str) -> Resp {
                                 let _ = std::fs::remove_file(bdir.join(&stamp));
                                 // Bring the plugin back the way it was before the save.
                                 if was_active && !app.plugins.is_active(&t.slug) {
-                                    let _ = app.plugins.activate(app, &t.slug);
+                                    // As it was, approved before.
+                                    let _ = app.plugins.activate_consented(app, &t.slug);
                                 } else {
                                     let _ = safety_check(app, kind, &t.slug);
                                 }

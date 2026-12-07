@@ -550,6 +550,282 @@ pub fn http(method: &str, url: &str, headers: Value, body: Value) -> Value {
     host(json!({"op": "http", "method": method, "url": url, "headers": headers, "body": body, "timeout": 15}))
 }
 
+/// What [`http_binary`] sends.
+pub enum HttpBody<'a> {
+    None,
+    Bytes(&'a [u8]),
+    /// A file from the uploads folder ("2026/12/photo.jpg"), streamed from disk by the core (the
+    /// "uploads" permission; up to 120 s): storage plugins (S3, R2) send originals this way.
+    Upload(&'a str),
+}
+
+/// An HTTP call with binary data both ways: → (status, headers, body bytes).
+pub fn http_binary(method: &str, url: &str, headers: Value, body: HttpBody, timeout: u64) -> Result<(u16, Value, Vec<u8>), String> {
+    let mut op = json!({"op": "http", "method": method, "url": url, "headers": headers, "timeout": timeout, "response_base64": true});
+    match body {
+        HttpBody::None => {}
+        HttpBody::Bytes(b) => op["body_base64"] = json!(base64_encode(b)),
+        HttpBody::Upload(f) => op["body_upload"] = json!(f),
+    }
+    let r = host(op);
+    if let Some(e) = r["error"].as_str() {
+        return Err(e.to_string());
+    }
+    let body = base64_decode(r["body_base64"].as_str().unwrap_or("")).ok_or("bad answer")?;
+    Ok((r["status"].as_u64().unwrap_or(0) as u16, r["headers"].clone(), body))
+}
+
+// ------------------------------------------------------------------ uploads (storage plugins)
+
+/// An uploaded file's bytes (the "uploads" permission), by the relative path add_attachment lists;
+/// up to 10 MB (send larger ones with [`http_binary`] and [`HttpBody::Upload`]).
+pub fn upload_get(file: &str) -> Result<Vec<u8>, String> {
+    let r = host(json!({"op": "upload_get", "file": file}));
+    if let Some(e) = r["error"].as_str() {
+        return Err(e.to_string());
+    }
+    base64_decode(r["data_base64"].as_str().unwrap_or("")).ok_or_else(|| "bad answer".to_string())
+}
+
+/// `{size, mime, modified}` of an uploaded file, or None (missing, or no "uploads" permission).
+pub fn upload_info(file: &str) -> Option<Value> {
+    let r = host(json!({"op": "upload_info", "file": file}));
+    r["error"].is_null().then_some(r)
+}
+
+/// A media library image (JPEG/PNG) saved as WebP ("content:write"): links in posts and post
+/// meta follow, the old files are deleted unless `keep_original`. `quality` 1-100 (None: the
+/// owner's Settings › Media). → `{converted, file, url, saved, posts_updated}` or `{converted: false, reason}`.
+pub fn convert_image(id: i64, quality: Option<f32>, keep_original: Option<bool>) -> Result<Value, String> {
+    let mut op = json!({"op": "image_convert", "id": id, "format": "webp"});
+    if let Some(q) = quality {
+        op["quality"] = json!(q);
+    }
+    if let Some(k) = keep_original {
+        op["keep_original"] = json!(k);
+    }
+    let r = host(op);
+    match r["error"].as_str() {
+        Some(e) => Err(e.to_string()),
+        None => Ok(r),
+    }
+}
+
+// ------------------------------------------------------------------ crypto (WebAssembly has none)
+
+/// Random bytes from the server's secure generator (at most 65536).
+pub fn random_bytes(n: usize) -> Vec<u8> {
+    let hex = host(json!({"op": "random_bytes", "n": n}));
+    let s = hex.as_str().unwrap_or("");
+    (0..s.len() / 2).filter_map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()).collect()
+}
+
+/// SHA-256 or SHA-512 (`alg`) of bytes, as hex.
+pub fn hash(alg: &str, data: &[u8]) -> Result<String, String> {
+    value(host(json!({"op": "hash", "alg": alg, "data_base64": base64_encode(data)})))
+}
+
+/// The hash of an uploaded file, as hex (an S3 payload hash; the "uploads" permission).
+pub fn hash_upload(alg: &str, file: &str) -> Result<String, String> {
+    value(host(json!({"op": "hash", "alg": alg, "upload": file})))
+}
+
+/// HMAC-SHA256 or HMAC-SHA512 (`alg`) of bytes with a key, as hex (webhook signatures).
+pub fn hmac(alg: &str, key: &[u8], data: &[u8]) -> Result<String, String> {
+    value(host(json!({"op": "hmac", "alg": alg, "key": base64_encode(key), "key_encoding": "base64", "data_base64": base64_encode(data)})))
+}
+
+/// Compare two secrets in constant time.
+pub fn safe_equal(a: &str, b: &str) -> bool {
+    host(json!({"op": "equal", "a": a, "b": b}))["value"] == true
+}
+
+fn value(r: Value) -> Result<String, String> {
+    match (r["value"].as_str(), r["error"].as_str()) {
+        (Some(v), _) => Ok(v.to_string()),
+        (_, Some(e)) => Err(e.to_string()),
+        _ => Err("no answer".into()),
+    }
+}
+
+// ------------------------------------------------------------------ scheduled events (wp-cron)
+
+/// Run the action `hook` every `recurrence` (hourly, twicedaily, daily, weekly) from `timestamp`.
+pub fn schedule_event(timestamp: i64, recurrence: &str, hook: &str, args: Vec<Value>) -> bool {
+    host(json!({"op": "cron_schedule", "timestamp": timestamp, "recurrence": recurrence, "hook": hook, "args": args}))["ok"] == true
+}
+
+/// Run the action `hook` once at `timestamp`.
+pub fn schedule_single_event(timestamp: i64, hook: &str, args: Vec<Value>) -> bool {
+    host(json!({"op": "cron_schedule", "timestamp": timestamp, "hook": hook, "args": args}))["ok"] == true
+}
+
+/// When `hook` (with these args) runs next, if scheduled.
+pub fn next_scheduled(hook: &str, args: Vec<Value>) -> Option<i64> {
+    host(json!({"op": "cron_next", "hook": hook, "args": args}))["value"].as_i64()
+}
+
+/// Remove one scheduled run.
+pub fn unschedule_event(timestamp: i64, hook: &str, args: Vec<Value>) -> bool {
+    host(json!({"op": "cron_unschedule", "timestamp": timestamp, "hook": hook, "args": args}))["ok"] == true
+}
+
+/// Remove every run of `hook` (with these args, or all with None): → how many.
+pub fn clear_scheduled_hook(hook: &str, args: Option<Vec<Value>>) -> u64 {
+    host(json!({"op": "cron_clear", "hook": hook, "args": args}))["value"].as_u64().unwrap_or(0)
+}
+
+/// The recurrences [`schedule_event`] accepts: `{name: {interval, display}}`.
+pub fn get_schedules() -> Value {
+    host(json!({"op": "cron_schedules"}))["value"].clone()
+}
+
+// ------------------------------------------------------------------ roles and capabilities
+
+pub fn add_role(role: &str, name: &str, capabilities: &[&str]) -> Value {
+    host(json!({"op": "add_role", "role": role, "name": name, "capabilities": capabilities}))
+}
+
+pub fn remove_role(role: &str) -> Value {
+    host(json!({"op": "remove_role", "role": role}))
+}
+
+pub fn add_cap(role: &str, cap: &str) -> Value {
+    host(json!({"op": "add_cap", "role": role, "cap": cap}))
+}
+
+pub fn remove_cap(role: &str, cap: &str) -> Value {
+    host(json!({"op": "remove_cap", "role": role, "cap": cap}))
+}
+
+pub fn get_role(role: &str) -> Option<Value> {
+    let v = host(json!({"op": "get_role", "role": role}))["value"].clone();
+    (!v.is_null()).then_some(v)
+}
+
+pub fn get_roles() -> Value {
+    host(json!({"op": "get_roles"}))["value"].clone()
+}
+
+pub fn set_user_role(user_id: i64, role: &str) -> Value {
+    host(json!({"op": "set_user_role", "user_id": user_id, "role": role}))
+}
+
+/// Sign a user in for this visitor (a magic link, a social login): needs the "users" permission.
+pub fn login_user(req: &Request, user_id: i64, remember: bool) -> Result<(), String> {
+    let r = host(json!({"op": "login_user", "request": req.request_id(), "user_id": user_id, "remember": remember}));
+    r["error"].as_str().map_or(Ok(()), |e| Err(e.to_string()))
+}
+
+// ------------------------------------------------------------------ content and site helpers
+
+/// The core's HTML sanitizer: `mode` "post" (post content), "form" or "title".
+pub fn kses(html: &str, mode: &str) -> String {
+    let r = host(json!({"op": "kses", "html": html, "mode": mode}));
+    r["value"].as_str().or(r["html"].as_str()).unwrap_or("").to_string()
+}
+
+/// A post's revisions (newest first).
+pub fn revisions(post_id: i64) -> Result<Value, String> {
+    let r = host(json!({"op": "revisions", "id": post_id}));
+    r["error"].as_str().map_or(Ok(r["revisions"].clone()), |e| Err(e.to_string()))
+}
+
+/// Put a revision back as the post: → the post's id.
+pub fn restore_revision(revision_id: i64) -> Result<i64, String> {
+    let r = host(json!({"op": "restore_revision", "id": revision_id}));
+    r["error"].as_str().map_or(Ok(r["post_id"].as_i64().unwrap_or(0)), |e| Err(e.to_string()))
+}
+
+/// The site's design tokens (colours, fonts, spacing) from the active theme.
+pub fn design_tokens() -> Value {
+    host(json!({"op": "design_tokens"}))
+}
+
+/// The plugin's translations for this request's language (its own text domain unless named):
+/// `{locale, rtl, messages: {English: translation}}`.
+pub fn translations(domain: &str) -> Value {
+    host(json!({"op": "translations", "domain": domain}))
+}
+
+/// Ask the core to read the plugin's registrations again (after it changed what it registers).
+pub fn refresh_registrations() -> Value {
+    host(json!({"op": "refresh_registrations"}))
+}
+
+/// Write to the site log (Tools › Logs) under the plugin's name: "error", "warning" or "info".
+pub fn log_message(message: &str, level: &str) {
+    host(json!({"op": "log", "message": message, "level": level}));
+}
+
+// ------------------------------------------------------------------ files, cache, tables
+
+/// A public file (generated CSS, fonts, images): → its address, which changes with the content.
+pub fn public_file_put(path: &str, data: &[u8]) -> Result<String, String> {
+    let r = host(json!({"op": "public_file_put", "path": path, "data_base64": base64_encode(data)}));
+    r["error"].as_str().map_or(Ok(r["url"].as_str().unwrap_or("").to_string()), |e| Err(e.to_string()))
+}
+
+pub fn public_file_url(path: &str) -> Option<String> {
+    let r = host(json!({"op": "public_file_url", "path": path}));
+    (r["exists"] == true).then(|| r["url"].as_str().unwrap_or("").to_string())
+}
+
+pub fn public_file_delete(path: &str) -> bool {
+    host(json!({"op": "public_file_delete", "path": path}))["deleted"] == true
+}
+
+pub fn cache_delete(key: &str, group: &str) -> Value {
+    host(json!({"op": "cache_delete", "key": key, "group": group}))
+}
+
+pub fn cache_incr(key: &str, group: &str, by: i64) -> Option<i64> {
+    host(json!({"op": "cache_incr", "key": key, "group": group, "by": by}))["value"].as_i64()
+}
+
+pub fn cache_flush_group(group: &str) -> Value {
+    host(json!({"op": "cache_flush_group", "group": group}))
+}
+
+/// The plugin's own table: `columns` like `{"status": "text", "total": "int"}` (as in PROTOCOL.md).
+pub fn db_create_table(table: &str, columns: Value, indexes: Value) -> Value {
+    host(json!({"op": "db_create_table", "table": table, "columns": columns, "indexes": indexes}))
+}
+
+pub fn db_drop_table(table: &str) -> Value {
+    host(json!({"op": "db_drop_table", "table": table}))
+}
+
+pub fn db_insert(table: &str, row: Value) -> Value {
+    host(json!({"op": "db_insert", "table": table, "row": row}))
+}
+
+pub fn db_update(table: &str, filter: Value, set: Value) -> Value {
+    host(json!({"op": "db_update", "table": table, "where": filter, "set": set}))
+}
+
+pub fn db_delete(table: &str, filter: Value) -> Value {
+    host(json!({"op": "db_delete", "table": table, "where": filter}))
+}
+
+pub fn db_count(table: &str, filter: Value) -> Value {
+    host(json!({"op": "db_count", "table": table, "where": filter}))
+}
+
+/// Rows matching `filter`; `opts` may set order_by, order, limit, offset.
+pub fn db_select(table: &str, filter: Value, opts: Value) -> Value {
+    let mut op = json!({"op": "db_select", "table": table, "where": filter});
+    for (k, v) in opts.as_object().into_iter().flatten() {
+        op[k] = v.clone();
+    }
+    host(op)
+}
+
+/// All or nothing: a list of db_insert / db_update / db_delete operations (PROTOCOL.md).
+pub fn db_transaction(ops: Value) -> Value {
+    host(json!({"op": "db_transaction", "ops": ops}))
+}
+
 /// The plugin's own tables: `db("db_insert", json!({"table": "orders", "row": {"status": "paid"}}))`; ops are
 /// db_create_table, db_insert, db_update, db_delete, db_count, db_select (as in PROTOCOL.md).
 pub fn db(op: &str, mut args: Value) -> Value {
@@ -610,8 +886,12 @@ pub fn __call<P: Plugin>(plugin: &P, ptr: i32, len: i32) -> i64 {
         Ok(req) if req.kind == "describe" => {
             let mut r = Registration::default();
             plugin.register(&mut r);
-            Reply::result(serde_json::to_value(r).unwrap_or(Value::Null))
+            let mut v = serde_json::to_value(r).unwrap_or(Value::Null);
+            // This SDK answers filter_batch (below), so the core sends one call per list.
+            v["filter_batch"] = Value::Bool(true);
+            Reply::result(v)
         }
+        Ok(req) if req.kind == "filter_batch" => filter_batch(plugin, req),
         Ok(req) => plugin.handle(&req),
         Err(e) => Reply::error(format!("bad request: {e}")),
     };
@@ -619,6 +899,29 @@ pub fn __call<P: Plugin>(plugin: &P, ptr: i32, len: i32) -> i64 {
     let len = out.len();
     let ptr = Box::into_raw(out) as *mut u8 as usize;
     ((ptr as i64) << 32) | len as i64
+}
+
+/// The same filter over many values in one call (the links of a list): `args[0]` is a list of
+/// argument lists. Each one goes to the plugin's `handle` as an ordinary `filter` call.
+fn filter_batch<P: Plugin>(plugin: &P, req: Request) -> Reply {
+    let lists = match req.args.into_iter().next() {
+        Some(Value::Array(lists)) => lists,
+        _ => Vec::new(),
+    };
+    let mut out = Vec::with_capacity(lists.len());
+    for args in lists {
+        let args = match args {
+            Value::Array(a) => a,
+            other => vec![other],
+        };
+        let one = Request { kind: "filter".into(), hook: req.hook.clone(), args, context: req.context.clone(), priority: req.priority };
+        let reply = plugin.handle(&one);
+        if let Some(e) = reply.error {
+            return Reply::error(e);
+        }
+        out.push(reply.result.unwrap_or(Value::Null));
+    }
+    Reply::result(out)
 }
 
 /// Export `wp_alloc` and `wp_call` for a type implementing [`Plugin`].
@@ -654,6 +957,11 @@ mod tests {
         assert!(serde_json::to_value(r).unwrap().get("filters").is_some());
         let req: Request = serde_json::from_str(r#"{"kind":"filter","hook":"the_title","args":["Hi"]}"#).unwrap();
         assert_eq!(T.handle(&req).result.unwrap(), json!("[Hi]"));
+    }
+    #[test]
+    fn filter_batch_calls_handle_per_value() {
+        let req: Request = serde_json::from_str(r#"{"kind":"filter_batch","hook":"the_title","args":[[["a", 1], ["b", 2]]]}"#).unwrap();
+        assert_eq!(filter_batch(&T, req).result.unwrap(), json!(["[a]", "[b]"]));
     }
 }
 

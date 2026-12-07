@@ -45,14 +45,29 @@ const randomU8 = (n) => webcrypto().getRandomValues(new Uint8Array(n));
 
 module.exports = function createPlugin() {
   const state = { filters: [], shortcodes: {}, routes: [], postTypes: [], postStatuses: [], pageTemplates: [], taxonomies: [], adminPages: {}, pages: {}, aiTools: {}, metaBoxes: {}, meta: [], assets: [], blocks: {}, blockTypes: {}, activate: [], deactivate: [] };
-  let ctx = {};
+  // What belongs to the request being answered (its context, meta cache, enqueued assets). Under
+  // Node each request gets its own (AsyncLocalStorage): a service answering several requests at
+  // once, or several sites (a remote app), never mixes their users, tokens or data.
+  const shared = { ctx: {}, metaCache: new Map(), assets: null };
+  const als = (() => { try { return typeof __rp_host === 'function' ? null : new (require('async_hooks').AsyncLocalStorage)(); } catch (e) { return null; } })();
+  const R = () => (als && als.getStore()) || shared;
+  let remoteStore = null;
+  let concurrent = false; // set when serving overlapping requests (http, pipe, remote)
+  // Installs of a remote plugin in a JSON file (only the service's account may read it).
+  function fileInstalls(path) {
+    const fs = require('fs');
+    let all = null;
+    const load = () => all || (all = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, 'utf8') || '{}') : {});
+    const save = () => { const tmp = path + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(all), { mode: 0o600 }); fs.renameSync(tmp, path); };
+    return { get: async (id) => load()[id] || null, set: async (id, v) => { load()[id] = v; save(); }, delete: async (id) => { delete load()[id]; save(); } };
+  }
   // Set when the core talks to this service over its stdin/stdout (WP_RS_MODE=pipe).
   let pipe = null;
   // Translations by "locale|domain", loaded once per copy.
   const i18n = {};
-  const locale = () => (ctx && ctx.site && ctx.site.locale) || 'en_US';
+  const locale = () => (R().ctx && R().ctx.site && R().ctx.site.locale) || 'en_US';
   function translate(text, domain) {
-    const d = domain || (ctx && ctx.plugin) || '';
+    const d = domain || (R().ctx && R().ctx.plugin) || '';
     const loc = locale();
     if (loc === 'en_US') return text;
     const k = loc + '|' + d;
@@ -71,16 +86,15 @@ module.exports = function createPlugin() {
   // Meta read during this call: an object's fields in one core call, kept until the call ends (as
   // WordPress's meta cache); a key the bulk read leaves out is read on its own. Any core call that
   // isn't a plain read forgets it all (saving a post or another plugin may change meta).
-  let metaCache = new Map();
   const READS = /^(get_|query|count|cache_get|nonce_|can_|current_user|list_)/;
   async function metaCached(kind, id, key) {
     const slot = kind + ':' + id;
-    let c = metaCache.get(slot);
+    let c = R().metaCache.get(slot);
     if (!c) {
-      if (metaCache.size > 2000) metaCache = new Map();
+      if (R().metaCache.size > 2000) R().metaCache = new Map();
       const r = await host({ op: 'get_' + kind + '_meta', [kind + '_id']: id, key: '' });
       c = { all: r && r.value && typeof r.value === 'object' && !Array.isArray(r.value) ? r.value : null, one: new Map() };
-      metaCache.set(slot, c);
+      R().metaCache.set(slot, c);
     }
     if (c.all && Object.prototype.hasOwnProperty.call(c.all, key)) return c.all[key];
     if (!c.one.has(key)) {
@@ -105,7 +119,7 @@ module.exports = function createPlugin() {
     };
   }
   async function host(op) {
-    if (!READS.test(String((op && op.op) || ''))) metaCache = new Map();
+    if (!READS.test(String((op && op.op) || ''))) R().metaCache = new Map();
     if (typeof __rp_host === 'function') return JSON.parse(__rp_host(JSON.stringify(op)));
     if (pipe) {
       const hid = String(pipe.next++);
@@ -115,13 +129,14 @@ module.exports = function createPlugin() {
         pipe.out('\x1eRPHOST ' + call + ' ' + hid + ' ' + JSON.stringify(op) + '\n');
       });
     }
-    const base = (ctx.api && ctx.api.base) || process.env.WP_RS_API;
-    const token = (ctx.api && ctx.api.token) || process.env.WP_RS_TOKEN;
+    const c = R().ctx;
+    const base = (c.api && c.api.base) || process.env.WP_RS_API;
+    const token = (c.api && c.api.token) || process.env.WP_RS_TOKEN;
     if (!base || !token) return null;
     const res = await fetch(base.replace(/\/$/, '') + '/rp/v1/host', {
       method: 'POST',
       // The visitor's request: the core shares that request's cache across our host calls.
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, 'X-RP-Request': String((ctx.request && ctx.request.id) || '').replace(/[^A-Za-z0-9]/g, '') },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token, 'X-RP-Request': String((c.request && c.request.id) || '').replace(/[^A-Za-z0-9]/g, '') },
       body: JSON.stringify(op),
     });
     return res.json();
@@ -161,22 +176,23 @@ module.exports = function createPlugin() {
   }
 
   // Scripts and styles enqueued while answering a request go back with the reply.
-  let requestAssets = null;
   const assetArgs = (handle, src, type, o = {}) => ({ handle, src: src || '', type, deps: [].concat(o.deps || []), version: String(o.version || ''), in_footer: o.footer !== false && o.inFooter !== false, strategy: o.strategy || '', module: !!o.module, media: o.media || '', where: [].concat(o.where || 'front'), inline_before: [], inline_after: [] });
-  const pushAsset = (a) => (requestAssets ? requestAssets : state.assets).push(a);
+  const pushAsset = (a) => (R().assets ? R().assets : state.assets).push(a);
 
   async function handle(req) {
-    requestAssets = req.kind === 'describe' ? null : [];
+    const r = R();
+    r.assets = req.kind === 'describe' ? null : [];
     const reply = await handleInner(req);
-    if (requestAssets && requestAssets.length && reply && typeof reply === 'object') reply.assets = requestAssets;
-    requestAssets = null;
+    if (r.assets && r.assets.length && reply && typeof reply === 'object') reply.assets = r.assets;
+    r.assets = null;
     return reply;
   }
 
   async function handleInner(req) {
     // The sandbox leaves the context out when it is the one this copy received last.
-    ctx = req.context_same ? ctx : req.context || {};
-    metaCache = new Map();
+    const r = R();
+    if (!req.context_same) r.ctx = req.context || {};
+    r.metaCache = new Map();
     const args = req.args || [];
     // The core names the priority it is calling (one call per priority); without it, all of them.
     const sorted = (type) => state.filters.filter((f) => f.type === type && f.hook === req.hook && (req.priority === undefined || f.priority === req.priority)).sort((a, b) => a.priority - b.priority);
@@ -260,9 +276,13 @@ module.exports = function createPlugin() {
     return { error: 'unknown request kind ' + req.kind };
   }
 
-  async function safeHandle(raw) {
+  async function safeHandle(raw, extra) {
     try {
-      return await handle(JSON.parse(raw || '{"kind":"describe"}'));
+      const req = typeof raw === 'object' && raw ? raw : JSON.parse(raw || '{"kind":"describe"}');
+      if (extra && req.context) Object.assign(req.context, extra);
+      // Separate state only where requests overlap (an http, pipe or remote service): als.run
+      // costs a few µs per call in Node, nothing to pay in one-request stdio programs.
+      return await (als && concurrent ? als.run({ ctx: {}, metaCache: new Map(), assets: null }, () => handle(req)) : handle(req));
     } catch (e) {
       // The message first (QuickJS stacks don't include it, Node's do), then the stack.
       const msg = String(e && e.message !== undefined ? (e.name || 'Error') + ': ' + e.message : e);
@@ -282,7 +302,7 @@ module.exports = function createPlugin() {
   // Hooks across packages: this plugin's own callbacks run here, then (when anyone else listens:
   // other plugins or the core) everyone else's through the site.
   const ownSorted = (type, hook) => state.filters.filter((f) => f.type === type && f.hook === hook).sort((a, b) => a.priority - b.priority);
-  const elsewhere = (hook) => ((ctx && ctx.hooks_elsewhere) || []).includes(hook);
+  const elsewhere = (hook) => ((R().ctx && R().ctx.hooks_elsewhere) || []).includes(hook);
   async function doAction(hook, ...args) {
     hook = hookName(hook);
     let output = '';
@@ -291,7 +311,7 @@ module.exports = function createPlugin() {
       if (typeof r === 'string') output += r;
     }
     if (elsewhere(hook)) {
-      const r = await host({ op: 'do_action', hook, args, request: ((ctx && ctx.request) || {}).id });
+      const r = await host({ op: 'do_action', hook, args, request: ((R().ctx && R().ctx.request) || {}).id });
       if (r && r.error) throw new Error(r.error);
       if (r && typeof r.output === 'string') output += r.output;
     }
@@ -301,7 +321,7 @@ module.exports = function createPlugin() {
     hook = hookName(hook);
     for (const f of ownSorted('filter', hook)) value = await f.cb(...[value, ...args].slice(0, Math.max(1, f.acceptedArgs)));
     if (elsewhere(hook)) {
-      const r = await host({ op: 'apply_filters', hook, value, args, request: ((ctx && ctx.request) || {}).id });
+      const r = await host({ op: 'apply_filters', hook, value, args, request: ((R().ctx && R().ctx.request) || {}).id });
       if (r && r.error) throw new Error(r.error);
       if (r && r.value !== undefined && r.value !== null) value = r.value;
     }
@@ -350,7 +370,7 @@ module.exports = function createPlugin() {
     // earlier notification with the same group (one "5 new orders" line, not five).
     notifyAdmins: async (title, body = '', url = '', group) => { const r = await host(Object.assign({ op: 'notify', title, body, url }, group ? { group } : {})); if (r && r.error) throw new Error(r.error); return true; },
     // Optional integrations: check, never assume (`Requires Plugins` is for hard needs).
-    isPluginActive: (slug) => ((ctx && ctx.active_plugins) || []).includes(String(slug).toLowerCase()),
+    isPluginActive: (slug) => ((R().ctx && R().ctx.active_plugins) || []).includes(String(slug).toLowerCase()),
     pluginVersion: async (slug) => { const r = await host({ op: 'plugin_active', slug: String(slug) }); return r && r.installed ? r.version : null; },
     addShortcode: (tag, cb) => { state.shortcodes[tag] = cb; },
     // registerBlockType('shop/card', (attrs, content) => html), or with editor settings:
@@ -377,7 +397,7 @@ module.exports = function createPlugin() {
     // adminUrl('settings'). RustPress admin addresses have no .php (old WordPress names are converted).
     adminUrl: (path = '') => {
       const clean = String(path).replace(/^\/+/, '').replace(/^([\w-]+\.php)/, (f) => ({ 'admin.php': 'page', 'edit.php': 'posts', 'post-new.php': 'posts/new', 'post.php': 'post', 'upload.php': 'media', 'edit-comments.php': 'comments', 'edit-tags.php': 'terms', 'users.php': 'users', 'profile.php': 'profile', 'themes.php': 'themes', 'plugins.php': 'plugins', 'options-general.php': 'settings', 'tools.php': 'tools', 'index.php': '' })[f] ?? f);
-      return String((ctx && ctx.site && ctx.site.url) || '/').replace(/\/?$/, '/') + 'rp-admin/' + clean;
+      return String((R().ctx && R().ctx.site && R().ctx.site.url) || '/').replace(/\/?$/, '/') + 'rp-admin/' + clean;
     },
     // A settings screen the core draws, checks and saves (no HTML to write): fields as in
     // addMetaBox, each key an option named <plugin>_…:
@@ -461,8 +481,8 @@ module.exports = function createPlugin() {
     // user_agent, referer, https }. `post` is what a POST submitted, in any handler (a page, an
     // AJAX action, a filter during a form post): form fields as an object (`name[]` gives a list),
     // or a JSON body as it is; null for GET. While a post is saved in the editor it is that form.
-    request: () => (ctx && ctx.request) || {},
-    getCookie: (name) => (((ctx && ctx.request) || {}).cookies || {})[name],
+    request: () => (R().ctx && R().ctx.request) || {},
+    getCookie: (name) => (((R().ctx && R().ctx.request) || {}).cookies || {})[name],
     // A cookie for this visitor, stored as rp_<plugin>__<name> (only this plugin sees it; pages for
     // visitors carrying it aren't shared by caches). o: { maxAge: seconds (0 = session, -1 = delete),
     // path, httpOnly (default true), sameSite ('Lax') }.
@@ -473,17 +493,17 @@ module.exports = function createPlugin() {
     // A sign-out link for this visitor, then back to redirectTo on this site (no "Do you really
     // want to log out?"): rp.logoutUrl('/my-account/'). In your own POST handler, after
     // your nonce check: await rp.logoutUser() ("users" permission).
-    logoutUrl: async (redirectTo = '') => { const r = await host({ op: 'logout_url', request: ((ctx && ctx.request) || {}).id, redirect_to: String(redirectTo || '') }); if (r && r.error) throw new Error(r.error); return r.url; },
-    logoutUser: async () => { const r = await host({ op: 'logout_user', request: ((ctx && ctx.request) || {}).id }); if (r && r.error) throw new Error(r.error); return true; },
-    loginUser: async (userId, o = {}) => { const r = await host({ op: 'login_user', request: ((ctx && ctx.request) || {}).id, user_id: userId, remember: !!o.remember }); if (r && r.error) throw new Error(r.error); return true; },
-    setCookie: (name, value, o = {}) => host({ op: 'set_cookie', request: ((ctx && ctx.request) || {}).id, name, value: String(value), max_age: o.maxAge || 0, path: o.path || '/', http_only: o.httpOnly !== false, same_site: o.sameSite || 'Lax' }),
+    logoutUrl: async (redirectTo = '') => { const r = await host({ op: 'logout_url', request: ((R().ctx && R().ctx.request) || {}).id, redirect_to: String(redirectTo || '') }); if (r && r.error) throw new Error(r.error); return r.url; },
+    logoutUser: async () => { const r = await host({ op: 'logout_user', request: ((R().ctx && R().ctx.request) || {}).id }); if (r && r.error) throw new Error(r.error); return true; },
+    loginUser: async (userId, o = {}) => { const r = await host({ op: 'login_user', request: ((R().ctx && R().ctx.request) || {}).id, user_id: userId, remember: !!o.remember }); if (r && r.error) throw new Error(r.error); return true; },
+    setCookie: (name, value, o = {}) => host({ op: 'set_cookie', request: ((R().ctx && R().ctx.request) || {}).id, name, value: String(value), max_age: o.maxAge || 0, path: o.path || '/', http_only: o.httpOnly !== false, same_site: o.sameSite || 'Lax' }),
     // Nonces for your own forms and AJAX (namespaced to this plugin): put createNonce('save-cart')
     // in the form or script, check it with verifyNonce(value, 'save-cart') when it comes back.
-    createNonce: async (action = '-1') => { const r = await host({ op: 'nonce_create', request: ((ctx && ctx.request) || {}).id, action: String(action) }); if (r && r.error) throw new Error(r.error); return r.nonce; },
-    verifyNonce: async (nonce, action = '-1') => { if (!nonce) return false; const r = await host({ op: 'nonce_verify', request: ((ctx && ctx.request) || {}).id, action: String(action), nonce: String(nonce) }); return !!(r && r.valid); },
+    createNonce: async (action = '-1') => { const r = await host({ op: 'nonce_create', request: ((R().ctx && R().ctx.request) || {}).id, action: String(action) }); if (r && r.error) throw new Error(r.error); return r.nonce; },
+    verifyNonce: async (nonce, action = '-1') => { if (!nonce) return false; const r = await host({ op: 'nonce_verify', request: ((R().ctx && R().ctx.request) || {}).id, action: String(action), nonce: String(nonce) }); return !!(r && r.valid); },
     // Send the visitor elsewhere when this request ends: redirect('/thank-you/'), or another site
     // (a payment page); {safe: true} keeps it on this site.
-    redirect: (url, status = 302, o = {}) => host({ op: 'redirect', request: ((ctx && ctx.request) || {}).id, url: String(url), status, safe: !!o.safe }),
+    redirect: (url, status = 302, o = {}) => host({ op: 'redirect', request: ((R().ctx && R().ctx.request) || {}).id, url: String(url), status, safe: !!o.safe }),
     // Roles and capabilities (needs the "users" permission; site-wide capabilities need "site").
     //   await rp.addRole('shop_manager', 'Shop manager', ['read', 'edit_products', 'manage_shop']);
     //   await rp.addCap('administrator', 'manage_shop');
@@ -495,8 +515,37 @@ module.exports = function createPlugin() {
     getRoles: async () => { const r = await host({ op: 'get_roles' }); return r ? r.value : {}; },
     setUserRole: (userId, role) => host({ op: 'set_user_role', user_id: userId, role }),
     // Whether the current user has a capability (the core's check: roles, custom capabilities, ownership).
-    currentUserCan: async (cap, objectId = 0) => { const r = await host({ op: 'user_can', user_id: ((ctx && ctx.user) || {}).id || 0, cap, object_id: objectId }); return !!(r && r.value); },
-    http: async (method, url, o = {}) => host({ op: 'http', method, url, headers: o.headers || {}, body: o.body === undefined ? null : o.body, timeout: o.timeout || 15 }),
+    currentUserCan: async (cap, objectId = 0) => { const r = await host({ op: 'user_can', user_id: ((R().ctx && R().ctx.user) || {}).id || 0, cap, object_id: objectId }); return !!(r && r.value); },
+    // o.body: text or an object (sent as JSON). Binary: o.bodyBase64 (bytes, base64) or o.bodyUpload
+    // (a file from the uploads folder, '2026/12/photo.jpg', streamed from disk; the "uploads"
+    // permission; up to 120 s). o.responseBase64: the answer comes back as bodyBase64, intact.
+    http: async (method, url, o = {}) => {
+      const op = { op: 'http', method, url, headers: o.headers || {}, body: o.body === undefined ? null : o.body };
+      if (o.timeout) op.timeout = o.timeout; // else the core's: 15 s, 120 s for bodyUpload
+      if (o.bodyBase64 !== undefined) op.body_base64 = o.bodyBase64;
+      if (o.bodyUpload !== undefined) op.body_upload = o.bodyUpload;
+      if (o.responseBase64) op.response_base64 = true;
+      const r = await host(op);
+      if (r && r.body_base64 !== undefined) r.bodyBase64 = r.body_base64;
+      return r;
+    },
+    // Uploaded files, for storage plugins (S3, R2, a CDN) with the "uploads" permission, by the
+    // relative path add_attachment lists: get → base64 (up to 10 MB), info → {size, mime, modified}.
+    uploads: {
+      get: async (file) => { const r = await host({ op: 'upload_get', file }); if (!r || r.error) throw new Error((r && r.error) || 'Reading the upload failed.'); return r.data_base64; },
+      info: async (file) => { const r = await host({ op: 'upload_info', file }); return r && !r.error ? r : null; },
+    },
+    // A media library image (JPEG/PNG) saved as WebP ("content:write"): links in posts and post
+    // meta follow, the old files are deleted unless keepOriginal. Quality 1-100 (default: the
+    // owner's Settings › Media). → {converted, file, url, saved, posts_updated} or {converted: false, reason}.
+    convertImage: async (id, o = {}) => {
+      const op = { op: 'image_convert', id: Number(id), format: 'webp' };
+      if (o.quality !== undefined) op.quality = Number(o.quality);
+      if (o.keepOriginal !== undefined) op.keep_original = !!o.keepOriginal;
+      const r = await host(op);
+      if (!r || r.error) throw new Error((r && r.error) || 'Converting the image failed.');
+      return r;
+    },
     // Unguessable values for tokens, keys, download links and passwords (from a secure source,
     // never Math.random): randomBytes(16) → 32 hex characters; randomToken(32) → 43 URL-safe
     // characters (32 random bytes). crypto.getRandomValues and crypto.randomUUID work too.
@@ -506,17 +555,18 @@ module.exports = function createPlugin() {
     __: (text, domain) => translate(String(text), domain),
     _x: (text, context, domain) => translate(String(text), domain),
     _n: (single, plural, n, domain) => translate(String(n == 1 ? single : plural), domain),
-    loadTextdomain: async (domain) => { const d = domain || (ctx && ctx.plugin) || ''; const k = locale() + '|' + d; if (!i18n[k]) { const r = await host({ op: 'translations', domain: d }); i18n[k] = (r && r.messages) || {}; } return i18n[k]; },
+    loadTextdomain: async (domain) => { const d = domain || (R().ctx && R().ctx.plugin) || ''; const k = locale() + '|' + d; if (!i18n[k]) { const r = await host({ op: 'translations', domain: d }); i18n[k] = (r && r.messages) || {}; } return i18n[k]; },
     locale: () => locale(),
-    isRtl: () => !!(ctx && ctx.site && ctx.site.rtl),
+    isRtl: () => !!(R().ctx && R().ctx.site && R().ctx.site.rtl),
     sprintf: (fmt, ...args) => { let i = 0; return String(fmt).replace(/%(?:(\d)\$)?[sd]/g, (_, p) => String(args[p ? +p - 1 : i++] ?? '')); },
     // The core's HTML sanitizer (as for post content): await rp.kses(html); mode 'form' keeps form
     // controls, 'title' only inline formatting. Use it on HTML typed by users without unfiltered_html.
     kses: async (html, mode = 'post') => { const s = String(html ?? ''); if (!/[<&]/.test(s)) return s; const r = await host({ op: 'kses', html: s, mode }); if (r && r.error) throw new Error(r.error); return r.value; },
     // Webhook signatures: await rp.hmac('sha256', secret, body) → hex (o: {keyEncoding: 'hex'|'base64',
     // output: 'base64'}); rp.hash('sha256', text); await rp.safeEqual(a, b) compares in constant time.
-    hmac: async (alg, key, data, o = {}) => { const r = await host({ op: 'hmac', alg, key, data: String(data), key_encoding: o.keyEncoding || 'utf8', output: o.output || 'hex' }); if (r && r.error) throw new Error(r.error); return r.value; },
-    hash: async (alg, data, o = {}) => { const r = await host({ op: 'hash', alg, data: String(data), output: o.output || 'hex' }); if (r && r.error) throw new Error(r.error); return r.value; },
+    hmac: async (alg, key, data, o = {}) => { const r = await host(Object.assign({ op: 'hmac', alg, key, key_encoding: o.keyEncoding || 'utf8', output: o.output || 'hex' }, o.base64 ? { data_base64: String(data) } : { data: String(data) })); if (r && r.error) throw new Error(r.error); return r.value; },
+    // o.base64: data is base64 bytes; o.upload: hash an uploaded file instead (an S3 payload hash).
+    hash: async (alg, data, o = {}) => { const r = await host(Object.assign({ op: 'hash', alg, output: o.output || 'hex' }, o.upload ? { upload: o.upload } : o.base64 ? { data_base64: String(data) } : { data: String(data) })); if (r && r.error) throw new Error(r.error); return r.value; },
     safeEqual: async (a, b) => { const r = await host({ op: 'equal', a: String(a), b: String(b) }); return !!(r && r.value); },
     randomBytes: (n = 16) => Array.from(randomU8(Math.max(1, Math.min(65536, n | 0))), (x) => x.toString(16).padStart(2, '0')).join(''),
     randomToken: (n = 32) => {
@@ -548,12 +598,12 @@ module.exports = function createPlugin() {
     // addresses answer, and the old ones redirect there (301). Declared once; costs nothing per link.
     addLinkRewrite: (from, to) => { (state.linkRewrites = state.linkRewrites || []).push({ from: String(from), to: String(to) }); },
     addQueryVar: (name) => { (state.queryVars = state.queryVars || []).push(String(name)); },
-    getQueryVar: (name, dflt = '') => { const v = (((ctx && ctx.query) || {}).vars || {})[name]; return v === undefined || v === null ? dflt : v; },
+    getQueryVar: (name, dflt = '') => { const v = (((R().ctx && R().ctx.query) || {}).vars || {})[name]; return v === undefined || v === null ? dflt : v; },
     csrfExceptAjax: (action) => { (state.csrfExceptAjax = state.csrfExceptAjax || []).push(String(action)); },
     onActivate: (cb) => state.activate.push(cb),
     onDeactivate: (cb) => state.deactivate.push(cb),
     response: (data, status = 200, headers = {}) => ({ __response: true, data, status, headers }),
-    context: () => ctx,
+    context: () => R().ctx,
     api: async (method, path, body) => { const r = await host({ op: 'rest', method, path, body }); return r && r.data; },
     // WP_Query: await rp.queryPosts({post_type: 'product', meta_query: [{key: 'shop_price', value: [10, 50], compare: 'BETWEEN', type: 'NUMERIC'}],
     //   tax_query: [{taxonomy: 'product_cat', field: 'slug', terms: ['mugs']}], orderby: 'meta_value_num', meta_key: 'shop_price', order: 'ASC', posts_per_page: 12, paged: 1},
@@ -604,13 +654,103 @@ module.exports = function createPlugin() {
     scheduleSingleEvent: async (timestamp, hook, args = []) => { const r = await host({ op: 'cron_schedule', timestamp: Math.floor(timestamp), hook, args }); return !!(r && r.ok); },
     nextScheduled: async (hook, args = []) => { const r = await host({ op: 'cron_next', hook, args }); return r && r.value; },
     clearScheduledHook: async (hook, args = null) => { const r = await host({ op: 'cron_clear', hook, args }); return (r && r.value) || 0; },
+    unscheduleEvent: async (timestamp, hook, args = []) => { const r = await host({ op: 'cron_unschedule', timestamp: Math.floor(timestamp), hook, args }); return !!(r && r.ok); },
+    getSchedules: async () => { const r = await host({ op: 'cron_schedules' }); return (r && r.value) || {}; },
     esc: (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c])),
+
+    // A remote plugin: this service runs on the vendor's server and many sites call it (plugin.json
+    // {"runtime": "http", "url": "https://plugins.acme.com/hook", "permissions": [...]}). Each site
+    // that turns the plugin on sends an install (id, secret, where to call back); every call is
+    // signed with that secret and checked here (unsigned, wrong or over 5 minutes old: 401).
+    //   rp.serveRemote({ port: 8080, onInstall: async (install) => { if (!paid(install.site.home)) throw new Error('No licence for this site.'); } });
+    // An install is accepted only after the site it names confirms it (GET <its api>/rp/v1/remote-install/<id>,
+    // over https at the site's own address; o.dev: true allows http, for development).
+    // or inside Express: app.post('/hook', rp.remoteHandler(o)). Installs are kept in o.store
+    // ({get, set, delete} of id → record, e.g. your database) or a JSON file (o.file, default
+    // rustpress-installs.json). Outside a call (a nightly sync): await rp.asSite(installId, async () => rp.getOption('blogname')).
+    remoteHandler(o = {}) {
+      const crypto = require('crypto');
+      concurrent = true;
+      const store = (remoteStore = o.store || fileInstalls(o.file || 'rustpress-installs.json'));
+      const sign = (secret, ts, nonce, body) => 'v1=' + crypto.createHmac('sha256', secret).update(ts + '.' + nonce + '.' + body).digest('hex');
+      const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+      const recent = new Map(); // nonces seen in the last 5 minutes: a replayed call is refused
+      return (req, res) => {
+        const send = (status, v) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
+        if (req.method !== 'POST') return send(405, { error: 'POST only' });
+        const chunks = []; let size = 0;
+        req.on('data', (c) => { size += c.length; if (size > 10 << 20) req.destroy(); else chunks.push(c); });
+        req.on('end', async () => {
+          try {
+            const body = Buffer.concat(chunks).toString('utf8');
+            const id = String(req.headers['x-rp-install'] || '');
+            const ts = Number(req.headers['x-rp-timestamp'] || 0);
+            const sig = String(req.headers['x-rp-signature'] || '');
+            const nonce = String(req.headers['x-rp-nonce'] || '');
+            const now = Date.now() / 1000;
+            if (!id || !ts || !nonce || nonce.length > 64 || Math.abs(now - ts) > 300) return send(401, { error: 'unsigned or stale call' });
+            const call = JSON.parse(body || '{}');
+            const fresh = call.kind === 'install' ? (call.args || [])[0] || {} : null;
+            if (fresh && fresh.id !== id) return send(401, { error: 'install id mismatch' });
+            const saved = fresh ? null : await store.get(id);
+            const secret = fresh ? fresh.secret : saved && saved.secret;
+            const seen = id + ' ' + nonce;
+            if (!secret || !same(sig, sign(secret, ts, nonce, body)) || recent.has(seen)) return send(401, { error: 'bad signature' });
+            // Oldest first (insertion order): stop at the first one still fresh.
+            for (const [k, t] of recent) { if (now - t <= 300) break; recent.delete(k); }
+            recent.set(seen, now);
+            const c = call.context || {};
+            if (fresh) {
+              // Anyone can send an install signed with a secret of their own: ask the site it names
+              // whether the install is really its own before trusting its address or licence.
+              const site = c.site || {}, api = c.api || {};
+              const origin = (u) => { try { const x = new URL(String(u)); return (o.dev || x.protocol === 'https:') ? x.origin : null; } catch (e) { return null; } };
+              const base = origin(api.base);
+              if (!base || (!o.dev && base !== origin(site.home) && base !== origin(site.url))) return send(401, { error: 'the install names an address that is not its site' });
+              let proof = null;
+              try {
+                const r = await fetch(String(api.base).replace(/\/?$/, '/') + 'rp/v1/remote-install/' + encodeURIComponent(id), { redirect: 'error', signal: AbortSignal.timeout(10000) });
+                proof = r.ok ? (await r.json()).proof : null;
+              } catch (e) {}
+              const want = crypto.createHmac('sha256', secret).update('rp-install-proof.' + id).digest('hex');
+              if (!proof || !same(proof, want)) return send(401, { error: 'the site did not confirm this install' });
+              const record = { secret, permissions: fresh.permissions || [], plugin: c.plugin, site, api, installed: Math.floor(now) };
+              try { if (o.onInstall) await o.onInstall(Object.assign({ id }, record, { secret: undefined })); } catch (e) { return send(402, { error: String((e && e.message) || e) }); }
+              await store.set(id, record);
+              return send(200, { result: true });
+            }
+            if (call.kind === 'uninstall') {
+              if (o.onUninstall) await o.onUninstall(Object.assign({ id }, saved));
+              await store.delete(id);
+              return send(200, { result: true });
+            }
+            // The site and where to call it come from the confirmed install, never from a call.
+            send(200, await safeHandle(call, { install: { id, site: saved.site, permissions: saved.permissions }, site: Object.assign({}, c.site, saved.site), api: saved.api, plugin: saved.plugin }));
+          } catch (e) {
+            send(400, { error: String((e && e.message) || e) });
+          }
+        });
+      };
+    },
+    serveRemote(o = {}) {
+      const server = require('http').createServer(this.remoteHandler(o));
+      server.listen(Number(o.port || process.env.PORT || 8080), o.host || '0.0.0.0');
+      return server;
+    },
+    // Call a site's host operations outside a call it made (a sync, a webhook from elsewhere).
+    async asSite(installId, fn) {
+      const s = remoteStore && (await remoteStore.get(installId));
+      if (!s) throw new Error('No such install: ' + installId);
+      return als.run({ ctx: { plugin: s.plugin, site: s.site, api: s.api, install: { id: installId, site: s.site } }, metaCache: new Map(), assets: null }, fn);
+    },
+    install: () => R().ctx.install || null,
 
     run() {
       if (typeof __rp_host === 'function') {
         globalThis.__rp_handle = safeHandle; // the sandbox calls it once per request
         return;
       }
+      concurrent = process.env.WP_RS_MODE === 'pipe' || process.env.WP_RS_MODE === 'http';
       if (process.env.WP_RS_MODE === 'pipe') {
         // Over stdin/stdout (hosts that refuse local connections): tagged lines, so calls running
         // at once don't mix. The plugin's own console output goes to stderr (the site log).

@@ -27,7 +27,8 @@ Template syntax, hierarchy, context variables, SEO output: rustpress_docs `theme
 
 ## Defaults (unless the owner says otherwise)
 - Tailwind v4 classes (starter); compiled CSS, never a CDN script.
-- App-like page changes: the core already fetches pages ahead on hover. Add `@view-transition { navigation: auto; }` and `view-transition-name` on lasting parts (header, a card image becoming the hero), inside `@media (prefers-reduced-motion: no-preference)`. Never client-side routing or an SPA framework.
+- App-like page changes: the core already fetches pages ahead on hover. Add `@view-transition { navigation: auto; }` and `view-transition-name` on lasting parts (header, a card image becoming the hero), inside `@media (prefers-reduced-motion: no-preference)`. No SPA framework or client-side router.
+- More than page changes (something kept running across pages, a region updated in place, forms answered without a reload, live updates): load_skill turbo, after the owner agrees.
 - Content from the site (posts, pages, `nav`, categories, site name/description, options). No lorem ipsum, fake testimonials or stats, invented company facts. Template text: UI labels only ("Search", "Older posts").
 - Repeating structures: blocks or posts; `repeater` options only for site-wide lists (footer links, social); never copy-pasted markup.
 

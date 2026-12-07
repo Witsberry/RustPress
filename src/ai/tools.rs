@@ -112,6 +112,7 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "list_files", ability: "code", risk: "read", description: "Map of a workspace project: each file with its line count and what it defines (functions, classes, hooks, routes, template blocks, CSS sections). Start here instead of reading files.", schema: || obj(json!({"project": {"type": "string"}}), &["project"]) },
         Tool { name: "search_files", ability: "code", risk: "read", description: "Find lines in a workspace project's files: plain text (any case) or a regex. Returns file, line number and the line, to read_file just that part.", schema: || obj(json!({"project": {"type": "string"}, "query": {"type": "string"}, "regex": {"type": "boolean"}, "under": {"type": "string", "description": "only paths starting (or ending) with this, e.g. templates/ or .css"}, "context": {"type": "integer", "description": "lines around each match, 0-3 (default 0)"}}), &["project", "query"]) },
         Tool { name: "read_file", ability: "code", risk: "read", description: "Read a workspace project file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "from_line": {"type": "integer", "description": "numbered lines from here (1-based), for a long file"}, "lines": {"type": "integer", "description": "with from_line; default 400"}}), &["project", "path"]) },
+        Tool { name: "add_library", ability: "code", risk: "draft", description: "Copy a front-end library RustPress carries (checked official build, licence kept) into a theme as <project>/assets/js/<name>-<version>.js, byte for byte, and return the tag that loads it. The theme keeps that version until you add a newer one. Libraries: turbo (Hotwired Turbo; load_skill turbo first).", schema: || obj(json!({"project": {"type": "string"}, "name": {"type": "string", "enum": ["turbo"]}}), &["project", "name"]) },
         Tool { name: "add_font", ability: "code", risk: "draft", description: "Self-host a Google Fonts family in a theme: downloads WOFF2 files (sends Google only the family name) into <project>/assets/fonts/ and returns the @font-face rules and preload tag. Use it instead of fonts.googleapis.com links, @import or next/font.", schema: || obj(json!({"project": {"type": "string"}, "family": {"type": "string", "description": "as on fonts.google.com, e.g. Inter"}, "weights": {"type": "array", "items": {"type": "integer"}, "description": "e.g. [400, 600, 700]; default [400, 700]; at most 6"}, "italic": {"type": "boolean"}, "subsets": {"type": "array", "items": {"type": "string"}, "description": "default [\"latin\"]; add latin-ext, cyrillic… only for text that needs them"}}), &["project", "family"]) },
         Tool { name: "write_file", ability: "code", risk: "draft", description: "Create a workspace project text file, or replace all of it. To change part of an existing file, use edit_file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "string"}}), &["project", "path", "content"]) },
         Tool { name: "edit_file", ability: "code", risk: "draft", description: "Change part of a workspace project file: each edit replaces exact text `old` (copied from read_file or search_files, without line numbers, unique in the file) with `new`. All edits apply or none. Much cheaper than rewriting the file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "edits": {"type": "array", "items": {"type": "object", "properties": {"old": {"type": "string"}, "new": {"type": "string"}, "all": {"type": "boolean", "description": "replace every occurrence"}}, "required": ["old", "new"]}}}), &["project", "path", "edits"]) },
@@ -459,6 +460,46 @@ fn google_font_faces(css: &str) -> Vec<FontFace> {
     out
 }
 
+/// Front-end libraries a theme can ship (add_library): (name, version, file text). Official builds,
+/// checked against their registry's checksum and minified, licence header kept (src/vendor/).
+const LIBRARIES: &[(&str, &str, &str)] = &[("turbo", "8.0.23", include_str!("../vendor/turbo.min.js"))];
+
+/// A project file that is exactly a library add_library saves (`assets/js/<name>-<version>.js`).
+pub fn is_shipped_library(rel: &str, text: &str) -> bool {
+    LIBRARIES.iter().any(|(name, version, lib)| rel == format!("assets/js/{name}-{version}.js") && text == *lib)
+}
+
+/// add_library: a library saved into a theme's own assets, so the theme keeps the version it was
+/// built and tested with whatever the core carries later, and works wherever it's copied.
+fn add_library(app: &App, args: &Value) -> Result<String, String> {
+    let project = a_str(args, "project");
+    let dir = workspace::project_dir(app, &project)?;
+    let name = a_str(args, "name");
+    let Some((name, version, text)) = LIBRARIES.iter().find(|(n, ..)| *n == name) else {
+        return Err(format!("No library “{name}”. Available: {}.", LIBRARIES.iter().map(|(n, ..)| *n).collect::<Vec<_>>().join(", ")));
+    };
+    let file = format!("{name}-{version}.js");
+    let existing = workspace::walk(&dir, workspace::MAX_PROJECT_FILES + 1);
+    let bytes: u64 = existing.iter().map(|(_, n)| n).sum::<u64>() + text.len() as u64;
+    if existing.len() + 1 > workspace::MAX_PROJECT_FILES || bytes > workspace::MAX_PROJECT_BYTES {
+        return Err("The project is too large for it: remove files it no longer needs first.".into());
+    }
+    let path = workspace::resolve(&dir, &format!("assets/js/{file}"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    let older: Vec<String> = existing.iter().map(|(p, _)| p.clone()).filter(|p| p.rsplit('/').next().is_some_and(|f| f.starts_with(&format!("{name}-")) && f.ends_with(".js") && f != file)).collect();
+    Ok(format!(
+        "Saved {project}/assets/js/{file} ({}; licence header kept, leave it in).
+Load it in parts/base.html <head>:
+<script type=\"module\" src=\"{{{{ theme_url }}}}assets/js/{file}\"></script>
+Load it only by this tag (the core adds a cache hash to the address) and use `window.Turbo` in theme code; never `import` from the file, which would start a second copy.{}",
+        crate::util::size_format(text.len() as u64),
+        if older.is_empty() { String::new() } else { format!("\nOlder copies in the project: {}. Point every reference at {file}, test, then delete_file them.", older.join(", ")) }
+    ))
+}
+
 /// add_font: a Google Fonts family saved into a theme as local WOFF2 files, so visitors never
 /// contact Google and no third-party request blocks rendering. Returns the @font-face rules.
 fn add_font(app: &App, args: &Value) -> Result<String, String> {
@@ -737,6 +778,7 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Outpu
         "read_file",
         "write_file",
         "add_font",
+        "add_library",
         "edit_file",
         "delete_file",
         "move_file",
@@ -765,7 +807,9 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Outpu
     // reviewed (a delete or a move keeps files' old times).
     if res.is_ok() {
         let project = match name {
-            "write_file" | "edit_file" | "delete_file" | "move_file" | "restore_file" | "take_installed_file" | "add_font" | "convert_import" | "create_project" => a_str(args, "project"),
+            "write_file" | "edit_file" | "delete_file" | "move_file" | "restore_file" | "take_installed_file" | "add_font" | "add_library" | "convert_import" | "create_project" => {
+                a_str(args, "project")
+            }
             "use_import_file" => a_str(args, "to").split('/').next().filter(|p| *p != "media").unwrap_or("").to_string(),
             _ => String::new(),
         };
@@ -1416,6 +1460,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
         }
         "use_import_file" => use_import_file(app, rc, args),
         "add_font" => add_font(app, args),
+        "add_library" => add_library(app, args),
         "read_import_file" => {
             let d = workspace::import_dir(app, &a_str(args, "import"))?;
             let path = a_str(args, "path");
@@ -2012,7 +2057,7 @@ pub fn docs(topic: &str) -> String {
         "design" => include_str!("../../bundled/sdk/DESIGN.md").to_string(),
         "protocol" => format!("# Plugin protocol (the wire format under every SDK; only for writing a new SDK or debugging one)\n\n{}", include_str!("../../bundled/sdk/PROTOCOL.md")),
         "sdk-js" => format!("# JavaScript SDK (runtime \"js\" in the sandbox, or Node.js): the complete source\n\nIn the sandbox: `const rp = require('rustpress')();` … `rp.run();`. Besides this module, the plugin's own files: `require('./lib/orders.js')`, `require('../data/rates.json')` (CommonJS, relative to the file); no npm packages.\n\n```js\n{}\n```", include_str!("../../bundled/sdk/js/wp-plugin.js")),
-        "sdk-php" => format!("# PHP SDK: the complete source (prepended to every PHP plugin; WordPress-style functions)\n\n```php\n{}\n```", include_str!("../../bundled/sdk/php/wp-plugin.php")),
+        "sdk-php" => format!("# PHP SDK: the complete source (prepended to every PHP plugin; WordPress-style functions). wp-plugin.php loads the files in rp/, one per subject, in the order below.\n\n```php\n{}\n```", crate::plugins::php_sdk_source()),
         "sdk-python" => format!("# Python SDK: the complete source\n\n```python\n{}\n```", include_str!("../../bundled/sdk/python/wp_plugin.py")),
         "sdk-rust" => format!("# Rust SDK (compiled to WebAssembly): the complete source\n\n```rust\n{}\n```", include_str!("../../bundled/sdk/rust/src/lib.rs")),
         _ => CONTENT_DOCS.to_string(),
@@ -2143,6 +2188,8 @@ Python (`import wp_plugin as wp`) has the same functions in snake_case (`wp.add_
 | task | JavaScript (`rp.` …) | PHP |
 |---|---|---|
 | call another website (payments, shipping, APIs) | `await http('POST', 'https://api.stripe.com/v1/…', {headers, body})` returns `{status, headers, body, json}`; needs the `network` permission and the hosts in plugin.json `"network": ["api.stripe.com"]` | `wp_remote_get/post/request( $url, array( 'headers', 'body', 'timeout' ) )`, `wp_remote_retrieve_body/response_code`, or `rp_http( 'POST', $url, $args )`; headers `Permissions: network`, `Network: api.stripe.com` |
+| images as WebP | built in: Settings › Media (new uploads, and "Convert existing images"); per image from a plugin (`content:write`): `await rp.convertImage(id, {quality: 82, keepOriginal: false})` → `{converted, url, saved}` (links in posts follow, old files deleted) | `rp_convert_image( $id, array( 'quality' => 82 ) )` |
+| keep media on S3, R2 or a CDN (offload) | permissions `network` (bucket hosts), `uploads`, `site`; `addAction('add_attachment', (id, f) => rp.queue.push('<slug>_copy', [id, f.files.map((x) => x.file)]))`; in the job per file: `await rp.hash('sha256', null, {upload: file})` (SigV4 payload hash), `await rp.hmac(…)` (signing), `await http('PUT', url, {headers, bodyUpload: file, timeout: 600})` (streamed from disk, any size); `delete_attachment` removes copies; when all are copied `updateOption('rp_media_url_base', 'https://media.example.com/uploads')` moves every media URL there (clear it to go back). `rp.uploads.info(file)` → size, mime | same hooks; `rp_http( 'PUT', $url, array( 'headers' => …, 'body_upload' => $file, 'timeout' => 600 ) )`, `hash_file( 'sha256', getenv( 'RP_UPLOADS_DIR' ) . '/' . $file )`, `hash_hmac`, `rp_upload_info( $file )` |
 | log, email, schedule | `log(msg, level)`, `await sendMail(to, subject, text, replyTo, {html, cc, bcc, attachments: ['invoices/42.pdf']})` (queued, retried; attachments from your private files), `scheduleEvent(ts, 'daily', hook)` | `rp_log`, `wp_mail` (`Content-Type: text/html`, `Cc:`, `Bcc:` headers, private-file attachments), `wp_schedule_event` |
 | background job (slow or failing work: API calls, bulk sends, rebuilds) | `await rp.queue.push('myslug_sync', [id], {attempts: 5, backoff: [30, 120, 600], unique: 'sync-' + id})` runs `addAction('myslug_sync', …)` in a worker; throw to fail: retried with backoff, then listed as failed (Tools › Scheduled tasks) | `wp_rs_queue_push( 'myslug_sync', array( $id ), array( 'attempts' => 5 ) )`, or Action Scheduler's `as_enqueue_async_action()` / `as_schedule_single_action()` |
 | live updates in browsers (new order, chat message, progress) | `rp.realtime.publish('<slug>-orders', 'created', data)` + the site's own client on the page (`/rp-ws/client.js`: `RPRealtime(key).subscribe(channel, cb)`; check `realtime_status` first, never polling or an outside service when it works); private channels: `realtime_authorize` filter | `rp_realtime_publish()` |
@@ -2557,5 +2604,34 @@ mod import_use_tests {
         for private in ["private/passwords.xlsx", "vendor/x/api-keys.pdf", "private/tokens.docx", "img/keys.png", "vendor/x/a.png"] {
             assert!(run(json!({"import": import, "path": private, "to": "media"})).is_err(), "{private}");
         }
+    }
+}
+
+#[cfg(test)]
+mod library_tests {
+    use serde_json::json;
+
+    /// add_library copies the checked build into the theme byte for byte, under its version, and
+    /// the project check leaves that exact file alone (an edited copy is checked like any code).
+    #[test]
+    fn themes_ship_their_own_turbo() {
+        let app = crate::testsite::site("ai-library");
+        let admin = app.get_user_by("login", "admin").unwrap().id;
+        crate::app::set_current_user(admin);
+        let rc = super::RunCtx { user: admin, agent: "t".into(), abilities: vec!["code".into()], conversation: String::new() };
+        let run = |name: &str, args: serde_json::Value| super::execute(&app, &rc, name, &args).map(|o| o.text);
+        run("create_project", json!({"kind": "theme", "project": "app-like", "scope": "site", "name": "App Like", "author": "Test Studio", "license": "MIT"})).unwrap();
+        let out = run("add_library", json!({"project": "app-like", "name": "turbo"})).unwrap();
+        assert!(out.contains("assets/js/turbo-8.0.23.js") && out.contains("type=\"module\""), "{out}");
+        assert!(run("add_library", json!({"project": "app-like", "name": "jquery"})).is_err());
+        let dir = crate::ai::workspace::project_dir(&app, "app-like").unwrap();
+        let file = dir.join("assets/js/turbo-8.0.23.js");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text, super::LIBRARIES[0].2, "byte for byte");
+        assert!(text.contains("MIT License"));
+        let flagged = |r: &crate::ai::check::Report| r.findings.iter().any(|f| f.file.contains("turbo-"));
+        assert!(!flagged(&crate::ai::check::check_dir(&dir, "theme")), "the shipped build isn't the agent's code to fix");
+        std::fs::write(&file, format!("{text}\ndocument.body.innerHTML = location.hash;\n")).unwrap();
+        assert!(flagged(&crate::ai::check::check_dir(&dir, "theme")), "an edited copy is checked");
     }
 }

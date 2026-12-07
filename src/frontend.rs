@@ -517,6 +517,11 @@ pub fn current_query() -> Value {
     QUERY.with(|q| q.borrow().clone())
 }
 
+/// A front-end page is being rendered on this thread (not a job, cron run, REST call or admin screen).
+pub fn rendering() -> bool {
+    QUERY.with(|q| !q.borrow().is_null())
+}
+
 pub fn set_query(v: Value) {
     QUERY.with(|q| *q.borrow_mut() = v);
 }
@@ -1407,7 +1412,8 @@ fn post_comment(app: &App, req: &Req) -> Resp {
     match app.submit_comment(c) {
         Ok(id) => {
             let link = app.get_comment(id).map(|c| app.comment_link(&c)).unwrap_or_else(|| app.home_url("/"));
-            let mut r = Resp::redirect(&link);
+            // 303: the standard answer to a form post (Turbo and fetch read it as "now GET this").
+            let mut r = Resp::redirect(&link).with_status(303);
             if current_user_id() == 0 {
                 // Remember the commenter (the "comment cookies" WordPress sets).
                 r = r
@@ -1643,7 +1649,7 @@ mod tests {
                 h.insert("sec-fetch-site".to_string(), "same-origin".to_string());
             }
             let r = post_comment(&app, &Req::new("POST", "/rp-comments", h, body.into_bytes(), ip));
-            assert_eq!(r.status, 302);
+            assert_eq!(r.status, 303, "post, then GET the page");
             let held = r.headers.iter().find_map(|(k, v)| v.strip_prefix(&format!("{HELD_COOKIE}=")).filter(|_| k == "Set-Cookie")).unwrap();
             held.split(';').next().unwrap().to_string()
         };

@@ -13,7 +13,7 @@ Target for themes: **PageSpeed Insights 100 (mobile) in every category**, agenti
 - Budget per page: CSS ≤ 50KB, JS ≤ 50KB (0 best), fonts ≤ 2 files, LCP < 2.5s, CLS 0, INP < 200ms.
 - CSS: one stylesheet, no frameworks for small themes, no `@import` chains; grid/flex, `clamp()`, no JS for layout.
 - LCP: the hero image from the media library, `fetchpriority="high"`, never lazy (the core lazy-loads content images after the first); or a text LCP.
-- Images: small, compressed, modern formats, srcset/sizes at their shown size, `loading="lazy"` below the fold.
+- Images: small, compressed, modern formats, srcset/sizes at their shown size, `loading="lazy"` below the fold. WebP: propose_settings `rp_webp_uploads` (new uploads); existing images: the owner presses Settings › Media › Convert existing images (links in content follow).
 - CLS 0: width/height or `aspect-ratio` on every image, video, iframe and embed; space reserved for anything loaded later; no banners or menus pushing content after load; animate `transform`/`opacity` only.
 - Fonts: self-hosted WOFF2 (`add_font` for Google families), `font-display: swap`, preload only the main text face, latin subset unless the text needs more; fallback face close to the web font (`size-adjust`, `ascent-override` on a `local()` face); or the system stack.
 - Accessibility (accessibility skill) and SEO (seo skill) at 100; best practices: no console errors, no third-party cookies.

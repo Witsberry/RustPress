@@ -9,7 +9,7 @@ talks to every plugin with the same JSON messages; only the transport differs.
 |---------|-------------|----------|
 | `js`    | JavaScript run inside the core: QuickJS compiled to WebAssembly, the same sandbox as `wasm`. Nothing to install | most plugins: filters, shortcodes, blocks, REST routes, admin pages |
 | `stdio` | the core starts the program for each request, writes the request to stdin and reads one JSON reply from stdout | PHP, Python, Ruby, shell, compiled binaries; simple plugins |
-| `http`  | a long-running service; the core POSTs the request to it. Either an external `url`, or a `serve` command the core starts (with `{port}` / `$PORT`) and stops | busy plugins, any web stack (PHP with `php -S`, Node, Go, Python…) |
+| `http`  | a long-running service; the core POSTs the request to it. Either a `serve` command the core starts (with `{port}` / `$PORT`) and stops, or a vendor's `url` (Remote plugins, below) | busy plugins, any web stack; remote plugins whose code stays with the vendor |
 | `wasm`  | a WebAssembly module run inside the core by wasmtime, sandboxed, with a time limit per call | fast, safe plugins in Rust, C, Zig, AssemblyScript, TinyGo… |
 
 Where the host refuses local TCP, the core talks to SDK-based programs over their pipes instead of
@@ -159,7 +159,7 @@ in order with other plugins'). A sandboxed copy that already has this request's 
 | `describe` | – | – | `result`: what the plugin registers (below) |
 | `activate` / `deactivate` | – | – | anything |
 | `filter` | hook name | `[value, ...extra]` | `result`: the filtered value (`null` keeps it unchanged) |
-| `filter_batch` | hook name | `[[value, ...extra], [value, ...extra], …]` | `result`: one filtered value per entry, in order (`null` keeps one). Sent only to plugins whose describe says `"filter_batch": true` (the JS, PHP and Python SDKs do); others get one `filter` per value |
+| `filter_batch` | hook name | `[[[value, ...extra], [value, ...extra], …]]` (`args[0]` is the list) | `result`: one filtered value per entry, in order (`null` keeps one). Sent only to plugins whose describe says `"filter_batch": true` (every bundled SDK does); others get one `filter` per value |
 | `action` | hook name | `[...args]` | `output`: HTML to print where the action fires (`wp_head`, `wp_footer`, `admin_notices`, …) |
 | `shortcode` | tag | `[attributes, content or null, tag]` | `result`: replacement HTML |
 | `block` | block name | `[attributes, inner HTML, name]` | `result`: rendered HTML |
@@ -680,9 +680,30 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   JSON, "timeout": 15}` → `{"status", "headers", "body", "json"}`: calls another website. Needs the
   `network` permission; `"network": ["api.stripe.com", "*.paypal.com"]` in plugin.json (PHP header
   `Network:`) limits it to those hosts. Only public addresses (never this server, private or
-  cloud-metadata addresses, also after redirects); at most 15 s and a 5 MB answer. SDKs:
-  `rp.http(method, url, {headers, body})`, `wp_remote_get/post/request` and `rp_http()` (PHP),
-  `http()` (Python).
+  cloud-metadata addresses, also after redirects); at most 15 s and a 5 MB answer. Binary data:
+  `"body_base64"` (bytes to send, up to 25 MB), `"body_upload": "2026/12/photo.jpg"` (a file from
+  the uploads folder, streamed from disk with its `Content-Length`; the `uploads` permission;
+  `timeout` 120 s by default, up to 1800), `"response_base64": true` (the answer comes back as
+  `body_base64`, up to 25 MB; larger is an error, never cut short). Time spent sending an upload (and hashing one) doesn't count
+  against a sandboxed plugin's time limit, up to 30 minutes per call; every other host call does. SDKs: `rp.http(method, url, {headers, body, bodyBase64,
+  bodyUpload, responseBase64})`, `wp_remote_get/post/request` and `rp_http($method, $url, $args)`
+  (PHP), `http(method, url, body=…, body_upload=…, response_binary=True)` (Python, bytes in and
+  out), `http`/`http_binary` (Rust).
+* Uploaded files (the `uploads` permission, read only): `{"op": "upload_get", "file":
+  "2026/12/photo.jpg"}` → `{"data_base64", "size", "mime"}` (up to 10 MB); `{"op": "upload_info",
+  "file"}` → `{"size", "mime", "modified"}`. Paths are relative to the uploads folder, as
+  `add_attachment` lists them; nothing outside it. SDKs: `rp.uploads.get/info`,
+  `rp_upload_get/info()` (PHP), `upload_get/info()` (Python and Rust).
+* Image to WebP (`content:write`): `{"op": "image_convert", "id": 42, "format": "webp", "quality":
+  82, "keep_original": false}` saves a JPEG or PNG attachment and its sizes as lossy WebP, points
+  the attachment and every link in posts and post meta (builder data, serialized or JSON) at the
+  new files, fires `rp_attachment_files_changed`, then deletes the old files (the original stays,
+  as `original_image`, with `keep_original`). Left out: the owner's Settings › Media choices.
+  → `{"converted": true, "file", "url", "saved", "posts_updated"}`, or `{"converted": false,
+  "reason"}` when WebP wouldn't be smaller. Settings › Media can convert new uploads and all
+  existing images itself; a plugin needs this only for its own rules. SDKs: `rp.convertImage(id,
+  {quality, keepOriginal})`, `rp_convert_image($id, $args)` (PHP), `convert_image(id, quality,
+  keep_original)` (Python and Rust).
 * Plugin tables (no SQL; the plugin only reaches its own tables, named `{prefix}p_{slug}_{table}`):
   * `{"op": "db_create_table", "table": "orders", "columns": {"status": "string", "total": "float"}, "indexes": ["status", ["status", "total"]]}`
     creates the table, or adds columns declared since (a column's type can't change). Types: `int`,
@@ -792,8 +813,13 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
 * Webhook signatures (no permission needed): `{"op": "hmac", "alg": "sha256"|"sha512", "key", "key_encoding":
   "utf8"|"hex"|"base64", "data", "output": "hex"|"base64"}` → `{"value"}`; `{"op": "hash", "alg", "data",
   "output"}`; `{"op": "equal", "a", "b"}` → `{"value": bool}`, compared in constant time (use it for
-  signatures, never `===`). JavaScript SDK: `await rp.hmac('sha256', secret, rawBody)`, `rp.hash`,
-  `rp.safeEqual`. Verify against the raw body (`req.body`), and reject old timestamps.
+  signatures, never `===`). Binary data: `"data_base64"` instead of `"data"` (hash and hmac);
+  `{"op": "hash", "upload": "2026/12/photo.jpg"}` hashes an uploaded file (the `uploads`
+  permission; an S3 `x-amz-content-sha256`). `{"op": "random_bytes", "n"}` → hex. SDKs:
+  `await rp.hmac('sha256', secret, rawBody)`, `rp.hash` (`{base64, upload}`), `rp.safeEqual`
+  (JavaScript); `hash`, `hash_upload`, `hmac`, `safe_equal`, `random_bytes` (Rust); PHP and Python
+  use their own (`hash_hmac`, `hashlib`). Verify against the raw body (`req.body`), and reject old
+  timestamps.
 * Admin notifications (the bell): `{"op": "notify", "title", "body", "url", "group"}` notifies the
   site's administrators. The same `group` replaces the earlier one. SDKs: `rp.notifyAdmins()`,
   `rp_notify_admins()`, `notify_admins()`.
@@ -941,15 +967,98 @@ paths (`2026/11/photo.jpg`, `2026/11/photo-300x200.jpg`).
   "/srv/site/rp-content/uploads/2026/11/photo.jpg"}, …]}`. Copy each file.
 * `delete_attachment` (action) gets the same `[id, files]` before the files are deleted. Remove
   the copies.
+* `rp_attachment_files_changed` (action) gets `[id, {"old": [...], "new": [...]}]` (lists of
+  `{"file", "path"}`) when an image's files are replaced (converted to WebP): copy the new ones,
+  remove the old ones. The old local files are deleted right after.
 * `rp_media_url_base` (option): once every file is copied, set it to the remote address (e.g.
   `https://media.example.com/uploads`). The core then addresses all uploads there: attachment and
   size URLs, srcset, and links already inside posts, with no plugin call per page. Clear it to
-  serve from this server again. Local files can be deleted after the switch.
+  serve from this server again. Local files can be deleted after the switch. Setting it needs
+  the `site` permission.
 * For existing media: list attachments with `rest` (`GET /wp/v2/media?per_page=100&page=N`), copy
-  their files (`RP_UPLOADS_DIR` is in the environment of PHP, Node and Python plugins), working in
-  batches from a scheduled event, then set `rp_media_url_base`.
-* Storage plugins need network access and the files, so they run as PHP, Node or Python
-  (`stdio`/`http`), not in the sandbox. Keep the access keys in the plugin's own options.
+  their files, working in batches from a queued job or scheduled event, then set
+  `rp_media_url_base`.
+* Any runtime works, sandboxed js and wasm too (so a storage plugin runs on shared hosting): ask
+  for `network` (with the bucket's hosts in `network`, e.g. `*.r2.cloudflarestorage.com`) and
+  `uploads`. Send each file with `http` and `"body_upload": file` (streamed by the core, never
+  through the plugin's memory), sign with `hash` (`"upload": file`) and `hmac` (AWS SigV4). Copy
+  from a queued job (`queue_push`), not inside the upload request: a big file takes a while. PHP,
+  Node and Python plugins can also read `RP_UPLOADS_DIR` directly. Keep the access keys in the
+  plugin's own options.
+
+## Remote plugins (any language, over HTTPS)
+
+The plugin's code runs on the vendor's server, never on the site (premium plugins, SaaS
+integrations). Any language that can answer HTTPS POSTs with JSON works; no SDK needed.
+
+The site gets only a manifest:
+
+```json
+{"name": "Acme Pricing", "version": "1.0.0", "runtime": "http",
+ "url": "https://plugins.acme.com/hook", "permissions": ["network", "content:read"]}
+```
+
+`url` must be https (plain http and private addresses only with `RP_PLUGIN_LOCAL_URLS=1`, for
+development); the `network` permission is required. Before it turns on, the owner sees a screen
+naming the vendor's host and what it receives: what the permissions allow, and for each page it
+works on the address, form fields sent to it, the signed-in user's id and roles, the visitor's IP and browser. Agents
+can't turn remote plugins on.
+
+Every message is one POST to `url` with a JSON body (the Request above) and these headers:
+
+| header | value |
+|---|---|
+| `X-RP-Install` | the install's id |
+| `X-RP-Timestamp` | Unix seconds when sent |
+| `X-RP-Nonce` | random, new for every call (32 hex characters) |
+| `X-RP-Signature` | `v1=` + lowercase hex HMAC-SHA256 of `<timestamp>.<nonce>.<raw body>`, keyed with the install's secret |
+
+**Check every message:** reject (401) when the timestamp is more than 300 s from now, the
+signature doesn't match (constant-time compare), or the install's nonce was already seen in the
+last 300 s. Identical calls (the same filter twice in one page) have different nonces.
+
+**Install** (when the owner turns it on): `{"kind": "install", "args": [{"id", "secret",
+"permissions", "network"}], "context": {"plugin", "site": {"name", "home", "url", "language"},
+"api": {"base", "token"}, "version"}}`, signed with that new `secret` (check it against
+`args[0].secret` and that `args[0].id` equals `X-RP-Install`). Before storing it, confirm the install with the site it names: `api.base` must be on the
+same https origin as `site.home` or `site.url`, and `GET {api.base}rp/v1/remote-install/{id}`
+must answer `{"proof"}` equal to lowercase hex HMAC-SHA256 of `rp-install-proof.{id}` keyed with
+`secret` (anyone can send an install signed with a secret of their own; only the real site can
+prove it). Store id → secret, site, api, and use these stored values for every later call, not
+the ones in a call's `context`. Reply `{"result": true}`; to refuse (no licence) reply any status with `{"error": "No licence for
+this site."}`: the owner sees the message and the plugin stays off.
+
+**Calls**: `describe`, `filter`, `action`, `shortcode`, `rest`, `admin_page`… exactly as for local
+plugins (Request, Reply, Describe above), signed with the stored secret.
+
+**Uninstall** (turned off): `{"kind": "uninstall"}`. Forget the install: its secret and token stop
+working on the site. Turning it on again makes a new install.
+
+**Calling the site**: `POST {api.base}rp/v1/host` with `Authorization: Bearer {api.token}` and a
+host operation as the body (Calling the core), during a call (use that call's
+`context.api`) or later (a sync: the stored one). The token has the plugin's permissions only.
+
+**Outages**: page-rendering calls (`filter`, `filter_batch`, `action`, `shortcode`, `block` while a page renders, outside
+the admin) wait at most 3 s; others the site's plugin time limit. A vendor that doesn't answer,
+or takes over 1.5 s on a page call, is skipped for 30 s (filters keep their value, pages render). Registrations are kept from the last
+`describe`, so a site restarting during an outage keeps its routes, blocks and pages.
+
+Minimal check (Python, for illustration):
+
+```python
+import hmac, hashlib, time
+def verified(headers, body: bytes, secret: str) -> bool:
+    ts = int(headers.get("X-RP-Timestamp", "0"))
+    nonce = headers.get("X-RP-Nonce", "")
+    msg = f"{ts}.{nonce}.".encode() + body
+    want = "v1=" + hmac.new(secret.encode(), msg, hashlib.sha256).hexdigest()
+    # Also refuse a nonce already seen in the last 300 s (keep them per install).
+    return nonce != "" and abs(time.time() - ts) <= 300 and hmac.compare_digest(want, headers.get("X-RP-Signature", ""))
+```
+
+The Node.js SDK does all of this: `rp.serveRemote({port, onInstall})` or
+`app.post('/hook', rp.remoteHandler(o))` in Express; `rp.install()` names the site being answered;
+`rp.asSite(id, fn)` calls a site outside a call.
 
 ## WebAssembly ABI
 

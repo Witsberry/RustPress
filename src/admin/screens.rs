@@ -994,6 +994,25 @@ pub fn plugins(s: &Screen) -> Resp {
             return expired(app);
         }
         msg = match action.as_str() {
+            // A plugin run by its vendor elsewhere: the owner sees what it shares first.
+            "activate" if s.req.get.str("confirm") != "1" && crate::plugins::remote::consent(app, &slug).is_some() => {
+                let (host, perms) = crate::plugins::remote::consent(app, &slug).unwrap_or_default();
+                let name = app.plugins.find(app, &slug).map(|p| p.manifest.name).unwrap_or_else(|| slug.clone());
+                let body = format!(
+                    r#"<div class="wrap"><h1>Turn on {n}?</h1><p>This plugin runs on <strong>{h}</strong>, its vendor's service, not on your site. Its code stays there: you can't see or change it.</p><p>While it's on, {h} receives:</p><ul style="list-style:disc;margin-left:24px"><li>what its permissions allow: {p}</li><li>for each page or screen it works on: the address, form fields sent to it, the signed-in user's id and roles, and the visitor's IP address and browser</li></ul><p>If {h} stops answering, its features pause and your pages still load. Turning it off tells {h} and ends its access.</p><p><a class="button button-primary" href="{yes}">Turn on</a> <a class="button" href="{no}">Cancel</a></p></div>"#,
+                    n = esc_html(&name),
+                    h = esc_html(&host),
+                    p = esc_html(&perms),
+                    yes = esc_attr(&s.action_url(&format!("plugins.php?action=activate&plugin={slug}&confirm=1"), &format!("activate-plugin_{slug}"))),
+                    no = esc_attr(&s.url("plugins.php")),
+                );
+                return super::page(s, "Turn on plugin", "plugins.php", &body);
+            }
+            // The consent screen's "Turn on" (its nonce checked above).
+            "activate" if crate::plugins::remote::consent(app, &slug).is_some() => match app.plugins.activate_consented(app, &slug) {
+                Ok(()) => notice("success", "Plugin activated."),
+                Err(e) => notice("error", &format!("Plugin could not be activated: {}", esc_html(&e))),
+            },
             "activate" => match app.plugins.activate(app, &slug) {
                 Ok(()) => notice("success", "Plugin activated."),
                 Err(e) => notice("error", &format!("Plugin could not be activated: {}", esc_html(&e))),
@@ -1103,8 +1122,17 @@ pub fn plugins(s: &Screen) -> Resp {
         for p in members.iter().filter_map(|m| by_slug.get(m.as_str()).copied()) {
             let active = app.plugins.is_active(&p.slug);
             let mut acts = Vec::new();
+            let activate_url = s.action_url(&format!("plugins.php?action=activate&plugin={}", p.slug), &format!("activate-plugin_{}", p.slug));
+            let deactivate_url = s.action_url(&format!("plugins.php?action=deactivate&plugin={}", p.slug), &format!("deactivate-plugin_{}", p.slug));
+            // A remote plugin's Activate opens the screen that shows what it shares with its
+            // vendor (a full page, never the in-place toggle).
+            let activate_link = if crate::plugins::remote::is_remote(&p.manifest) {
+                format!("<a href=\"{}\">Activate</a>", esc_attr(&activate_url))
+            } else {
+                format!("<a href=\"{}\" @click.prevent=\"toggle()\">Activate</a>", esc_attr(&activate_url))
+            };
             if active {
-                acts.push(format!("<span class=\"deactivate\" x-show=\"active\"><a href=\"{}\" @click.prevent=\"toggle()\">Deactivate</a></span><span class=\"activate\" x-show=\"!active\" x-cloak><a href=\"{}\" @click.prevent=\"toggle()\">Activate</a></span>", esc_attr(&s.action_url(&format!("plugins.php?action=deactivate&plugin={}", p.slug), &format!("deactivate-plugin_{}", p.slug))), esc_attr(&s.action_url(&format!("plugins.php?action=activate&plugin={}", p.slug), &format!("activate-plugin_{}", p.slug)))));
+                acts.push(format!("<span class=\"deactivate\" x-show=\"active\"><a href=\"{}\" @click.prevent=\"toggle()\">Deactivate</a></span><span class=\"activate\" x-show=\"!active\" x-cloak>{activate_link}</span>", esc_attr(&deactivate_url)));
                 // A copy: the registry isn't held while the loop runs (a plugin loading meanwhile
                 // waits for it, and every later request waits behind that).
                 let admin_pages_snapshot10: Vec<_> = app.registry.read().admin_pages.iter().filter(|x| x.source == p.slug).cloned().collect();
@@ -1112,7 +1140,7 @@ pub fn plugins(s: &Screen) -> Resp {
                     acts.push(format!("<a href=\"{}\">{}</a>", esc_attr(&s.url(&format!("admin.php?page={}", pg.slug))), esc_html(&pg.menu_title)));
                 }
             } else {
-                acts.push(format!("<span class=\"activate\" x-show=\"!active\"><a href=\"{}\" @click.prevent=\"toggle()\">Activate</a></span><span class=\"deactivate\" x-show=\"active\" x-cloak><a href=\"{}\" @click.prevent=\"toggle()\">Deactivate</a></span>", esc_attr(&s.action_url(&format!("plugins.php?action=activate&plugin={}", p.slug), &format!("activate-plugin_{}", p.slug))), esc_attr(&s.action_url(&format!("plugins.php?action=deactivate&plugin={}", p.slug), &format!("deactivate-plugin_{}", p.slug)))));
+                acts.push(format!("<span class=\"activate\" x-show=\"!active\">{activate_link}</span><span class=\"deactivate\" x-show=\"active\" x-cloak><a href=\"{}\" @click.prevent=\"toggle()\">Deactivate</a></span>", esc_attr(&deactivate_url)));
                 if s.can("delete_plugins") && app.plugins.dependents(app, &p.slug).is_empty() {
                     acts.push(format!(
                         "<span class=\"delete\"><a href=\"{}\">Remove</a></span>",
@@ -1206,7 +1234,7 @@ pub fn plugins(s: &Screen) -> Resp {
                 err.push_str(&format!("<div style=\"margin-top:4px\"><a href=\"{}\" style=\"font-size:var(--rp-text-sm);padding:1px 6px;border-radius:var(--rp-radius-pill);background:var(--rp-warning-tint);color:var(--rp-warning);text-decoration:none\">WordPress plugin</a> <span style=\"color:var(--rp-text-muted);font-size:var(--rp-text-sm)\">Runs through the PHP compatibility layer; Tools › Migrate from WordPress can rebuild what it does natively.</span></div>", esc_attr(&s.url("wp-migrate.php"))));
             }
             rows.push_str(&format!(
-            "<tr class=\"{}{grouped}\" x-data=\"pluginRow('{slug}', {active_js}, '{tnonce}')\" :class=\"active ? 'active' : 'inactive'\" :aria-busy=\"busy\"><th class=\"check-column\"><input type=\"checkbox\" class=\"rp-pick\" value=\"{slug}\" aria-label=\"Select {pick_name}\"></th><td class=\"column-primary\" style=\"width:28%{indent}\"><strong>{}</strong><span class=\"plugin-runtime {rt}\">{rt}</span> <span class=\"plugin-runtime\" title=\"What this plugin may do through the site\" style=\"{perm_style}\">{perm}</span><div class=\"row-actions\" style=\"visibility:visible\">{}</div>{dep_note}<div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td><p style=\"margin:0 0 6px\">{}</p><div style=\"color:var(--rp-text-muted)\">Version {} | By {}{}</div>{err}</td></tr>",
+            "<tr class=\"{}{grouped}\" x-data=\"pluginRow('{slug}', {active_js}, '{tnonce}')\" :class=\"active ? 'active' : 'inactive'\" :aria-busy=\"busy\"><th class=\"check-column\"><input type=\"checkbox\" class=\"rp-pick\" value=\"{slug}\" aria-label=\"Select {pick_name}\"></th><td class=\"column-primary\" style=\"width:28%{indent}\"><strong>{}</strong><span class=\"plugin-runtime {rt}\">{rt}</span> <span class=\"plugin-runtime\" title=\"What this plugin may do through the site\" style=\"{perm_style}\">{perm}</span>{remote_badge}<div class=\"row-actions\" style=\"visibility:visible\">{}</div>{dep_note}<div class=\"ajax-error\" x-show=\"error\" x-text=\"error\" x-cloak></div></td><td><p style=\"margin:0 0 6px\">{}</p><div style=\"color:var(--rp-text-muted)\">Version {} | By {}{}</div>{err}</td></tr>",
             if active { "active" } else { "inactive" },
             esc_html(&p.manifest.name),
             acts.join(" | "),
@@ -1216,6 +1244,7 @@ pub fn plugins(s: &Screen) -> Resp {
             if p.manifest.plugin_uri.is_empty() { String::new() } else { format!(" | <a href=\"{}\">Visit plugin site</a>", esc_attr(&crate::util::esc_url(&p.manifest.plugin_uri))) },
             rt = esc_html(&rt),
             perm = esc_html(&crate::plugins::permissions::label(&p.manifest.permissions)),
+            remote_badge = crate::plugins::remote::host_of(&p.manifest).filter(|_| crate::plugins::remote::is_remote(&p.manifest)).map(|h| format!(" <span class=\"plugin-runtime\" title=\"Runs on its vendor's service; receives what its permissions allow and visitor details\">runs on {}</span>", esc_html(&h))).unwrap_or_default(),
             perm_style = if crate::plugins::permissions::has(&p.manifest.permissions, "full") || p.manifest.permissions.is_none() { "background:var(--rp-warning-tint);color:var(--rp-warning)" } else { "background:var(--rp-success-tint);color:var(--rp-success)" },
             slug = esc_attr(&p.slug),
             active_js = active,
@@ -1484,7 +1513,18 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
             "comment_previously_approved",
             "show_avatars",
         ],
-        "media" => &["uploads_use_yearmonth_folders", "thumbnail_size_w", "thumbnail_size_h", "medium_size_w", "medium_size_h", "large_size_w", "large_size_h"],
+        "media" => &[
+            "uploads_use_yearmonth_folders",
+            "thumbnail_size_w",
+            "thumbnail_size_h",
+            "medium_size_w",
+            "medium_size_h",
+            "large_size_w",
+            "large_size_h",
+            crate::webp::ON,
+            crate::webp::QUALITY,
+            crate::webp::KEEP,
+        ],
         "permalink" => &["permalink_structure", "category_base", "tag_base"],
         _ => return Resp::redirect(&s.url("options-general.php")),
     };
@@ -1500,6 +1540,8 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
         "comment_previously_approved",
         "show_avatars",
         "uploads_use_yearmonth_folders",
+        crate::webp::ON,
+        crate::webp::KEEP,
     ];
     let mut msg = String::new();
     if s.req.is_post() {
@@ -1524,6 +1566,9 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
             } else if *f == "rp_speculation" {
                 let v = s.req.post.str(f);
                 app.update_option(f, if v == "off" || v == "conservative" { &v } else { "moderate" });
+            } else if *f == crate::webp::QUALITY {
+                let q = s.req.post.i64(f);
+                app.update_option(f, &(if (1..=100).contains(&q) { q } else { 82 }).to_string());
             } else if *f == "rp_pwa_color" {
                 let v = s.req.post.str(f).trim().to_ascii_lowercase();
                 app.update_option(f, if crate::pwa::valid_color(&v) { &v } else { "" });
@@ -1562,6 +1607,12 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
             if !errors.is_empty() {
                 msg = notice("error", &errors.iter().map(|e| esc_html(e)).collect::<Vec<_>>().join("<br>"));
             }
+        }
+        if section == "media" && s.req.post.has("rp_webp_convert") && msg.is_empty() {
+            msg = match crate::webp::start_bulk(app) {
+                Ok(()) => notice("success", "Settings saved. Existing JPEG and PNG images are being converted to WebP in the background."),
+                Err(e) => notice("error", &format!("Settings saved, but the conversion can't start: {}", esc_html(&e))),
+            };
         }
         if msg.is_empty() {
             msg = notice("success", if section == "permalink" { "Permalink structure updated." } else { "Settings saved." });
@@ -1694,6 +1745,14 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
                 num("large_size_w", "Large max width", "px"),
                 num("large_size_h", "Large max height", "px"),
                 check("uploads_use_yearmonth_folders", "Uploading Files", "Organize my uploads into month- and year-based folders"),
+                check(crate::webp::ON, "WebP", "Save uploaded JPEG and PNG images as WebP (smaller files, same look; kept as they are when WebP wouldn't be smaller)"),
+                format!(
+                    "<tr><th><label for=\"{q}\">WebP quality</label></th><td><input name=\"{q}\" id=\"{q}\" type=\"number\" min=\"1\" max=\"100\" class=\"small-text\" value=\"{}\"> <span class=\"description\">1–100; 82 looks the same as the original for photos.</span></td></tr>",
+                    crate::webp::quality(app) as i64,
+                    q = crate::webp::QUALITY
+                ),
+                check(crate::webp::KEEP, "", "Keep the original file too (otherwise it's deleted once the WebP is saved)"),
+                webp_bulk_row(app),
             ]
             .concat(),
         ),
@@ -1935,4 +1994,29 @@ mod host_health_tests {
         let (c, _, _) = super::host_health(&app, true);
         assert!(c > a, "measured again");
     }
+}
+
+/// Settings › Media: convert the images already uploaded, with the running conversion's progress.
+fn webp_bulk_row(app: &crate::app::App) -> String {
+    let state = app.opt_json(crate::webp::BULK);
+    let left = crate::webp::remaining(app);
+    let progress = if state["running"] == true {
+        format!("Converting: {} done, {} left as they were, {} left to do.", state["converted"].as_i64().unwrap_or(0), state["skipped"].as_i64().unwrap_or(0), left)
+    } else if state.is_object() {
+        format!(
+            "Last run: {} converted ({} saved), {} left as they were.",
+            state["converted"].as_i64().unwrap_or(0),
+            util::size_format(state["saved"].as_u64().unwrap_or(0)),
+            state["skipped"].as_i64().unwrap_or(0)
+        )
+    } else {
+        String::new()
+    };
+    let all = app.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_type='attachment' AND post_mime_type IN ('image/jpeg','image/png')", &[]);
+    format!(
+        "<tr><th>Existing images</th><td><button type=\"submit\" name=\"rp_webp_convert\" value=\"1\" class=\"button\"{}>Convert existing images to WebP ({all})</button><p class=\"description\">Runs in the background. Links in posts and page builder data are updated, then the old files are deleted (kept when “Keep the original file” is on). {}</p></td></tr>",
+        // Pressing it again while running starts over (a crashed run never blocks it).
+        if all == 0 { " disabled" } else { "" },
+        esc_html(&progress)
+    )
 }

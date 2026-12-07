@@ -370,14 +370,35 @@ pub fn pluggables_scan_version() -> String {
     format!("1:{}", PHP_PLUGGABLES.join(","))
 }
 
+/// Where the site lives, for every plugin program however it is started (the PHP SDK turns these
+/// into WordPress's path and URL constants: WP_CONTENT_DIR, WP_PLUGIN_URL, TEMPLATEPATH…).
+/// Uploads too, for storage plugins (S3, R2…) that copy them.
+pub(crate) fn site_env(app: &crate::app::App) -> Vec<(String, String)> {
+    let path = |p: &Path| p.display().to_string();
+    let content_url = app.site_url(app.cfg.content_url_path());
+    let themes = crate::themes::dirs(app);
+    let mut v = vec![
+        ("RP_HOME_URL".to_string(), app.home_url("")),
+        ("RP_SITE_URL".to_string(), app.site_url("")),
+        ("RP_CONTENT_DIR".to_string(), path(&app.cfg.content_path())),
+        ("RP_CONTENT_URL".to_string(), content_url),
+        ("RP_UPLOADS_DIR".to_string(), path(&app.cfg.uploads_dir())),
+        ("RP_UPLOADS_URL".to_string(), crate::media::local_uploads_url(app)),
+    ];
+    if let Some(style) = themes.first() {
+        v.push(("RP_STYLESHEET_DIR".into(), path(style)));
+        v.push(("RP_TEMPLATE_DIR".into(), path(themes.last().unwrap_or(style))));
+    }
+    v
+}
+
 fn env_for(cmd: &mut Command, info: &PluginInfo, sdk: &Path) {
     clean_env(cmd, &info.slug);
     if runs_php(info) {
         cmd.env("WP_RS_OWN_PLUGGABLES", php_own_pluggables(&info.dir));
     }
-    // Where uploads live, for storage plugins (S3, R2…) that copy them.
     if let Some(app) = crate::ai::app_ref() {
-        cmd.env("RP_UPLOADS_DIR", app.cfg.uploads_dir()).env("RP_UPLOADS_URL", crate::media::local_uploads_url(&app));
+        cmd.envs(site_env(&app));
     }
     cmd.current_dir(&info.dir).env("WP_RS_PLUGIN", &info.slug).env("WP_RS_SDK", sdk).env("WP_RS_PLUGIN_DIR", &info.dir).env("RP_PLUGIN", &info.slug).env("RP_SDK", sdk).env("RP_PLUGIN_DIR", &info.dir);
 }
@@ -862,6 +883,9 @@ pub struct HttpPlugin {
     /// One start at a time: two calls finding the service down restart it once, not twice (the
     /// second would stop the first's new service).
     starting: Mutex<()>,
+    /// A vendor's service (`url`): its slug. Calls are signed with the install's secret and
+    /// skipped for a while when it stops answering (remote.rs).
+    remote: Option<String>,
 }
 
 /// A service reached over its pipes: tagged lines, so calls running at the same time don't mix.
@@ -1015,17 +1039,15 @@ impl HttpPlugin {
         let timeout = Duration::from_secs(timeout.max(1));
         let agent = service_agent(timeout);
         if let Some(url) = info.manifest.url.clone().filter(|u| !u.is_empty()) {
-            // A service elsewhere: it gets every call (with the plugin's token and visitor
-            // data), so it needs "network", and only public addresses are reached (no SSRF into
-            // this server's network) unless RP_PLUGIN_LOCAL_URLS=1 (a developer's own service).
+            // A vendor's service (remote.rs): it gets every call (with visitor data), so it needs
+            // "network"; https and public addresses only (no SSRF into this server's network)
+            // unless RP_PLUGIN_LOCAL_URLS=1 (a developer's own service).
             if !super::permissions::has(&info.manifest.permissions, "network") {
                 return Err("A plugin served from an address (`url`) needs the “network” permission.".into());
             }
-            if !(url.starts_with("https://") || url.starts_with("http://")) {
-                return Err("The plugin's `url` must be an http(s) address.".into());
-            }
-            let agent =
-                if crate::config::env("RP_PLUGIN_LOCAL_URLS", "WP_RS_PLUGIN_LOCAL_URLS").is_some_and(|v| v == "1") { agent } else { crate::util::public_http_with(timeout.as_secs().max(1), 0) };
+            super::remote::check_url(&url)?;
+            let _ = agent;
+            let agent = super::remote::agent(timeout);
             return Ok(HttpPlugin {
                 url: Mutex::new(url),
                 child: Mutex::new(None),
@@ -1037,6 +1059,7 @@ impl HttpPlugin {
                 call_token: Mutex::new(String::new()),
                 launched: Default::default(),
                 starting: Mutex::new(()),
+                remote: Some(info.slug.clone()),
             });
         }
         let serve = info.manifest.serve.clone().filter(|s| !s.is_empty()).ok_or("http plugins need a `url` or a `serve` command")?;
@@ -1066,8 +1089,7 @@ impl HttpPlugin {
         if let Some(app) = crate::ai::app_ref() {
             // The service answers only requests carrying this (the SDKs check it).
             env.push(("WP_RS_TOKEN".into(), super::host_token(&app, &info.slug)));
-            env.push(("RP_UPLOADS_DIR".into(), app.cfg.uploads_dir().to_string_lossy().to_string()));
-            env.push(("RP_UPLOADS_URL".into(), crate::media::local_uploads_url(&app)));
+            env.extend(site_env(&app));
         }
         if let Some(app) = crate::ai::app_ref() {
             super::sandbox::allowed(&app)?;
@@ -1084,6 +1106,7 @@ impl HttpPlugin {
             call_token: Mutex::new(String::new()),
             launched: Default::default(),
             starting: Mutex::new(()),
+            remote: None,
         };
         plugin.launch()?;
         Ok(plugin)
@@ -1256,18 +1279,59 @@ impl HttpPlugin {
         Ok(())
     }
 
-    fn post(&self, request: &str, token: &str) -> Result<String, ureq::Error> {
+    fn post(&self, request: &str, token: &str, render: bool, signed: &[(&'static str, String)]) -> Result<String, ureq::Error> {
         let (url, secret) = {
             let u = self.url.lock();
             (u.clone(), self.call_token.lock().clone())
         };
+        if self.remote.is_some() {
+            // A vendor never gets the plugin's token in a header: it proves the call with the
+            // install's signature; a page waits for it at most RENDER_TIMEOUT.
+            let mut req = self.agent.post(&url).header("Content-Type", "application/json");
+            if render {
+                req = req.config().timeout_global(Some(super::remote::RENDER_TIMEOUT)).build();
+            }
+            for (k, v) in signed {
+                req = req.header(*k, v);
+            }
+            let mut resp = req.send(request)?;
+            return Ok(resp.body_mut().read_to_string().unwrap_or_default());
+        }
         let token = if secret.is_empty() { token } else { secret.as_str() };
         let mut resp = self.agent.post(&url).header("Content-Type", "application/json").header("X-WP-RS-Token", token).send(request)?;
         // At most 10 MB (more reads as an empty answer).
         Ok(resp.body_mut().read_to_string().unwrap_or_default())
     }
 
-    pub fn call(&self, request: &str, token: &str) -> Result<String, String> {
+    /// One call. `render`: answering while a page is built (filters, actions, shortcodes,
+    /// blocks), where a vendor's service gets a short time limit.
+    /// `signed`: a remote plugin's signature headers (remote::signed_headers).
+    pub fn call(&self, request: &str, token: &str, render: bool, signed: &[(&'static str, String)]) -> Result<String, String> {
+        if let Some(slug) = &self.remote {
+            // An unreachable vendor is skipped for a while: pages don't wait for it each time.
+            if super::remote::is_down(slug) {
+                return Err(format!("{} isn't answering; skipped for now", self.url.lock()));
+            }
+            let asked = std::time::Instant::now();
+            return match self.post(request, token, render, signed) {
+                Ok(body) => {
+                    // Slow on a page (over half the limit): skipped for a while too, so a page
+                    // with many of its calls doesn't add up the waits.
+                    if render && asked.elapsed() > super::remote::RENDER_TIMEOUT / 2 {
+                        super::remote::mark_down(slug);
+                    } else {
+                        super::remote::mark_up(slug);
+                    }
+                    Ok(body)
+                }
+                Err(e) => {
+                    if unreachable(&e) {
+                        super::remote::mark_down(slug);
+                    }
+                    Err(format!("request to {} failed: {e}", self.url.lock()))
+                }
+            };
+        }
         if let Some(link) = &self.pipe {
             let dead = self.child.lock().as_mut().map(|c| matches!(c.try_wait(), Ok(Some(_)))).unwrap_or(true);
             if dead {
@@ -1277,14 +1341,14 @@ impl HttpPlugin {
             let slug = self.info.as_ref().map(|(i, _)| i.slug.clone()).unwrap_or_default();
             return link.call(&app, &slug, request);
         }
-        match self.post(request, token) {
+        match self.post(request, token, false, &[]) {
             Ok(body) => Ok(body),
             Err(t) if self.spawn.is_some() && unreachable(&t) => {
                 // The service may have died: restart it once and retry.
                 let dead = self.child.lock().as_mut().map(|c| matches!(c.try_wait(), Ok(Some(_)))).unwrap_or(true);
                 if dead {
                     self.relaunch()?;
-                    return self.post(request, token).map_err(|e| format!("request to {} failed after restart: {e}", self.url.lock()));
+                    return self.post(request, token, false, &[]).map_err(|e| format!("request to {} failed after restart: {e}", self.url.lock()));
                 }
                 Err(format!("request to {} failed: {t}", self.url.lock()))
             }
@@ -1586,16 +1650,17 @@ mod tests {
             call_token: parking_lot::Mutex::new(String::new()),
             launched: Default::default(),
             starting: parking_lot::Mutex::new(()),
+            remote: None,
         };
-        assert_eq!(p.post("{}", "tok").unwrap(), "{\"ok\":true}");
+        assert_eq!(p.post("{}", "tok", false, &[]).unwrap(), "{\"ok\":true}");
         // An error status is the service answering: no restart.
-        let e = p.post("{}", "tok").unwrap_err();
+        let e = p.post("{}", "tok", false, &[]).unwrap_err();
         assert!(matches!(e, ureq::Error::StatusCode(500)) && !super::unreachable(&e));
         // More than 10 MB reads as an empty answer.
-        assert_eq!(p.post("{}", "tok").unwrap(), "");
+        assert_eq!(p.post("{}", "tok", false, &[]).unwrap(), "");
         // Nothing listening: the service is gone, so a managed one is restarted.
         *p.url.lock() = "http://127.0.0.1:9/".into();
-        assert!(super::unreachable(&p.post("{}", "tok").unwrap_err()));
+        assert!(super::unreachable(&p.post("{}", "tok", false, &[]).unwrap_err()));
     }
 
     /// PHP stops with a fatal error on a relative or (Windows) non-ANSI opcache.file_cache, so
@@ -1632,7 +1697,7 @@ mod pluggable_tests {
     /// The core's list is the SDK's, and its scan finds a plugin's own pluggables once.
     #[test]
     fn own_pluggables_are_found_once() {
-        let sdk = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/bundled/sdk/php/wp-plugin.php")).unwrap();
+        let sdk = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/bundled/sdk/php/rp/pluggable.php")).unwrap();
         let line = sdk.lines().find(|l| l.starts_with("const __WPRS_PLUGGABLE")).unwrap();
         let names: Vec<&str> = line.split('\'').skip(1).step_by(2).collect();
         assert_eq!(names, super::PHP_PLUGGABLES, "same list as the PHP SDK");

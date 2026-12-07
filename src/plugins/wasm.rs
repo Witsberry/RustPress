@@ -43,6 +43,27 @@ fn budget() -> u64 {
     BUDGET_TICKS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The most a call's file transfers can add to its time limit, whatever their number.
+const MAX_TRANSFER_WAIT: std::time::Duration = std::time::Duration::from_secs(1800);
+
+/// Host operations whose time isn't charged to the plugin: streaming an uploaded file (to S3, R2)
+/// or hashing one. Everything else (nested hooks, REST, ordinary requests) counts, so a loop of
+/// calls into the core can't run past the limit.
+fn transfer_op(op: &serde_json::Value) -> bool {
+    match op["op"].as_str() {
+        Some("http") => op["body_upload"].is_string(),
+        Some("hash") => op["upload"].is_string(),
+        _ => false,
+    }
+}
+
+/// What is left of a call's budget (in ticks) once its file transfers (at most
+/// MAX_TRANSFER_WAIT in all) are taken out of the time it has taken; None when it is used up.
+fn ticks_left(elapsed: std::time::Duration, waited: std::time::Duration, budget: u64) -> Option<u64> {
+    let used = (elapsed.saturating_sub(waited.min(MAX_TRANSFER_WAIT)).as_millis() / TICK.as_millis()) as u64;
+    budget.checked_sub(used).filter(|left| *left > 0)
+}
+
 /// Where compiled modules are kept between starts (`rp-content/cache/wasm`).
 static CACHE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
@@ -193,6 +214,10 @@ struct HostState {
     /// Address of the App for the duration of one call (see SAFETY note in `call`).
     app: usize,
     slug: String,
+    /// When the current call started, and how long it has spent on file transfers since (an
+    /// upload to S3): that time, up to MAX_TRANSFER_WAIT, isn't charged to the plugin.
+    started: std::time::Instant,
+    waited: std::time::Duration,
 }
 
 impl WasmPlugin {
@@ -230,8 +255,17 @@ impl WasmPlugin {
     /// Start an instance: its host functions and, for JavaScript, the plugin's code.
     fn start(&self, app: &App, slug: &str) -> Result<Warm, String> {
         let limits = wasmtime::StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT).instances(4).tables(16).table_elements(TABLE_LIMIT).build();
-        let mut store = Store::new(&self.engine, HostState { limits, app: app as *const App as usize, slug: slug.to_string() });
+        let mut store = Store::new(&self.engine, HostState { limits, app: app as *const App as usize, slug: slug.to_string(), started: std::time::Instant::now(), waited: Default::default() });
         store.limiter(|s| &mut s.limits);
+        // File transfers (an upload to S3 through `http`) don't count against the time limit:
+        // when the clock runs out, a call that spent part of it on them gets that part back.
+        store.epoch_deadline_callback(|s| {
+            let d = s.data();
+            Ok(match ticks_left(d.started.elapsed(), d.waited, budget()) {
+                Some(left) => wasmtime::UpdateDeadline::Continue(left),
+                None => wasmtime::UpdateDeadline::Interrupt,
+            })
+        });
         store.set_epoch_deadline(budget());
         let mut linker: Linker<HostState> = Linker::new(&self.engine);
         linker
@@ -240,7 +274,11 @@ impl WasmPlugin {
                 let op: serde_json::Value = serde_json::from_slice(&input).unwrap_or(serde_json::Value::Null);
                 let app = unsafe { &*(caller.data().app as *const App) };
                 let slug = caller.data().slug.clone();
+                let asked = std::time::Instant::now();
                 let reply = crate::plugins::host_op(app, &slug, &op).to_string();
+                if transfer_op(&op) {
+                    caller.data_mut().waited += asked.elapsed();
+                }
                 write_guest(&mut caller, reply.as_bytes())
             })
             .map_err(|e| e.to_string())?;
@@ -311,6 +349,8 @@ impl WasmPlugin {
     fn invoke(w: &mut Warm, app: &App, slug: &str, request: &str) -> Result<String, String> {
         w.store.data_mut().app = app as *const App as usize;
         w.store.data_mut().slug = slug.to_string();
+        w.store.data_mut().started = std::time::Instant::now();
+        w.store.data_mut().waited = Default::default();
         w.store.set_epoch_deadline(budget());
         let bytes = request.as_bytes();
         let ptr = w.alloc.call(&mut w.store, bytes.len() as i32).map_err(|e| format!("wp_alloc: {e}"))?;
@@ -392,7 +432,7 @@ pub fn check_js_syntax(source: &str) -> Option<(usize, String)> {
             }
         };
         let limits = wasmtime::StoreLimitsBuilder::new().memory_size(MEMORY_LIMIT).instances(4).tables(16).table_elements(TABLE_LIMIT).build();
-        let mut store = Store::new(&*ENGINE, HostState { limits, app: 0, slug: String::new() });
+        let mut store = Store::new(&*ENGINE, HostState { limits, app: 0, slug: String::new(), started: std::time::Instant::now(), waited: Default::default() });
         store.limiter(|s| &mut s.limits);
         store.set_epoch_deadline(budget());
         let mut linker: Linker<HostState> = Linker::new(&ENGINE);
@@ -690,6 +730,26 @@ mod load_tests {
         assert_eq!(v["result"]["post_types"][0]["name"], "late_type", "{out}");
         assert_eq!(v["result"]["filters"][0]["hook"], "late_filter", "{out}");
         assert_eq!(v["result"]["routes"][0]["namespace"], "late/v1", "{out}");
+    }
+
+    /// A call that spent 50 s uploading a file and ran 2 s keeps going; one that ran its whole
+    /// budget is stopped, and transfers never add more than MAX_TRANSFER_WAIT. Only file
+    /// transfers count as waits: nested hooks and other core calls are charged to the plugin.
+    #[test]
+    fn file_transfers_dont_count_against_the_time_limit() {
+        let s = std::time::Duration::from_secs;
+        let budget = 1000; // 10 s
+        assert_eq!(ticks_left(s(52), s(50), budget), Some(800));
+        assert_eq!(ticks_left(s(10), s(0), budget), None, "an endless loop is still stopped");
+        assert_eq!(ticks_left(s(70), s(55), budget), None);
+        assert_eq!(ticks_left(s(3), s(5), budget), Some(1000), "never more than the budget");
+        assert_eq!(ticks_left(s(1811), s(5000), budget), None, "transfers add 30 minutes at most");
+        let op = |v: serde_json::Value| transfer_op(&v);
+        assert!(op(serde_json::json!({"op": "http", "body_upload": "2026/12/a.jpg"})));
+        assert!(op(serde_json::json!({"op": "hash", "upload": "2026/12/a.jpg"})));
+        assert!(!op(serde_json::json!({"op": "http", "url": "https://x"})));
+        assert!(!op(serde_json::json!({"op": "do_action", "hook": "x", "include_self": true})));
+        assert!(!op(serde_json::json!({"op": "apply_filters", "hook": "x"})));
     }
 
     #[test]

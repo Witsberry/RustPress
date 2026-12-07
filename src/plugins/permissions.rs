@@ -14,6 +14,7 @@
 //! | `site`          | settings, plugins and themes APIs |
 //! | `mail`          | sending email from the site (wp_mail) |
 //! | `network`       | calling other websites (payments, shipping, APIs); limited to the hosts in `network` when listed |
+//! | `uploads`       | reading files in the uploads folder (`upload_get`, `http`'s `body_upload`): storage plugins (S3, R2) |
 //! | `tables`        | SQL on tables already in the database that it lists in `tables` (a moved shop's `wc_orders`) |
 //! | `full`          | everything (same as declaring nothing) |
 //!
@@ -29,6 +30,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("site", "Settings, plugins & themes"),
     ("mail", "Send email"),
     ("network", "Call other websites"),
+    ("uploads", "Read uploaded files (storage plugins)"),
     ("tables", "Existing database tables it names"),
     ("admin", "Scripts and HTML in the admin and login screens"),
 ];
@@ -330,6 +332,7 @@ pub fn secret_option(name: &str) -> bool {
         || name == super::TYPE_OWNERS
         || name == super::health::GUARDS_OPTION
         || name == super::sandbox::UNSANDBOXED_OPTION
+        || name == super::remote::INSTALLS
 }
 
 /// Options that control who can do what or what code runs: changing them needs "site".
@@ -483,6 +486,7 @@ const CORE_RP_WORDS: &[&str] = &[
     "ai",
     "api",
     "app",
+    "attachment",
     "base",
     "bench",
     "body",
@@ -494,6 +498,7 @@ const CORE_RP_WORDS: &[&str] = &[
     "cleared",
     "commenter",
     "content",
+    "convert",
     "create",
     "cron",
     "csrf",
@@ -552,6 +557,7 @@ const CORE_RP_WORDS: &[&str] = &[
     "redirects",
     "refresh",
     "register",
+    "remote",
     "render",
     "route",
     "safe",
@@ -570,7 +576,9 @@ const CORE_RP_WORDS: &[&str] = &[
     "template",
     "timing",
     "update",
+    "upload",
     "user",
+    "webp",
 ];
 
 /// `rp-shop`, `rp_shop_orders`: a plugin in the `rp` namespace whose first word the core doesn't use.

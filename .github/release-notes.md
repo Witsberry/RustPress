@@ -1,3 +1,31 @@
+## What's new in 0.1.30
+
+### New
+
+**Remote plugins: the code stays with the vendor.** A plugin can now run on its vendor's server, in any language, like a Shopify app: the site gets only a `plugin.json` with the vendor's https address. Premium plugins keep their code private, and the vendor can refuse sites without a licence. Before it turns on, the owner sees whose server it runs on and what it receives. Every call is signed with a secret made for that site, so nobody else can pose as the site. The vendor can call the site back with only the permissions granted. A slow vendor never holds up a page: page calls wait at most 3 seconds, an unreachable vendor is skipped for 30 seconds, and the plugin keeps its routes and blocks through an outage. Turning it off tells the vendor and ends its access. The protocol is plain HTTPS and JSON (sdk/PROTOCOL.md, "Remote plugins"); the Node.js SDK handles it with `rp.serveRemote()`.
+
+**Images as WebP, built in.** Settings › Media › WebP saves uploaded JPEG and PNG images as WebP, sizes included: typically a quarter to a half smaller, same look (quality 82 by default, adjustable). An image whose WebP wouldn't be smaller is kept as it is, and photos are turned upright first. The original is deleted unless the owner keeps it. "Convert existing images" does the whole media library in the background: links in posts, excerpts and page builder data move to the new files, then the old files are deleted. Plugins can convert one image with the new `image_convert` operation (`rp.convertImage(id)`, `content:write`), and storage plugins hear about replaced files through `rp_attachment_files_changed`.
+
+**Storage plugins can run anywhere, sandboxed ones included (#32).** A plugin that copies media to S3, Cloudflare R2 or a CDN can now be written in JavaScript or Rust (WebAssembly), so it also runs on shared hosting. A new `uploads` permission lets it read the uploads folder (read only, nothing outside it). Its `http` calls can send a file straight from disk (`body_upload`, streamed with its length, up to 30 minutes), send and receive binary data as base64, and `hash` takes binary data or an uploaded file for S3 signatures.
+
+**Big uploads don't run out the clock.** Time a JavaScript or WebAssembly plugin spends sending an uploaded file (or hashing one) no longer counts against its time limit, up to 30 minutes per call, so copying a large video to S3 isn't stopped halfway. Everything else still counts.
+
+**Every SDK can do what the core offers.** The Rust SDK gains roles and capabilities, scheduled events, `kses`, revisions, translations, design tokens, signing users in, public files, cache, typed table helpers and crypto (hashes, HMAC, random bytes: WebAssembly has none of its own). JavaScript and Python gain `unscheduleEvent`/`getSchedules`; Python gains public file addresses. Rust plugins answer a whole admin list's filters in one call, like the others. Tests now fail when the core gains an operation or a kind of registration an SDK lacks.
+
+### Fixes
+
+- A sign-out link fetched ahead (the browser's Speculation Rules, or Turbo's hover prefetch) no longer signs anyone out: only a real click does.
+- The Node.js SDK keeps each request's user, context and caches apart when a service answers several requests at once. Before, a second request arriving while the first waited on the core could make the first act for the wrong user.
+
+- PHP plugins can read every constant WordPress defines while it boots: `WP_CONTENT_DIR`, `WP_PLUGIN_DIR`, `WP_CONTENT_URL`, `WP_LANG_DIR`, `TEMPLATEPATH`, the cookie names, `WP_DEBUG`, `WEEK_IN_SECONDS` and the rest, with the site's real folders and addresses (#26: The Newsletter Plugin stopped on "Undefined constant WP_CONTENT_DIR"). New in the PHP SDK too: `wp_mkdir_p`, `content_url`, `get_template_directory` and the other theme folder functions, `wp_normalize_path`, `path_join`, `get_temp_dir`, `wp_get_environment_type`, `is_multisite`, `wp_doing_cron`.
+- When a PHP plugin stops on a WordPress function, constant or class the SDK doesn't have, the error names it and says what to do, instead of PHP's message alone.
+
+### For developers
+
+- **Hotwired Turbo for app-like themes.** The new `add_library` agent tool copies Turbo 8.0.23 (the official build, checked against npm and minified; MIT header kept) into a theme's own assets, so each theme keeps the version it was built and tested with and works wherever it's copied; no CDN. A new `turbo` agent skill covers Drive (page changes without reloads, a player or cart that keeps running), Frames (one region: filters, inline editing, lazy parts) and Streams (form answers and live updates from plugin pages, with 303/422 answers so forms still work without JavaScript). Agents ask the owner before using it; plain sites keep the core's prefetch and CSS view transitions. The comment form now answers 303 after a post.
+- Agents can propose the WebP and "fetch pages ahead" settings.
+- The PHP SDK is now one file per subject in `sdk/php/rp/` (hooks, posts, users, db, formatting…), loaded in order by `sdk/php/wp-plugin.php`. Plugins still get it the same way; nothing to change.
+
 ## What's new in 0.1.29
 
 ### Security

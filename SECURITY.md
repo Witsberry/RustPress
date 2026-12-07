@@ -65,7 +65,7 @@ Node.js host) and the steps. We confirm within 3 working days and publish an adv
 | Zip bombs: the bytes actually read count, not the sizes an archive claims; at most 20,000 files | `src/archive.rs`, `src/plugins/installer.rs`, `src/ai/workspace.rs`, test `real_size_counts_not_the_claimed_one` |
 | Uploads: extension allow-list; php, html and js never, even if a plugin allows them or uploads with its own token; SVG only for users allowed any file type | `src/media.rs` (`never_type`), test `plugin_claims_stay_within_its_own_names` |
 | Uploaded files are served with `nosniff` and a CSP without scripts; documents (html, svg, xml) also `sandbox` and no forms | `src/media.rs` |
-| Images: size checked from the header and decoder limits (no decompression bombs) | `src/media.rs`, `src/ai/attachments.rs` |
+| Images: size checked from the header and decoder limits (no decompression bombs); at most two large images decoded at once; WebP conversion and file deletion only inside the uploads folder (relative paths, no `..`: old absolute paths are refused) | `src/media.rs`, `src/webp.rs`, `src/ai/attachments.rs` |
 | WordPress import: no DTDs or entity expansion (no XXE, no billion laughs); nesting limited to 64 levels | `src/importer.rs` |
 | Static files: decoded once, then `..`, null bytes and hidden folders refused; opened folder by folder from the content root without following links, so a link planted in uploads or a theme serves nothing outside it; config, database and code files never served | `src/media.rs` |
 
@@ -101,9 +101,10 @@ contains where the system allows.**
 
 | Runtime | Contained by | Not contained |
 |---|---|---|
-| WebAssembly (Rust, JS) | No files, network or environment (WASI stubs only); 64 MB memory; a time limit per call; every host call checks the plugin's declared permissions (`src/plugins/wasm.rs`, `src/plugins/mod.rs`) | A plugin that declares no permissions may use every host call; time spent inside host calls isn't counted |
+| WebAssembly (Rust, JS) | No files, network or environment (WASI stubs only); 64 MB memory; a time limit per call; every host call checks the plugin's declared permissions (`src/plugins/wasm.rs`, `src/plugins/mod.rs`) | A plugin that declares no permissions may use every host call; time spent sending or hashing an uploaded file isn't counted (up to 30 minutes per call) |
 | PHP, Python, Node.js, command | Linux 5.13+: Landlock (reads system folders, its own folder and uploads; writes only its temp and data folders; no config, other plugins or home), seccomp (no UDP, raw or unix sockets, ptrace, namespaces, mounts, io_uring, `truncate` by path, signals to the server, `setsid`/`setpgid`); cleared environment; timeouts that kill the whole process group. Without Landlock and seccomp, plugin programs don't start unless the owner allows it (`src/plugins/sandbox.rs`, test `contains_files_and_sockets`) | Same user as the server, no namespaces. Outgoing TCP limited only on Linux 6.7+ (Landlock ABI 4), and then by port only: the server's port on any host. Hard memory and CPU limits only with delegated cgroups. PHP's `disable_functions` and `open_basedir` are not a security boundary |
 | HTTP services | Bound to 127.0.0.1; SDK services check a per-plugin token | Any local user can connect; a custom service that skips the SDK accepts anyone |
+| Remote (vendor's server, `url`) | Nothing runs here. Turned on only after the owner sees the vendor and what it receives; https only, no redirects; every call signed with a secret made for this site (HMAC, timestamp, nonce); its host token works only for its install and permissions, and ends when it's turned off; page calls wait at most 3 s (`src/plugins/remote.rs`) | Everything the plugin's hooks receive (content, visitor details, form fields) goes to the vendor |
 
 Across runtimes: plugins never reach users, user meta, options or password hashes through SQL
 (`src/wpdb.rs` allows only listed statements on plugin tables, values bound as parameters);

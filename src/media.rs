@@ -79,13 +79,34 @@ pub fn upload(app: &App, filename: &str, data: &[u8], title: Option<&str>, paren
     let sub = if app.opt("uploads_use_yearmonth_folders") == "0" { String::new() } else { now.format("%Y/%m").to_string() };
     let dir = app.cfg.uploads_dir().join(&sub);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    // wp_unique_filename()
-    let mut name = if ext.is_empty() { safe_stem.clone() } else { format!("{safe_stem}.{ext}") };
-    let mut n = 1;
-    while dir.join(&name).exists() {
-        name = if ext.is_empty() { format!("{safe_stem}-{n}") } else { format!("{safe_stem}-{n}.{ext}") };
-        n += 1;
-    }
+    // Settings › Media › Save uploaded images as WebP: the WebP is the attachment (when smaller);
+    // the original is kept beside it only when the owner asks.
+    // The decoded image is kept for the sizes either way (no second decode).
+    let (_permit, decoded) = if crate::webp::enabled(app) && crate::webp::convertible(&ext) {
+        let permit = crate::webp::permit();
+        (Some(permit), crate::webp::to_webp(data, &ext, crate::webp::quality(app)).ok())
+    } else {
+        (None, None)
+    };
+    let mut original_image = None;
+    let (name, data, ext) = if let Some((Some(w), _)) = &decoded {
+        let keep = crate::webp::keep_originals(app);
+        let (name, orig) = crate::webp::free_names(&dir, &safe_stem, keep.then_some(ext.as_str()));
+        if let Some(o) = orig {
+            std::fs::write(dir.join(&o), data).map_err(|e| format!("The uploaded file could not be moved: {e}"))?;
+            original_image = Some(o);
+        }
+        (name, w.as_slice(), "webp".to_string())
+    } else {
+        // wp_unique_filename()
+        let mut name = if ext.is_empty() { safe_stem.clone() } else { format!("{safe_stem}.{ext}") };
+        let mut n = 1;
+        while dir.join(&name).exists() {
+            name = if ext.is_empty() { format!("{safe_stem}-{n}") } else { format!("{safe_stem}-{n}.{ext}") };
+            n += 1;
+        }
+        (name, data, ext)
+    };
     std::fs::write(dir.join(&name), data).map_err(|e| format!("The uploaded file could not be moved: {e}"))?;
     let rel = if sub.is_empty() { name.clone() } else { format!("{sub}/{name}") };
     let mime = mime_guess::from_ext(&ext).first_or_octet_stream().to_string();
@@ -108,7 +129,14 @@ pub fn upload(app: &App, filename: &str, data: &[u8], title: Option<&str>, paren
             meta["width"] = json!(size.width);
             meta["height"] = json!(size.height);
         }
-        meta["sizes"] = make_sizes(app, &dir, &name, data);
+        // Decoded already (WebP on): the sizes come from that image, upright.
+        meta["sizes"] = match &decoded {
+            Some((_, img)) => sizes_from(app, &dir, &name, img),
+            None => make_sizes(app, &dir, &name, data),
+        };
+    }
+    if let Some(o) = original_image {
+        meta["original_image"] = json!(o);
     }
     // wp_generate_attachment_metadata: plugins may change the stored metadata (extra sizes, EXIF…).
     let meta = if app.hooks.has("wp_generate_attachment_metadata") {
@@ -131,7 +159,7 @@ pub fn upload(app: &App, filename: &str, data: &[u8], title: Option<&str>, paren
 /// Remote storage keeps the same relative paths, so switching `rp_media_url_base` just works.
 pub fn attachment_files(app: &App, id: i64) -> serde_json::Value {
     let rel = app.post_meta(id, "_wp_attached_file");
-    if rel.is_empty() || rel.contains("..") {
+    if !safe_rel(&rel) {
         return json!({"files": []});
     }
     let uploads = app.cfg.uploads_dir();
@@ -139,12 +167,19 @@ pub fn attachment_files(app: &App, id: i64) -> serde_json::Value {
     let mut files = vec![rel.clone()];
     if let Some(sizes) = metadata(app, id)["sizes"].as_object() {
         for s in sizes.values() {
-            if let Some(f) = s["file"].as_str().filter(|f| !f.contains('/') && !f.contains("..")) {
+            if let Some(f) = s["file"].as_str().filter(|f| !f.contains('/') && !f.contains('\\') && !f.contains("..")) {
                 let r = format!("{dir_rel}{f}");
                 if !files.contains(&r) {
                     files.push(r);
                 }
             }
+        }
+    }
+    // The original kept beside a WebP (or a scaled-down image), as in WordPress.
+    if let Some(f) = original_file(app, id) {
+        let r = format!("{dir_rel}{f}");
+        if !files.contains(&r) {
+            files.push(r);
         }
     }
     json!({
@@ -190,6 +225,17 @@ pub fn attachment_url(app: &App, p: &Post) -> String {
     hooks::filter_str(app, "wp_get_attachment_url", &url, &[json!(p.id)])
 }
 
+/// `_wp_attached_file` usable as a path inside the uploads folder: relative, no `..`. WordPress
+/// before 2.7 stored absolute paths; joined to the uploads folder those would point anywhere.
+pub fn safe_rel(rel: &str) -> bool {
+    !rel.is_empty() && !rel.contains("..") && !rel.contains('\\') && !rel.contains(':') && !rel.contains('\0') && !rel.starts_with('/')
+}
+
+/// `original_image` from an attachment's metadata: a file name beside the attached file.
+fn original_file(app: &App, id: i64) -> Option<String> {
+    metadata(app, id)["original_image"].as_str().filter(|f| !f.is_empty() && !f.contains('/') && !f.contains('\\') && !f.contains("..")).map(String::from)
+}
+
 pub fn metadata(app: &App, id: i64) -> serde_json::Value {
     match util::maybe_unserialize(&app.post_meta(id, "_wp_attachment_metadata")) {
         v @ serde_json::Value::Object(_) => v,
@@ -201,15 +247,18 @@ pub fn delete_files(app: &App, p: &Post) {
     // Storage plugins remove their copies (same files list as add_attachment).
     hooks::do_action(app, "delete_attachment", &[json!(p.id), attachment_files(app, p.id)]);
     let rel = app.post_meta(p.id, "_wp_attached_file");
-    if !rel.is_empty() && !rel.contains("..") {
+    if safe_rel(&rel) {
         let path = app.cfg.uploads_dir().join(&rel);
         // The generated sizes live next to the original.
         if let (Some(dir), Some(sizes)) = (path.parent(), metadata(app, p.id)["sizes"].as_object()) {
             for s in sizes.values() {
-                if let Some(f) = s["file"].as_str().filter(|f| !f.contains('/') && !f.contains("..")) {
+                if let Some(f) = s["file"].as_str().filter(|f| !f.contains('/') && !f.contains('\\') && !f.contains("..")) {
                     let _ = std::fs::remove_file(dir.join(f));
                 }
             }
+        }
+        if let (Some(dir), Some(f)) = (path.parent(), original_file(app, p.id)) {
+            let _ = std::fs::remove_file(dir.join(f));
         }
         let _ = std::fs::remove_file(path);
     }
@@ -232,8 +281,7 @@ pub fn image_sizes(app: &App) -> Vec<(String, u32, u32, bool)> {
 /// Resize an uploaded image into the registered sizes (only sizes smaller than the original),
 /// saved next to it as `name-WxH.ext`. Returns WordPress's `sizes` metadata.
 pub fn make_sizes(app: &App, dir: &std::path::Path, name: &str, data: &[u8]) -> serde_json::Value {
-    let mut out = serde_json::Map::new();
-    let Some((stem, ext)) = name.rsplit_once('.') else { return json!({}) };
+    let Some((_, ext)) = name.rsplit_once('.') else { return json!({}) };
     let ext = ext.to_ascii_lowercase();
     let format = match ext.as_str() {
         "jpg" | "jpeg" => image::ImageFormat::Jpeg,
@@ -255,6 +303,20 @@ pub fn make_sizes(app: &App, dir: &std::path::Path, name: &str, data: &[u8]) -> 
     limits.max_alloc = Some(160 << 20);
     reader.limits(limits);
     let Ok(img) = reader.decode() else { return json!({}) };
+    sizes_from(app, dir, name, &img)
+}
+
+/// [`make_sizes`] from an image already decoded (`name`: the saved file's name).
+pub fn sizes_from(app: &App, dir: &std::path::Path, name: &str, img: &image::DynamicImage) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    let Some((stem, ext)) = name.rsplit_once('.') else { return json!({}) };
+    let ext = ext.to_ascii_lowercase();
+    let format = match ext.as_str() {
+        "jpg" | "jpeg" => image::ImageFormat::Jpeg,
+        "png" => image::ImageFormat::Png,
+        "webp" => image::ImageFormat::WebP,
+        _ => return json!({}),
+    };
     let (ow, oh) = (img.width(), img.height());
     let mime = mime_guess::from_ext(&ext).first_or_octet_stream().to_string();
     for (size, w, h, crop) in image_sizes(app) {
@@ -278,6 +340,11 @@ pub fn make_sizes(app: &App, dir: &std::path::Path, name: &str, data: &[u8]) -> 
         let mut buf = std::io::Cursor::new(Vec::new());
         let ok = match format {
             image::ImageFormat::Jpeg => resized.to_rgb8().write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 82)).is_ok(),
+            // Lossy, like the JPEGs (the image crate only writes lossless WebP: several times larger).
+            image::ImageFormat::WebP => {
+                *buf.get_mut() = crate::webp::encode(&resized, crate::webp::quality(app));
+                !buf.get_ref().is_empty()
+            }
             _ => resized.write_to(&mut buf, format).is_ok(),
         };
         if ok && std::fs::write(dir.join(&file), buf.get_ref()).is_ok() {
@@ -290,7 +357,7 @@ pub fn make_sizes(app: &App, dir: &std::path::Path, name: &str, data: &[u8]) -> 
 /// Regenerate the sizes of one attachment (after changing Settings › Media, or for old uploads).
 pub fn regenerate(app: &App, id: i64) -> Result<usize, String> {
     let rel = app.post_meta(id, "_wp_attached_file");
-    if rel.is_empty() || rel.contains("..") {
+    if !safe_rel(&rel) {
         return Err("No file.".into());
     }
     let path = app.cfg.uploads_dir().join(&rel);
@@ -300,7 +367,7 @@ pub fn regenerate(app: &App, id: i64) -> Result<usize, String> {
     let mut meta = metadata(app, id);
     if let Some(old) = meta["sizes"].as_object() {
         for s in old.values() {
-            if let Some(f) = s["file"].as_str().filter(|f| !f.contains('/') && !f.contains("..") && *f != name) {
+            if let Some(f) = s["file"].as_str().filter(|f| !f.contains('/') && !f.contains('\\') && !f.contains("..") && *f != name) {
                 let _ = std::fs::remove_file(dir.join(f));
             }
         }

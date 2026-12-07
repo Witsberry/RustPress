@@ -332,6 +332,48 @@ def public_file_put(path, data):
     return r.get("url", "")
 
 
+def public_file_url(path):
+    """The address of a public file, or None when it doesn't exist."""
+    r = host({"op": "public_file_url", "path": path}) or {}
+    return r.get("url") if r.get("exists") else None
+
+
+def public_file_delete(path):
+    return bool((host({"op": "public_file_delete", "path": path}) or {}).get("deleted"))
+
+
+def upload_get(file):
+    """An uploaded file's bytes, for storage plugins (S3, R2) with the "uploads" permission: the
+    relative path add_attachment lists ("2026/12/photo.jpg"), up to 10 MB. Send larger files with
+    http("PUT", url, body_upload=file) instead of reading them."""
+    import base64
+    r = host({"op": "upload_get", "file": file}) or {}
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return base64.b64decode(r.get("data_base64", ""))
+
+
+def upload_info(file):
+    """{size, mime, modified} of an uploaded file, or None (missing, or no "uploads" permission)."""
+    r = host({"op": "upload_info", "file": file}) or {}
+    return None if r.get("error") else r
+
+
+def convert_image(id, quality=None, keep_original=None):
+    """A media library image (JPEG/PNG) saved as WebP ("content:write"): links in posts and post
+    meta follow, the old files are deleted unless keep_original. quality 1-100 (default: the
+    owner's Settings › Media). → {converted, file, url, saved, posts_updated} or {converted: False, reason}."""
+    op = {"op": "image_convert", "id": int(id), "format": "webp"}
+    if quality is not None:
+        op["quality"] = quality
+    if keep_original is not None:
+        op["keep_original"] = bool(keep_original)
+    r = host(op) or {}
+    if r.get("error"):
+        raise RuntimeError(r["error"])
+    return r
+
+
 def file_put(path, data):
     """Keep a private file (rp-content/plugin-files/<slug>/, never served directly): str or bytes.
     Hand it to a visitor from a page or route after your own checks:
@@ -474,6 +516,17 @@ def log(message, level="info"):
 def clear_scheduled_hook(hook, args=None):
     r = host({"op": "cron_clear", "hook": hook, "args": None if args is None else list(args)})
     return (r or {}).get("value", 0)
+
+
+def unschedule_event(timestamp, hook, args=None):
+    """Remove one scheduled run of `hook` (the timestamp next_scheduled gave)."""
+    r = host({"op": "cron_unschedule", "timestamp": int(timestamp), "hook": hook, "args": list(args or [])})
+    return bool(r and r.get("ok"))
+
+
+def get_schedules():
+    """The recurrences schedule_event accepts: {name: {interval, display}}."""
+    return (host({"op": "cron_schedules"}) or {}).get("value", {})
 
 
 def add_meta_box(box_id, title, post_types=("post",), fields=(), context="normal", keys=(), capability="", object="post", taxonomies=()):
@@ -731,9 +784,27 @@ def set_user_role(user_id, role):
     return host({"op": "set_user_role", "user_id": user_id, "role": role})
 
 
-def http(method, url, headers=None, body=None, timeout=15):
-    """Call another website through the site (needs the "network" permission): {status, headers, body, json}."""
-    return host({"op": "http", "method": method, "url": url, "headers": headers or {}, "body": body, "timeout": timeout})
+def http(method, url, headers=None, body=None, timeout=None, body_upload=None, response_binary=False):
+    """Call another website through the site (needs the "network" permission): {status, headers, body, json}.
+    body: str, bytes (sent as is) or a dict/list (sent as JSON). body_upload: a file from the
+    uploads folder ("2026/12/photo.jpg", the "uploads" permission), streamed from disk (up to 120 s).
+    response_binary=True: the answer's body comes back as bytes, intact."""
+    import base64
+    op = {"op": "http", "method": method, "url": url, "headers": headers or {}}
+    if timeout:
+        op["timeout"] = timeout  # else the core's: 15 s, 120 s with body_upload
+    if body_upload:
+        op["body_upload"] = body_upload
+    elif isinstance(body, (bytes, bytearray)):
+        op["body_base64"] = base64.b64encode(bytes(body)).decode()
+    else:
+        op["body"] = body
+    if response_binary:
+        op["response_base64"] = True
+    r = host(op) or {}
+    if response_binary and "body_base64" in r:
+        r["body"] = base64.b64decode(r.pop("body_base64"))
+    return r
 
 
 def delete_user_meta(user_id, key, value=None):

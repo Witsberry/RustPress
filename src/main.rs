@@ -148,6 +148,7 @@ mod update;
 mod users;
 mod util;
 mod visitor;
+mod webp;
 mod widgets;
 mod wpdb;
 mod wpmigrate;
@@ -742,7 +743,13 @@ fn main() {
                     Err(e) => fail(&e),
                 }
             }
-            (Some("activate"), Some(slug)) => match app.plugins.activate(&app, slug) {
+            // The owner typed it: a remote plugin is turned on too, after saying where it runs.
+            (Some("activate"), Some(slug)) => match {
+                if let Some((host, perms)) = plugins::remote::consent(&app, slug) {
+                    println!("{slug} runs on {host}, which receives what its permissions allow ({perms}) and, for each page it works on, the address, form fields, the signed-in user and the visitor's IP and browser.");
+                }
+                app.plugins.activate_consented(&app, slug)
+            } {
                 Ok(()) => println!("Plugin {slug} activated."),
                 Err(e) => fail(&e),
             },

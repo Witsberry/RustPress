@@ -40,7 +40,10 @@ fn site() -> (AppRef, std::path::PathBuf) {
 }
 
 fn have(bin: &str) -> bool {
-    std::process::Command::new(bin).arg("--version").output().is_ok_and(|o| o.status.success())
+    let ok = std::process::Command::new(bin).arg("--version").output().is_ok_and(|o| o.status.success());
+    // CI sets this where PHP must run (Windows), so a missing PHP fails instead of skipping.
+    assert!(ok || !(bin.contains("php") && std::env::var_os("RP_TEST_REQUIRE_PHP").is_some()), "{bin} not found and RP_TEST_REQUIRE_PHP is set");
+    ok
 }
 
 fn write(dir: &Path, files: &[(&str, &str)]) {
@@ -501,6 +504,12 @@ add_filter( 'zz_title', function ( $v ) { return $v . '+c:' . get_option( 'blogn
 add_filter( 'zz_batch', function ( $v ) { return $v . '!'; } );
 add_filter( 'zz_kses', function ( $v ) { return wp_kses_post( $v ); } );
 add_filter( 'zz_meta', function () { return get_post_meta( 1, 'zz_a', true ) . ',' . get_post_meta( 1, 'zz_b', true ); } );
+// WordPress's boot constants and folders, from the core (#26: WP_CONTENT_DIR was undefined).
+add_filter( 'zz_wp_paths', function () {
+	$made = wp_mkdir_p( get_temp_dir() . 'zz/logs' ) ? 'made' : 'refused';
+	$outside = wp_mkdir_p( WP_CONTENT_DIR . '/logs/zz' ) ? 'made' : 'refused';
+	return implode( '|', array( WP_CONTENT_DIR, WP_PLUGIN_DIR, WP_CONTENT_URL, plugins_url( 'a.js' ), DAY_IN_SECONDS, $made, $outside ) );
+} );
 add_filter( 'zz_peek', function () { return false === @file_get_contents( __DIR__ . '/../../../zz-secret.txt' ) ? 'blocked' : 'read'; } );
 add_action( 'manage_post_posts_custom_column', function ( $col, $id ) { if ( 'zz_price' === $col ) { echo '<b>$' . (int) $id . '</b>'; } }, 10, 2 );
 register_taxonomy( 'zz_php_type', array( 'post' ), array( 'public' => false, 'publicly_queryable' => false, 'show_ui' => false, 'show_in_rest' => false, 'rewrite' => false, 'query_var' => false ) );
@@ -564,6 +573,13 @@ add_filter( 'zz_pluggable', function () use ( $zz_early ) { return wp_generate_p
             json!("zz-own,5,zz-user,out,own-logout"),
             "its own pluggables win (guarded or not); the others are the SDK's, also while it loads"
         );
+        {
+            let got = crate::hooks::apply_filters(&app, "zz_wp_paths", json!(""), &[]);
+            let content = app.cfg.content_path().display().to_string();
+            let url = app.site_url(app.cfg.content_url_path());
+            let want = format!("{content}|{content}/plugins|{url}|{url}/plugins/zz-php/a.js|86400|made|refused");
+            assert_eq!(got, json!(want), "WordPress's folder constants; wp_mkdir_p only inside the sandbox");
+        }
         app.plugins.deactivate(&app, "zz-php");
         // WordPress-style capability filters: map_meta_cap to a shop's own cap, user_has_cap grants it.
         write(
@@ -715,6 +731,7 @@ wp.run();"#,
     transactions(&app);
     adopted_tables(&app);
     packages(&app);
+    node_sdk_serves_remote_plugins(&app, &root);
     app.plugins.stop_all();
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -1070,4 +1087,114 @@ fn workspace_copies(app: &App) {
     app.plugins.deactivate(app, "zz-pack");
     ws::delete_project(app, "zz-ws").unwrap();
     assert!(!copy.exists());
+}
+
+/// Calls into the core count against a sandboxed plugin's time limit (only file transfers don't):
+/// a loop of nested hooks that would run 30 s is stopped near the 10 s limit.
+#[test]
+fn nested_hooks_dont_escape_the_time_limit() {
+    let app = crate::testsite::site("time-escape");
+    write(
+        &app.cfg.plugins_dir().join("zzburn"),
+        &[
+            ("plugin.json", r#"{"name": "ZZ Burn", "runtime": "js", "entry": "plugin.js", "permissions": []}"#),
+            (
+                "plugin.js",
+                r#"const wp = require('rustpress')();
+wp.addAction('zzburn_spin', () => { const t = Date.now(); while (Date.now() - t < 500) {} });
+wp.addFilter('zzburn_go', () => {
+  let n = 0;
+  for (let i = 0; i < 60; i++) { __rp_host(JSON.stringify({ op: 'do_action', hook: 'zzburn_spin', args: [], include_self: true })); n++; }
+  return 'done ' + n;
+});
+wp.run();"#,
+            ),
+        ],
+    );
+    app.plugins.activate(&app, "zzburn").unwrap();
+    let t = std::time::Instant::now();
+    let out = crate::hooks::apply_filters(&app, "zzburn_go", json!("x"), &[]);
+    let took = t.elapsed();
+    assert_ne!(out, json!("done 60"), "ran {took:?}");
+    assert!(took < std::time::Duration::from_secs(20), "one call with a 10 s limit ran {took:?}: {out}");
+}
+
+/// A remote plugin served by the Node SDK on the vendor's side: install with a licence check,
+/// signed calls, a call back into the site, refusal of unsigned calls, uninstall.
+/// Run from every_runtime_answers_the_contract: one runtime site per test process (the local
+/// host API serves one site).
+fn node_sdk_serves_remote_plugins(app: &App, root: &Path) {
+    if !have("node") {
+        return;
+    }
+    let vendor = root.join("vendor-acme");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled/sdk/js/wp-plugin.js");
+    write(
+        &vendor,
+        &[(
+            "server.js",
+            &format!(
+                r#"const rp = require({sdk})();
+rp.addFilter('zz_remote_title', async (t) => t + ' / ' + (await rp.getOption('blogname')) + ' / ' + rp.install().site.home);
+rp.serveRemote({{ dev: true, port: {port}, host: '127.0.0.1', file: __dirname + '/installs.json', onInstall: (i) => {{ if (!i.site.home) throw new Error('No licence for this site.'); }} }});"#,
+                sdk = json!(sdk.display().to_string()),
+            ),
+        )],
+    );
+    // Its own process group, ended as a whole however the test ends (node may be a version
+    // manager's wrapper around the real one, which would otherwise outlive the test).
+    let mut cmd = std::process::Command::new("node");
+    cmd.arg(vendor.join("server.js")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    struct Ends(std::process::Child);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            let _ = std::process::Command::new("kill").args(["-s", "KILL", "--"]).arg(format!("-{}", self.0.id())).status(); // `--`: procps reads `-PGID` as an option otherwise
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _vendor = Ends(cmd.spawn().unwrap());
+    let started = std::time::Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() && started.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let slug = "zz-remote-node";
+    crate::plugins::remote::TEST_LOCAL_API.lock().insert(slug.to_string());
+    write(&app.cfg.plugins_dir().join(slug), &[("plugin.json", &json!({"name": "Acme", "runtime": "http", "url": format!("http://127.0.0.1:{port}/"), "permissions": ["network"]}).to_string())]);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // A forged install (a secret of its own, claiming this site) isn't accepted.
+        let forged = r#"{"kind":"install","args":[{"id":"forged1","secret":"mine"}],"context":{"site":{"home":"http://localhost/"},"api":{"base":"http://127.0.0.1:9/rp-json/"}}}"#;
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let r = ureq::post(&format!("http://127.0.0.1:{port}/"))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("X-RP-Install", "forged1")
+            .header("X-RP-Timestamp", ts.to_string())
+            .header("X-RP-Nonce", "n1")
+            .header("X-RP-Signature", crate::plugins::remote::signature("mine", ts, "n1", forged))
+            .send(forged)
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 401, "the site didn't confirm it");
+        app.plugins.activate_consented(app, slug).unwrap();
+        let installs: Value = serde_json::from_slice(&std::fs::read(vendor.join("installs.json")).unwrap()).unwrap();
+        assert_eq!(installs.as_object().unwrap().len(), 1, "the vendor kept the install");
+        assert_eq!(crate::hooks::apply_filters(app, "zz_remote_title", json!("T"), &[]), json!("T / Runtime Test / http://localhost/"));
+        // The same call again at once (a title shown twice on a page) isn't taken for a replay.
+        assert_eq!(crate::hooks::apply_filters(app, "zz_remote_title", json!("T"), &[]), json!("T / Runtime Test / http://localhost/"));
+        // Anyone else posing as the site is refused.
+        let forged = ureq::post(&format!("http://127.0.0.1:{port}/")).config().http_status_as_error(false).build().send(r#"{"kind":"filter","hook":"zz_remote_title","args":["x"]}"#).unwrap();
+        assert_eq!(forged.status().as_u16(), 401);
+        app.plugins.deactivate(app, slug);
+        let installs: Value = serde_json::from_slice(&std::fs::read(vendor.join("installs.json")).unwrap()).unwrap();
+        assert_eq!(installs, json!({}), "uninstalled");
+    }));
+    drop(_vendor);
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
 }

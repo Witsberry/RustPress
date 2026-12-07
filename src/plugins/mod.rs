@@ -95,6 +95,7 @@ pub mod health;
 pub mod installer;
 pub mod permissions;
 pub mod process;
+pub mod remote;
 #[cfg(test)]
 mod runtime_tests;
 pub mod sandbox;
@@ -590,6 +591,10 @@ impl PluginManager {
     /// Only active plugins: a deactivated plugin's token stops working in every process.
     pub fn slug_for_token(&self, app: &App, token: &str) -> Option<String> {
         let (slug, _) = token.rsplit_once(':')?;
+        // Loaded here: its token is already made (no HMAC, no reading remote installs per call).
+        if let Some(l) = self.active.read().get(slug) {
+            return crate::util::ct_eq(l.token.as_bytes(), token.as_bytes()).then(|| slug.to_string());
+        }
         if !crate::util::ct_eq(host_token(app, slug).as_bytes(), token.as_bytes()) {
             return None;
         }
@@ -640,9 +645,39 @@ impl PluginManager {
         if let Some(stamp) = &stamp {
             keep_pluggables(app, &info, stamp);
         }
+        // A remote plugin without an install (being turned on) gets one from its vendor first;
+        // one whose vendor address changed since (an update) waits for the owner to approve the
+        // new one.
+        let is_remote = remote::is_remote(&info.manifest);
+        if is_remote && remote::install_of(app, &info.slug).is_some() && remote::installed_url(app, &info.slug) != info.manifest.url {
+            remote::uninstall(app, &info.slug);
+            return Err(format!("Its vendor's address changed. {}", remote::needs_consent(&info.manifest)));
+        }
+        // An install made here is taken back if the plugin then fails to load.
+        let mut undo = None;
+        if is_remote && remote::install_of(app, &info.slug).is_none() {
+            if !CONSENTED.with(|c| c.get()) {
+                return Err(remote::needs_consent(&info.manifest));
+            }
+            remote::install(app, &info)?;
+            undo = Some(info.clone());
+        }
+        let result = self.load_started(app, info, stamp, is_remote);
+        if let (Err(_), Some(info)) = (&result, undo) {
+            remote::uninstall(app, &info.slug);
+        }
+        result
+    }
+
+    fn load_started(&self, app: &App, info: PluginInfo, stamp: Option<String>, is_remote: bool) -> Result<(), String> {
         let runtime = self.start(&info)?;
         let slug = info.slug.clone();
-        if let Some(stamp) = &stamp {
+        // A remote plugin's registrations are kept from its last answer: a restart while its
+        // vendor is down still knows its blocks, routes and pages.
+        // Elsewhere it is asked each time it loads (its vendor may have changed what it offers).
+        let cgi = stamp.is_some();
+        let stamp = stamp.or_else(|| is_remote.then(|| format!("remote|{}", remote::install_of(app, &slug).map(|(id, _)| id).unwrap_or_default())));
+        if let Some(stamp) = stamp.as_ref().filter(|_| cgi) {
             if let Some(d) = read_describe_cache(app, &slug, stamp) {
                 let loaded = Arc::new(Loaded { token: host_token(app, &slug), info, runtime });
                 self.active.write().insert(slug.clone(), loaded);
@@ -657,6 +692,13 @@ impl PluginManager {
         let reply = match self.call(app, &slug, "describe", "", &[]) {
             Ok(r) => r,
             Err(e) => {
+                if let Some(d) = stamp.as_ref().filter(|_| is_remote).and_then(|st| read_describe_cache(app, &slug, st)) {
+                    app.log(&format!("plugin {slug}: its service didn't answer ({e}); using what it registered last time"));
+                    register(app, &slug, d);
+                    health::remember_guards(app, &slug);
+                    self.errors.write().remove(&slug);
+                    return Ok(());
+                }
                 self.unload(app, &slug);
                 return Err(format!("describe failed: {e}"));
             }
@@ -831,6 +873,16 @@ impl PluginManager {
         self.activate_with(app, slug, true)
     }
 
+    /// Turn on a plugin the owner has just approved, a remote one included (it shares site and
+    /// visitor data with its vendor: only the consent screen, the command line, or putting back
+    /// one that was on call this).
+    pub fn activate_consented(&self, app: &App, slug: &str) -> Result<(), String> {
+        CONSENTED.with(|c| c.set(true));
+        let r = self.activate(app, slug);
+        CONSENTED.with(|c| c.set(false));
+        r
+    }
+
     /// `activate`; with `dependents` false the caller reloads them itself (a package, or to
     /// report their errors).
     pub fn activate_with(&self, app: &App, slug: &str, dependents: bool) -> Result<(), String> {
@@ -840,6 +892,9 @@ impl PluginManager {
             return Ok(());
         }
         let info = self.find(app, slug).ok_or("Plugin file does not exist.")?;
+        if remote::is_remote(&info.manifest) && !CONSENTED.with(|c| c.get()) {
+            return Err(remote::needs_consent(&info.manifest));
+        }
         // `stripe` beside `stripe-secret`: names like stripe_secret_key would fit both. An add-on
         // that requires the plugin it extends (installed with it in one package) is fine.
         let all = self.discover(app);
@@ -951,6 +1006,7 @@ impl PluginManager {
             return;
         }
         self.unload(app, slug);
+        remote::uninstall(app, slug);
         let mut list = active_slugs(app);
         list.retain(|s| s != slug);
         app.update_option_json("active_plugins", &json!(list));
@@ -980,6 +1036,7 @@ impl PluginManager {
             let _ = self.call(app, slug, "deactivate", "", &[]);
         }
         self.unload(app, slug);
+        remote::uninstall(app, slug);
         let mut list = active_slugs(app);
         list.retain(|s| s != slug);
         app.update_option_json("active_plugins", &json!(list));
@@ -1014,8 +1071,9 @@ impl PluginManager {
         } else {
             std::fs::remove_dir_all(&info.dir).map_err(|e| e.to_string())?;
         }
-        // Removed: its publisher key is no longer pinned, its notices go.
+        // Removed: its publisher key is no longer pinned, its notices go, a leftover install ends.
         signing::unpin(app, slug);
+        remote::uninstall(app, slug);
         health::clear(app, slug);
         // Its content type and taxonomy names are free again.
         if let Some(mut owners) = app.option(TYPE_OWNERS).and_then(|v| serde_json::from_str::<serde_json::Map<String, Value>>(&v).ok()) {
@@ -1127,7 +1185,15 @@ impl PluginManager {
             // A warm JavaScript copy that already has this exact context gets only a marker.
             Runtime::Wasm(w) => w.call_with_context(app, slug, &base, &ctx_json)?,
             Runtime::Stdio(p) => p.call(app, &body, &loaded.token, &app.plugin_api_base())?,
-            Runtime::Http(h) => h.call(&body, &loaded.token)?,
+            Runtime::Http(h) => {
+                let signed = if remote::is_remote(&loaded.info.manifest) { remote::signed_headers(app, slug, &body) } else { Vec::new() };
+                {
+                    // The short limit and outage skip are for pages being rendered: a queued job,
+                    // cron run or REST save waits like any other call.
+                    let render = crate::frontend::rendering() && !ctx().is_admin && matches!(kind, "filter" | "filter_batch" | "action" | "shortcode" | "block");
+                    h.call(&body, &loaded.token, render, &signed)?
+                }
+            }
             Runtime::None => {
                 if kind == "describe" {
                     "{\"result\":{}}".to_string()
@@ -1226,10 +1292,15 @@ pub fn active_slugs(app: &App) -> Vec<String> {
 /// The context every plugin request carries: who is asking, and how to call back.
 /// A plugin's host-API token (see slug_for_token).
 pub fn host_token(app: &App, slug: &str) -> String {
-    format!("{slug}:{}", &crate::util::hmac_hex(&app.cfg.secret_key, &format!("plugin-host|{slug}"))[..40])
+    // A remote plugin's token is tied to its install: after deactivation (or a new install) the
+    // vendor's old token stops working.
+    let install = remote::install_of(app, slug).map(|(id, _)| format!("|{id}")).unwrap_or_default();
+    format!("{slug}:{}", &crate::util::hmac_hex(&app.cfg.secret_key, &format!("plugin-host|{slug}{install}"))[..40])
 }
 
 thread_local! {
+    /// The owner approved the plugin being turned on (activate_consented).
+    static CONSENTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The plugin whose host call is running a hook right now (None when the core fires it).
     static FIRED_BY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
@@ -1270,7 +1341,7 @@ fn context(app: &App, l: &Loaded) -> Value {
         "site": {"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "url": app.site_url("/"), "language": crate::i18n::lang_attr(&locale), "rtl": crate::i18n::is_rtl(&locale), "locale": locale, "db_prefix": app.db.prefix},
         "user": {"id": uid, "roles": if uid > 0 { json!(app.user_roles(uid)) } else { json!([]) }},
         "is_admin": ctx().is_admin,
-        "api": {"base": app.plugin_api_base(), "token": l.token},
+        "api": {"base": if remote::is_remote(&l.info.manifest) { remote::api_base(app, &l.info.slug) } else { app.plugin_api_base() }, "token": l.token},
         "version": crate::app::VERSION,
         // The visitor's request: method, path, get, the plugin's own cookies, ip, user agent,
         // referer; post = the editor form while a post is saved.
@@ -1968,7 +2039,15 @@ fn post_meta_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) 
 
 /// One request of a plugin's `http` call: its headers (each set once, so its own User-Agent or
 /// Content-Type replaces the default) and body. Error statuses come back as answers.
-fn plugin_request(agent: &ureq::Agent, method: &str, url: &str, slug: &str, op: &Value, drop_body: bool) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+/// What a plugin's `http` call sends: bytes (`body`, or `body_base64` for binary data) or a file
+/// from the uploads folder (`body_upload`), streamed from disk with its length.
+enum SendBody {
+    None,
+    Bytes(Vec<u8>),
+    Upload(std::path::PathBuf),
+}
+
+fn plugin_request(agent: &ureq::Agent, method: &str, url: &str, slug: &str, op: &Value, body: &SendBody, drop_body: bool) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     let mut headers = ureq::http::HeaderMap::new();
     let mut set = |k: &str, v: &str| -> Result<(), ureq::Error> {
         headers.insert(ureq::http::HeaderName::try_from(k).map_err(ureq::http::Error::from)?, ureq::http::HeaderValue::try_from(v).map_err(ureq::http::Error::from)?);
@@ -1981,17 +2060,23 @@ fn plugin_request(agent: &ureq::Agent, method: &str, url: &str, slug: &str, op: 
             bad = bad.or(set(k, &v).err());
         }
     }
-    let body = match &op["body"] {
-        _ if drop_body => None,
-        // A HEAD request can't carry a body.
-        _ if method == "HEAD" => None,
-        Value::Null => None,
-        Value::String(s) => Some(s.clone().into_bytes()),
-        other => {
-            bad = bad.or(set("Content-Type", "application/json").err());
-            Some(other.to_string().into_bytes())
-        }
+    // A HEAD request can't carry a body.
+    let body = if drop_body || method == "HEAD" { &SendBody::None } else { body };
+    let file = match body {
+        SendBody::Upload(path) => match std::fs::File::open(path).and_then(|f| Ok((f.metadata()?.len(), f))) {
+            Ok((len, f)) => {
+                // The length goes first, so the far end (S3, R2) gets a sized upload, not chunks.
+                bad = bad.or(set("Content-Length", &len.to_string()).err());
+                Some(f)
+            }
+            Err(e) => return Err(ureq::Error::Io(e)),
+        },
+        _ => None,
     };
+    // A JSON body (an object, array or number rather than text) is sent as JSON.
+    if matches!(body, SendBody::Bytes(_)) && op.get("body_base64").is_none() && !op["body"].is_null() && !op["body"].is_string() {
+        bad = bad.or(set("Content-Type", "application/json").err());
+    }
     match bad {
         Some(e) => Err(e),
         None => {
@@ -1999,17 +2084,67 @@ fn plugin_request(agent: &ureq::Agent, method: &str, url: &str, slug: &str, op: 
             if let Some(h) = req.headers_mut() {
                 *h = headers;
             }
-            match body {
-                Some(b) => req.body(b).map_err(ureq::Error::from).and_then(|r| agent.run(agent.configure_request(r).http_status_as_error(false).build())),
-                None => req.body(()).map_err(ureq::Error::from).and_then(|r| agent.run(agent.configure_request(r).http_status_as_error(false).build())),
+            let run = |r: ureq::http::Request<_>| agent.run(agent.configure_request(r).http_status_as_error(false).build());
+            match (body, file) {
+                (_, Some(f)) => req.body(ureq::SendBody::from_owned_reader(f)).map_err(ureq::Error::from).and_then(run),
+                (SendBody::Bytes(b), _) => req.body(b.as_slice()).map_err(ureq::Error::from).and_then(|r| agent.run(agent.configure_request(r).http_status_as_error(false).build())),
+                _ => req.body(()).map_err(ureq::Error::from).and_then(|r| agent.run(agent.configure_request(r).http_status_as_error(false).build())),
             }
         }
     }
 }
 
+/// A file in the uploads folder, for storage plugins (S3, R2, a CDN) with the "uploads"
+/// permission: a relative path as add_attachment lists it (2026/12/photo.jpg), read only, never
+/// outside the folder (no `..`, no hidden files, no link that leads out of it).
+pub(crate) fn upload_file(app: &App, slug: &str, perms: &Option<Vec<String>>, rel: &str) -> Result<std::path::PathBuf, String> {
+    if !permissions::has(perms, "uploads") {
+        return Err(permissions::denied(slug, "uploads", "read uploaded files"));
+    }
+    let rel = rel.trim().trim_start_matches('/');
+    if rel.is_empty() || rel.len() > 500 || rel.contains(['\\', ':', '\0']) || rel.split('/').any(|s| s.is_empty() || s.starts_with('.')) {
+        return Err("Give a file's path inside the uploads folder, as add_attachment lists it (2026/12/photo.jpg).".into());
+    }
+    let missing = || format!("No uploaded file {rel}.");
+    let base = crate::config::real_path(app.cfg.uploads_dir()).map_err(|_| missing())?;
+    let path = crate::config::real_path(base.join(rel)).map_err(|_| missing())?;
+    if !path.starts_with(&base) || !path.is_file() {
+        return Err(missing());
+    }
+    Ok(path)
+}
+
+/// `upload_get` (the file, base64, up to 10 MB) and `upload_info` (size, type, time) for storage
+/// plugins. Larger files go out with `http`'s `body_upload`, which streams them from disk.
+fn upload_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Value {
+    use base64::Engine as _;
+    let rel = op["file"].as_str().or(op["path"].as_str()).unwrap_or("");
+    let path = match upload_file(app, slug, perms, rel) {
+        Ok(p) => p,
+        Err(e) => return json!({"error": e}),
+    };
+    let meta = std::fs::metadata(&path).ok();
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let mime = mime_guess::from_path(&path).first_or_octet_stream().to_string();
+    if op["op"] == "upload_info" {
+        let modified = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+        return json!({"size": size, "mime": mime, "modified": modified});
+    }
+    if size > 10 << 20 {
+        return json!({"error": format!("{rel} is larger than 10 MB; send it with http's body_upload instead of reading it.")});
+    }
+    match std::fs::read(&path) {
+        Ok(bytes) => json!({"data_base64": base64::engine::general_purpose::STANDARD.encode(&bytes), "size": bytes.len(), "mime": mime}),
+        Err(e) => json!({"error": format!("Reading {rel} failed: {e}")}),
+    }
+}
+
 /// An HTTP request to another site for a plugin (payments, shipping, external APIs). Needs the
 /// "network" permission (and, when the plugin lists hosts, one of them); only public addresses
-/// (no local or private networks, also after redirects); 15 s and 5 MB at most.
+/// (no local or private networks, also after redirects); 15 s and 5 MB at most (an uploaded
+/// file: 120 s, or up to 30 minutes when asked; a binary answer: 25 MB). Binary data goes out as `body_base64` or `body_upload` (a file from the
+/// uploads folder, with the "uploads" permission) and comes back as `body_base64` with
+/// `response_base64: true`.
 fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Value {
     let url = op["url"].as_str().unwrap_or("").trim();
     // The host checked is the one the request goes to: parsed as the HTTP client parses it
@@ -2034,7 +2169,29 @@ fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Va
     if !["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].contains(&method.as_str()) {
         return json!({"error": format!("Unknown method {method}.")});
     }
-    let timeout = op["timeout"].as_u64().unwrap_or(15).clamp(1, 15);
+    use base64::Engine as _;
+    let body = if let Some(rel) = op["body_upload"].as_str() {
+        match upload_file(app, slug, perms, rel) {
+            Ok(p) => SendBody::Upload(p),
+            Err(e) => return json!({"error": e}),
+        }
+    } else if let Some(b) = op["body_base64"].as_str() {
+        match base64::engine::general_purpose::STANDARD.decode(b.trim()) {
+            Ok(bytes) if bytes.len() <= 25 << 20 => SendBody::Bytes(bytes),
+            Ok(_) => return json!({"error": "body_base64 can be at most 25 MB; send a larger uploaded file with body_upload."}),
+            Err(_) => return json!({"error": "body_base64 isn't valid base64."}),
+        }
+    } else {
+        match &op["body"] {
+            Value::Null => SendBody::None,
+            Value::String(s) => SendBody::Bytes(s.clone().into_bytes()),
+            other => SendBody::Bytes(other.to_string().into_bytes()),
+        }
+    };
+    // Sending a file takes as long as the file needs: 120 s unless the plugin asks for more (up
+    // to 30 minutes; big files belong in a queued job, not in a visitor's request).
+    let uploading = matches!(body, SendBody::Upload(_));
+    let timeout = if uploading { op["timeout"].as_u64().unwrap_or(120).clamp(1, 1800) } else { op["timeout"].as_u64().unwrap_or(15).clamp(1, 15) };
     // With a network list, redirects are followed here so each hop is checked against it.
     let agent = if allowed.is_empty() { crate::util::public_http(timeout) } else { crate::util::public_http_with(timeout, 0) };
     let mut url = url.to_string();
@@ -2042,7 +2199,7 @@ fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Va
     let mut hops = 0;
     let mut drop_body = false;
     let resp = loop {
-        let resp = plugin_request(&agent, &method, &url, slug, op, drop_body);
+        let resp = plugin_request(&agent, &method, &url, slug, op, &body, drop_body);
         let resp = match resp {
             Ok(r) => r,
             Err(e) => {
@@ -2073,9 +2230,20 @@ fn http_op(app: &App, slug: &str, perms: &Option<Vec<String>>, op: &Value) -> Va
     let headers: serde_json::Map<String, Value> = resp.headers().keys().filter_map(|n| crate::util::header(&resp, n.as_str()).map(|v| (n.as_str().to_string(), json!(v)))).collect();
     let mut data = Vec::new();
     use std::io::Read as _;
-    if resp.into_body().into_reader().take(5 << 20).read_to_end(&mut data).is_err() {
+    // Text answers up to 5 MB; binary ones (response_base64: a downloaded file) up to 25 MB.
+    let cap = if op["response_base64"] == true { 25 << 20 } else { 5 << 20 };
+    if resp.into_body().into_reader().take(cap + 1).read_to_end(&mut data).is_err() {
         return json!({"error": format!("Reading the answer from {host} failed.")});
     }
+    // Binary answers (a downloaded image) come back intact as base64 when asked for, or not at
+    // all: a file cut short would be saved broken.
+    if op["response_base64"] == true {
+        if data.len() as u64 > cap {
+            return json!({"error": format!("The answer from {host} is over 25 MB.")});
+        }
+        return json!({"status": status, "headers": headers, "body_base64": base64::engine::general_purpose::STANDARD.encode(&data), "size": data.len()});
+    }
+    data.truncate(cap as usize);
     let text = String::from_utf8_lossy(&data).to_string();
     let json_body = serde_json::from_str::<Value>(&text).ok();
     json!({"status": status, "headers": headers, "body": text, "json": json_body})
@@ -2371,7 +2539,34 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         // Webhook signatures (payment providers): {"op": "hmac", "alg": "sha256"|"sha512", "key",
         // "key_encoding": "utf8"|"hex"|"base64", "data", "output": "hex"|"base64"}; {"op": "hash",
         // "alg", "data", "output"}; {"op": "equal", "a", "b"}: compared in constant time.
+        // `data_base64` for binary data; `"upload": "2026/12/photo.jpg"` hashes a file from the
+        // uploads folder (the "uploads" permission), read in pieces (an S3 payload hash).
+        "hash" if op["upload"].is_string() => match upload_file(app, slug, &perms, op["upload"].as_str().unwrap_or("")) {
+            Ok(path) => hash_file(&path, op),
+            Err(e) => json!({"error": e}),
+        },
         "hmac" | "hash" | "equal" => crypto_op(op),
+        "upload_get" | "upload_info" => upload_op(app, slug, &perms, op),
+        // An image in the media library saved as WebP: `{"op": "image_convert", "id", "format":
+        // "webp", "quality": 1-100, "keep_original": bool}` (the owner's Settings › Media choices
+        // when left out). Links in posts and post meta follow; the old files are deleted.
+        "image_convert" => {
+            if !permissions::has(&perms, "content:write") {
+                return json!({"error": permissions::denied(slug, "content:write", "convert images")});
+            }
+            if op["format"].as_str().is_some_and(|f| f != "webp") {
+                return json!({"error": "Images are converted to WebP only."});
+            }
+            let id = op["id"].as_i64().unwrap_or(0);
+            // Acting for a signed-in user: only an image that user may edit.
+            if crate::app::current_user_id() > 0 && !app.current_user_can_for("edit_post", id) {
+                return json!({"error": "Sorry, you are not allowed to edit this image."});
+            }
+            match crate::webp::convert(app, id, op["quality"].as_f64().map(|q| q as f32), op["keep_original"].as_bool()) {
+                Ok(v) => v,
+                Err(e) => json!({"error": e}),
+            }
+        }
         // The core's HTML sanitizer, the one post content goes through: `{"op": "kses", "html",
         // "mode": "post" | "form" | "title"}`. Builders clean what editors without
         // unfiltered_html type into text and HTML widgets.
@@ -2777,6 +2972,41 @@ const BUNDLED_PLUGINS: &[(&str, &str)] = bundle!(
 /// SDKs plugin authors include (the PHP one is prepended to PHP plugins automatically).
 const BUNDLED_SDK: &[(&str, &str)] = bundle!(
     "sdk/php/wp-plugin.php",
+    // Loaded by wp-plugin.php in this order (sdk_files_are_all_bundled checks both lists).
+    "sdk/php/rp/constants.php",
+    "sdk/php/rp/request.php",
+    "sdk/php/rp/host.php",
+    "sdk/php/rp/hooks.php",
+    "sdk/php/rp/conditionals.php",
+    "sdk/php/rp/plugin.php",
+    "sdk/php/rp/registrations.php",
+    "sdk/php/rp/meta.php",
+    "sdk/php/rp/options.php",
+    "sdk/php/rp/db.php",
+    "sdk/php/rp/posts.php",
+    "sdk/php/rp/template-tags.php",
+    "sdk/php/rp/media.php",
+    "sdk/php/rp/terms.php",
+    "sdk/php/rp/users.php",
+    "sdk/php/rp/comments.php",
+    "sdk/php/rp/auth.php",
+    "sdk/php/rp/urls.php",
+    "sdk/php/rp/paths.php",
+    "sdk/php/rp/formatting.php",
+    "sdk/php/rp/i18n.php",
+    "sdk/php/rp/http.php",
+    "sdk/php/rp/assets.php",
+    "sdk/php/rp/admin.php",
+    "sdk/php/rp/settings.php",
+    "sdk/php/rp/widgets.php",
+    "sdk/php/rp/rewrite.php",
+    "sdk/php/rp/jobs.php",
+    "sdk/php/rp/messages.php",
+    "sdk/php/rp/files.php",
+    "sdk/php/rp/rest.php",
+    "sdk/php/rp/responses.php",
+    "sdk/php/rp/pluggable.php",
+    "sdk/php/rp/dispatch.php",
     "sdk/php/wp-admin/includes/upgrade.php",
     "sdk/php/wp-admin/includes/plugin.php",
     "sdk/php/wp-admin/includes/file.php",
@@ -2792,6 +3022,16 @@ const BUNDLED_SDK: &[(&str, &str)] = bundle!(
     "sdk/PROTOCOL.md",
     "sdk/DESIGN.md",
 );
+
+/// The PHP SDK as one text, in the order PHP loads it (for agents reading the source).
+pub fn php_sdk_source() -> String {
+    BUNDLED_SDK
+        .iter()
+        .filter(|(p, _)| *p == "sdk/php/wp-plugin.php" || p.starts_with("sdk/php/rp/"))
+        .map(|(p, t)| format!("// ==== {}\n{t}", p.trim_start_matches("sdk/php/")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 /// Whether `slug` is one of the example plugins shipped with the core.
 pub fn is_bundled_plugin(slug: &str) -> bool {
@@ -2813,6 +3053,33 @@ pub fn write_bundled_plugins(app: &App) {
 /// The SDK is refreshed on every start so it always matches the running core.
 /// What a plugin's registrations depend on: its files (names, sizes, times), the SDK and this
 /// version of RustPress.
+/// The hash of a file, read in pieces (an uploaded file can be large): `alg` and `output` as for
+/// the `hash` operation.
+fn hash_file(path: &std::path::Path, op: &Value) -> Value {
+    use std::io::Read as _;
+    fn run<D: sha2::Digest>(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+        let mut f = std::fs::File::open(path)?;
+        let mut d = D::new();
+        let mut buf = vec![0u8; 64 << 10];
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                return Ok(d.finalize().to_vec());
+            }
+            d.update(&buf[..n]);
+        }
+    }
+    let out = match op["alg"].as_str().unwrap_or("sha256") {
+        "sha256" => run::<sha2::Sha256>(path),
+        "sha512" => run::<sha2::Sha512>(path),
+        _ => return json!({"error": "alg: sha256 or sha512"}),
+    };
+    match out {
+        Ok(v) => crypto_output(&v, op),
+        Err(e) => json!({"error": format!("Reading the file failed: {e}")}),
+    }
+}
+
 /// HMAC, hashes and a constant-time compare for plugins (the sandbox has no crypto module).
 fn crypto_op(op: &Value) -> Value {
     use base64::Engine as _;
@@ -2824,15 +3091,22 @@ fn crypto_op(op: &Value) -> Value {
         let same = a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0;
         return json!({"value": same});
     }
-    let data = text("data");
+    let bytes = match op["data_base64"].as_str() {
+        Some(b) => match base64::engine::general_purpose::STANDARD.decode(b.trim()) {
+            Ok(v) => v,
+            Err(_) => return json!({"error": "data_base64 isn't valid base64."}),
+        },
+        None => text("data").as_bytes().to_vec(),
+    };
+    let data = bytes.as_slice();
     if data.len() > 4 << 20 {
-        return json!({"error": "At most 4 MB of data."});
+        return json!({"error": "At most 4 MB of data; hash an uploaded file with \"upload\"."});
     }
     let alg = op["alg"].as_str().unwrap_or("sha256");
     let out: Vec<u8> = if text("op") == "hash" {
         match alg {
-            "sha256" => sha2::Sha256::digest(data.as_bytes()).to_vec(),
-            "sha512" => sha2::Sha512::digest(data.as_bytes()).to_vec(),
+            "sha256" => sha2::Sha256::digest(data).to_vec(),
+            "sha512" => sha2::Sha512::digest(data).to_vec(),
             _ => return json!({"error": "alg: sha256 or sha512"}),
         }
     } else {
@@ -2853,20 +3127,239 @@ fn crypto_op(op: &Value) -> Value {
         match alg {
             "sha256" => {
                 let mut m = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(&key).unwrap();
-                hmac::Mac::update(&mut m, data.as_bytes());
+                hmac::Mac::update(&mut m, data);
                 hmac::Mac::finalize(m).into_bytes().to_vec()
             }
             "sha512" => {
                 let mut m = <hmac::Hmac<sha2::Sha512> as hmac::KeyInit>::new_from_slice(&key).unwrap();
-                hmac::Mac::update(&mut m, data.as_bytes());
+                hmac::Mac::update(&mut m, data);
                 hmac::Mac::finalize(m).into_bytes().to_vec()
             }
             _ => return json!({"error": "alg: sha256 or sha512"}),
         }
     };
+    crypto_output(&out, op)
+}
+
+fn crypto_output(out: &[u8], op: &Value) -> Value {
+    use base64::Engine as _;
     match op["output"].as_str().unwrap_or("hex") {
         "base64" => json!({"value": base64::engine::general_purpose::STANDARD.encode(out)}),
         _ => json!({"value": hex::encode(out)}),
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use serde_json::json;
+
+    /// #32: storage plugins read uploads (with "uploads"), never outside the folder, and send them
+    /// as binary: streamed from disk with their length, or as base64; hashes of binary data too.
+    #[test]
+    fn storage_plugins_read_and_send_uploads() {
+        let app = crate::testsite::site("uploads");
+        let up = app.cfg.uploads_dir().join("2026/12");
+        std::fs::create_dir_all(&up).unwrap();
+        let bytes: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
+        std::fs::write(up.join("photo.jpg"), &bytes).unwrap();
+        std::fs::write(app.cfg.content_path().join("secret.txt"), "no").unwrap();
+        let with = Some(vec!["uploads".to_string()]);
+        let without = Some(vec!["network".to_string()]);
+        let get = |perms: &Option<Vec<String>>, file: &str| super::upload_op(&app, "zz-store", perms, &json!({"op": "upload_get", "file": file}));
+
+        let ok = get(&with, "2026/12/photo.jpg");
+        use base64::Engine as _;
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(ok["data_base64"].as_str().unwrap()).unwrap(), bytes);
+        assert_eq!(ok["mime"], "image/jpeg");
+        assert_eq!(super::upload_op(&app, "zz-store", &with, &json!({"op": "upload_info", "file": "/2026/12/photo.jpg"}))["size"], 70_000);
+        assert!(get(&without, "2026/12/photo.jpg")["error"].as_str().unwrap().contains("uploads"), "needs the permission");
+        for bad in ["../secret.txt", "2026/../../secret.txt", "..\\secret.txt", "", "2026/12/.hidden", "C:/x", "2026/12/missing.jpg", "2026/12"] {
+            assert!(get(&with, bad)["error"].is_string(), "{bad} must be refused");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(app.cfg.content_path().join("secret.txt"), up.join("link.jpg")).unwrap();
+            assert!(get(&with, "2026/12/link.jpg")["error"].is_string(), "a link out of the folder");
+        }
+
+        // Hashes: binary data and a whole uploaded file (an S3 payload hash).
+        use sha2::Digest as _;
+        let want = hex::encode(sha2::Sha256::digest(&bytes));
+        assert_eq!(super::hash_file(&up.join("photo.jpg"), &json!({}))["value"], json!(want));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes[..1000]);
+        assert_eq!(super::crypto_op(&json!({"op": "hash", "data_base64": b64}))["value"], json!(hex::encode(sha2::Sha256::digest(&bytes[..1000]))));
+        let hashed = super::host_op(&app, "zz-store", &json!({"op": "hash", "upload": "2026/12/photo.jpg"}));
+        assert!(hashed["error"].is_string() || hashed["value"] == json!(want), "{hashed}");
+
+        // The file goes out streamed, with its length, byte for byte.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            use std::io::{BufRead, Read, Write};
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut r = std::io::BufReader::new(sock.try_clone().unwrap());
+            let mut len = 0usize;
+            let mut chunked = false;
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                let l = line.to_ascii_lowercase();
+                if let Some(v) = l.strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                chunked |= l.starts_with("transfer-encoding:");
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = vec![0u8; len];
+            r.read_exact(&mut body).unwrap();
+            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+            (body, chunked)
+        });
+        let agent: ureq::Agent = ureq::Agent::config_builder().build().into();
+        let url = format!("http://127.0.0.1:{port}/bucket/photo.jpg");
+        let body = super::SendBody::Upload(up.join("photo.jpg"));
+        let resp = super::plugin_request(&agent, "PUT", &url, "zz-store", &json!({"headers": {"Content-Type": "image/jpeg"}}), &body, false).unwrap();
+        assert_eq!(resp.status(), 200);
+        let (got, chunked) = server.join().unwrap();
+        assert!(!chunked, "sent with a Content-Length, not chunked");
+        assert_eq!(got, bytes);
+
+        // Refused before any request: no permission, or a path outside the folder.
+        let op = |extra: serde_json::Value| {
+            let mut o = json!({"op": "http", "method": "PUT", "url": "https://example.com/x"});
+            for (k, v) in extra.as_object().unwrap() {
+                o[k] = v.clone();
+            }
+            o
+        };
+        let net_only = Some(vec!["network".to_string()]);
+        assert!(super::http_op(&app, "zz-store", &net_only, &op(json!({"body_upload": "2026/12/photo.jpg"})))["error"].as_str().unwrap().contains("uploads"));
+        let both = Some(vec!["network".to_string(), "uploads".to_string()]);
+        assert!(super::http_op(&app, "zz-store", &both, &op(json!({"body_upload": "../secret.txt"})))["error"].is_string());
+        assert!(super::http_op(&app, "zz-store", &both, &op(json!({"body_base64": "!!"})))["error"].as_str().unwrap().contains("base64"));
+    }
+}
+
+#[cfg(test)]
+mod bundled_sdk_tests {
+    /// Every SDK file ships with the core, and wp-plugin.php loads every PHP module, in the
+    /// order BUNDLED_SDK lists them (the order agents read them in).
+    #[test]
+    fn sdk_files_are_all_bundled() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("bundled");
+        let mut on_disk = Vec::new();
+        let mut stack = vec![root.join("sdk")];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().to_string();
+                if p.is_dir() {
+                    if name != "target" && name != "__pycache__" {
+                        stack.push(p);
+                    }
+                } else if name != "Cargo.lock" {
+                    on_disk.push(p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        let bundled: Vec<&str> = super::BUNDLED_SDK.iter().map(|(p, _)| *p).collect();
+        for f in &on_disk {
+            assert!(bundled.contains(&f.as_str()), "{f} is in bundled/sdk but not in BUNDLED_SDK");
+        }
+        let entry = super::BUNDLED_SDK.iter().find(|(p, _)| *p == "sdk/php/wp-plugin.php").unwrap().1;
+        let required: Vec<String> = entry.lines().filter_map(|l| l.strip_prefix("require __DIR__ . '/")).map(|r| format!("sdk/php/{}", r.trim_end_matches("';"))).collect();
+        let listed: Vec<String> = bundled.iter().filter(|p| p.starts_with("sdk/php/rp/")).map(|p| p.to_string()).collect();
+        assert_eq!(required, listed, "wp-plugin.php requires the rp/ modules in BUNDLED_SDK's order");
+        assert!(super::php_sdk_source().contains("function add_filter("));
+    }
+
+    /// Every SDK can do what the core lets plugins do: each host operation is called by the PHP,
+    /// JavaScript, Python and Rust SDKs, unless listed below with the reason that language doesn't
+    /// need it. A new operation in host_op_inner (or the file, cache, queue and table ones) fails
+    /// here until every SDK offers it.
+    #[test]
+    fn sdks_offer_every_host_operation() {
+        let src = include_str!("mod.rs");
+        let body = &src[src.find("\nfn host_op_inner").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        let mut ops: Vec<String> = Vec::new();
+        for line in body.lines() {
+            let Some(arm) = line.strip_prefix("        \"") else { continue };
+            let arm = arm.split(" =>").next().unwrap().split(" if ").next().unwrap();
+            for name in format!("\"{arm}").split('|').map(|n| n.trim().trim_matches('"')) {
+                if !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_') && !ops.iter().any(|o| o == name) {
+                    ops.push(name.to_string());
+                }
+            }
+        }
+        assert!(ops.len() > 40 && ops.iter().any(|o| o == "http"), "read the operations from host_op_inner: {ops:?}");
+        // Handled in their own modules (files.rs, cache.rs, queue.rs, dbtools.rs).
+        for o in "file_put file_get file_exists file_delete file_list public_file_put public_file_delete public_file_url cache_get cache_set cache_delete cache_incr cache_flush_group rate_limit queue_push queue_cancel db_create_table db_drop_table db_insert db_update db_delete db_count db_select db_transaction".split(' ') {
+            ops.push(o.to_string());
+        }
+        // Meta operations are built from the object type in every SDK (get_<type>_meta…).
+        ops.retain(|o| !o.ends_with("_meta"));
+        const NATIVE_CRYPTO: &str = "the language has it (hash, hash_hmac, hash_equals, random_bytes / hashlib, hmac, secrets)";
+        let not_needed: &[(&str, &str, &str)] = &[
+            ("php", "hash", NATIVE_CRYPTO),
+            ("php", "hmac", NATIVE_CRYPTO),
+            ("php", "equal", NATIVE_CRYPTO),
+            ("php", "random_bytes", NATIVE_CRYPTO),
+            ("python", "hash", NATIVE_CRYPTO),
+            ("python", "hmac", NATIVE_CRYPTO),
+            ("python", "equal", NATIVE_CRYPTO),
+            ("python", "random_bytes", NATIVE_CRYPTO),
+            ("js", "wpdb", "$wpdb is for WordPress code ported to PHP; the db_ operations serve the rest"),
+            ("python", "wpdb", "$wpdb is for WordPress code ported to PHP; the db_ operations serve the rest"),
+            ("rust", "wpdb", "$wpdb is for WordPress code ported to PHP; the db_ operations serve the rest"),
+        ];
+        let sdk = |p: &str| super::BUNDLED_SDK.iter().find(|(f, _)| *f == p).unwrap().1.to_string();
+        let sources = [("php", super::php_sdk_source()), ("js", sdk("sdk/js/wp-plugin.js")), ("python", sdk("sdk/python/wp_plugin.py")), ("rust", sdk("sdk/rust/src/lib.rs"))];
+        let mut missing = Vec::new();
+        for (lang, text) in &sources {
+            assert!(text.contains("_meta"), "{lang}: meta operations");
+            for op in &ops {
+                let offered = text.contains(&format!("'{op}'")) || text.contains(&format!("\"{op}\""));
+                if !offered && !not_needed.iter().any(|(l, o, _)| l == lang && o == op) {
+                    missing.push(format!("{lang}: {op}"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "SDKs missing host operations (add them, or list why the language doesn't need one): {missing:?}");
+    }
+
+    /// Every kind of registration the core reads from describe (settings, blocks, routes,
+    /// widgets…) can be made from every SDK.
+    #[test]
+    fn sdks_offer_every_registration() {
+        let src = include_str!("mod.rs");
+        let body = &src[src.find("pub struct Describe {").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        let fields: Vec<&str> = body.lines().skip(1).filter_map(|l| l.trim().strip_prefix("pub ")?.split(':').next()).collect();
+        assert!(fields.len() > 20 && fields.contains(&"dashboard_widgets"), "read the fields of Describe: {fields:?}");
+        let word = |text: &str, w: &str| {
+            text.match_indices(w).any(|(i, _)| {
+                let edge = |c: Option<char>| !c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+                edge(text[..i].chars().next_back()) && edge(text[i + w.len()..].chars().next())
+            })
+        };
+        let sdk = |p: &str| super::BUNDLED_SDK.iter().find(|(f, _)| *f == p).unwrap().1.to_string();
+        let sources = [("php", super::php_sdk_source()), ("js", sdk("sdk/js/wp-plugin.js")), ("python", sdk("sdk/python/wp_plugin.py")), ("rust", sdk("sdk/rust/src/lib.rs"))];
+        let missing: Vec<String> = sources.iter().flat_map(|(lang, text)| fields.iter().filter(|f| !word(text, f)).map(move |f| format!("{lang}: {f}"))).collect();
+        assert!(missing.is_empty(), "SDKs that can't make these registrations: {missing:?}");
+    }
+
+    /// The constants WordPress defines while it boots (default-constants.php, load.php,
+    /// wp-settings.php), which plugins read without checking: a missing one is a fatal error
+    /// ("Undefined constant WP_CONTENT_DIR", #26). Add new ones here when WordPress adds them.
+    #[test]
+    fn sdk_constants_cover_wordpress() {
+        const WORDPRESS: &str = "ABSPATH WPINC ADMIN_COOKIE_PATH AUTH_COOKIE AUTOSAVE_INTERVAL COOKIE_DOMAIN COOKIEHASH COOKIEPATH DAY_IN_SECONDS EB_IN_BYTES EMPTY_TRASH_DAYS FORCE_SSL_ADMIN GB_IN_BYTES HOUR_IN_SECONDS KB_IN_BYTES LANGDIR LOGGED_IN_COOKIE MB_IN_BYTES MEDIA_TRASH MINUTE_IN_SECONDS MONTH_IN_SECONDS MULTISITE MUPLUGINDIR PASS_COOKIE PB_IN_BYTES PLUGINDIR PLUGINS_COOKIE_PATH RECOVERY_MODE_COOKIE SCRIPT_DEBUG SECURE_AUTH_COOKIE SHORTINIT SITECOOKIEPATH STYLESHEETPATH TB_IN_BYTES TEMPLATEPATH TEST_COOKIE USER_COOKIE WEEK_IN_SECONDS WP_CACHE WP_CONTENT_DIR WP_CONTENT_URL WP_CRON_LOCK_TIMEOUT WP_DEBUG WP_DEBUG_DISPLAY WP_DEBUG_LOG WP_DEFAULT_THEME WP_DEVELOPMENT_MODE WP_FEATURE_BETTER_PASSWORDS WP_LANG_DIR WP_MAX_MEMORY_LIMIT WP_MEMORY_LIMIT WPMU_PLUGIN_DIR WPMU_PLUGIN_URL WP_PLUGIN_DIR WP_PLUGIN_URL WP_POST_REVISIONS WP_SANDBOX_SCRAPING WP_START_TIMESTAMP YB_IN_BYTES YEAR_IN_SECONDS ZB_IN_BYTES OBJECT OBJECT_K ARRAY_A ARRAY_N";
+        let sdk = super::php_sdk_source();
+        let missing: Vec<&str> = WORDPRESS.split_whitespace().filter(|c| !sdk.contains(&format!("define( '{c}'"))).collect();
+        assert!(missing.is_empty(), "the PHP SDK doesn't define {missing:?}");
     }
 }
 
@@ -3121,13 +3614,21 @@ mod page_tests {
         });
         let agent = crate::util::http_agent(5);
         let url = format!("http://127.0.0.1:{port}/");
-        let mut r =
-            super::plugin_request(&agent, "POST", &url, "p", &json!({"headers": {"user-agent": "mine", "Content-Type": "text/plain", "X-A": 1, "Host": "evil"}, "body": {"a": 1}}), false).unwrap();
+        let mut r = super::plugin_request(
+            &agent,
+            "POST",
+            &url,
+            "p",
+            &json!({"headers": {"user-agent": "mine", "Content-Type": "text/plain", "X-A": 1, "Host": "evil"}, "body": {"a": 1}}),
+            &super::SendBody::Bytes(b"{\"a\":1}".to_vec()),
+            false,
+        )
+        .unwrap();
         assert_eq!(r.body_mut().read_to_string().unwrap(), "true");
-        let r = super::plugin_request(&agent, "HEAD", &url, "p", &json!({"body": "x"}), false).unwrap();
+        let r = super::plugin_request(&agent, "HEAD", &url, "p", &json!({"body": "x"}), &super::SendBody::Bytes(b"x".to_vec()), false).unwrap();
         assert_eq!(r.status(), 200);
         assert_eq!(crate::util::header(&r, "x-b"), Some("2"));
-        let mut r = super::plugin_request(&agent, "GET", &url, "p", &json!({}), false).unwrap();
+        let mut r = super::plugin_request(&agent, "GET", &url, "p", &json!({}), &super::SendBody::None, false).unwrap();
         assert_eq!((r.status().as_u16(), r.body_mut().read_to_string().unwrap()), (404, "missing".to_string()));
 
         let app = crate::testsite::site("plugin-http");

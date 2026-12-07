@@ -255,7 +255,10 @@ async fn host_only(state: State<AppRef>, info: ConnectInfo<SocketAddr>, request:
     let host_call = request.method() == axum::http::Method::POST
         && (path == format!("{}/rp/v1/host", crate::routes::REST) || path == "/wp-json/rp/v1/host")
         && request.headers().get("authorization").and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("Bearer ") && v.contains(':'));
-    if !host_call {
+    // A remote plugin's vendor confirming an install (answers only with a proof keyed by the
+    // install's secret).
+    let install_proof = request.method() == axum::http::Method::GET && path.starts_with(&format!("{}/rp/v1/remote-install/", crate::routes::REST));
+    if !host_call && !install_proof {
         return axum::response::IntoResponse::into_response((axum::http::StatusCode::NOT_FOUND, "Not found"));
     }
     let (mut parts, body) = request.into_parts();

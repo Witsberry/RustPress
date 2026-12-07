@@ -248,6 +248,11 @@ fn login(app: &App, req: &Req) -> Resp {
 }
 
 fn logout(app: &App, req: &Req) -> Resp {
+    // A link fetched ahead (browser speculation, Turbo's hover prefetch) isn't a click: nobody is
+    // signed out by pointing at the link.
+    if ["sec-purpose", "x-sec-purpose", "purpose", "x-moz"].iter().any(|h| req.header(h).to_ascii_lowercase().contains("prefetch")) {
+        return Resp::new(204, "text/plain; charset=UTF-8", Vec::new()).header("Cache-Control", "no-store");
+    }
     // Afterwards: `redirect_to` when it stays on this site (a shop's My account page), else the
     // sign-in page; the logout_redirect filter has the last word, as in WordPress.
     let asked = req.param("redirect_to");
@@ -529,6 +534,13 @@ mod tests {
         // Signed: no question, out, and back to the shop.
         let (cookie, token) = session();
         let url = logout_url_for(&app, Some((uid, token.clone())), "/my-account/");
+        // Fetched ahead (Turbo hover, Speculation Rules): still signed in.
+        for (h, v) in [("x-sec-purpose", "prefetch"), ("sec-purpose", "prefetch;prerender")] {
+            let path = url.split_once("/rp-login").map(|(_, q)| format!("/rp-login{q}")).unwrap();
+            let headers = [("cookie".to_string(), cookie.clone()), (h.to_string(), v.to_string())].into();
+            assert_eq!(handle(&app, &Req::new("GET", &path, headers, Vec::new(), "198.51.100.7")).status, 204);
+            assert!(app.validate_cookie(&Req::new("GET", "/", [("cookie".to_string(), cookie.clone())].into(), Vec::new(), "")).is_some(), "not signed out by {h}");
+        }
         let r = get(&url, &cookie);
         assert_eq!((r.status, location(&r)), (302, "/my-account/".to_string()));
         assert!(app.validate_cookie(&Req::new("GET", "/", [("cookie".to_string(), cookie.clone())].into(), Vec::new(), "")).is_none(), "signed out");
