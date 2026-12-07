@@ -29,6 +29,17 @@ static PHP: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
         ("class", re(r"(?m)^\s*(?:(?:final|abstract|readonly)\s+)*(?:class|interface|trait|enum)\s+([A-Za-z_]\w*)")),
         ("hook", re(r#"\b(?:add_action|add_filter|do_action|apply_filters)\(\s*['"]([\w/.:-]+)['"]"#)),
         ("route", re(r#"\b(?:register_rest_route|rp_route|add_shortcode|add_menu_page|add_submenu_page)\(\s*['"]([^'"]{1,60})['"]"#)),
+        // Laravel: Route::get('/about', …), Route::resource('posts', …).
+        ("route", re(r#"\bRoute::(?:get|post|put|patch|delete|any|match|view|redirect|resource|apiResource)\(\s*(?:\[[^\]]*\]\s*,\s*)?['"]([^'"]{1,60})['"]"#)),
+    ]
+});
+/// Laravel Blade views (`*.blade.php`): layout, sections, includes and components.
+static BLADE: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
+    vec![
+        ("extends", re(r#"@extends\(\s*['"]([^'"]+)['"]"#)),
+        ("section", re(r#"@(?:section|yield|push|stack)\(\s*['"]([\w.-]+)['"]"#)),
+        ("includes", re(r#"@(?:include|includeIf|includeWhen|each|livewire)\(\s*(?:[^,'"]*,\s*)?['"]([\w.:/-]+)['"]"#)),
+        ("components", re(r"<x-([\w.:-]+)")),
     ]
 });
 static PY: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
@@ -57,8 +68,10 @@ fn ext(path: &str) -> String {
 
 /// What a file defines, in one short line ("" when nothing stands out).
 pub fn outline(path: &str, text: &str) -> String {
+    let blade = path.to_ascii_lowercase().ends_with(".blade.php");
     let rules: Option<&Vec<(&str, Regex)>> = match ext(path).as_str() {
-        "js" | "mjs" | "cjs" | "ts" | "jsx" | "tsx" => Some(&JS),
+        _ if blade => Some(&BLADE),
+        "js" | "mjs" | "cjs" | "ts" | "jsx" | "tsx" | "vue" | "svelte" | "astro" => Some(&JS),
         "php" => Some(&PHP),
         "py" => Some(&PY),
         "html" | "htm" | "twig" | "jinja" | "j2" => Some(&TPL),
@@ -70,6 +83,10 @@ pub fn outline(path: &str, text: &str) -> String {
         for (kind, r) in rules.iter() {
             for c in r.captures_iter(text) {
                 let name = c[1].trim().to_string();
+                // Blade's <x-slot> fills a component; it isn't one.
+                if *kind == "components" && (name == "slot" || name.starts_with("slot:")) {
+                    continue;
+                }
                 match groups.iter_mut().find(|(k, _)| k == kind) {
                     Some((_, v)) => {
                         if !v.contains(&name) {
@@ -123,20 +140,43 @@ fn is_text(path: &str) -> bool {
 
 /// The project's files with size, line count and outline: a map to choose what to read.
 pub fn list(dir: &Path, files: &[(String, u64)]) -> String {
+    list_with(dir, files, "Find code with search_files, read parts with read_file from_line, change it with edit_file.", usize::MAX)
+}
+
+/// An uploaded import's map: the import tools in the hint, and at most `MAX_IMPORT_MAP`
+/// characters (a big site would otherwise send tens of thousands of tokens at once).
+pub fn list_import(dir: &Path, files: &[(String, u64)]) -> String {
+    list_with(dir, files, "Find code with search_import_files, read parts with read_import_file from_line. Pass under to map one folder.", MAX_IMPORT_MAP)
+}
+const MAX_IMPORT_MAP: usize = 40_000;
+
+fn list_with(dir: &Path, files: &[(String, u64)], hint: &str, max: usize) -> String {
     let mut out = Vec::new();
-    let mut total = 0u64;
+    let (mut total, mut size, mut shown) = (0u64, 0usize, 0usize);
     for (f, n) in files {
         total += n;
-        if !is_text(f) || *n > MAX_FILE {
-            out.push(format!("{f} ({n} bytes)"));
+        if size >= max {
             continue;
         }
-        let text = std::fs::read_to_string(dir.join(f)).unwrap_or_default();
-        let lines = text.lines().count();
-        let o = outline(f, &text);
-        out.push(if o.is_empty() { format!("{f} ({lines} lines)") } else { format!("{f} ({lines} lines) — {o}") });
+        // Images, fonts and other binaries: listed, never read.
+        let line = if !is_text(f) || *n > MAX_FILE {
+            format!("{f} ({n} bytes)")
+        } else {
+            let text = std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+            let lines = text.lines().count();
+            let o = outline(f, &text);
+            if o.is_empty() {
+                format!("{f} ({lines} lines)")
+            } else {
+                format!("{f} ({lines} lines) — {o}")
+            }
+        };
+        size += line.len() + 1;
+        shown += 1;
+        out.push(line);
     }
-    format!("{}\n[{} files, {total} bytes. Find code with search_files, read parts with read_file from_line, change it with edit_file.]", out.join("\n"), files.len())
+    let more = if shown < files.len() { format!(" Showing {shown}; the rest are left out: pass under for a folder.") } else { String::new() };
+    format!("{}\n[{} files, {total} bytes.{more} {hint}]", out.join("\n"), files.len())
 }
 
 /// Lines matching `query` (plain text, case-insensitive; or a regex), with line numbers.
@@ -266,6 +306,14 @@ mod tests {
         let tpl = "{% extends \"parts/base.html\" %}{% block content %}{% include 'parts/card.html' %}{% endblock %}";
         assert_eq!(outline("templates/index.html", tpl), "extends: parts/base.html; block: content; includes: parts/card.html");
         assert!(outline("style.css", "/* Header */\n.a{}\n@media (max-width: 600px){.b{}}").starts_with("sections: Header; 3 rules, @media (max-width: 600px)"));
+        // Sites to convert: Laravel routes and Blade views, a Next.js page.
+        let routes = "<?php\nRoute::get('/', [HomeController::class, 'index']);\nRoute::view('/about', 'about');\nRoute::resource('posts', PostController::class);\n";
+        assert_eq!(outline("routes/web.php", routes), "route: /, /about, posts");
+        let blade =
+            "@extends('layouts.app')\n@section('content')\n@include('partials.hero', ['a' => 1])\n<x-card title=\"Hi\"><x-slot name=\"h\"/><x-slot:title>T</x-slot:title></x-card>\n@endsection";
+        assert_eq!(outline("resources/views/home.blade.php", blade), "extends: layouts.app; section: content; includes: partials.hero; components: card");
+        assert!(list_import(Path::new("/nonexistent"), &[("a.png".into(), 10)]).contains("read_import_file"), "the import map names the import tools");
+        assert_eq!(outline("app/page.tsx", "export default function Home() { return <main/> }\nexport const metadata = {};"), "fn: Home");
     }
 
     #[test]

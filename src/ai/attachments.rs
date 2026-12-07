@@ -30,7 +30,13 @@ fn kind_of(name: &str, data: &[u8]) -> Option<(&'static str, &'static str)> {
         "webp" if data.len() > 12 && &data[8..12] == b"WEBP" => ("image", "image/webp"),
         "gif" if magic(b"GIF8") => ("image", "image/gif"),
         "pdf" if magic(b"%PDF") => ("pdf", "application/pdf"),
-        "txt" | "md" | "markdown" | "html" | "htm" | "css" | "csv" | "json" | "xml" if std::str::from_utf8(data).is_ok() => ("text", "text/plain"),
+        // Text and source code, as a site to convert comes (Next.js, Vue, Astro, WordPress…).
+        "txt" | "md" | "markdown" | "mdx" | "html" | "htm" | "css" | "scss" | "sass" | "less" | "csv" | "json" | "xml" | "yml" | "yaml" | "toml" | "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx"
+        | "vue" | "svelte" | "astro" | "php" | "twig" | "py" | "rb" | "go" | "rs"
+            if std::str::from_utf8(data).is_ok() =>
+        {
+            ("text", "text/plain")
+        }
         "zip" if magic(b"PK") => ("zip", "application/zip"),
         _ => return None,
     })
@@ -49,7 +55,8 @@ pub fn store(app: &App, conversation: &str, filename: &str, data: &[u8]) -> Resu
         .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '))
         .take(100)
         .collect();
-    let (kind, mime) = kind_of(&name, data).ok_or_else(|| format!("{filename}: attach images (PNG, JPEG, WebP, GIF), PDFs, text files or theme/plugin zips."))?;
+    let (kind, mime) =
+        kind_of(&name, data).ok_or_else(|| format!("{filename}: attach images (PNG, JPEG, WebP, GIF), PDFs, text or source files (.tsx, .vue, .php…) or zips (a site, theme or plugin)."))?;
     if kind == "zip" {
         let (slug, n) = crate::ai::workspace::import_zip(app, &name, data)?;
         return Ok(json!({"id": format!("import:{slug}"), "name": name, "kind": "import", "import": slug, "files": n}));
@@ -127,11 +134,41 @@ const SCREENSHOTS_BATCH: usize = 4;
 /// to the model (the stored history keeps them). The agent has used them already; re-reading a
 /// file costs less than carrying it on every later step. The cut moves only when the owner
 /// writes, so prompt caches keep hitting within a turn.
+/// Within one long owner turn (converting a site: up to 120 steps) results older than the last
+/// `RECENT_STEPS` tool steps are cut too; that line moves in batches of `STEP_BATCH`, so the
+/// cache misses once per batch, not on every step.
 pub fn prune_old_results(mut msgs: Vec<Value>) -> Vec<Value> {
     const KEEP: usize = 800;
     const OVER: usize = 2000;
+    const RECENT_STEPS: usize = 20;
+    const STEP_BATCH: usize = 20;
     let owner: Vec<usize> = msgs.iter().enumerate().filter(|(_, m)| m["role"] == "user").map(|(i, _)| i).collect();
-    let Some(&boundary) = owner.len().checked_sub(2).and_then(|i| owner.get(i)) else { return msgs };
+    let by_owner = owner.len().checked_sub(2).and_then(|i| owner.get(i)).copied().unwrap_or(0);
+    let steps: Vec<usize> = msgs.iter().enumerate().filter(|(_, m)| m["role"] == "tool").map(|(i, _)| i).collect();
+    let old_steps = steps.len().saturating_sub(RECENT_STEPS) / STEP_BATCH * STEP_BATCH;
+    let by_steps = if old_steps == 0 { 0 } else { steps[old_steps - 1] + 1 };
+    let boundary = by_owner.max(by_steps);
+    if boundary == 0 {
+        return msgs;
+    }
+    // What the agent wrote (write_file content) is cut the same way: it is in the project now.
+    // (Claude's replies are sent back from `raw`, so its tool_use inputs are cut there too.)
+    let cut_args = |args: &mut Value| {
+        for v in args.as_object_mut().into_iter().flat_map(|o| o.values_mut()) {
+            if let Some(text) = v.as_str().filter(|t| t.chars().count() > OVER) {
+                let head: String = text.chars().take(KEEP).collect();
+                *v = json!(format!("{head}\n…[shortened: {} characters]", text.chars().count()));
+            }
+        }
+    };
+    for m in msgs[..boundary].iter_mut().filter(|m| m["role"] == "assistant") {
+        for c in m["calls"].as_array_mut().into_iter().flatten() {
+            cut_args(&mut c["args"]);
+        }
+        for b in m["raw"]["content"].as_array_mut().into_iter().flatten().filter(|b| b["type"] == "tool_use") {
+            cut_args(&mut b["input"]);
+        }
+    }
     for m in msgs[..boundary].iter_mut().filter(|m| m["role"] == "tool") {
         for r in m["results"].as_array_mut().into_iter().flatten() {
             // Skills are instructions for the whole chat (they are no longer pinned in full).
@@ -257,6 +294,38 @@ mod prune_tests {
 
     fn shot(n: &str) -> serde_json::Value {
         json!({"role": "tool", "results": [{"id": n, "name": "screenshot_preview", "content": format!("Screenshot {n}"), "is_error": false, "image": {"mime": "image/jpeg", "data": "AAAA"}}]})
+    }
+
+    /// A site to convert comes as source code: a Next.js page is read as text, not refused.
+    #[test]
+    fn source_files_attach_as_text() {
+        assert_eq!(super::kind_of("page.tsx", b"export default function Page() {}").map(|k| k.0), Some("text"));
+        assert_eq!(super::kind_of("App.vue", b"<template></template>").map(|k| k.0), Some("text"));
+        assert_eq!(super::kind_of("page.tsx", b"\xFF\xFE\x00bin").map(|k| k.0), None);
+        assert_eq!(super::kind_of("run.exe", b"MZ").map(|k| k.0), None);
+    }
+
+    /// One long owner turn: old results are cut in batches (the cache misses once per batch).
+    #[test]
+    fn long_turn_results_shortened_in_batches() {
+        let big = "x".repeat(5000);
+        let mut msgs = vec![json!({"role": "user", "text": "convert my site"})];
+        for i in 0..45 {
+            msgs.push(json!({"role": "assistant", "calls": [{"id": format!("c{i}")}]}));
+            msgs.push(json!({"role": "tool", "results": [{"id": format!("c{i}"), "name": "read_import_file", "content": big}]}));
+        }
+        let len = |m: &[serde_json::Value], step: usize| m[2 + step * 2]["results"][0]["content"].as_str().unwrap().len();
+        let out = super::prune_old_results(msgs.clone());
+        assert!(len(&out, 0) < 1000 && len(&out, 19) < 1000, "the first batch of 20 is cut");
+        assert_eq!(len(&out, 20), 5000, "the rest stays until the next batch");
+        // What the agent wrote is cut too, in the stored calls and in Claude's raw reply.
+        let mut msgs = msgs;
+        msgs[1] =
+            json!({"role": "assistant", "calls": [{"id": "c0", "args": {"content": big}}], "raw": {"kind": "anthropic", "content": [{"type": "tool_use", "id": "c0", "input": {"content": big}}]}});
+        let out = super::prune_old_results(msgs.clone());
+        assert!(out[1]["calls"][0]["args"]["content"].as_str().unwrap().len() < 1000 && out[1]["raw"]["content"][0]["input"]["content"].as_str().unwrap().len() < 1000);
+        let out = super::prune_old_results(msgs[..2 + 39 * 2].to_vec());
+        assert_eq!(len(&out, 0), 5000, "under 40 steps nothing is cut");
     }
 
     #[test]

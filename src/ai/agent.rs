@@ -1110,9 +1110,11 @@ pub fn owner_words(m: &Value) -> Option<&str> {
     (m.get("from_agent").is_none() && !t.starts_with("[Summary of the earlier") && !t.starts_with("[Updates since")).then_some(t)
 }
 
-/// Rough token count of a message list (4 characters ≈ 1 token).
+/// Rough token count of a message list (4 characters ≈ 1 token). Screenshot images don't count:
+/// only the latest few are sent, and their base64 would keep a chat over the limit for ever.
 fn estimate_tokens(msgs: &[Value]) -> usize {
-    serde_json::to_string(msgs).map(|s| s.len() / 4).unwrap_or(0)
+    let images: usize = msgs.iter().flat_map(|m| m["results"].as_array().into_iter().flatten()).filter_map(|r| r.pointer("/image/data").and_then(Value::as_str)).map(str::len).sum();
+    serde_json::to_string(msgs).map(|s| s.len().saturating_sub(images) / 4).unwrap_or(0)
 }
 
 /// Keep long chats affordable: once the history passes the limit, older turns are summarised
@@ -1133,6 +1135,13 @@ fn compact_if_needed(app: &App, id: &str, p: &ai::Provider, model: &str, user: i
     };
     let cut = if cut == 0 { user_turns.last().copied().unwrap_or(0) } else { cut };
     if cut == 0 {
+        return Ok(());
+    }
+    // Nothing worth compacting: only the last summary (and its reply) before the cut, or too
+    // little to matter. Compacting anyway rewrote message 0 on every step, so the prompt cache
+    // missed each time and every step cost a summary call.
+    let summary_only = cut <= 2 && msgs[0]["text"].as_str().is_some_and(|t| t.starts_with("[Summary of the earlier"));
+    if summary_only || estimate_tokens(&msgs[..cut]) < before / 5 {
         return Ok(());
     }
     set_activity(app, id, "Compacting the conversation…");

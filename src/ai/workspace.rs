@@ -14,7 +14,10 @@ use std::path::{Component, Path, PathBuf};
 pub const MAX_FILE: usize = 512 * 1024;
 pub const MAX_PROJECT_FILES: usize = 400;
 pub const MAX_PROJECT_BYTES: u64 = 20 << 20;
-const TEXT_EXT: &[&str] = &["html", "htm", "css", "js", "mjs", "json", "php", "md", "txt", "svg", "xml", "py", "toml", "yml", "yaml", "wat", "rs", "scss"];
+const TEXT_EXT: &[&str] = &[
+    "html", "htm", "css", "js", "mjs", "cjs", "json", "php", "md", "mdx", "txt", "svg", "xml", "py", "toml", "yml", "yaml", "wat", "rs", "scss", "sass", "less", "ts", "tsx", "jsx", "vue", "svelte",
+    "astro", "twig", "rb", "go", "csv",
+];
 
 pub fn root(app: &App) -> PathBuf {
     app.cfg.content_path().join("ai-workspace")
@@ -104,6 +107,42 @@ pub fn resolve(base: &Path, rel: &str) -> Result<PathBuf, String> {
 pub fn is_text_path(p: &Path) -> bool {
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     TEXT_EXT.contains(&ext.as_str()) || p.file_name().map(|n| n == "LICENSE" || n == "README").unwrap_or(false)
+}
+
+/// Where agents' changes to a project are noted (see `mark_edited`).
+const EDITED: &str = ".rp-edited";
+
+/// Notes that an agent changed the project now. File times alone miss a delete, a move or a
+/// restore (a rename keeps a file's old time), so every changing tool calls this.
+pub fn mark_edited(dir: &Path) {
+    let _ = std::fs::write(dir.join(EDITED), chrono::Utc::now().timestamp().to_string());
+}
+
+/// When the project last changed (Unix seconds): the newest file, or the last change an agent
+/// noted, whichever is later. Hidden files and a Tailwind theme's compiled CSS don't count: a
+/// preview rebuilds that without anyone editing (#29).
+pub fn last_edit(dir: &Path) -> i64 {
+    let noted = std::fs::read_to_string(dir.join(EDITED)).ok().and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0);
+    let tailwind = crate::tailwind::input(dir).is_some();
+    let mut newest = noted;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let Ok(ft) = e.file_type() else { continue };
+            let p = e.path();
+            if ft.is_dir() {
+                stack.push(p);
+            } else if ft.is_file() && !(tailwind && p.strip_prefix(dir).is_ok_and(|r| r.to_string_lossy().replace('\\', "/") == crate::tailwind::OUTPUT)) {
+                let t = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                newest = newest.max(t);
+            }
+        }
+    }
+    newest
 }
 
 /// All files under `dir` (relative paths, sorted), skipping hidden ones and links.
@@ -746,6 +785,42 @@ pub fn list_imports(app: &App) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    /// A reviewer's preview rebuilds assets/build.css; that mustn't count as an edit, or the
+    /// propose_install review gate asks for a new review after every review (#29).
+    #[test]
+    fn rebuilt_css_is_not_an_edit() {
+        let d = std::env::temp_dir().join(format!("rp-last-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("assets")).unwrap();
+        std::fs::create_dir_all(d.join(".rp-ai")).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let write_old = |rel: &str, text: &str| {
+            std::fs::write(d.join(rel), text).unwrap();
+            std::fs::File::options().write(true).open(d.join(rel)).unwrap().set_modified(old).unwrap();
+        };
+        write_old("style.css", "/*\nTheme Name: T\nTailwind: tailwind.css\n*/");
+        write_old("tailwind.css", "@import \"tailwindcss\";");
+        write_old("index.html", "x");
+        assert!(crate::tailwind::input(&d).is_some());
+        let edited = super::last_edit(&d);
+        assert!(edited > 0 && edited <= old.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64);
+        std::fs::write(d.join(crate::tailwind::OUTPUT), "p{}").unwrap();
+        std::fs::write(d.join(".rp-ai/state"), "x").unwrap();
+        assert_eq!(super::last_edit(&d), edited, "a Tailwind build, hidden files and folders aren't edits");
+        // A rename keeps the old time: the agent's note catches it.
+        std::fs::rename(d.join("index.html"), d.join("about.html")).unwrap();
+        assert_eq!(super::last_edit(&d), edited);
+        super::mark_edited(&d);
+        assert!(super::last_edit(&d) > edited, "a noted change counts");
+        std::fs::remove_file(d.join(super::EDITED)).unwrap();
+        // Without Tailwind, build.css is an ordinary file the agent writes.
+        write_old("style.css", "/*\nTheme Name: T\n*/");
+        assert!(super::last_edit(&d) > edited, "build.css of a theme without Tailwind counts");
+        std::fs::write(d.join("assets/site.css"), "a{}").unwrap();
+        assert!(super::last_edit(&d) > edited, "a real file is");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn uploads_say_what_they_are() {
         let root = std::env::temp_dir().join(format!("rp-kinds-{}", crate::util::random_token(6)));
@@ -923,7 +998,7 @@ pub fn agent_visible(rel: &str) -> bool {
     if manifests.contains(&file.as_str()) {
         return true;
     }
-    let code = ["php", "js", "mjs", "cjs", "ts", "tsx", "jsx", "css", "scss", "html", "htm", "twig", "py", "rs", "rb", "go", "wat", "svg", "md", "vue", "svelte"];
+    let code = ["php", "js", "mjs", "cjs", "ts", "tsx", "jsx", "css", "scss", "sass", "less", "html", "htm", "twig", "py", "rs", "rb", "go", "wat", "svg", "md", "mdx", "vue", "svelte", "astro"];
     if credentials_name(&file, code.contains(&ext)) {
         return false;
     }

@@ -1,3 +1,25 @@
+## What's new in 0.1.29
+
+### Security
+
+- serde_json updated to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650): deeply nested JSON from a request could overflow the stack while being parsed.
+
+### New
+
+**Site conversions build pages the owner can edit.** Agents rebuilding a Next.js, React, Vue, static or other site now put each page's content into the page as blocks, editable in the block editor, with section designs coming from the theme's CSS. Theme options hold only what is site-wide or repeats across pages. Site-specific images go to the media library; images that are part of a reusable theme's design stay in the theme. Agents also aim for 100 in every PageSpeed Insights category, layout shift and agentic browsing included.
+
+**Pages open at once.** Visitors' browsers now fetch a page when the pointer rests on its link (Speculation Rules, as in WordPress 6.8), so the click feels instant. Only the page's HTML, only for visitors who aren't signed in and have no cookies from the site (their pages come from the page cache), and never admin, sign-in, REST, feed or file addresses, links with a query string, new-tab or `nofollow` links. Settings › Reading turns it to "On click" or off. Visit counters should count in the browser, not per request. Plugins can exclude paths with `wp_speculation_rules_href_exclude_paths`. Themes can add page transitions with CSS view transitions.
+
+**Agents read uploaded code in parts.** `list_import_files` now gives a map of the upload (each file's lines and what it defines), the new `search_import_files` finds lines, and `read_import_file` reads long files in parts. Converting a large site sends far fewer tokens. The map outlines Laravel routes and Blade views (layouts, sections, includes, components) and Vue, Svelte and Astro files too.
+
+**Self-hosted Google Fonts.** The new `add_font` agent tool saves a Google Fonts family into the theme as WOFF2 files and returns the `@font-face` rules and the preload tag. Visitors' browsers never contact Google.
+
+### Fixes
+
+- Agents can read TypeScript, JSX, Vue, Svelte and Astro files in uploaded sites; before, `.tsx` and similar files were taken for binary files, so agents asked for `.txt` copies. They can also be attached in the agent chat now.
+- Agents' prompt cache lasts an hour instead of five minutes on Anthropic's API, so a pause (a teammate's review, a build, the owner's answer) no longer sends the whole conversation again at full price.
+- The review step before `propose_install` no longer loops: a reviewer's preview rebuilding `assets/build.css` no longer counts as a change to the project (#29).
+
 ## What's new in 0.1.28
 
 ### Security

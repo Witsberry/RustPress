@@ -642,6 +642,13 @@ canvas, Theme Options or a signed-in preview, not a visit, so analytics and view
 tags, featured_image), `archive` (title, description), `search` and `paged`. It is null in the
 admin and in REST calls.
 
+Pages are fetched ahead on hover for visitors who aren't signed in (Settings › Reading). Links
+with a query string, `download`, `target="_blank"`, `rel="nofollow"` or inside `.no-prefetch` are
+skipped; filter `wp_speculation_rules_href_exclude_paths` (a list of paths such as `/cart/*`) adds
+more. A GET must never change data anyway.
+Count visits in the browser (a beacon when the page is shown), not per request: a prefetched page
+is requested once, maybe never seen, and the real visit sends no new request.
+
 A plugin REST route may answer with a non-JSON body: return the body as a string and set
 `headers: {"Content-Type": "application/xml"}` (or text/plain, text/csv…).
 

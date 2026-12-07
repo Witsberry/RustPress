@@ -94,8 +94,9 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "list_installed_files", ability: "code", risk: "read", description: "Files of an installed theme or plugin.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "slug": {"type": "string"}}), &["kind", "slug"]) },
         Tool { name: "read_installed_file", ability: "code", risk: "read", description: "Read a file of an installed theme or plugin.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "slug": {"type": "string"}, "path": {"type": "string"}, "from_line": {"type": "integer", "description": "Optional: read from this line (1-based)"}, "lines": {"type": "integer"}}), &["kind", "slug", "path"]) },
         Tool { name: "list_imports", ability: "code", risk: "read", description: "Zips the owner uploaded in chat for you to study and recreate (never run): WordPress themes/plugins, or another site (static html, next.js, laravel, javascript or php app; load_skill site-rebuild). Missing one you need: ask_owner to attach its .zip.", schema: || obj(json!({}), &[]) },
-        Tool { name: "list_import_files", ability: "code", risk: "read", description: "Files of an uploaded import.", schema: || obj(json!({"import": {"type": "string"}}), &["import"]) },
-        Tool { name: "read_import_file", ability: "code", risk: "read", description: "Read a file of an uploaded import.", schema: || obj(json!({"import": {"type": "string"}, "path": {"type": "string"}, "from_line": {"type": "integer", "description": "Optional: read from this line (1-based)"}, "lines": {"type": "integer"}}), &["import", "path"]) },
+        Tool { name: "list_import_files", ability: "code", risk: "read", description: "Map of an uploaded import: each file with its line count and what it defines (components, functions, routes, CSS sections). Start here instead of reading files.", schema: || obj(json!({"import": {"type": "string"}, "under": {"type": "string", "description": "only this folder, e.g. app/ or resources/views/"}}), &["import"]) },
+        Tool { name: "search_import_files", ability: "code", risk: "read", description: "Find lines in an uploaded import's files: plain text (any case) or a regex. Returns file, line number and the line, to read_import_file just that part.", schema: || obj(json!({"import": {"type": "string"}, "query": {"type": "string"}, "regex": {"type": "boolean"}, "under": {"type": "string", "description": "only paths starting (or ending) with this, e.g. app/ or .tsx"}, "context": {"type": "integer", "description": "lines around each match, 0-3 (default 0)"}}), &["import", "query"]) },
+        Tool { name: "read_import_file", ability: "code", risk: "read", description: "Read a file of an uploaded import (long files: from_line).", schema: || obj(json!({"import": {"type": "string"}, "path": {"type": "string"}, "from_line": {"type": "integer", "description": "Optional: read from this line (1-based)"}, "lines": {"type": "integer"}}), &["import", "path"]) },
         Tool { name: "use_import_file", ability: "code", risk: "draft", description: "Copy a file or folder of an uploaded import (images, fonts, CSS, JS, templates) into a workspace project (`to`: \"<project>/assets/img\"), or one image into the media library (`to`: \"media\", with title and alt). For recreating an uploaded site; never settings or credentials.", schema: || obj(json!({"import": {"type": "string"}, "path": {"type": "string", "description": "File or folder in the import."}, "to": {"type": "string", "description": "\"media\", or a project folder: \"<project>/<folder>\"."}, "title": {"type": "string"}, "alt": {"type": "string"}}), &["import", "path", "to"]) },
         Tool { name: "convert_import", ability: "code", risk: "draft", description: "Convert an uploaded WordPress theme into a workspace theme project (block themes fully; classic PHP themes keep their CSS and assets on starter templates). Then read CONVERSION.md and refine.", schema: || obj(json!({"import": {"type": "string"}, "project": {"type": "string", "description": "new project name, lowercase-with-dashes"}}), &["import", "project"]) },
         Tool { name: "wp_inventory", ability: "site", risk: "read", description: "What this site brought from WordPress: identity, themes (active, theme_mods, menus, widgets), plugins (active in WP, files present, RustPress coverage, their tables, options, shortcodes and content types in use), page builders and their pages, extra tables with row counts, theme features, Elementor templates and widget types in use; meta_keys: custom fields per content type. Secrets show as set, never their values. Start every migration here. No section: a summary; then a section, a page at a time.", schema: || obj(json!({"section": {"type": "string", "enum": ["summary", "identity", "themes", "plugins", "shortcodes", "tables", "content_types", "builder_pages", "meta_keys"]}, "page": {"type": "integer"}, "refresh": {"type": "boolean", "description": "rebuild now instead of the copy from the last 5 minutes"}}), &[]) },
@@ -111,6 +112,7 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "list_files", ability: "code", risk: "read", description: "Map of a workspace project: each file with its line count and what it defines (functions, classes, hooks, routes, template blocks, CSS sections). Start here instead of reading files.", schema: || obj(json!({"project": {"type": "string"}}), &["project"]) },
         Tool { name: "search_files", ability: "code", risk: "read", description: "Find lines in a workspace project's files: plain text (any case) or a regex. Returns file, line number and the line, to read_file just that part.", schema: || obj(json!({"project": {"type": "string"}, "query": {"type": "string"}, "regex": {"type": "boolean"}, "under": {"type": "string", "description": "only paths starting (or ending) with this, e.g. templates/ or .css"}, "context": {"type": "integer", "description": "lines around each match, 0-3 (default 0)"}}), &["project", "query"]) },
         Tool { name: "read_file", ability: "code", risk: "read", description: "Read a workspace project file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "from_line": {"type": "integer", "description": "numbered lines from here (1-based), for a long file"}, "lines": {"type": "integer", "description": "with from_line; default 400"}}), &["project", "path"]) },
+        Tool { name: "add_font", ability: "code", risk: "draft", description: "Self-host a Google Fonts family in a theme: downloads WOFF2 files (sends Google only the family name) into <project>/assets/fonts/ and returns the @font-face rules and preload tag. Use it instead of fonts.googleapis.com links, @import or next/font.", schema: || obj(json!({"project": {"type": "string"}, "family": {"type": "string", "description": "as on fonts.google.com, e.g. Inter"}, "weights": {"type": "array", "items": {"type": "integer"}, "description": "e.g. [400, 600, 700]; default [400, 700]; at most 6"}, "italic": {"type": "boolean"}, "subsets": {"type": "array", "items": {"type": "string"}, "description": "default [\"latin\"]; add latin-ext, cyrillic… only for text that needs them"}}), &["project", "family"]) },
         Tool { name: "write_file", ability: "code", risk: "draft", description: "Create a workspace project text file, or replace all of it. To change part of an existing file, use edit_file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "content": {"type": "string"}}), &["project", "path", "content"]) },
         Tool { name: "edit_file", ability: "code", risk: "draft", description: "Change part of a workspace project file: each edit replaces exact text `old` (copied from read_file or search_files, without line numbers, unique in the file) with `new`. All edits apply or none. Much cheaper than rewriting the file.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string"}, "edits": {"type": "array", "items": {"type": "object", "properties": {"old": {"type": "string"}, "new": {"type": "string"}, "all": {"type": "boolean", "description": "replace every occurrence"}}, "required": ["old", "new"]}}}), &["project", "path", "edits"]) },
         Tool { name: "move_file", ability: "code", risk: "draft", description: "Move or rename a workspace project file, keeping its exact content. Use this to reorganize files, never write_file plus delete_file. Then fix the paths that load it.", schema: || obj(json!({"project": {"type": "string"}, "from": {"type": "string"}, "to": {"type": "string"}}), &["project", "from", "to"]) },
@@ -164,6 +166,7 @@ const REVIEW_TOOLS: &[&str] = &[
     "read_installed_file",
     "list_imports",
     "list_import_files",
+    "search_import_files",
     "read_import_file",
     "wp_inventory",
     "read_wp_source",
@@ -390,6 +393,181 @@ fn use_import_file(app: &App, rc: &RunCtx, args: &Value) -> Result<String, Strin
     workspace::copy_from_import(app, &src, &clean, project, folder)
 }
 
+/// Parts of block content the owner can't edit in place: Custom HTML blocks and HTML outside any
+/// block. Told to the agent after it saves a page, so it fixes them (a feedback loop, not a rule
+/// it has to remember).
+fn not_editable(content: &str) -> String {
+    fn walk(blocks: &[crate::blocks::Block], out: &mut Vec<String>) {
+        for b in blocks {
+            match b.name.as_deref() {
+                Some("core/html") | Some("core/freeform") => out.push(crate::util::strip_tags(&b.inner_html).split_whitespace().take(8).collect::<Vec<_>>().join(" ")),
+                // Text between blocks; HTML comments (`<!--more-->`, `<!--nextpage-->`) are fine.
+                None if strip_comments(&b.inner_html).contains('<') => out.push(crate::util::strip_tags(&b.inner_html).split_whitespace().take(8).collect::<Vec<_>>().join(" ")),
+                _ => walk(&b.inner_blocks, out),
+            }
+        }
+    }
+    fn strip_comments(html: &str) -> String {
+        let mut out = String::new();
+        let mut rest = html;
+        while let Some(i) = rest.find("<!--") {
+            out.push_str(&rest[..i]);
+            rest = rest[i..].find("-->").map_or("", |j| &rest[i + j + 3..]);
+        }
+        out.push_str(rest);
+        out
+    }
+    let mut parts = Vec::new();
+    walk(&crate::blocks::parse_blocks(content), &mut parts);
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nNot editable in the block editor ({} part{}: raw HTML): {}. Rebuild each as core blocks (heading, paragraph, list, image, buttons, group/columns/cover/media-text with a className the theme styles) and save again, unless the owner asked for raw HTML.",
+        parts.len(),
+        if parts.len() == 1 { "" } else { "s" },
+        parts.iter().take(5).map(|p| format!("“{}”", if p.is_empty() { "(markup only)" } else { p })).collect::<Vec<_>>().join(", ")
+    )
+}
+
+/// One @font-face rule of a Google Fonts stylesheet.
+#[derive(Debug, PartialEq)]
+struct FontFace {
+    subset: String,
+    style: String,
+    weight: u32,
+    url: String,
+    range: String,
+}
+
+/// The @font-face rules of a fonts.googleapis.com/css2 answer (each follows a `/* subset */` line).
+fn google_font_faces(css: &str) -> Vec<FontFace> {
+    let prop = |block: &str, name: &str| -> String {
+        block.split(';').find_map(|d| d.trim().trim_start_matches('{').trim().strip_prefix(name).and_then(|v| v.trim().strip_prefix(':')).map(|v| v.trim().to_string())).unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    for chunk in css.split("/* ").skip(1) {
+        let Some((subset, rest)) = chunk.split_once(" */") else { continue };
+        let Some(block) = rest.split_once("@font-face").and_then(|(_, b)| b.split_once('}')).map(|(b, _)| b) else { continue };
+        let src = prop(block, "src");
+        let url = src.split_once("url(").and_then(|(_, u)| u.split_once(')')).map(|(u, _)| u.trim_matches(['"', '\''].as_ref()).to_string()).unwrap_or_default();
+        let weight = prop(block, "font-weight").split_whitespace().next().and_then(|w| w.parse().ok()).unwrap_or(400);
+        if url.starts_with("https://fonts.gstatic.com/") && url.ends_with(".woff2") {
+            out.push(FontFace { subset: subset.trim().to_string(), style: prop(block, "font-style"), weight, url, range: prop(block, "unicode-range") });
+        }
+    }
+    out
+}
+
+/// add_font: a Google Fonts family saved into a theme as local WOFF2 files, so visitors never
+/// contact Google and no third-party request blocks rendering. Returns the @font-face rules.
+fn add_font(app: &App, args: &Value) -> Result<String, String> {
+    let project = a_str(args, "project");
+    let dir = workspace::project_dir(app, &project)?;
+    let family = a_str(args, "family").trim().to_string();
+    if family.is_empty() || family.len() > 60 || !family.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') {
+        return Err("Give the Google Fonts family name as shown there (letters, digits, spaces), such as “Inter” or “Playfair Display”.".into());
+    }
+    let mut weights: Vec<u32> =
+        args["weights"].as_array().map(|a| a.iter().filter_map(|w| w.as_u64()).map(|w| w as u32).filter(|w| (100..=900).contains(w) && w % 100 == 0).collect()).unwrap_or_default();
+    if weights.is_empty() {
+        weights = vec![400, 700];
+    }
+    weights.sort_unstable();
+    weights.dedup();
+    weights.truncate(6);
+    let italic = args["italic"].as_bool().unwrap_or(false);
+    let mut subsets: Vec<String> = args["subsets"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|s| s.as_str()).filter(|s| !s.is_empty() && s.len() <= 30 && s.chars().all(|c| c.is_ascii_lowercase() || c == '-')).map(String::from).collect())
+        .unwrap_or_default();
+    if subsets.is_empty() {
+        subsets = vec!["latin".into()];
+    }
+    let list = |w: &[u32], prefix: &str| w.iter().map(|w| format!("{prefix}{w}")).collect::<Vec<_>>();
+    let axis = if italic { format!("ital,wght@{}", [list(&weights, "0,"), list(&weights, "1,")].concat().join(";")) } else { format!("wght@{}", list(&weights, "").join(";")) };
+    let url = format!("https://fonts.googleapis.com/css2?family={}:{axis}&display=swap", family.replace(' ', "+"));
+    // A current browser's user agent: Google answers others with older formats than WOFF2.
+    let http = crate::util::public_http_with(30, 0);
+    let ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
+    let resp = http.get(&url).header("User-Agent", ua).call().map_err(|e| format!("Google Fonts has no “{family}” with weights {weights:?} ({e}). Check the name and weights on fonts.google.com."))?;
+    let mut css = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(resp.into_body().into_reader(), 512 * 1024), &mut css).map_err(|e| e.to_string())?;
+    let faces: Vec<FontFace> = google_font_faces(&css).into_iter().filter(|f| subsets.contains(&f.subset)).collect();
+    if faces.is_empty() {
+        let have: Vec<String> = google_font_faces(&css).into_iter().map(|f| f.subset).fold(Vec::new(), |mut v, s| {
+            if !v.contains(&s) {
+                v.push(s);
+            }
+            v
+        });
+        return Err(format!("“{family}” has none of the subsets {subsets:?}; it has {have:?}."));
+    }
+    // Variable fonts answer several weights with one file: one rule per file, with the weight range.
+    let mut files: Vec<(String, String, String, String, u32, u32)> = Vec::new(); // url, subset, style, range, min, max
+    for f in faces {
+        match files.iter_mut().find(|x| x.0 == f.url) {
+            Some(x) => {
+                x.4 = x.4.min(f.weight);
+                x.5 = x.5.max(f.weight);
+            }
+            None => files.push((f.url, f.subset, f.style, f.range, f.weight, f.weight)),
+        }
+    }
+    if files.len() > 24 {
+        return Err(format!("That is {} font files; ask for fewer weights, subsets or no italic.", files.len()));
+    }
+    let slug: String = family.to_ascii_lowercase().split_whitespace().collect::<Vec<_>>().join("-");
+    // Everything is downloaded first: a failure leaves no half-installed font.
+    let mut downloads = Vec::new();
+    for (src, subset, style, range, min, max) in &files {
+        if style != "normal" && style != "italic" {
+            return Err(format!("Unexpected font style “{style}” from Google Fonts."));
+        }
+        let resp = http.get(src).header("User-Agent", ua).call().map_err(|e| format!("Couldn't download {src}: {e}"))?;
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_body().into_reader(), 2 << 20), &mut data).map_err(|e| e.to_string())?;
+        if !data.starts_with(b"wOF2") {
+            return Err(format!("{src} isn't a WOFF2 font."));
+        }
+        let weight = if min == max { min.to_string() } else { format!("{min}-{max}") };
+        downloads.push((format!("{slug}-{style}-{weight}-{subset}.woff2"), data, style, range, min, max));
+    }
+    // The project's limits, as for any file the agent writes.
+    let existing = workspace::walk(&dir, workspace::MAX_PROJECT_FILES + 1);
+    let new_files = downloads.iter().filter(|(n, ..)| !dir.join("assets/fonts").join(n).is_file()).count();
+    let bytes: u64 = existing.iter().map(|(_, n)| n).sum::<u64>() + downloads.iter().map(|d| d.1.len() as u64).sum::<u64>();
+    if existing.len() + new_files > workspace::MAX_PROJECT_FILES || bytes > workspace::MAX_PROJECT_BYTES {
+        return Err(format!(
+            "The fonts would make the project too large (at most {} files, {}): ask for fewer weights or subsets.",
+            workspace::MAX_PROJECT_FILES,
+            crate::util::size_format(workspace::MAX_PROJECT_BYTES)
+        ));
+    }
+    let (mut rules, mut saved, mut total) = (String::new(), Vec::new(), 0usize);
+    for (name, data, style, range, min, max) in downloads {
+        let path = workspace::resolve(&dir, &format!("assets/fonts/{name}"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, &data).map_err(|e| e.to_string())?;
+        total += data.len();
+        let weight_css = if min == max { min.to_string() } else { format!("{min} {max}") };
+        rules.push_str(&format!(
+            "@font-face {{ font-family: \"{family}\"; font-style: {style}; font-weight: {weight_css}; font-display: swap; src: url(\"fonts/{name}\") format(\"woff2\");{} }}\n",
+            if range.is_empty() { String::new() } else { format!(" unicode-range: {range};") }
+        ));
+        saved.push(name);
+    }
+    Ok(format!(
+        "Saved {} files ({}) in {project}/assets/fonts/: {}.\nAdd these rules to tailwind.css (compiled to assets/build.css, so the paths work), or to a CSS file in assets/:\n{rules}\nPreload only the face the first screen's body text uses, in parts/base.html <head>:\n<link rel=\"preload\" href=\"{{{{ theme_url }}}}assets/fonts/{}\" as=\"font\" type=\"font/woff2\" crossorigin>\nThen use the family in the design tokens, with a system fallback (\"{family}\", ui-sans-serif, system-ui, sans-serif). Remove any fonts.googleapis.com link or @import. Google Fonts are OFL/Apache licensed: self-hosting is allowed; note it in AGENTS.md.",
+        saved.len(),
+        crate::util::size_format(total as u64),
+        saved.join(", "),
+        saved.first().cloned().unwrap_or_default()
+    ))
+}
+
 fn save_media_from_url(app: &App, rc: &RunCtx, args: &Value) -> Result<String, String> {
     let url = args["url"].as_str().unwrap_or("").trim();
     let parsed = url::Url::parse(url).map_err(|_| "Give a full https address.".to_string())?;
@@ -553,16 +731,29 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Outpu
     // The screenshot tool is the one that can hand back an image; the rest return text.
     // An installed theme or plugin the workspace doesn't have is copied in first, and a copy older
     // than the installed version is flagged, so changes start from what's live.
-    let note =
-        if ["list_files", "search_files", "read_file", "write_file", "edit_file", "delete_file", "move_file", "restore_file", "check_project", "preview_theme", "propose_install", "compare_installed"]
-            .contains(&name)
-            && !a_str(args, "project").is_empty()
-            && !READ_ONLY_CALL.with(|r| r.get())
-        {
-            workspace::ensure_project(app, &a_str(args, "project"))
-        } else {
-            None
-        };
+    let note = if [
+        "list_files",
+        "search_files",
+        "read_file",
+        "write_file",
+        "add_font",
+        "edit_file",
+        "delete_file",
+        "move_file",
+        "restore_file",
+        "check_project",
+        "preview_theme",
+        "propose_install",
+        "compare_installed",
+    ]
+    .contains(&name)
+        && !a_str(args, "project").is_empty()
+        && !READ_ONLY_CALL.with(|r| r.get())
+    {
+        workspace::ensure_project(app, &a_str(args, "project"))
+    } else {
+        None
+    };
     let res = if name == "screenshot_preview" {
         screenshot_preview(app, rc, args)
     } else if name == "browse" {
@@ -570,6 +761,22 @@ pub fn execute(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<Outpu
     } else {
         run(app, rc, name, args).map(Output::text)
     };
+    // Every change to a project is noted, so a review only counts for the project as it was
+    // reviewed (a delete or a move keeps files' old times).
+    if res.is_ok() {
+        let project = match name {
+            "write_file" | "edit_file" | "delete_file" | "move_file" | "restore_file" | "take_installed_file" | "add_font" | "convert_import" | "create_project" => a_str(args, "project"),
+            "use_import_file" => a_str(args, "to").split('/').next().filter(|p| *p != "media").unwrap_or("").to_string(),
+            _ => String::new(),
+        };
+        if !project.is_empty() {
+            if let Ok(d) = workspace::project_dir(app, &project) {
+                if d.is_dir() {
+                    workspace::mark_edited(&d);
+                }
+            }
+        }
+    }
     let res = match note {
         Some(n) => res.map(|mut o| {
             o.text = format!("{n}\n\n{}", o.text);
@@ -1188,17 +1395,35 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
         }
         "list_imports" => Ok(serde_json::to_string_pretty(&workspace::list_imports(app)).unwrap_or_default()),
         "list_import_files" => {
+            // A map, not a file dump: each file with its lines and what it defines (components,
+            // functions, routes, CSS sections), so the agent reads only the parts it needs.
             let d = workspace::import_dir(app, &a_str(args, "import"))?;
-            Ok(workspace::walk(&d, 3000).iter().filter(|(f, _)| import_visible(f)).map(|(f, n)| format!("{f} ({n} bytes)")).collect::<Vec<_>>().join("\n"))
+            // One folder: walked on its own, so a big import's 3000-file listing can't miss it.
+            let under = a_str(args, "under").trim_start_matches("./").trim_start_matches('/').trim_end_matches('/').to_string();
+            let files: Vec<(String, u64)> = if under.is_empty() {
+                workspace::walk(&d, 3000).into_iter().filter(|(f, _)| import_visible(f)).collect()
+            } else {
+                let sub = workspace::resolve(&d, &under)?;
+                workspace::walk(&sub, 3000).into_iter().map(|(f, n)| (format!("{under}/{f}"), n)).filter(|(f, _)| import_visible(f)).collect()
+            };
+            Ok(untrusted("file", &crate::ai::codemap::list_import(&d, &files)))
+        }
+        "search_import_files" => {
+            let d = workspace::import_dir(app, &a_str(args, "import"))?;
+            let files: Vec<(String, u64)> = workspace::walk(&d, 3000).into_iter().filter(|(f, _)| import_visible(f)).collect();
+            let context = args.get("context").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            crate::ai::codemap::search(&d, &files, &a_str(args, "query"), args.get("regex").and_then(|v| v.as_bool()).unwrap_or(false), &a_str(args, "under"), context).map(|t| untrusted("file", &t))
         }
         "use_import_file" => use_import_file(app, rc, args),
+        "add_font" => add_font(app, args),
         "read_import_file" => {
             let d = workspace::import_dir(app, &a_str(args, "import"))?;
             let path = a_str(args, "path");
             if !import_visible(&path) {
                 return Err(format!("“{path}” looks like a settings, credentials or data file; only code, templates and assets can be read."));
             }
-            let text = read_part(&d, &path, args, 200_000)?;
+            // Whole files up to ~60 KB; a longer one in parts (from_line), as read_file.
+            let text = read_part(&d, &path, args, 60_000)?;
             Ok(untrusted("file", &text))
         }
         "wp_inventory" => Ok(crate::wpmigrate::inventory_text(app, &a_str(args, "section"), args["page"].as_u64().unwrap_or(1) as usize, args["refresh"].as_bool().unwrap_or(false))),
@@ -1318,7 +1543,8 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
         }
         "read_file" => {
             let d = workspace::project_dir(app, &a_str(args, "project"))?;
-            read_part(&d, &a_str(args, "path"), args, 300_000)
+            // ~60 KB at once (~15k tokens, carried on every later step); longer files in parts.
+            read_part(&d, &a_str(args, "path"), args, 60_000)
         }
         "write_file" => {
             let content = a_str(args, "content");
@@ -1396,7 +1622,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                 featured_media: seo.featured,
                 ..Default::default()
             })?;
-            Ok(format!("Saved draft #{id}. Edit it at {}", app.admin_url(&format!("post?post={id}&action=edit"))))
+            Ok(format!("Saved draft #{id}. Edit it at {}{}", app.admin_url(&format!("post?post={id}&action=edit")), not_editable(&a_str(args, "content"))))
         }
         "propose_content_update" => {
             let id = args.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -1440,7 +1666,7 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             }
             let what = if a.get("slug").is_some() && a.as_object().is_some_and(|o| o.len() == 2) { "Change the address of" } else { "Edit" };
             let c = changes::propose(app, "update_content", a, format!("{what} “{}” (#{id})", crate::util::decode_entities(&p.title)), &a_str(args, "reason"), &rc.conversation, &rc.agent, rc.user)?;
-            Ok(pending_msg(&c))
+            Ok(format!("{}{}", pending_msg(&c), not_editable(&a_str(args, "content"))))
         }
         "list_redirects" => {
             let page = args.get("page").and_then(|v| v.as_i64()).unwrap_or(1).max(1);
@@ -1503,8 +1729,9 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             let reviewers: Vec<crate::ai::Agent> =
                 crate::ai::agents(app).into_iter().filter(|a| a.id != rc.agent && a.abilities.iter().any(|x| x == "review") && !a.abilities.iter().any(|x| x == "code")).collect();
             if !reviewers.is_empty() && !rc.conversation.is_empty() {
-                // A review counts only if it happened after the project's last edit.
-                let edited = crate::housekeeping::newest(&d).duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs() as i64).unwrap_or(0);
+                // A review counts only if it happened after the project's last edit (a preview
+                // rebuilding assets/build.css isn't an edit).
+                let edited = workspace::last_edit(&d);
                 let reviews = crate::ai::agent::load_meta(app, &rc.conversation).and_then(|c| c["reviews"].as_object().cloned()).unwrap_or_default();
                 let missing: Vec<String> = reviewers.iter().filter(|r| reviews.get(&r.id).and_then(|t| t.as_i64()).is_none_or(|at| at < edited)).map(|r| r.name.clone()).collect();
                 if !missing.is_empty() {
@@ -1805,7 +2032,7 @@ Plugins may ship templates for their content types (`single-product.html`, `arch
 Other files (css, js, images, fonts) are served from the theme folder via {{ theme_url }} (ends with /). Link them by plain name (`{{ theme_url }}css/app.css`, `{{ stylesheet_url }}`): RustPress serves content-hashed names (`app.3fa9c1d2e0.css`, cached a year, renamed on change): no `?ver=`, timestamps, own cache-busting, or big inline CSS.
 
 ## SEO and markup
-`{{ wp_head }}` prints the description, robots, canonical, Open Graph, Twitter cards and JSON-LD (Settings › SEO); robots.txt, /llms.txt, /llms-full.txt and `/page.md` versions exist. Never add meta descriptions, OG tags, JSON-LD, robots or llms files to a theme. Use one h1 per page, headings in order, real links (`<a href>`) and buttons, `<main>`, `<nav aria-label>`, `<article>`, `<time datetime>` and alt text.
+`{{ wp_head }}` prints the description, robots, canonical, Open Graph, Twitter cards and JSON-LD (Settings › SEO) and the speculation rules (pages fetched ahead on hover, Settings › Reading; never add your own `<script type="speculationrules">`, page transitions are theme CSS `@view-transition`); robots.txt, /llms.txt, /llms-full.txt and `/page.md` versions exist. Never add meta descriptions, OG tags, JSON-LD, robots or llms files to a theme. Use one h1 per page, headings in order, real links (`<a href>`) and buttons, `<main>`, `<nav aria-label>`, `<article>`, `<time datetime>` and alt text.
 
 ## Context variables
 - site: {name, description, home, lang, dir (ltr|rtl), rtl, locale, logo: {id, url, alt, width, height} or null (Settings › General › Site Logo: the header logo, not a theme option or file; site name as alt and fallback), icon: 512 px site icon URL or null}; page_title; stylesheet_url; theme_url; body_class; year; generator. Favicon, Apple touch icon and web manifest come from `{{ wp_head }}`: never add your own
@@ -2018,10 +2245,11 @@ Posts and pages: block markup as WordPress saves it (owners edit it in the block
 - List: <!-- wp:list --><ul class="wp-block-list"><!-- wp:list-item --><li>A</li><!-- /wp:list-item --></ul><!-- /wp:list --> (numbered: {"ordered":true} + <ol>)
 - Quote: <!-- wp:quote --><blockquote class="wp-block-quote"><!-- wp:paragraph -->…<!-- /wp:paragraph --></blockquote><!-- /wp:quote -->
 - Image: <!-- wp:image {"id":ID,"sizeSlug":"large"} --><figure class="wp-block-image size-large"><img src="URL" alt="…" class="wp-image-ID"/></figure><!-- /wp:image -->
-- Layout: wp:group (div.wp-block-group), wp:columns > wp:column, wp:buttons > wp:button (a.wp-block-button__link.wp-element-button), wp:separator, wp:spacer, wp:cover.
+- Layout: wp:group (div.wp-block-group), wp:columns > wp:column, wp:buttons > wp:button (a.wp-block-button__link.wp-element-button), wp:separator, wp:spacer, wp:cover, wp:media-text.
+- Designed sections (hero, features, pricing): a layout block with {"className":"hero"} + class="wp-block-group hero", styled by the theme's CSS; text and images stay editable blocks. Images by media ID.
 - Attributes must match the HTML: {"textAlign":"center"} + has-text-align-center; {"style":{"color":{"text":"red"}}} + style="color:red" class="has-text-color".
 - Server-rendered: <!-- wp:latest-posts /-->, categories, archives, search, navigation, site-title.
-- Shortcodes: <!-- wp:shortcode -->[gallery]<!-- /wp:shortcode -->. Raw HTML: <!-- wp:html -->…<!-- /wp:html -->."#;
+- Shortcodes: <!-- wp:shortcode -->[gallery]<!-- /wp:shortcode -->. Raw HTML: <!-- wp:html -->…<!-- /wp:html --> (not editable in place: only when the owner asks)."#;
 
 const DOCS_DOCS: &str = r#"# AGENTS.md: project docs for agents
 
@@ -2105,6 +2333,39 @@ pub fn outside_loads(app: &App, html: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod editable_tests {
+    /// Saving a page tells the agent which parts the owner can't edit in the block editor.
+    #[test]
+    fn raw_html_is_reported() {
+        let blocks =
+            "<!-- wp:group {\"className\":\"hero\"} --><div class=\"wp-block-group hero\"><!-- wp:heading --><h2 class=\"wp-block-heading\">Hi</h2><!-- /wp:heading --></div><!-- /wp:group -->";
+        assert_eq!(super::not_editable(blocks), "");
+        assert_eq!(super::not_editable("<!-- wp:paragraph --><p>A</p><!-- /wp:paragraph -->\n<!--more-->\n<!-- wp:paragraph --><p>B</p><!-- /wp:paragraph -->"), "", "the more tag is fine");
+        let raw = format!("{blocks}\n\n<!-- wp:html --><div class=\"cards\"><h3>Fast hosting</h3></div><!-- /wp:html -->\n\n<section><p>Loose markup</p></section>");
+        let note = super::not_editable(&raw);
+        assert!(note.contains("2 parts") && note.contains("Fast hosting") && note.contains("Loose markup"), "{note}");
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    /// Google's stylesheet becomes rules for local files: the wanted subsets only, one file per
+    /// variable font (its weights merged), nothing but fonts.gstatic.com WOFF2 addresses.
+    #[test]
+    fn google_stylesheet_is_read() {
+        let css = "/* cyrillic */\n@font-face {\n  font-family: 'Inter';\n  font-style: normal;\n  font-weight: 400;\n  font-display: swap;\n  src: url(https://fonts.gstatic.com/s/inter/v20/c.woff2) format('woff2');\n  unicode-range: U+0301, U+0400-045F;\n}\n/* latin */\n@font-face {\n  font-family: 'Inter';\n  font-style: normal;\n  font-weight: 400;\n  font-display: swap;\n  src: url(https://fonts.gstatic.com/s/inter/v20/l.woff2) format('woff2');\n  unicode-range: U+0000-00FF, U+0131;\n}\n/* latin */\n@font-face {\n  font-family: 'Inter';\n  font-style: normal;\n  font-weight: 700;\n  src: url(https://fonts.gstatic.com/s/inter/v20/l.woff2) format('woff2');\n}\n/* latin */\n@font-face {\n  src: url(https://evil.example/x.woff2) format('woff2');\n}\n";
+        let faces = super::google_font_faces(css);
+        assert_eq!(faces.len(), 3, "{faces:?}");
+        assert_eq!(
+            faces[1],
+            super::FontFace { subset: "latin".into(), style: "normal".into(), weight: 400, url: "https://fonts.gstatic.com/s/inter/v20/l.woff2".into(), range: "U+0000-00FF, U+0131".into() }
+        );
+        assert_eq!(faces[2].weight, 700);
+        assert!(faces.iter().all(|f| f.url.starts_with("https://fonts.gstatic.com/")));
+    }
 }
 
 #[cfg(test)]

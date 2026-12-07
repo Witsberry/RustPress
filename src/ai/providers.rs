@@ -443,6 +443,17 @@ fn anthropic(p: &Provider, model: &str, effort: &str, system: &str, msgs: &[Valu
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
+    // An hour, not five minutes: agents pause longer than that (a teammate's review, a build,
+    // the owner's answer), and after a pause the whole conversation was sent at full price again.
+    // Writing costs 2x instead of 1.25x, only for the new part; reading stays a tenth.
+    if url::Url::parse(&base(p)).ok().and_then(|u| u.host_str().map(|h| h == "api.anthropic.com")).unwrap_or(false) {
+        body["cache_control"] = json!({"type": "ephemeral", "ttl": "1h"});
+        // Tools and instructions cached on their own too: when earlier messages change (old
+        // results shortened, a compaction) they still hit.
+        if !system.is_empty() {
+            body["system"] = json!([{"type": "text", "text": system, "cache_control": {"type": "ephemeral", "ttl": "1h"}}]);
+        }
+    }
     if !effort.is_empty() {
         body["output_config"] = json!({"effort": effort});
     }

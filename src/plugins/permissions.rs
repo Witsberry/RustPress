@@ -565,6 +565,7 @@ const CORE_RP_WORDS: &[&str] = &[
     "settings",
     "setup",
     "site",
+    "speculation",
     "static",
     "template",
     "timing",

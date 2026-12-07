@@ -21,6 +21,7 @@ Goal: the site looks and works as before, rebuilt natively and lighter. Never a 
 6. Decision gate (`ask_owner`, one brief): recommend a light rebuild of only what the site uses; offer full parity per plugin. List per plugin what is used (counts) and what would be dropped (unused templates, popups). Never drop a feature in use silently.
 7. Build in the workspace: theme with theme-builder, plugins with plugin-builder and secure-plugins. Covered by core (coverage "core" or "not needed"): map settings, don't rebuild.
    Replaced by an installed RustPress plugin (the owner names it, or site_overview lists an active plugin doing the same job): use it, never rebuild. Check it reads the old data (its `tables`, post types, meta keys, shortcodes against wp_inventory), counts match, settings mapped; gaps go in the decision gate. WordPress's own plugin entries never run here: nothing to deactivate.
+   Builder pages: theme-builder › Where content goes.
    Rebuilt natively but keeps the old plugin's settings, meta or hooks (`wpcf7_…`, `_elementor_…`): `"takes_over": ["<old slug>"]` in plugin.json, never the `options` permission; its data stays if the rebuild is removed.
 8. Verify: every old URL resolves, forms send, counts match wp_inventory, pages match the original at 390 and 1280 px.
 9. `propose_wp_conversion` with `what: "seo"`, then `what: "redirects"`: the owner approves each; the old meta and tables stay. Name the SEO fields it says RustPress lacks; don't invent fields.
@@ -42,7 +43,7 @@ Go down in order, saying how sure you are:
 | `the_permalink()` | `{{ post.url }}` |
 | the loop | `{% for p in posts %}` |
 | `get_template_part('x')` | `{% include "parts/x.html" %}` |
-| `wc_get_template()` / `wc_get_template_html()`, theme `woocommerce/` overrides | plugin `templates/<file>` via `rp.renderTemplate` / `rp_render_template`; theme copy in `templates/plugins/<plugin-slug>/<file>` |
+| `wc_get_template_html()`, theme `woocommerce/` overrides | `rp.renderTemplate` / `rp_render_template`; theme `templates/plugins/<slug>/<file>` |
 | `wp_nav_menu()` / `dynamic_sidebar()` | `nav` / `sidebar` |
 | `wp_head()` / `wp_body_open()` / `wp_footer()` | `{{ wp_head\|safe }}` / `{{ wp_body_open\|safe }}` / `{{ wp_footer\|safe }}` |
 | `body_class()`, enqueued CSS/JS | `{{ body_class }}`, `parts/base.html` |

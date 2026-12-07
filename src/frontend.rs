@@ -1256,7 +1256,7 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
         None => head,
     };
     let head = if options_css.is_empty() { head } else { format!("<style id=\"rp-theme-options\">{options_css}</style>\n{head}") };
-    let head = format!("{}{head}", crate::pwa::head(app));
+    let head = format!("{}{head}{}", crate::pwa::head(app), crate::speculation::head(app, req));
     // JavaScript errors on the site's pages go to Tools › Logs (Settings › General can turn this off).
     let head = if app.opt_json("rp_browser_logs").as_bool().unwrap_or(true) && !crate::app::ctx().export { format!("{}{head}", crate::logs::browser_script(false)) } else { head };
     c.insert("wp_head".into(), json!(head));

@@ -135,6 +135,7 @@ mod seo;
 mod server;
 mod shortcodes;
 mod siteicon;
+mod speculation;
 mod tailwind;
 mod terms;
 #[cfg(test)]

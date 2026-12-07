@@ -1470,7 +1470,7 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
             "rp_pwa_color",
         ],
         "writing" => &["default_category", "default_post_format"],
-        "reading" => &["show_on_front", "page_on_front", "page_for_posts", "posts_per_page", "posts_per_rss", "rss_use_excerpt", "blog_public"],
+        "reading" => &["show_on_front", "page_on_front", "page_for_posts", "posts_per_page", "posts_per_rss", "rss_use_excerpt", "blog_public", "rp_speculation"],
         "discussion" => &[
             "default_comment_status",
             "default_ping_status",
@@ -1521,6 +1521,9 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
             } else if *f == "WPLANG" {
                 let v = crate::i18n::clean(&s.req.post.str(f)).filter(|l| crate::i18n::available(app).iter().any(|(x, _)| x == l)).unwrap_or_else(|| "en_US".into());
                 app.update_option(f, if v == "en_US" { "" } else { &v });
+            } else if *f == "rp_speculation" {
+                let v = s.req.post.str(f);
+                app.update_option(f, if v == "off" || v == "conservative" { &v } else { "moderate" });
             } else if *f == "rp_pwa_color" {
                 let v = s.req.post.str(f).trim().to_ascii_lowercase();
                 app.update_option(f, if crate::pwa::valid_color(&v) { &v } else { "" });
@@ -1648,6 +1651,16 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
                 num("posts_per_rss", "Syndication feeds show the most recent", "items"),
                 check("rss_use_excerpt", "For each post in a feed, include", "Excerpt only (instead of full text)"),
                 format!("<tr><th>Search engine visibility</th><td><label><input name=\"blog_public\" type=\"checkbox\" value=\"0\"{}> Discourage search engines from indexing this site</label></td></tr>", if app.opt("blog_public") == "0" { " checked" } else { "" }),
+                {
+                    let m = crate::speculation::mode(app);
+                    let opt = |v: &str, label: &str| format!("<option value=\"{v}\"{}>{label}</option>", if m == v { " selected" } else { "" });
+                    format!(
+                        "<tr><th><label for=\"rp_speculation\">Load pages ahead</label></th><td><select name=\"rp_speculation\" id=\"rp_speculation\">{}{}{}</select><p class=\"description\">Visitors' browsers fetch a page when the pointer rests on its link, so it opens at once. Only the page itself, only for visitors who aren't signed in; nothing runs before they click.</p></td></tr>",
+                        opt("moderate", "On hover (recommended)"),
+                        opt("conservative", "On click"),
+                        opt("off", "Off")
+                    )
+                },
             ]
             .concat(),
         ),

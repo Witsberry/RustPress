@@ -1,16 +1,24 @@
 ---
 name: theme-builder
-description: Theme work: brief, tokens, theme options, links by ID, presentation only, RTL, motion, icons, licence.
+description: Theme work: where content, images and fonts go, brief, tokens, theme options, links by ID, presentation only, RTL, motion, icons, licence.
 ---
 # Theme builder
 
 Template syntax, hierarchy, context variables, SEO output: rustpress_docs `themes`.
 
+## Where content goes (default; the owner may change it)
+- **One page's content** (hero, sections, features, FAQ, CTAs, their text and images): blocks in that page, editable in the block editor. A section is a layout block with a `className` styled by the theme's CSS (rustpress_docs `content` › Designed sections); the editor canvas loads that CSS. Every heading, text, image, button and list is its own core block, so the owner edits each in place; never Custom HTML (`wp:html`) for content (create_draft reports any). Icons and decoration: theme CSS on the className, or an image block. Never theme options or template HTML for one page's content.
+- **Theme options**: only what is site-wide or repeats on several pages: logo, colours, header CTA, footer text and links, social links, contact details, layout choices (select), counts.
+- **Templates and parts**: layout and chrome only (header, footer, navigation, wrappers, archives, 404).
+- **Repeated items** (blog, products, team, case studies): posts or a content type (a plugin).
+- **Images**: site-specific ones (photos, products, this site's logo and hero) in the media library, used by ID in blocks, featured images or `image` options. Images that belong to a reusable theme's design (icons, patterns, backgrounds, default illustrations) in its `assets/`. Never remote URLs. Missing: hide the block or show title text.
+- **Fonts**: self-hosted (`add_font` for Google; web-performance › Fonts). Never a font CDN.
+
 ## Order of work (no skipped steps)
 1. **Brief**: after site_overview, content and Settings, one ask_owner (with the identity questions; recommended options): purpose and goals, audience, tone (2–3 adjectives), brand colours and fonts, sites they like and dislike, logo and icon (Settings › General; offer to make them), pages and sections, calls to action, languages; for search and AI assistants: the organization or person behind it, profiles elsewhere, a one-sentence summary. Put those in Settings › SEO (feeds JSON-LD and llms.txt). One-screen spec (goal, audience, pages, sections, options, acceptance criteria), owner-confirmed.
 2. **Design tokens** in `tailwind.css` `@theme` (or `:root` custom properties):
    - colour roles, light and dark: bg, surface, text, muted, border, accent, accent-contrast, focus, success, warning, danger
-   - type scale (fluid `clamp()` for display sizes), font families (system stack or at most 2 self-hosted WOFF2, `font-display: swap`), line heights, 4/8 spacing scale, radii, one shadow scale, motion durations (values: design-taste)
+   - type scale (fluid `clamp()` for display sizes), font families (system stack or at most 2 self-hosted), line heights, 4/8 spacing scale, radii, one shadow scale, motion durations (values: design-taste)
    - check contrast of every text/background pair before use
    - top of AGENTS.md: tokens and type pairing, and why they suit this site.
 3. **Layout and components** from tokens only: no raw hex, pixel sizes or font names in templates. `parts/base.html`: document, header, navigation, footer, `{% block main %}`.
@@ -19,10 +27,9 @@ Template syntax, hierarchy, context variables, SEO output: rustpress_docs `theme
 
 ## Defaults (unless the owner says otherwise)
 - Tailwind v4 classes (starter); compiled CSS, never a CDN script.
-- Option (`theme-options.json`, Appearance › Theme Options, live preview) for anything changeable: logo, colours, hero/intro copy, images, buttons, section toggles, footer text and links, social links, layout choices (select), counts.
-- Images: `image` options (Media Library) or featured images; never hard-coded URLs or bundled stock photos; empty: hide the block or show title text.
+- App-like page changes: the core already fetches pages ahead on hover. Add `@view-transition { navigation: auto; }` and `view-transition-name` on lasting parts (header, a card image becoming the hero), inside `@media (prefers-reduced-motion: no-preference)`. Never client-side routing or an SPA framework.
 - Content from the site (posts, pages, `nav`, categories, site name/description, options). No lorem ipsum, fake testimonials or stats, invented company facts. Template text: UI labels only ("Search", "Older posts").
-- Repeating structures (features, links, team, FAQ): `repeater` options or real content, never copy-pasted markup.
+- Repeating structures: blocks or posts; `repeater` options only for site-wide lists (footer links, social); never copy-pasted markup.
 
 ## Themes present; plugins do
 Whatever must survive a theme switch (content, features) is a plugin's job.
@@ -71,7 +78,7 @@ Always: `prefers-reduced-motion: reduce` turns motion off (content still appears
 ## Icons and graphics
 - One icon set per theme: bundled Lucide (find_icons, get_icon; ISC), or Tabler (MIT) / Heroicons (MIT). Copy as inline SVG into a `parts/icons.html` macro (`viewBox="0 0 24 24"`, `stroke="currentColor"`, one stroke width, `aria-hidden="true"`); note set and licence in AGENTS.md. Never icon fonts, emoji as icons, or mixed sets.
 - Missing icon: draw to match (24 grid, stroke width, caps, joins, 2 px padding).
-- Illustrations: small SVG using tokens. Photos from the Media Library; never hot-linked.
+- Illustrations: small SVG using tokens.
 - Share image 1200×630, site icon 512×512, hero illustration: SVG from the tokens, saved with make_image (png, webp or cleaned svg); site icon and logo set in Settings › General if the owner agrees.
 
 ## Deliver

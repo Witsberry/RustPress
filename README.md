@@ -694,6 +694,8 @@ programs while compiling. Without the sandbox, nothing is built.
   and a `Server-Timing` header for administrators (queries, database time, plugin calls and their
   time, total). Plugins with per-visitor output opt a page out with the `rp_page_cacheable` filter,
   vary it with `rp_page_cache_key`, and purge a CDN on the `rp_cache_purged` action.
+  Signed-out visitors' browsers fetch the next page's HTML on hover (Speculation Rules; Settings ›
+  Reading: on hover, on click or off), so pages open at once.
 * **Redis, Valkey and Memcached** (`cache_url` in `rp-config.toml`): cached pages shared by every
   server behind a load balancer, invalidated on all of them at once, and a persistent object cache
   for plugins (`wp_cache_*`, transients, `wp.cache`). Built-in clients (TLS with `rediss://`); if
