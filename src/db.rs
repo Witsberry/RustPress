@@ -2041,6 +2041,7 @@ mod read_only_tests {
 #[cfg(test)]
 mod socket_tests {
     #[test]
+    #[cfg(unix)]
     fn local_postgres_uses_its_socket() {
         let yes = |p: &str| p == "/var/run/postgresql/.s.PGSQL.5432";
         assert_eq!(super::pg_local_socket("postgres://u:p@localhost/db", yes).as_deref(), Some("postgres://u:p@%2Fvar%2Frun%2Fpostgresql:5432/db"));

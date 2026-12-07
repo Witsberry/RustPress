@@ -2804,112 +2804,117 @@ mod storage_tests {
         assert!(super::DbUrlFile::write(&f, None).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
 
-        // The sandbox, on real folders: a site whose rp-content is a link, a home with the CLI.
-        let t = std::env::temp_dir().join(format!("rp-sbx-agy-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&t);
-        let (site, home) = (t.join("site"), t.join("home"));
-        std::fs::create_dir_all(site.join("content-real/ai/cli/c1")).unwrap();
-        std::os::unix::fs::symlink(site.join("content-real"), site.join("rp-content")).unwrap();
-        for d in [".gemini/antigravity-cli/bin", ".gemini/antigravity-cli/conversations", ".gemini/config", ".local/bin", ".ssh"] {
-            std::fs::create_dir_all(home.join(d)).unwrap();
-        }
-        std::fs::write(site.join("rp-config.toml"), "secret_key = 'x'").unwrap();
-        std::fs::write(home.join(".bashrc"), "# shell").unwrap();
-        std::fs::write(home.join(".gemini/credentials.json"), "{}").unwrap();
-        std::fs::write(home.join(".local/bin/agy"), "").unwrap();
-        std::fs::write(site.join("rp"), "").unwrap();
-        std::fs::create_dir_all(t.join("sock")).unwrap();
-        std::fs::write(t.join("sock/s"), "").unwrap();
-        let (content, cli_dir) = (site.join("rp-content"), site.join("rp-content/ai/cli/c1"));
-        let real_cli = site.join("content-real/ai/cli/c1").canonicalize().unwrap();
-        let args = |bin: &Path| -> Vec<String> {
-            super::sandbox_args(&site, &content, Some(&home), bin, &cli_dir, &site.join("rp"), &t.join("sock/s")).iter().map(|s| s.to_string_lossy().to_string()).collect()
-        };
-        let a = args(&home.join(".local/bin/agy"));
-        let s = |p: &Path| p.canonicalize().unwrap_or(p.to_path_buf()).to_string_lossy().to_string();
-        let at = |w: &[&str]| a.windows(w.len()).position(|x| x == w).unwrap_or_else(|| panic!("{w:?} in {a:?}"));
-        // Nothing of the system but what programs need; no bus, no database sockets, no /etc.
-        for w in [["--tmpfs", "/run"], ["--tmpfs", "/var"], ["--tmpfs", "/tmp"], ["--unsetenv", "XDG_RUNTIME_DIR"], ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]] {
-            at(&w);
-        }
-        let sources: Vec<(&str, &str)> = a.windows(2).filter(|w| w[0].contains("bind")).map(|w| (w[0].as_str(), w[1].as_str())).collect();
-        for (_, src) in &sources {
-            assert!(!["/", "/etc", "/home", "/root", "/run", "/var"].contains(src), "{src} mounted");
-            assert!(*src != s(&site) && *src != s(&home), "{src} mounted whole");
-        }
-        // Written back to the host: only the chat's folder and the sign-in file.
-        for (flag, src) in &sources {
-            if *flag == "--bind" || *flag == "--bind-try" {
-                assert!(src.starts_with(&s(&real_cli)) || *src == s(&home.join(".gemini/credentials.json")), "{src} writable");
+        // Bubblewrap and symlinks: Unix only.
+        #[cfg(unix)]
+        {
+            // The sandbox, on real folders: a site whose rp-content is a link, a home with the CLI.
+            let t = std::env::temp_dir().join(format!("rp-sbx-agy-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&t);
+            let (site, home) = (t.join("site"), t.join("home"));
+            std::fs::create_dir_all(site.join("content-real/ai/cli/c1")).unwrap();
+            std::os::unix::fs::symlink(site.join("content-real"), site.join("rp-content")).unwrap();
+            for d in [".gemini/antigravity-cli/bin", ".gemini/antigravity-cli/conversations", ".gemini/config", ".local/bin", ".ssh"] {
+                std::fs::create_dir_all(home.join(d)).unwrap();
             }
-        }
-        // The site's folder covered after the system mounts; the empty home, then Antigravity's
-        // folder read-only, then its working folders as throwaway ones.
-        assert!(at(&["--ro-bind-try", "/usr", "/usr"]) < at(&["--tmpfs", &s(&site)]));
-        let state = s(&home.join(".gemini/antigravity-cli"));
-        assert!(at(&["--tmpfs", &s(&home)]) < at(&["--ro-bind-try", &state, &state]));
-        assert!(at(&["--ro-bind-try", &state, &state]) < at(&["--tmpfs", &s(&home.join(".gemini/antigravity-cli/conversations"))]));
-        // The linked rp-content: the real folder, also where it is named.
-        let real = real_cli.to_string_lossy().to_string();
-        at(&["--bind", &real, &real]);
-        at(&["--bind", &real, &cli_dir.to_string_lossy()]);
-        // The CLI file alone (its folder ~/.local/bin holds other programs), read-only; the socket read-only.
-        let agy = s(&home.join(".local/bin/agy"));
-        at(&["--ro-bind", &agy, &agy]);
-        assert!(!sources.iter().any(|(_, src)| *src == s(&home.join(".local/bin"))));
-        let sock = s(&t.join("sock/s"));
-        at(&["--ro-bind", &sock, &sock]);
-        // A site inside a mounted system folder is covered; one that is a system folder gets no sandbox.
-        let u: Vec<String> = super::sandbox_args(
-            Path::new("/usr/local/site"),
-            Path::new("/usr/local/site/rp-content"),
-            None,
-            Path::new("/usr/bin/cat"),
-            Path::new("/usr/local/site/rp-content/ai/cli/c1"),
-            Path::new("/usr/local/site/rp"),
-            &t.join("sock/s"),
-        )
-        .iter()
-        .map(|s| s.to_string_lossy().to_string())
-        .collect();
-        let ut = |w: &[&str]| u.windows(w.len()).position(|x| x == w).unwrap_or_else(|| panic!("{w:?} in {u:?}"));
-        assert!(ut(&["--ro-bind-try", "/usr", "/usr"]) < ut(&["--tmpfs", "/usr/local/site"]));
-        let bw = || Some("/usr/bin/bwrap".to_string());
-        assert!(super::cli_sandbox_with(bw(), Path::new("/usr"), Path::new("/usr/rp-content"), Some(&home), Path::new("/usr/bin/cat")).is_err());
-        assert!(super::cli_sandbox_with(bw(), Path::new("/"), Path::new("/rp-content"), Some(&home), Path::new("/usr/bin/cat")).is_err());
-        // Where bubblewrap works here: the site's config, the home's other files and the
-        // system's service files really can't be read from inside, and nothing the CLI writes
-        // to its settings reaches the host.
-        if let Ok(Some(bwrap)) = super::cli_sandbox(&site, &content, Some(&home), Path::new("/usr/bin/cat")) {
-            let run = |cmd: &str| {
-                let mut args = super::sandbox_args(&site, &content, Some(&home), Path::new("/usr/bin/cat"), &cli_dir, &site.join("rp"), &t.join("sock/s"));
-                args.extend(["/bin/sh".into(), "-c".into(), cmd.into()]);
-                std::process::Command::new(&bwrap).args(args).env_clear().stderr(std::process::Stdio::null()).status().map(|st| st.success()).unwrap_or(false)
+            std::fs::write(site.join("rp-config.toml"), "secret_key = 'x'").unwrap();
+            std::fs::write(home.join(".bashrc"), "# shell").unwrap();
+            std::fs::write(home.join(".gemini/credentials.json"), "{}").unwrap();
+            std::fs::write(home.join(".local/bin/agy"), "").unwrap();
+            std::fs::write(site.join("rp"), "").unwrap();
+            std::fs::create_dir_all(t.join("sock")).unwrap();
+            std::fs::write(t.join("sock/s"), "").unwrap();
+            let (content, cli_dir) = (site.join("rp-content"), site.join("rp-content/ai/cli/c1"));
+            let real_cli = site.join("content-real/ai/cli/c1").canonicalize().unwrap();
+            let args = |bin: &Path| -> Vec<String> {
+                super::sandbox_args(&site, &content, Some(&home), bin, &cli_dir, &site.join("rp"), &t.join("sock/s")).iter().map(|s| s.to_string_lossy().to_string()).collect()
             };
-            assert!(run("true"), "the sandbox starts");
-            assert!(!run(&format!("cat {}", site.join("rp-config.toml").display())), "the site's config is hidden");
-            assert!(!run(&format!("cat {}", home.join(".bashrc").display())), "the home's files are hidden");
-            assert!(!run(&format!("echo x > {}", home.join(".local/bin/agy").display())), "the CLI can't be replaced");
-            assert!(!run("ls /etc/systemd"), "service files are hidden");
-            assert!(run(&format!("echo hi > {}/note", cli_dir.display())), "the chat's folder is writable");
-            let agy_dir = home.join(".gemini/antigravity-cli");
-            assert!(!run(&format!("echo '{{}}' > {}/settings.json", agy_dir.display())), "settings can't be planted");
-            assert!(!run(&format!("mkdir -p {}/mcp/x", agy_dir.display())), "MCP servers can't be planted");
-            assert!(run(&format!("echo c > {}/conversations/c1", agy_dir.display())), "its working folders are writable");
-            let _ = run(&format!("mkdir -p {0}/.config/antigravity && echo x > {0}/.config/antigravity/settings.json", home.display()));
-            assert!(
-                !agy_dir.join("settings.json").exists() && !agy_dir.join("mcp").exists() && !agy_dir.join("conversations/c1").exists() && !home.join(".config/antigravity").exists(),
-                "nothing reaches the host"
-            );
-            assert!(run(&format!("echo '{{\"t\":1}}' > {}", home.join(".gemini/credentials.json").display())), "the sign-in can be refreshed");
+            let a = args(&home.join(".local/bin/agy"));
+            let s = |p: &Path| p.canonicalize().unwrap_or(p.to_path_buf()).to_string_lossy().to_string();
+            let at = |w: &[&str]| a.windows(w.len()).position(|x| x == w).unwrap_or_else(|| panic!("{w:?} in {a:?}"));
+            // Nothing of the system but what programs need; no bus, no database sockets, no /etc.
+            for w in [["--tmpfs", "/run"], ["--tmpfs", "/var"], ["--tmpfs", "/tmp"], ["--unsetenv", "XDG_RUNTIME_DIR"], ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]] {
+                at(&w);
+            }
+            let sources: Vec<(&str, &str)> = a.windows(2).filter(|w| w[0].contains("bind")).map(|w| (w[0].as_str(), w[1].as_str())).collect();
+            for (_, src) in &sources {
+                assert!(!["/", "/etc", "/home", "/root", "/run", "/var"].contains(src), "{src} mounted");
+                assert!(*src != s(&site) && *src != s(&home), "{src} mounted whole");
+            }
+            // Written back to the host: only the chat's folder and the sign-in file.
+            for (flag, src) in &sources {
+                if *flag == "--bind" || *flag == "--bind-try" {
+                    assert!(src.starts_with(&s(&real_cli)) || *src == s(&home.join(".gemini/credentials.json")), "{src} writable");
+                }
+            }
+            // The site's folder covered after the system mounts; the empty home, then Antigravity's
+            // folder read-only, then its working folders as throwaway ones.
+            assert!(at(&["--ro-bind-try", "/usr", "/usr"]) < at(&["--tmpfs", &s(&site)]));
+            let state = s(&home.join(".gemini/antigravity-cli"));
+            assert!(at(&["--tmpfs", &s(&home)]) < at(&["--ro-bind-try", &state, &state]));
+            assert!(at(&["--ro-bind-try", &state, &state]) < at(&["--tmpfs", &s(&home.join(".gemini/antigravity-cli/conversations"))]));
+            // The linked rp-content: the real folder, also where it is named.
+            let real = real_cli.to_string_lossy().to_string();
+            at(&["--bind", &real, &real]);
+            at(&["--bind", &real, &cli_dir.to_string_lossy()]);
+            // The CLI file alone (its folder ~/.local/bin holds other programs), read-only; the socket read-only.
+            let agy = s(&home.join(".local/bin/agy"));
+            at(&["--ro-bind", &agy, &agy]);
+            assert!(!sources.iter().any(|(_, src)| *src == s(&home.join(".local/bin"))));
+            let sock = s(&t.join("sock/s"));
+            at(&["--ro-bind", &sock, &sock]);
+            // A site inside a mounted system folder is covered; one that is a system folder gets no sandbox.
+            let u: Vec<String> = super::sandbox_args(
+                Path::new("/usr/local/site"),
+                Path::new("/usr/local/site/rp-content"),
+                None,
+                Path::new("/usr/bin/cat"),
+                Path::new("/usr/local/site/rp-content/ai/cli/c1"),
+                Path::new("/usr/local/site/rp"),
+                &t.join("sock/s"),
+            )
+            .iter()
+            .map(|s| s.to_string_lossy().to_string())
+            .collect();
+            let ut = |w: &[&str]| u.windows(w.len()).position(|x| x == w).unwrap_or_else(|| panic!("{w:?} in {u:?}"));
+            assert!(ut(&["--ro-bind-try", "/usr", "/usr"]) < ut(&["--tmpfs", "/usr/local/site"]));
+            let bw = || Some("/usr/bin/bwrap".to_string());
+            assert!(super::cli_sandbox_with(bw(), Path::new("/usr"), Path::new("/usr/rp-content"), Some(&home), Path::new("/usr/bin/cat")).is_err());
+            assert!(super::cli_sandbox_with(bw(), Path::new("/"), Path::new("/rp-content"), Some(&home), Path::new("/usr/bin/cat")).is_err());
+            // Where bubblewrap works here: the site's config, the home's other files and the
+            // system's service files really can't be read from inside, and nothing the CLI writes
+            // to its settings reaches the host.
+            if let Ok(Some(bwrap)) = super::cli_sandbox(&site, &content, Some(&home), Path::new("/usr/bin/cat")) {
+                let run = |cmd: &str| {
+                    let mut args = super::sandbox_args(&site, &content, Some(&home), Path::new("/usr/bin/cat"), &cli_dir, &site.join("rp"), &t.join("sock/s"));
+                    args.extend(["/bin/sh".into(), "-c".into(), cmd.into()]);
+                    std::process::Command::new(&bwrap).args(args).env_clear().stderr(std::process::Stdio::null()).status().map(|st| st.success()).unwrap_or(false)
+                };
+                assert!(run("true"), "the sandbox starts");
+                assert!(!run(&format!("cat {}", site.join("rp-config.toml").display())), "the site's config is hidden");
+                assert!(!run(&format!("cat {}", home.join(".bashrc").display())), "the home's files are hidden");
+                assert!(!run(&format!("echo x > {}", home.join(".local/bin/agy").display())), "the CLI can't be replaced");
+                assert!(!run("ls /etc/systemd"), "service files are hidden");
+                assert!(run(&format!("echo hi > {}/note", cli_dir.display())), "the chat's folder is writable");
+                let agy_dir = home.join(".gemini/antigravity-cli");
+                assert!(!run(&format!("echo '{{}}' > {}/settings.json", agy_dir.display())), "settings can't be planted");
+                assert!(!run(&format!("mkdir -p {}/mcp/x", agy_dir.display())), "MCP servers can't be planted");
+                assert!(run(&format!("echo c > {}/conversations/c1", agy_dir.display())), "its working folders are writable");
+                let _ = run(&format!("mkdir -p {0}/.config/antigravity && echo x > {0}/.config/antigravity/settings.json", home.display()));
+                assert!(
+                    !agy_dir.join("settings.json").exists() && !agy_dir.join("mcp").exists() && !agy_dir.join("conversations/c1").exists() && !home.join(".config/antigravity").exists(),
+                    "nothing reaches the host"
+                );
+                assert!(run(&format!("echo '{{\"t\":1}}' > {}", home.join(".gemini/credentials.json").display())), "the sign-in can be refreshed");
+            }
+            let _ = std::fs::remove_dir_all(&t);
+            // Not when the CLI or its sign-in lives inside the site's folder: refused, not run bare.
+            assert!(super::cli_sandbox_with(bw(), Path::new("/srv/site"), Path::new("/srv/site/rp-content"), Some(Path::new("/srv/site")), Path::new("/usr/bin/agy")).is_err());
+            assert!(super::cli_sandbox_with(bw(), Path::new("/srv/site"), Path::new("/srv/site/rp-content"), Some(Path::new("/home/u")), Path::new("/srv/site/node_modules/.bin/agy")).is_err());
         }
-        let _ = std::fs::remove_dir_all(&t);
-        // Not when the CLI or its sign-in lives inside the site's folder: refused, not run bare.
-        assert!(super::cli_sandbox_with(bw(), Path::new("/srv/site"), Path::new("/srv/site/rp-content"), Some(Path::new("/srv/site")), Path::new("/usr/bin/agy")).is_err());
-        assert!(super::cli_sandbox_with(bw(), Path::new("/srv/site"), Path::new("/srv/site/rp-content"), Some(Path::new("/home/u")), Path::new("/srv/site/node_modules/.bin/agy")).is_err());
     }
 
     #[test]
+    #[cfg(unix)]
     fn bubblewrap_only_from_root_owned_system_folders() {
         use std::path::Path;
         for p in ["/usr/local/bin/bwrap", "/run/wrappers/bin/bwrap", "/run/current-system/sw/bin/bwrap"] {
@@ -2941,6 +2946,7 @@ mod storage_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_script_cli_gets_its_interpreter_in_the_sandbox() {
         use std::os::unix::fs::PermissionsExt;
         use std::path::Path;
@@ -3002,6 +3008,7 @@ mod storage_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_cli_that_cant_start_in_the_sandbox_is_refused_not_run_bare() {
         use std::os::unix::fs::PermissionsExt;
         use std::path::Path;
