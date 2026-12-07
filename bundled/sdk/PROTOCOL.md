@@ -260,6 +260,24 @@ for types and taxonomies they registered; partials live in their own folder and 
 one. Add data with the `template_context` filter (the context and the template name), and switch to
 another of your templates with `template_include`.
 
+Markup printed from code (a shortcode, a block render, a route, an account section) uses the same
+folder: `{"op": "render_template", "name": "checkout/form.html", "context": {...}}` returns
+`{"html"}` (or `{"error"}`), as WooCommerce's `wc_get_template_html()`. Only `.html` templates. The
+template sees only the given context plus `site`, `theme_url`, `theme_uri` and `year` (no request
+data), HTML-escaped as page templates; mark HTML you sanitized with `|safe`. `{{ __("Cart") }}` in a
+plugin's template looks in the plugin's text domain (its slug) first, then the theme's and the core's.
+Render a list with one call and loop (or `{% include %}` a row part) inside the template: each call
+costs a host round trip and a lookup (~50 µs), so 50 rows as 50 calls add ~3 ms, as one call ~0.1 ms. SDKs:
+`rp.renderTemplate(name, context)`, `rp_render_template( $name, $context )`, `render_template()`.
+
+Themes override any plugin template, whole pages and parts alike, with
+`templates/plugins/<slug>/<file>` (child theme first, then parent): every load of
+`plugins/<slug>/templates/<file>` (render_template, page templates, `{% include %}`, `{% extends %}`)
+takes the theme's copy when there is one. The plugin must ship the file (the theme's copy replaces
+it, never adds a new name), and an override can't include the original it replaces. The
+`rp_plugin_template` filter (the `plugins/<slug>/templates/<name>` path, slug, name) may hand a
+render to the template of an active plugin that requires this one (a child plugin).
+
 Templates the owner picks per post (a page builder's canvas or full-width layout, a landing page):
 `"page_templates": [{"file": "landing.html", "label": "Landing page", "post_types": ["page", "post"]}]`
 (SDKs: `rp.registerPageTemplate(file, {label, postTypes})`, `rp_register_page_template( $file, $label, $post_types )`,
@@ -345,9 +363,23 @@ PHP `rp_register_meta_box`, `add_meta_box`, `register_post_meta`, `get_post_meta
 object_type=)`, `get_post_meta(id, key, single=True)`, `update_post_meta(..., prev_value=)`,
 `add_post_meta(..., unique=)`, `delete_post_meta(..., value=)`; Rust `get_meta`, `get_meta_all`, `update_meta`,
 `update_meta_where`, `add_meta`, `delete_meta`, `delete_meta_value`. The same for user, term and comment meta
-(`getUserMeta`, `add_term_meta`…). Registered meta is for posts; user, term and comment meta registered
-(PHP `register_meta( 'user', … )`, `register_term_meta`, JS `objectType`, Python `object_type`) works but
-isn't typed or in the REST API.
+(`getUserMeta`, `add_term_meta`…). Registered meta is typed and in the REST API for posts and comments:
+`register_meta( 'comment', 'shop_rating', array( 'type' => 'integer', 'show_in_rest' => true,
+'object_subtype' => 'review' ) )`, JS `registerMeta(null, 'shop_rating', {objectType: 'comment', type:
+'integer', showInRest: true})`, Python `object_type="comment"`. Comment meta in REST: only the plugin's own
+`<slug>_…` keys unless it has `content:read`; the first plugin to register a key owns it. User and term
+meta registered works but isn't typed or in the REST API.
+
+Comments REST (`/wp/v2/comments`), as in WordPress: lists show `type=comment` (with the empty type of
+older databases) unless asked (`type=review`, `type=review,comment`, `type=pings`, `type=any`; another
+type than `comment` needs a plugin call or `edit_posts`); PHP `get_comments()` asks for every type unless
+given `type`. Visitors see only comments on published, viewable posts. Create and update take `type` (a plain name,
+≤20 characters; other than `comment` only from plugins' `rest` calls and users who may edit the post, so
+a visitor can't post a review the plugin didn't check) and `meta` (registered `show_in_rest` keys, as
+their type, saved before `comment_post` fires; other keys are left out; null deletes; same rights as
+`type`). The comment form's type comes from `preprocess_comment` (return `type: 'review'`). `meta` in answers
+holds those keys (`[]` when none is registered). `_fields=id,type,meta.shop_rating` (or `_fields[]=`) picks
+fields, nested with dots, in HTTP requests and plugins' `rest` calls alike.
 
 ## The visitor's request and cookies
 

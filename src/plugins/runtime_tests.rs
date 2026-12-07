@@ -284,6 +284,7 @@ wp.registerPostStatus('publish', {});
   for (const a of String((await wp.getOption('zz_js_attrs')) || '').split(',').filter(Boolean)) wp.registerTaxonomy('pa_' + a, ['zz_hidden']);
 })();
 wp.addFilter('zz_kses', (v) => wp.kses(v));
+wp.addFilter('zz_tpl', async (v) => wp.renderTemplate('box.html', { v }));
 wp.addFilter('zz_refresh', async () => { await wp.refreshRegistrations(); return 'asked'; });
 wp.run();"#,
             ),
@@ -294,8 +295,11 @@ wp.run();"#,
     // Browser code next to it isn't part of the sandboxed bundle.
     write(&plugins.join("zz-js/assets/js"), &[("front.js", "import x from './x.js'; fetch('/'); export default x;")]);
     write(&plugins.join("zz-js"), &[("tsconfig.json", "{ // comments are fine here\n}")]);
+    write(&plugins.join("zz-js/templates"), &[("box.html", "<p class=\"zz-box\">{{ v }}</p>")]);
     app.plugins.activate(&app, "zz-js").unwrap();
     check(&app, "zz-js");
+    // The sandbox's SDK (built into js-runtime.wasm) renders the plugin's templates.
+    assert_eq!(crate::hooks::apply_filters(&app, "zz_tpl", json!("<b>"), &[]), json!("<p class=\"zz-box\">&lt;b&gt;</p>"));
     {
         // WordPress's meta functions in JavaScript: a unique add is a lock, keys hold several values.
         crate::app::set_current_user(1);

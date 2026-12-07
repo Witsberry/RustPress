@@ -1568,9 +1568,32 @@ fn register(app: &App, slug: &str, d: Describe) {
         }
     }
     for m in d.meta {
+        if m.object == "comment" {
+            if let Some(mut m) = crate::fields::check_meta(slug, m) {
+                // Comment meta in the REST API is public: only the plugin's own keys, or any key
+                // for a plugin that may read content anyway; else it would publish another
+                // plugin's (or an old WordPress plugin's) private data.
+                if m.show_in_rest && !permissions::own_option(slug, &m.key) && !permissions::has(&perms, "content:read") {
+                    ignore(
+                        app,
+                        slug,
+                        format!("comment meta “{}” isn't the plugin's own key: kept out of the REST API (name it {}_…, or add the content:read permission)", m.key, slug.replace('-', "_")),
+                    );
+                    m.show_in_rest = false;
+                }
+                // A key is one plugin's, whatever comment type it was registered for.
+                if let Some(other) = reg.comment_meta.iter().find(|x| x.key.eq_ignore_ascii_case(&m.key) && x.source != slug) {
+                    ignore(app, slug, format!("comment meta “{}” is already registered by {}; ignored", m.key, other.source));
+                    continue;
+                }
+                reg.comment_meta.retain(|x| !(x.key.eq_ignore_ascii_case(&m.key) && x.post_type == m.post_type));
+                reg.comment_meta.push(m);
+            }
+            continue;
+        }
         if !m.object.is_empty() && m.object != "post" {
             if m.show_in_rest {
-                ignore(app, slug, format!("{} meta “{}” isn't shown in the REST API (only post meta is); read it with get_{}_meta", m.object, m.key, m.object));
+                ignore(app, slug, format!("{} meta “{}” isn't shown in the REST API (only post and comment meta are); read it with get_{}_meta", m.object, m.key, m.object));
             }
             continue;
         }
@@ -2526,6 +2549,11 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
         "get_post_meta" | "update_post_meta" | "delete_post_meta" | "add_post_meta" => post_meta_op(app, slug, &perms, op),
         // The theme's colours and fonts as CSS variables (public: they are in its stylesheet).
         "design_tokens" => crate::themes::design_tokens(app),
+        // The plugin's own template as HTML, overridable by the theme (wc_get_template_html).
+        "render_template" => match crate::themes::render_plugin_template(app, slug, op["name"].as_str().unwrap_or(""), op.get("context").unwrap_or(&Value::Null)) {
+            Ok(html) => json!({"html": html}),
+            Err(e) => json!({"error": e}),
+        },
         "revisions" | "restore_revision" => {
             let write = name == "restore_revision";
             let perm = if write { "content:write" } else { "content:read" };

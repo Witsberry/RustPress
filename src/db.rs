@@ -1694,6 +1694,7 @@ CREATE INDEX IF NOT EXISTS {comments}_approved_date ON {comments}(comment_approv
 CREATE INDEX IF NOT EXISTS {comments}_post_approved ON {comments}(comment_post_ID, comment_approved, comment_date_gmt);
 CREATE INDEX IF NOT EXISTS {comments}_date ON {comments}(comment_date_gmt, comment_ID);
 CREATE INDEX IF NOT EXISTS {comments}_parent ON {comments}(comment_parent);
+CREATE INDEX IF NOT EXISTS {comments}_type_approved_date ON {comments}(comment_type, comment_approved, comment_date_gmt);
 CREATE TABLE IF NOT EXISTS {links} (link_id INTEGER PRIMARY KEY AUTOINCREMENT, link_url TEXT NOT NULL DEFAULT '', link_name TEXT NOT NULL DEFAULT '', link_image TEXT NOT NULL DEFAULT '', link_target TEXT NOT NULL DEFAULT '', link_description TEXT NOT NULL DEFAULT '', link_visible TEXT NOT NULL DEFAULT 'Y', link_owner INTEGER NOT NULL DEFAULT 1, link_rating INTEGER NOT NULL DEFAULT 0, link_updated TEXT NOT NULL DEFAULT '0000-00-00 00:00:00', link_rel TEXT NOT NULL DEFAULT '', link_notes TEXT NOT NULL DEFAULT '', link_rss TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS {job_queue} (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL DEFAULT 'default', source TEXT NOT NULL DEFAULT '', hook TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]', unique_key TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, backoff TEXT NOT NULL DEFAULT '', timeout INTEGER NOT NULL DEFAULT 120, available_at INTEGER NOT NULL DEFAULT 0, reserved_at INTEGER NOT NULL DEFAULT 0, reserved_by TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS {job_queue}_due ON {job_queue}(status, available_at);
@@ -1723,8 +1724,12 @@ CREATE INDEX IF NOT EXISTS {usermeta}_meta_key ON {usermeta}(meta_key)
 /// WordPress database can be used as is.
 /// Indexes MySQL tables get besides WordPress's own (table, index, columns): the same as the
 /// SQLite and Postgres schemas have.
-const MYSQL_EXTRA_INDEXES: &[(&str, &str, &str)] =
-    &[("posts", "status_gmt", "post_status, post_date_gmt"), ("posts", "type_date", "post_type, post_date, ID"), ("comments", "post_approved", "comment_post_ID, comment_approved, comment_date_gmt")];
+const MYSQL_EXTRA_INDEXES: &[(&str, &str, &str)] = &[
+    ("posts", "status_gmt", "post_status, post_date_gmt"),
+    ("posts", "type_date", "post_type, post_date, ID"),
+    ("comments", "post_approved", "comment_post_ID, comment_approved, comment_date_gmt"),
+    ("comments", "type_approved_date", "comment_type, comment_approved, comment_date_gmt"),
+];
 
 const SCHEMA_MYSQL: &str = r#"
 CREATE TABLE IF NOT EXISTS {termmeta} (meta_id bigint(20) unsigned NOT NULL auto_increment, term_id bigint(20) unsigned NOT NULL default '0', meta_key varchar(255) default NULL, meta_value longtext, PRIMARY KEY (meta_id), KEY term_id (term_id), KEY meta_key (meta_key(191))) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -1762,6 +1767,7 @@ CREATE INDEX IF NOT EXISTS {comments}_approved_date ON {comments}(comment_approv
 CREATE INDEX IF NOT EXISTS {comments}_post_approved ON {comments}(comment_post_ID, comment_approved, comment_date_gmt);
 CREATE INDEX IF NOT EXISTS {comments}_date ON {comments}(comment_date_gmt, comment_ID);
 CREATE INDEX IF NOT EXISTS {comments}_parent ON {comments}(comment_parent);
+CREATE INDEX IF NOT EXISTS {comments}_type_approved_date ON {comments}(comment_type, comment_approved, comment_date_gmt);
 CREATE TABLE IF NOT EXISTS {links} (link_id BIGSERIAL PRIMARY KEY, link_url VARCHAR(255) NOT NULL DEFAULT '', link_name VARCHAR(255) NOT NULL DEFAULT '', link_image VARCHAR(255) NOT NULL DEFAULT '', link_target VARCHAR(25) NOT NULL DEFAULT '', link_description VARCHAR(255) NOT NULL DEFAULT '', link_visible VARCHAR(20) NOT NULL DEFAULT 'Y', link_owner BIGINT NOT NULL DEFAULT 1, link_rating BIGINT NOT NULL DEFAULT 0, link_updated VARCHAR(19) NOT NULL DEFAULT '0000-00-00 00:00:00', link_rel VARCHAR(255) NOT NULL DEFAULT '', link_notes TEXT NOT NULL DEFAULT '', link_rss VARCHAR(255) NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS {job_queue} (id BIGSERIAL PRIMARY KEY, queue VARCHAR(40) NOT NULL DEFAULT 'default', source VARCHAR(100) NOT NULL DEFAULT '', hook VARCHAR(120) NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]', unique_key VARCHAR(190) NOT NULL DEFAULT '', status VARCHAR(20) NOT NULL DEFAULT 'pending', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL DEFAULT 3, backoff VARCHAR(255) NOT NULL DEFAULT '', timeout BIGINT NOT NULL DEFAULT 120, available_at BIGINT NOT NULL DEFAULT 0, reserved_at BIGINT NOT NULL DEFAULT 0, reserved_by VARCHAR(64) NOT NULL DEFAULT '', created_at BIGINT NOT NULL DEFAULT 0, finished_at BIGINT NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS {job_queue}_due ON {job_queue}(status, available_at);

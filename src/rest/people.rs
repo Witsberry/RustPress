@@ -33,6 +33,10 @@ pub fn users_route(app: &App, r: &RestReq, seg: &[&str]) -> Result {
 }
 
 fn comment_json(app: &App, c: &Comment, edit: bool) -> Value {
+    comment_json_with(app, c, edit, &rest_comment_meta(app))
+}
+
+fn comment_json_with(app: &App, c: &Comment, edit: bool, meta: &[crate::fields::RegisteredMeta]) -> Value {
     let mut v = json!({
         "id": c.id, "post": c.post_id, "parent": c.parent, "author": c.user_id, "author_name": c.author, "author_url": c.author_url,
         "date": util::rest_date(&c.date), "date_gmt": util::rest_date(&c.date_gmt),
@@ -40,7 +44,7 @@ fn comment_json(app: &App, c: &Comment, edit: bool) -> Value {
         "status": match c.approved.as_str() { "1" => "approved", "0" => "hold", other => other },
         "type": c.comment_type,
         "author_avatar_urls": {},
-        "meta": [],
+        "meta": comment_meta_with(app, c, meta),
         "_links": {"self": [{"href": app.rest_url(&format!("wp/v2/comments/{}", c.id))}], "up": [{"embeddable": true, "post_type": "post", "href": app.rest_url(&format!("wp/v2/posts/{}", c.post_id))}]},
     });
     if edit {
@@ -52,12 +56,83 @@ fn comment_json(app: &App, c: &Comment, edit: bool) -> Value {
     v
 }
 
+/// Comment meta registered with show_in_rest (for the comment's type, or every type), typed;
+/// `[]` when none is (as in WordPress). Other comment meta never comes out.
+/// Comment meta shown in the REST API (one copy per list, not per comment).
+fn rest_comment_meta(app: &App) -> Vec<crate::fields::RegisteredMeta> {
+    app.registry.read().comment_meta.iter().filter(|m| m.show_in_rest).cloned().collect()
+}
+
+fn comment_meta_with(app: &App, c: &Comment, reg: &[crate::fields::RegisteredMeta]) -> Value {
+    let mut keys = reg.iter().filter(|m| m.post_type == "*" || m.post_type == c.comment_type).peekable();
+    if keys.peek().is_none() {
+        return json!([]);
+    }
+    let stored = app.db.get_all_meta(crate::db::MetaType::Comment, c.id);
+    Value::Object(keys.map(|m| (m.key.clone(), crate::fields::typed(&m.kind, stored.iter().find(|(k, _)| *k == m.key).map(|(_, v)| v.clone()), &m.default))).collect())
+}
+
+/// `meta` of a create or update: registered show_in_rest keys, as their type (others are left
+/// out); null deletes.
+fn comment_meta_input(app: &App, r: &RestReq, comment_type: &str) -> std::result::Result<Vec<(String, Option<String>)>, super::Out> {
+    let Some(meta) = r.params.get("meta") else { return Ok(vec![]) };
+    let Value::Object(meta) = meta else { return Err(err(400, "rest_invalid_param", "meta must be an object.")) };
+    let reg = app.registry.read().comment_meta.clone();
+    let mut out = Vec::new();
+    for (k, v) in meta {
+        // Keys not registered for the REST API are left out, as in WordPress.
+        let Some(m) = reg.iter().find(|m| &m.key == k && m.show_in_rest && (m.post_type == "*" || m.post_type == comment_type)) else { continue };
+        if v.is_null() {
+            out.push((k.clone(), None));
+        } else {
+            out.push((k.clone(), Some(crate::fields::untyped(&m.kind, v).map_err(|e| err(400, "rest_invalid_param", &format!("meta.{k} {e}")))?)));
+        }
+    }
+    Ok(out)
+}
+
+fn save_comment_meta(app: &App, id: i64, meta: Vec<(String, Option<String>)>) {
+    for (k, v) in meta {
+        match v {
+            Some(v) => app.db.update_meta(crate::db::MetaType::Comment, id, &k, &v),
+            None => {
+                app.db.delete_meta(crate::db::MetaType::Comment, id, &k);
+            }
+        }
+    }
+}
+
+/// `type`: a plain name (`comment`, `review`); other than `comment` only for plugins (acting for
+/// the site, even when a signed-in customer's request runs them) and those who may edit the post:
+/// a visitor can't post a "verified review" through the API.
+fn comment_type_input(app: &App, r: &RestReq, post_id: i64) -> std::result::Result<Option<String>, super::Out> {
+    let Some(t) = r.s("type") else { return Ok(None) };
+    if !crate::comments::valid_comment_type(&t) {
+        return Err(err(400, "rest_invalid_param", "type: lowercase letters, digits, - and _, at most 20."));
+    }
+    if t != "comment" && !crate::rest::plugin_call() && !app.current_user_can_for("edit_post", post_id) {
+        return Err(err(403, "rest_comment_invalid_type", "Sorry, you are not allowed to create comments of this type."));
+    }
+    Ok(Some(t))
+}
+
+/// Comments visitors may read: on published posts without a password, of a type visitors may
+/// open (not an internal type such as a scheduler's actions or a shop's orders).
+fn public_post(app: &App, p: &crate::posts::Post) -> bool {
+    p.status == "publish" && p.password.is_empty() && app.post_type(&p.post_type).is_some_and(|t| t.queryable())
+}
+
 fn list_comments(app: &App, r: &RestReq) -> Result {
     let (page, per) = r.page();
     let moderator = app.current_user_can("moderate_comments");
     let status = r.s("status").unwrap_or_else(|| "approve".into());
     if status != "approve" && status != "approved" && !moderator {
         return Err(forbidden("Query parameter not permitted: status"));
+    }
+    // As WordPress: other types (a plugin's logs and notes) only for those who may edit posts,
+    // and for plugins listing their own (reviews).
+    if r.s("type").is_some_and(|t| !t.trim().is_empty() && t.trim() != "comment" && t.trim() != "comments") && !crate::rest::plugin_call() && !app.current_user_can("edit_posts") {
+        return Err(forbidden("Query parameter not permitted: type"));
     }
     let q = CommentQuery {
         post_id: r.i("post"),
@@ -66,6 +141,13 @@ fn list_comments(app: &App, r: &RestReq) -> Result {
         search: r.s("search"),
         author_email: if moderator { r.s("author_email") } else { None },
         user_id: r.i("author"),
+        // As in WordPress: `comment` unless asked (`review`, `pingback`, several with commas,
+        // `any` for every type).
+        // An empty `type` is the default; names that can't be a type match nothing.
+        comment_types: match r.s("type").filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "comment".into()).as_str() {
+            "any" | "all" => None,
+            t => Some(t.split(',').map(|x| x.trim().to_string()).filter(|x| crate::comments::valid_comment_type(x)).collect()),
+        },
         limit: per,
         offset: (page - 1) * per,
         order: r.s("order").unwrap_or_else(|| "desc".into()),
@@ -73,14 +155,18 @@ fn list_comments(app: &App, r: &RestReq) -> Result {
         no_total: false,
     };
     let (list, total) = app.query_comments(&q);
+    let reg = rest_comment_meta(app);
+    if !reg.is_empty() {
+        app.db.prime_meta(crate::db::MetaType::Comment, &list.iter().map(|c| c.id).collect::<Vec<_>>());
+    }
     let visible: Vec<Value> = list
         .iter()
         .filter_map(|c| {
             // A moderator sees, in full, comments on posts they may edit (as WordPress's
             // edit_comment): not the notes on another type with its own capabilities.
             let full = moderator && app.current_user_can_for("edit_comment", c.id);
-            let public = c.approved == "1" && app.get_post(c.post_id).is_some_and(|p| p.status == "publish" && p.password.is_empty());
-            (full || public).then(|| comment_json(app, c, r.edit_context() && full))
+            let public = c.approved == "1" && app.get_post(c.post_id).is_some_and(|p| public_post(app, &p));
+            (full || public).then(|| comment_json_with(app, c, r.edit_context() && full, &reg))
         })
         .collect();
     paged(json!(visible), total, per)
@@ -94,7 +180,7 @@ fn get_comment(app: &App, r: &RestReq, id: Option<i64>) -> Result {
     }
     // Comments are as visible as their post: private, draft and password-protected posts' ones
     // only for those who may read the post.
-    let post_public = app.get_post(c.post_id).is_some_and(|p| p.status == "publish" && p.password.is_empty());
+    let post_public = app.get_post(c.post_id).is_some_and(|p| public_post(app, &p));
     if !moderator && !post_public && !app.current_user_can_for("edit_post", c.post_id) {
         return Err(err(404, "rest_comment_invalid_id", "Invalid comment ID."));
     }
@@ -105,8 +191,15 @@ fn create_comment(app: &App, r: &RestReq) -> Result {
     if current_user_id() == 0 && !hooks::filter_bool(app, "rest_allow_anonymous_comments", false, &[]) {
         return Err(err(401, "rest_comment_login_required", "Sorry, you must be logged in to comment."));
     }
+    let post_id = r.i("post").unwrap_or(0);
+    let comment_type = comment_type_input(app, r, post_id)?.unwrap_or_default();
+    let meta = comment_meta_input(app, r, if comment_type.is_empty() { "comment" } else { &comment_type })?;
+    // Meta is written by those who may edit the comment (edit_comment: edit_post of its post).
+    if !meta.is_empty() && !crate::rest::plugin_call() && !app.current_user_can_for("edit_post", post_id) {
+        return Err(forbidden("Sorry, you are not allowed to edit the meta of comments on this post."));
+    }
     let c = NewComment {
-        post_id: r.i("post").unwrap_or(0),
+        post_id,
         author: r.s("author_name").unwrap_or_default(),
         email: r.s("author_email").unwrap_or_default(),
         url: r.s("author_url").unwrap_or_default(),
@@ -114,6 +207,8 @@ fn create_comment(app: &App, r: &RestReq) -> Result {
         parent: r.i("parent").unwrap_or(0),
         ip: String::new(),
         agent: r.header("user-agent"),
+        comment_type,
+        meta: meta.iter().filter_map(|(k, v)| Some((k.clone(), v.clone()?))).collect(),
         fields: serde_json::Value::Null,
         trusted_context: true,
     };
@@ -131,6 +226,12 @@ fn update_comment(app: &App, r: &RestReq, id: Option<i64>) -> Result {
     if !app.current_user_can_for("edit_comment", c.id) {
         return Err(forbidden("Sorry, you are not allowed to edit this comment."));
     }
+    let new_type = comment_type_input(app, r, c.post_id)?;
+    let meta = comment_meta_input(app, r, new_type.as_deref().unwrap_or(&c.comment_type))?;
+    if let Some(t) = new_type.as_deref().filter(|t| *t != c.comment_type) {
+        app.set_comment_type(c.id, t);
+    }
+    save_comment_meta(app, c.id, meta);
     app.update_comment(c.id, r.text("content").as_deref(), r.s("author_name").as_deref(), r.s("author_email").as_deref(), r.s("author_url").as_deref());
     if let Some(s) = r.s("status") {
         app.set_comment_status(c.id, if s == "approved" { "approve" } else { &s });
@@ -390,5 +491,134 @@ mod dos_tests {
         let _ = crate::feed::sitemap_page(app, &format!("/sitemap-posts-post-{}.xml", i64::MAX));
         let _ = crate::feed::sitemap_page(app, &format!("/sitemap-users-{}.xml", i64::MAX));
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::posts::PostInput;
+    use crate::rest::internal_request as req;
+    use serde_json::{json, Value};
+
+    /// Issue #28: `type` on create and in lists, registered comment meta, `_fields` in plugins' calls.
+    #[test]
+    fn comment_types_meta_and_fields() {
+        let app = crate::testsite::site("rest-comment-types");
+        crate::app::set_current_user(1);
+        let post = app.save_post(PostInput { title: Some("Pearl".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        let m: crate::fields::RegisteredMeta = serde_json::from_value(json!({"key": "rating", "type": "integer", "show_in_rest": true, "post_type": "*"})).unwrap();
+        app.registry.write().comment_meta.push(crate::fields::RegisteredMeta { source: "zz-shop".into(), ..m });
+        let (st, review, _) = req(&app, "POST", "/wp/v2/comments", json!({"post": post, "content": "Lovely", "type": "review", "meta": {"rating": "5"}}));
+        assert_eq!(st, 201, "{review}");
+        assert_eq!(review["type"], "review");
+        assert_eq!(review["meta"], json!({"rating": 5}));
+        let rid = review["id"].as_i64().unwrap();
+        let (st, plain, _) = req(&app, "POST", "/wp/v2/comments", json!({"post": post, "content": "Nice post"}));
+        assert_eq!(st, 201);
+        assert_eq!(plain["type"], "comment");
+        crate::reqcache::invalidate();
+        // Lists: comment by default, as WordPress; the type asked; any.
+        let ids = |q: &str| -> Vec<i64> { req(&app, "GET", &format!("/wp/v2/comments?post={post}{q}"), Value::Null).1.as_array().unwrap().iter().map(|c| c["id"].as_i64().unwrap()).collect() };
+        assert_eq!(ids(""), vec![plain["id"].as_i64().unwrap()]);
+        assert_eq!(ids("&type=review"), vec![rid]);
+        assert_eq!(ids("&type=any").len(), 2);
+        assert_eq!(ids("&type=review,comment").len(), 2);
+        // _fields, nested, in internal calls.
+        let (_, picked, _) = req(&app, "GET", &format!("/wp/v2/comments?post={post}&type=review&_fields=id,meta.rating"), Value::Null);
+        assert_eq!(picked, json!([{"id": rid, "meta": {"rating": 5}}]));
+        let (_, one, _) = req(&app, "GET", &format!("/wp/v2/comments/{rid}"), json!({"_fields": ["type", "post"]}));
+        assert_eq!(one, json!({"post": post, "type": "review"}));
+        // Update: meta (null deletes), type; unregistered keys and bad names refused.
+        let (st, up, _) = req(&app, "POST", &format!("/wp/v2/comments/{rid}"), json!({"meta": {"rating": null}, "type": "question"}));
+        assert_eq!(st, 200, "{up}");
+        assert_eq!((up["type"].as_str(), up["meta"]["rating"].clone()), (Some("question"), Value::Null));
+        // Unregistered keys are left out (as WordPress), never stored.
+        assert_eq!(req(&app, "POST", &format!("/wp/v2/comments/{rid}"), json!({"meta": {"secret": "x"}})).0, 200);
+        assert!(app.db.get_meta(crate::db::MetaType::Comment, rid, "secret").is_none());
+        assert_eq!(req(&app, "POST", &format!("/wp/v2/comments/{rid}"), json!({"type": "Bad Type"})).0, 400);
+        // A subscriber may comment, but not post a review or set meta.
+        let sub = crate::testsite::user(&app, "sub28", "subscriber");
+        crate::app::set_current_user(sub);
+        // A comment's mail job runs inline here (no shared app): the signed-in user stays.
+        let _ = app.submit_comment(crate::comments::NewComment { post_id: post, content: "probe".into(), ..Default::default() });
+        assert_eq!(crate::app::current_user_id(), sub, "signed-in user kept after a queued mail job");
+        assert_eq!(req(&app, "POST", "/wp/v2/comments", json!({"post": post, "content": "Fake 5 stars", "type": "review"})).0, 403);
+        assert_eq!(req(&app, "POST", "/wp/v2/comments", json!({"post": post, "content": "Fake rating", "meta": {"rating": 5}})).0, 403);
+        let (st, ok, _) = req(&app, "POST", "/wp/v2/comments", json!({"post": post, "content": "Real comment", "type": "comment"}));
+        assert_eq!(st, 201, "{ok}");
+        // A plugin handling that customer's review acts for the site; the rating is saved before
+        // comment_post fires (a plugin recounting the average sees it).
+        app.hooks.add_native("comment_post", 10, "t", |app, args| {
+            let id = args[0].as_i64().unwrap_or(0);
+            let seen = app.db.get_meta(crate::db::MetaType::Comment, id, "rating").unwrap_or_default();
+            app.update_option("zz_seen_rating", &seen);
+            Value::Null
+        });
+        let dir = app.cfg.plugins_dir().join("zz-shop");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin.json"), r#"{"name": "ZZ Shop", "runtime": "js", "entry": "plugin.js", "permissions": ["content:write"]}"#).unwrap();
+        std::fs::write(dir.join("plugin.js"), "require('rustpress')().run();").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2100)); // plugin list is reused for 2 s
+        let prev = crate::app::ctx();
+        crate::app::set_ctx(crate::app::RequestCtx { plugin: Some("zz-shop".into()), user_id: sub, ..prev.clone() });
+        let (st, by_plugin, _) = req(&app, "POST", "/wp/v2/comments", json!({"post": post, "content": "Bought it, great", "type": "review", "meta": {"rating": 4}}));
+        crate::app::set_ctx(prev);
+        assert_eq!(st, 201, "{by_plugin}");
+        assert_eq!((by_plugin["type"].as_str(), app.opt("zz_seen_rating")), (Some("review"), "4".to_string()));
+        crate::app::set_current_user(1);
+        // The empty type of older WordPress databases counts as `comment`; `pings`; an empty or
+        // impossible type.
+        let old = app
+            .db
+            .insert(
+                "INSERT INTO {comments} (comment_post_ID, comment_author, comment_content, comment_approved, comment_type, comment_date, comment_date_gmt) VALUES (?1,'Old','From 2015','1','',?2,?2)",
+                &crate::db::params![post, "2015-01-01 00:00:00"],
+            )
+            .unwrap();
+        let ping = app.db.insert("INSERT INTO {comments} (comment_post_ID, comment_author, comment_content, comment_approved, comment_type, comment_date, comment_date_gmt) VALUES (?1,'Blog','Linked','1','pingback',?2,?2)", &crate::db::params![post, "2015-01-02 00:00:00"]).unwrap();
+        crate::reqcache::invalidate();
+        let plain_ids = ids("");
+        assert!(plain_ids.contains(&old) && !plain_ids.contains(&ping) && !plain_ids.contains(&rid), "{plain_ids:?}");
+        assert_eq!(ids("&type="), plain_ids);
+        assert_eq!(ids("&type=pings"), vec![ping]);
+        assert_eq!(ids("&type=Review"), Vec::<i64>::new());
+        assert_eq!(ids("&type=,,"), Vec::<i64>::new());
+        // The comment form: a plugin's preprocess_comment sets the type, a visitor's field can't.
+        app.hooks.add_native("preprocess_comment", 10, "t", |_, args| {
+            let mut c = args[0].clone();
+            c["type"] = json!("review");
+            c
+        });
+        let id = app.submit_comment(crate::comments::NewComment { post_id: post, author: "V".into(), email: "v@example.com".into(), content: "Via the form".into(), ..Default::default() }).unwrap();
+        assert_eq!(app.get_comment(id).unwrap().comment_type, "review");
+        // Security (review of #28): a plugin can't publish another plugin's (or an old
+        // WordPress plugin's) comment meta by registering its key for the REST API.
+        app.db.update_meta(crate::db::MetaType::Comment, rid, "akismet_user", "victim-secret");
+        let thief: crate::plugins::Describe =
+            serde_json::from_value(json!({"meta": [{"object": "comment", "key": "akismet_user", "show_in_rest": true}, {"object": "comment", "key": "rating", "show_in_rest": true}]})).unwrap();
+        crate::plugins::register_for_test(&app, "zz-thief", thief);
+        assert!(app.registry.read().comment_meta.iter().all(|m| m.source != "zz-thief" || !m.show_in_rest), "{:?}", app.registry.read().comment_meta);
+        assert!(!app.registry.read().comment_meta.iter().any(|m| m.source == "zz-thief" && m.key == "rating"), "someone else's key");
+        crate::reqcache::invalidate();
+        crate::app::set_current_user(0);
+        let (_, anon, _) = req(&app, "GET", &format!("/wp/v2/comments/{rid}"), Value::Null);
+        assert!(!anon.to_string().contains("victim-secret"), "{anon}");
+        // Visitors may list only ordinary comments, and never those on internal post types.
+        assert_eq!(req(&app, "GET", "/wp/v2/comments?type=any", Value::Null).0, 401); // signed out: 401, as WordPress
+        assert_eq!(req(&app, "GET", "/wp/v2/comments?type=comment", Value::Null).0, 200);
+        crate::app::set_current_user(1);
+        let ty: crate::app::PostType = serde_json::from_value(json!({"name": "zz_action", "label": "Actions", "public": false, "source": "zz"})).unwrap();
+        app.registry.write().register_post_type(ty);
+        let action = app.save_post(PostInput { title: Some("job".into()), status: Some("publish".into()), post_type: Some("zz_action".into()), ..Default::default() }).unwrap();
+        app.db.insert("INSERT INTO {comments} (comment_post_ID, comment_author, comment_content, comment_approved, comment_type, comment_date, comment_date_gmt) VALUES (?1,'Log','internal-log-line','1','comment',?2,?2)", &crate::db::params![action, "2015-01-03 00:00:00"]).unwrap();
+        crate::reqcache::invalidate();
+        crate::app::set_current_user(0);
+        let (_, all, _) = req(&app, "GET", "/wp/v2/comments?per_page=100", Value::Null);
+        assert!(!all.to_string().contains("internal-log-line"), "{all}");
+        crate::app::set_current_user(1);
+        // Errors aren't cut by _fields.
+        let (st, e, _) = req(&app, "GET", "/wp/v2/comments/999999?_fields=id", Value::Null);
+        assert_eq!((st, e["code"].as_str()), (404, Some("rest_comment_invalid_id")));
+        crate::app::set_current_user(0);
     }
 }

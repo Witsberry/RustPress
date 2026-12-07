@@ -376,7 +376,52 @@ fn claim(app: &App, me: &str) -> Option<Job> {
 }
 
 fn run_one(app: &App, job: &Job, me: &str) {
-    crate::app::set_ctx(crate::app::RequestCtx::default());
+    let _caller = AsNobody::begin();
+    run_job(app, job, me);
+}
+
+/// A job runs as nobody, outside any request. When it runs inline (no shared app: CLI, tests),
+/// the caller's user, cookies, session, visitor, form and page are set aside and come back
+/// afterwards, even on panic: neither side sees the other's.
+struct AsNobody {
+    _ctx: crate::app::CtxGuard,
+    _visit: crate::visitor::Suspended,
+    cookies: HashMap<String, String>,
+    token: String,
+    scope: Option<(String, String)>,
+    submitted: Option<Value>,
+    query: Value,
+}
+
+impl AsNobody {
+    fn begin() -> Self {
+        AsNobody {
+            _ctx: crate::app::swap_ctx(crate::app::RequestCtx::default()),
+            _visit: crate::visitor::suspend(),
+            cookies: crate::app::REQUEST_COOKIES.with(|c| std::mem::take(&mut *c.borrow_mut())),
+            token: crate::app::SESSION_TOKEN.with(|t| std::mem::take(&mut *t.borrow_mut())),
+            scope: crate::plugins::scope::swap_request(None),
+            submitted: crate::fields::take_submitted(),
+            query: {
+                let q = crate::frontend::current_query();
+                crate::frontend::set_query(Value::Null);
+                q
+            },
+        }
+    }
+}
+
+impl Drop for AsNobody {
+    fn drop(&mut self) {
+        crate::app::REQUEST_COOKIES.with(|c| *c.borrow_mut() = std::mem::take(&mut self.cookies));
+        crate::app::SESSION_TOKEN.with(|t| *t.borrow_mut() = std::mem::take(&mut self.token));
+        crate::plugins::scope::swap_request(self.scope.take());
+        crate::fields::set_submitted(self.submitted.take());
+        crate::frontend::set_query(std::mem::take(&mut self.query));
+    }
+}
+
+fn run_job(app: &App, job: &Job, me: &str) {
     // The core's own jobs (no plugin slug contains ':').
     let result = if job.source == crate::wpmigrate::finish::JOB_SOURCE {
         match job.hook.as_str() {
@@ -555,6 +600,52 @@ pub fn kick(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A job run inline sees nothing of the request that queued it, and the request gets all of
+    /// it back afterwards (even when the job panics).
+    #[test]
+    fn inline_job_runs_as_nobody_and_the_caller_keeps_its_request() {
+        let set = || {
+            crate::app::set_current_user(5);
+            crate::app::REQUEST_COOKIES.with(|c| c.borrow_mut().insert("zz".into(), "1".into()));
+            crate::app::SESSION_TOKEN.with(|t| *t.borrow_mut() = "tok".into());
+            crate::plugins::scope::swap_request(Some(("front".into(), "/shop/".into())));
+            crate::fields::set_submitted(Some(json!({"a": 1})));
+            crate::frontend::set_query(json!({"is": "page"}));
+        };
+        let state = || {
+            let scope = crate::plugins::scope::swap_request(None);
+            crate::plugins::scope::swap_request(scope.clone());
+            (
+                crate::app::current_user_id(),
+                crate::app::REQUEST_COOKIES.with(|c| c.borrow().len()),
+                crate::app::SESSION_TOKEN.with(|t| t.borrow().clone()),
+                scope.is_some(),
+                crate::fields::submitted(),
+                crate::frontend::current_query(),
+            )
+        };
+        set();
+        let before = state();
+        {
+            let _g = AsNobody::begin();
+            assert_eq!(state(), (0, 0, String::new(), false, Value::Null, Value::Null));
+            crate::app::set_current_user(9);
+        }
+        assert_eq!(state(), before);
+        let r = std::panic::catch_unwind(|| {
+            let _g = AsNobody::begin();
+            panic!("job crashed");
+        });
+        assert!(r.is_err());
+        assert_eq!(state(), before);
+        crate::app::set_ctx(crate::app::RequestCtx::default());
+        crate::app::REQUEST_COOKIES.with(|c| c.borrow_mut().clear());
+        crate::app::SESSION_TOKEN.with(|t| t.borrow_mut().clear());
+        crate::plugins::scope::swap_request(None);
+        crate::fields::set_submitted(None);
+        crate::frontend::set_query(Value::Null);
+    }
     #[test]
     fn backoff_grows_and_repeats() {
         for _ in 0..50 {

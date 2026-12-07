@@ -1139,7 +1139,7 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
 
     let locale = crate::i18n::site_locale(app);
     c.insert("is_rtl".into(), json!(crate::i18n::is_rtl(&locale)));
-    c.insert("site".into(), json!({"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "lang": crate::i18n::lang_attr(&locale), "dir": crate::i18n::dir(&locale), "locale": locale, "rtl": crate::i18n::is_rtl(&locale), "logo": crate::siteicon::logo(app), "icon": crate::siteicon::url(app, 512)}));
+    c.insert("site".into(), crate::themes::site_globals(app, &locale));
     // What plugins see as `context.query` while this page renders (SEO, analytics…).
     let post = c.get("post").cloned().unwrap_or(Value::Null);
     let template = match forced {
@@ -1392,6 +1392,8 @@ fn post_comment(app: &App, req: &Req) -> Resp {
         parent: p.i64("comment_parent"),
         ip: req.remote.clone(),
         agent: req.user_agent(),
+        comment_type: String::new(),
+        meta: Vec::new(),
         fields: json!(p
             .0
             .iter()

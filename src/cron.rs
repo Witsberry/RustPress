@@ -278,6 +278,8 @@ pub fn run_due(app: &App) -> usize {
     for e in &due {
         ran += 1;
         let args: Vec<Value> = e.args.as_array().cloned().unwrap_or_default();
+        // Each event runs as nobody, whatever the one before it or the request (/rp-cron) set.
+        let _nobody = crate::app::swap_ctx(crate::app::RequestCtx::default());
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hooks::do_action_reporting(app, &e.hook, &args))) {
             Ok(failed) => {
                 for (plugin, error) in failed {
@@ -429,5 +431,31 @@ mod tests {
     fn args_key_matches_wordpress() {
         // md5(serialize(array())) in PHP.
         assert_eq!(super::key(&serde_json::json!([])), "40cd750bba9870f18aada2478b24840a");
+    }
+
+    /// A due event that signs someone in (a scheduled AI task runs as its owner) doesn't hand
+    /// that user to the next event, and the caller (/rp-cron's request) keeps its own.
+    #[test]
+    fn each_event_runs_as_nobody() {
+        use serde_json::{json, Value};
+        let app = crate::testsite::site("cron-ctx");
+        let seen = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        app.hooks.add_native("zz_cron_a", 10, "test", |_, _| {
+            crate::app::set_current_user(7);
+            Value::Null
+        });
+        let s = seen.clone();
+        app.hooks.add_native("zz_cron_b", 10, "test", move |_, _| {
+            s.lock().push(crate::app::current_user_id());
+            Value::Null
+        });
+        let past = super::now() - 60;
+        super::schedule_single(&app, past, "zz_cron_a", &json!([])).unwrap();
+        super::schedule_single(&app, past + 1, "zz_cron_b", &json!([])).unwrap();
+        crate::app::set_current_user(3);
+        super::run_due(&app);
+        assert_eq!(*seen.lock(), vec![0]);
+        assert_eq!(crate::app::current_user_id(), 3);
+        crate::app::set_current_user(0);
     }
 }

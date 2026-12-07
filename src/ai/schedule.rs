@@ -62,7 +62,8 @@ pub fn run(app: &App, id: &str) -> Result<String, String> {
     t["last_chat"] = json!(cid);
     save(app, &all);
     ai::agent::update(app, &cid, |c| c["title"] = json!(format!("⏱ {name}")));
-    crate::app::set_current_user(user);
+    // As the task's owner only for this call: later cron events in the same pass run as nobody.
+    let _owner = crate::app::swap_ctx(crate::app::RequestCtx { user_id: user, ..crate::app::ctx() });
     ai::agent::send(&appref, &cid, user, &prompt)?;
     Ok(cid)
 }

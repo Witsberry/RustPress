@@ -536,8 +536,11 @@ def add_comment_meta(comment_id, key, value, unique=False):
 
 
 def register_meta(post_type, key, type="string", default=None, show_in_rest=False, description="", revisions=False, object_type="post"):
-    """Post meta for post_type; object_type "user", "term" or "comment" for the others."""
-    if object_type != "post":
+    """Post meta for post_type; object_type "user", "term" or "comment" for the others (for comments,
+    post_type may name a comment type such as "review")."""
+    if object_type == "comment":
+        post_type = post_type if post_type and post_type != "comment" else "*"
+    elif object_type != "post":
         post_type = "*"
     _state.setdefault("meta", []).append({"object": object_type, "post_type": post_type or "*", "key": key, "type": type, "default": default, "show_in_rest": show_in_rest, "description": description, "revisions": bool(revisions)})
 
@@ -545,6 +548,15 @@ def register_meta(post_type, key, type="string", default=None, show_in_rest=Fals
 def design_tokens():
     """The active theme's colours and fonts ({colors: [{name, value, css}], fonts, variables})."""
     return host({"op": "design_tokens"}) or {}
+
+
+def render_template(name, context=None):
+    """Your templates/<name> as HTML (shortcodes, block renders, routes): the theme overrides it
+    with templates/plugins/<your-slug>/<name>. The template sees context plus site, theme_url (.html only). Lists: one call, loop in the template."""
+    r = host({"op": "render_template", "name": name, "context": context or {}}) or {}
+    if r.get("error") or "html" not in r:
+        raise RuntimeError(r.get("error") or "The template could not be rendered.")
+    return r["html"]
 
 
 def post_revisions(post_id):

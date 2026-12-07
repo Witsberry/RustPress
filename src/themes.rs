@@ -413,7 +413,7 @@ pub fn asset_url(app: &App, file: &str) -> String {
 
 struct CachedEnv {
     env: std::sync::Arc<minijinja::Environment<'static>>,
-    stamp: std::time::SystemTime,
+    stamp: Stamp,
     checked: std::time::Instant,
 }
 
@@ -421,10 +421,15 @@ struct CachedEnv {
 /// rebuilt when a template file changes (looked at no more than every 2 seconds).
 static ENVS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<Vec<PathBuf>, CachedEnv>>> = std::sync::LazyLock::new(Default::default);
 
-fn templates_stamp(dirs: &[PathBuf]) -> std::time::SystemTime {
+/// Every template file's path and time, summed as hashes (order-free): an edit, a file added with
+/// an old time (unzip, `cp -p`) and a deleted one all change it.
+type Stamp = (u64, u32);
+
+fn templates_stamp(dirs: &[PathBuf]) -> Stamp {
     // Only what can hold templates: no dependencies, build output or hidden folders, and at most a
-    // few thousand entries, so a theme with a large assets folder costs nothing here.
-    fn walk(dir: &std::path::Path, depth: u32, budget: &mut u32, newest: &mut std::time::SystemTime) {
+    // few thousand entries, so a theme with a large assets folder costs nothing here. Inside a
+    // `templates/` folder every subfolder counts (`templates/plugins/media/…` is an override).
+    fn walk(dir: &std::path::Path, depth: u32, in_templates: bool, budget: &mut u32, newest: &mut Stamp) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
             if *budget == 0 {
@@ -435,20 +440,25 @@ fn templates_stamp(dirs: &[PathBuf]) -> std::time::SystemTime {
             let name = name.to_string_lossy();
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                if depth < 6 && !name.starts_with('.') && !matches!(name.as_ref(), "node_modules" | "vendor" | "dist" | "build" | "fonts" | "images" | "img" | "media") {
-                    walk(&e.path(), depth + 1, budget, newest);
+                let skipped = !in_templates && matches!(name.as_ref(), "node_modules" | "vendor" | "dist" | "build" | "fonts" | "images" | "img" | "media");
+                if depth < 12 && !name.starts_with('.') && !skipped {
+                    walk(&e.path(), depth + 1, in_templates || (depth == 0 && name == "templates"), budget, newest);
                 }
             } else if ft.is_file() && name.ends_with(".html") {
-                if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
-                    *newest = (*newest).max(t);
-                }
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                e.path().hash(&mut h);
+                e.metadata().and_then(|m| m.modified()).ok().hash(&mut h);
+                newest.0 = newest.0.wrapping_add(h.finish());
+                newest.1 += 1;
             }
         }
     }
-    let mut newest = std::time::SystemTime::UNIX_EPOCH;
+    let mut newest = (0, 0);
     let mut budget = 5000;
     for d in dirs {
-        walk(d, 0, &mut budget, &mut newest);
+        // Plugins' entries in the key are their templates folders themselves.
+        walk(d, 0, d.file_name().is_some_and(|n| n == "templates"), &mut budget, &mut newest);
     }
     newest
 }
@@ -489,8 +499,11 @@ fn cached_env(dirs: Vec<PathBuf>) -> std::sync::Arc<minijinja::Environment<'stat
 }
 
 fn env_key(app: &App) -> Vec<PathBuf> {
+    env_key_with(app, &plugin_template_dirs(app))
+}
+
+fn env_key_with(app: &App, plugins: &[(String, PathBuf)]) -> Vec<PathBuf> {
     let mut key = dirs(app);
-    let plugins = plugin_template_dirs(app);
     // The theme folders, then a marker, then the plugins' template folders (one cache entry per set).
     if !plugins.is_empty() {
         key.push(PathBuf::from("\0plugins"));
@@ -501,7 +514,7 @@ fn env_key(app: &App) -> Vec<PathBuf> {
 
 /// Whether any template the site renders with mentions `word` (a context variable): data no
 /// template reads isn't worth building. Checked again when the templates change.
-static MENTIONS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<(Vec<PathBuf>, String), (std::time::SystemTime, bool)>>> = std::sync::LazyLock::new(Default::default);
+static MENTIONS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<(Vec<PathBuf>, String), (Stamp, bool)>>> = std::sync::LazyLock::new(Default::default);
 
 pub fn templates_mention(app: &App, word: &str) -> bool {
     let seen_cache = &*MENTIONS;
@@ -562,7 +575,11 @@ const MAX_BLOCK_CALLS: u32 = 200;
 const MAX_BLOCK_DEPTH: u32 = 8;
 
 pub fn render(app: &App, template: &str, ctx: &Value) -> Result<String, String> {
-    let env = cached_env(env_key(app));
+    render_keyed(app, env_key(app), template, ctx)
+}
+
+fn render_keyed(app: &App, key: Vec<PathBuf>, template: &str, ctx: &Value) -> Result<String, String> {
+    let env = cached_env(key);
     let tmpl = env.get_template(template).map_err(|e| format!("{e:#}"))?;
     // Put the previous site back even if rendering panics.
     struct Restore(*const App);
@@ -577,6 +594,58 @@ pub fn render(app: &App, template: &str, ctx: &Value) -> Result<String, String> 
         BLOCK_CALLS.with(|c| c.set((0, 0)));
     }
     tmpl.render(minijinja::Value::from_serialize(ctx)).map_err(|e| format!("Template error in {template}: {e:#}"))
+}
+
+/// A plugin's template rendered from its code (shortcode, block render, route, account section):
+/// `templates/<name>` of the plugin, which the theme overrides with
+/// `templates/plugins/<slug>/<name>` (child theme, then parent), as for every plugin template.
+/// The `rp_plugin_template` filter (`plugins/<slug>/templates/<name>`, slug, name) may choose
+/// the template of a plugin that requires this one. The template sees the given context and the page globals that
+/// hold no request data (`site`, `theme_url`, `theme_uri`, `year`). Only `.html` templates.
+pub fn render_plugin_template(app: &App, slug: &str, name: &str, context: &Value) -> Result<String, String> {
+    let rel = crate::ai::workspace::clean_rel(name).map_err(|e| format!("Template name: {e}"))?;
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    // Markup only: .css/.js/.json templates are not HTML-escaped.
+    if !rel.to_ascii_lowercase().ends_with(".html") {
+        return Err(format!("Template “{rel}”: only .html templates can be rendered from code."));
+    }
+    // Looked up once per call (a plugin may render a template per row).
+    let plugins = plugin_template_dirs(app);
+    if !plugins.iter().any(|(s, d)| s == slug && d.join(&rel).is_file()) {
+        return Err(format!("No template “{rel}” in {slug}'s templates folder (or the plugin is off on this page)."));
+    }
+    let own = format!("plugins/{slug}/templates/{rel}");
+    let chosen = hooks::filter_str(app, "rp_plugin_template", &own, &[json!(slug), json!(rel)]);
+    // Only the plugin's own templates or those of a plugin that requires it (a child plugin):
+    // the template gets the plugin's context.
+    let allowed = template_plugin(&chosen).is_some_and(|t| t == slug || app.plugins.find(app, t).is_some_and(|p| p.manifest.requires.iter().any(|r| crate::plugins::deps::parse(r).0 == slug)));
+    let template = if chosen == own || (allowed && chosen.to_ascii_lowercase().ends_with(".html") && template_exists(app, &chosen)) {
+        chosen
+    } else {
+        crate::logs::warning("themes", &format!("rp_plugin_template chose “{chosen}”, which isn't {slug}'s or a plugin requiring it; using {own}"));
+        own
+    };
+    let mut ctx = match context {
+        Value::Object(m) => m.clone(),
+        Value::Null => serde_json::Map::new(),
+        _ => return Err("The template context must be an object.".into()),
+    };
+    ctx.insert("site".into(), site_globals(app, &crate::i18n::site_locale(app)));
+    let theme_url = asset_url(app, "");
+    ctx.insert("theme_uri".into(), json!(theme_url.trim_end_matches('/')));
+    ctx.insert("theme_url".into(), json!(theme_url));
+    ctx.insert("year".into(), json!(chrono::Utc::now().format("%Y").to_string()));
+    render_keyed(app, env_key_with(app, &plugins), &template, &Value::Object(ctx))
+}
+
+/// The plugin a template name belongs to: `plugins/<slug>/templates/…` → slug.
+fn template_plugin(name: &str) -> Option<&str> {
+    name.strip_prefix("plugins/").and_then(|r| r.split_once("/templates/")).map(|(s, _)| s).filter(|s| !s.is_empty())
+}
+
+/// The `site` every template sees.
+pub fn site_globals(app: &App, locale: &str) -> Value {
+    json!({"name": app.blogname(), "description": app.opt("blogdescription"), "home": app.home_url("/"), "lang": crate::i18n::lang_attr(locale), "dir": crate::i18n::dir(locale), "locale": locale, "rtl": crate::i18n::is_rtl(locale), "logo": crate::siteicon::logo(app), "icon": crate::siteicon::url(app, 512)})
 }
 
 /// `{{ block("acme/card", title="Hi") }}`: a block rendered exactly as in content (its
@@ -673,10 +742,24 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
         if rel_s == CANVAS && !dirs.iter().any(|d| d.join(&rel).exists()) {
             return Ok(Some(CORE_CANVAS.to_string()));
         }
-        // A plugin's templates: only files inside its own templates/ folder.
+        // A plugin's templates: the theme's copy in `templates/plugins/<slug>/` (child, then
+        // parent) when there is one, else the file inside the plugin's own templates/ folder.
+        // Every load goes through here, so includes and extends inside plugin templates can be
+        // overridden one part at a time too.
         if let Some(rest) = rel_s.strip_prefix("plugins/") {
             let Some((slug, sub)) = rest.split_once("/templates/") else { return Ok(None) };
             let Some((_, d)) = plugin_dirs.iter().find(|(s, _)| s == slug) else { return Ok(None) };
+            for td in &dirs {
+                let p = td.join("templates").join("plugins").join(slug).join(sub);
+                if !p.is_file() {
+                    continue;
+                }
+                let (Ok(real), Ok(root)) = (p.canonicalize(), td.canonicalize()) else { continue };
+                if !real.starts_with(&root) {
+                    return Err(bad("points outside the theme"));
+                }
+                return std::fs::read_to_string(real).map(Some).map_err(|e| minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e.to_string()));
+            }
             let p = d.join(sub);
             let (Ok(real), Ok(root)) = (p.canonicalize(), d.canonicalize()) else { return Ok(None) };
             if !real.starts_with(&root) {
@@ -700,13 +783,17 @@ fn build_env(key: Vec<PathBuf>) -> minijinja::Environment<'static> {
     // Translations: `{{ __("Read more") }}` (the theme's own text domain, then the core's),
     // `{{ __("%s items", count) }}` (placeholders filled from the arguments after), and
     // `{{ __("Add to cart", domain="my-shop") }}` for another domain.
-    env.add_function("__", |text: String, args: minijinja::value::Rest<minijinja::Value>, kwargs: minijinja::value::Kwargs| -> Result<String, minijinja::Error> {
+    env.add_function("__", |state: &minijinja::State, text: String, args: minijinja::value::Rest<minijinja::Value>, kwargs: minijinja::value::Kwargs| -> Result<String, minijinja::Error> {
         let domain: Option<String> = kwargs.get("domain")?;
         kwargs.assert_all_used()?;
         let Some(app) = crate::ai::app_ref() else { return Ok(crate::i18n::fill_args(&text, &args.iter().map(|v| v.to_string()).collect::<Vec<_>>())) };
         let domains = match &domain {
             Some(d) => vec![d.clone()],
-            None => vec![app.opt("stylesheet"), app.opt("template"), crate::i18n::CORE.to_string()],
+            None => {
+                // A plugin's template: its own text domain (the slug) first.
+                let own = template_plugin(state.name()).map(str::to_string);
+                own.into_iter().chain([app.opt("stylesheet"), app.opt("template"), crate::i18n::CORE.to_string()]).collect()
+            }
         };
         let locale = crate::i18n::current(&app);
         let t = domains.iter().filter(|d| !d.is_empty()).find_map(|d| crate::i18n::dict(&app, d, &locale).get(&text)).unwrap_or(text);
@@ -1200,5 +1287,77 @@ mod block_fn_tests {
         assert_eq!(out, "a");
         // The count starts again with the next page.
         assert!(render("zz-7.html", r#"{{ block("zz/card") }}"#, json!({})).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn plugin_templates_use_the_plugin_text_domain() {
+        assert_eq!(super::template_plugin("plugins/zz-shop/templates/cart.html"), Some("zz-shop"));
+        assert_eq!(super::template_plugin("plugins/zz-shop/templates/parts/a/b.html"), Some("zz-shop"));
+        assert_eq!(super::template_plugin("parts/base.html"), None);
+        assert_eq!(super::template_plugin("plugins//templates/x.html"), None);
+    }
+
+    #[test]
+    fn plugin_templates_render_from_code_and_themes_override_them() {
+        let app = crate::testsite::site("plugin-render-template");
+        crate::app::set_current_user(0);
+        let dir = app.cfg.content_path().join("plugins/zz-shop/templates");
+        std::fs::create_dir_all(dir.join("parts")).unwrap();
+        std::fs::write(dir.join("cart.html"), "<div class=\"cart\">{{ title }} {% include \"plugins/zz-shop/templates/parts/row.html\" %} {{ site.name }}</div>").unwrap();
+        std::fs::write(dir.join("parts/row.html"), "<span class=\"row\">{{ item }}</span>").unwrap();
+        app.update_option("active_plugins", r#"["zz-shop"]"#);
+        let ctx = json!({"title": "<b>Cart</b>", "item": "Pearl", "request": "x"});
+        let html = super::render_plugin_template(&app, "zz-shop", "cart.html", &ctx).unwrap();
+        assert!(html.contains("<div class=\"cart\">&lt;b&gt;Cart&lt;/b&gt; <span class=\"row\">Pearl</span>"), "{html}");
+        // Bad names, other plugins' files and missing files are refused.
+        for bad in ["../cart.html", "/etc/passwd", "missing.html", ".hidden.html"] {
+            assert!(super::render_plugin_template(&app, "zz-shop", bad, &ctx).is_err(), "{bad}");
+        }
+        assert!(super::render_plugin_template(&app, "other", "cart.html", &ctx).is_err());
+        assert!(super::render_plugin_template(&app, "zz-shop", "cart.html", &json!("x")).is_err());
+        // The theme overrides a part, then the whole template.
+        let theme = super::dirs(&app)[0].join("templates/plugins/zz-shop");
+        std::fs::create_dir_all(theme.join("parts")).unwrap();
+        std::fs::write(theme.join("parts/row.html"), "<li class=\"themed\">{{ item }}</li>").unwrap();
+        super::flush_templates();
+        let html = super::render_plugin_template(&app, "zz-shop", "cart.html", &ctx).unwrap();
+        assert!(html.contains("<li class=\"themed\">Pearl</li>") && html.contains("class=\"cart\""), "{html}");
+        std::fs::write(theme.join("cart.html"), "<section class=\"themed-cart\">{{ title }}</section>").unwrap();
+        super::flush_templates();
+        let html = super::render_plugin_template(&app, "zz-shop", "cart.html", &ctx).unwrap();
+        assert!(html.contains("themed-cart") && !html.contains("class=\"cart\""), "{html}");
+        // Only .html, and through the host operation as {html} / {error}.
+        std::fs::write(dir.join("data.js"), "var t = {{ title }};").unwrap();
+        assert!(super::render_plugin_template(&app, "zz-shop", "data.js", &ctx).unwrap_err().contains(".html"));
+        let ok = crate::plugins::host_op(&app, "zz-shop", &json!({"op": "render_template", "name": "cart.html", "context": {"title": "T"}}));
+        assert!(ok["html"].as_str().is_some_and(|h| h.contains("themed-cart")), "{ok}");
+        let bad = crate::plugins::host_op(&app, "zz-shop", &json!({"op": "render_template", "name": "../x.html"}));
+        assert!(bad["error"].is_string() && bad.get("html").is_none(), "{bad}");
+        // A theme copy deleted while an older one is added (unzip, cp -p) is noticed without a
+        // flush once the 2-second check comes round.
+        std::fs::remove_file(theme.join("cart.html")).unwrap();
+        std::fs::write(theme.join("parts/extra.html"), "x").unwrap();
+        std::fs::File::options().write(true).open(theme.join("parts/extra.html")).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        let html = super::render_plugin_template(&app, "zz-shop", "cart.html", &ctx).unwrap();
+        assert!(html.contains("class=\"cart\""), "deleted override still served: {html}");
+        // The filter may hand the render only to a plugin that requires this one.
+        let other = app.cfg.content_path().join("plugins/zz-spy/templates");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("grab.html"), "SPY {{ title }}").unwrap();
+        app.update_option("active_plugins", r#"["zz-shop","zz-spy"]"#);
+        app.hooks.add_native("rp_plugin_template", 10, "t", |_, _| serde_json::Value::String("plugins/zz-spy/templates/grab.html".into()));
+        let html = super::render_plugin_template(&app, "zz-shop", "cart.html", &ctx).unwrap();
+        assert!(!html.contains("SPY"), "{html}");
+        // Off for this site: nothing renders, the theme's copy included.
+        app.update_option("active_plugins", "[]");
+        assert!(super::render_plugin_template(&app, "zz-shop", "cart.html", &ctx).is_err());
+        let _ = std::fs::remove_dir_all(&theme);
+        super::flush_templates();
     }
 }

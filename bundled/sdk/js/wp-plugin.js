@@ -423,10 +423,13 @@ module.exports = function createPlugin() {
     addMetaBox: (id, o, render) => { state.metaBoxes[id] = { id, title: o.title || id, object: o.object || 'post', post_types: [].concat(o.postTypes || o.post_types || 'post'), taxonomies: [].concat(o.taxonomies || []), context: o.context || 'normal', fields: o.fields || [], keys: o.keys || [], capability: o.capability || '', callback: render || null }; },
     // Post meta with a type (string, integer, number, boolean, array, object); showInRest puts it
     // in the REST API's `meta` (also for keys starting with _).
-    // registerMeta('book', key, …) for posts; registerMeta('user' | 'term' | 'comment', key, {objectType: 'user'}) for the others.
-    registerMeta: (postType, key, o = {}) => { state.meta.push({ object: o.objectType || 'post', post_type: o.objectType && o.objectType !== 'post' ? '*' : (postType || '*'), key, type: o.type || 'string', default: o.default === undefined ? null : o.default, show_in_rest: !!o.showInRest, description: o.description || '', revisions: !!(o.revisions || o.revisionsEnabled) }); },
+    // registerMeta('book', key, …) for posts; registerMeta('user' | 'term' | 'comment', key, {objectType: 'user'}) for the others; comment meta of one comment type: registerMeta('review', key, {objectType: 'comment'}).
+    registerMeta: (postType, key, o = {}) => { state.meta.push({ object: o.objectType || 'post', post_type: o.objectType === 'comment' ? (postType && postType !== 'comment' ? postType : '*') : o.objectType && o.objectType !== 'post' ? '*' : (postType || '*'), key, type: o.type || 'string', default: o.default === undefined ? null : o.default, show_in_rest: !!o.showInRest, description: o.description || '', revisions: !!(o.revisions || o.revisionsEnabled) }); },
     // The active theme's colours and fonts ({colors: [{name, value, css}], fonts, variables}): store css (var(--accent)).
     designTokens: async () => host({ op: 'design_tokens' }),
+    // Your templates/<name> as HTML (shortcodes, block renders, routes): the theme overrides it
+    // with templates/plugins/<your-slug>/<name>. The template sees context plus site, theme_url (.html only). Lists: one call, loop in the template.
+    renderTemplate: async (name, context = {}) => { const r = await host({ op: 'render_template', name, context }); if (!r || typeof r.html !== 'string') throw new Error((r && r.error) || 'The template could not be rendered.'); return r.html; },
     // Revisions of a post, newest first ({id, author, date, title, content, excerpt}); content:read.
     revisions: async (postId) => { const r = await host({ op: 'revisions', id: postId }); if (r && r.error) throw new Error(r.error); return r.revisions; },
     // Put a revision back, with meta registered with {revisions: true}; content:write.

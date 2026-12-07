@@ -372,6 +372,8 @@ pub struct Registry {
     pub meta_boxes: Vec<crate::fields::MetaBox>,
     pub assets: Vec<crate::assets::Asset>,
     pub registered_meta: Vec<crate::fields::RegisteredMeta>,
+    /// register_meta('comment', …): typed and in the comments REST API when show_in_rest.
+    pub comment_meta: Vec<crate::fields::RegisteredMeta>,
     pub post_types: Vec<PostType>,
     pub taxonomies: Vec<Taxonomy>,
     pub shortcodes: HashMap<String, Callback>,
@@ -461,6 +463,7 @@ impl Registry {
         self.meta_boxes.retain(|r| r.source != source);
         self.assets.retain(|r| r.source != source);
         self.registered_meta.retain(|r| r.source != source);
+        self.comment_meta.retain(|r| r.source != source);
     }
 }
 
@@ -520,6 +523,22 @@ pub fn set_ctx(c: RequestCtx) {
 }
 pub fn current_user_id() -> i64 {
     CTX.with(|c| c.borrow().user_id)
+}
+
+/// Sets the request context until the guard drops, then puts the caller's back (even on panic).
+#[must_use]
+pub struct CtxGuard(Option<RequestCtx>);
+impl Drop for CtxGuard {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.take() {
+            set_ctx(c);
+        }
+    }
+}
+pub fn swap_ctx(c: RequestCtx) -> CtxGuard {
+    let prev = ctx();
+    set_ctx(c);
+    CtxGuard(Some(prev))
 }
 pub fn set_current_user(id: i64) {
     CTX.with(|c| c.borrow_mut().user_id = id);

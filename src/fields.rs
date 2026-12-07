@@ -101,8 +101,8 @@ pub struct RegisteredMeta {
     /// Kept with each revision of the post and restored with it (a page builder's layout).
     #[serde(default, alias = "revisions_enabled")]
     pub revisions: bool,
-    /// register_meta's object type: post (default), user, term or comment. Only post meta is
-    /// typed and in the REST API; the others are accepted and stay readable with get_*_meta.
+    /// register_meta's object type: post (default), user, term or comment. Post and comment meta
+    /// are typed and in the REST API; the others are accepted and stay readable with get_*_meta.
     #[serde(default, skip_serializing)]
     pub object: String,
     #[serde(skip_deserializing)]
@@ -666,6 +666,11 @@ thread_local! {
 
 pub fn set_submitted(v: Option<Value>) {
     SUBMITTED.with(|s| *s.borrow_mut() = v);
+}
+
+/// The editor form being saved, taken off the thread (put it back with set_submitted).
+pub fn take_submitted() -> Option<Value> {
+    SUBMITTED.with(|s| s.borrow_mut().take())
 }
 
 /// What plugins see as `context().request.post` / `$_POST` while the editor saves.

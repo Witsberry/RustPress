@@ -388,6 +388,16 @@ pub fn file_put(path: &str, data: &[u8]) -> Result<u64, String> {
     }
 }
 
+/// Your `templates/<name>` as HTML (shortcodes, block renders, routes): the theme overrides it
+/// with `templates/plugins/<your-slug>/<name>`. The template sees `context` plus site, theme_url (.html only). Lists: one call, loop in the template.
+pub fn render_template(name: &str, context: Value) -> Result<String, String> {
+    let r = host(json!({"op": "render_template", "name": name, "context": context}));
+    match r["html"].as_str() {
+        Some(h) => Ok(h.to_string()),
+        None => Err(r["error"].as_str().unwrap_or("the template could not be rendered").to_string()),
+    }
+}
+
 /// A private file's bytes (up to 10 MB).
 pub fn file_get(path: &str) -> Result<Vec<u8>, String> {
     let r = host(json!({"op": "file_get", "path": path, "base64": true}));

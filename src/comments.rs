@@ -55,6 +55,9 @@ pub struct CommentQuery {
     pub search: Option<String>,
     pub author_email: Option<String>,
     pub user_id: Option<i64>,
+    /// Only comments of these types (`comment` with the old empty type, `review`, `pings`…); none:
+    /// every type; an empty list: nothing.
+    pub comment_types: Option<Vec<String>>,
     pub limit: i64,
     pub offset: i64,
     pub order: String,
@@ -66,12 +69,18 @@ pub struct CommentQuery {
 }
 
 /// The MySQL index a comment list is steered to (see query_comments), if any: a post's
-/// comments by post; recent public comments by date, only when nothing narrower (a parent, an
-/// author, a search) is asked, which has its own better index.
+/// comments by post; reviews or other types besides `comment` by type; recent public comments
+/// by date, only when nothing narrower (a parent, an author, a search) is asked, which has its
+/// own better index.
 fn hint_index(q: &CommentQuery) -> Option<&'static str> {
+    let narrower = q.parent.is_some() || q.user_id.is_some() || q.author_email.is_some() || !q.search.as_deref().unwrap_or("").is_empty();
     if q.post_id.is_some() {
         Some("comment_post_ID")
-    } else if q.public_only && q.limit > 0 && q.parent.is_none() && q.user_id.is_none() && q.author_email.is_none() && q.search.as_deref().unwrap_or("").is_empty() {
+    } else if !narrower && q.comment_types.as_ref().is_some_and(|t| !t.iter().any(|x| x == "comment" || x == "comments")) {
+        // Reviews or another rare (or unknown) type site-wide: by type, not by walking every
+        // comment's date (never for the default `comment` lists, most rows).
+        Some("type_approved_date")
+    } else if q.public_only && q.limit > 0 && !narrower {
         Some("comment_approved_date_gmt")
     } else {
         None
@@ -85,6 +94,10 @@ mod hint_tests {
         let recent = super::CommentQuery { public_only: true, limit: 5, ..Default::default() };
         assert_eq!(super::hint_index(&recent), Some("comment_approved_date_gmt"));
         assert_eq!(super::hint_index(&super::CommentQuery { post_id: Some(1), ..Default::default() }), Some("comment_post_ID"));
+        let reviews = super::CommentQuery { comment_types: Some(vec!["review".into()]), public_only: true, limit: 5, ..Default::default() };
+        assert_eq!(super::hint_index(&reviews), Some("type_approved_date"));
+        let plain = super::CommentQuery { comment_types: Some(vec!["comment".into()]), public_only: true, limit: 5, ..Default::default() };
+        assert_eq!(super::hint_index(&plain), Some("comment_approved_date_gmt"));
         for narrower in [
             super::CommentQuery { parent: Some(3), ..super::CommentQuery { public_only: true, limit: 5, ..Default::default() } },
             super::CommentQuery { user_id: Some(3), public_only: true, limit: 5, ..Default::default() },
@@ -107,12 +120,22 @@ pub struct NewComment {
     pub parent: i64,
     pub ip: String,
     pub agent: String,
+    /// `comment` when empty; a plugin's type (`review`) otherwise.
+    pub comment_type: String,
+    /// Comment meta written with the comment, before `comment_post` / `wp_insert_comment` fire
+    /// (a review's rating is there when a plugin recounts the average).
+    pub meta: Vec<(String, String)>,
     /// Other fields the form sent (from plugins' comment_form fields: captcha, consent…).
     pub fields: serde_json::Value,
     /// Sent from the admin or the API (which need the admin's nonce): an `unfiltered_html` user's
     /// HTML is kept. From the public comment form it is always filtered, because any script on the
     /// public page (a plugin's or a theme's) could post there as a signed-in administrator.
     pub trusted_context: bool,
+}
+
+/// A comment type name: lowercase letters, digits, `_` and `-`, at most 20 (the column's size).
+pub fn valid_comment_type(t: &str) -> bool {
+    !t.is_empty() && t.len() <= 20 && t.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
 /// Held or spam comments added in this process (they don't move the page generation).
@@ -167,6 +190,24 @@ impl App {
         if let Some(e) = &q.author_email {
             wh.push("comment_author_email=?".into());
             args.push(Val::Text(e.clone()));
+        }
+        if let Some(types) = q.comment_types.as_ref() {
+            // As WP_Comment_Query: `comment` is also the empty type of older databases, `pings`
+            // is pingback and trackback; no valid type matches nothing.
+            let mut names: Vec<&str> = Vec::new();
+            for t in types {
+                match t.as_str() {
+                    "comment" | "comments" => names.extend(["comment", ""]),
+                    "pings" => names.extend(["pingback", "trackback"]),
+                    other => names.push(other),
+                }
+            }
+            if names.is_empty() {
+                wh.push("1=0".into());
+            } else {
+                wh.push(format!("comment_type IN ({})", vec!["?"; names.len()].join(",")));
+                args.extend(names.iter().map(|t| Val::Text(t.to_string())));
+            }
         }
         if let Some(u) = q.user_id {
             wh.push("user_id=?".into());
@@ -224,7 +265,7 @@ impl App {
             let v = hooks::apply_filters(
                 self,
                 "preprocess_comment",
-                json!({"post_id": c.post_id, "author": c.author, "email": c.email, "url": c.url, "content": c.content, "parent": c.parent, "ip": c.ip, "agent": c.agent}),
+                json!({"post_id": c.post_id, "author": c.author, "email": c.email, "url": c.url, "content": c.content, "parent": c.parent, "ip": c.ip, "agent": c.agent, "type": if c.comment_type.is_empty() { "comment" } else { c.comment_type.as_str() }}),
                 &[c.fields.clone()],
             );
             if let Some(e) = v["error"].as_str().filter(|e| !e.is_empty()) {
@@ -234,6 +275,11 @@ impl App {
                 if let Some(s) = v[field].as_str() {
                     *slot = s.to_string();
                 }
+            }
+            // A plugin may set the type (WooCommerce makes comments on products `review`s); only
+            // the filter can, never a field the visitor sends.
+            if let Some(t) = v["type"].as_str().or(v["comment_type"].as_str()).filter(|t| valid_comment_type(t)) {
+                c.comment_type = t.to_string();
             }
         }
         let post = self.get_post(c.post_id).ok_or("Sorry, comments are not allowed on this item.")?;
@@ -334,10 +380,13 @@ impl App {
             let id = self
                 .db
                 .insert(
-                    "INSERT INTO {comments} (comment_post_ID, comment_author, comment_author_email, comment_author_url, comment_author_IP, comment_date, comment_date_gmt, comment_content, comment_approved, comment_agent, comment_type, comment_parent, user_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'comment',?11,?12)",
-                    &params![c.post_id, c.author.trim(), c.email.trim(), util::esc_url(&c.url), c.ip, now_local, now_gmt, content, approved, c.agent, c.parent, uid],
+                    "INSERT INTO {comments} (comment_post_ID, comment_author, comment_author_email, comment_author_url, comment_author_IP, comment_date, comment_date_gmt, comment_content, comment_approved, comment_agent, comment_type, comment_parent, user_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+                    &params![c.post_id, c.author.trim(), c.email.trim(), util::esc_url(&c.url), c.ip, now_local, now_gmt, content, approved, c.agent, if c.comment_type.is_empty() { "comment" } else { c.comment_type.as_str() }, c.parent, uid],
                 )
                 .map_err(|e| e.to_string())?;
+            for (k, v) in &c.meta {
+                self.db.update_meta(MetaType::Comment, id, k, v);
+            }
             self.update_comment_count(c.post_id);
             Ok::<i64, String>(id)
         };
@@ -437,6 +486,16 @@ impl App {
             &params![content.unwrap_or(&c.content), author.unwrap_or(&c.author), email.unwrap_or(&c.author_email), url.unwrap_or(&c.author_url), id],
         );
         hooks::do_action(self, "edit_comment", &[json!(id)]);
+        true
+    }
+
+    /// A comment's type (`comment`, or a plugin's such as `review`): a plain name, at most 20
+    /// characters. Fires no hook: the caller's `update_comment` fires `edit_comment` once.
+    pub fn set_comment_type(&self, id: i64, comment_type: &str) -> bool {
+        if !valid_comment_type(comment_type) || self.get_comment(id).is_none() {
+            return false;
+        }
+        let _ = self.db.execute("UPDATE {comments} SET comment_type=?1 WHERE comment_ID=?2", &params![comment_type, id]);
         true
     }
 

@@ -366,9 +366,7 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
     let mut out = match route_request(app, &rr) {
         Ok(o) | Err(o) => o,
     };
-    if let Some(Value::String(fields)) = rr.params.get("_fields") {
-        out.data = pick_fields(&out.data, fields);
-    }
+    apply_fields(&rr.params, &mut out);
     if rr.params.contains_key("_envelope") {
         out.data = json!({"body": out.data, "status": out.status, "headers": out.headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<Map<_, _>>()});
         out.status = 200;
@@ -376,17 +374,53 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
     to_resp(out)
 }
 
-fn pick_fields(v: &Value, fields: &str) -> Value {
-    let keys: Vec<&str> = fields.split(',').map(str::trim).collect();
-    let pick = |o: &Value| -> Value {
-        match o {
-            Value::Object(m) => Value::Object(m.iter().filter(|(k, _)| keys.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()),
-            other => other.clone(),
-        }
+/// `_fields=id,meta.rating` (or `_fields[]=…`): only those fields of a successful answer, in
+/// HTTP and internal requests (plugins' rest calls) alike.
+fn apply_fields(params: &Map<String, Value>, out: &mut Out) {
+    if out.status >= 400 {
+        return;
+    }
+    let fields = match params.get("_fields") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(","),
+        _ => return,
     };
+    out.data = pick_fields(std::mem::take(&mut out.data), &fields);
+}
+
+/// WordPress's rest_filter_response_fields: `a` keeps the field, `a.b` only that part of it.
+fn pick_fields(v: Value, fields: &str) -> Value {
+    let paths: Vec<Vec<&str>> = fields.split(',').map(str::trim).filter(|f| !f.is_empty()).map(|f| f.split('.').collect()).collect();
+    if paths.is_empty() {
+        return v;
+    }
+    let refs: Vec<&[&str]> = paths.iter().map(|p| p.as_slice()).collect();
+    // Values are moved, not copied; a nested list is only built for a key asked with dots.
+    fn pick(o: Value, paths: &[&[&str]]) -> Value {
+        let Value::Object(m) = o else { return o };
+        let mut out = Map::new();
+        for (k, val) in m {
+            let mut whole = false;
+            let mut nested = false;
+            for p in paths.iter().filter(|p| p[0] == k) {
+                if p.len() == 1 {
+                    whole = true;
+                } else {
+                    nested = true;
+                }
+            }
+            if whole || (nested && !val.is_object()) {
+                out.insert(k, val);
+            } else if nested {
+                let sub: Vec<&[&str]> = paths.iter().filter(|p| p[0] == k && p.len() > 1).map(|p| &p[1..]).collect();
+                out.insert(k, pick(val, &sub));
+            }
+        }
+        Value::Object(out)
+    }
     match v {
-        Value::Array(a) => Value::Array(a.iter().map(pick).collect()),
-        other => pick(other),
+        Value::Array(a) => Value::Array(a.into_iter().map(|o| pick(o, &refs)).collect()),
+        other => pick(other, &refs),
     }
 }
 
@@ -441,9 +475,11 @@ pub fn internal_request(app: &App, method: &str, path: &str, body: Value) -> (u1
     }
     let route = format!("/{}", route.trim_start_matches("/rp-json").trim_start_matches("/wp-json").trim_start_matches('/'));
     let rr = RestReq { method: method.to_uppercase(), route, params, headers: vec![], files: vec![], raw_body: vec![] };
-    match route_request(app, &rr) {
-        Ok(o) | Err(o) => (o.status, o.data, o.headers),
-    }
+    let mut out = match route_request(app, &rr) {
+        Ok(o) | Err(o) => o,
+    };
+    apply_fields(&rr.params, &mut out);
+    (out.status, out.data, out.headers)
 }
 
 /// Puts the request context back when a cross-plugin call ends.

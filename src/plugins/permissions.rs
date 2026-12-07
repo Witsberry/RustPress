@@ -552,6 +552,7 @@ const CORE_RP_WORDS: &[&str] = &[
     "redirects",
     "refresh",
     "register",
+    "render",
     "route",
     "safe",
     "save",

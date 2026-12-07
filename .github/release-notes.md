@@ -1,3 +1,23 @@
+## What's new in 0.1.28
+
+### Security
+
+- Cron events no longer run as the owner of a scheduled AI task that ran just before them in the same pass. Other plugins' cron hooks and the site's background work could act as that administrator. Each event now runs as nobody.
+- Comment meta a plugin registers shows in the REST API only for its own `<slug>_…` keys, unless it has the `content:read` permission, and listing comment types other than `comment` needs a plugin call or a user who can edit posts.
+
+### New
+
+**Plugins can render templates from code, and themes can override them.** Shortcodes, block renders, routes and account sections no longer have to build their markup as HTML strings that themes can only restyle with CSS. A plugin renders its own `templates/<name>` with `rp.renderTemplate(name, context)` (JavaScript), `rp_render_template()` (PHP) or `render_template()` (Python and Rust), as WooCommerce's `wc_get_template_html()`. A theme overrides any plugin template, a whole page or a single part, with `templates/plugins/<plugin-slug>/<file>`; the child theme's copy comes first, then the parent's. This works for includes and extends inside plugin templates too. The template sees only the context it is given, plus `site`, `theme_url`, `theme_uri` and `year`, escaped as page templates; `__()` looks in the plugin's own text domain first. The `rp_plugin_template` filter lets a child plugin (one that requires the plugin) swap in its own template. (#27)
+
+**Reviews and other comment types through the comments REST API.** Plugins such as a shop's product reviews can now create comments with a `type` (`review`) and read them back with `?type=review`. As in WordPress, lists show ordinary comments unless another type is asked for, or `type=any` (other types need a plugin call or a user who can edit posts); PHP's `get_comments()` still returns every type. Only users who may edit the post can set a type other than `comment`, so visitors can't post a review the plugin didn't check. Comment meta registered with `register_meta( 'comment', … )` and `show_in_rest` (JS `registerMeta` with `objectType: 'comment'`) now comes out typed in `meta` and can be written there; a plugin shows only its own keys there unless it may read content. `_fields`, including nested parts such as `meta.rating`, now also works in plugins' own REST calls. (#28)
+
+**The block editor's sidebar stays in view.** On wide screens the settings column sticks below the toolbar while the page scrolls and scrolls on its own, so a block selected far down the page shows its settings without scrolling back up.
+
+### Fixes
+
+- Comments REST lists no longer show comments on post types visitors can't view.
+- A job run straight away (no worker, as in the command line) no longer signs out the request that queued it, and no longer sees its cookies, session or form: a second REST call after posting a comment still acts as the same user.
+
 ## What's new in 0.1.27
 
 ### Security

@@ -38,7 +38,7 @@ Each hook call is a round trip. Target a handful per page per plugin (`time_requ
 - **Fields for themes' post lists** (price, rating, stock): filter `rp_post_data`, once per list, args `(data, posts, where)`: objects one per post in order; posts (`id`, `type`, `slug`); `"list"` or `"single"`. Register with 3 accepted args, one query for all ids, return the list with your fields; templates read `post.data.price`.
 
 ## Few calls into the core
-Every option, query, cache or REST call is a round trip: count them on the busiest actions (add to cart, list pages) and cut (data-access › Few calls into the core).
+Every option, query, cache or REST call is a round trip: count them on the busiest actions (add to cart, list pages) and cut (data-access › Few calls into the core). One `renderTemplate` per section; loop inside the template.
 
 ## Rules
 - **Admin UI:** prefer declared settings pages and meta boxes (styled for you). Hand-written screens: only the WordPress classes and `var(--rp-…)` tokens of the admin design system (`rustpress_docs` topic `design`; load it first), so they follow each user's colour scheme and dark mode. No own colours, fonts, radii, shadows, CSS frameworks or outside fonts. Must pass its responsive and touch rules (320 px up, no sideways scroll, 44 px touch targets, nothing hover-only); `check_project` warns. Front end: theme styles or a small own stylesheet.
@@ -70,6 +70,6 @@ Small plugins that compose (APIs: cheat sheet "Building on other plugins").
 - **Optional integrations:** check `isPluginActive` / `is_plugin_active()`, then use its hooks; missing or deactivated: feature quietly off, no breakage or warning.
 - **Public contracts only:** others' hooks, REST routes, documented filters; never their tables, options, meta keys, files, CSS classes or internal functions. Need data: use or ask for a hook or route.
 - **Offer contracts:** slug-prefixed hooks where others extend (`do_action('shop_core_order_paid', $id)`, `apply_filters('shop_core_cart_total', $total, $cart)`) and REST routes; stable names and arguments (add, don't change; bump the version on contract change); listed in AGENTS.md as the API. Listeners run as the visitor: check capabilities.
-- **Behaviour, not looks:** minimal overridable markup (`templates/`, CSS custom properties, slug-prefixed classes); never style the theme's elements.
+- **Behaviour, not looks:** minimal overridable markup (CSS custom properties, slug-prefixed classes, `templates/`); never style the theme's elements. Markup from code (shortcode, block, route, cart, checkout, account): `rp.renderTemplate(name, ctx)` / `rp_render_template()` / `render_template()`, never HTML strings; themes override any file or part (`{% include "plugins/<slug>/templates/parts/x.html" %}`) with `templates/plugins/<slug>/<file>`. `.html` only; sees `ctx` + `site`, `theme_url`; escaped (`|safe`: sanitized HTML only); `__()` uses your text domain.
 - **No side effects:** never deactivate, edit or filter another plugin's private hooks; no load-order reliance (use priorities); never assume a theme.
 - **Clean in time:** activation creates only its own things; deactivation stops its schedules; removal leaves others' data alone.

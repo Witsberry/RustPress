@@ -90,6 +90,12 @@ pub fn begin_request(path: &str) {
     CACHE.with(|c| c.borrow_mut().clear());
 }
 
+/// Sets the request being handled (None: background work) and returns the one before it.
+pub fn swap_request(r: Option<(String, String)>) -> Option<(String, String)> {
+    CACHE.with(|c| c.borrow_mut().clear());
+    REQUEST.with(|x| std::mem::replace(&mut *x.borrow_mut(), r))
+}
+
 pub fn end_request() {
     REQUEST.with(|r| *r.borrow_mut() = None);
     CACHE.with(|c| c.borrow_mut().clear());
