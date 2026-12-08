@@ -317,7 +317,7 @@ Describe `"meta_boxes": [{"id", "title", "post_types": ["product"], "context": "
   "placeholder", "default", "required", "options", "min", "max", "step", "post_type", "fields"}`.
   Types: `text`, `textarea`, `html` (filtered like an author's HTML), `number`, `url`, `email`,
   `date`, `time`, `datetime`, `color` (#rrggbb), `checkbox` ("1" or ""), `select` / `radio`
-  (`options`: `["s", "m"]` or `[{"value", "label"}]`), `image` / `file` (a media ID), `post` (an ID
+  (`options`: `["s", "m"]`, `[{"value", "label"}]` or `{"s": "Small"}`), `image` / `file` (a media ID), `post` (an ID
   of `post_type`), `user` (a user ID), `repeater` (rows of `fields`, saved as a JSON list). A
   wrong value stops the save and tells the editor what to fix. Fields are registered meta too
   (shown in the REST API unless the key starts with `_`; `show_in_rest` overrides).

@@ -1,3 +1,9 @@
+## What's new in 0.1.32
+
+### Fixes
+
+- Select and radio fields in meta boxes and plugin settings pages accept their options as a `{value: label}` map too (`options: {s: 'Small', m: 'Medium'}`), in the order written, besides `['s', 'm']` and `[{value, label}]` lists (#33). When a plugin registers something in a shape the core can't read, the error now names the field (`meta_boxes[0].fields[0].options`) and is written to the site log.
+
 ## What's new in 0.1.31
 
 ### New

@@ -715,9 +715,10 @@ impl PluginManager {
             }
         };
         let raw = reply.result.unwrap_or(json!({}));
-        let d: Describe = serde_json::from_value(raw.clone()).map_err(|e| {
+        let d = parse_describe(raw.clone()).map_err(|e| {
             self.unload(app, &slug);
-            format!("describe returned an unexpected shape: {e}")
+            crate::logs::error(&format!("plugin:{slug}"), &e);
+            e
         })?;
         if let Some(stamp) = &stamp {
             write_describe_cache(app, &slug, stamp, &raw);
@@ -757,7 +758,7 @@ impl PluginManager {
             _ => return self.reload(app, slug),
         }
         let reply = self.call(app, slug, "describe", "", &[])?;
-        let d: Describe = serde_json::from_value(reply.result.unwrap_or(json!({}))).map_err(|e| format!("describe returned an unexpected shape: {e}"))?;
+        let d = parse_describe(reply.result.unwrap_or(json!({}))).inspect_err(|e| crate::logs::error(&format!("plugin:{slug}"), e))?;
         {
             let _turn = CHANGING.lock();
             app.hooks.remove_source(slug);
@@ -1294,6 +1295,16 @@ impl PluginManager {
             }
         }
     }
+}
+
+/// What a plugin registers, read from its describe reply; a wrong shape names the field
+/// (`meta_boxes[0].fields[1].options: invalid type…`, #33).
+pub fn parse_describe(raw: Value) -> Result<Describe, String> {
+    serde_path_to_error::deserialize(raw).map_err(|e| {
+        let at = e.path().to_string();
+        let at = if at == "." { String::new() } else { format!(" at `{at}`") };
+        format!("describe returned an unexpected shape{at}: {}", e.inner())
+    })
 }
 
 pub fn active_slugs(app: &App) -> Vec<String> {
@@ -3869,5 +3880,23 @@ mod cgi_pluggable_tests {
         keep_pluggables(&app, &info, "changed");
         assert_eq!(process::php_own_pluggables(&dir), "wp_rand");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod describe_shape_tests {
+    use serde_json::json;
+
+    /// Select options as a {value: label} map work, in order; a wrong shape names its field (#33).
+    #[test]
+    fn option_maps_work_and_wrong_shapes_name_the_field() {
+        let d = super::parse_describe(json!({"meta_boxes": [{"id": "x", "fields": [{"key": "size", "type": "select", "options": {"s": "Small", "m": "Medium", "a": "Any"}}]}]})).unwrap();
+        assert_eq!(d.meta_boxes[0].fields[0].options, vec![json!({"value": "s", "label": "Small"}), json!({"value": "m", "label": "Medium"}), json!({"value": "a", "label": "Any"})]);
+        let d = super::parse_describe(json!({"meta_boxes": [{"id": "x", "fields": [{"key": "k", "type": "radio", "options": ["a", {"value": "b", "label": "B"}]}]}]})).unwrap();
+        assert_eq!(d.meta_boxes[0].fields[0].options.len(), 2, "lists as before");
+        let e = super::parse_describe(json!({"meta_boxes": [{"id": "x", "fields": [{"key": "k", "type": "select", "options": "a,b"}]}]})).err().unwrap();
+        assert!(e.contains("`meta_boxes[0].fields[0].options`") && e.contains("a list or a {value: label} map"), "{e}");
+        let e = super::parse_describe(json!({"meta_boxes": [{"id": "x", "fields": [{"key": "k", "required": "yes"}]}]})).err().unwrap();
+        assert!(e.contains("`meta_boxes[0].fields[0].required`"), "{e}");
     }
 }

@@ -31,8 +31,8 @@ pub struct Field {
     pub default: Value,
     #[serde(default)]
     pub required: bool,
-    /// select / radio: [{"value": "s", "label": "Small"}] or ["s", "m"].
-    #[serde(default)]
+    /// select / radio: [{"value": "s", "label": "Small"}], ["s", "m"] or {"s": "Small"} (#33).
+    #[serde(default, deserialize_with = "any_options")]
     pub options: Vec<Value>,
     #[serde(default)]
     pub min: Option<f64>,
@@ -51,6 +51,16 @@ pub struct Field {
     /// Shown in the REST API (default: yes for keys not starting with _).
     #[serde(default)]
     pub show_in_rest: Option<bool>,
+}
+
+/// Options as a list, or a {value: label} map in its order (what many plugins write).
+fn any_options<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
+    match Value::deserialize(d)? {
+        Value::Array(a) => Ok(a),
+        Value::Object(m) => Ok(m.into_iter().map(|(value, label)| json!({"value": value, "label": label.as_str().map(String::from).unwrap_or_else(|| label.to_string())})).collect()),
+        Value::Null => Ok(Vec::new()),
+        other => Err(serde::de::Error::custom(format!("options must be a list or a {{value: label}} map, not {other}"))),
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
