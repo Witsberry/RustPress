@@ -1348,9 +1348,10 @@ impl HttpPlugin {
         }
         // Something else may have taken the port between choosing and binding it: calls (with
         // visitors' data) must reach the plugin, not another account's program.
-        if let Some(uid) = listener_uid(port).filter(|u| *u != own_uid()) {
+        let pid = self.child.lock().as_ref().map(|c| c.id()).unwrap_or(0);
+        if let Some(who) = foreign_listener(port, pid) {
             self.stop_one();
-            return Err(format!("port {port} is held by another account's program (uid {uid})"));
+            return Err(format!("port {port} is held by another account's program ({who})"));
         }
         Ok(())
     }
@@ -1604,6 +1605,7 @@ impl Drop for HttpPlugin {
 
 /// The account holding a listening socket on 127.0.0.1:`port` that isn't ours, from
 /// /proc/net/tcp (Linux; None elsewhere or when every listener is ours).
+#[cfg_attr(windows, allow(dead_code))]
 fn listener_uid(port: u16) -> Option<u32> {
     let want = format!(":{port:04X}");
     ["/proc/net/tcp", "/proc/net/tcp6"].iter().filter_map(|f| std::fs::read_to_string(f).ok()).find_map(|t| {
@@ -1613,6 +1615,64 @@ fn listener_uid(port: u16) -> Option<u32> {
             (c.len() > 7 && c[1].ends_with(&want) && c[3] == "0A").then(|| c[7].parse::<u32>().ok()).flatten().filter(|u| *u != own_uid())
         })
     })
+}
+
+/// Another account's program listening on 127.0.0.1:`port`, described; None when every listener
+/// is ours (`pid` is the service we started).
+fn foreign_listener(port: u16, pid: u32) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows_listener(port, pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        listener_uid(port).map(|u| format!("uid {u}"))
+    }
+}
+
+/// Windows has no /proc: the listeners' process ids from `netstat`, and for one that isn't the
+/// service itself (a wrapper's child), its account from `tasklist` (another account's shows N/A).
+#[cfg(windows)]
+fn windows_listener(port: u16, pid: u32) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let run = |cmd: &str, args: &[&str]| {
+        std::process::Command::new(cmd).args(args).creation_flags(NO_WINDOW).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let Some(table) = run("netstat", &["-ano", "-p", "TCP"]) else {
+        return Some("its owner could not be checked: netstat failed".into());
+    };
+    let me = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
+    netstat_listeners(&table, port).into_iter().filter(|p| *p != pid).find_map(|p| {
+        let user = run("tasklist", &["/FI", &format!("PID eq {p}"), "/V", "/FO", "CSV", "/NH"]).and_then(|t| tasklist_user(&t));
+        match user {
+            Some(u) if u.eq_ignore_ascii_case(&me) => None,
+            u => Some(format!("process {p}, {}", u.unwrap_or_else(|| "account unknown".into()))),
+        }
+    })
+}
+
+/// Process ids listening on `port` in `netstat -ano -p TCP` output. A listening row's remote
+/// address ends in `:0` (the state word is translated, so it isn't read).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn netstat_listeners(table: &str, port: u16) -> Vec<u32> {
+    let want = format!(":{port}");
+    table
+        .lines()
+        .filter_map(|l| {
+            let c: Vec<&str> = l.split_whitespace().collect();
+            (c.len() >= 5 && c[0].eq_ignore_ascii_case("TCP") && c[1].ends_with(&want) && c[2].ends_with(":0")).then(|| c[c.len() - 1].parse().ok()).flatten()
+        })
+        .collect()
+}
+
+/// The account (`DOMAIN\user`) in `tasklist /V /FO CSV /NH` output; None for N/A or nothing.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn tasklist_user(csv: &str) -> Option<String> {
+    let line = csv.lines().find(|l| l.starts_with('"'))?;
+    let cols: Vec<&str> = line.trim().trim_matches('"').split("\",\"").collect();
+    cols.get(6).map(|u| u.to_string()).filter(|u| !u.is_empty() && u != "N/A")
 }
 
 fn own_uid() -> u32 {
@@ -1724,6 +1784,22 @@ pub fn runtimes_report() -> String {
     });
     *CACHE.lock() = Some((std::time::Instant::now(), out.clone()));
     out
+}
+
+#[cfg(test)]
+mod listener_tests {
+    /// netstat's listening rows for the port (state word in any language), and tasklist's account.
+    #[test]
+    fn windows_listener_tables_read() {
+        let table = "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State           PID\r\n  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1060\r\n  TCP    127.0.0.1:23456        0.0.0.0:0              ABH\u{d6}REN         4242\r\n  TCP    127.0.0.1:23456        127.0.0.1:50000        ESTABLISHED     4242\r\n  TCP    127.0.0.1:50000        127.0.0.1:23456        ESTABLISHED     77\r\n  TCP    [::]:23456             [::]:0                 LISTENING       99\r\n  TCP    127.0.0.1:123456       0.0.0.0:0              LISTENING       5\r\n";
+        assert_eq!(super::netstat_listeners(table, 23456), vec![4242, 99]);
+        assert_eq!(super::netstat_listeners(table, 2345), Vec::<u32>::new());
+        let csv = "\"php.exe\",\"4242\",\"Console\",\"1\",\"25,000 K\",\"Running\",\"PC\\ana\",\"0:00:00\",\"N/A\"\r\n";
+        assert_eq!(super::tasklist_user(csv).as_deref(), Some("PC\\ana"));
+        let other = "\"php.exe\",\"99\",\"Services\",\"0\",\"25,000 K\",\"Unknown\",\"N/A\",\"0:00:00\",\"N/A\"\r\n";
+        assert_eq!(super::tasklist_user(other), None);
+        assert_eq!(super::tasklist_user("INFO: No tasks are running which match the specified criteria.\r\n"), None);
+    }
 }
 
 #[cfg(all(test, unix))]

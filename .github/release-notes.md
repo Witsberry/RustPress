@@ -6,6 +6,7 @@
 - Images in posts get their sizes (`srcset`) only when the visitor may see the image, as in galleries: an image attached to a private post no longer gives away its files' addresses through another post.
 - Remote plugins: a site's install proof now covers the plugin and the vendor address it was made for, so a vendor can't pass a site's install for its own plugin off as one for another vendor's. Vendors check `rp-install-proof.{id}.{plugin}.{plugin_url}` (the install now sends `plugin_url`); the Node.js SDK needs `url` in `rp.serveRemote({url, …})` to accept installs.
 - Plugins that hide content (a paywall, members-only text) can declare those filters fail-closed: `"fail_closed": ["the_content"]` in `plugin.json` or `Fail Closed: the_content` in a PHP header. When such a filter fails, times out, or its plugin is on but not running, the text is emptied instead of shown unfiltered.
+- Windows: a plugin service's port is checked once it listens, as on Linux: if another account's program took the port first, the plugin doesn't start, so calls (with visitors' data and the plugin's key) never reach that program.
 
 ### Fixes
 
