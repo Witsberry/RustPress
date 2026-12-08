@@ -676,13 +676,16 @@ wp.run()
         app.plugins.deactivate(&app, "zz-py");
         // A service that leaves workers behind and exits: they end before it starts again (left
         // running, they outlived deactivation and raised its process limit on every restart).
-        write(
-            &plugins.join("zz-fork"),
-            &[
-                ("plugin.json", r#"{"name": "ZZ Fork", "runtime": "stdio", "entry": "main.py", "permissions": []}"#),
-                (
-                    "main.py",
-                    r#"import os, sys, time, threading
+        // os.fork and /proc: Unix only.
+        #[cfg(unix)]
+        {
+            write(
+                &plugins.join("zz-fork"),
+                &[
+                    ("plugin.json", r#"{"name": "ZZ Fork", "runtime": "stdio", "entry": "main.py", "permissions": []}"#),
+                    (
+                        "main.py",
+                        r#"import os, sys, time, threading
 sys.path.insert(0, os.path.join(os.environ["WP_RS_SDK"], "python"))
 import wp_plugin as wp
 def fork(v):
@@ -694,26 +697,27 @@ def fork(v):
 wp.add_filter("zz_fork", fork)
 wp.run()
 "#,
-                ),
-            ],
-        );
-        let alive = || {
-            std::fs::read_dir("/proc")
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter(|e| std::fs::read(e.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains("zz-fork/main.py")))
-                .filter(|e| !std::fs::read_to_string(e.path().join("stat")).is_ok_and(|s| s.contains(") Z ")))
-                .count()
-        };
-        app.plugins.activate(&app, "zz-fork").unwrap();
-        assert_eq!(crate::hooks::apply_filters(&app, "zz_fork", json!("a"), &[]), json!("a+forked"));
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        assert_eq!(crate::hooks::apply_filters(&app, "zz_fork", json!("b"), &[]), json!("b+forked"), "restarted");
-        assert!(alive() <= 2, "the first run's worker was left running: {}", alive());
-        app.plugins.deactivate(&app, "zz-fork");
-        std::thread::sleep(std::time::Duration::from_millis(900));
-        assert_eq!(alive(), 0, "workers outlived deactivation");
+                    ),
+                ],
+            );
+            let alive = || {
+                std::fs::read_dir("/proc")
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter(|e| std::fs::read(e.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains("zz-fork/main.py")))
+                    .filter(|e| !std::fs::read_to_string(e.path().join("stat")).is_ok_and(|s| s.contains(") Z ")))
+                    .count()
+            };
+            app.plugins.activate(&app, "zz-fork").unwrap();
+            assert_eq!(crate::hooks::apply_filters(&app, "zz_fork", json!("a"), &[]), json!("a+forked"));
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            assert_eq!(crate::hooks::apply_filters(&app, "zz_fork", json!("b"), &[]), json!("b+forked"), "restarted");
+            assert!(alive() <= 2, "the first run's worker was left running: {}", alive());
+            app.plugins.deactivate(&app, "zz-fork");
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            assert_eq!(alive(), 0, "workers outlived deactivation");
+        }
     } else {
         eprintln!("Python not installed: skipped");
     }
