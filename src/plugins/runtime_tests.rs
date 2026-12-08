@@ -613,6 +613,18 @@ add_filter( 'user_has_cap', function ( $allcaps, $caps, $args, $user ) {
         assert!(app.user_can(buyer, "zz_view_order", Some(7)), "granted through allcaps");
         assert!(!app.user_can(other, "zz_view_order", Some(7)) && !app.user_can(buyer, "zz_view_order", Some(8)));
         assert!(app.user_can(1, "manage_options", None) && !app.user_can(buyer, "manage_options", None), "other capabilities unchanged");
+        // PHP's built-in server answers one request at a time where it can't fork (Windows): the
+        // filter above reads the user, which runs the same filter again; with one server that
+        // nested call waited behind the first until it timed out and the check was refused.
+        // Spare copies of the service answer it.
+        app.plugins.deactivate(&app, "zz-caps");
+        crate::plugins::process::ONE_WORKER.with(|c| c.set(true));
+        let started = app.plugins.activate(&app, "zz-caps");
+        crate::plugins::process::ONE_WORKER.with(|c| c.set(false));
+        started.unwrap();
+        let asked = std::time::Instant::now();
+        assert!(app.user_can(buyer, "zz_view_order", Some(7)), "one worker: the nested call is answered");
+        assert!(asked.elapsed() < std::time::Duration::from_secs(5), "one worker: without waiting for a timeout");
         app.plugins.deactivate(&app, "zz-caps");
     } else {
         eprintln!("PHP not installed: skipped");

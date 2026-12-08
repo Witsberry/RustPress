@@ -624,7 +624,18 @@ impl PluginManager {
                     let mut persistent = info.clone();
                     persistent.manifest.serve = Some(serve);
                     match process::HttpPlugin::start(&persistent, &self.sdk_dir, self.timeout) {
-                        Ok(h) => return Ok(Runtime::Http(h)),
+                        Ok(h) => {
+                            // PHP on Windows: more copies, so a call back into the plugin while
+                            // it answers doesn't wait behind itself (process::php_services).
+                            let spares = (1..process::php_services(info))
+                                .filter_map(|_| {
+                                    process::HttpPlugin::start(&persistent, &self.sdk_dir, self.timeout)
+                                        .inspect_err(|e| crate::logs::warning("plugins", &format!("{}: an extra copy of the plugin service didn't start ({e})", info.slug)))
+                                        .ok()
+                                })
+                                .collect();
+                            return Ok(Runtime::Http(h.with_spares(spares)));
+                        }
                         Err(e) => crate::logs::warning("plugins", &format!("{}: keeping the plugin running failed ({e}); running it per call", info.slug)),
                     }
                 }

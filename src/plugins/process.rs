@@ -918,6 +918,46 @@ pub struct HttpPlugin {
     /// A vendor's service (`url`): its slug. Calls are signed with the install's secret and
     /// skipped for a while when it stops answering (remote.rs).
     remote: Option<String>,
+    /// More copies of the same service, each on its own port (PHP on Windows, see
+    /// php_services): a call goes to one not answering another call.
+    spares: Vec<HttpPlugin>,
+    /// Calls this copy is answering now.
+    busy: std::sync::atomic::AtomicUsize,
+}
+
+/// Copies of a PHP plugin's service to keep. PHP's built-in server answers several requests at
+/// once with PHP_CLI_SERVER_WORKERS, which needs fork: on Windows one server answers one
+/// request at a time, so a filter that calls back into the site, which runs the same plugin
+/// again (user_has_cap reading the user), waited behind itself until it timed out.
+pub fn php_services(info: &PluginInfo) -> usize {
+    if php_serve_command(info).is_some() && one_worker() {
+        4
+    } else {
+        1
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: services started on this thread act as on Windows (one PHP worker each).
+    pub static ONE_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn one_worker() -> bool {
+    #[cfg(test)]
+    if ONE_WORKER.with(|c| c.get()) {
+        return true;
+    }
+    cfg!(windows)
+}
+
+/// Marks a copy busy for one call.
+struct Busy<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 /// A service reached over its pipes: tagged lines, so calls running at the same time don't mix.
@@ -1092,6 +1132,8 @@ impl HttpPlugin {
                 launched: Default::default(),
                 starting: Mutex::new(()),
                 remote: Some(info.slug.clone()),
+                spares: Vec::new(),
+                busy: Default::default(),
             });
         }
         let serve = info.manifest.serve.clone().filter(|s| !s.is_empty()).ok_or("http plugins need a `url` or a `serve` command")?;
@@ -1113,7 +1155,7 @@ impl HttpPlugin {
             ("PORT".to_string(), port.to_string()),
             ("WP_RS_MODE".to_string(), if piped { "pipe" } else { "http" }.to_string()),
             // PHP's built-in server answers several requests at once with workers.
-            ("PHP_CLI_SERVER_WORKERS".to_string(), "4".to_string()),
+            ("PHP_CLI_SERVER_WORKERS".to_string(), if cfg!(test) && one_worker() { "1" } else { "4" }.to_string()),
             // Read once here, not by the SDK on every request of the server.
             ("WP_RS_OWN_PLUGGABLES".to_string(), if info.manifest.entry.as_deref().is_some_and(|e| e.ends_with(".php")) { php_own_pluggables(&info.dir) } else { String::new() }),
         ];
@@ -1139,6 +1181,8 @@ impl HttpPlugin {
             launched: Default::default(),
             starting: Mutex::new(()),
             remote: None,
+            spares: Vec::new(),
+            busy: Default::default(),
         };
         plugin.launch()?;
         Ok(plugin)
@@ -1293,11 +1337,11 @@ impl HttpPlugin {
                 }
             };
             if let Some(s) = exited {
-                self.stop();
+                self.stop_one();
                 return Err(format!("the plugin service exited early ({s}){}", explain()));
             }
             if started.elapsed() > Duration::from_secs(20) {
-                self.stop();
+                self.stop_one();
                 return Err(format!("the plugin service did not start listening on port {port}{}", explain()));
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -1305,7 +1349,7 @@ impl HttpPlugin {
         // Something else may have taken the port between choosing and binding it: calls (with
         // visitors' data) must reach the plugin, not another account's program.
         if let Some(uid) = listener_uid(port).filter(|u| *u != own_uid()) {
-            self.stop();
+            self.stop_one();
             return Err(format!("port {port} is held by another account's program (uid {uid})"));
         }
         Ok(())
@@ -1338,7 +1382,27 @@ impl HttpPlugin {
     /// One call. `render`: answering while a page is built (filters, actions, shortcodes,
     /// blocks), where a vendor's service gets a short time limit.
     /// `signed`: a remote plugin's signature headers (remote::signed_headers).
+    /// The same service started again on other ports (php_services).
+    pub fn with_spares(mut self, spares: Vec<HttpPlugin>) -> HttpPlugin {
+        self.spares = spares;
+        self
+    }
+
     pub fn call(&self, request: &str, token: &str, render: bool, signed: &[(&'static str, String)]) -> Result<String, String> {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
+        if self.spares.is_empty() {
+            return self.call_one(request, token, render, signed);
+        }
+        // An idle copy; all busy: the first one (its server queues the call).
+        let copy = std::iter::once(self).chain(self.spares.iter()).find(|c| c.busy.compare_exchange(0, 1, AcqRel, Acquire).is_ok()).unwrap_or_else(|| {
+            self.busy.fetch_add(1, AcqRel);
+            self
+        });
+        let _busy = Busy(&copy.busy);
+        copy.call_one(request, token, render, signed)
+    }
+
+    fn call_one(&self, request: &str, token: &str, render: bool, signed: &[(&'static str, String)]) -> Result<String, String> {
         if let Some(slug) = &self.remote {
             // An unreachable vendor is skipped for a while: pages don't wait for it each time.
             if super::remote::is_down(slug) {
@@ -1398,12 +1462,17 @@ impl HttpPlugin {
         }
         // The old service's workers go first: left running, they would outlive deactivation and
         // raise the next start's process limit (it counts this user's processes) by ~256 a time.
-        self.stop();
+        self.stop_one();
         self.launch().inspect_err(|e| super::health::start_failed_in_call(self.info.as_ref().map(|(i, _)| i.slug.as_str()).unwrap_or(""), e))
     }
 
     /// Memory used by the service and its workers, in MB (Linux; None elsewhere or when not running).
     pub fn memory_mb(&self) -> Option<u64> {
+        let all: Vec<u64> = std::iter::once(self.memory_one()).chain(self.spares.iter().map(|c| c.memory_one())).flatten().collect();
+        (!all.is_empty()).then(|| all.iter().sum())
+    }
+
+    fn memory_one(&self) -> Option<u64> {
         if let Some(mb) = self.sandbox.lock().as_ref().and_then(|p| p.memory_mb()) {
             return Some(mb);
         }
@@ -1416,13 +1485,25 @@ impl HttpPlugin {
         if self.spawn.is_none() {
             return Err("an external service can't be restarted from here".into());
         }
+        for c in &self.spares {
+            let _one = c.starting.lock();
+            c.stop_one();
+            c.launch()?;
+        }
         let _one = self.starting.lock();
-        self.stop();
+        self.stop_one();
         self.launch()
     }
 
     /// Stop the service and every process it started (PHP's built-in server forks workers).
     pub fn stop(&self) {
+        for c in &self.spares {
+            c.stop_one();
+        }
+        self.stop_one();
+    }
+
+    fn stop_one(&self) {
         if let Some(mut c) = self.child.lock().take() {
             end_group(&mut c);
         }
@@ -1683,6 +1764,8 @@ mod tests {
             launched: Default::default(),
             starting: parking_lot::Mutex::new(()),
             remote: None,
+            spares: Vec::new(),
+            busy: Default::default(),
         };
         assert_eq!(p.post("{}", "tok", false, &[]).unwrap(), "{\"ok\":true}");
         // An error status is the service answering: no restart.
