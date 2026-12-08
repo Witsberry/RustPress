@@ -1018,13 +1018,15 @@ signature doesn't match (constant-time compare), or the install's nonce was alre
 last 300 s. Identical calls (the same filter twice in one page) have different nonces.
 
 **Install** (when the owner turns it on): `{"kind": "install", "args": [{"id", "secret",
-"permissions", "network"}], "context": {"plugin", "site": {"name", "home", "url", "language"},
+"permissions", "network"}], "context": {"plugin", "plugin_url", "site": {"name", "home", "url", "language"},
 "api": {"base", "token"}, "version"}}`, signed with that new `secret` (check it against
 `args[0].secret` and that `args[0].id` equals `X-RP-Install`). Before storing it, confirm the install with the site it names: `api.base` must be on the
 same https origin as `site.home` or `site.url`, and `GET {api.base}rp/v1/remote-install/{id}`
-must answer `{"proof"}` equal to lowercase hex HMAC-SHA256 of `rp-install-proof.{id}` keyed with
-`secret` (anyone can send an install signed with a secret of their own; only the real site can
-prove it). Store id → secret, site, api, and use these stored values for every later call, not
+must answer `{"proof"}` equal to lowercase hex HMAC-SHA256 of
+`rp-install-proof.{id}.{plugin}.{plugin_url}` keyed with `secret`, where `plugin_url` is your
+plugin's `url` exactly (refuse any other) and `plugin` your slug (anyone can send an install signed
+with a secret of their own; only the real site can prove it, and only for the plugin and address
+it was made for, so another vendor can't pass its install off as one of yours). Store id → secret, site, api, and use these stored values for every later call, not
 the ones in a call's `context`. Reply `{"result": true}`; to refuse (no licence) reply any status with `{"error": "No licence for
 this site."}`: the owner sees the message and the plugin stays off.
 
@@ -1056,7 +1058,7 @@ def verified(headers, body: bytes, secret: str) -> bool:
     return nonce != "" and abs(time.time() - ts) <= 300 and hmac.compare_digest(want, headers.get("X-RP-Signature", ""))
 ```
 
-The Node.js SDK does all of this: `rp.serveRemote({port, onInstall})` or
+The Node.js SDK does all of this: `rp.serveRemote({url, port, onInstall})` (`url`: your plugin's `url`) or
 `app.post('/hook', rp.remoteHandler(o))` in Express; `rp.install()` names the site being answered;
 `rp.asSite(id, fn)` calls a site outside a call.
 

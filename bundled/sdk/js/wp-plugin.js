@@ -664,7 +664,9 @@ module.exports = function createPlugin() {
     // signed with that secret and checked here (unsigned, wrong or over 5 minutes old: 401).
     //   rp.serveRemote({ port: 8080, onInstall: async (install) => { if (!paid(install.site.home)) throw new Error('No licence for this site.'); } });
     // An install is accepted only after the site it names confirms it (GET <its api>/rp/v1/remote-install/<id>,
-    // over https at the site's own address; o.dev: true allows http, for development).
+    // over https at the site's own address; o.dev: true allows http, for development), for this
+    // plugin at this address: o.url, required (the `url` in your plugin.json, exactly), and
+    // o.plugin (its slug; default: any).
     // or inside Express: app.post('/hook', rp.remoteHandler(o)). Installs are kept in o.store
     // ({get, set, delete} of id → record, e.g. your database) or a JSON file (o.file, default
     // rustpress-installs.json). Outside a call (a nightly sync): await rp.asSite(installId, async () => rp.getOption('blogname')).
@@ -712,7 +714,13 @@ module.exports = function createPlugin() {
                 const r = await fetch(String(api.base).replace(/\/?$/, '/') + 'rp/v1/remote-install/' + encodeURIComponent(id), { redirect: 'error', signal: AbortSignal.timeout(10000) });
                 proof = r.ok ? (await r.json()).proof : null;
               } catch (e) {}
-              const want = crypto.createHmac('sha256', secret).update('rp-install-proof.' + id).digest('hex');
+              // The proof covers the plugin and the address the site sent the install to: an
+              // install made for another vendor's plugin doesn't pass here.
+              const named = String(c.plugin_url || '');
+              // From your settings, never the request (its Host header is the caller's to choose).
+              if (!o.url) return send(500, { error: 'set o.url (the url in plugin.json) to accept installs' });
+              if (!named || named !== String(o.url) || (o.plugin && c.plugin !== o.plugin)) return send(401, { error: 'the install is for another plugin or address' });
+              const want = crypto.createHmac('sha256', secret).update('rp-install-proof.' + id + '.' + c.plugin + '.' + named).digest('hex');
               if (!proof || !same(proof, want)) return send(401, { error: 'the site did not confirm this install' });
               const record = { secret, permissions: fresh.permissions || [], plugin: c.plugin, site, api, installed: Math.floor(now) };
               try { if (o.onInstall) await o.onInstall(Object.assign({ id }, record, { secret: undefined })); } catch (e) { return send(402, { error: String((e && e.message) || e) }); }

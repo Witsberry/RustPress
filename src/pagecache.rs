@@ -403,6 +403,14 @@ pub fn option_is_internal(name: &str) -> bool {
 
 thread_local! {
     static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Plugin calls on this thread that failed or were skipped (a vendor down, a crash).
+    static PLUGIN_FAILURES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A plugin call failed or was skipped: a page rendered meanwhile lacks what the plugin adds or
+/// hides (a paywall's filter), so it isn't kept or shared, and the next visitor gets it whole.
+pub fn plugin_call_failed() {
+    PLUGIN_FAILURES.with(|c| c.set(c.get() + 1));
 }
 
 #[cfg(test)]
@@ -678,9 +686,11 @@ fn fill(app: &App, req: &Req, k: &str, ttl: u64, generation: u64, render: impl F
             return (send(app, &e, k, req, "HIT"), Some(e));
         }
     }
+    let failures = PLUGIN_FAILURES.with(|c| c.get());
     let resp = render();
     MISSES.fetch_add(1, Ordering::Relaxed);
     let shareable = shareable_headers(resp.status, &resp.headers)
+        && PLUGIN_FAILURES.with(|c| c.get()) == failures // every plugin answered
         && resp.body.len() < MAX_PAGE
         && !crate::visitor::has_pending() // a plugin set a cookie: this page is the visitor's own
         && crate::hooks::filter_bool(app, "rp_page_cacheable", true, &[serde_json::json!(req.path)])
@@ -1094,6 +1104,35 @@ mod search_tests {
         for no in ["/?x=1", "/?utm_source=a", "/?p=1&p=2", "/about/?fbclid=zz"] {
             assert!(!super::plain_query(&mk(no)), "{no}");
         }
+    }
+}
+
+#[cfg(test)]
+mod plugin_failure_tests {
+    /// A page rendered while a plugin call failed (a remote vendor down: its paywall filter was
+    /// skipped) isn't kept: the next visitor gets a fresh render, not the unfiltered page.
+    #[test]
+    fn pages_missing_a_plugins_answer_are_not_kept() {
+        let app = crate::testsite::site("pagecache-plugin-failed");
+        let req = || {
+            let mut h = std::collections::HashMap::new();
+            h.insert("host".to_string(), "t.local".to_string());
+            crate::http::Req::new("GET", "/members-only", h, Vec::new(), "127.0.0.1")
+        };
+        let renders = std::cell::Cell::new(0);
+        let render = |fail: bool| {
+            renders.set(renders.get() + 1);
+            if fail {
+                super::plugin_call_failed();
+            }
+            crate::http::Resp::html(String::from("<p>page</p>"))
+        };
+        let r = super::serve(&app, &req(), || render(true));
+        assert!(r.headers.iter().any(|(h, v)| h.eq_ignore_ascii_case("cache-control") && v.contains("no-store")), "not for shared caches either");
+        super::serve(&app, &req(), || render(false));
+        assert_eq!(renders.get(), 2, "rendered again, not served from the cache");
+        super::serve(&app, &req(), || render(false));
+        assert_eq!(renders.get(), 2, "a complete render is kept as usual");
     }
 }
 

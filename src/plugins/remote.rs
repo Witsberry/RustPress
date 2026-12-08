@@ -96,16 +96,18 @@ fn save(app: &App, slug: &str, install: Option<(&str, &str, &str)>) {
 }
 
 /// The site's answer to `GET rp/v1/remote-install/<id>`: proof, keyed with the install's
-/// secret, that the install is this site's. A vendor checks it before accepting an install, so
-/// nobody can make one in a site's name (a licensed site's, to get its features for free).
+/// secret, that the install is this site's, for this plugin at this address. A vendor checks it
+/// (with its own slug and address) before accepting an install, so nobody can make one in a
+/// site's name: not a stranger, and not another vendor passing on its own install (a licensed
+/// site's, to get its features for free).
 pub fn proof(app: &App, id: &str) -> Option<String> {
     let all = app.opt_json(INSTALLS);
-    let secret = all.as_object()?.values().find(|i| i["id"].as_str().is_some_and(|x| crate::util::ct_eq(x.as_bytes(), id.as_bytes())))?["secret"].as_str()?.to_string();
-    Some(proof_for(&secret, id))
+    let (slug, i) = all.as_object()?.iter().find(|(_, i)| i["id"].as_str().is_some_and(|x| crate::util::ct_eq(x.as_bytes(), id.as_bytes())))?;
+    Some(proof_for(i["secret"].as_str()?, id, slug, i["url"].as_str().unwrap_or("")))
 }
 
-pub fn proof_for(secret: &str, id: &str) -> String {
-    crate::util::hmac_hex(secret, &format!("rp-install-proof.{id}"))
+pub fn proof_for(secret: &str, id: &str, slug: &str, url: &str) -> String {
+    crate::util::hmac_hex(secret, &format!("rp-install-proof.{id}.{slug}.{url}"))
 }
 
 pub fn signature(secret: &str, timestamp: u64, nonce: &str, body: &str) -> String {
@@ -177,6 +179,7 @@ fn host_of_url(url: &str) -> String {
 fn context(app: &App, slug: &str) -> Value {
     json!({
         "plugin": slug,
+        "plugin_url": installed_url(app, slug).unwrap_or_default(),
         "site": {"name": app.blogname(), "home": app.home_url("/"), "url": app.site_url("/"), "language": crate::i18n::lang_attr(&crate::i18n::current(app))},
         "api": {"base": api_base(app, slug), "token": super::host_token(app, slug)},
         "version": crate::app::VERSION,
@@ -366,7 +369,13 @@ mod tests {
         }
         // The site confirms the install to its vendor (and nobody else's).
         let (status, data, _) = crate::rest::internal_request(&app, "GET", &format!("/rp/v1/remote-install/{id}"), Value::Null);
-        assert_eq!((status, data), (200, json!({"proof": proof_for(&secret, &id)})));
+        let url = installed_url(&app, "zz-acme").unwrap();
+        assert_eq!(v.seen.lock()[0]["req"]["context"]["plugin_url"], json!(url), "the install names the address it was sent to");
+        assert_eq!((status, data.clone()), (200, json!({"proof": proof_for(&secret, &id, "zz-acme", &url)})));
+        // Bound to this plugin at this address: another vendor handed this install can't pass it
+        // off as one of its own plugins.
+        assert_ne!(data["proof"], json!(proof_for(&secret, &id, "other-plugin", &url)));
+        assert_ne!(data["proof"], json!(proof_for(&secret, &id, "zz-acme", "https://other.example/hook")));
         assert_eq!(crate::rest::internal_request(&app, "GET", "/rp/v1/remote-install/forged123", Value::Null).0, 404);
         // Its filter runs; its host token works and is tied to the install.
         assert_eq!(crate::hooks::apply_filters(&app, "the_title", json!("Hi"), &[]), json!("★ Hi"));

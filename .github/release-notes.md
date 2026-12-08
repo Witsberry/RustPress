@@ -1,5 +1,11 @@
 ## What's new in 0.1.32
 
+### Security
+
+- A page rendered while a plugin didn't answer (a remote plugin's vendor down or slow, a plugin that crashed) is no longer kept in the page cache. Before, a remote plugin's filter that hides content (a paywall, members-only text) could be skipped for one render and the unfiltered page then served to everyone until the cache expired.
+- Images in posts get their sizes (`srcset`) only when the visitor may see the image, as in galleries: an image attached to a private post no longer gives away its files' addresses through another post.
+- Remote plugins: a site's install proof now covers the plugin and the vendor address it was made for, so a vendor can't pass a site's install for its own plugin off as one for another vendor's. Vendors check `rp-install-proof.{id}.{plugin}.{plugin_url}` (the install now sends `plugin_url`); the Node.js SDK needs `url` in `rp.serveRemote({url, …})` to accept installs.
+
 ### Fixes
 
 - Select and radio fields in meta boxes and plugin settings pages accept their options as a `{value: label}` map too (`options: {s: 'Small', m: 'Medium'}`), in the order written, besides `['s', 'm']` and `[{value, label}]` lists (#33). When a plugin registers something in a shape the core can't read, the error now names the field (`meta_boxes[0].fields[0].options`) and is written to the site log.

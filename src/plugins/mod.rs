@@ -1117,6 +1117,9 @@ impl PluginManager {
         });
         let started = std::time::Instant::now();
         let out = self.call_inner(app, slug, kind, hook, args);
+        if out.is_err() {
+            crate::pagecache::plugin_call_failed();
+        }
         let took = started.elapsed();
         self.keep_warm(slug);
         CALL_DEPTH.with(|d| d.set(d.get() - 1));

@@ -1157,7 +1157,7 @@ fn node_sdk_serves_remote_plugins(app: &App, root: &Path) {
             &format!(
                 r#"const rp = require({sdk})();
 rp.addFilter('zz_remote_title', async (t) => t + ' / ' + (await rp.getOption('blogname')) + ' / ' + rp.install().site.home);
-rp.serveRemote({{ dev: true, port: {port}, host: '127.0.0.1', file: __dirname + '/installs.json', onInstall: (i) => {{ if (!i.site.home) throw new Error('No licence for this site.'); }} }});"#,
+rp.serveRemote({{ dev: true, url: 'http://127.0.0.1:{port}/', port: {port}, host: '127.0.0.1', file: __dirname + '/installs.json', onInstall: (i) => {{ if (!i.site.home) throw new Error('No licence for this site.'); }} }});"#,
                 sdk = json!(sdk.display().to_string()),
             ),
         )],

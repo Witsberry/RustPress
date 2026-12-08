@@ -450,7 +450,10 @@ pub fn filter_content_images(app: &App, html: &str) -> String {
         let tag = c[0].to_string();
         let mut extra = String::new();
         if !tag.contains("srcset=") {
-            if let Some(id) = ID.captures(&tag).and_then(|m| m[1].parse::<i64>().ok()) {
+            // Only an image the viewer may see (as the gallery shortcode): one attached to a private
+            // post or kept for an agent would give away its files' addresses otherwise.
+            let seen = |id: i64| app.get_post(id).is_some_and(|p| p.post_type == "attachment" && (crate::frontend::visible(app, &p) || app.current_user_can_for("edit_post", p.id)));
+            if let Some(id) = ID.captures(&tag).and_then(|m| m[1].parse::<i64>().ok()).filter(|id| seen(*id)) {
                 let meta = metadata(app, id);
                 if let Some((set, _, w, h)) = srcset_from(app, id, &meta) {
                     extra.push_str(&format!(" srcset=\"{}\"", util::esc_attr(&set)));
@@ -903,6 +906,25 @@ mod responsive_tests {
         assert_eq!(s(r#"<img src="/u/a.jpg">"#, "wp-block-image alignfull size-full", (720, 1200)), "100vw");
         assert_eq!(super::figure_class(r#"<p>é</p><figure class="wp-block-image alignwide"><a href="x">"#), "wp-block-image alignwide");
         assert_eq!(super::figure_class(r#"<figure class="x"><img></figure><p>"#), "", "a closed figure isn't this image's");
+    }
+
+    /// An image attached to a private post gives its files away to nobody who can't see it
+    /// (same rule as the gallery shortcode).
+    #[test]
+    fn private_images_get_no_srcset() {
+        let app = crate::testsite::site("private-srcset");
+        app.update_option("uploads_use_yearmonth_folders", "0");
+        crate::app::set_current_user(1);
+        let private = app.save_post(crate::posts::PostInput { title: Some("Plans".into()), status: Some("private".into()), ..Default::default() }).unwrap();
+        let img = image::RgbImage::from_pixel(1600, 900, image::Rgb([20, 30, 40]));
+        let mut jpg = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img).write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+        let id = super::upload(&app, "secret-plan.jpg", jpg.get_ref(), None, private).unwrap();
+        let html = format!(r#"<img class="wp-image-{id}" src="/x.jpg">"#);
+        assert!(super::filter_content_images(&app, &html).contains("secret-plan-"), "its editor sees the sizes");
+        crate::app::set_current_user(0);
+        let out = super::filter_content_images(&app, &html);
+        assert!(!out.contains("secret-plan") && !out.contains("srcset"), "{out}");
     }
 
     /// What a theme or author already wrote stays: a srcset leaves the tag alone, a sizes is kept.
