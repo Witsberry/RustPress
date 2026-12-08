@@ -26,10 +26,19 @@ pub struct ThemeInfo {
     pub requires: Vec<String>,
     /// The oldest RustPress it works on (`Requires RustPress:`).
     pub requires_rustpress: String,
+    /// The widest content images are shown, in CSS px (`Content Width:`, like WordPress's
+    /// $content_width; `Wide Width:` for wide-aligned blocks). 0: not given.
+    pub content_width: u32,
+    pub wide_width: u32,
 }
 
 fn header(text: &str, name: &str) -> String {
     crate::util::header_field(text, name).unwrap_or_default()
+}
+
+/// "720" or "720px": a width between 1 and 10000.
+fn px(v: &str) -> u32 {
+    v.trim().trim_end_matches("px").trim().parse().ok().filter(|n| (1..=10000).contains(n)).unwrap_or(0)
 }
 
 fn read_theme(dir: PathBuf, slug: String) -> Option<ThemeInfo> {
@@ -61,6 +70,8 @@ fn read_theme(dir: PathBuf, slug: String) -> Option<ThemeInfo> {
         converted: header(head, "RustPress Converted"),
         requires: header(head, "Requires Plugins").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
         requires_rustpress: header(head, "Requires RustPress"),
+        content_width: px(&header(head, "Content Width")),
+        wide_width: px(&header(head, "Wide Width")),
         dir,
     })
 }

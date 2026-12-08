@@ -266,7 +266,9 @@ pub fn delete_files(app: &App, p: &Post) {
 
 // ------------------------------------------------------------------ image sizes
 
-/// The registered sizes (name, width, height, crop), from Settings › Media like WordPress.
+/// The registered sizes (name, width, height, crop), from Settings › Media like WordPress, plus
+/// WordPress's 1536 and 2048 sizes and a 2560 one, so a wide or sharp screen gets a version near
+/// what it shows instead of the original (often 4000–6000 px, several MB).
 pub fn image_sizes(app: &App) -> Vec<(String, u32, u32, bool)> {
     let n = |k: &str, d: u32| app.opt(k).parse::<u32>().unwrap_or(d);
     let sizes = vec![
@@ -274,6 +276,9 @@ pub fn image_sizes(app: &App) -> Vec<(String, u32, u32, bool)> {
         ("medium".to_string(), n("medium_size_w", 300), n("medium_size_h", 300), false),
         ("medium_large".to_string(), n("medium_large_size_w", 768), n("medium_large_size_h", 0), false),
         ("large".to_string(), n("large_size_w", 1024), n("large_size_h", 1024), false),
+        ("1536x1536".to_string(), 1536, 1536, false),
+        ("2048x2048".to_string(), 2048, 2048, false),
+        ("2560x2560".to_string(), 2560, 2560, false),
     ];
     sizes.into_iter().filter(|(_, w, h, _)| *w > 0 || *h > 0).collect()
 }
@@ -319,7 +324,12 @@ pub fn sizes_from(app: &App, dir: &std::path::Path, name: &str, img: &image::Dyn
     };
     let (ow, oh) = (img.width(), img.height());
     let mime = mime_guess::from_ext(&ext).first_or_octet_stream().to_string();
-    for (size, w, h, crop) in image_sizes(app) {
+    // Largest first, each made from the last one big enough (resizing a 6000 px original for
+    // every size made big uploads slow).
+    let mut list = image_sizes(app);
+    list.sort_by_key(|(_, w, h, _)| std::cmp::Reverse(u64::from(*w).max(u64::from(*h))));
+    let mut base: Option<image::DynamicImage> = None;
+    for (size, w, h, crop) in list {
         let (tw, th) = if crop && w > 0 && h > 0 {
             if ow <= w && oh <= h {
                 continue;
@@ -335,7 +345,8 @@ pub fn sizes_from(app: &App, dir: &std::path::Path, name: &str, img: &image::Dyn
             }
             (((ow as f64) * s).round().max(1.0) as u32, ((oh as f64) * s).round().max(1.0) as u32)
         };
-        let resized = if crop && w > 0 && h > 0 { img.resize_to_fill(tw, th, image::imageops::FilterType::CatmullRom) } else { img.resize_exact(tw, th, image::imageops::FilterType::CatmullRom) };
+        let from = base.as_ref().filter(|b| b.width() >= tw && b.height() >= th).unwrap_or(img);
+        let resized = if crop && w > 0 && h > 0 { from.resize_to_fill(tw, th, image::imageops::FilterType::CatmullRom) } else { from.resize_exact(tw, th, image::imageops::FilterType::CatmullRom) };
         let file = format!("{stem}-{tw}x{th}.{ext}");
         let mut buf = std::io::Cursor::new(Vec::new());
         let ok = match format {
@@ -349,6 +360,10 @@ pub fn sizes_from(app: &App, dir: &std::path::Path, name: &str, img: &image::Dyn
         };
         if ok && std::fs::write(dir.join(&file), buf.get_ref()).is_ok() {
             out.insert(size, json!({"file": file, "width": tw, "height": th, "mime-type": mime, "filesize": buf.get_ref().len()}));
+        }
+        // A cropped size has another shape: not a source for the others.
+        if !(crop && w > 0 && h > 0) {
+            base = Some(resized);
         }
     }
     serde_json::Value::Object(out)
@@ -397,7 +412,10 @@ pub fn size_url(app: &App, id: i64, size: &str) -> String {
 
 /// wp_calculate_image_srcset(): every stored width of the image, plus a `sizes` hint.
 pub fn srcset(app: &App, id: i64) -> Option<(String, String, u64, u64)> {
-    let meta = metadata(app, id);
+    srcset_from(app, id, &metadata(app, id))
+}
+
+fn srcset_from(app: &App, id: i64, meta: &serde_json::Value) -> Option<(String, String, u64, u64)> {
     let (w, h) = (meta["width"].as_u64()?, meta["height"].as_u64()?);
     let rel = app.post_meta(id, "_wp_attached_file");
     let dir = rel.rsplit_once('/').map(|(d, _)| format!("{d}/")).unwrap_or_default();
@@ -423,14 +441,24 @@ pub fn srcset(app: &App, id: i64) -> Option<(String, String, u64, u64)> {
 pub fn filter_content_images(app: &App, html: &str) -> String {
     static IMG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"<img\b[^>]*>"#).unwrap());
     static ID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"wp-image-(\d+)"#).unwrap());
+    if !html.contains("<img") {
+        return html.to_string();
+    }
+    let widths = crate::themes::active(app).map(|t| (t.content_width, t.wide_width)).unwrap_or((0, 0));
     let mut first = true;
     IMG.replace_all(html, |c: &regex::Captures| {
         let tag = c[0].to_string();
         let mut extra = String::new();
         if !tag.contains("srcset=") {
             if let Some(id) = ID.captures(&tag).and_then(|m| m[1].parse::<i64>().ok()) {
-                if let Some((set, sizes, w, h)) = srcset(app, id) {
-                    extra.push_str(&format!(" srcset=\"{}\" sizes=\"{}\"", util::esc_attr(&set), sizes));
+                let meta = metadata(app, id);
+                if let Some((set, _, w, h)) = srcset_from(app, id, &meta) {
+                    extra.push_str(&format!(" srcset=\"{}\"", util::esc_attr(&set)));
+                    // A `sizes` the author or theme wrote stays.
+                    if !tag.contains(" sizes=") {
+                        let at = c.get(0).map_or(0, |m| m.start());
+                        extra.push_str(&format!(" sizes=\"{}\"", content_sizes(&tag, &meta, figure_class(&html[..at]), widths)));
+                    }
                     if !tag.contains("width=") {
                         extra.push_str(&format!(" width=\"{w}\" height=\"{h}\""));
                     }
@@ -452,6 +480,49 @@ pub fn filter_content_images(app: &App, html: &str) -> String {
         format!("{}{extra}{}", tag[..end].trim_end(), &tag[end..])
     })
     .to_string()
+}
+
+/// The class of the `<figure>` an image is in (the HTML before the image), if it is in one.
+fn figure_class(before: &str) -> &str {
+    let mut start = before.len().saturating_sub(600);
+    while !before.is_char_boundary(start) {
+        start += 1;
+    }
+    let tail = &before[start..];
+    match tail.rfind("<figure") {
+        Some(i) if !tail[i..].contains("</figure") => {
+            let open = &tail[i..];
+            let open = &open[..open.find('>').unwrap_or(open.len())];
+            open.split_once("class=\"").map(|(_, r)| r.split('"').next().unwrap_or("")).unwrap_or("")
+        }
+        _ => "",
+    }
+}
+
+/// `sizes` for an image in content: the width it is shown at (its `width` attribute, else the
+/// size file in `src`, else the original), at most the theme's content width (wide-aligned: its
+/// wide width; full-width: the screen). The browser then takes the smallest file that is sharp.
+fn content_sizes(tag: &str, meta: &serde_json::Value, figure: &str, (content, wide): (u32, u32)) -> String {
+    static WIDTH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\swidth="(\d+)""#).unwrap());
+    static SRC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\ssrc="([^"]*)""#).unwrap());
+    let classes: Vec<&str> = figure.split_whitespace().collect();
+    if classes.contains(&"alignfull") {
+        return "100vw".into();
+    }
+    let original = meta["width"].as_u64().unwrap_or(0);
+    let shown = WIDTH.captures(tag).and_then(|m| m[1].parse::<u64>().ok()).filter(|w| *w > 0).or_else(|| {
+        let src = SRC.captures(tag)?.get(1)?.as_str().rsplit('/').next()?.to_string();
+        meta["sizes"].as_object()?.values().find(|s| s["file"].as_str() == Some(src.as_str()))?["width"].as_u64()
+    });
+    let mut w = shown.unwrap_or(original);
+    let cap = if classes.contains(&"alignwide") { wide } else { content };
+    if cap > 0 && !classes.contains(&"alignleft") && !classes.contains(&"alignright") {
+        w = w.min(u64::from(cap));
+    }
+    if w == 0 {
+        return "100vw".into();
+    }
+    format!("(max-width: {w}px) 100vw, {w}px")
 }
 
 /// Serve a file from rp-content/uploads or a theme folder (what the web server does ).
@@ -777,5 +848,76 @@ mod content_url_tests {
         let html = format!("<img src=\"{site}/wp-content/uploads/a.png\"><img src=\"/rp-content/uploads/b.png\"><img src='/wp-content/uploads/c.png'><a href=\"/wp-content/plugins/x.js\">");
         let out = super::rewrite_media_urls(&app, &html);
         assert_eq!(out, "<img src=\"https://cdn.example/media/a.png\"><img src=\"https://cdn.example/media/b.png\"><img src='https://cdn.example/media/c.png'><a href=\"/wp-content/plugins/x.js\">");
+    }
+}
+
+#[cfg(test)]
+mod responsive_tests {
+    use serde_json::json;
+
+    /// A wide upload gets sizes up to 2560 (a sharp or wide screen takes one of them, not the
+    /// original), each the right shape, and srcset lists them all.
+    #[test]
+    fn big_uploads_get_big_sizes() {
+        let app = crate::testsite::site("big-sizes");
+        app.update_option("uploads_use_yearmonth_folders", "0");
+        let img = image::RgbImage::from_fn(3000, 2000, |x, y| image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x + y) % 239) as u8]));
+        let mut jpg = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img).write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+        let id = super::upload(&app, "wide.jpg", jpg.get_ref(), None, 0).unwrap();
+        let meta = super::metadata(&app, id);
+        let dims = |s: &str| (meta["sizes"][s]["width"].as_u64().unwrap(), meta["sizes"][s]["height"].as_u64().unwrap());
+        assert_eq!(dims("2560x2560"), (2560, 1707));
+        assert_eq!(dims("2048x2048"), (2048, 1365));
+        assert_eq!(dims("1536x1536"), (1536, 1024));
+        assert_eq!(dims("large"), (1024, 683));
+        assert_eq!(dims("medium"), (300, 200));
+        assert_eq!(dims("thumbnail"), (150, 150), "cropped");
+        let up = app.cfg.uploads_dir();
+        for s in meta["sizes"].as_object().unwrap().values() {
+            let f = s["file"].as_str().unwrap();
+            assert_eq!(imagesize::size(up.join(f)).map(|d| (d.width as u64, d.height as u64)).unwrap(), (s["width"].as_u64().unwrap(), s["height"].as_u64().unwrap()), "{f}");
+        }
+        let (set, ..) = super::srcset(&app, id).unwrap();
+        for w in ["1536w", "2048w", "2560w", "3000w"] {
+            assert!(set.contains(w), "{set}");
+        }
+        // Smaller than a size: no copy for it.
+        let small = image::RgbImage::from_pixel(1200, 800, image::Rgb([9, 9, 9]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(small).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let id = super::upload(&app, "small.png", png.get_ref(), None, 0).unwrap();
+        assert!(super::metadata(&app, id)["sizes"].get("1536x1536").is_none());
+    }
+
+    /// Content images: `sizes` is the width they're shown at, capped by the theme's content width.
+    #[test]
+    fn content_images_ask_for_their_shown_width() {
+        let meta = json!({"width": 3000, "sizes": {"large": {"file": "a-1024x683.jpg", "width": 1024}}});
+        let s = |tag: &str, fig: &str, w: (u32, u32)| super::content_sizes(tag, &meta, fig, w);
+        assert_eq!(s(r#"<img src="/u/a.jpg">"#, "", (0, 0)), "(max-width: 3000px) 100vw, 3000px", "no theme width: as before");
+        assert_eq!(s(r#"<img src="/u/a-1024x683.jpg">"#, "wp-block-image size-large", (0, 0)), "(max-width: 1024px) 100vw, 1024px", "the size in src");
+        assert_eq!(s(r#"<img src="/u/a.jpg" width="400">"#, "", (720, 0)), "(max-width: 400px) 100vw, 400px", "its width attribute");
+        assert_eq!(s(r#"<img src="/u/a.jpg">"#, "wp-block-image size-full", (720, 1200)), "(max-width: 720px) 100vw, 720px", "the content column");
+        assert_eq!(s(r#"<img src="/u/a.jpg">"#, "wp-block-image alignwide", (720, 1200)), "(max-width: 1200px) 100vw, 1200px");
+        assert_eq!(s(r#"<img src="/u/a.jpg">"#, "wp-block-image alignfull size-full", (720, 1200)), "100vw");
+        assert_eq!(super::figure_class(r#"<p>é</p><figure class="wp-block-image alignwide"><a href="x">"#), "wp-block-image alignwide");
+        assert_eq!(super::figure_class(r#"<figure class="x"><img></figure><p>"#), "", "a closed figure isn't this image's");
+    }
+
+    /// What a theme or author already wrote stays: a srcset leaves the tag alone, a sizes is kept.
+    #[test]
+    fn written_srcset_and_sizes_stay() {
+        let app = crate::testsite::site("own-sizes");
+        app.update_option("uploads_use_yearmonth_folders", "0");
+        let img = image::RgbImage::from_pixel(1600, 900, image::Rgb([20, 30, 40]));
+        let mut jpg = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img).write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+        let id = super::upload(&app, "own.jpg", jpg.get_ref(), None, 0).unwrap();
+        let own = format!(r#"<img class="wp-image-{id}" src="/a.jpg" srcset="/a.jpg 1600w" sizes="50vw" loading="eager" decoding="sync">"#);
+        assert_eq!(super::filter_content_images(&app, &own), own);
+        let out = super::filter_content_images(&app, &format!(r#"<img class="wp-image-{id}" src="/a.jpg" sizes="50vw">"#));
+        assert_eq!(out.matches(" sizes=").count(), 1, "{out}");
+        assert!(out.contains(r#"sizes="50vw""#) && out.contains(" srcset=\""), "{out}");
     }
 }

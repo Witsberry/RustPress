@@ -1,3 +1,13 @@
+## What's new in 0.1.31
+
+### New
+
+**Images load at the size they're shown, like Next.js.** Uploads now also get 1536, 2048 and 2560 px versions, so a wide or sharp screen loads one of those instead of the original (often 4000–6000 px and several MB); each size is made from the next bigger one, so big uploads stay quick. Images in posts and pages ask for the width they're really shown at: their width, the size picked in the editor, or at most the theme's content column (`Content Width:` and `Wide Width:` in a theme's `style.css`; full-width blocks the whole screen). Agents building themes now give every template image `srcset`, a `sizes` for its slot, width and height, lazy loading below the fold and high priority for the main image. Older images get the new sizes with `rp media regenerate`.
+
+### Fixes
+
+- PHP plugins on Windows no longer refuse a capability check when their filter reads the user (`user_has_cap` with `$user->user_login`), or time out when any filter calls back into the site and runs the same plugin again. PHP's built-in server answers one request at a time on Windows, so the nested call waited behind the first; each PHP plugin now keeps four copies of its service there and a call goes to an idle one.
+
 ## What's new in 0.1.30
 
 ### New
@@ -15,7 +25,6 @@
 ### Fixes
 
 - PHP plugins start on Windows without turning off the folder limit (#26). PHP read only the first folder in the list of folders a plugin may open (`;` starts a comment in PHP settings), so loading the SDK failed with "open_basedir restriction in effect"; `php_options = ["-d", "open_basedir="]` is no longer needed, and should be removed: it lets every PHP plugin read the whole disk.
-- PHP plugins on Windows no longer refuse a capability check when their filter reads the user (`user_has_cap` with `$user->user_login`), or time out when any filter calls back into the site and runs the same plugin again. PHP's built-in server answers one request at a time on Windows, so the nested call waited behind the first; each PHP plugin now keeps four copies of its service there and a call goes to an idle one.
 - PHP plugins that use curl or sockets start on Windows. Windows writes names like `SystemRoot` and `Path` in mixed case, and plugin programs lost them, so PHP stopped with "Unable to start curl module".
 - A sign-out link fetched ahead (the browser's Speculation Rules, or Turbo's hover prefetch) no longer signs anyone out: only a real click does.
 - The Node.js SDK keeps each request's user, context and caches apart when a service answers several requests at once. Before, a second request arriving while the first waited on the core could make the first act for the wrong user.

@@ -717,7 +717,8 @@ programs while compiling. Without the sandbox, nothing is built.
 * **Logs** (Tools › Logs) and a **daily cleanup** of stale working files, old backups, trash and
   old logs (`rp cleanup`; storage shown in Site Health).
 * **Email** through SMTP or sendmail, sent from a background queue with retries.
-* **Image sizes** (thumbnail, medium, large…) with `srcset`, and **WebP** (Settings › Media):
+* **Image sizes** (thumbnail, medium, large, up to 2560 px) with `srcset` and a `sizes` hint from
+  the width each image is shown at (the theme's `Content Width:`), and **WebP** (Settings › Media):
   uploads saved as WebP, existing images converted in the background with links in content,
   widgets and theme settings updated; originals deleted or kept.
 * **Scheduled events** (WP-Cron compatible), run by the server itself.

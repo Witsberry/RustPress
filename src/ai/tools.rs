@@ -2066,7 +2066,7 @@ pub fn docs(topic: &str) -> String {
 
 const THEME_DOCS: &str = r#"# RustPress themes
 
-A theme is a folder: `style.css` (header with `Theme Name:`; `Template: parent-slug` for a child theme) plus MiniJinja templates ({{ }}, {% if %}, {% for %}, {% extends %}, {% include %}, {% block %}).
+A theme is a folder: `style.css` (header with `Theme Name:`; `Template: parent-slug` for a child theme; `Content Width: 720` and `Wide Width: 1200`, in px: the content column and wide blocks, so content images load the right size) plus MiniJinja templates ({{ }}, {% if %}, {% for %}, {% extends %}, {% include %}, {% block %}).
 
 ## Files and template hierarchy
 `templates/` files are chosen by the WordPress hierarchy:
