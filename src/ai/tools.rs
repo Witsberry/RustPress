@@ -479,23 +479,25 @@ fn add_library(app: &App, args: &Value) -> Result<String, String> {
         return Err(format!("No library “{name}”. Available: {}.", LIBRARIES.iter().map(|(n, ..)| *n).collect::<Vec<_>>().join(", ")));
     };
     let file = format!("{name}-{version}.js");
+    let rel = format!("assets/js/{file}");
     let existing = workspace::walk(&dir, workspace::MAX_PROJECT_FILES + 1);
-    let bytes: u64 = existing.iter().map(|(_, n)| n).sum::<u64>() + text.len() as u64;
-    if existing.len() + 1 > workspace::MAX_PROJECT_FILES || bytes > workspace::MAX_PROJECT_BYTES {
-        return Err("The project is too large for it: remove files it no longer needs first.".into());
-    }
-    let path = workspace::resolve(&dir, &format!("assets/js/{file}"))?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    // An edited copy is replaced by the checked one (edits to a library are lost on its next
+    // update anyway): said, so the agent moves them into the theme's own code.
+    let edited = workspace::resolve(&dir, &rel).ok().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|old| old != *text);
+    // The project must exist; size limits and an atomic write, as for any file.
+    workspace::write_file(app, &project, &rel, text)?;
     let older: Vec<String> = existing.iter().map(|(p, _)| p.clone()).filter(|p| p.rsplit('/').next().is_some_and(|f| f.starts_with(&format!("{name}-")) && f.ends_with(".js") && f != file)).collect();
     Ok(format!(
         "Saved {project}/assets/js/{file} ({}; licence header kept, leave it in).
 Load it in parts/base.html <head>:
 <script type=\"module\" src=\"{{{{ theme_url }}}}assets/js/{file}\"></script>
-Load it only by this tag (the core adds a cache hash to the address) and use `window.Turbo` in theme code; never `import` from the file, which would start a second copy.{}",
+Load it only by this tag (the core adds a cache hash to the address) and use `window.Turbo` in theme code; never `import` from the file, which would start a second copy.{}{}",
         crate::util::size_format(text.len() as u64),
+        if edited {
+            format!("\nThe copy that was there had been changed; it is the checked {name} {version} again. Put theme behaviour in the theme's own scripts, never in this file.")
+        } else {
+            String::new()
+        },
         if older.is_empty() { String::new() } else { format!("\nOlder copies in the project: {}. Point every reference at {file}, test, then delete_file them.", older.join(", ")) }
     ))
 }
@@ -2633,5 +2635,9 @@ mod library_tests {
         assert!(!flagged(&crate::ai::check::check_dir(&dir, "theme")), "the shipped build isn't the agent's code to fix");
         std::fs::write(&file, format!("{text}\ndocument.body.innerHTML = location.hash;\n")).unwrap();
         assert!(flagged(&crate::ai::check::check_dir(&dir, "theme")), "an edited copy is checked");
+        let out = run("add_library", json!({"project": "app-like", "name": "turbo"})).unwrap();
+        assert!(out.contains("had been changed") && std::fs::read_to_string(&file).unwrap() == text, "put back, and said: {out}");
+        assert!(run("add_library", json!({"project": "no-such-project", "name": "turbo"})).unwrap_err().contains("does not exist"));
+        assert!(!crate::ai::workspace::project_dir(&app, "no-such-project").unwrap().exists(), "no project made from nothing");
     }
 }

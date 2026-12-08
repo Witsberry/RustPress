@@ -8,6 +8,14 @@
 
 ### Fixes
 
+- Convert existing images to WebP, made safer:
+  - WordPress images over 2560 px (`photo-scaled.jpg`, sizes named `photo-1024x683.jpg`): links to their sizes now follow too. Before, those links were left pointing at deleted files.
+  - A file another attachment also uses (Polylang and WPML media translations share one) is kept.
+  - Links written with the media address (Settings › Media › media elsewhere) follow too.
+  - Settings that hold a PHP object (a WordPress theme's header image) are left as they are instead of being rewritten as an array.
+  - A photo turned upright from its camera orientation stores its real width and height.
+- `add_library` refuses a project that doesn't exist, writes like any file, and says when it puts back an edited copy.
+- Plugins with a `url` in `plugin.json`: since 0.1.30 a `url` means a remote plugin on its vendor's server (https, install handshake, signed calls; PROTOCOL.md › Remote plugins). A service on this server that used `url` before now needs `"serve": [...]` instead, so the core starts it.
 - Select and radio fields in meta boxes and plugin settings pages accept their options as a `{value: label}` map too (`options: {s: 'Small', m: 'Medium'}`), in the order written, besides `['s', 'm']` and `[{value, label}]` lists (#33). When a plugin registers something in a shape the core can't read, the error now names the field (`meta_boxes[0].fields[0].options`) and is written to the site log.
 
 ## What's new in 0.1.31

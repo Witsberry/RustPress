@@ -137,8 +137,8 @@ struct Switched {
     old_total: u64,
     /// Old address → new (relative to the content folder: `uploads/2026/11/photo-300x200.jpg`).
     pairs: Vec<(String, String)>,
-    /// What links to the old files start with (`uploads/2026/11/photo`).
-    prefix: String,
+    /// What links to the old files start with (`uploads/2026/11/photo`, and the media address's).
+    prefixes: Vec<String>,
 }
 
 /// Convert one existing attachment to WebP. `quality`/`keep`: the owner's settings when None.
@@ -189,10 +189,14 @@ fn switch(app: &App, id: i64, quality: Option<f32>, keep: Option<bool>) -> Resul
     let (name, _) = free_names(&dir, &stem, None);
     std::fs::write(dir.join(&name), &webp).map_err(|e| format!("The WebP could not be saved: {e}"))?;
     let sizes = crate::media::sizes_from(app, &dir, &name, &img);
+    // Upright now (EXIF orientation applied): a rotated photo's width and height swap.
+    let (width, height) = (img.width(), img.height());
     drop(img);
     let new_rel = format!("{dir_rel}{name}");
     let mut meta = old_meta.clone();
     meta["file"] = json!(new_rel);
+    meta["width"] = json!(width);
+    meta["height"] = json!(height);
     meta["filesize"] = json!(webp.len());
     meta["sizes"] = sizes.clone();
     // An image already scaled down from an original keeps pointing at that original.
@@ -214,7 +218,30 @@ fn switch(app: &App, id: i64, quality: Option<f32>, keep: Option<bool>) -> Resul
             }
         }
     }
-    Ok(Ok(Switched { id, rel, new_rel, keep, old_files, old_total, pairs, prefix: format!("uploads/{dir_rel}{stem}") }))
+    // What links to the old files start with: each base name (WordPress names a `-scaled` or
+    // `-rotated` image's sizes after the original: big-scaled.jpg, big-1024x683.jpg).
+    static SIZE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"-\d+x\d+$").unwrap());
+    let mut stems: Vec<String> = std::iter::once(stem.clone())
+        .chain(old_meta["sizes"].as_object().into_iter().flat_map(|m| m.values()).filter_map(|s| s["file"].as_str()).filter_map(|f| f.rsplit_once('.').map(|(s, _)| SIZE.replace(s, "").into_owned())))
+        .collect();
+    stems.sort_by_key(|s| s.len());
+    let mut prefixes: Vec<String> = Vec::new();
+    for s in stems {
+        if !prefixes.iter().any(|p| s.starts_with(p.as_str())) {
+            prefixes.push(s);
+        }
+    }
+    let mut prefixes: Vec<String> = prefixes.into_iter().map(|s| format!("uploads/{dir_rel}{s}")).collect();
+    // Media moved to other storage: links written with its address follow too.
+    let base = app.opt("rp_media_url_base").trim().trim_end_matches('/').to_string();
+    if !base.is_empty() {
+        let cdn = |p: &str| p.strip_prefix("uploads/").map(|rest| format!("{base}/{rest}"));
+        let more: Vec<(String, String)> = pairs.iter().filter_map(|(o, n)| Some((cdn(o)?, cdn(n)?))).collect();
+        pairs.extend(more);
+        let more: Vec<String> = prefixes.iter().filter_map(|p| cdn(p)).collect();
+        prefixes.extend(more);
+    }
+    Ok(Ok(Switched { id, rel, new_rel, keep, old_files, old_total, pairs, prefixes }))
 }
 
 /// Rewrite links to the switched images (one pass over posts and post meta for all of them),
@@ -225,7 +252,7 @@ fn finish(app: &App, done: Vec<Switched>) -> (Result<usize, String>, Vec<Value>)
     if done.is_empty() {
         return (Ok(0), Vec::new());
     }
-    let prefixes: Vec<&str> = done.iter().map(|d| d.prefix.as_str()).collect();
+    let prefixes: Vec<&str> = done.iter().flat_map(|d| d.prefixes.iter().map(String::as_str)).collect();
     let pairs: Vec<(String, String)> = done.iter().flat_map(|d| d.pairs.iter().cloned()).collect();
     let ids: Vec<i64> = done.iter().map(|d| d.id).collect();
     let updated = rewrite_links(app, &ids, &prefixes, &pairs);
@@ -238,7 +265,7 @@ fn finish(app: &App, done: Vec<Switched>) -> (Result<usize, String>, Vec<Value>)
             // Everything points at the WebP now: the old files go (the original stays when kept).
             for f in d.old_files["files"].as_array().into_iter().flatten() {
                 let r = f["file"].as_str().unwrap_or("");
-                if r.is_empty() || (d.keep && r == d.rel) || new_files["files"].as_array().is_some_and(|n| n.iter().any(|x| x["file"] == r)) {
+                if r.is_empty() || (d.keep && r == d.rel) || new_files["files"].as_array().is_some_and(|n| n.iter().any(|x| x["file"] == r)) || shared(app, d.id, r) {
                     continue;
                 }
                 let _ = std::fs::remove_file(uploads.join(r));
@@ -249,6 +276,18 @@ fn finish(app: &App, done: Vec<Switched>) -> (Result<usize, String>, Vec<Value>)
     }
     crate::pagecache::content_changed_by("images converted to WebP");
     (updated, results)
+}
+
+/// Another attachment uses this file (media translations share one: Polylang, WPML): kept.
+fn shared(app: &App, id: i64, rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let like = format!("%\"{}\"%", crate::dbtools::like_escape(name));
+    app.db
+        .try_rows(
+            "SELECT 1 FROM {postmeta} WHERE post_id<>?1 AND ((meta_key='_wp_attached_file' AND meta_value=?2) OR (meta_key='_wp_attachment_metadata' AND meta_value LIKE ?3 ESCAPE '!')) LIMIT 1",
+            &[Val::Int(id), Val::Text(rel.to_string()), Val::Text(like)],
+        )
+        .map_or(true, |r| !r.is_empty())
 }
 
 /// Point links to images' old files at the new ones: in post content and excerpts, and in post
@@ -330,7 +369,9 @@ fn rewrite_value(value: &str, replace: &dyn Fn(&str) -> String) -> Option<String
         replace(value)
     } else {
         match crate::util::maybe_unserialize(value) {
-            v @ (Value::Object(_) | Value::Array(_)) if value.trim_start().starts_with("a:") && !holds_serialized(&v) => crate::util::php_serialize(&map_strings(v, replace)),
+            // Not with a PHP object anywhere inside (a theme's header image is a stdClass): written
+            // back it would become an array.
+            v @ (Value::Object(_) | Value::Array(_)) if value.trim_start().starts_with("a:") && !holds_object(value) && !holds_serialized(&v) => crate::util::php_serialize(&map_strings(v, replace)),
             _ => return None,
         }
     };
@@ -342,6 +383,29 @@ fn serialized(v: &str) -> bool {
     let t = v.trim();
     let b = t.as_bytes();
     t == "N;" || (b.len() > 3 && b"aOsCidb".contains(&b[0]) && b[1] == b':' && (t.ends_with('}') || t.ends_with(';')))
+}
+
+/// An object (`O:8:"stdClass"…`, `C:…`) in serialized data, outside its strings.
+fn holds_object(v: &str) -> bool {
+    let b = v.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        // A string `s:N:"…";`: skip its N bytes (they may hold anything).
+        if b[i] == b's' && b.get(i + 1) == Some(&b':') && (i == 0 || matches!(b[i - 1], b'{' | b';' | b'}')) {
+            let rest = &v[i + 2..];
+            if let Some((n, _)) = rest.split_once(':') {
+                if let Ok(n) = n.parse::<usize>() {
+                    i += 2 + n.to_string().len() + 2 + n + 2;
+                    continue;
+                }
+            }
+        }
+        if matches!(b[i], b'O' | b'C') && b.get(i + 1) == Some(&b':') && (i == 0 || matches!(b[i - 1], b'{' | b';' | b'}')) {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 fn holds_serialized(v: &Value) -> bool {
@@ -573,5 +637,116 @@ mod tests {
         crate::media::delete_files(&app, &app.get_post(id).unwrap());
         assert!(outside.exists(), "not deleted");
         assert!(crate::media::attachment_files(&app, id)["files"].as_array().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use crate::posts::PostInput;
+    use serde_json::json;
+
+    fn jpeg(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([((x * y) % 251) as u8, (x % 256) as u8, ((x + 3 * y) % 256) as u8]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img).write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 95)).unwrap();
+        buf.into_inner()
+    }
+
+    fn page(app: &crate::app::App, content: String) -> i64 {
+        app.save_post(PostInput { post_type: Some("page".into()), title: Some("P".into()), status: Some("publish".into()), content: Some(content), ..Default::default() }).unwrap()
+    }
+
+    /// WordPress >= 5.3 big image: attached file `big-scaled.jpg`, sizes `big-300x200.jpg` (named
+    /// after the original), original_image `big.jpg`.
+    #[test]
+    fn scaled_image_size_links_follow() {
+        let app = crate::testsite::site("webp-scaled");
+        app.update_option("uploads_use_yearmonth_folders", "0");
+        let id = crate::media::upload(&app, "big.jpg", &jpeg(1200, 800), None, 0).unwrap();
+        let up = app.cfg.uploads_dir();
+        std::fs::copy(up.join("big.jpg"), up.join("big-scaled.jpg")).unwrap();
+        app.set_post_meta(id, "_wp_attached_file", "big-scaled.jpg");
+        let mut meta = crate::media::metadata(&app, id);
+        meta["file"] = json!("big-scaled.jpg");
+        meta["original_image"] = json!("big.jpg");
+        app.set_post_meta(id, "_wp_attachment_metadata", &crate::util::php_serialize(&meta));
+        let large = meta["sizes"]["large"]["file"].as_str().unwrap().to_string();
+        assert!(large.starts_with("big-1024"), "{large}");
+        let base = app.content_url("uploads/");
+        let p = page(&app, format!("<img src=\"{base}{large}\">"));
+        let r = super::convert(&app, id, Some(80.0), Some(false)).unwrap();
+        assert_eq!(r["converted"], true, "{r}");
+        let content = app.get_post(p).unwrap().content;
+        let src = content.split("uploads/").nth(1).unwrap().split('"').next().unwrap().to_string();
+        assert!(up.join(&src).exists(), "content points at {src}, which is gone (content: {content})");
+    }
+
+    /// Two attachments sharing one file (Polylang/WPML media translations).
+    #[test]
+    fn shared_file_not_deleted() {
+        let app = crate::testsite::site("webp-shared");
+        app.update_option("uploads_use_yearmonth_folders", "0");
+        let a = crate::media::upload(&app, "shared.jpg", &jpeg(1200, 800), None, 0).unwrap();
+        let b = app
+            .save_post(PostInput { post_type: Some("attachment".into()), title: Some("B".into()), status: Some("inherit".into()), mime_type: Some("image/jpeg".into()), ..Default::default() })
+            .unwrap();
+        app.set_post_meta(b, "_wp_attached_file", &app.post_meta(a, "_wp_attached_file"));
+        app.set_post_meta(b, "_wp_attachment_metadata", &app.post_meta(a, "_wp_attachment_metadata"));
+        assert_eq!(super::convert(&app, a, Some(80.0), Some(false)).unwrap()["converted"], true);
+        let up = app.cfg.uploads_dir();
+        assert!(up.join(app.post_meta(b, "_wp_attached_file")).exists(), "attachment {b} lost its file");
+    }
+
+    /// Media on a CDN (rp_media_url_base): links stored with the CDN address.
+    #[test]
+    fn cdn_links_follow() {
+        let app = crate::testsite::site("webp-cdn");
+        app.update_option("uploads_use_yearmonth_folders", "0");
+        app.update_option("rp_media_url_base", "https://media.example.com/m");
+        let id = crate::media::upload(&app, "cdn.jpg", &jpeg(1200, 800), None, 0).unwrap();
+        let url = crate::media::attachment_url(&app, &app.get_post(id).unwrap());
+        let p = page(&app, format!("<img src=\"{url}\">"));
+        assert_eq!(super::convert(&app, id, Some(80.0), Some(false)).unwrap()["converted"], true);
+        let content = app.get_post(p).unwrap().content;
+        assert!(content.contains("cdn.webp"), "{content}");
+    }
+
+    /// theme_mods with header_image_data stored as stdClass (WordPress Custom Header).
+    #[test]
+    fn nested_object_class_kept() {
+        let app = crate::testsite::site("webp-obj");
+        app.update_option("uploads_use_yearmonth_folders", "0");
+        let id = crate::media::upload(&app, "hdr.jpg", &jpeg(1200, 800), None, 0).unwrap();
+        let u = app.content_url("uploads/hdr.jpg");
+        let obj = format!("O:8:\"stdClass\":1:{{s:3:\"url\";s:{}:\"{}\";}}", u.len(), u);
+        let v = format!("a:2:{{s:12:\"header_image\";s:{}:\"{}\";s:17:\"header_image_data\";{}}}", u.len(), u, obj);
+        app.update_option("theme_mods_qa", &v);
+        assert_eq!(super::convert(&app, id, Some(80.0), Some(false)).unwrap()["converted"], true);
+        let after = app.opt("theme_mods_qa");
+        assert!(after.contains("O:8:\"stdClass\""), "class lost: {after}");
+    }
+
+    /// A JPEG with EXIF orientation 6 (rotated 90°): after conversion metadata matches the file.
+    #[test]
+    fn rotated_dimensions() {
+        let app = crate::testsite::site("webp-rot");
+        app.update_option("uploads_use_yearmonth_folders", "0");
+        let raw = jpeg(1200, 800);
+        let exif: Vec<u8> = {
+            let mut t = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01".to_vec();
+            t.extend_from_slice(&[0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00, 0x00]);
+            t.extend_from_slice(&[0, 0, 0, 0]);
+            t
+        };
+        let mut data = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        let len = (exif.len() + 2) as u16;
+        data.extend_from_slice(&len.to_be_bytes());
+        data.extend_from_slice(&exif);
+        data.extend_from_slice(&raw[2..]);
+        let id = crate::media::upload(&app, "rot.jpg", &data, None, 0).unwrap();
+        assert_eq!(super::convert(&app, id, Some(80.0), Some(false)).unwrap()["converted"], true);
+        let meta = crate::media::metadata(&app, id);
+        let d = imagesize::size(app.cfg.uploads_dir().join(app.post_meta(id, "_wp_attached_file"))).unwrap();
+        assert_eq!((meta["width"].as_u64().unwrap(), meta["height"].as_u64().unwrap()), (d.width as u64, d.height as u64), "meta vs file");
     }
 }

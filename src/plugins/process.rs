@@ -1379,15 +1379,15 @@ impl HttpPlugin {
         Ok(resp.body_mut().read_to_string().unwrap_or_default())
     }
 
-    /// One call. `render`: answering while a page is built (filters, actions, shortcodes,
-    /// blocks), where a vendor's service gets a short time limit.
-    /// `signed`: a remote plugin's signature headers (remote::signed_headers).
     /// The same service started again on other ports (php_services).
     pub fn with_spares(mut self, spares: Vec<HttpPlugin>) -> HttpPlugin {
         self.spares = spares;
         self
     }
 
+    /// One call. `render`: answering while a page is built (filters, actions, shortcodes,
+    /// blocks), where a vendor's service gets a short time limit.
+    /// `signed`: a remote plugin's signature headers (remote::signed_headers).
     pub fn call(&self, request: &str, token: &str, render: bool, signed: &[(&'static str, String)]) -> Result<String, String> {
         use std::sync::atomic::Ordering::{AcqRel, Acquire};
         if self.spares.is_empty() {

@@ -46,7 +46,9 @@ is allowed (the whole site as one app: Settings › General › App; plugin apps
 
 * `stdio`: `entry` is run by extension (`.php` → php with the SDK prepended, `.js` → node,
   `.py` → python3, `.rb` → ruby, otherwise executed directly), or give `"command": [...]`.
-* `http`: `"url": "http://127.0.0.1:9000/"` or `"serve": ["node", "server.js"]`.
+* `http`: `"serve": ["node", "server.js"]` (a service the core starts and keeps running), or
+  `"url": "https://plugins.example.com/hook"`: a remote plugin on its vendor's server (https,
+  install handshake and signed calls: see Remote plugins).
 * `wasm`: `"entry": "plugin.wasm"` (a `.wat` text module works too).
 * `"scope"` (any runtime): where the plugin's filters and actions run, so other requests skip it:
   `{"areas": ["front", "admin", "rest"], "paths": ["/shop/*"], "exclude_paths": ["/shop/admin/*"],
