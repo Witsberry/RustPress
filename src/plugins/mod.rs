@@ -163,6 +163,11 @@ pub struct Manifest {
     /// `*.paypal.com`. Empty with "network": any public host.
     #[serde(default)]
     pub network: Vec<String>,
+    /// Filters whose answer must not be skipped (`the_content` for a paywall): when the plugin
+    /// fails or its vendor is down, the filtered value is emptied instead of passed on unfiltered.
+    /// PHP header `Fail Closed: the_content, get_the_excerpt`.
+    #[serde(default)]
+    pub fail_closed: Vec<String>,
     /// Tables already in the database that the plugin works on with SQL (with the "tables"
     /// permission): a moved shop's `wc_orders`, `wc_order_*`. Only tables no core part or other
     /// plugin owns; without the site prefix; a trailing `*` matches the rest of a name.
@@ -576,6 +581,16 @@ impl PluginManager {
 
     pub fn is_active(&self, slug: &str) -> bool {
         self.active.read().contains_key(slug)
+    }
+
+    /// The manifest of a running plugin.
+    pub fn active_manifest(&self, slug: &str) -> Option<Manifest> {
+        self.active.read().get(slug).map(|l| l.info.manifest.clone())
+    }
+
+    /// The plugin declared this filter fail-closed (Manifest::fail_closed).
+    pub fn fails_closed(&self, slug: &str, hook: &str) -> bool {
+        self.active.read().get(slug).is_some_and(|l| l.info.manifest.fail_closed.iter().any(|h| h == hook))
     }
 
     /// The plugins running now (sorted).
@@ -1930,6 +1945,7 @@ pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
         requires_rustpress: field("Requires RustPress"),
         scope: scope::from_headers(&head),
         network: field("Network").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
+        fail_closed: field("Fail Closed").split([',', ' ']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
         tables: field("Tables").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
         takes_over: field("Takes Over").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
         permissions: if crate::util::header_field(&head, "Permissions").is_some() {
@@ -3901,5 +3917,43 @@ mod describe_shape_tests {
         assert!(e.contains("`meta_boxes[0].fields[0].options`") && e.contains("a list or a {value: label} map"), "{e}");
         let e = super::parse_describe(json!({"meta_boxes": [{"id": "x", "fields": [{"key": "k", "required": "yes"}]}]})).err().unwrap();
         assert!(e.contains("`meta_boxes[0].fields[0].required`"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod fail_closed_tests {
+    use serde_json::json;
+
+    /// A filter declared fail-closed (a paywall's) empties the value when its plugin fails or
+    /// isn't running, instead of passing the whole text on; other filters pass it on as before.
+    #[test]
+    fn fail_closed_filters_hide_rather_than_pass_on() {
+        let app = crate::testsite::site("fail-closed");
+        let dir = app.cfg.plugins_dir();
+        let pay = "const wp = require('rustpress')();\nwp.addFilter('zz_paywall', (v) => { if (v.startsWith('fail')) throw new Error('down'); return v + '+paid'; });\nwp.run();";
+        let open = "const wp = require('rustpress')();\nwp.addFilter('zz_open', (v) => { throw new Error('down'); });\nwp.run();";
+        for (slug, closed, code) in [("zzpay", r#"["zz_paywall"]"#, pay), ("zzopen", "[]", open)] {
+            std::fs::create_dir_all(dir.join(slug)).unwrap();
+            std::fs::write(dir.join(slug).join("plugin.json"), format!(r#"{{"name":"{slug}","runtime":"js","entry":"plugin.js","permissions":[],"fail_closed":{closed}}}"#)).unwrap();
+            std::fs::write(dir.join(slug).join("plugin.js"), code).unwrap();
+        }
+        app.plugins.activate(&app, "zzpay").unwrap();
+        app.plugins.activate(&app, "zzopen").unwrap();
+        let f = |hook: &str, v: &str| crate::hooks::apply_filters(&app, hook, json!(v), &[]);
+        assert_eq!(f("zz_paywall", "ok"), json!("ok+paid"), "it answers");
+        assert_eq!(f("zz_open", "text"), json!("text"), "not declared: passed on as before");
+        assert_eq!(f("zz_paywall", "fail: members only"), json!(""), "declared: emptied when the plugin fails");
+        let batch = crate::hooks::apply_filters_batch(&app, "zz_paywall", vec![(json!("fail 1"), vec![]), (json!("fail 2"), vec![])]);
+        assert_eq!(batch, vec![json!(""), json!("")]);
+        // On but not running (it didn't start): emptied too.
+        app.plugins.unload(&app, "zzpay");
+        assert!(super::active_slugs(&app).contains(&"zzpay".to_string()));
+        assert_eq!(f("zz_paywall", "members only"), json!(""), "not running: emptied");
+        assert_eq!(crate::hooks::apply_filters_batch(&app, "zz_paywall", vec![(json!("x"), vec![])]), vec![json!("")]);
+        assert_eq!(f("zz_open", "text"), json!("text"));
+        // Turned off on purpose: its filter goes with it.
+        app.plugins.deactivate(&app, "zzpay");
+        app.plugins.deactivate(&app, "zzopen");
+        assert_eq!(f("zz_paywall", "free"), json!("free"));
     }
 }

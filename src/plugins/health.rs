@@ -34,7 +34,9 @@ static GUARDS: LazyLock<Mutex<(String, std::sync::Arc<Vec<(String, Vec<String>)>
 
 /// After a plugin registered its hooks: remember its security hooks (writes only on a change).
 pub fn remember_guards(app: &App, slug: &str) {
-    let mut hooks: Vec<String> = app.hooks.hooks_of(slug).into_iter().filter(|h| crate::hooks::security_hook(h)).collect();
+    // Its security checks, and filters it declared fail-closed (a paywall's `the_content`).
+    let closed: Vec<String> = app.plugins.active_manifest(slug).map(|m| m.fail_closed).unwrap_or_default();
+    let mut hooks: Vec<String> = app.hooks.hooks_of(slug).into_iter().filter(|h| crate::hooks::security_hook(h) || closed.contains(h)).collect();
     hooks.sort();
     hooks.dedup();
     let mut all = app.opt_json(GUARDS_OPTION);

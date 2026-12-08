@@ -5,6 +5,7 @@
 - A page rendered while a plugin didn't answer (a remote plugin's vendor down or slow, a plugin that crashed) is no longer kept in the page cache. Before, a remote plugin's filter that hides content (a paywall, members-only text) could be skipped for one render and the unfiltered page then served to everyone until the cache expired.
 - Images in posts get their sizes (`srcset`) only when the visitor may see the image, as in galleries: an image attached to a private post no longer gives away its files' addresses through another post.
 - Remote plugins: a site's install proof now covers the plugin and the vendor address it was made for, so a vendor can't pass a site's install for its own plugin off as one for another vendor's. Vendors check `rp-install-proof.{id}.{plugin}.{plugin_url}` (the install now sends `plugin_url`); the Node.js SDK needs `url` in `rp.serveRemote({url, …})` to accept installs.
+- Plugins that hide content (a paywall, members-only text) can declare those filters fail-closed: `"fail_closed": ["the_content"]` in `plugin.json` or `Fail Closed: the_content` in a PHP header. When such a filter fails, times out, or its plugin is on but not running, the text is emptied instead of shown unfiltered.
 
 ### Fixes
 
@@ -14,6 +15,7 @@
   - Links written with the media address (Settings › Media › media elsewhere) follow too.
   - Settings that hold a PHP object (a WordPress theme's header image) are left as they are instead of being rewritten as an array.
   - A photo turned upright from its camera orientation stores its real width and height.
+- A remote plugin's vendor is skipped for 30 seconds after three slow page answers in a row, not after one: a single cold start no longer takes its filters off every page.
 - `add_library` refuses a project that doesn't exist, writes like any file, and says when it puts back an edited copy.
 - Plugins with a `url` in `plugin.json`: since 0.1.30 a `url` means a remote plugin on its vendor's server (https, install handshake, signed calls; PROTOCOL.md › Remote plugins). A service on this server that used `url` before now needs `"serve": [...]` instead, so the core starts it.
 - Select and radio fields in meta boxes and plugin settings pages accept their options as a `{value: label}` map too (`options: {s: 'Small', m: 'Medium'}`), in the order written, besides `['s', 'm']` and `[{value, label}]` lists (#33). When a plugin registers something in a shape the core can't read, the error now names the field (`meta_boxes[0].fields[0].options`) and is written to the site log.

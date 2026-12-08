@@ -214,6 +214,26 @@ pub fn checks(app: &App, hook: &str) -> bool {
 /// What a visitor is told when a security check failed (the details are in the site log).
 pub const SECURITY_CHECK_FAILED: &str = "A security check of this site didn't answer, so this was refused. Try again in a minute; if it keeps happening, tell the site's owner.";
 
+/// The value after a plugin's filter failed: as it was, or emptied when the plugin declared the
+/// filter fail-closed (a paywall's `the_content`: nothing rather than the whole text).
+fn after_failure(app: &App, slug: &str, hook: &str, value: &Value) -> Value {
+    if app.plugins.fails_closed(slug, hook) {
+        closed(value)
+    } else {
+        value.clone()
+    }
+}
+
+fn closed(v: &Value) -> Value {
+    match v {
+        Value::String(_) => Value::String(String::new()),
+        Value::Bool(_) => Value::Bool(false),
+        Value::Array(_) => Value::Array(Vec::new()),
+        Value::Object(_) => Value::Object(serde_json::Map::new()),
+        _ => Value::Null,
+    }
+}
+
 /// apply_filters() that stops at the first plugin callback that fails: Err((plugin, error)).
 /// For `security_hook`s, so a broken, stopped or overloaded security plugin refuses instead of
 /// being skipped.
@@ -231,6 +251,11 @@ pub fn apply_filters_strict(app: &App, hook: &str, value: Value, extra: &[Value]
 
 /// Err((plugin, error, value so far)): with `strict`, the first plugin callback that failed.
 fn filters_inner(app: &App, hook: &str, value: Value, extra: &[Value], skip: Option<&str>, strict: bool) -> Result<Value, (String, String, Value)> {
+    // A plugin that must answer this filter (fail-closed) is on but didn't start: emptied, not
+    // passed on unfiltered. (Security hooks refuse before this, in apply_filters_strict.)
+    if !strict && crate::plugins::health::missing_guard(app, hook).is_some() {
+        return Ok(closed(&value));
+    }
     let mut handlers = app.hooks.handlers(hook);
     if let Some(skip) = skip {
         handlers.retain(|h| !matches!(&h.callback, Callback::Plugin(s) if s == skip));
@@ -266,7 +291,7 @@ fn filters_inner(app: &App, hook: &str, value: Value, extra: &[Value], skip: Opt
                 Err(e) if strict => return Err((slug.clone(), e, value)),
                 Err(e) => {
                     app.log(&format!("plugin {slug} failed on filter {hook}: {e}"));
-                    value.clone()
+                    after_failure(app, slug, hook, &value)
                 }
             },
         };
@@ -286,6 +311,9 @@ fn same_kind(a: &Value, b: &Value) -> bool {
 /// called once for all of them (`filter_batch`), core handlers per value. A plugin that can't
 /// answer a batch (an older SDK, or a Rust plugin) is called per value, as before.
 pub fn apply_filters_batch(app: &App, hook: &str, items: Vec<(Value, Vec<Value>)>) -> Vec<Value> {
+    if crate::plugins::health::missing_guard(app, hook).is_some() {
+        return items.iter().map(|(v, _)| closed(v)).collect();
+    }
     let handlers = app.hooks.handlers(hook);
     let mut values: Vec<Value> = items.iter().map(|(v, _)| v.clone()).collect();
     if handlers.is_empty() || items.is_empty() {
@@ -315,8 +343,14 @@ pub fn apply_filters_batch(app: &App, hook: &str, items: Vec<(Value, Vec<Value>)
                     match app.plugins.call_hook_at(app, slug, HookKind::FilterBatch, hook, h.priority, &[Value::Array(batch)]) {
                         // One value per input, each of the same kind (a link stays a string).
                         Ok(reply) => reply.result.and_then(|r| r.as_array().cloned()).filter(|r| r.len() == values.len() && r.iter().zip(&values).all(|(o, v)| o.is_null() || same_kind(o, v))),
-                        // Failed or timed out: the values stay as they are, not one more call each.
-                        Err(_) => continue,
+                        // Failed or timed out: the values stay as they are (emptied for a
+                        // fail-closed filter), not one more call each.
+                        Err(_) => {
+                            if app.plugins.fails_closed(slug, hook) {
+                                values.iter_mut().for_each(|v| *v = closed(v));
+                            }
+                            continue;
+                        }
                     }
                 } else {
                     None
@@ -338,7 +372,10 @@ pub fn apply_filters_batch(app: &App, hook: &str, items: Vec<(Value, Vec<Value>)
                                         values[i] = v;
                                     }
                                 }
-                                Err(e) => app.log(&format!("plugin {slug} failed on filter {hook}: {e}")),
+                                Err(e) => {
+                                    app.log(&format!("plugin {slug} failed on filter {hook}: {e}"));
+                                    values[i] = after_failure(app, slug, hook, &values[i]);
+                                }
                             }
                         }
                     }

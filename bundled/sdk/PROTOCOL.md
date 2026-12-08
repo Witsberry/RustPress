@@ -67,6 +67,17 @@ is allowed (the whole site as one app: Settings › General › App; plugin apps
 
 A folder with a classic PHP plugin file (a `Plugin Name:` header comment) needs no manifest.
 
+### Filters that hide: `fail_closed`
+
+```json
+{"fail_closed": ["the_content", "get_the_excerpt"]}
+```
+
+PHP header: `Fail Closed: the_content, get_the_excerpt`. When the plugin's filter on one of these
+hooks fails (an error, a timeout, a vendor down) or the plugin is on but not running, the value is
+emptied (`""`, `false`, `[]`) instead of passed on unfiltered. For paywalls and members-only
+content. Other filters keep their value on failure. Turning the plugin off removes it.
+
 ### What a plugin needs: `requires`
 
 ```json
@@ -1044,7 +1055,8 @@ host operation as the body (Calling the core), during a call (use that call's
 
 **Outages**: page-rendering calls (`filter`, `filter_batch`, `action`, `shortcode`, `block` while a page renders, outside
 the admin) wait at most 3 s; others the site's plugin time limit. A vendor that doesn't answer,
-or takes over 1.5 s on a page call, is skipped for 30 s (filters keep their value, pages render). Registrations are kept from the last
+or takes over 1.5 s on three page calls in a row, is skipped for 30 s (filters keep their value,
+or are emptied if declared in `fail_closed`; pages render and aren't cached). Registrations are kept from the last
 `describe`, so a site restarting during an outage keeps its routes, blocks and pages.
 
 Minimal check (Python, for illustration):

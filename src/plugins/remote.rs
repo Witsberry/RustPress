@@ -146,10 +146,31 @@ pub fn is_down(slug: &str) -> bool {
 
 pub fn mark_down(slug: &str) {
     DOWN.lock().insert(slug.to_string(), Instant::now());
+    SLOW.lock().remove(slug);
 }
 
 pub fn mark_up(slug: &str) {
     DOWN.lock().remove(slug);
+    SLOW.lock().remove(slug);
+}
+
+/// Slow answers in a row before a vendor is skipped: one slow moment (a cold start, a blip)
+/// doesn't take its filters off every page for DOWN_FOR.
+const SLOW_IN_A_ROW: u32 = 3;
+
+static SLOW: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, u32>>> = std::sync::LazyLock::new(Default::default);
+
+/// A page waited too long for this vendor; the third time in a row it is skipped for a while.
+pub fn mark_slow(slug: &str) {
+    let n = {
+        let mut slow = SLOW.lock();
+        let n = slow.entry(slug.to_string()).or_insert(0);
+        *n += 1;
+        *n
+    };
+    if n >= SLOW_IN_A_ROW {
+        mark_down(slug);
+    }
 }
 
 fn post(app: &App, slug: &str, url: &str, body: &str) -> Result<Value, String> {
@@ -242,6 +263,27 @@ pub fn consent(app: &App, slug: &str) -> Option<(String, String)> {
         return None;
     }
     Some((host_of(&p.manifest).unwrap_or_default(), super::permissions::label(&p.manifest.permissions)))
+}
+
+#[cfg(test)]
+mod slow_tests {
+    /// One or two slow answers don't take a vendor off pages; three in a row do, and a quick
+    /// answer starts the count again.
+    #[test]
+    fn three_slow_answers_in_a_row_skip_a_vendor() {
+        let slug = "zz-slow-vendor";
+        super::mark_up(slug);
+        super::mark_slow(slug);
+        super::mark_slow(slug);
+        assert!(!super::is_down(slug));
+        super::mark_up(slug);
+        super::mark_slow(slug);
+        super::mark_slow(slug);
+        assert!(!super::is_down(slug), "the count starts again after a quick answer");
+        super::mark_slow(slug);
+        assert!(super::is_down(slug));
+        super::mark_up(slug);
+    }
 }
 
 #[cfg(test)]

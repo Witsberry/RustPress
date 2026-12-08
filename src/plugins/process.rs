@@ -1411,10 +1411,10 @@ impl HttpPlugin {
             let asked = std::time::Instant::now();
             return match self.post(request, token, render, signed) {
                 Ok(body) => {
-                    // Slow on a page (over half the limit): skipped for a while too, so a page
-                    // with many of its calls doesn't add up the waits.
+                    // Slow on a page (over half the limit) three times in a row: skipped for a
+                    // while too, so a page with many of its calls doesn't add up the waits.
                     if render && asked.elapsed() > super::remote::RENDER_TIMEOUT / 2 {
-                        super::remote::mark_down(slug);
+                        super::remote::mark_slow(slug);
                     } else {
                         super::remote::mark_up(slug);
                     }

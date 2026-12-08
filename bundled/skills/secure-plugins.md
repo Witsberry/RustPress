@@ -8,6 +8,7 @@ Writing rules. Auditing finished code for exploitable weaknesses: security-audit
 ## Permissions and runtime
 - `Permissions:` header or `"permissions"` in plugin.json: `site` or `users` only for a concrete need, explained in AGENTS.md.
 - Prefer sandboxed JS (`"runtime": "js"`): no files or processes; network only via the core's `http` with the `network` permission and host list.
+- Filters that hide content (paywall, members-only `the_content`, `get_the_excerpt`): `"fail_closed": [hooks]` / `Fail Closed:` header, so a failure empties the text instead of showing it.
 
 ## Output (XSS)
 - PHP `esc_html()` text, `esc_attr()` attributes, `esc_url()` URLs; JS SDK `rp.esc(value)`.
