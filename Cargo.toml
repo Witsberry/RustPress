@@ -59,7 +59,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 webp = { version = "0.3", default-features = false }
 resvg = "0.50"
 htmd = "0.7.0"
-sqlparser = { version = "0.55", features = ["visitor"] }
+sqlparser = { version = "0.64", features = ["visitor"] }
 # Faster than the system allocators (glibc, musl, macOS, Windows) for many small allocations.
 mimalloc = { version = "0.1", default-features = false }
 
