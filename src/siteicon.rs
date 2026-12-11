@@ -165,7 +165,7 @@ pub fn ready(app: &App) -> Option<String> {
 pub fn url(app: &App, size: u32) -> Option<String> {
     let h = ready(app)?;
     let size = SIZES.iter().copied().find(|s| *s >= size).unwrap_or(512);
-    Some(app.content_url(&format!("uploads/site-icon/icon-{size}.{h}.png")))
+    Some(app.local_content_url(&format!("uploads/site-icon/icon-{size}.{h}.png")))
 }
 
 /// Why the chosen icon can't be used, if it can't.
@@ -177,7 +177,7 @@ pub fn error(app: &App) -> Option<String> {
 /// `<link>`s for the head of every page (site, admin, login).
 pub fn head_links(app: &App) -> Option<String> {
     let h = ready(app)?;
-    let u = |s: u32| esc_attr(&app.content_url(&format!("uploads/site-icon/icon-{s}.{h}.png")));
+    let u = |s: u32| esc_attr(&app.local_content_url(&format!("uploads/site-icon/icon-{s}.{h}.png")));
     Some(format!(
         "<link rel=\"icon\" href=\"{}\" sizes=\"32x32\" />\n<link rel=\"icon\" href=\"{}\" sizes=\"192x192\" />\n<link rel=\"apple-touch-icon\" href=\"{}\" />\n<link rel=\"manifest\" href=\"{}\" />\n",
         u(32),
@@ -204,7 +204,7 @@ pub fn manifest(app: &App) -> Resp {
     let mut icons = Vec::new();
     if let Some(h) = ready(app) {
         for s in [192, 512] {
-            icons.push(json!({"src": app.content_url(&format!("uploads/site-icon/icon-{s}.{h}.png")), "sizes": format!("{s}x{s}"), "type": "image/png", "purpose": "any"}));
+            icons.push(json!({"src": app.local_content_url(&format!("uploads/site-icon/icon-{s}.{h}.png")), "sizes": format!("{s}x{s}"), "type": "image/png", "purpose": "any"}));
         }
     }
     let m = json!({"name": name, "short_name": short, "description": app.opt("blogdescription"), "start_url": app.home_url("/"), "scope": app.home_url("/"), "display": if crate::pwa::enabled(app) { "standalone" } else { "browser" }, "background_color": crate::pwa::color(app), "theme_color": crate::pwa::color(app), "icons": icons});
@@ -222,6 +222,23 @@ pub fn logo(app: &App) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Media on other storage (an offload plugin): the icon sizes the core makes stay on this
+    /// site, since no plugin is told about them; the uploaded icon itself follows the media address.
+    #[test]
+    fn icon_sizes_stay_local_with_media_elsewhere() {
+        let app = crate::testsite::site("icon-local");
+        let mut png = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(64, 64, image::Rgba([200, 30, 30, 255]))).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let id = crate::media::upload(&app, "icon.png", png.get_ref(), None, 0).unwrap();
+        app.update_option("site_icon", &id.to_string());
+        app.update_option("rp_media_url_base", "https://media.example.com/uploads");
+        let head = head_links(&app).expect("icon links");
+        assert!(head.contains("/uploads/site-icon/icon-32."), "{head}");
+        assert!(!head.contains("media.example.com"), "{head}");
+        assert!(url(&app, 192).unwrap().starts_with(&app.local_content_url("uploads/site-icon/")));
+        assert!(app.content_url("uploads/x.png").starts_with("https://media.example.com/"));
+    }
     #[test]
     fn svg_renders_square() {
         let img = render_svg(

@@ -802,7 +802,13 @@ impl App {
                 return format!("{}/{rest}", base.trim().trim_end_matches('/'));
             }
         }
-        self.site_url(&format!("{}/{}", self.cfg.content_url_path(), path))
+        self.local_content_url(path)
+    }
+
+    /// A content file always served by this site, even when media lives elsewhere: files the
+    /// core makes itself (the site icon's sizes), which no storage plugin is told about.
+    pub fn local_content_url(&self, path: &str) -> String {
+        self.site_url(&format!("{}/{}", self.cfg.content_url_path(), path.trim_start_matches('/')))
     }
 
     pub fn blogname(&self) -> String {

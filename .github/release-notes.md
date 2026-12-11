@@ -1,3 +1,13 @@
+## What's new in 0.1.33
+
+### Security
+
+- Email: lettre updated to 0.11.26 (header and SMTP command injection fixes).
+
+### Fixes
+
+- Media on other storage (an S3, R2 or CDN plugin): the site icon's sizes, which RustPress makes itself, are served from the site again instead of the media address, where no plugin had copied them and they returned 404 (#34).
+
 ## What's new in 0.1.32
 
 ### Security
