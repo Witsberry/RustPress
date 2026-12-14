@@ -42,10 +42,52 @@ pub struct BlockType {
     /// Show the server-rendered preview under the form (default yes).
     #[serde(default)]
     pub preview: Option<bool>,
+    /// WordPress block supports; `{"align": ["wide", "full"]}` (or `true`) offers Wide/Full width.
+    #[serde(default)]
+    pub supports: Value,
     #[serde(skip_deserializing)]
     pub fields: Vec<Field>,
     #[serde(skip_deserializing)]
     pub source: String,
+}
+
+impl BlockType {
+    /// The widths the block offers besides the default: "wide" and/or "full".
+    /// From `supports.align`, or (every SDK passes attributes) an `align` attribute: its `enum`
+    /// when it has one, else both.
+    pub fn aligns(&self) -> Vec<&'static str> {
+        let from = |a: &Vec<Value>| ["wide", "full"].into_iter().filter(|w| a.iter().any(|v| v.as_str() == Some(w))).collect();
+        match &self.supports["align"] {
+            Value::Bool(true) => vec!["wide", "full"],
+            Value::Array(a) => from(a),
+            _ => match &self.attributes["align"] {
+                Value::Object(o) => o.get("enum").and_then(|e| e.as_array()).map(from).unwrap_or_else(|| vec!["wide", "full"]),
+                _ => vec![],
+            },
+        }
+    }
+}
+
+/// Adds `class` to the first element of `html` (a block's wrapper), unless it has it already.
+fn add_class_to_first(html: &str, class: &str) -> String {
+    static ATTR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"(?i)\sclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#).unwrap());
+    let Some(start) = html.find('<').filter(|&i| html[..i].trim().is_empty() && html[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic())) else { return html.to_string() };
+    let Some(end) = html[start..].find('>').map(|e| start + e) else { return html.to_string() };
+    let tag = &html[start..end];
+    if let Some(c) = ATTR.captures(tag) {
+        let v = c.get(1).or(c.get(2)).or(c.get(3)).unwrap();
+        if v.as_str().split_whitespace().any(|x| x == class) {
+            return html.to_string();
+        }
+        let (vs, ve) = (start + v.start(), start + v.end());
+        if c.get(3).is_some() {
+            // Unquoted value: quote it with the new class.
+            return format!("{}\"{} {class}\"{}", &html[..vs], &html[vs..ve], &html[ve..]);
+        }
+        return format!("{}{}{class}{}", &html[..ve], if ve > vs { " " } else { "" }, &html[ve..]);
+    }
+    let name_end = tag.find(|c: char| c.is_whitespace() || c == '/').map(|i| start + i).unwrap_or(end);
+    format!("{} class=\"{class}\"{}", &html[..name_end], &html[name_end..])
 }
 
 /// Attribute controls a block can use (meta-box field types without repeaters, plus "json": kept
@@ -73,6 +115,7 @@ fn attr_fields(attrs: &Value) -> Vec<Field> {
         Value::Array(list) => list.iter().filter_map(|v| serde_json::from_value::<Field>(v.clone()).ok()).collect(),
         Value::Object(map) => map
             .iter()
+            .filter(|(key, _)| !["align", "className", "anchor"].contains(&key.as_str()))
             .map(|(key, spec)| {
                 let ty = spec["type"].as_str().unwrap_or("string");
                 let mut spec_obj = spec.as_object().cloned().unwrap_or_default();
@@ -407,10 +450,13 @@ pub fn render_block(app: &App, b: &Block) -> String {
     let Some(name) = &b.name else { return html };
     let cb = app.registry.read().blocks.get(name).cloned();
     if let Some(cb) = cb {
-        let attrs = match block_type(app, name) {
-            Some(bt) => prepare_attrs(&bt, &b.attrs),
+        let bt = block_type(app, name);
+        let attrs = match &bt {
+            Some(bt) => prepare_attrs(bt, &b.attrs),
             None => b.attrs.clone(),
         };
+        // A block that offers wide/full width gets the class on its wrapper, as WordPress' does.
+        let align = bt.as_ref().and_then(|bt| attrs["align"].as_str().filter(|a| bt.aligns().contains(a)).map(|a| format!("align{a}")));
         let args = [attrs, Value::String(html.clone()), json!(name)];
         html = match cb {
             Callback::Native(f) => f(app, &args).as_str().unwrap_or_default().to_string(),
@@ -422,6 +468,9 @@ pub fn render_block(app: &App, b: &Block) -> String {
                 }
             },
         };
+        if let Some(class) = align {
+            html = add_class_to_first(&html, &class);
+        }
     }
     if app.hooks.has("render_block") {
         html = hooks::filter_str(app, "render_block", &html, &[serde_json::to_value(b).unwrap_or(Value::Null)]);
@@ -444,6 +493,24 @@ pub fn strip_block_comments(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wide_and_full_blocks_get_the_class() {
+        assert_eq!(add_class_to_first("<section class=\"hero\">x</section>", "alignfull"), "<section class=\"hero alignfull\">x</section>");
+        assert_eq!(add_class_to_first("\n<div>x</div>", "alignwide"), "\n<div class=\"alignwide\">x</div>");
+        assert_eq!(add_class_to_first("<div class=\"a alignfull\">x</div>", "alignfull"), "<div class=\"a alignfull\">x</div>");
+        assert_eq!(add_class_to_first("text <b>x</b>", "alignfull"), "text <b>x</b>");
+        assert_eq!(add_class_to_first("<!-- c --><div>x</div>", "alignfull"), "<!-- c --><div>x</div>");
+        assert_eq!(add_class_to_first("<div class='hero'>x</div>", "alignfull"), "<div class='hero alignfull'>x</div>");
+        assert_eq!(add_class_to_first("<div\n CLASS=hero id=a>x</div>", "alignfull"), "<div\n CLASS=\"hero alignfull\" id=a>x</div>");
+        assert_eq!(add_class_to_first("<div data-class=\"x\">y</div>", "alignwide"), "<div class=\"alignwide\" data-class=\"x\">y</div>");
+        let bt = |s: Value| BlockType { name: "a/b".into(), supports: s, ..serde_json::from_value(json!({"name": "a/b"})).unwrap() };
+        assert_eq!(bt(json!({"align": true})).aligns(), vec!["wide", "full"]);
+        assert_eq!(bt(json!({"align": ["full", "left"]})).aligns(), vec!["full"]);
+        assert!(bt(Value::Null).aligns().is_empty());
+        let with_attr = BlockType { attributes: json!({"align": {"type": "string", "enum": ["full"]}}), ..bt(Value::Null) };
+        assert_eq!(with_attr.aligns(), vec!["full"]);
+    }
+
     #[test]
     fn block_types() {
         assert!(valid_block_name("shop/product-card"));

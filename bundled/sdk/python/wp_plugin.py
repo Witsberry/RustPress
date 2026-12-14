@@ -98,14 +98,15 @@ def shortcode(tag):
     return deco
 
 
-def register_block_type(name, render=None, title="", description="", category="", icon="", attributes=None, post_types=(), preview=True, keywords=()):
+def register_block_type(name, render=None, title="", description="", category="", icon="", attributes=None, post_types=(), preview=True, keywords=(), supports=None):
     """A block rendered on every page view: render(attributes, content) returns HTML. With a title or
     attributes ({"title": {"type": "string", "default": ""}}, WordPress's format) it appears in the
     editor with a settings form and a live preview."""
     _state["blocks"][name] = render or (lambda attrs, content: content or "")
     if title or attributes:
         _state["block_types"][name] = {"name": name, "title": title, "description": description, "category": category, "icon": icon,
-                                       "attributes": attributes or {}, "post_types": list(post_types), "preview": bool(preview), "keywords": list(keywords)}
+                                       "attributes": attributes or {}, "post_types": list(post_types), "preview": bool(preview), "keywords": list(keywords),
+                                       "supports": supports or {}}
 
 
 def block(name, **opts):

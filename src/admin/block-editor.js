@@ -292,11 +292,18 @@
     let idoc = null;
     let canvas = null;
     const selCss = ':root{--rp-sel:' + (getComputedStyle(document.documentElement).getPropertyValue('--rp-accent').trim() || '#3858e9') + '}';
+    // The theme's widths from theme.json (its style.css :root variables win over the defaults too).
+    const cssLen = (v) => typeof v === 'string' && /^[\w.%() +\-,]{1,40}$/.test(v) ? v : '';
+    const layoutCss = () => {
+      const l = cfg.layout || {};
+      const c = cssLen(l.content), w = cssLen(l.wide);
+      return (c || w) ? ':root{' + (c ? '--wp--style--global--content-size:' + c + ';' : '') + (w ? '--wp--style--global--wide-size:' + w + ';' : '') + '}\n' : '';
+    };
     // Stand-in canvas: core block styles and the theme's style.css.
     const plainDoc = () => '<!DOCTYPE html><html><head><meta charset="utf-8"><base target="_blank">' +
       (cfg.coreCss ? '<link rel="stylesheet" href="' + esc(cfg.coreCss) + '">' : '') +
       (cfg.themeCss ? '<link rel="stylesheet" href="' + esc(cfg.themeCss) + '">' : '') +
-      '<style>' + selCss + CANVAS_LAYOUT + CANVAS_CSS + '</style></head><body class="rp-canvas editor-styles-wrapper"><div class="rp-doc entry-content is-layout-constrained"></div></body></html>';
+      '<style>' + selCss + CANVAS_LAYOUT + layoutCss() + CANVAS_CSS + '</style></head><body class="rp-canvas editor-styles-wrapper"><div class="rp-doc entry-content is-layout-constrained"></div></body></html>';
     // The theme's own page for this post (cfg.shellUrl), reduced to what styles the content:
     // its stylesheets, the html/body classes and the wrappers around the content. Parsed inert
     // (DOMParser loads and runs nothing); scripts, other tags and attributes are left out, and
@@ -1483,7 +1490,8 @@
         const cur = n.attrs[ALIGN_ATTR[n.name]] || '';
         panelIn.append(field('Text alignment', segmented(['', 'left', 'center', 'right'], ['Default', 'Left', 'Center', 'Right'], cur, (v) => { setTextAlign(n, v); buildPanel(); })));
       }
-      if (WIDE.includes(n.name)) panelIn.append(field('Width', segmented(['', 'wide', 'full'], ['Default', 'Wide', 'Full'], n.attrs.align || '', (v) => setWide(n, v))));
+      const widths = WIDE.includes(n.name) ? ['wide', 'full'] : ((t && t.aligns) || []);
+      if (widths.length) panelIn.append(field('Width', segmented([''].concat(widths), ['Default'].concat(widths.map((w) => w === 'wide' ? 'Wide' : 'Full')), n.attrs.align || '', (v) => { setWide(n, v); if (t) redraw(n); })));
       if (COLOR.includes(n.name) && kind(n) === 'static') panelIn.append(section('Colour', [colorRow('Text', (st.color || {}).text || '', (v) => setColor(n, 'text', v)), colorRow('Background', (st.color || {}).background || '', (v) => setColor(n, 'background', v))]));
       if (['core/paragraph', 'core/heading', 'core/list', 'core/quote', 'core/button', 'core/pullquote', 'core/preformatted', 'core/details', 'core/verse'].includes(n.name)) {
         const cur = (st.typography || {}).fontSize || '';
@@ -2028,8 +2036,9 @@
   // The canvas's own styles: selection, placeholders, editor-only parts. Theme styles come first.
   // The stand-in layout, when the theme's own page isn't available.
   const CANVAS_LAYOUT = [
-    ':root{--wp--style--global--content-size:740px;--wp--style--global--wide-size:1100px;--wp--style--block-gap:1.25em}',
+    ':where(html){--wp--style--global--content-size:740px;--wp--style--global--wide-size:1100px;--wp--style--block-gap:1.25em}',
     'html{background:#fff}body.rp-canvas{margin:0;padding:48px 24px 120px;box-sizing:border-box}',
+    '.rp-doc>.alignfull{margin-inline:-24px !important;width:auto;max-width:none}',
     '.rp-doc>*+*{margin-block-start:var(--wp--style--block-gap)}',
   ].join('\n') + '\n';
   // The editor's own marks (selection, placeholders, previews), on either canvas.

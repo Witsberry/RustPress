@@ -147,6 +147,7 @@ function register_block_type( $name, $args = array() ) {
 			'attributes'  => (object) ( $args['attributes'] ?? array() ),
 			'post_types'  => array_values( (array) ( $args['post_types'] ?? array() ) ),
 			'preview'     => (bool) ( $args['preview'] ?? true ),
+			'supports'    => (object) ( $args['supports'] ?? array() ),
 		);
 	}
 	return true;

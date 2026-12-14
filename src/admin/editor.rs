@@ -941,7 +941,7 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         "types": plugin_types.iter().map(|b| json!({
             "name": b.name, "title": b.title, "description": b.description, "category": b.category,
             "icon": super::svg(if b.icon.is_empty() { "plugins" } else { &b.icon }, 20),
-            "fields": b.fields, "preview": b.preview.unwrap_or(true), "keywords": b.keywords,
+            "fields": b.fields, "preview": b.preview.unwrap_or(true), "keywords": b.keywords, "aligns": b.aligns(),
         })).collect::<Vec<_>>(),
         "previewNonce": s.nonce("block-preview"),
         "ajaxUrl": s.url("admin-ajax.php"),
@@ -952,6 +952,11 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         "shellUrl": shell_for.map(|n| format!("{}?post={n}", s.url("editor-shell"))).unwrap_or_default(),
         "coreCss": format!("{}?ver={}", s.url("css/core-blocks.css"), super::asset_ver()),
         "tokens": crate::themes::design_tokens(app),
+        // The theme's content and wide widths (theme.json settings.layout), for the plain canvas.
+        "layout": crate::themes::active(app).and_then(|t| std::fs::read(t.dir.join("theme.json")).ok()).and_then(|d| serde_json::from_slice::<serde_json::Value>(&d).ok()).map(|j| {
+            let ok = |v: &serde_json::Value| v.as_str().filter(|s| s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || ".%() +-,".contains(c))).map(String::from);
+            json!({"content": ok(&j["settings"]["layout"]["contentSize"]), "wide": ok(&j["settings"]["layout"]["wideSize"])})
+        }),
         "images": images,
         "icons": block_icons(),
     });
