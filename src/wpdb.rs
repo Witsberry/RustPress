@@ -366,9 +366,9 @@ fn create_table(app: &App, slug: &str, ct: &ast::CreateTable) -> Result<Outcome,
     for k in &ct.constraints {
         let text = k.to_string();
         let names: Vec<String> = match k {
-            ast::TableConstraint::Index { columns, .. } => columns.iter().map(|c| c.value.to_ascii_lowercase()).collect(),
-            ast::TableConstraint::Unique { columns, .. } => columns.iter().map(|c| c.value.to_ascii_lowercase()).collect(),
-            ast::TableConstraint::PrimaryKey { columns, .. } => columns.iter().map(|c| c.value.to_ascii_lowercase()).collect(),
+            ast::TableConstraint::Index(ix) => index_names(&ix.columns)?,
+            ast::TableConstraint::Unique(u) => index_names(&u.columns)?,
+            ast::TableConstraint::PrimaryKey(p) => index_names(&p.columns)?,
             _ => {
                 let _ = text;
                 continue;
@@ -455,10 +455,13 @@ fn body_ok(b: &SetExpr) -> bool {
     match b {
         SetExpr::Select(s) => {
             s.into.is_none()
+                && s.optimizer_hints.is_empty()
+                && s.select_modifiers.is_none()
+                && s.exclude.is_none()
                 && s.lateral_views.is_empty()
                 && s.named_window.is_empty()
                 && s.qualify.is_none()
-                && s.connect_by.is_none()
+                && s.connect_by.is_empty()
                 && s.prewhere.is_none()
                 && s.cluster_by.is_empty()
                 && s.distribute_by.is_empty()
@@ -493,7 +496,7 @@ impl ast::Visitor for Guard {
         if q.with.is_some() {
             return self.no("WITH");
         }
-        if !q.locks.is_empty() || q.for_clause.is_some() || q.settings.is_some() || q.format_clause.is_some() {
+        if !q.locks.is_empty() || q.for_clause.is_some() || q.settings.is_some() || q.format_clause.is_some() || !q.pipe_operators.is_empty() {
             return self.no("FOR UPDATE / FOR … clauses");
         }
         if !body_ok(&q.body) {
@@ -544,8 +547,7 @@ impl ast::Visitor for Guard {
             | Expr::IsFalse(_)
             | Expr::IsNotTrue(_)
             | Expr::IsNotFalse(_)
-            | Expr::InList { .. }
-            | Expr::InSubquery { .. }
+            | Expr::In { target: ast::InTarget::List(_) | ast::InTarget::Subquery(_), global: false, .. }
             | Expr::Between { .. }
             | Expr::Case { .. }
             | Expr::Exists { .. }
@@ -576,8 +578,8 @@ impl ast::Visitor for Guard {
             self.no(&format!("“{}”", e.to_string().chars().take(40).collect::<String>()))
         }
     }
-    fn pre_visit_value(&mut self, v: &SqlValue) -> ControlFlow<()> {
-        match v {
+    fn pre_visit_value(&mut self, v: &ast::ValueWithSpan) -> ControlFlow<()> {
+        match &v.value {
             SqlValue::SingleQuotedString(_) | SqlValue::DoubleQuotedString(_) | SqlValue::Number(..) | SqlValue::Boolean(_) | SqlValue::Null => ControlFlow::Continue(()),
             _ => self.no("That kind of literal"),
         }
@@ -594,7 +596,28 @@ fn run_dml(app: &App, slug: &str, perms: &Option<Vec<String>>, mut stmt: Stateme
     // Allowlist first: nothing below sees a statement with anything else in it.
     guard(&stmt)?;
     match &stmt {
-        Statement::Update { from: Some(_), .. } => return err("UPDATE … FROM isn't allowed in plugin SQL."),
+        Statement::Update(u) if u.from.is_some() => return err("UPDATE … FROM isn't allowed in plugin SQL."),
+        // Forms sqlparser knows that plugin SQL never needs (hints, OUTPUT, ON CLUSTER, SETTINGS…).
+        Statement::Update(u)
+            if !u.optimizer_hints.is_empty() || u.on_cluster.is_some() || u.output.is_some() || u.or.is_some() || !u.order_by.is_empty() || u.limit.is_some() || u.settings.is_some() =>
+        {
+            return err("That UPDATE form isn't allowed in plugin SQL.")
+        }
+        Statement::Delete(d) if !d.optimizer_hints.is_empty() || d.on_cluster.is_some() || d.output.is_some() || d.settings.is_some() => return err("That DELETE form isn't allowed in plugin SQL."),
+        Statement::Insert(i)
+            if !i.optimizer_hints.is_empty()
+                || i.by_name
+                || i.overriding.is_some()
+                || i.output.is_some()
+                || i.settings.is_some()
+                || i.format_clause.is_some()
+                || i.multi_table_insert_type.is_some()
+                || !i.multi_table_into_clauses.is_empty()
+                || !i.multi_table_when_clauses.is_empty()
+                || i.multi_table_else_clause.is_some() =>
+        {
+            return err("That INSERT form isn't allowed in plugin SQL.")
+        }
         Statement::Delete(d) if d.using.is_some() || d.tables.len() > 0 => return err("Multi-table DELETE isn't allowed in plugin SQL."),
         Statement::Insert(i) if i.table_alias.is_some() || i.returning.is_some() || i.partitioned.is_some() || !i.after_columns.is_empty() => {
             return err("That INSERT form isn't allowed in plugin SQL.")
@@ -734,17 +757,26 @@ fn run_dml(app: &App, slug: &str, perms: &Option<Vec<String>>, mut stmt: Stateme
     });
     // Column names outside expressions: SET targets, INSERT's column list.
     match &mut stmt {
-        Statement::Update { assignments, .. } => {
-            for a in assignments.iter_mut() {
+        Statement::Update(u) => {
+            for a in u.assignments.iter_mut() {
                 if let ast::AssignmentTarget::ColumnName(n) = &mut a.target {
                     for part in n.0.iter_mut() {
-                        let ast::ObjectNamePart::Identifier(i) = part;
+                        if let ast::ObjectNamePart::Identifier(i) = part {
+                            requote(i, &dialect);
+                        }
+                    }
+                }
+            }
+        }
+        Statement::Insert(ins) => {
+            for n in ins.columns.iter_mut() {
+                for part in n.0.iter_mut() {
+                    if let ast::ObjectNamePart::Identifier(i) = part {
                         requote(i, &dialect);
                     }
                 }
             }
         }
-        Statement::Insert(ins) => ins.columns.iter_mut().for_each(|i| requote(i, &dialect)),
         _ => {}
     }
     // DELETE … ORDER BY … LIMIT n is MySQL's; elsewhere it's the rows whose id is among the first n.
@@ -827,11 +859,29 @@ fn to_number(e: &mut Expr) {
     }
 }
 
+/// Plain column names of an index (`KEY k (a, b)`); expressions aren't allowed.
+fn index_names(cols: &[ast::IndexColumn]) -> Result<Vec<String>, String> {
+    cols.iter()
+        .map(|c| match &c.column.expr {
+            Expr::Identifier(i) if c.operator_class.is_none() => Ok(i.value.to_ascii_lowercase()),
+            // MySQL's prefix index `meta_key(191)` (dbDelta's usual form): the column.
+            Expr::Function(f)
+                if c.operator_class.is_none()
+                    && f.name.0.len() == 1
+                    && matches!(&f.args, ast::FunctionArguments::List(l) if l.args.len() == 1 && l.args[0].to_string().chars().all(|ch| ch.is_ascii_digit())) =>
+            {
+                Ok(f.name.to_string().trim_matches(['`', '"']).to_ascii_lowercase())
+            }
+            _ => Err("Index columns must be plain column names.".to_string()),
+        })
+        .collect()
+}
+
 fn coerce_numbers(stmt: &mut Statement, numeric: &[String]) {
     let is_num = |e: &Expr| col_of(e).is_some_and(|c| numeric.contains(&c));
     match stmt {
         Statement::Insert(ins) => {
-            let cols: Vec<String> = ins.columns.iter().map(|c| c.value.to_ascii_lowercase()).collect();
+            let cols: Vec<String> = ins.columns.iter().map(|c| c.0.last().and_then(|p| p.as_ident()).map(|i| i.value.to_ascii_lowercase()).unwrap_or_default()).collect();
             if let Some(src) = ins.source.as_mut() {
                 if let SetExpr::Values(vals) = src.body.as_mut() {
                     for row in vals.rows.iter_mut() {
@@ -844,8 +894,8 @@ fn coerce_numbers(stmt: &mut Statement, numeric: &[String]) {
                 }
             }
         }
-        Statement::Update { assignments, .. } => {
-            for a in assignments.iter_mut() {
+        Statement::Update(u) => {
+            for a in u.assignments.iter_mut() {
                 if let ast::AssignmentTarget::ColumnName(n) = &a.target {
                     if n.0.last().is_some_and(|p| numeric.contains(&p.to_string().trim_matches(['`', '"']).to_ascii_lowercase())) {
                         to_number(&mut a.value);
@@ -866,7 +916,7 @@ fn coerce_numbers(stmt: &mut Statement, numeric: &[String]) {
                     to_number(left);
                 }
             }
-            Expr::InList { expr, list, .. } if is_num(expr) => list.iter_mut().for_each(to_number),
+            Expr::In { expr, target: ast::InTarget::List(list), .. } if is_num(expr) => list.iter_mut().for_each(to_number),
             Expr::Between { expr, low, high, .. } if is_num(expr) => {
                 to_number(low);
                 to_number(high);
