@@ -510,6 +510,7 @@ const CORE_RP_WORDS: &[&str] = &[
     "db",
     "design",
     "directory",
+    "offline",
     "engine",
     "enqueue",
     "field",

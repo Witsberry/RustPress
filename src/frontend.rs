@@ -459,6 +459,7 @@ fn handle_page(app: &App, req: &Req) -> Resp {
         "/site.webmanifest" => return crate::siteicon::manifest(app),
         crate::pwa::SW_PATH => return crate::pwa::script(app),
         crate::pwa::OFFLINE_PATH => return crate::pwa::offline_page(app),
+        crate::pwa::LIST_PATH => return crate::pwa::list(app),
         p if p.starts_with("/sitemap-") && p.ends_with(".xml") => return crate::feed::sitemap_page(app, p),
         _ => {}
     }

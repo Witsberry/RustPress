@@ -1517,6 +1517,7 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
             "rp_csrf_except",
             "rp_pwa",
             "rp_pwa_color",
+            crate::pwa::PATHS_OPTION,
         ],
         "writing" => &["default_category", "default_post_format"],
         "reading" => &["show_on_front", "page_on_front", "page_for_posts", "posts_per_page", "posts_per_rss", "rss_use_excerpt", "blog_public", "rp_speculation"],
@@ -1589,6 +1590,9 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
             } else if *f == crate::webp::QUALITY {
                 let q = s.req.post.i64(f);
                 app.update_option(f, &(if (1..=100).contains(&q) { q } else { 82 }).to_string());
+            } else if *f == crate::pwa::PATHS_OPTION {
+                let v: Vec<String> = s.req.post.str(f).lines().map(|l| l.trim().to_string()).filter(|l| crate::pwa::keepable_path(l)).take(50).collect();
+                app.update_option(f, &v.join("\n"));
             } else if *f == "rp_pwa_color" {
                 let v = s.req.post.str(f).trim().to_ascii_lowercase();
                 app.update_option(f, if crate::pwa::valid_color(&v) { &v } else { "" });
@@ -1685,9 +1689,10 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
                     image_row(s, "site_icon", "Site Icon", "The browser tab icon, the home-screen icon on phones and the icon search results show. A square image of at least 512 × 512 pixels (PNG or SVG); RustPress makes every size from it."),
                     image_row(s, "site_logo", "Site Logo", "Your logo, for themes that show one (available to themes as <code>site.logo</code>)."),
                     format!(
-                        "<tr><th>App</th><td><label><input type=\"checkbox\" name=\"rp_pwa\" value=\"1\"{}> Installable app</label><p class=\"description\">Visitors can add the site to their home screen and open it like an app (with the Site Icon), and pages they opened still work offline. Signed-in pages and the admin are never kept.</p><p><label>App colour <input type=\"color\" name=\"rp_pwa_color\" value=\"{}\"></label></p></td></tr>",
+                        "<tr><th>App</th><td><label><input type=\"checkbox\" name=\"rp_pwa\" value=\"1\"{}> Installable app</label><p class=\"description\">Visitors can add the site to their home screen and open it like an app (with the Site Icon), and pages they opened still work offline. The home page, published pages and the 10 newest posts are ready offline from the first visit. Signed-in pages and the admin are never kept.</p><p><label>App colour <input type=\"color\" name=\"rp_pwa_color\" value=\"{}\"></label></p><p><label for=\"rp_pwa_offline\">Also keep offline (one path per line, e.g. <code>/menu</code>)</label><br><textarea name=\"rp_pwa_offline\" id=\"rp_pwa_offline\" rows=\"3\" class=\"large-text code\">{}</textarea></p></td></tr>",
                         if crate::pwa::enabled(app) { " checked" } else { "" },
-                        esc_attr(&crate::pwa::color(app))
+                        esc_attr(&crate::pwa::color(app)),
+                        esc_html(&app.opt(crate::pwa::PATHS_OPTION))
                     ),
                     text("siteurl", "Software Address (URL)", ""),
                     text("home", "Site Address (URL)", "Enter the address here if you want your site home page to be different from the software’s address."),
