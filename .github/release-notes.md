@@ -6,6 +6,7 @@
 
 ### Fixes
 
+- Twenty Rust and themes like it no longer fail with an error page (500) when the widget area was emptied in Appearance › Widgets (or came empty from a WordPress import), or when a plugin turns the sidebar on for pages: the theme shows its own sidebar (#40).
 - Media on other storage (an S3, R2 or CDN plugin): the site icon's sizes, which RustPress makes itself, are served from the site again instead of the media address, where no plugin had copied them and they returned 404 (#34).
 
 ## What's new in 0.1.32

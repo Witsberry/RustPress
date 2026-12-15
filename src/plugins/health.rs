@@ -28,9 +28,14 @@ pub const NOTICES_OPTION: &str = "rp_plugin_notices";
 /// hooks registered, so without this list its checks would silently disappear.
 pub const GUARDS_OPTION: &str = "rp_plugin_guards";
 
-/// The parsed guard list, re-read only when the stored value changes (checked on every
-/// security-hook call, such as each capability check).
-static GUARDS: LazyLock<Mutex<(String, std::sync::Arc<Vec<(String, Vec<String>)>>)>> = LazyLock::new(|| Mutex::new((String::new(), Default::default())));
+type Guards = std::sync::Arc<Vec<(String, Vec<String>)>>;
+
+thread_local! {
+    /// The parsed guard list, re-read only when the stored value changes (checked on every
+    /// guarded filter call, such as each capability check). Per thread: no lock shared by
+    /// every request on the filter path.
+    static GUARDS: std::cell::RefCell<(String, Guards)> = std::cell::RefCell::new((String::new(), Default::default()));
+}
 
 /// After a plugin registered its hooks: remember its security hooks (writes only on a change).
 pub fn remember_guards(app: &App, slug: &str) {
@@ -66,19 +71,20 @@ pub fn forget_guards(app: &App, slug: &str) {
     }
 }
 
-fn stored_guards(app: &App) -> std::sync::Arc<Vec<(String, Vec<String>)>> {
+fn stored_guards(app: &App) -> Guards {
     let raw = app.opt(GUARDS_OPTION);
     if raw.is_empty() || raw == "a:0:{}" {
         return Default::default();
     }
-    let mut g = GUARDS.lock();
-    if g.0 != raw {
-        // Stored serialized like other array options; parsed only when it changed.
-        let parsed = app.opt_json(GUARDS_OPTION).as_object().cloned().unwrap_or_default();
-        g.1 = std::sync::Arc::new(parsed.into_iter().map(|(s, v)| (s, v.as_array().map(|a| a.iter().filter_map(|h| h.as_str().map(String::from)).collect()).unwrap_or_default())).collect());
-        g.0 = raw;
+    if let Some(g) = GUARDS.with_borrow(|g| (g.0 == raw).then(|| g.1.clone())) {
+        return g;
     }
-    g.1.clone()
+    // Stored serialized like other array options; parsed only when it changed. Outside the
+    // borrow: reading the option can run option filters, which can come back here.
+    let parsed = crate::util::maybe_unserialize(&raw).as_object().cloned().unwrap_or_default();
+    let g: Guards = std::sync::Arc::new(parsed.into_iter().map(|(s, v)| (s, v.as_array().map(|a| a.iter().filter_map(|h| h.as_str().map(String::from)).collect()).unwrap_or_default())).collect());
+    GUARDS.set((raw, g.clone()));
+    g
 }
 
 /// An active plugin that guards `hook` but isn't running (so its check would be skipped).

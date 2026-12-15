@@ -1229,17 +1229,25 @@ pub fn render(app: &App, req: &Req, r: &Resolved) -> Result<(u16, String), Strin
     c.insert("nav".into(), nav(app, &current_url));
     c.insert("footer_nav".into(), crate::menus::tree_for_location(app, "footer", &current_url).unwrap_or(Value::Null));
     c.insert("is".into(), is);
-    c.insert("show_sidebar".into(), json!(hooks::filter_bool(app, "show_sidebar", show_sidebar, &[])));
+    // A plugin or theme may turn the sidebar on where the core wouldn't (pages): its data
+    // follows the filtered value, or the template would include a sidebar without it.
+    let show_sidebar = hooks::filter_bool(app, "show_sidebar", show_sidebar, &[]);
+    c.insert("show_sidebar".into(), json!(show_sidebar));
     // The built-in sidebar costs several queries: only for themes whose templates use it.
     if show_sidebar {
         // Widgets chosen in Appearance › Widgets replace the built-in sidebar, which is only
         // built for themes whose templates use it.
-        if crate::widgets::is_configured(app, "sidebar-1") {
-            c.insert("sidebar_html".into(), json!(crate::widgets::render(app, "sidebar-1")));
+        // An emptied widget area (or a migrated `"sidebar-1": []`) renders nothing: the theme
+        // then shows its own sidebar, as WordPress themes do when dynamic_sidebar() is false.
+        let widgets = if crate::widgets::is_configured(app, "sidebar-1") { crate::widgets::render(app, "sidebar-1") } else { String::new() };
+        if !widgets.trim().is_empty() {
+            c.insert("sidebar_html".into(), json!(widgets));
         } else if !c.contains_key("sidebar") && crate::themes::templates_mention(app, "sidebar") {
             c.insert("sidebar".into(), sidebar(app));
         }
     }
+    // Never undefined: a template reading `sidebar.*` where it wasn't built gets nothing, not a 500.
+    c.entry("sidebar").or_insert(json!({}));
     c.entry("search_query").or_insert(json!(""));
     c.insert("body_class".into(), json!(hooks::filter_str(app, "body_class", &body_class.join(" "), &[])));
     c.insert("admin_bar".into(), json!(if framed { String::new() } else { admin_bar(app, edit.as_ref().map(|(i, l)| (*i, l.as_str()))) }));
@@ -1484,6 +1492,36 @@ mod tests {
             h.insert("cookie".to_string(), cookie.to_string());
         }
         handle(app, &Req::new("GET", path, h, Vec::new(), "198.51.100.7"))
+    }
+
+    /// A filter turning the sidebar on for a page (the core leaves it off there) gets the
+    /// sidebar's data too, instead of a template error (#40).
+    #[test]
+    fn sidebar_turned_on_for_a_page_renders() {
+        let app = crate::testsite::site("fe-page-sidebar");
+        crate::app::set_current_user(1);
+        app.save_post(PostInput { title: Some("Recent one".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        let page = app.save_post(PostInput { post_type: Some("page".into()), title: Some("About".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        crate::app::set_current_user(0);
+        app.hooks.add_native("show_sidebar", 10, "t", |_, _| serde_json::json!(true));
+        let r = get(&app, &app.permalink(&app.get_post(page).unwrap()).replace(&app.home_url("/"), "/"), "");
+        let body = String::from_utf8_lossy(&r.body).to_string();
+        assert_eq!(r.status, 200, "{body}");
+        assert!(body.contains("has-sidebar") && body.contains("Recent one"), "{body}");
+    }
+
+    /// An emptied widget area doesn't break the theme's sidebar (it shows its own).
+    #[test]
+    fn empty_widget_sidebar_renders() {
+        let app = crate::testsite::site("fe-empty-widgets");
+        crate::app::set_current_user(1);
+        let id = app.save_post(PostInput { title: Some("Hello there".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        crate::widgets::save(&app, "sidebar-1", &[]);
+        crate::app::set_current_user(0);
+        let r = get(&app, &app.permalink(&app.get_post(id).unwrap()).replace(&app.home_url("/"), "/"), "");
+        let body = String::from_utf8_lossy(&r.body).to_string();
+        assert_eq!(r.status, 200, "{body}");
+        assert!(body.contains("has-sidebar") && body.contains("Hello there"));
     }
 
     /// The kept monthly list follows every change: a new post, a trashed one, a new date.
