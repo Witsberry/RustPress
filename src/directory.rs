@@ -67,6 +67,22 @@ pub struct Package {
     pub trust: String,
     /// When this version was released (RFC 3339).
     pub released: String,
+    /// Its screenshot (WebP) and README, beside the list: `assets/<sha256>.webp|.md`, taken from
+    /// the signed package by the build; sites check the checksum.
+    pub screenshot: String,
+    pub screenshot_sha256: String,
+    pub readme: String,
+    pub readme_sha256: String,
+    /// Files the build took from the package, to be written beside the list (not listed).
+    #[serde(skip)]
+    pub extracted: Vec<(String, Vec<u8>)>,
+}
+
+const MAX_SHOT: usize = 1 << 20;
+const MAX_README: usize = 64 << 10;
+
+fn is_webp(d: &[u8]) -> bool {
+    d.len() > 12 && &d[..4] == b"RIFF" && &d[8..12] == b"WEBP"
 }
 
 impl Package {
@@ -152,11 +168,20 @@ pub fn verify_index(text: &[u8], sig_b64: &str, key_b64: &str, allow_http: bool)
     let mut out: Vec<Package> = Vec::new();
     for p in v["packages"].as_array().into_iter().flatten() {
         let Ok(p) = serde_json::from_value::<Package>(p.clone()) else { continue };
+        let mut p = p;
+        // Names and descriptions are one line: a newline could fake another entry or label.
+        for f in [&mut p.name, &mut p.author, &mut p.description, &mut p.version, &mut p.license] {
+            *f = one_line(f);
+        }
         if well_formed(&p, allow_http) && !out.iter().any(|o| o.kind == p.kind && o.slug == p.slug) {
             out.push(p);
         }
     }
     Ok(out)
+}
+
+fn one_line(s: &str) -> String {
+    s.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 fn safe_slug(s: &str) -> bool {
@@ -173,6 +198,13 @@ fn well_formed(p: &Package, allow_http: bool) -> bool {
         && p.sha256.bytes().all(|b| b.is_ascii_hexdigit())
         && b64().decode(&p.key).is_ok_and(|k| k.len() == 32)
         && fields_fit(p)
+        && asset_ok(&p.screenshot, &p.screenshot_sha256, ".webp")
+        && asset_ok(&p.readme, &p.readme_sha256, ".md")
+}
+
+/// An asset is either absent or exactly `assets/<its sha256>.<ext>`.
+fn asset_ok(path: &str, sha: &str, ext: &str) -> bool {
+    (path.is_empty() && sha.is_empty()) || (sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) && path == format!("assets/{sha}{ext}"))
 }
 
 /// Size limits for what a publisher's own files put in the list: one oversized release must not
@@ -300,6 +332,105 @@ pub fn packages(force: bool) -> Result<Arc<Vec<Package>>, String> {
     Ok(list)
 }
 
+/// The list as last kept, without fetching (pages that only want links must never wait).
+fn kept_packages() -> Option<Arc<Vec<Package>>> {
+    let (url, key) = source()?;
+    if let Some((_, u, list)) = MEMO.lock().as_ref() {
+        if *u == url {
+            return Some(list.clone());
+        }
+    }
+    let raw = crate::cache::get().get(&cache_key(false, &url))?;
+    let (sig, text) = raw.split_at(raw.iter().position(|b| *b == b'\n')?);
+    let list = Arc::new(verify_index(&text[1..], std::str::from_utf8(sig).ok()?, &key, custom_source(&url)).ok()?);
+    // Kept for the rest of this process (one check, not one per row), marked old so the next
+    // `packages()` still refreshes it.
+    let old = Instant::now().checked_sub(std::time::Duration::from_secs(3600)).unwrap_or_else(Instant::now);
+    *MEMO.lock() = Some((old, url, list.clone()));
+    Some(list)
+}
+
+fn github_repo(s: &str) -> Option<String> {
+    let rest = s.trim().strip_prefix("https://github.com/")?;
+    let mut parts = rest.trim_end_matches('/').trim_end_matches(".git").split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let ok = |x: &str| !x.is_empty() && x.len() <= 100 && x.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) && !x.starts_with('.');
+    (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// The GitHub repository (`owner/name`) where issues about an installed plugin or theme go: its
+/// directory listing (when installed from that publisher), the site's own publish, or a plugin's
+/// `Plugin URI` on github.com.
+pub fn repo_of(app: &App, kind: &str, slug: &str, plugin_uri: &str) -> Option<String> {
+    if let Some(list) = kept_packages() {
+        if let Some(p) = list.iter().find(|p| p.kind == kind && p.slug == slug) {
+            let ours = crate::plugins::signing::pinned(app, &pin_name(kind, slug)).is_some_and(|k| k == p.key);
+            if ours {
+                if let Some(r) = github_repo(&format!("https://github.com/{}", p.repo)) {
+                    return Some(r);
+                }
+            }
+        }
+    }
+    if let Some(r) = crate::directory_publish::record(app, kind, slug)["repo"].as_str().and_then(|r| github_repo(&format!("https://github.com/{r}"))) {
+        return Some(r);
+    }
+    github_repo(plugin_uri)
+}
+
+/// A pre-filled "new issue" link (the reporter reviews it on GitHub and submits; nothing is sent).
+pub fn issue_url(repo: &str, title: &str, body: &str) -> String {
+    let enc = crate::util::url_encode;
+    let mut body = body.to_string();
+    let mut link = format!("https://github.com/{repo}/issues/new?title={}&body={}", enc(title), enc(&body));
+    // GitHub refuses very long addresses.
+    while link.len() > 7000 && body.len() > 200 {
+        let cut = body.char_indices().map(|(i, _)| i).take_while(|i| *i < body.len() * 4 / 5).last().unwrap_or(0);
+        body.truncate(cut);
+        body.push_str("\n\n_(shortened to fit a link)_");
+        link = format!("https://github.com/{repo}/issues/new?title={}&body={}", enc(title), enc(&body));
+    }
+    link
+}
+
+/// The environment lines a package's maintainer needs (no site address, paths or secrets).
+pub fn issue_environment(app: &App, name: &str, version: &str) -> String {
+    let db = match app.db.dialect {
+        crate::db::Dialect::Sqlite => "SQLite",
+        crate::db::Dialect::Mysql => "MySQL/MariaDB",
+        crate::db::Dialect::Postgres => "PostgreSQL",
+    };
+    format!("### Environment\n- {name} {version}\n- RustPress {}\n- Database: {db}\n- OS: {} {}\n", crate::app::VERSION, std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// A listed package's screenshot (`"screenshot"`) or README (`"readme"`), checked against the
+/// list's checksum and kept in the cache (named by checksum, so never stale).
+pub fn asset(p: &Package, which: &str) -> Result<Vec<u8>, String> {
+    let (rel, sha, max) = match which {
+        "screenshot" => (&p.screenshot, &p.screenshot_sha256, MAX_SHOT),
+        _ => (&p.readme, &p.readme_sha256, MAX_README),
+    };
+    if rel.is_empty() {
+        return Err("none".into());
+    }
+    let key = format!("rp-directory|asset|{sha}");
+    let cache = crate::cache::get();
+    if let Some(d) = cache.get(&key) {
+        if crate::util::sha256_hex(&d) == *sha {
+            return Ok(d);
+        }
+    }
+    let (url, _) = source().ok_or("off")?;
+    let base = url.rsplit_once('/').map(|(b, _)| b).unwrap_or(&url);
+    let mut data = Vec::new();
+    agent(&url, 8).get(&format!("{base}/{rel}")).call().map_err(|e| e.to_string())?.into_body().into_reader().take(max as u64 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    if data.len() > max || !crate::util::ct_eq(crate::util::sha256_hex(&data).as_bytes(), sha.as_bytes()) || (which == "screenshot" && !is_webp(&data)) {
+        return Err("The file doesn't match the directory list.".into());
+    }
+    cache.set(&key, &data, 30 * 86400);
+    Ok(data)
+}
+
 /// Packages of `kind` matching `query` (name, description, tags, author), official first.
 pub fn search(kind: &str, query: &str) -> Result<Vec<Package>, String> {
     let q = query.trim().to_lowercase();
@@ -401,7 +532,7 @@ pub fn updates(app: &App) -> Vec<(Package, String)> {
 }
 
 /// Download a package and check it is exactly the listed one.
-fn download(p: &Package) -> Result<Vec<u8>, String> {
+pub(crate) fn download(p: &Package) -> Result<Vec<u8>, String> {
     let url = source().map(|(u, _)| u).unwrap_or_default();
     let mut data = Vec::new();
     agent(&url, 300)
@@ -420,7 +551,7 @@ fn download(p: &Package) -> Result<Vec<u8>, String> {
 }
 
 /// The package's folder must be named for its slug and signed by the listed publisher key.
-fn check_package(p: &Package, data: &[u8]) -> Result<(), String> {
+pub(crate) fn check_package(p: &Package, data: &[u8]) -> Result<(), String> {
     let tmp = std::env::temp_dir().join(format!("rp-directory-{}", crate::util::random_token(12)));
     let r = (|| {
         let (root, top) = crate::archive::unpack(data, &tmp)?;
@@ -443,17 +574,41 @@ pub fn install(app: &App, kind: &str, slug: &str, activate: bool) -> Result<Stri
         return Err("Installing is turned off on this site (disallow_file_mods in rp-config.toml).".into());
     }
     let p = find(kind, slug).ok_or_else(|| format!("“{slug}” isn't in the directory."))?;
+    install_exact(app, &p, activate)
+}
+
+/// Install exactly this listing (an approval names one: its checksum must still match).
+pub fn install_exact(app: &App, p: &Package, activate: bool) -> Result<String, String> {
+    install_with(app, p, activate, false)
+}
+
+/// `overwrite`: update a copy the site changed, losing those changes (otherwise refused, with
+/// the merge offered instead).
+pub fn install_with(app: &App, p: &Package, activate: bool, overwrite: bool) -> Result<String, String> {
+    let (kind, slug) = (p.kind.as_str(), p.slug.as_str());
+    if app.cfg.disallow_file_mods {
+        return Err("Installing is turned off on this site (disallow_file_mods in rp-config.toml).".into());
+    }
     if !p.fits_this_version() {
         return Err(format!("{} needs RustPress {} or newer; this site runs {VERSION}. Update RustPress first.", p.name, p.requires_rustpress));
     }
-    let replace = match state(app, &p) {
+    let replace = match state(app, p) {
         State::NotInstalled => false,
         State::Update(_) => true,
         State::Installed(v) => return Err(format!("{} {v} is already installed and up to date.", p.name)),
         State::Other => return Err(format!("A different {kind} named “{slug}” is installed here (not from this publisher). Remove it first to install {} from the directory.", p.name)),
     };
-    let data = download(&p)?;
-    check_package(&p, &data)?;
+    if replace && !overwrite {
+        let n = crate::directory_custom::changed_count(app, kind, slug);
+        if n > 0 {
+            return Err(format!(
+                "This site changed {n} file(s) of {}. Updating would replace them: merge the update instead (an AI agent applies {} {} and keeps your changes), or update with Overwrite.",
+                p.name, p.name, p.version
+            ));
+        }
+    }
+    let data = download(p)?;
+    check_package(p, &data)?;
     let file = format!("{slug}.zip");
     let pin = pin_name(kind, slug);
     let msg = if kind == "theme" {
@@ -493,8 +648,9 @@ pub fn install(app: &App, kind: &str, slug: &str, activate: bool) -> Result<Stri
         }
         m
     };
+    crate::directory_custom::keep_base(app, kind, slug, &p.version, &data);
     crate::logs::info("directory", &msg);
-    forget_notified(app, &p);
+    forget_notified(app, p);
     Ok(msg)
 }
 
@@ -615,6 +771,10 @@ pub fn describe(p: &mut Package, data: &[u8]) -> Result<(), String> {
         if p.kind == "theme" {
             let t = crate::themes::read_theme_at(&root, &p.slug).ok_or("no theme in the package (style.css with Theme Name:)")?;
             (p.name, p.version, p.description, p.author, p.requires, p.requires_rustpress) = (t.name, t.version, t.description, t.author, t.requires, t.requires_rustpress);
+            // A child theme needs its parent installed.
+            if !t.template.is_empty() && !p.requires.contains(&t.template) {
+                p.requires.push(t.template.clone());
+            }
             p.runtime = String::new();
         } else {
             let m = crate::plugins::read_manifest(&root).ok_or("no plugin in the package (plugin.json, PHP plugin header or plugin.wasm)")?;
@@ -628,7 +788,23 @@ pub fn describe(p: &mut Package, data: &[u8]) -> Result<(), String> {
         if p.license.is_empty() {
             p.license = license_of(&root);
         }
-        p.description = crate::util::strip_tags(&p.description).chars().take(500).collect();
+        // The listing's picture and page, from the signed package itself.
+        if let Some(shot) = ["screenshot.webp", "screenshots/1.webp"].iter().filter_map(|f| std::fs::read(root.join(f)).ok()).find(|d| d.len() <= MAX_SHOT && is_webp(d)) {
+            let sha = crate::util::sha256_hex(&shot);
+            p.screenshot = format!("assets/{sha}.webp");
+            p.screenshot_sha256 = sha;
+            p.extracted.push((p.screenshot.clone(), shot));
+        }
+        if let Some(md) = ["README.md", "readme.md", "Readme.md"].iter().filter_map(|f| std::fs::read(root.join(f)).ok()).find(|d| d.len() <= MAX_README && std::str::from_utf8(d).is_ok()) {
+            let sha = crate::util::sha256_hex(&md);
+            p.readme = format!("assets/{sha}.md");
+            p.readme_sha256 = sha;
+            p.extracted.push((p.readme.clone(), md));
+        }
+        p.description = one_line(&crate::util::strip_tags(&p.description)).chars().take(500).collect();
+        for f in [&mut p.name, &mut p.author, &mut p.version] {
+            *f = one_line(f);
+        }
         if !fields_fit(p) {
             return Err("a field of the package is too long (name or author over 200 characters, version over 64, or over 50 required plugins or permissions)".into());
         }
@@ -651,7 +827,10 @@ fn license_of(root: &Path) -> String {
 /// Build the list from entry files: each listed package's newest release, checked as a site
 /// would. A package whose new release fails keeps its last good version; an older version than
 /// the last one, or the same version with other bytes, is refused. Returns (list, problems).
-pub fn build(entries_dir: &Path, previous: Option<&[u8]>) -> Result<(Value, Vec<String>), String> {
+/// With `assets`, writes each listed package's screenshot and README into `assets` (beside the
+/// list; files no package names any more are removed). A package kept from the previous list
+/// keeps the files it had there (copy the previous `assets/` in first).
+pub fn build_with_assets(entries_dir: &Path, previous: Option<&[u8]>, assets: Option<&Path>) -> Result<(Value, Vec<String>), String> {
     let old: Vec<Package> = previous.and_then(|t| serde_json::from_slice::<Value>(t).ok()).and_then(|v| serde_json::from_value(v["packages"].clone()).ok()).unwrap_or_default();
     let mut files = Vec::new();
     for sub in ["plugins", "themes"] {
@@ -702,6 +881,30 @@ pub fn build(entries_dir: &Path, previous: Option<&[u8]>) -> Result<(Value, Vec<
             }
         }
     }
+    if let Some(dir) = assets {
+        std::fs::create_dir_all(dir.join("assets")).map_err(|e| e.to_string())?;
+        for p in &out {
+            for (rel, data) in &p.extracted {
+                std::fs::write(dir.join(rel), data).map_err(|e| format!("{rel}: {e}"))?;
+            }
+        }
+        let named: std::collections::HashSet<String> = out.iter().flat_map(|p| [p.screenshot.clone(), p.readme.clone()]).filter(|s| !s.is_empty()).collect();
+        for e in std::fs::read_dir(dir.join("assets")).map_err(|e| e.to_string())?.flatten() {
+            let rel = format!("assets/{}", e.file_name().to_string_lossy());
+            if !named.contains(&rel) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        // A kept entry whose files didn't come along loses them rather than pointing nowhere.
+        for p in out.iter_mut() {
+            if !p.screenshot.is_empty() && !dir.join(&p.screenshot).is_file() {
+                (p.screenshot, p.screenshot_sha256) = (String::new(), String::new());
+            }
+            if !p.readme.is_empty() && !dir.join(&p.readme).is_file() {
+                (p.readme, p.readme_sha256) = (String::new(), String::new());
+            }
+        }
+    }
     let list = json!({"format": FORMAT, "generated": chrono::Utc::now().to_rfc3339(), "packages": out});
     if serde_json::to_vec(&list).map(|v| v.len() as u64).unwrap_or(u64::MAX) > MAX_INDEX / 2 {
         return Err("the list is too big for sites to read; find the entry that grew".into());
@@ -747,11 +950,11 @@ pub(crate) fn tests_env_lock() -> parking_lot::MutexGuard<'static, ()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ring::signature::KeyPair;
 
-    fn keypair() -> ring::signature::Ed25519KeyPair {
+    pub(crate) fn keypair() -> ring::signature::Ed25519KeyPair {
         let rng = ring::rand::SystemRandom::new();
         let doc = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
         ring::signature::Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap()
@@ -770,7 +973,7 @@ mod tests {
         z
     }
 
-    fn package(slug: &str, data: &[u8], key: &ring::signature::Ed25519KeyPair) -> Package {
+    pub(crate) fn package(slug: &str, data: &[u8], key: &ring::signature::Ed25519KeyPair) -> Package {
         let mut p = Package {
             kind: "plugin".into(),
             slug: slug.into(),
@@ -818,6 +1021,8 @@ mod tests {
         big.author.clear();
         big.requires = (0..51).map(|i| format!("p{i}")).collect();
         assert!(!well_formed(&big, false));
+        // A newline in a name can't fake another line in lists or approvals.
+        assert_eq!(one_line("Foo\nBy RustPress · official\r\n\tx"), "Foo By RustPress · official x");
         let url = format!("https://replay.test/{}/index.json", crate::util::random_token(8));
         let list = |at: &str| serde_json::to_vec(&json!({"format": FORMAT, "generated": at, "packages": []})).unwrap();
         not_older(&url, &list("2026-12-02T00:00:00+00:00")).unwrap();
@@ -868,7 +1073,7 @@ mod tests {
     }
 
     /// Serve `files` (path -> bytes) over HTTP on 127.0.0.1 until the test ends.
-    fn serve(files: std::collections::HashMap<String, Vec<u8>>) -> String {
+    pub(crate) fn serve(files: std::collections::HashMap<String, Vec<u8>>) -> String {
         use std::io::{BufRead, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());

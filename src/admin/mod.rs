@@ -245,6 +245,8 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
         "theme-options.php" => theme_options_screen::screen(&s),
         "plugin-editor.php" => file_editor::screen(&s, "plugin"),
         "export.php" => packages::export(&s),
+        "directory-asset.php" => directory_screen::asset_route(&s),
+        "directory-details.php" => directory_screen::details(&s),
         "nav-menus.php" => appearance::menus_screen(&s),
         "widgets.php" => appearance::widgets_screen(&s),
         "plugins.php" => screens::plugins(&s),

@@ -158,6 +158,34 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
         "skill" | "update_content" | "publish_content" => {
             c["diff"] = json!(live_diff(app, kind, &args)?);
         }
+        // Sent publicly to someone else's repository: the exact changes, fingerprinted.
+        "directory_contribute" => {
+            let (kind, slug) = (args["kind"].as_str().unwrap_or(""), args["slug"].as_str().unwrap_or(""));
+            let (version, diff) = crate::directory_custom::contribution_diff(app, kind, slug)?;
+            let repo = crate::directory::repo_of(app, kind, slug, "").ok_or("This package's repository isn't known.")?;
+            c["args"]["digest"] = json!(crate::directory_custom::fingerprint(&diff).unwrap_or(""));
+            c["args"]["repo"] = json!(repo);
+            c["diff"] = json!(format!("Pull request to github.com/{repo} (public): {}\nChanges to version {version}:\n\n{diff}", args["title"].as_str().unwrap_or("")));
+        }
+        // What the owner lets onto the server: who signed it, what it may do.
+        "directory_install" => {
+            let p = crate::directory::find(args["kind"].as_str().unwrap_or(""), args["slug"].as_str().unwrap_or("")).ok_or("It isn't in the directory any more.")?;
+            c["diff"] = json!(format!(
+                "{} {} ({}) from the RustPress directory\nBy {} · {} · {}\nAccess: {}\nPermissions: {}\nNeeds: {}\nSigned by publisher key {} · repository github.com/{}\n\n{}",
+                p.name,
+                p.version,
+                p.slug,
+                if p.author.is_empty() { &p.repo } else { &p.author },
+                if p.trust.is_empty() { "community" } else { &p.trust },
+                if p.license.is_empty() { "licence not stated" } else { &p.license },
+                p.access_label(),
+                p.permissions.as_ref().map(|v| v.join(", ")).filter(|s| !s.is_empty()).unwrap_or_else(|| "none".into()),
+                if p.requires.is_empty() { "nothing else".to_string() } else { p.requires.join(", ") },
+                p.fingerprint(),
+                p.repo,
+                p.description
+            ));
+        }
         // Publishing is public and can't be taken back: show exactly where and which files.
         "directory_publish" => {
             let it = crate::directory_publish::item(app, args["kind"].as_str().unwrap_or(""), args["slug"].as_str().unwrap_or(""))?;
@@ -423,6 +451,11 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
             // The workspace copy now matches what's installed: later edits to either are told apart.
             if let Ok(ws) = workspace::project_dir(app, project) {
                 if ws.is_dir() {
+                    // A merged directory update: its new version is the untouched base from now on.
+                    let upstream = std::fs::read_to_string(ws.join(".rp-origin.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|o| o["upstream"].clone()).unwrap_or(Value::Null);
+                    if upstream.is_object() {
+                        crate::directory_custom::merged_installed(app, &upstream);
+                    }
                     let _ = workspace::write_origin(&ws, kind, &workspace::installed_version(kind, &target), &workspace::file_hashes(&target).unwrap_or_default(), &[]);
                 }
             }
@@ -469,6 +502,28 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
             let slug = args["slug"].as_str().unwrap_or("");
             app.plugins.activate(app, slug)?;
             Ok((format!("Activated plugin “{slug}”."), json!({})))
+        }
+        "directory_install" => {
+            let (kind, slug) = (args["kind"].as_str().unwrap_or(""), args["slug"].as_str().unwrap_or(""));
+            // Exactly what the owner saw: same version, same publisher.
+            let p = crate::directory::find(kind, slug).ok_or("It isn't in the directory any more.")?;
+            if Some(p.version.as_str()) != args["version"].as_str() || Some(p.key.as_str()) != args["key"].as_str() || Some(p.sha256.as_str()) != args["sha256"].as_str() {
+                return Err("The directory listing changed since this was proposed. Reject it and ask for a new proposal.".into());
+            }
+            let activate = args["activate"] == json!(true);
+            let undo = json!({"was_active": kind == "plugin" && app.plugins.is_active(slug), "prev_theme": app.opt("stylesheet")});
+            // This listing, as checked: not looked up again.
+            let msg = crate::directory::install_exact(app, &p, activate)?;
+            Ok((msg, undo))
+        }
+        "directory_contribute" => {
+            let (kind, slug) = (args["kind"].as_str().unwrap_or(""), args["slug"].as_str().unwrap_or(""));
+            let (digest, repo) = (args["digest"].as_str().unwrap_or(""), args["repo"].as_str().unwrap_or(""));
+            if digest.is_empty() || repo.is_empty() {
+                return Err("Reject it and ask for a new proposal.".into());
+            }
+            let url = crate::directory_custom::contribute(app, kind, slug, args["title"].as_str().unwrap_or(""), args["description"].as_str().unwrap_or(""), Some((digest, repo)))?;
+            Ok((format!("Sent as a pull request: {url}"), json!({})))
         }
         "directory_publish" => {
             let (kind, slug) = (args["kind"].as_str().unwrap_or(""), args["slug"].as_str().unwrap_or(""));
@@ -584,13 +639,19 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
     audit(app, json!({"event": "change_decided", "change": id, "status": c["status"], "user": user, "result": c["result"]}));
     // A change that went live must leave the site working; otherwise undo it at once.
     let live = matches!(c["kind"].as_str(), Some("activate_theme" | "activate_plugin" | "deactivate_plugin"))
+        || (c["kind"] == "directory_install" && (c["args"]["activate"] == json!(true) || c["undo"]["was_active"] == json!(true) || c["undo"]["prev_theme"] == c["args"]["slug"]))
         || (c["kind"] == "install" && (c["args"]["activate"] == json!(true) || c["undo"]["plugin_was_active"] == json!(true)));
     if c["status"] == "applied" && live {
         if let Err(problem) = health_check(app) {
-            let _ = rollback(app, id, user);
+            let undone = rollback(app, id, user);
             let mut c2 = get(app, id).unwrap_or(c.clone());
-            c2["result"] = json!(format!("Applied, but the site failed a health check ({problem}), so it was rolled back automatically."));
-            c2["auto_rolled_back"] = json!(true);
+            match &undone {
+                Ok(_) => {
+                    c2["result"] = json!(format!("Applied, but the site failed a health check ({problem}), so it was rolled back automatically."));
+                    c2["auto_rolled_back"] = json!(true);
+                }
+                Err(e) => c2["result"] = json!(format!("Applied, but the site failed a health check ({problem}), and it couldn't be rolled back automatically: {e} Fix it now.")),
+            }
             save(app, &c2)?;
             audit(app, json!({"event": "auto_rollback", "change": id, "reason": problem}));
             notify(app, &c2);
@@ -710,7 +771,7 @@ pub fn reject(app: &App, id: &str, user: i64, note: &str) -> Result<Value, Strin
 /// Whether an applied change of this kind can be undone (running a plugin's or an external
 /// service's tool can't: what it did happened outside RustPress's records).
 pub fn can_roll_back(c: &Value) -> bool {
-    !matches!(c["kind"].as_str().unwrap_or(""), "plugin_tool" | "mcp_tool" | "finish_migration")
+    !matches!(c["kind"].as_str().unwrap_or(""), "plugin_tool" | "mcp_tool" | "finish_migration" | "directory_publish" | "directory_contribute")
 }
 
 /// Approving or undoing a change needs the right to make that change yourself, not only access
@@ -720,6 +781,10 @@ fn may_change(app: &App, c: &Value, user: i64, what: &str) -> Result<(), String>
     let need: (&str, Option<i64>) = match c["kind"].as_str().unwrap_or("") {
         "install" if c["project_kind"] == "theme" => ("install_themes", None),
         "install" => ("install_plugins", None),
+        "directory_install" if c["args"]["kind"] == "theme" && c["args"]["activate"] == json!(true) && !app.user_can(user, "switch_themes", None) => ("switch_themes", None),
+        "directory_install" if c["args"]["kind"] == "theme" => ("install_themes", None),
+        "directory_install" if c["args"]["activate"] == json!(true) && !app.user_can(user, "activate_plugins", None) => ("activate_plugins", None),
+        "directory_install" => ("install_plugins", None),
         "activate_theme" => ("switch_themes", None),
         "activate_plugin" | "deactivate_plugin" => ("activate_plugins", None),
         "update_content" => ("edit_post", pid),
@@ -837,6 +902,26 @@ pub fn rollback(app: &App, id: &str, user: i64) -> Result<Value, String> {
         "activate_plugin" => {
             app.plugins.deactivate(app, c["args"]["slug"].as_str().unwrap_or(""));
             Ok("Deactivated the plugin again.".into())
+        }
+        // Undo what went live; the files stay installed (remove them on Plugins or Themes).
+        "directory_install" => {
+            let slug = c["args"]["slug"].as_str().unwrap_or("");
+            if c["args"]["kind"] == "theme" {
+                let prev = undo["prev_theme"].as_str().unwrap_or(crate::themes::DEFAULT_THEME);
+                if prev == slug {
+                    return Err("This updated the active theme; the previous version isn't kept. Activate another theme on Themes.".into());
+                }
+                if c["args"]["activate"] == json!(true) {
+                    crate::themes::switch(app, prev)?;
+                    return Ok("Switched back to the previous theme; the new one stays installed.".into());
+                }
+                Err("Nothing went live to undo; delete the theme on Themes if you don't want it.".into())
+            } else if undo["was_active"] != json!(true) && app.plugins.is_active(slug) {
+                app.plugins.deactivate(app, slug);
+                Ok("Deactivated the plugin; it stays installed (delete it on Plugins).".into())
+            } else {
+                Err("An update can't be undone here; the previous version isn't kept.".into())
+            }
         }
         "deactivate_plugin" => {
             let slug = c["args"]["slug"].as_str().unwrap_or("");

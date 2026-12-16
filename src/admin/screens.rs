@@ -949,12 +949,43 @@ pub fn themes(s: &Screen) -> Resp {
         } else {
             String::new()
         };
+        // The theme's own screenshot (screenshot.webp, WordPress' screenshot.png/.jpg), else a sketch in its colours.
+        let shot_html = match ["screenshot.webp", "screenshot.png", "screenshot.jpg"].into_iter().find(|f| t.dir.join(f).is_file()) {
+            Some(f) => format!(
+                "<div class=\"shot\" style=\"padding:0;background:{bg}\"><img src=\"{}\" alt=\"\" width=\"1200\" height=\"900\" loading=\"lazy\" decoding=\"async\" style=\"width:100%;height:100%;object-fit:cover;object-position:top;display:block\"></div>",
+                esc_attr(&format!("{}?v={}", app.home_url(&format!("rp-content/themes/{}/{f}", t.slug)), std::fs::metadata(t.dir.join(f)).and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)))
+            ),
+            None => format!("<div class=\"shot\" style=\"background:{bg}\" aria-hidden=\"true\"><i style=\"background:{surface};height:28px;border:1px solid rgba(127,127,127,.25)\"></i><i style=\"background:{text};width:55%;height:14px\"></i><i style=\"background:{text};width:85%;opacity:.35\"></i><i style=\"background:{text};width:75%;opacity:.35\"></i><i style=\"background:{accent};width:30%\"></i><i style=\"background:{surface};flex:1;border:1px solid rgba(127,127,127,.25)\"></i></div>"),
+        };
         cards.push_str(&format!(
-            "<div class=\"theme{}\"><div class=\"shot\" style=\"background:{bg}\" aria-hidden=\"true\"><i style=\"background:{surface};height:28px;border:1px solid rgba(127,127,127,.25)\"></i><i style=\"background:{text};width:55%;height:14px\"></i><i style=\"background:{text};width:85%;opacity:.35\"></i><i style=\"background:{text};width:75%;opacity:.35\"></i><i style=\"background:{accent};width:30%\"></i><i style=\"background:{surface};flex:1;border:1px solid rgba(127,127,127,.25)\"></i></div><div class=\"theme-name\"><span>{}{}</span>{}</div><p style=\"padding:0 15px 12px;margin:0;color:var(--rp-text-muted)\">{}{}</p></div>",
+            "<div class=\"theme{}\">{shot_html}<div class=\"theme-name\"><span>{}{}</span>{}</div><p style=\"padding:0 15px 12px;margin:0;color:var(--rp-text-muted)\">{}{}</p></div>",
             if is_active { " active" } else { "" },
             if is_active { "Active: " } else { "" },
             format!("{}{badge}", esc_html(&t.name)),
-            format!("{}<a class=\"button\" href=\"{}\" title=\"Download as .zip\">Export</a>{}", activate, esc_attr(&super::packages::export_url(s, "theme", &t.slug)), if is_active || t.slug == crate::themes::DEFAULT_THEME || app.opt("template") == t.slug || !s.can("delete_themes") && !s.can("manage_options") { String::new() } else { format!(" <a class=\"button-link-delete\" style=\"margin-left:6px\" href=\"{}\" onclick=\"return confirm('Delete this theme and its files?')\">Delete</a>", esc_attr(&s.action_url(&format!("themes.php?action=delete&stylesheet={}", t.slug), &format!("delete-theme_{}", t.slug)))) }),
+            format!(
+                "{}<a class=\"button\" href=\"{}\" title=\"Download as .zip\">Export</a>{}{}",
+                activate,
+                esc_attr(&super::packages::export_url(s, "theme", &t.slug)),
+                crate::directory::repo_of(app, "theme", &t.slug, "")
+                    .map(|repo| format!(
+                        " <a class=\"button\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"Open a pre-filled issue on github.com/{}\">Report an issue</a>",
+                        esc_attr(&crate::directory::issue_url(
+                            &repo,
+                            "",
+                            &format!("### What happens\n\n### Steps to reproduce\n1. \n\n### Expected\n\n{}", crate::directory::issue_environment(app, &t.name, &t.version))
+                        )),
+                        esc_attr(&repo)
+                    ))
+                    .unwrap_or_default(),
+                if is_active || t.slug == crate::themes::DEFAULT_THEME || app.opt("template") == t.slug || !s.can("delete_themes") && !s.can("manage_options") {
+                    String::new()
+                } else {
+                    format!(
+                        " <a class=\"button-link-delete\" style=\"margin-left:6px\" href=\"{}\" onclick=\"return confirm('Delete this theme and its files?')\">Delete</a>",
+                        esc_attr(&s.action_url(&format!("themes.php?action=delete&stylesheet={}", t.slug), &format!("delete-theme_{}", t.slug)))
+                    )
+                }
+            ),
             esc_html(&t.description),
             {
                 let mut note = if t.template.is_empty() { String::new() } else { format!(" <em>(child of {})</em>", esc_html(&t.template)) };
@@ -1172,6 +1203,16 @@ pub fn plugins(s: &Screen) -> Resp {
             }
             if s.can("manage_options") {
                 acts.push(format!("<span class=\"export\"><a href=\"{}\" title=\"Download as .zip\">Export</a></span>", esc_attr(&super::packages::export_url(s, "plugin", &p.slug))));
+            }
+            if s.can("activate_plugins") {
+                if let Some(repo) = crate::directory::repo_of(app, "plugin", &p.slug, &p.manifest.plugin_uri) {
+                    let body = format!("### What happens\n\n### Steps to reproduce\n1. \n\n### Expected\n\n{}", crate::directory::issue_environment(app, &p.manifest.name, &p.manifest.version));
+                    acts.push(format!(
+                        "<span class=\"report\"><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"Open a pre-filled issue on github.com/{}\">Report an issue<span class=\"screen-reader-text\"> (opens GitHub)</span></a></span>",
+                        esc_attr(&crate::directory::issue_url(&repo, "", &body)),
+                        esc_attr(&repo)
+                    ));
+                }
             }
             if s.can("activate_plugins") {
                 let sc = crate::plugins::scope::effective(app, &p.slug);

@@ -725,6 +725,14 @@ mod parity_tests {
             "time_request",
             "get_plugin_scopes",
             "propose_plugin_scope",
+            "search_directory",
+            "propose_directory_install",
+            "propose_directory_publish",
+            "report_package_issue",
+            "start_upstream_merge",
+            "take_listing_screenshot",
+            "upstream_diff",
+            "propose_contribution",
         ] {
             assert!(names.contains(&must), "{must} missing");
         }

@@ -239,6 +239,11 @@ pub fn record(app: &App, slug: &str, key: Option<&str>, was_installed: bool) {
 
 /// Forget a plugin's key (it was removed).
 pub fn unpin(app: &App, slug: &str) {
+    // The untouched directory copy goes with the key: the folder is no longer that package.
+    match slug.strip_prefix("theme:") {
+        Some(t) => crate::directory_custom::forget(app, "theme", t),
+        None => crate::directory_custom::forget(app, "plugin", slug),
+    }
     let mut all = app.opt_json(PINS_OPTION);
     if let Some(m) = all.as_object_mut() {
         if m.remove(slug).is_some() {

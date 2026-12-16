@@ -113,9 +113,15 @@ pub fn import_key(app: &App, pem: &str) -> Result<String, String> {
 
 // ------------------------------------------------------------------ GitHub API
 
-struct Gh {
+pub struct Gh {
     token: String,
     agent: ureq::Agent,
+    pub api: String,
+}
+
+/// The connected account's GitHub client.
+pub fn github(app: &App) -> Result<Gh, String> {
+    Ok(Gh::new(token(app).ok_or("Connect GitHub first (Add New › Publish).")?))
 }
 
 impl Gh {
@@ -126,11 +132,11 @@ impl Gh {
         } else {
             crate::util::public_http_with(60, 0)
         };
-        Gh { token, agent }
+        Gh { token, agent, api: api() }
     }
 
     /// (status, JSON body); network errors only are Err. The token is never in the message.
-    fn call(&self, method: &str, url: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+    pub fn call(&self, method: &str, url: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
         let auth = format!("Bearer {}", self.token);
         let send = |r: ureq::RequestBuilder<ureq::typestate::WithBody>| match body {
             Some(b) => r.send_json(b),
@@ -145,6 +151,10 @@ impl Gh {
                     "POST" => self.agent.post(url),
                     "PUT" => self.agent.put(url),
                     "PATCH" => self.agent.patch(url),
+                    "DELETE" => {
+                        // ureq sends DELETE without a body; the contents API needs one.
+                        return self.delete_with_body(url, body.cloned().unwrap_or(Value::Null));
+                    }
                     _ => return Err(format!("unsupported method {m}")),
                 };
                 send(r.header("Authorization", &auth).header("Accept", "application/vnd.github+json").header("User-Agent", "rustpress").config().http_status_as_error(false).build())
@@ -154,6 +164,23 @@ impl Gh {
         let status = resp.status().as_u16();
         let v: Value = resp.body_mut().read_json().unwrap_or(Value::Null);
         Ok((status, v))
+    }
+
+    fn delete_with_body(&self, url: &str, body: Value) -> Result<(u16, Value), String> {
+        let mut resp = self
+            .agent
+            .delete(url)
+            .force_send_body()
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "rustpress")
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .send_json(&body)
+            .map_err(|e| format!("Could not reach GitHub: {}", e.to_string().replace(&self.token, "***")))?;
+        let status = resp.status().as_u16();
+        Ok((status, resp.body_mut().read_json().unwrap_or(Value::Null)))
     }
 
     fn upload(&self, url: &str, data: &[u8]) -> Result<(u16, Value), String> {
@@ -175,7 +202,7 @@ impl Gh {
     }
 }
 
-fn gh_error(what: &str, status: u16, v: &Value) -> String {
+pub fn gh_error(what: &str, status: u16, v: &Value) -> String {
     let msg = v["message"].as_str().unwrap_or("");
     let hint = match status {
         401 => " The token was refused: connect GitHub again with a new token.",
@@ -227,6 +254,9 @@ pub struct Item {
 }
 
 pub fn item(app: &App, kind: &str, slug: &str) -> Result<Item, String> {
+    if crate::plugins::is_bundled_plugin(slug) || slug == crate::themes::DEFAULT_THEME || slug.starts_with("twentyrust") {
+        return Err(format!("“{slug}” ships with RustPress; copy it to a folder with a new name to publish your own version."));
+    }
     if kind == "theme" {
         let t = crate::themes::list(app).into_iter().find(|t| t.slug == slug).ok_or_else(|| format!("No theme “{slug}” is installed."))?;
         Ok(Item { kind: "theme".into(), slug: t.slug, name: t.name, version: t.version, description: t.description, dir: t.dir })
@@ -258,7 +288,7 @@ pub fn problems(app: &App, it: &Item) -> Vec<String> {
         out.push(format!("Give it a version number ({}).", if it.kind == "theme" { "Version: 1.0.0 in style.css" } else { "\"version\": \"1.0.0\" in plugin.json, or Version: in the PHP header" }));
     }
     let last = record(app, &it.kind, &it.slug)["version"].as_str().unwrap_or("").to_string();
-    if !last.is_empty() && !crate::update::is_newer(&it.version, &last) && last != it.version {
+    if !last.is_empty() && !crate::update::is_newer(&it.version, &last) && last.trim_start_matches('v') != it.version.trim_start_matches('v') {
         out.push(format!("Version {} is older than the published {last}; raise the version.", it.version));
     }
     if it.slug.len() > 64 || !it.slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
@@ -275,45 +305,72 @@ pub fn problems(app: &App, it: &Item) -> Vec<String> {
     out
 }
 
-/// What goes public: the files core already treats as shareable code and assets (the rule that
-/// keeps settings, records, logs and credentials from agents and installs: `agent_visible`), less
-/// local private names and build output. Returns (published, left out), both sorted.
+/// What goes public: everything a plugin or theme needs to run (code, templates, assets, data
+/// it ships, `vendor/`, licence and translations), except what holds secrets or this site's own
+/// data: hidden files and folders, keys, `.env`, credentials, databases, dumps and logs, and the
+/// build folders `node_modules/` and `target/`. Returns (published, left out), both sorted.
 pub fn files_to_publish(dir: &Path) -> Result<(Vec<String>, Vec<String>), String> {
-    let shown = crate::ai::workspace::walk_visible(dir, 5000).map_err(|e| format!("The folder has {e}; too many to publish."))?;
+    const CODE: &[&str] = &["php", "js", "mjs", "cjs", "ts", "tsx", "jsx", "css", "scss", "html", "htm", "twig", "py", "rs", "rb", "go", "vue", "svelte"];
     let (mut keep, mut left) = (Vec::new(), Vec::new());
-    for rel in shown {
-        if rel.starts_with("target/") || crate::wpmigrate::private_name(&rel) {
-            left.push(rel);
-        } else {
-            keep.push(rel);
-        }
-    }
-    // Everything else in the folder (outside version control and dependencies) is reported too,
-    // so nothing is dropped without the owner seeing it.
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((d, depth)) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             let Ok(ft) = e.file_type() else { continue };
-            if ft.is_symlink() || matches!(name.as_str(), ".git" | "node_modules" | "target" | ".rp-ai") {
+            let Ok(rel) = e.path().strip_prefix(dir).map(|r| r.to_string_lossy().replace('\\', "/")) else { continue };
+            if ft.is_symlink() || matches!(name.as_str(), ".git" | ".rp-ai") || rel == crate::plugins::signing::SIG_FILE {
                 continue;
             }
             if ft.is_dir() {
-                stack.push(e.path());
-            } else if let Ok(rel) = e.path().strip_prefix(dir) {
-                let rel = rel.to_string_lossy().replace('\\', "/");
-                if !keep.contains(&rel) && !left.contains(&rel) && rel != crate::plugins::signing::SIG_FILE && left.len() < 1000 {
-                    left.push(rel);
+                if name.starts_with('.') || name == "node_modules" || name == "target" || depth >= 20 {
+                    left.push(format!("{rel}/"));
+                } else {
+                    stack.push((e.path(), depth + 1));
                 }
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            let ext = lower.rsplit('.').next().unwrap_or("");
+            // A backslash is part of the name on Unix; as a path it would name another file.
+            let odd = cfg!(not(windows)) && name.contains('\\');
+            let private = name.starts_with('.')
+                || secret_file(&name)
+                || ["sqlite", "sqlite3", "db", "log", "sql", "bak", "dump"].contains(&ext)
+                || lower.starts_with("wp-config")
+                // Code named "config" or "token" is still code; other files with such names are data.
+                || (!CODE.contains(&ext) && crate::wpmigrate::private_name(&rel));
+            if odd || private {
+                left.push(rel);
+            } else {
+                keep.push(rel);
+            }
+            if keep.len() + left.len() > 5000 {
+                return Err("The folder has more than 5,000 files; too many to publish.".into());
             }
         }
     }
+    keep.sort();
     left.sort();
     if keep.is_empty() {
         return Err("Nothing in the folder can be published.".into());
     }
     Ok((keep, left))
+}
+
+/// Files that hold secrets never go public: keys, environment files, local config.
+fn secret_file(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l.starts_with(".env")
+        || l == "rp-config.toml"
+        || l == ".rp-setup-key"
+        || l.starts_with("rp-signing-key")
+        || [".pem", ".pk8", ".key", ".p12", ".pfx", ".keystore"].iter().any(|x| l.ends_with(x))
+        || l.starts_with("id_rsa")
+        || l.starts_with("id_ed25519")
 }
 
 /// A fingerprint of exactly what would be published (paths and contents).
@@ -391,15 +448,25 @@ pub(crate) fn publish_with(app: &App, kind: &str, slug: &str, push_source: bool,
     let (login, token) = (user(app).ok_or("Connect GitHub first.")?, token(app).ok_or("Connect GitHub first.")?);
     let key = public_key(app).ok_or("There is no publisher key.")?;
     let (files, _) = files_to_publish(&it.dir)?;
-    if let Some(want) = expected {
-        if digest(&it.dir, &files)? != want {
+    // One copy, made now: the zip and the pushed source are exactly these files, and the
+    // fingerprint is of the copy (a write to the live folder meanwhile can't slip in).
+    let src = std::env::temp_dir().join(format!("rp-publish-src-{}", crate::util::random_token(12)));
+    let r = copy_list(&it.dir, &files, &src).and_then(|_| digest(&src, &files)).and_then(|d| {
+        if expected.is_some_and(|want| want != d) {
             return Err("The files changed since this was proposed. Reject it and ask for a new proposal.".into());
         }
-    }
-    // One copy, made now: the zip and the pushed source are exactly these files.
-    let src = std::env::temp_dir().join(format!("rp-publish-src-{}", crate::util::random_token(12)));
-    copy_list(&it.dir, &files, &src)?;
-    let r = publish_copy(app, &it, &files, &src, push_source, &login, &token, &key);
+        let last = record(app, kind, slug);
+        if last["version"].as_str() == Some(it.version.as_str()) && last["digest"].as_str().is_some_and(|old| old != d) {
+            return Err(format!("{} is already published with other files; raise the version.", it.version));
+        }
+        publish_copy(app, &it, &files, &src, push_source, &login, &token, &key).map(|o| (o, d))
+    });
+    let r = r.map(|(o, d)| {
+        let mut st = state(app);
+        st["packages"][key_name(kind, slug)]["digest"] = json!(d);
+        save(app, &st);
+        o
+    });
     let _ = std::fs::remove_dir_all(&src);
     r
 }
@@ -416,8 +483,16 @@ fn publish_copy(app: &App, it: &Item, files: &[String], src: &Path, push_source:
 
     // 1. The repository (public: the code ships in the zip anyway).
     let (status, v) = gh.call("GET", &format!("{api}/repos/{repo}"), None)?;
+    // A repository that already existed before this site published to it is the publisher's own
+    // (maybe with history and workflows): releases go there, the tree is never replaced.
+    let mut push_source = push_source;
     let branch = match status {
-        200 => v["default_branch"].as_str().unwrap_or("main").to_string(),
+        200 => {
+            if record(app, kind, slug)["repo"].as_str() != Some(repo.as_str()) {
+                push_source = false;
+            }
+            v["default_branch"].as_str().unwrap_or("main").to_string()
+        }
         404 => {
             let desc: String = it.description.chars().take(300).collect();
             let (s, v) = gh.call("POST", &format!("{api}/user/repos"), Some(&json!({"name": it.slug, "description": desc, "auto_init": true, "has_wiki": false})))?;
@@ -604,6 +679,10 @@ mod tests {
         std::fs::write(d.join(".git/config"), "secret").unwrap();
         std::fs::write(d.join(".env"), "TOKEN=x").unwrap();
         std::fs::write(d.join("publisher.pk8"), "x").unwrap();
+        std::fs::create_dir_all(d.join("includes")).unwrap();
+        std::fs::write(d.join("includes/config.php"), "<?php // code named config is still code").unwrap();
+        std::fs::write(d.join("includes/countries.json"), "[]").unwrap();
+        std::fs::write(d.join("debug.log"), "x").unwrap();
         std::fs::write(d.join("plugin.json"), format!(r#"{{"name":"Pub Test","version":"{version}","runtime":"js","entry":"plugin.js","permissions":[],"description":"Does a thing."}}"#)).unwrap();
         std::fs::write(d.join("plugin.js"), "const wp = require('rustpress')();\nwp.run();").unwrap();
         app.plugins.rediscover();
@@ -620,6 +699,8 @@ mod tests {
         let it = item(&app, "plugin", "zz-pubzip").unwrap();
         let (files, left) = files_to_publish(&it.dir).unwrap();
         assert!(left.iter().any(|f| f == ".env") && left.iter().any(|f| f == "publisher.pk8"), "{left:?}");
+        assert!(files.iter().any(|f| f == "includes/config.php") && files.iter().any(|f| f == "includes/countries.json"), "needed files go out: {files:?}");
+        assert!(left.iter().any(|f| f == "debug.log") && !files.iter().any(|f| f.starts_with(".git")), "{left:?}");
         let zip = build_zip(&app, &it, &files).unwrap();
         let mut p = crate::directory::Package {
             kind: "plugin".into(),
@@ -675,6 +756,9 @@ mod tests {
         assert!(log.iter().any(|c| c == "POST /upload/1?name=zz-pubflow.zip"), "{log:?}");
         // An approval names a fingerprint of the files; anything changed since is refused.
         assert!(publish_with(&app, "plugin", "zz-pubflow", false, Some("stale")).unwrap_err().contains("changed since"));
+        // The same version with other files is refused (sites would keep the old zip).
+        std::fs::write(app.cfg.plugins_dir().join("zz-pubflow/plugin.js"), "const wp = require('rustpress')();\nwp.run(); // changed").unwrap();
+        assert!(publish_with(&app, "plugin", "zz-pubflow", false, None).unwrap_err().contains("already published with other files"));
         // A lower version is refused before anything is sent.
         plugin(&app, "zz-pubflow", "0.9.0");
         assert!(publish_with(&app, "plugin", "zz-pubflow", false, None).unwrap_err().contains("older than the published 1.0.0"));

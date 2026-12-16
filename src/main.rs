@@ -11,7 +11,7 @@
 //!               keygen OUT_FILE              make a publisher signing key (Ed25519, PKCS#8, owner-only file)
 //!               sign KEY_FILE DIR|ZIP        sign a plugin or theme folder or zip (adds rp-signature.json)
 //!   rp theme    list | activate SLUG | build SLUG (Tailwind) | export SLUG [FILE] | install FILE|SLUG [--replace] [--activate] [--convert]
-//!   rp directory build ENTRIES OUT [--previous OLD] | sign KEY index.json | check ENTRY…   (directory repository CI)
+//!   rp directory build ENTRIES OUT [--previous OLD] [--assets DIR] | sign KEY index.json | check ENTRY…   (directory repository CI)
 //!   rp backup   [FILE]                       every theme and plugin in one zip
 //!   rp import   FILE.xml [--author LOGIN] [--no-attachments]   WordPress export file (WXR)
 //!   rp export-content [FILE.xml] [--content post|page|all]      WordPress export file
@@ -91,6 +91,7 @@ mod db;
 mod dbtools;
 mod defaults;
 mod directory;
+mod directory_custom;
 mod directory_publish;
 mod export;
 mod feed;
@@ -265,7 +266,8 @@ fn main() {
         match (pos.get(1).map(|s| s.as_str()), pos.get(2), pos.get(3)) {
             (Some("build"), Some(entries), Some(out)) => {
                 let previous = args.iter().position(|a| a == "--previous").and_then(|i| args.get(i + 1)).and_then(|f| std::fs::read(f).ok());
-                match directory::build(std::path::Path::new(entries), previous.as_deref()) {
+                let assets = args.iter().position(|a| a == "--assets").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
+                match directory::build_with_assets(std::path::Path::new(entries), previous.as_deref(), assets.as_deref()) {
                     Ok((list, problems)) => {
                         for p in &problems {
                             eprintln!("warning: {p}");
@@ -299,7 +301,7 @@ fn main() {
                 }
                 std::process::exit(if bad > 0 { 1 } else { 0 });
             }
-            _ => fail("usage: rp directory build ENTRIES_DIR OUT.json [--previous OLD.json] | sign KEY_FILE index.json | check ENTRY.json…"),
+            _ => fail("usage: rp directory build ENTRIES_DIR OUT.json [--previous OLD.json] [--assets DIR] | sign KEY_FILE index.json | check ENTRY.json…"),
         }
         return;
     }

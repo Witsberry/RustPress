@@ -16,10 +16,31 @@ pub fn handle_post(s: &Screen, kind: &str) -> Option<String> {
         return Some(notice("error", "The page expired. Please try again."));
     }
     let slug = s.req.post.str("slug");
-    Some(match crate::directory::install(s.app, kind, &slug, s.req.post.has("activate")) {
+    // Turning it on needs the right to turn things on.
+    let activate = s.req.post.has("activate") && s.can(if kind == "theme" { "switch_themes" } else { "activate_plugins" });
+    if s.req.post.has("merge") {
+        return Some(match crate::directory_custom::start_merge(s.app, kind, &slug) {
+            Ok(m) => format!(
+                "{}<p><a class=\"button button-primary\" href=\"{}\">Ask an AI agent to finish the merge</a></p>",
+                notice("success", &esc_html(&m)),
+                esc_attr(&s.url(&format!(
+                    "ai?prompt={}",
+                    crate::util::url_encode(&format!(
+                        "Finish merging the {kind} update in workspace project “{slug}”: keep this site's customizations, apply the publisher's changes, check it, then propose_install."
+                    ))
+                )))
+            ),
+            Err(e) => notice("error", &esc_html(&e)),
+        });
+    }
+    let result = match crate::directory::find(kind, &slug) {
+        Some(p) => crate::directory::install_with(s.app, &p, activate, s.req.post.has("overwrite")),
+        None => Err(format!("“{slug}” isn't in the directory.")),
+    };
+    Some(match result {
         Ok(m) => {
             let mut out = notice("success", &esc_html(&m));
-            if kind == "plugin" && !s.req.post.has("activate") && crate::directory::find(kind, &slug).is_some_and(|p| matches!(crate::directory::state(s.app, &p), State::Installed(_))) {
+            if kind == "plugin" && !activate && s.can("activate_plugins") && crate::directory::find(kind, &slug).is_some_and(|p| matches!(crate::directory::state(s.app, &p), State::Installed(_))) {
                 out.push_str(&format!(
                     "<p><a class=\"button button-primary\" href=\"{}\">Activate</a></p>",
                     esc_attr(&s.action_url(&format!("plugins.php?action=activate&plugin={slug}"), &format!("activate-plugin_{slug}")))
@@ -29,6 +50,18 @@ pub fn handle_post(s: &Screen, kind: &str) -> Option<String> {
         }
         Err(e) => notice("error", &format!("<strong>Not installed:</strong> {}", esc_html(&e))),
     })
+}
+
+fn extra_form(s: &Screen, p: &Package, page: &str, what: &str, label: &str, primary: bool) -> String {
+    format!(
+        "<form method=\"post\" action=\"{}\">{}<input type=\"hidden\" name=\"directory\" value=\"1\"><input type=\"hidden\" name=\"slug\" value=\"{}\"><input type=\"hidden\" name=\"{what}\" value=\"1\"><button class=\"button{}\"{}>{}</button></form>",
+        esc_attr(&s.url(page)),
+        s.nonce_field(NONCE),
+        esc_attr(&p.slug),
+        if primary { " button-primary" } else { "" },
+        if what == "overwrite" { " onclick=\"return confirm('Replace the files you changed with the new version?')\"" } else { "" },
+        esc_html(label)
+    )
 }
 
 fn pill(class: &str, text: &str) -> String {
@@ -59,17 +92,30 @@ fn card(s: &Screen, p: &Package, page: &str) -> String {
     } else {
         match &state {
             State::NotInstalled => format!("{}{}", form("Install & activate", true, true), form("Install", false, false)),
-            State::Update(v) => format!("<span class=\"description\">{} installed</span>{}", esc_html(v), form(&format!("Update to {}", p.version), true, false)),
+            State::Update(v) => {
+                let changed = crate::directory_custom::changed_count(s.app, &p.kind, &p.slug);
+                if changed == 0 {
+                    format!("<span class=\"description\">{} installed</span>{}", esc_html(v), form(&format!("Update to {}", p.version), true, false))
+                } else {
+                    format!(
+                        "<span class=\"description\">{} installed · you changed {changed} file(s)</span>{}{}",
+                        esc_html(v),
+                        extra_form(s, p, page, "merge", "Merge update (keeps your changes)", true),
+                        extra_form(s, p, page, "overwrite", "Update and overwrite", false)
+                    )
+                }
+            }
             State::Installed(_) => pill("rp-pill-success", "Installed"),
             State::Other => "<span class=\"description\">Another one with this name is installed</span>".to_string(),
         }
     };
     let requires = if p.requires.is_empty() { String::new() } else { format!("<p class=\"description\">Needs: {}</p>", esc_html(&p.requires.join(", "))) };
     format!(
-        "<div class=\"rp-dir-card\"><div class=\"rp-dir-head\"><div class=\"rp-dir-icon\" aria-hidden=\"true\">{initial}</div><div><h3>{name}</h3><p class=\"description\">{version} · by {author}</p></div></div>\
+        "<div class=\"rp-dir-card\">{shot}<div class=\"rp-dir-head\"><div class=\"rp-dir-icon\" aria-hidden=\"true\">{initial}</div><div><h3>{name}</h3><p class=\"description\">{version} · by {author}</p></div></div>\
          <p>{desc}</p>{requires}<p class=\"rp-dir-pills\">{trust} {access}</p>\
-         <p class=\"description\">Signed by publisher key {fp}{license}. <a href=\"{home}\" target=\"_blank\" rel=\"noopener noreferrer\">Details<span class=\"screen-reader-text\"> about {name}</span></a></p>\
+         <p class=\"description\">Signed by publisher key {fp}{license}. <a href=\"{details}\">Details<span class=\"screen-reader-text\"> about {name}</span></a></p>\
          <div class=\"rp-dir-actions\">{action}</div></div>",
+        shot = if p.screenshot.is_empty() { String::new() } else { format!("<img class=\"rp-dir-thumb\" src=\"{}\" alt=\"\" width=\"400\" height=\"300\" loading=\"lazy\" decoding=\"async\">", esc_attr(&asset_url(s, p, "screenshot"))) },
         initial = esc_html(&p.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
         name = esc_html(&p.name),
         version = esc_html(&p.version),
@@ -77,7 +123,7 @@ fn card(s: &Screen, p: &Package, page: &str) -> String {
         desc = esc_html(&p.description),
         fp = esc_html(&p.fingerprint()),
         license = if p.license.is_empty() { String::new() } else { format!(" · {}", esc_html(&p.license)) },
-        home = esc_attr(&crate::util::esc_url(&p.homepage)),
+        details = esc_attr(&s.url(&format!("directory-details.php?kind={}&slug={}", p.kind, crate::util::url_encode(&p.slug)))),
     )
 }
 
@@ -158,4 +204,182 @@ pub fn updates_section(s: &Screen) -> String {
     format!(
         "<h2>Plugins and themes</h2><p>New versions from the directory, each checked against its publisher's key before it replaces the installed one. Settings and data are kept.</p><table class=\"wp-list-table widefat striped\"><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Version</th><th scope=\"col\"><span class=\"screen-reader-text\">Action</span></th></tr></thead><tbody>{rows}</tbody></table>"
     )
+}
+
+fn may_browse(s: &Screen, kind: &str) -> bool {
+    if kind == "theme" {
+        s.can("switch_themes") && s.can("manage_options")
+    } else {
+        s.can("install_plugins")
+    }
+}
+
+/// directory-asset.php?kind=…&slug=…&what=screenshot|readme: a listing's picture or page,
+/// checked against the signed list (directory::asset) and served from this site.
+pub fn asset_route(s: &Screen) -> crate::http::Resp {
+    let kind = if s.req.get.str("kind") == "theme" { "theme" } else { "plugin" };
+    if !may_browse(s, kind) {
+        return super::die_forbidden(s.app);
+    }
+    let what = if s.req.get.str("what") == "readme" { "readme" } else { "screenshot" };
+    let Some(p) = crate::directory::find(kind, &s.req.get.str("slug")) else {
+        return crate::http::Resp::new(404, "text/plain; charset=utf-8", b"Not found".to_vec());
+    };
+    match crate::directory::asset(&p, what) {
+        Ok(data) => crate::http::Resp::new(200, if what == "readme" { "text/plain; charset=utf-8" } else { "image/webp" }, data)
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Content-Security-Policy", "default-src 'none'; sandbox")
+            .header("Cache-Control", "private, max-age=86400"),
+        Err(_) => crate::http::Resp::new(404, "text/plain; charset=utf-8", b"Not found".to_vec()),
+    }
+}
+
+/// directory-details.php?kind=…&slug=…: a listing's screenshot, facts and README.
+pub fn details(s: &Screen) -> crate::http::Resp {
+    let kind = if s.req.get.str("kind") == "theme" { "theme" } else { "plugin" };
+    if !may_browse(s, kind) {
+        return super::die_forbidden(s.app);
+    }
+    let page = if kind == "theme" { "theme-install.php" } else { "plugin-install.php" };
+    let Some(p) = crate::directory::find(kind, &s.req.get.str("slug")) else {
+        return super::page(s, "Not found", page, &format!("<div class=\"wrap\"><h1>Not found</h1><p>That isn't in the directory. <a href=\"{}\">Back</a></p></div>", esc_attr(&s.url(page))));
+    };
+    let shot = if p.screenshot.is_empty() {
+        String::new()
+    } else {
+        format!("<img class=\"rp-dir-shot\" src=\"{}\" alt=\"Screenshot of {}\" width=\"1200\" height=\"900\" loading=\"lazy\">", esc_attr(&asset_url(s, &p, "screenshot")), esc_attr(&p.name))
+    };
+    let readme = crate::directory::asset(&p, "readme").ok().map(|d| markdown(&String::from_utf8_lossy(&d))).unwrap_or_else(|| format!("<p>{}</p>", esc_html(&p.description)));
+    let perms = p.permissions.as_ref().map(|v| if v.is_empty() { "none".to_string() } else { v.join(", ") }).unwrap_or_else(|| "everything (no list)".into());
+    let body = format!(
+        "<div class=\"wrap\"><h1>{name} <span class=\"description\">{version}</span></h1><p><a href=\"{back}\">← Back to the directory</a></p>\
+         <div class=\"rp-dir-details\"><div>{shot}<div class=\"rp-dir-readme\">{readme}</div></div>\
+         <aside class=\"rp-dir-facts\">{card}<dl><dt>Access</dt><dd>{access}</dd><dt>Permissions</dt><dd>{perms}</dd><dt>Needs</dt><dd>{needs}</dd><dt>Licence</dt><dd>{license}</dd><dt>Released</dt><dd>{released}</dd><dt>Publisher key</dt><dd><code>{fp}</code></dd></dl>\
+         <p><a href=\"{home}\" target=\"_blank\" rel=\"noopener noreferrer\">Homepage</a> · <a href=\"https://github.com/{repo}\" target=\"_blank\" rel=\"noopener noreferrer\">Source</a> · <a href=\"https://github.com/{repo}/issues\" target=\"_blank\" rel=\"noopener noreferrer\">Issues</a></p></aside></div></div>",
+        name = esc_html(&p.name),
+        version = esc_html(&p.version),
+        back = esc_attr(&s.url(page)),
+        card = card(s, &p, page),
+        access = esc_html(&p.access_label()),
+        perms = esc_html(&perms),
+        needs = esc_html(&if p.requires.is_empty() { "nothing else".to_string() } else { p.requires.join(", ") }),
+        license = esc_html(if p.license.is_empty() { "not stated" } else { &p.license }),
+        released = esc_html(p.released.get(..10).unwrap_or(&p.released)),
+        fp = esc_html(&p.fingerprint()),
+        home = esc_attr(&crate::util::esc_url(&p.homepage)),
+        repo = esc_attr(&p.repo),
+    );
+    super::page(s, &p.name, page, &body)
+}
+
+fn asset_url(s: &Screen, p: &Package, what: &str) -> String {
+    s.url(&format!("directory-asset.php?kind={}&slug={}&what={what}&v={}", p.kind, crate::util::url_encode(&p.slug), &p.screenshot_sha256.get(..12).unwrap_or("")))
+}
+
+/// A safe subset of Markdown for README pages: headings, paragraphs, lists, code blocks, inline
+/// code, bold, italics and https links. Everything is escaped first; no raw HTML.
+pub fn markdown(text: &str) -> String {
+    fn inline(t: &str) -> String {
+        static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\[([^\]]{1,200})\]\((https://[^\s)"<>]{1,500})\)"#).unwrap());
+        static BOLD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\*\*([^*]{1,500})\*\*").unwrap());
+        static EM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(^|[\s(])\*([^*\s][^*]{0,500})\*").unwrap());
+        let styled = |raw: &str| {
+            let e = esc_html(raw);
+            let e = BOLD.replace_all(&e, "<strong>$1</strong>");
+            EM.replace_all(&e, "$1<em>$2</em>").into_owned()
+        };
+        let mut out = String::new();
+        // Code spans first (escaped as they are), then links, then bold and italics.
+        // An unpaired backtick stays a backtick.
+        let parts: Vec<&str> = if t.matches('`').count() % 2 == 0 { t.split('`').collect() } else { vec![t] };
+        for (i, part) in parts.iter().copied().enumerate() {
+            if i % 2 == 1 {
+                out.push_str(&format!("<code>{}</code>", esc_html(part)));
+                continue;
+            }
+            let mut last = 0;
+            for c in LINK.captures_iter(part) {
+                let m = c.get(0).unwrap();
+                // An image `![alt](url)` shows as a link to it (no outside images in the admin).
+                let image = part[..m.start()].ends_with('!');
+                out.push_str(&styled(&part[last..if image { m.start() - 1 } else { m.start() }]));
+                if image {
+                    out.push_str(&format!("<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">Image: {}</a>", esc_attr(&c[2]), esc_html(&c[1])));
+                    last = m.end();
+                    continue;
+                }
+                out.push_str(&format!("<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">{}</a>", esc_attr(&c[2]), esc_html(&c[1])));
+                last = m.end();
+            }
+            out.push_str(&styled(&part[last..]));
+        }
+        out
+    }
+    let (mut out, mut para, mut list, mut code) = (String::new(), Vec::<String>::new(), Vec::<String>::new(), None::<Vec<String>>);
+    let mut ordered = false;
+    static OL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\d{1,3}[.)] ").unwrap());
+    let flush = |out: &mut String, para: &mut Vec<String>, list: &mut Vec<String>, ordered: bool| {
+        if !para.is_empty() {
+            out.push_str(&format!("<p>{}</p>", inline(&para.join(" "))));
+            para.clear();
+        }
+        if !list.is_empty() {
+            let tag = if ordered { "ol" } else { "ul" };
+            out.push_str(&format!("<{tag}>{}</{tag}>", list.iter().map(|l| format!("<li>{}</li>", inline(l))).collect::<String>()));
+            list.clear();
+        }
+    };
+    for line in text.lines().take(2000) {
+        if let Some(c) = code.as_mut() {
+            if line.trim_start().starts_with("```") {
+                out.push_str(&format!("<pre><code>{}</code></pre>", esc_html(&c.join("\n"))));
+                code = None;
+            } else {
+                c.push(line.to_string());
+            }
+            continue;
+        }
+        let t = line.trim();
+        if t.starts_with("```") {
+            flush(&mut out, &mut para, &mut list, ordered);
+            code = Some(Vec::new());
+        } else if t.is_empty() {
+            flush(&mut out, &mut para, &mut list, ordered);
+        } else if let Some(h) = (1..=6).rev().find(|n| t.starts_with(&format!("{} ", "#".repeat(*n)))) {
+            flush(&mut out, &mut para, &mut list, ordered);
+            let level = (h + 1).min(6); // the page's own h1 is the name
+            out.push_str(&format!("<h{level}>{}</h{level}>", inline(t[h..].trim())));
+        } else if let Some((item, is_ol)) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).map(|i| (i, false)).or_else(|| OL.find(t).map(|m| (&t[m.end()..], true))) {
+            if !para.is_empty() || (!list.is_empty() && is_ol != ordered) {
+                flush(&mut out, &mut para, &mut list, ordered);
+            }
+            ordered = is_ol;
+            list.push(item.to_string());
+        } else {
+            if !list.is_empty() {
+                flush(&mut out, &mut para, &mut list, ordered);
+            }
+            para.push(t.to_string());
+        }
+    }
+    if let Some(c) = code {
+        out.push_str(&format!("<pre><code>{}</code></pre>", esc_html(&c.join("\n"))));
+    }
+    flush(&mut out, &mut para, &mut list, ordered);
+    out
+}
+
+#[cfg(test)]
+mod markdown_tests {
+    /// README text can't inject HTML, scripts or non-https links.
+    #[test]
+    fn readme_markdown_is_safe() {
+        let h = super::markdown("# Title\n\nHello **bold** and `<b>` [x](https://ex.com/a?b=1) [y](javascript:alert(1)) <script>alert(1)</script>\n\n- one\n- two\n\n```\n<img onerror=x>\n```");
+        assert!(h.contains("<h2>Title</h2>") && h.contains("<strong>bold</strong>") && h.contains("<code>&lt;b&gt;</code>"), "{h}");
+        assert!(h.contains("<a href=\"https:") && h.contains("ex.com"), "{h}");
+        assert!(!h.contains("<script") && !h.contains("href=\"javascript") && !h.contains("<img"), "{h}");
+        assert!(h.contains("<ul><li>one</li><li>two</li></ul>") && h.contains("&lt;img onerror=x&gt;"), "{h}");
+        let h = super::markdown("1. a\n2. b\n\nan `odd backtick and ![logo](https://ex.com/l.png)");
+        assert!(h.contains("<ol><li>a</li><li>b</li></ol>") && h.contains("`odd") && h.contains("Image: logo") && !h.contains("<img"), "{h}");
+    }
 }

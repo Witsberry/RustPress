@@ -626,3 +626,9 @@ body.rp-be-full{overflow:hidden}
 .rp-dir-icon{flex:none;width:44px;height:44px;border-radius:var(--rp-radius);display:grid;place-items:center;background:var(--rp-accent-tint);color:var(--rp-accent);font-weight:var(--rp-weight-medium);font-size:20px}
 .rp-dir-pills{display:flex;flex-wrap:wrap;gap:var(--rp-space-2)}.rp-dir-pills .rp-pill{white-space:normal}
 .rp-dir-actions{margin-top:auto;display:flex;flex-wrap:wrap;gap:var(--rp-space-2);align-items:center;padding-top:var(--rp-space-2)}
+.rp-dir-thumb{display:block;width:calc(100% + 32px);margin:-16px -16px 12px;height:auto;aspect-ratio:4/3;object-fit:cover;object-position:top;border-radius:var(--rp-radius) var(--rp-radius) 0 0;background:var(--rp-surface-2)}
+.rp-dir-details{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:24px;align-items:start}
+@media (max-width:900px){.rp-dir-details{grid-template-columns:1fr}}
+.rp-dir-shot{width:100%;height:auto;border-radius:var(--rp-radius);border:1px solid var(--rp-border)}
+.rp-dir-readme{max-width:72ch;line-height:1.6}.rp-dir-readme pre{overflow:auto;padding:12px;background:var(--rp-surface-2);border-radius:6px}
+.rp-dir-facts dl{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;margin:12px 0}.rp-dir-facts dt{color:var(--rp-text-muted)}.rp-dir-facts dd{margin:0;overflow-wrap:anywhere}

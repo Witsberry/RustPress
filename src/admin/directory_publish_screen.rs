@@ -52,6 +52,17 @@ pub fn screen(s: &Screen, kind: &str, page_name: &str) -> Resp {
                 }
                 Err(e) => msg = notice("error", &esc_html(&e)),
             },
+            "contribute" => {
+                let slug = s.req.post.str("slug");
+                let (fp, repo) = (s.req.post.str("fingerprint"), s.req.post.str("repo"));
+                match crate::directory_custom::contribute(app, kind, &slug, &s.req.post.str("title"), &s.req.post.str("description"), Some((&fp, &repo))) {
+                    Ok(url) => {
+                        audit("directory_contribute", serde_json::json!({"kind": kind, "slug": slug, "pr": url}));
+                        msg = notice("success", &format!("Sent to the publisher: {}", linkify(&url)));
+                    }
+                    Err(e) => msg = notice("error", &format!("<strong>Not sent:</strong> {}", esc_html(&e))),
+                }
+            }
             "publish" => {
                 let slug = s.req.post.str("slug");
                 match dp::publish(app, kind, &slug, None) {
@@ -76,7 +87,12 @@ pub fn screen(s: &Screen, kind: &str, page_name: &str) -> Resp {
             form("<input type=\"hidden\" name=\"do\" value=\"disconnect\"><button class=\"button\">Disconnect</button>")
         ),
         None => format!(
-            "<p>RustPress keeps each package in a public repository of your GitHub account and publishes a release for each version. <a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Make a token</a> (it only needs <code>public_repo</code>), then paste it here. It is stored encrypted and sent only to GitHub.</p>{}",
+            "<p>RustPress keeps each package in a public repository of your GitHub account and publishes a release for each version. To connect:</p>\
+             <ol><li>No GitHub account yet? <a href=\"https://github.com/signup\" target=\"_blank\" rel=\"noopener noreferrer\">Sign up</a> (free).</li>\
+             <li>Open <a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">GitHub › New token</a>. The note and the <code>public_repo</code> permission are filled in; leave everything else unticked.</li>\
+             <li>Pick an <b>Expiration</b> (90 days is a good default; connect again when it runs out), then press <b>Generate token</b> at the bottom.</li>\
+             <li>Copy the token (it starts with <code>ghp_</code> and is shown only once) and paste it below.</li></ol>\
+             <p class=\"description\">The token can create repositories and releases in your account only. It is stored encrypted on this site, sent only to GitHub, and never shown again. Revoke it any time in GitHub › Settings › Developer settings › Tokens.</p>{}",
             esc_attr(dp::TOKEN_URL),
             form("<p><label for=\"rp-gh-token\" class=\"screen-reader-text\">GitHub token</label><input type=\"password\" id=\"rp-gh-token\" name=\"token\" class=\"regular-text\" autocomplete=\"off\" placeholder=\"ghp_…\" required> <input type=\"hidden\" name=\"do\" value=\"connect\"><button class=\"button button-primary\">Connect GitHub</button></p>")
         ),
@@ -93,9 +109,9 @@ pub fn screen(s: &Screen, kind: &str, page_name: &str) -> Resp {
         "<details><summary>Use a key you already have</summary><p class=\"description\">From another site's backup or <code>rp plugin keygen</code>. Packages you already published keep needing their old key.</p><p><label for=\"rp-pem\" class=\"screen-reader-text\">Key file contents</label><textarea id=\"rp-pem\" name=\"pem\" rows=\"5\" class=\"large-text code\" placeholder=\"-----BEGIN PRIVATE KEY-----\" required></textarea></p><input type=\"hidden\" name=\"do\" value=\"import\"><button class=\"button\">Use this key</button></details>",
     );
     let items: Vec<dp::Item> = if kind == "theme" {
-        crate::themes::list(app).into_iter().filter(|t| t.slug != crate::themes::DEFAULT_THEME).filter_map(|t| dp::item(app, "theme", &t.slug).ok()).collect()
+        crate::themes::list(app).into_iter().filter_map(|t| dp::item(app, "theme", &t.slug).ok()).collect()
     } else {
-        app.plugins.discover(app).into_iter().filter(|p| p.dir != app.cfg.plugins_dir()).filter_map(|p| dp::item(app, "plugin", &p.slug).ok()).collect()
+        app.plugins.discover(app).into_iter().filter(|p| !crate::plugins::is_bundled_plugin(&p.slug)).filter_map(|p| dp::item(app, "plugin", &p.slug).ok()).collect()
     };
     let rows: String = items
         .iter()
@@ -141,11 +157,56 @@ pub fn screen(s: &Screen, kind: &str, page_name: &str) -> Resp {
     } else {
         format!("<table class=\"widefat striped\"><thead><tr><th>{}</th><th>Directory</th><th></th></tr></thead><tbody>{rows}</tbody></table>", if kind == "theme" { "Theme" } else { "Plugin" })
     };
+    // Directory packages this site changed: send the changes back to their publisher.
+    let theirs: Vec<(String, String, String)> = if kind == "theme" {
+        crate::themes::list(app).into_iter().map(|t| (t.slug, t.name, String::new())).collect()
+    } else {
+        app.plugins.discover(app).into_iter().map(|p| (p.slug, p.manifest.name, p.manifest.plugin_uri)).collect()
+    };
+    // Cheap per row (a stat, then the remembered checksums); the diff only for the one reviewed.
+    let review = s.req.get.str("review");
+    let contrib: String = theirs
+        .iter()
+        .filter(|(slug, _, _)| crate::directory_custom::base(app, kind, slug).is_some())
+        .filter(|(slug, _, _)| dp::record(app, kind, slug)["repo"].is_null())
+        .filter_map(|(slug, name, _)| {
+            let n = crate::directory_custom::changed_count(app, kind, slug);
+            if n == 0 {
+                return None;
+            }
+            let repo = crate::directory::repo_of(app, kind, slug, "")?;
+            let head = format!("<b>{}</b> <span class=\"description\">{} · github.com/{} · {n} file{} changed</span>", esc_html(name), esc_html(slug), esc_html(&repo), if n == 1 { "" } else { "s" });
+            if review != *slug {
+                return Some(format!("<tr><td>{head}</td><td><a class=\"button\" href=\"{}\">Review changes</a></td></tr>", esc_attr(&s.url(&format!("{page_name}?tab=publish&review={}#contrib", crate::util::url_encode(slug))))));
+            }
+            let row = match crate::directory_custom::contribution_diff(app, kind, slug) {
+                Err(e) => format!("<p class=\"description\">{}</p>", esc_html(&e)),
+                Ok((version, diff)) => format!(
+                    "<p>Your changes to version {}: exactly what is sent.</p><pre style=\"max-height:420px;overflow:auto;font-size:12px\">{}</pre>{}",
+                    esc_html(&version),
+                    esc_html(&diff),
+                    form(&format!(
+                        "<input type=\"hidden\" name=\"do\" value=\"contribute\"><input type=\"hidden\" name=\"slug\" value=\"{}\"><input type=\"hidden\" name=\"fingerprint\" value=\"{}\"><input type=\"hidden\" name=\"repo\" value=\"{}\"><p><label>Title<br><input type=\"text\" name=\"title\" class=\"regular-text\" maxlength=\"140\" required></label></p><p><label>What it does and why<br><textarea name=\"description\" rows=\"3\" class=\"large-text\" maxlength=\"3000\"></textarea></label></p><button class=\"button button-primary\"{}>Suggest to the publisher</button>",
+                        esc_attr(slug),
+                        esc_attr(crate::directory_custom::fingerprint(&diff).unwrap_or("")),
+                        esc_attr(&repo),
+                        if dp::user(app).is_none() { " disabled title=\"Connect GitHub first\"" } else { "" }
+                    ))
+                ),
+            };
+            Some(format!("<tr><td>{head}{row}</td><td></td></tr>"))
+        })
+        .collect();
+    let contrib = if contrib.is_empty() {
+        String::new()
+    } else {
+        format!("<h2 id=\"contrib\">Changes to others' {what}s</h2><p>You changed these {what}s from the directory. Send your changes to their publisher as a pull request (public on GitHub; only the files shown).</p><table class=\"widefat striped\"><tbody>{contrib}</tbody></table>")
+    };
     let title = if kind == "theme" { "Add Themes" } else { "Add Plugins" };
     let body = format!(
         "<div class=\"wrap\"><h1>{title}</h1><hr class=\"wp-header-end\">{tabs}{msg}\
          <p>Share a {what} with every RustPress site. The first version is reviewed before it is listed; after that each new version you publish reaches sites within two hours.</p>\
-         <h2>GitHub</h2>{account}<h2>Publisher key</h2>{key}{import}<h2>Your {what}s</h2>{table}\
+         <h2>GitHub</h2>{account}<h2>Publisher key</h2>{key}{import}<h2>Your {what}s</h2>{table}{contrib}\
          <p class=\"description\">Publishing sends the {what}'s files (without <code>.git</code>, agent notes, <code>.env</code> or key files) to GitHub. Raise the version each time.</p></div>",
         tabs = super::directory_screen::tabs(s, page_name, "publish"),
     );
