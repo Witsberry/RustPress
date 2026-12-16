@@ -131,6 +131,32 @@ unsigned plugin that gets a signed update is pinned from then on. Removing the p
 the key. To move to a new key, publish a release that the owner installs after removing the old
 one.
 
+### The directory: list a plugin or theme
+
+Sites browse, install and update from Plugins › Add New and Themes › Add New, and Dashboard ›
+Updates (`rp plugin install SLUG`, `rp theme install SLUG` too). Code stays in the publisher's
+GitHub repository; github.com/Witsberry/rustpress-directory holds one entry file per package.
+
+**From the dashboard** (Plugins or Themes › Add New › Publish, administrators): connect GitHub
+once with a token that has only `public_repo` (stored encrypted); the site makes a publisher key
+(download its backup: without it you can't update what you published). Publish on an installed
+folder plugin or theme then signs it, pushes its files (no `.git`, `.github`, `.rp-ai`,
+`node_modules`, `target`, `.env*`, key files) to `github.com/<you>/<slug>`, releases `v<version>` with `<slug>.zip`,
+and the first time opens the entry pull request. Raise the version and press Publish again for
+each update.
+
+**From GitHub Actions** (the directory README): `rp plugin keygen rp-signing-key.pk8`, the key as
+a repository secret, the directory's `templates/release.yml` in `.github/workflows/` (a release
+tagged `v1.2.0` gets a signed `<slug>.zip`), then a pull request adding
+`entries/plugins/<slug>.json` (or `themes/`):
+`{"type": "plugin", "slug": "my-plugin", "repo": "you/my-plugin", "key": "<public key>"}`.
+
+The first listing is reviewed; later releases need nothing there and reach sites within two
+hours. An older version is ignored. Sites check the signed list, the download's SHA-256 and your
+key, which they pin on install: only your key can update your package. Cards show the trust
+level (Official, Reviewed, Community) and Sandboxed (`js`, `wasm`, themes) or Full access to the
+server (PHP, Python, Node, services): prefer the sandboxed runtimes.
+
 ### When a plugin fails
 
 A failing filter leaves the value as it was, except on hooks that decide who gets in or what

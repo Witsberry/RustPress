@@ -1,5 +1,9 @@
 ## What's new in 0.1.33
 
+### New
+
+**Plugins and themes from the RustPress directory.** Plugins › Add New and Themes › Add New now open on Browse: search, read what each one may do, and install with one click; Dashboard › Updates lists new versions to update the same way (`rp plugin install NAME` and `rp theme install NAME` too). Publishers keep their code in their own GitHub repository: they publish from the dashboard (Add New › Publish: connect GitHub once, then one click per version; RustPress signs it, pushes it to their repository, makes the release and, the first time, asks for the listing) or from GitHub Actions, and each new version reaches sites within two hours. Every package is signed by its publisher, and sites check the signed list, the download's checksum and the publisher's key, which they remember: even a compromised directory couldn't push an update signed by someone else. Cards say whether a plugin is Official, Reviewed or Community, and whether it is sandboxed or has full access to the server. A company can run its own directory (`RP_DIRECTORY_URL`, `RP_DIRECTORY_KEY`); `RP_DIRECTORY=off` hides it.
+
 ### Security
 
 - Email: lettre updated to 0.11.26 (header and SMTP command injection fixes).

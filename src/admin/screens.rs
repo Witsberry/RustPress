@@ -1313,7 +1313,14 @@ pub fn plugin_install(s: &Screen) -> Resp {
         );
     }
     let mut msg = String::new();
-    if s.req.is_post() {
+    let current = super::directory_screen::current_tab(s);
+    let upload_tab = current == "upload";
+    if current == "publish" {
+        return super::directory_publish_screen::screen(s, "plugin", "plugin-install.php");
+    }
+    if let Some(m) = super::directory_screen::handle_post(s, "plugin") {
+        msg = m;
+    } else if s.req.is_post() {
         if !s.check("plugin-upload") {
             return expired(app);
         }
@@ -1362,8 +1369,21 @@ pub fn plugin_install(s: &Screen) -> Resp {
             },
         }
     }
+    let tabs = super::directory_screen::tabs(s, "plugin-install.php", current);
+    if !upload_tab {
+        return page(
+            s,
+            "Add Plugins",
+            "plugin-install.php",
+            &format!(
+                "<div class=\"wrap\"><h1>Add Plugins</h1> <a href=\"{}\" class=\"page-title-action\">Installed Plugins</a><hr class=\"wp-header-end\">{tabs}{msg}{}</div>",
+                esc_attr(&s.url("plugins.php")),
+                super::directory_screen::browse(s, "plugin", "plugin-install.php")
+            ),
+        );
+    }
     let body = format!(
-        r#"<div class="wrap"><h1>Add Plugins</h1> <a href="{back}" class="page-title-action">Installed Plugins</a><hr class="wp-header-end">{msg}
+        r#"<div class="wrap"><h1>Add Plugins</h1> <a href="{back}" class="page-title-action">Installed Plugins</a><hr class="wp-header-end">{tabs}{msg}
 <div class="upload-ui"><h2 style="font-weight:400;margin-top:0">Upload Plugin</h2><p>If you have a plugin in a .zip format (or a single .php plugin file), you may install it by uploading it here. A <code>.package.zip</code> (several plugins, e.g. downloaded with “Download selected” on the Plugins screen) installs them all together, each checked first.</p>
 <form method="post" enctype="multipart/form-data" style="display:inline-flex;flex-direction:column;gap:12px;align-items:center" x-data="pluginUploader('{ajax_nonce}')" @submit.prevent="send()">{nonce}
 <input type="file" name="pluginzip" accept=".zip,.php,application/zip" required aria-label="Plugin file" @change="choose($event)">

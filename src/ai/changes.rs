@@ -158,6 +158,21 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
         "skill" | "update_content" | "publish_content" => {
             c["diff"] = json!(live_diff(app, kind, &args)?);
         }
+        // Publishing is public and can't be taken back: show exactly where and which files.
+        "directory_publish" => {
+            let it = crate::directory_publish::item(app, args["kind"].as_str().unwrap_or(""), args["slug"].as_str().unwrap_or(""))?;
+            // The same list the publish uses, fingerprinted: approval publishes exactly these.
+            let (files, left) = crate::directory_publish::files_to_publish(&it.dir)?;
+            c["args"]["digest"] = json!(crate::directory_publish::digest(&it.dir, &files)?);
+            let who = crate::directory_publish::user(app).unwrap_or_else(|| "<your GitHub account>".into());
+            c["diff"] = json!(format!(
+                "Publish {} {} {} publicly to github.com/{who}/{} (release v{}, signed with this site's publisher key){}.\nThis can't be undone from here: a published release stays public.\n\nFiles that go public:\n{}\n\nStay private (not published):\n{}",
+                it.kind, it.name, it.version, it.slug, it.version.trim_start_matches('v'),
+                if crate::directory_publish::record(app, &it.kind, &it.slug).is_object() { "" } else { ", and ask the directory to list it (pull request)" },
+                files.join("\n"),
+                if left.is_empty() { "(none)".to_string() } else { left.join("\n") }
+            ));
+        }
         "wp_conversion" => {
             c["diff"] = json!(crate::wpmigrate::convert::plan_text(app, args["what"].as_str().unwrap_or(""))?);
         }
@@ -454,6 +469,16 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
             let slug = args["slug"].as_str().unwrap_or("");
             app.plugins.activate(app, slug)?;
             Ok((format!("Activated plugin “{slug}”."), json!({})))
+        }
+        "directory_publish" => {
+            let (kind, slug) = (args["kind"].as_str().unwrap_or(""), args["slug"].as_str().unwrap_or(""));
+            // The version the owner saw: an edit since then needs a new proposal.
+            let it = crate::directory_publish::item(app, kind, slug)?;
+            if Some(it.version.as_str()) != args["version"].as_str() {
+                return Err("The version changed since this was proposed. Reject it and ask the agent to propose again.".into());
+            }
+            let out = crate::directory_publish::publish(app, kind, slug, Some(args["digest"].as_str().unwrap_or("-")))?;
+            Ok((out.message(&it), json!({})))
         }
         "deactivate_plugin" => {
             let slug = args["slug"].as_str().unwrap_or("");

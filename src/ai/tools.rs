@@ -128,6 +128,7 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "propose_redirect", ability: "content", risk: "ask", description: "Propose adding, changing or deleting a redirect; applies only where no page answers. 301 moved, 302/307 temporary, 410 removed for good. To move a page, prefer propose_content_update with slug (adds the redirect).", schema: || obj(json!({"action": {"type": "string", "enum": ["save", "delete"]}, "source": {"type": "string", "description": "old path, e.g. /old-page"}, "target": {"type": "string", "description": "/new-page, or a full https:// address (empty for 410)"}, "code": {"type": "integer", "enum": [301, 302, 307, 308, 410]}, "id": {"type": "integer", "description": "for delete"}, "note": {"type": "string"}, "reason": {"type": "string"}}), &["action", "reason"]) },
         Tool { name: "propose_publish", ability: "content", risk: "ask", description: "Ask the owner to publish a draft.", schema: || obj(json!({"id": {"type": "integer"}, "reason": {"type": "string"}}), &["id"]) },
         Tool { name: "propose_install", ability: "deploy", risk: "ask", description: "Ask the owner to install a workspace project as a live theme or plugin (optionally activated). They see the full diff and can roll it back.", schema: || obj(json!({"project": {"type": "string"}, "activate": {"type": "boolean"}, "reason": {"type": "string"}}), &["project", "reason"]) },
+        Tool { name: "propose_directory_publish", ability: "deploy", risk: "ask", description: "Ask the owner to publish an installed plugin or theme to the RustPress directory (signed release on their GitHub, listing pull request the first time). Raise its version first; the owner connects GitHub on Add New › Publish.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "slug": {"type": "string"}, "reason": {"type": "string"}}), &["kind", "slug", "reason"]) },
         Tool { name: "propose_activation", ability: "deploy", risk: "ask", description: "Ask the owner to activate an installed theme, or (de)activate an installed plugin.", schema: || obj(json!({"kind": {"type": "string", "enum": ["theme", "plugin"]}, "slug": {"type": "string"}, "active": {"type": "boolean"}, "reason": {"type": "string"}}), &["kind", "slug", "reason"]) },
     ];
     v.extend(crate::ai::site_tools::tools());
@@ -1801,6 +1802,20 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
                 rc.user,
             )?;
             Ok(pending_msg(&c))
+        }
+        "propose_directory_publish" => {
+            let kind = if a_str(args, "kind") == "theme" { "theme" } else { "plugin" };
+            let slug = workspace::slug(&a_str(args, "slug"));
+            let it = crate::directory_publish::item(app, kind, &slug)?;
+            let problems = crate::directory_publish::problems(app, &it);
+            // Not connected is the owner's step, not a reason to stop: they connect, then approve.
+            let blocking: Vec<&String> = problems.iter().filter(|p| !p.starts_with("Connect a GitHub account")).collect();
+            if !blocking.is_empty() {
+                return Err(blocking.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" "));
+            }
+            let summary = format!("Publish {kind} “{}” {} to the RustPress directory", it.name, it.version);
+            let c = changes::propose(app, "directory_publish", json!({"kind": kind, "slug": slug, "version": it.version}), summary, &a_str(args, "reason"), &rc.conversation, &rc.agent, rc.user)?;
+            Ok(format!("{}{}", pending_msg(&c), if problems.is_empty() { "" } else { " The owner must connect GitHub on Add New › Publish before approving." }))
         }
         "propose_activation" => {
             let slug = workspace::slug(&a_str(args, "slug"));

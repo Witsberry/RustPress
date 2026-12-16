@@ -617,3 +617,12 @@ body.rp-mm-lock{overflow:hidden}
 .rp-be.is-full{position:fixed;inset:0;z-index:100000;margin:0;background:var(--rp-surface-2);overflow:auto}.rp-be.is-full .rp-be-bar{top:0;border-radius:0}.rp-be.is-full .rp-be-body{border:0}
 body.rp-be-full{overflow:hidden}
 .rp-be.is-dragging .rp-be-canvas{outline:2px dashed var(--rp-border-strong)}
+
+/* Directory (Plugins/Themes › Add New › Browse). */
+.rp-dir-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:var(--rp-space-4);margin-top:var(--rp-space-4)}
+.rp-dir-card{display:flex;flex-direction:column;gap:var(--rp-space-2);padding:var(--rp-space-4);background:var(--rp-surface);border:var(--rp-line);border-radius:var(--rp-radius)}
+.rp-dir-card h3{margin:0;font-size:var(--rp-text-lg)}.rp-dir-card p{margin:0}
+.rp-dir-head{display:flex;gap:var(--rp-space-3);align-items:center}
+.rp-dir-icon{flex:none;width:44px;height:44px;border-radius:var(--rp-radius);display:grid;place-items:center;background:var(--rp-accent-tint);color:var(--rp-accent);font-weight:var(--rp-weight-medium);font-size:20px}
+.rp-dir-pills{display:flex;flex-wrap:wrap;gap:var(--rp-space-2)}.rp-dir-pills .rp-pill{white-space:normal}
+.rp-dir-actions{margin-top:auto;display:flex;flex-wrap:wrap;gap:var(--rp-space-2);align-items:center;padding-top:var(--rp-space-2)}

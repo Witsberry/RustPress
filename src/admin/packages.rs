@@ -111,7 +111,14 @@ pub fn theme_install(s: &Screen) -> Resp {
         );
     }
     let mut msg = String::new();
-    if s.req.is_post() {
+    let current = super::directory_screen::current_tab(s);
+    let upload_tab = current == "upload";
+    if current == "publish" {
+        return super::directory_publish_screen::screen(s, "theme", "theme-install.php");
+    }
+    if let Some(m) = super::directory_screen::handle_post(s, "theme") {
+        msg = m;
+    } else if s.req.is_post() {
         if !s.check("theme-upload") {
             return expired(app);
         }
@@ -134,8 +141,21 @@ pub fn theme_install(s: &Screen) -> Resp {
             },
         }
     }
+    let tabs = super::directory_screen::tabs(s, "theme-install.php", current);
+    if !upload_tab {
+        return page(
+            s,
+            "Add Themes",
+            "themes.php",
+            &format!(
+                "<div class=\"wrap\"><h1>Add Themes</h1> <a href=\"{}\" class=\"page-title-action\">Installed Themes</a><hr class=\"wp-header-end\">{tabs}{msg}{}</div>",
+                esc_attr(&s.url("themes.php")),
+                super::directory_screen::browse(s, "theme", "theme-install.php")
+            ),
+        );
+    }
     let body = format!(
-        r#"<div class="wrap"><h1>Add Themes</h1> <a href="{back}" class="page-title-action">Installed Themes</a><hr class="wp-header-end">{msg}
+        r#"<div class="wrap"><h1>Add Themes</h1> <a href="{back}" class="page-title-action">Installed Themes</a><hr class="wp-header-end">{tabs}{msg}
 <div class="upload-ui"><h2 style="font-weight:400;margin-top:0">Upload Theme</h2><p>Upload a RustPress theme in .zip format — for example one exported from another RustPress site.</p>
 <form method="post" enctype="multipart/form-data" style="display:inline-flex;flex-direction:column;gap:12px;align-items:center">{nonce}
 <input type="file" name="themezip" accept=".zip,application/zip" required aria-label="Theme file">

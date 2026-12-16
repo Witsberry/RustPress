@@ -1,0 +1,171 @@
+//! Plugins › Add New › Publish and Themes › Add New › Publish: connect GitHub once, then publish
+//! an installed plugin or theme to the directory in one click (directory_publish.rs).
+
+use super::{expired, notice, page, Screen};
+use crate::directory_publish as dp;
+use crate::http::Resp;
+use crate::util::{esc_attr, esc_html};
+
+const NONCE: &str = "rp-directory-publish";
+
+pub fn screen(s: &Screen, kind: &str, page_name: &str) -> Resp {
+    let app = s.app;
+    if !s.can("manage_options") {
+        return super::die_forbidden(app);
+    }
+    let mut msg = String::new();
+    if s.req.is_post() {
+        if !s.check(NONCE) {
+            return expired(app);
+        }
+        let what = s.req.post.str("do");
+        let audit = |event: &str, extra: serde_json::Value| crate::ai::audit(app, serde_json::json!({"event": event, "user": s.uid, "detail": extra}));
+        match what.as_str() {
+            "connect" => match dp::connect(app, &s.req.post.str("token")) {
+                Ok(login) => {
+                    audit("directory_connect", serde_json::json!({"login": login}));
+                    msg = notice("success", &format!("Connected to GitHub as <b>{}</b>.", esc_html(&login)));
+                }
+                Err(e) => msg = notice("error", &esc_html(&e)),
+            },
+            "disconnect" => {
+                dp::disconnect(app);
+                audit("directory_disconnect", serde_json::json!({}));
+                msg = notice("success", "GitHub disconnected. Your publisher key stays on this site.");
+            }
+            "key" => {
+                // The backup of the private key: only for someone who may manage the site.
+                return match dp::key_backup(app) {
+                    Some(pem) => {
+                        audit("directory_key_download", serde_json::json!({}));
+                        Resp::new(200, "application/x-pem-file", pem.into_bytes())
+                            .header("Content-Disposition", "attachment; filename=\"rustpress-publisher-key.pem\"")
+                            .header("Cache-Control", "no-store")
+                    }
+                    None => crate::login::die(app, "Publisher key", "<p>There is no publisher key yet.</p>", 404),
+                };
+            }
+            "import" => match dp::import_key(app, &s.req.post.str("pem")) {
+                Ok(k) => {
+                    audit("directory_key_import", serde_json::json!({"key": k}));
+                    msg = notice("success", &format!("Publisher key {} is in use.", esc_html(&crate::plugins::signing::fingerprint(&k))));
+                }
+                Err(e) => msg = notice("error", &esc_html(&e)),
+            },
+            "publish" => {
+                let slug = s.req.post.str("slug");
+                match dp::publish(app, kind, &slug, None) {
+                    Ok(out) => {
+                        let it = dp::item(app, kind, &slug);
+                        audit("directory_publish", serde_json::json!({"kind": kind, "slug": slug, "release": out.release_url}));
+                        let text = it.map(|it| out.message(&it)).unwrap_or_default();
+                        msg = notice("success", &linkify(&text));
+                    }
+                    Err(e) => msg = notice("error", &format!("<strong>Not published:</strong> {}", esc_html(&e))),
+                }
+            }
+            _ => {}
+        }
+    }
+    let form = |inner: &str| format!("<form method=\"post\" action=\"{}\">{}{inner}</form>", esc_attr(&s.url(&format!("{page_name}?tab=publish"))), s.nonce_field(NONCE));
+    let account = match dp::user(app) {
+        Some(login) => format!(
+            "<p>Connected as <b>{}</b>. Packages go to <code>github.com/{}/&lt;name&gt;</code>.</p>{}",
+            esc_html(&login),
+            esc_html(&login),
+            form("<input type=\"hidden\" name=\"do\" value=\"disconnect\"><button class=\"button\">Disconnect</button>")
+        ),
+        None => format!(
+            "<p>RustPress keeps each package in a public repository of your GitHub account and publishes a release for each version. <a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Make a token</a> (it only needs <code>public_repo</code>), then paste it here. It is stored encrypted and sent only to GitHub.</p>{}",
+            esc_attr(dp::TOKEN_URL),
+            form("<p><label for=\"rp-gh-token\" class=\"screen-reader-text\">GitHub token</label><input type=\"password\" id=\"rp-gh-token\" name=\"token\" class=\"regular-text\" autocomplete=\"off\" placeholder=\"ghp_…\" required> <input type=\"hidden\" name=\"do\" value=\"connect\"><button class=\"button button-primary\">Connect GitHub</button></p>")
+        ),
+    };
+    let key = match dp::public_key(app) {
+        Some(k) => format!(
+            "<p>Releases are signed with publisher key <code>{}</code>. Sites that install your package remember it and accept updates only with it: download a backup and keep it safe; without it you can't update what you published.</p><div style=\"display:flex;gap:8px;flex-wrap:wrap\">{}</div>",
+            esc_html(&crate::plugins::signing::fingerprint(&k)),
+            form("<input type=\"hidden\" name=\"do\" value=\"key\"><button class=\"button\">Download key backup</button>")
+        ),
+        None => "<p>A publisher key is made when you connect GitHub.</p>".to_string(),
+    };
+    let import = form(
+        "<details><summary>Use a key you already have</summary><p class=\"description\">From another site's backup or <code>rp plugin keygen</code>. Packages you already published keep needing their old key.</p><p><label for=\"rp-pem\" class=\"screen-reader-text\">Key file contents</label><textarea id=\"rp-pem\" name=\"pem\" rows=\"5\" class=\"large-text code\" placeholder=\"-----BEGIN PRIVATE KEY-----\" required></textarea></p><input type=\"hidden\" name=\"do\" value=\"import\"><button class=\"button\">Use this key</button></details>",
+    );
+    let items: Vec<dp::Item> = if kind == "theme" {
+        crate::themes::list(app).into_iter().filter(|t| t.slug != crate::themes::DEFAULT_THEME).filter_map(|t| dp::item(app, "theme", &t.slug).ok()).collect()
+    } else {
+        app.plugins.discover(app).into_iter().filter(|p| p.dir != app.cfg.plugins_dir()).filter_map(|p| dp::item(app, "plugin", &p.slug).ok()).collect()
+    };
+    let rows: String = items
+        .iter()
+        .map(|it| {
+            let rec = dp::record(app, kind, &it.slug);
+            let status = match (rec["version"].as_str(), rec["pr"].as_str()) {
+                (None, _) => "Not published".to_string(),
+                (Some(v), Some(pr)) if crate::directory::find(kind, &it.slug).is_none() => {
+                    format!("{} published · listing <a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">waiting for review</a>", esc_html(v), esc_attr(&crate::util::esc_url(pr)))
+                }
+                (Some(v), _) => format!("{} published · in the directory", esc_html(v)),
+            };
+            let files = match dp::files_to_publish(&it.dir) {
+                Ok((keep, left)) => format!(
+                    "<details><summary>{} files go public{}</summary><p class=\"description\">{}</p>{}</details>",
+                    keep.len(),
+                    if left.is_empty() { String::new() } else { format!(", {} stay private", left.len()) },
+                    esc_html(&keep.join(", ")),
+                    if left.is_empty() {
+                        String::new()
+                    } else {
+                        format!("<p class=\"description\"><b>Stay private</b> (settings, records, logs, keys, hidden files): {}</p>", esc_html(&left.join(", ")))
+                    }
+                ),
+                Err(e) => format!("<p class=\"description\">{}</p>", esc_html(&e)),
+            };
+            let problems = dp::problems(app, it);
+            let action = if problems.is_empty() {
+                form(&format!(
+                    "<input type=\"hidden\" name=\"do\" value=\"publish\"><input type=\"hidden\" name=\"slug\" value=\"{}\"><button class=\"button button-primary\">Publish {}</button>",
+                    esc_attr(&it.slug),
+                    esc_html(&it.version)
+                ))
+            } else {
+                format!("<span class=\"description\">{}</span>", esc_html(&problems.join(" ")))
+            };
+            format!("<tr><td><b>{}</b> <span class=\"description\">{} · {}</span></td><td>{status}{files}</td><td>{action}</td></tr>", esc_html(&it.name), esc_html(&it.slug), esc_html(&it.version))
+        })
+        .collect();
+    let what = if kind == "theme" { "theme" } else { "plugin" };
+    let table = if rows.is_empty() {
+        format!("<p>No {what}s to publish yet.</p>")
+    } else {
+        format!("<table class=\"widefat striped\"><thead><tr><th>{}</th><th>Directory</th><th></th></tr></thead><tbody>{rows}</tbody></table>", if kind == "theme" { "Theme" } else { "Plugin" })
+    };
+    let title = if kind == "theme" { "Add Themes" } else { "Add Plugins" };
+    let body = format!(
+        "<div class=\"wrap\"><h1>{title}</h1><hr class=\"wp-header-end\">{tabs}{msg}\
+         <p>Share a {what} with every RustPress site. The first version is reviewed before it is listed; after that each new version you publish reaches sites within two hours.</p>\
+         <h2>GitHub</h2>{account}<h2>Publisher key</h2>{key}{import}<h2>Your {what}s</h2>{table}\
+         <p class=\"description\">Publishing sends the {what}'s files (without <code>.git</code>, agent notes, <code>.env</code> or key files) to GitHub. Raise the version each time.</p></div>",
+        tabs = super::directory_screen::tabs(s, page_name, "publish"),
+    );
+    page(s, title, if kind == "theme" { "themes.php" } else { page_name }, &body)
+}
+
+/// Escape a message and make its https links clickable.
+fn linkify(text: &str) -> String {
+    text.split(' ')
+        .map(|w| {
+            let (word, tail) = match w.strip_suffix('.') {
+                Some(x) => (x, "."),
+                None => (w, ""),
+            };
+            if word.starts_with("https://") {
+                format!("<a href=\"{0}\" target=\"_blank\" rel=\"noopener noreferrer\">{0}</a>{tail}", esc_html(word))
+            } else {
+                esc_html(w)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}

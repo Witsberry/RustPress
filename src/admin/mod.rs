@@ -5,6 +5,8 @@ pub(crate) mod ajax;
 mod appearance;
 pub mod cron_screen;
 pub mod database_screen;
+pub mod directory_publish_screen;
+pub mod directory_screen;
 pub(crate) mod editor;
 pub mod file_editor;
 pub mod headless_screen;

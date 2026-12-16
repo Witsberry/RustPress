@@ -398,6 +398,7 @@ pub fn start(app: crate::app::AppRef) {
                     app.plugins.check_memory(&app);
                     crate::housekeeping::daily(&app);
                     crate::update::background_check(&app);
+                    crate::directory::background_check(&app);
                     crate::server::fire_purged(&app);
                 }));
             }

@@ -328,6 +328,7 @@ pub fn secret_option(name: &str) -> bool {
         || name == "rp_headless"
         || name == "rp_cdn"
         || name.starts_with("rp_static_publish")
+        || name.starts_with("rp_directory")
         || name == "rp_plugin_signers"
         || name == super::TYPE_OWNERS
         || name == super::health::GUARDS_OPTION
@@ -508,6 +509,7 @@ const CORE_RP_WORDS: &[&str] = &[
     "date",
     "db",
     "design",
+    "directory",
     "engine",
     "enqueue",
     "field",

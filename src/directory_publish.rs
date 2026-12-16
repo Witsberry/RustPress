@@ -1,0 +1,693 @@
+//! Publish an installed plugin or theme to the directory from the dashboard (or an AI agent's
+//! approved proposal): no command line, no leaving the site.
+//!
+//! One click: the folder is signed with the site's publisher key, pushed to `<user>/<slug>` on
+//! GitHub (created when missing), released as `v<version>` with `<slug>.zip` attached, and, the
+//! first time, an entry pull request is opened on the directory repository. Later versions are
+//! a new release only; the directory picks them up within two hours.
+//!
+//! `rp_directory_publisher` (secret: plugins can't read it): `{"user", "token": "<encrypted>",
+//! "key": "<encrypted PEM>", "packages": {"plugin:slug": {"repo", "version", "pr", "at"}}}`.
+//! The token and key travel only to GitHub's API and the Git push, never into logs or errors.
+
+use crate::app::App;
+use base64::Engine;
+use ring::signature::KeyPair;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+const OPTION: &str = "rp_directory_publisher";
+/// Where entries go.
+pub const DIRECTORY_REPO: &str = "Witsberry/rustpress-directory";
+/// A classic token with only `public_repo`, pre-filled.
+pub const TOKEN_URL: &str = "https://github.com/settings/tokens/new?scopes=public_repo&description=RustPress%20publishing";
+
+fn b64() -> base64::engine::GeneralPurpose {
+    base64::engine::general_purpose::STANDARD
+}
+
+fn api() -> String {
+    std::env::var("RP_GITHUB_API").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "https://api.github.com".into()).trim_end_matches('/').to_string()
+}
+
+fn directory_repo() -> String {
+    std::env::var("RP_DIRECTORY_REPO").ok().filter(|s| s.contains('/')).unwrap_or_else(|| DIRECTORY_REPO.into())
+}
+
+fn state(app: &App) -> Value {
+    let v = app.opt_json(OPTION);
+    if v.is_object() {
+        v
+    } else {
+        json!({})
+    }
+}
+
+fn save(app: &App, v: &Value) {
+    app.update_option_json(OPTION, v);
+}
+
+/// The connected GitHub account, if any.
+pub fn user(app: &App) -> Option<String> {
+    let st = state(app);
+    st["token"].as_str().filter(|t| !t.is_empty())?;
+    st["user"].as_str().filter(|u| !u.is_empty()).map(String::from)
+}
+
+fn token(app: &App) -> Option<String> {
+    state(app)["token"].as_str().and_then(|t| crate::ai::decrypt(app, t)).filter(|t| !t.is_empty())
+}
+
+fn key_pem(app: &App) -> Option<String> {
+    state(app)["key"].as_str().and_then(|k| crate::ai::decrypt(app, k)).filter(|k| k.contains("BEGIN"))
+}
+
+fn keypair(app: &App) -> Option<ring::signature::Ed25519KeyPair> {
+    let pem = key_pem(app)?;
+    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).map(str::trim).collect();
+    ring::signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(&b64().decode(body).ok()?).ok()
+}
+
+/// The publisher key's public half (base64), once made.
+pub fn public_key(app: &App) -> Option<String> {
+    keypair(app).map(|k| b64().encode(k.public_key().as_ref()))
+}
+
+/// The private key as a PEM file, for the owner's backup (it is the only proof updates are theirs).
+pub fn key_backup(app: &App) -> Option<String> {
+    key_pem(app)
+}
+
+fn pem_of(der: &[u8]) -> String {
+    let mut pem = String::from("-----BEGIN PRIVATE KEY-----\n");
+    for line in b64().encode(der).as_bytes().chunks(64) {
+        pem.push_str(std::str::from_utf8(line).unwrap_or(""));
+        pem.push('\n');
+    }
+    pem.push_str("-----END PRIVATE KEY-----\n");
+    pem
+}
+
+/// Make the publisher key if there is none (kept encrypted in the site's settings).
+pub fn ensure_key(app: &App) -> Result<String, String> {
+    if let Some(k) = public_key(app) {
+        return Ok(k);
+    }
+    let doc = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).map_err(|_| "Could not make a key.".to_string())?;
+    let mut st = state(app);
+    st["key"] = json!(crate::ai::encrypt(app, &pem_of(doc.as_ref())));
+    save(app, &st);
+    public_key(app).ok_or_else(|| "Could not read the new key.".into())
+}
+
+/// Use an existing key (a PEM from `rp plugin keygen` or another site's backup) instead.
+pub fn import_key(app: &App, pem: &str) -> Result<String, String> {
+    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).map(str::trim).collect();
+    let der = b64().decode(body).map_err(|_| "That isn't a PEM key file.".to_string())?;
+    ring::signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(&der).map_err(|_| "That isn't an Ed25519 key (make one with rp plugin keygen).".to_string())?;
+    let mut st = state(app);
+    st["key"] = json!(crate::ai::encrypt(app, &pem_of(&der)));
+    save(app, &st);
+    public_key(app).ok_or_else(|| "Could not read the key.".into())
+}
+
+// ------------------------------------------------------------------ GitHub API
+
+struct Gh {
+    token: String,
+    agent: ureq::Agent,
+}
+
+impl Gh {
+    fn new(token: String) -> Gh {
+        // GitHub's API is public; a test server is local. No redirects: they'd carry the token.
+        let agent = if std::env::var("RP_GITHUB_API").is_ok() {
+            crate::util::http_config().max_redirects(0).timeout_global(Some(std::time::Duration::from_secs(60))).build().new_agent()
+        } else {
+            crate::util::public_http_with(60, 0)
+        };
+        Gh { token, agent }
+    }
+
+    /// (status, JSON body); network errors only are Err. The token is never in the message.
+    fn call(&self, method: &str, url: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+        let auth = format!("Bearer {}", self.token);
+        let send = |r: ureq::RequestBuilder<ureq::typestate::WithBody>| match body {
+            Some(b) => r.send_json(b),
+            None => r.send_empty(),
+        };
+        let resp = match method {
+            "GET" => {
+                self.agent.get(url).header("Authorization", &auth).header("Accept", "application/vnd.github+json").header("User-Agent", "rustpress").config().http_status_as_error(false).build().call()
+            }
+            m => {
+                let r = match m {
+                    "POST" => self.agent.post(url),
+                    "PUT" => self.agent.put(url),
+                    "PATCH" => self.agent.patch(url),
+                    _ => return Err(format!("unsupported method {m}")),
+                };
+                send(r.header("Authorization", &auth).header("Accept", "application/vnd.github+json").header("User-Agent", "rustpress").config().http_status_as_error(false).build())
+            }
+        };
+        let mut resp = resp.map_err(|e| format!("Could not reach GitHub: {}", e.to_string().replace(&self.token, "***")))?;
+        let status = resp.status().as_u16();
+        let v: Value = resp.body_mut().read_json().unwrap_or(Value::Null);
+        Ok((status, v))
+    }
+
+    fn upload(&self, url: &str, data: &[u8]) -> Result<(u16, Value), String> {
+        let mut resp = self
+            .agent
+            .post(url)
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "rustpress")
+            .header("Content-Type", "application/zip")
+            .config()
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(600)))
+            .build()
+            .send(data)
+            .map_err(|e| format!("Could not upload to GitHub: {}", e.to_string().replace(&self.token, "***")))?;
+        let status = resp.status().as_u16();
+        Ok((status, resp.body_mut().read_json().unwrap_or(Value::Null)))
+    }
+}
+
+fn gh_error(what: &str, status: u16, v: &Value) -> String {
+    let msg = v["message"].as_str().unwrap_or("");
+    let hint = match status {
+        401 => " The token was refused: connect GitHub again with a new token.",
+        403 | 404 if msg.contains("Resource not accessible") || status == 403 => " The token needs the public_repo permission.",
+        _ => "",
+    };
+    format!("{what} failed (GitHub {status}{}).{hint}", if msg.is_empty() { String::new() } else { format!(": {}", crate::plugins::health::clean_error(msg)) })
+}
+
+/// Connect a GitHub account with a token; makes the publisher key on first use.
+pub fn connect(app: &App, token: &str) -> Result<String, String> {
+    let token = token.trim();
+    if token.is_empty() || token.len() > 500 || token.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Paste the token GitHub showed you.".into());
+    }
+    let gh = Gh::new(token.to_string());
+    let (status, v) = gh.call("GET", &format!("{}/user", api()), None)?;
+    if status != 200 {
+        return Err(gh_error("Checking the token", status, &v));
+    }
+    let login = v["login"].as_str().filter(|l| l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).ok_or("GitHub didn't say which account this token belongs to.")?.to_string();
+    ensure_key(app)?;
+    let mut st = state(app);
+    st["user"] = json!(login);
+    st["token"] = json!(crate::ai::encrypt(app, token));
+    save(app, &st);
+    Ok(login)
+}
+
+/// Forget the token (the key stays: it proves later updates are yours).
+pub fn disconnect(app: &App) {
+    let mut st = state(app);
+    if let Some(m) = st.as_object_mut() {
+        m.remove("token");
+    }
+    save(app, &st);
+}
+
+// ------------------------------------------------------------------ packages
+
+/// What can be published: an installed folder plugin or theme, and its details.
+pub struct Item {
+    pub kind: String,
+    pub slug: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub dir: PathBuf,
+}
+
+pub fn item(app: &App, kind: &str, slug: &str) -> Result<Item, String> {
+    if kind == "theme" {
+        let t = crate::themes::list(app).into_iter().find(|t| t.slug == slug).ok_or_else(|| format!("No theme “{slug}” is installed."))?;
+        Ok(Item { kind: "theme".into(), slug: t.slug, name: t.name, version: t.version, description: t.description, dir: t.dir })
+    } else {
+        let p = app.plugins.discover(app).into_iter().find(|p| p.slug == slug).ok_or_else(|| format!("No plugin “{slug}” is installed."))?;
+        if p.dir == app.cfg.plugins_dir() {
+            return Err(format!("“{slug}” is a single PHP file; put it in a folder named {slug} to publish it."));
+        }
+        Ok(Item { kind: "plugin".into(), slug: p.slug, name: p.manifest.name, version: p.manifest.version, description: p.manifest.description, dir: p.dir })
+    }
+}
+
+fn key_name(kind: &str, slug: &str) -> String {
+    format!("{kind}:{slug}")
+}
+
+/// The last publish of a package: `{repo, version, pr, at}`.
+pub fn record(app: &App, kind: &str, slug: &str) -> Value {
+    state(app)["packages"][key_name(kind, slug)].clone()
+}
+
+/// What stands in the way of publishing (empty: ready).
+pub fn problems(app: &App, it: &Item) -> Vec<String> {
+    let mut out = Vec::new();
+    if user(app).is_none() {
+        out.push("Connect a GitHub account first.".into());
+    }
+    if it.version.trim().is_empty() || !it.version.trim_start_matches('v').chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        out.push(format!("Give it a version number ({}).", if it.kind == "theme" { "Version: 1.0.0 in style.css" } else { "\"version\": \"1.0.0\" in plugin.json, or Version: in the PHP header" }));
+    }
+    let last = record(app, &it.kind, &it.slug)["version"].as_str().unwrap_or("").to_string();
+    if !last.is_empty() && !crate::update::is_newer(&it.version, &last) && last != it.version {
+        out.push(format!("Version {} is older than the published {last}; raise the version.", it.version));
+    }
+    if it.slug.len() > 64 || !it.slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
+        out.push("The folder name may only use lowercase letters, digits, - and _.".into());
+    }
+    if it.name.trim().is_empty() {
+        out.push("Give it a name.".into());
+    }
+    if let Some(listed) = crate::directory::find(&it.kind, &it.slug) {
+        if public_key(app).is_some_and(|k| k != listed.key) {
+            out.push(format!("“{}” is listed by another publisher ({}); copy it to a folder with a new name to publish your own.", it.slug, listed.repo));
+        }
+    }
+    out
+}
+
+/// What goes public: the files core already treats as shareable code and assets (the rule that
+/// keeps settings, records, logs and credentials from agents and installs: `agent_visible`), less
+/// local private names and build output. Returns (published, left out), both sorted.
+pub fn files_to_publish(dir: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    let shown = crate::ai::workspace::walk_visible(dir, 5000).map_err(|e| format!("The folder has {e}; too many to publish."))?;
+    let (mut keep, mut left) = (Vec::new(), Vec::new());
+    for rel in shown {
+        if rel.starts_with("target/") || crate::wpmigrate::private_name(&rel) {
+            left.push(rel);
+        } else {
+            keep.push(rel);
+        }
+    }
+    // Everything else in the folder (outside version control and dependencies) is reported too,
+    // so nothing is dropped without the owner seeing it.
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() || matches!(name.as_str(), ".git" | "node_modules" | "target" | ".rp-ai") {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(e.path());
+            } else if let Ok(rel) = e.path().strip_prefix(dir) {
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                if !keep.contains(&rel) && !left.contains(&rel) && rel != crate::plugins::signing::SIG_FILE && left.len() < 1000 {
+                    left.push(rel);
+                }
+            }
+        }
+    }
+    left.sort();
+    if keep.is_empty() {
+        return Err("Nothing in the folder can be published.".into());
+    }
+    Ok((keep, left))
+}
+
+/// A fingerprint of exactly what would be published (paths and contents).
+pub fn digest(dir: &Path, files: &[String]) -> Result<String, String> {
+    let mut text = String::new();
+    for rel in files {
+        let data = std::fs::read(dir.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
+        text.push_str(&format!("{} {rel}\n", crate::util::sha256_hex(&data)));
+    }
+    Ok(crate::util::sha256_hex(text.as_bytes()))
+}
+
+fn copy_list(from: &Path, files: &[String], to: &Path) -> Result<(), String> {
+    for rel in files {
+        let dst = to.join(rel);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(from.join(rel), &dst).map_err(|e| format!("{rel}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Copy the files to publish, sign them and zip them.
+pub fn build_zip(app: &App, it: &Item, files: &[String]) -> Result<Vec<u8>, String> {
+    let key = keypair(app).ok_or("There is no publisher key yet: connect GitHub first.")?;
+    let tmp = std::env::temp_dir().join(format!("rp-publish-{}", crate::util::random_token(12)));
+    let r = (|| {
+        let dst = tmp.join(&it.slug);
+        copy_list(&it.dir, files, &dst)?;
+        crate::plugins::signing::sign_dir(&key, &dst)?;
+        crate::archive::pack(&[(it.slug.clone(), dst)])
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    r
+}
+
+/// What a publish did.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub repo_url: String,
+    pub release_url: String,
+    /// The directory entry's pull request (first publish), if one was opened or is open.
+    pub pr_url: Option<String>,
+    /// Already in the directory (the new version appears within two hours).
+    pub listed: bool,
+}
+
+impl Outcome {
+    pub fn message(&self, it: &Item) -> String {
+        let listing = if self.listed {
+            "It's in the directory: sites see this version within two hours.".to_string()
+        } else if let Some(pr) = &self.pr_url {
+            format!("Its directory listing is waiting for review: {pr}")
+        } else {
+            String::new()
+        };
+        format!("{} {} is published: {} (code: {}). {listing}", it.name, it.version, self.release_url, self.repo_url)
+    }
+}
+
+/// Publish a package: sign, push the source, release, and list it the first time.
+/// `expected`: the digest the owner approved (an agent's proposal); the files must not have
+/// changed since.
+pub fn publish(app: &App, kind: &str, slug: &str, expected: Option<&str>) -> Result<Outcome, String> {
+    publish_with(app, kind, slug, true, expected)
+}
+
+pub(crate) fn publish_with(app: &App, kind: &str, slug: &str, push_source: bool, expected: Option<&str>) -> Result<Outcome, String> {
+    let it = item(app, kind, slug)?;
+    let issues = problems(app, &it);
+    if !issues.is_empty() {
+        return Err(issues.join(" "));
+    }
+    let (login, token) = (user(app).ok_or("Connect GitHub first.")?, token(app).ok_or("Connect GitHub first.")?);
+    let key = public_key(app).ok_or("There is no publisher key.")?;
+    let (files, _) = files_to_publish(&it.dir)?;
+    if let Some(want) = expected {
+        if digest(&it.dir, &files)? != want {
+            return Err("The files changed since this was proposed. Reject it and ask for a new proposal.".into());
+        }
+    }
+    // One copy, made now: the zip and the pushed source are exactly these files.
+    let src = std::env::temp_dir().join(format!("rp-publish-src-{}", crate::util::random_token(12)));
+    copy_list(&it.dir, &files, &src)?;
+    let r = publish_copy(app, &it, &files, &src, push_source, &login, &token, &key);
+    let _ = std::fs::remove_dir_all(&src);
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publish_copy(app: &App, it: &Item, files: &[String], src: &Path, push_source: bool, login: &str, token: &str, key: &str) -> Result<Outcome, String> {
+    let (kind, slug) = (it.kind.as_str(), it.slug.as_str());
+    let frozen = Item { kind: it.kind.clone(), slug: it.slug.clone(), name: it.name.clone(), version: it.version.clone(), description: it.description.clone(), dir: src.to_path_buf() };
+    let zip = build_zip(app, &frozen, files)?;
+    let gh = Gh::new(token.to_string());
+    let api = api();
+    let repo = format!("{login}/{}", it.slug);
+    let mut out = Outcome { repo_url: format!("https://github.com/{repo}"), ..Default::default() };
+
+    // 1. The repository (public: the code ships in the zip anyway).
+    let (status, v) = gh.call("GET", &format!("{api}/repos/{repo}"), None)?;
+    let branch = match status {
+        200 => v["default_branch"].as_str().unwrap_or("main").to_string(),
+        404 => {
+            let desc: String = it.description.chars().take(300).collect();
+            let (s, v) = gh.call("POST", &format!("{api}/user/repos"), Some(&json!({"name": it.slug, "description": desc, "auto_init": true, "has_wiki": false})))?;
+            if s != 201 {
+                return Err(gh_error(&format!("Creating {repo}"), s, &v));
+            }
+            v["default_branch"].as_str().unwrap_or("main").to_string()
+        }
+        s => return Err(gh_error(&format!("Looking up {repo}"), s, &v)),
+    };
+
+    // 2. The source, as it is now (one commit on the default branch).
+    if push_source {
+        let state_dir = app.cfg.content_path().join("directory-publish").join(&it.slug);
+        let remote = crate::gitpush::Remote { url: format!("https://github.com/{repo}.git"), user: "x-access-token".into(), token: token.to_string(), branch: branch.clone() };
+        crate::gitpush::push_dir(&crate::util::public_http_with(600, 0), &remote, src, &state_dir, &format!("{} {}", it.name, it.version), login)?;
+    }
+
+    // 3. The release and its signed zip (a retry reuses a release already made).
+    let tag = format!("v{}", it.version.trim_start_matches('v'));
+    let (status, v) = gh.call("GET", &format!("{api}/repos/{repo}/releases/tags/{tag}"), None)?;
+    let release = match status {
+        200 => v,
+        404 => {
+            let (s, v) = gh.call(
+                "POST",
+                &format!("{api}/repos/{repo}/releases"),
+                Some(&json!({"tag_name": tag, "target_commitish": branch, "name": format!("{} {}", it.name, it.version), "body": "Published from RustPress."})),
+            )?;
+            if s != 201 {
+                return Err(gh_error(&format!("Creating release {tag}"), s, &v));
+            }
+            v
+        }
+        s => return Err(gh_error(&format!("Looking up release {tag}"), s, &v)),
+    };
+    out.release_url = release["html_url"].as_str().unwrap_or("").to_string();
+    let asset = format!("{}.zip", it.slug);
+    let has_asset = release["assets"].as_array().is_some_and(|a| a.iter().any(|x| x["name"].as_str() == Some(asset.as_str())));
+    if !has_asset {
+        let upload = release["upload_url"].as_str().unwrap_or("").split('{').next().unwrap_or("").to_string();
+        // The token goes only to GitHub's upload host (or the operator's test API).
+        let allowed = if std::env::var("RP_GITHUB_API").is_ok() { api.clone() } else { "https://uploads.github.com".to_string() };
+        if !upload.starts_with(&format!("{allowed}/")) {
+            return Err("GitHub gave an unexpected upload address for the release.".into());
+        }
+        let (s, v) = gh.upload(&format!("{upload}?name={asset}"), &zip)?;
+        if s != 201 {
+            return Err(gh_error(&format!("Uploading {asset}"), s, &v));
+        }
+    }
+
+    // 4. The directory listing: already listed, a pull request open, or a new one.
+    let mut rec = record(app, kind, slug);
+    if !rec.is_object() {
+        rec = json!({});
+    }
+    out.listed = crate::directory::find(kind, slug).is_some_and(|p| p.key == key);
+    if !out.listed {
+        let open_pr = rec["pr"].as_str().map(String::from);
+        out.pr_url = match open_pr {
+            Some(pr) => Some(pr),
+            None => Some(open_entry_pr(&gh, &api, login, it, &repo, key)?),
+        };
+        rec["pr"] = json!(out.pr_url);
+    }
+    rec["repo"] = json!(repo);
+    rec["version"] = json!(it.version);
+    rec["at"] = json!(chrono::Utc::now().timestamp());
+    let mut st = state(app);
+    if !st["packages"].is_object() {
+        st["packages"] = json!({});
+    }
+    st["packages"][key_name(kind, slug)] = rec;
+    save(app, &st);
+    crate::logs::info("directory", &out.message(&it));
+    Ok(out)
+}
+
+/// The entry file a package is listed with.
+pub fn entry_json(it: &Item, repo: &str, key: &str) -> Value {
+    json!({"type": it.kind, "slug": it.slug, "repo": repo, "key": key})
+}
+
+/// Fork the directory repository, add the entry on a branch and open a pull request.
+fn open_entry_pr(gh: &Gh, api: &str, login: &str, it: &Item, repo: &str, key: &str) -> Result<String, String> {
+    let upstream = directory_repo();
+    let (s, v) = gh.call("POST", &format!("{api}/repos/{upstream}/forks"), Some(&json!({})))?;
+    if s != 202 && s != 200 {
+        return Err(gh_error("Forking the directory", s, &v));
+    }
+    let fork = v["full_name"].as_str().map(String::from).unwrap_or_else(|| format!("{login}/{}", upstream.split('/').nth(1).unwrap_or("rustpress-directory")));
+    let (s, v) = gh.call("GET", &format!("{api}/repos/{upstream}/git/ref/heads/main"), None)?;
+    let sha = v["object"]["sha"].as_str().filter(|_| s == 200).ok_or_else(|| gh_error("Reading the directory", s, &v))?.to_string();
+    let branch = format!("add-{}-{}", it.kind, it.slug);
+    // A new fork takes a moment to exist.
+    let mut made = false;
+    for attempt in 0..10 {
+        let (s, v) = gh.call("POST", &format!("{api}/repos/{fork}/git/refs"), Some(&json!({"ref": format!("refs/heads/{branch}"), "sha": sha})))?;
+        if s == 201 || (s == 422 && v["message"].as_str().is_some_and(|m| m.contains("already exists"))) {
+            made = true;
+            break;
+        }
+        if attempt < 9 {
+            std::thread::sleep(std::time::Duration::from_secs(if std::env::var("RP_GITHUB_API").is_ok() { 0 } else { 3 }));
+        }
+    }
+    if !made {
+        return Err("Your copy of the directory wasn't ready in time; publish again in a minute.".into());
+    }
+    let path = format!("entries/{}s/{}.json", it.kind, it.slug);
+    let content = serde_json::to_string_pretty(&entry_json(it, repo, key)).unwrap_or_default() + "\n";
+    let mut body = json!({"message": format!("Add {} {}", it.kind, it.slug), "content": b64().encode(content.as_bytes()), "branch": branch});
+    let (s, v) = gh.call("GET", &format!("{api}/repos/{fork}/contents/{path}?ref={branch}"), None)?;
+    if s == 200 {
+        body["sha"] = v["sha"].clone();
+    }
+    let (s, v) = gh.call("PUT", &format!("{api}/repos/{fork}/contents/{path}"), Some(&body))?;
+    if s != 201 && s != 200 {
+        return Err(gh_error("Adding the directory entry", s, &v));
+    }
+    let text = format!(
+        "{} by @{login}: {}\n\nRepository: https://github.com/{repo}\nPublisher key fingerprint: `{}`\n\nPublished from RustPress.",
+        it.name,
+        it.description.chars().take(300).collect::<String>(),
+        crate::plugins::signing::fingerprint(key)
+    );
+    let (s, v) =
+        gh.call("POST", &format!("{api}/repos/{upstream}/pulls"), Some(&json!({"title": format!("Add {} {}", it.kind, it.name), "head": format!("{login}:{branch}"), "base": "main", "body": text})))?;
+    match s {
+        201 => Ok(v["html_url"].as_str().unwrap_or("").to_string()),
+        422 if v.to_string().contains("already exists") => Ok(format!("https://github.com/{upstream}/pulls")),
+        s => Err(gh_error("Opening the directory pull request", s, &v)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::io::{BufRead, Read as _, Write};
+    use std::sync::{Arc, Mutex};
+
+    /// A tiny fake GitHub API: records calls, answers from a table keyed by "METHOD path".
+    fn fake_github(answers: HashMap<String, (u16, Value)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let me = base.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let mut r = std::io::BufReader::new(c.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = r.read_line(&mut line);
+                let mut parts = line.split_whitespace();
+                let (m, p) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
+                let mut len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; len];
+                let _ = r.read_exact(&mut body);
+                let path = p.split('?').next().unwrap_or("").to_string();
+                seen.lock().unwrap().push(format!("{m} {p}"));
+                let (status, v) = answers.get(&format!("{m} {path}")).cloned().unwrap_or((404, json!({"message": "Not Found"})));
+                let text = v.to_string().replace("{BASE}", &me);
+                let mut c = c;
+                let _ = write!(c, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+            }
+        });
+        (base, calls)
+    }
+
+    fn plugin(app: &App, slug: &str, version: &str) {
+        let d = app.cfg.plugins_dir().join(slug);
+        std::fs::create_dir_all(d.join(".git")).unwrap();
+        std::fs::write(d.join(".git/config"), "secret").unwrap();
+        std::fs::write(d.join(".env"), "TOKEN=x").unwrap();
+        std::fs::write(d.join("publisher.pk8"), "x").unwrap();
+        std::fs::write(d.join("plugin.json"), format!(r#"{{"name":"Pub Test","version":"{version}","runtime":"js","entry":"plugin.js","permissions":[],"description":"Does a thing."}}"#)).unwrap();
+        std::fs::write(d.join("plugin.js"), "const wp = require('rustpress')();\nwp.run();").unwrap();
+        app.plugins.rediscover();
+    }
+
+    /// The zip is signed with the site's key, holds one folder named for the slug, and leaves
+    /// version-control files out; the directory's own check accepts it.
+    #[test]
+    fn built_zip_passes_the_directory_check() {
+        let app = crate::testsite::site("publish-zip");
+        plugin(&app, "zz-pubzip", "1.0.0");
+        let key = ensure_key(&app).unwrap();
+        assert_eq!(ensure_key(&app).unwrap(), key, "made once");
+        let it = item(&app, "plugin", "zz-pubzip").unwrap();
+        let (files, left) = files_to_publish(&it.dir).unwrap();
+        assert!(left.iter().any(|f| f == ".env") && left.iter().any(|f| f == "publisher.pk8"), "{left:?}");
+        let zip = build_zip(&app, &it, &files).unwrap();
+        let mut p = crate::directory::Package {
+            kind: "plugin".into(),
+            slug: "zz-pubzip".into(),
+            download: "https://x/y.zip".into(),
+            sha256: crate::util::sha256_hex(&zip),
+            key: key.clone(),
+            ..Default::default()
+        };
+        crate::directory::describe(&mut p, &zip).unwrap();
+        assert_eq!((p.name.as_str(), p.version.as_str()), ("Pub Test", "1.0.0"));
+        let names: Vec<String> = {
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(&zip)).unwrap();
+            (0..z.len()).map(|i| z.by_index(i).unwrap().name().unwrap().to_string()).collect()
+        };
+        assert!(!names.iter().any(|n| n.contains(".git") || n.contains(".env") || n.ends_with(".pk8")), "{names:?}");
+        // The key survives as an encrypted setting and as a backup the owner can download.
+        assert!(!app.opt(OPTION).contains("PRIVATE KEY"), "stored encrypted");
+        let backup = key_backup(&app).unwrap();
+        let other = crate::testsite::site("publish-zip-2");
+        assert_eq!(import_key(&other, &backup).unwrap(), key);
+    }
+
+    /// First publish: creates the repository and release, uploads the zip, opens the entry
+    /// pull request; the next version is only a release.
+    #[test]
+    fn publish_creates_release_and_listing_pr() {
+        let app = crate::testsite::site("publish-flow");
+        plugin(&app, "zz-pubflow", "1.0.0");
+        let mut a: HashMap<String, (u16, Value)> = HashMap::new();
+        a.insert("GET /user".into(), (200, json!({"login": "ana"})));
+        a.insert("POST /user/repos".into(), (201, json!({"default_branch": "main"})));
+        a.insert(
+            "POST /repos/ana/zz-pubflow/releases".into(),
+            (201, json!({"html_url": "https://github.com/ana/zz-pubflow/releases/v1.0.0", "upload_url": "{BASE}/upload/1{?name,label}", "assets": []})),
+        );
+        a.insert("POST /upload/1".into(), (201, json!({"name": "zz-pubflow.zip"})));
+        a.insert("POST /repos/Witsberry/rustpress-directory/forks".into(), (202, json!({"full_name": "ana/rustpress-directory"})));
+        a.insert("GET /repos/Witsberry/rustpress-directory/git/ref/heads/main".into(), (200, json!({"object": {"sha": "abc"}})));
+        a.insert("POST /repos/ana/rustpress-directory/git/refs".into(), (201, json!({})));
+        a.insert("PUT /repos/ana/rustpress-directory/contents/entries/plugins/zz-pubflow.json".into(), (201, json!({})));
+        a.insert("POST /repos/Witsberry/rustpress-directory/pulls".into(), (201, json!({"html_url": "https://github.com/Witsberry/rustpress-directory/pull/7"})));
+        let (base, calls) = fake_github(a);
+        let _g = crate::directory::tests_env_lock();
+        std::env::set_var("RP_GITHUB_API", &base);
+        std::env::set_var("RP_DIRECTORY", "off");
+        assert_eq!(connect(&app, "ghp_test").unwrap(), "ana");
+        assert!(!app.opt(OPTION).contains("ghp_test"), "token stored encrypted");
+        let out = publish_with(&app, "plugin", "zz-pubflow", false, None).unwrap();
+        assert_eq!(out.pr_url.as_deref(), Some("https://github.com/Witsberry/rustpress-directory/pull/7"));
+        assert!(!out.listed);
+        let log = calls.lock().unwrap().clone();
+        assert!(log.iter().any(|c| c == "POST /upload/1?name=zz-pubflow.zip"), "{log:?}");
+        // An approval names a fingerprint of the files; anything changed since is refused.
+        assert!(publish_with(&app, "plugin", "zz-pubflow", false, Some("stale")).unwrap_err().contains("changed since"));
+        // A lower version is refused before anything is sent.
+        plugin(&app, "zz-pubflow", "0.9.0");
+        assert!(publish_with(&app, "plugin", "zz-pubflow", false, None).unwrap_err().contains("older than the published 1.0.0"));
+        // The next version: a release, and the open pull request is kept (no new fork or PR).
+        plugin(&app, "zz-pubflow", "1.1.0");
+        calls.lock().unwrap().clear();
+        let out = publish_with(&app, "plugin", "zz-pubflow", false, None);
+        std::env::remove_var("RP_GITHUB_API");
+        std::env::remove_var("RP_DIRECTORY");
+        let out = out.unwrap();
+        assert_eq!(out.pr_url.as_deref(), Some("https://github.com/Witsberry/rustpress-directory/pull/7"));
+        assert_eq!(record(&app, "plugin", "zz-pubflow")["version"], "1.1.0");
+        assert!(!calls.lock().unwrap().iter().any(|c| c.contains("/pulls")));
+        assert!(!calls.lock().unwrap().iter().any(|c| c.contains("/forks")));
+    }
+}

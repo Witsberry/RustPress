@@ -73,3 +73,9 @@ Small plugins that compose (APIs: cheat sheet "Building on other plugins").
 - **Behaviour, not looks:** minimal overridable markup (CSS custom properties, slug-prefixed classes, `templates/`); never style the theme's elements. Markup from code (shortcode, block, route, cart, checkout, account): `rp.renderTemplate(name, ctx)` / `rp_render_template()` / `render_template()`, never HTML strings; themes override any file or part (`{% include "plugins/<slug>/templates/parts/x.html" %}`) with `templates/plugins/<slug>/<file>`. `.html` only; sees `ctx` + `site`, `theme_url`; escaped (`|safe`: sanitized HTML only); `__()` uses your text domain.
 - **No side effects:** never deactivate, edit or filter another plugin's private hooks; no load-order reliance (use priorities); never assume a theme.
 - **Clean in time:** activation creates only its own things; deactivation stops its schedules; removal leaves others' data alone.
+
+## Publishing (when the owner wants it in the directory)
+- Directory: one entry file per package in github.com/Witsberry/rustpress-directory; code stays in the publisher's repo. Steps: SDK PROTOCOL › The directory.
+- Easiest: install it, then Plugins/Themes › Add New › Publish (owner connects GitHub there; raise the version, press Publish). Agents: propose_directory_publish.
+- CI alternative: release = GitHub release tagged `v<version>` (same as plugin.json / style.css), asset `<slug>.zip` with one `<slug>/` folder, signed (`rp plugin keygen`, then the directory's `templates/release.yml`). The key never goes in the repo or chat: the owner adds it as a secret.
+- Prefer `js` / `wasm`: cards show them as Sandboxed; other runtimes show Full access to the server.

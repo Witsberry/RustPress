@@ -41,6 +41,11 @@ fn px(v: &str) -> u32 {
     v.trim().trim_end_matches("px").trim().parse().ok().filter(|n| (1..=10000).contains(n)).unwrap_or(0)
 }
 
+/// A theme in a folder that isn't installed (a downloaded package being checked).
+pub fn read_theme_at(dir: &Path, slug: &str) -> Option<ThemeInfo> {
+    read_theme(dir.to_path_buf(), slug.to_string())
+}
+
 fn read_theme(dir: PathBuf, slug: String) -> Option<ThemeInfo> {
     let css = std::fs::read_to_string(dir.join("style.css")).ok()?;
     let mut cut = css.len().min(8192);
@@ -970,7 +975,11 @@ fn wordpress_theme_at(dir: &Path, depth: usize) -> bool {
 
 /// Install a theme from an uploaded zip (checked before it is moved into place); with `convert`, a WordPress theme is converted on the way in.
 pub fn install_upload_opts(app: &App, filename: &str, data: &[u8], replace: bool, convert: bool) -> Result<Installed, String> {
-    install_upload_into(app, &app.cfg.themes_dir(), filename, data, replace, convert)
+    let done = install_upload_into(app, &app.cfg.themes_dir(), filename, data, replace, convert)?;
+    // A theme put in place by hand is no longer the directory's: no update offers for it (the
+    // directory's own install pins its publisher again right after).
+    crate::plugins::signing::unpin(app, &format!("theme:{}", done.slug));
+    Ok(done)
 }
 
 /// The same, into another themes folder (finishing a WordPress migration installs into the new
@@ -1076,6 +1085,7 @@ pub fn delete(app: &App, slug: &str) -> Result<(), String> {
         return Err(format!("{} {} built on this theme. Delete {} first.", children.join(", "), if children.len() == 1 { "is" } else { "are" }, if children.len() == 1 { "it" } else { "them" }));
     }
     std::fs::remove_dir_all(&t.dir).map_err(|e| e.to_string())?;
+    crate::plugins::signing::unpin(app, &format!("theme:{slug}"));
     // Remember it, so a bundled theme isn't put back at the next start.
     let record_path = app.cfg.themes_dir().join(".rustpress-bundled.json");
     let mut record: serde_json::Map<String, Value> = std::fs::read_to_string(&record_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
@@ -1304,6 +1314,27 @@ mod block_fn_tests {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    /// A theme put in place by hand, or deleted, forgets the directory publisher's key: no
+    /// update offer may then overwrite someone else's theme of the same name.
+    #[test]
+    fn hand_uploads_and_deletes_forget_the_theme_pin() {
+        let app = crate::testsite::site("theme-pin-forget");
+        let src = std::env::temp_dir().join(format!("rp-theme-pin-{}", crate::util::random_token(8)));
+        std::fs::create_dir_all(src.join("zz-pinned")).unwrap();
+        std::fs::write(src.join("zz-pinned/style.css"), "/*\nTheme Name: Pinned\nVersion: 1.0.0\n*/").unwrap();
+        std::fs::create_dir_all(src.join("zz-pinned/templates")).unwrap();
+        std::fs::write(src.join("zz-pinned/templates/index.html"), "{{ site.name }}").unwrap();
+        let zip = crate::archive::pack(&[("zz-pinned".into(), src.join("zz-pinned"))]).unwrap();
+        let pin = "theme:zz-pinned";
+        crate::plugins::signing::record(&app, pin, Some("a2V5"), false);
+        super::install_upload_opts(&app, "zz-pinned.zip", &zip, false, false).unwrap();
+        assert!(crate::plugins::signing::pinned(&app, pin).is_none(), "hand upload");
+        crate::plugins::signing::record(&app, pin, Some("a2V5"), true);
+        super::delete(&app, "zz-pinned").unwrap();
+        assert!(crate::plugins::signing::pinned(&app, pin).is_none(), "delete");
+        let _ = std::fs::remove_dir_all(&src);
+    }
 
     #[test]
     fn plugin_templates_use_the_plugin_text_domain() {

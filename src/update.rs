@@ -69,13 +69,38 @@ pub fn latest() -> Result<Release, String> {
     Ok(Release { version: tag.trim_start_matches('v').to_string(), url: v["html_url"].as_str().unwrap_or("").to_string(), asset, sums, sig })
 }
 
-fn parse(v: &str) -> Vec<u64> {
-    v.trim_start_matches('v').split(['.', '-', '+']).take(3).map(|p| p.parse().unwrap_or(0)).collect()
+/// `1.2.3-beta.2+build` as ([1, 2, 3], release?, [pre-release parts]): a release is newer than
+/// its pre-releases, and pre-release parts compare as numbers when they are numbers.
+fn parse(v: &str) -> (Vec<u64>, bool, Vec<(u64, String)>) {
+    let v = v.trim().trim_start_matches('v');
+    let v = v.split('+').next().unwrap_or("");
+    let (core, pre) = match v.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (v, None),
+    };
+    let mut nums: Vec<u64> = core.split('.').take(3).map(|p| p.parse().unwrap_or(0)).collect();
+    nums.resize(3, 0);
+    let pre_parts = pre.map(|p| p.split('.').map(|x| (x.parse().unwrap_or(0), x.to_string())).collect()).unwrap_or_default();
+    (nums, pre.is_none(), pre_parts)
 }
 
 /// Whether `candidate` is a newer version than `current`.
 pub fn is_newer(candidate: &str, current: &str) -> bool {
     parse(candidate) > parse(current)
+}
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn releases_follow_their_pre_releases() {
+        use super::is_newer;
+        assert!(is_newer("1.0.0", "1.0.0-beta.1"));
+        assert!(!is_newer("1.0.0-beta.1", "1.0.0"));
+        assert!(is_newer("1.0.0-beta.10", "1.0.0-beta.9"));
+        assert!(is_newer("v1.2", "1.1.9"));
+        assert!(!is_newer("1.0", "1.0.0"));
+        assert!(is_newer("0.1.33", "0.1.32"));
+    }
 }
 
 /// Check, cache the result for the admin, and return it.

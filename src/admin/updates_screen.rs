@@ -38,7 +38,20 @@ pub fn screen(s: &Screen) -> Resp {
             return die_forbidden(app);
         }
         match s.req.post.str("do").as_str() {
+            // A plugin or theme from the directory.
+            "package" => {
+                let kind = if s.req.post.str("kind") == "theme" { "theme" } else { "plugin" };
+                let allowed = if kind == "theme" { s.can("switch_themes") && s.can("manage_options") } else { s.can("install_plugins") };
+                if !allowed {
+                    return die_forbidden(app);
+                }
+                msg = match crate::directory::install(app, kind, &s.req.post.str("slug"), false) {
+                    Ok(m) => notice("success", &esc_html(&m)),
+                    Err(e) => notice("error", &esc_html(&e)),
+                };
+            }
             "check" => {
+                let _ = crate::directory::packages(true);
                 msg = match crate::update::check(app) {
                     Ok(r) if crate::update::is_newer(&r.version, VERSION) => notice("info", &format!("RustPress {} is available.", esc_html(&r.version))),
                     Ok(_) => notice("success", "You have the latest version of RustPress."),
@@ -122,12 +135,13 @@ pub fn screen(s: &Screen) -> Resp {
         None => "<h2>You have the latest version of RustPress</h2>".to_string(),
     };
     let body = format!(
-        "<div class=\"wrap\" data-version=\"{ver}\"><h1>RustPress Updates</h1>{msg}{switch_note}<p>Installed version: <b>{ver}</b> ({os}-{arch}). Last checked: {checked}. {check_form}</p>{status}\
+        "<div class=\"wrap\" data-version=\"{ver}\"><h1>RustPress Updates</h1>{msg}{switch_note}<p>Installed version: <b>{ver}</b> ({os}-{arch}). Last checked: {checked}. {check_form}</p>{status}{packages}\
          <h2>From the command line</h2><p><code>rp update --check</code> shows whether an update is available; <code>rp update</code> installs it, and every running server switches over without downtime.</p></div>",
         ver = esc_html(VERSION),
         os = std::env::consts::OS,
         arch = std::env::consts::ARCH,
         checked = esc_html(&checked.unwrap_or_else(|| "never".into())),
+        packages = super::directory_screen::updates_section(s),
     );
     page(s, "Updates", "update-core.php", &body)
 }

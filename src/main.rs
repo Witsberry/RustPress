@@ -5,11 +5,13 @@
 //!   rp install  --url URL --title TITLE --user NAME --password - --email EMAIL (password from stdin or RP_ADMIN_PASSWORD) [--no-sample] [--private]
 //!   rp export   OUT_DIR [--base URL]        static HTML copy of the public site (URL: where it will be hosted)
 //!   rp publish  [--dry-run]                 export and push to the Git repository set in Tools › Static publishing
-//!   rp plugin   list | activate SLUG | deactivate SLUG | export SLUG [FILE] | install FILE [--replace] [--activate]
+//!   rp plugin   list | activate SLUG | deactivate SLUG | export SLUG [FILE] | install FILE|SLUG [--replace] [--activate]
+//!                                            (SLUG: from the RustPress directory, signed and checked)
 //!               build DIR|SLUG               compile a Rust plugin to plugin.wasm (needs Rust + the wasm32 target)
 //!               keygen OUT_FILE              make a publisher signing key (Ed25519, PKCS#8, owner-only file)
-//!               sign KEY_FILE DIR|ZIP        sign a plugin folder or zip (adds rp-signature.json)
-//!   rp theme    list | activate SLUG | build SLUG (Tailwind) | export SLUG [FILE] | install FILE [--replace] [--activate] [--convert]
+//!               sign KEY_FILE DIR|ZIP        sign a plugin or theme folder or zip (adds rp-signature.json)
+//!   rp theme    list | activate SLUG | build SLUG (Tailwind) | export SLUG [FILE] | install FILE|SLUG [--replace] [--activate] [--convert]
+//!   rp directory build ENTRIES OUT [--previous OLD] | sign KEY index.json | check ENTRY…   (directory repository CI)
 //!   rp backup   [FILE]                       every theme and plugin in one zip
 //!   rp import   FILE.xml [--author LOGIN] [--no-attachments]   WordPress export file (WXR)
 //!   rp export-content [FILE.xml] [--content post|page|all]      WordPress export file
@@ -88,6 +90,8 @@ mod csrf;
 mod db;
 mod dbtools;
 mod defaults;
+mod directory;
+mod directory_publish;
 mod export;
 mod feed;
 mod fields;
@@ -254,6 +258,49 @@ fn main() {
     }
     if cmd == "update" {
         update::cli(&root, has(&args, "--check"), has(&args, "--now"));
+        return;
+    }
+    // The directory's own tools (its repository's CI): no site needed.
+    if cmd == "directory" {
+        match (pos.get(1).map(|s| s.as_str()), pos.get(2), pos.get(3)) {
+            (Some("build"), Some(entries), Some(out)) => {
+                let previous = args.iter().position(|a| a == "--previous").and_then(|i| args.get(i + 1)).and_then(|f| std::fs::read(f).ok());
+                match directory::build(std::path::Path::new(entries), previous.as_deref()) {
+                    Ok((list, problems)) => {
+                        for p in &problems {
+                            eprintln!("warning: {p}");
+                        }
+                        std::fs::write(out, serde_json::to_vec_pretty(&list).unwrap_or_default()).unwrap_or_else(|e| fail(&format!("{out}: {e}")));
+                        println!("Wrote {out}: {} packages, {} problems.", list["packages"].as_array().map(|a| a.len()).unwrap_or(0), problems.len());
+                    }
+                    Err(e) => fail(&e),
+                }
+            }
+            (Some("sign"), Some(key), Some(index)) => match directory::sign_index(std::path::Path::new(key), std::path::Path::new(index)) {
+                Ok(out) => println!("Signed: {out}"),
+                Err(e) => fail(&e),
+            },
+            // A pull request's entry files: checked like the build does, nothing written.
+            (Some("check"), Some(_), _) => {
+                let mut bad = 0;
+                for f in &pos[2..] {
+                    let r = std::fs::read_to_string(f)
+                        .map_err(|e| e.to_string())
+                        .and_then(|t| serde_json::from_str::<directory::Entry>(&t).map_err(|e| e.to_string()))
+                        .and_then(|e| directory::entry_fits_file(&e, std::path::Path::new(f)).map(|_| e))
+                        .and_then(|e| directory::package_from_release(&e));
+                    match r {
+                        Ok(p) => println!("ok  {f}: {} {} ({}, {})", p.name, p.version, p.access_label(), p.license),
+                        Err(e) => {
+                            bad += 1;
+                            println!("BAD {f}: {e}");
+                        }
+                    }
+                }
+                std::process::exit(if bad > 0 { 1 } else { 0 });
+            }
+            _ => fail("usage: rp directory build ENTRIES_DIR OUT.json [--previous OLD.json] | sign KEY_FILE index.json | check ENTRY.json…"),
+        }
         return;
     }
     // Plugin signing keys: no site needed.
@@ -550,6 +597,11 @@ fn main() {
                     Err(e) => fail(&e),
                 }
             }
+            // A name instead of a file: from the directory.
+            (Some("install"), Some(slug)) if !std::path::Path::new(slug).exists() && !slug.contains(['.', '/', '\\']) => match directory::install(&app, "theme", slug, has(&args, "--activate")) {
+                Ok(m) => println!("{m}"),
+                Err(e) => fail(&e),
+            },
             (Some("install"), Some(file)) => {
                 let data = std::fs::read(file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
                 match themes::install_upload_opts(&app, file, &data, has(&args, "--replace"), has(&args, "--convert")) {
@@ -716,6 +768,11 @@ fn main() {
                     Err(e) => fail(&e),
                 }
             }
+            // A name instead of a file: from the directory.
+            (Some("install"), Some(slug)) if !std::path::Path::new(slug).exists() && !slug.contains(['.', '/', '\\']) => match directory::install(&app, "plugin", slug, has(&args, "--activate")) {
+                Ok(m) => println!("{m}"),
+                Err(e) => fail(&e),
+            },
             (Some("install"), Some(file)) => {
                 let data = std::fs::read(file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
                 match app.plugins.install_upload(&app, file, &data, has(&args, "--replace")) {

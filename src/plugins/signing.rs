@@ -295,7 +295,9 @@ pub fn sign_dir(key: &Ed25519KeyPair, root: &Path) -> Result<String, String> {
 /// The plugin folders in `dir`: itself when it is one, else the plugins in it (a package, or
 /// its `plugins/` folder).
 fn plugin_roots(dir: &Path) -> Vec<PathBuf> {
-    if super::read_manifest(dir).is_some() {
+    // A theme folder signs the same way (its publisher's key is pinned as `theme:<slug>`).
+    let is_theme = std::fs::read_to_string(dir.join("style.css")).is_ok_and(|css| css.lines().take(40).any(|l| l.trim_start_matches([' ', '*', '/']).starts_with("Theme Name:")));
+    if super::read_manifest(dir).is_some() || is_theme {
         return vec![dir.to_path_buf()];
     }
     let base = if dir.join("plugins").is_dir() { dir.join("plugins") } else { dir.to_path_buf() };
@@ -313,7 +315,7 @@ pub fn sign_package(key: &Ed25519KeyPair, target: &Path) -> Result<Vec<(String, 
     if target.is_dir() {
         let roots = plugin_roots(target);
         if roots.is_empty() {
-            return Err(format!("No plugin in {} (it needs a plugin.json, a PHP plugin header or a plugin.wasm).", target.display()));
+            return Err(format!("No plugin or theme in {} (it needs a plugin.json, a PHP plugin header, a plugin.wasm or a theme style.css).", target.display()));
         }
         return roots.iter().map(|r| sign_dir(key, r).map(|fp| (name_of(r, target), fp))).collect();
     }

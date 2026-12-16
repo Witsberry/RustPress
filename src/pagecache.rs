@@ -385,6 +385,7 @@ pub fn option_is_internal(name: &str) -> bool {
             "rp_cron",
             "rp_mail",
             "rp_update",
+            "rp_directory",
             "rp_housekeeping",
             "rp_plugin_memory",
             "rp_plugin_notices",
