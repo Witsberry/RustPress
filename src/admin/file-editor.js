@@ -218,6 +218,29 @@ if (typeof module === 'object' && module.exports) module.exports = rpFormat;
   bind('Mod-D', 'selectNextOccurrence');
   bind('Shift-Mod-L', 'findAllUnder');
   bind('Shift-Mod-K', 'deleteLine');
+  // On a Mac the browser cuts and copies only with ⌘; Ctrl+X/C/V work there too, as people coming
+  // from Windows and Linux expect. Cut and copy go through the browser (the clipboard, a whole
+  // line when nothing is selected); paste reads the clipboard where the browser allows it.
+  if (mac) {
+    keys['Ctrl-X'] = function (cm) {
+      // Nothing selected: the whole line (VS Code's cut), selected first so the browser cuts it.
+      if (!cm.somethingSelected()) {
+        cm.setSelections(cm.listSelections().map(function (r) {
+          var l = r.head.line, last = l >= cm.lastLine();
+          return { anchor: CodeMirror.Pos(last && l > 0 ? l - 1 : l, last && l > 0 ? cm.getLine(l - 1).length : 0), head: last ? CodeMirror.Pos(l, cm.getLine(l).length) : CodeMirror.Pos(l + 1, 0) };
+        }));
+        // CodeMirror puts a selection into its hidden text box when the key is done; the cut
+        // happens now, so put it there first.
+        if (cm.display.input && cm.display.input.reset) cm.display.input.reset();
+      }
+      document.execCommand('cut');
+    };
+    keys['Ctrl-C'] = function () { document.execCommand('copy'); };
+    keys['Ctrl-V'] = function (cm) {
+      if (!navigator.clipboard || !navigator.clipboard.readText) return CodeMirror.Pass;
+      navigator.clipboard.readText().then(function (t) { if (t) cm.replaceSelection(t, 'end', 'paste'); }, function () { msg('Paste with ⌘V (the browser didn’t allow reading the clipboard).'); });
+    };
+  }
   bind('Alt-Up', 'swapLineUp');
   bind('Alt-Down', 'swapLineDown');
   bind('Shift-Alt-Down', 'duplicateLine');

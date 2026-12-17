@@ -1,3 +1,10 @@
+## What's new in 0.1.35
+
+### Fixes
+
+- File editor: selected code is clearly highlighted (it was a faint grey, so selecting looked broken). On a Mac, Ctrl+X and Ctrl+C cut and copy like ⌘X and ⌘C; with nothing selected, Ctrl+X cuts the whole line, as in VS Code.
+- After publishing a plugin or theme, the repository link in the message no longer includes the closing bracket (it led to a 404).
+
 ## What's new in 0.1.34
 
 ### New

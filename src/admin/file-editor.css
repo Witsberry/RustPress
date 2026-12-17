@@ -73,6 +73,11 @@
 .rp-vs-ed .CodeMirror{position:absolute;inset:0;height:auto;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace}
 .rp-vs-ed textarea{position:absolute;inset:0;box-sizing:border-box;width:100%;height:100%;resize:none;border:0;background:#1e1f24;color:#e6e8ec;font:13px/1.5 ui-monospace,monospace;padding:10px}
 .rp-vs .CodeMirror-activeline-background{background:rgba(255,255,255,.04)}
+/* Selection as VS Code shows it (the theme's own is a faint grey, hard to see). */
+.rp-vs .CodeMirror-selected{background:#3a3d41!important}
+.rp-vs .CodeMirror-focused .CodeMirror-selected{background:#264f78!important}
+.rp-vs .CodeMirror-line::selection,.rp-vs .CodeMirror-line>span::selection,.rp-vs .CodeMirror-line>span>span::selection{background:#264f78}
+.rp-vs .CodeMirror-line::-moz-selection,.rp-vs .CodeMirror-line>span::-moz-selection,.rp-vs .CodeMirror-line>span>span::-moz-selection{background:#264f78}
 .rp-vs .cm-matchhighlight{background:rgba(255,255,255,.09);border-radius:2px}
 .rp-vs .cm-searching{background:rgba(234,179,8,.28);border-radius:2px}
 .rp-vs .CodeMirror-foldgutter{width:14px}

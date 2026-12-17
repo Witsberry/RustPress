@@ -213,20 +213,48 @@ pub fn screen(s: &Screen, kind: &str, page_name: &str) -> Resp {
     page(s, title, if kind == "theme" { "themes.php" } else { page_name }, &body)
 }
 
-/// Escape a message and make its https links clickable.
+/// Escape a message and make its https links clickable. Punctuation around a link stays text:
+/// "(code: https://github.com/a/b)." links only the address; a ")" stays in the link only when
+/// the link has its own "(" (as GitHub links them).
 fn linkify(text: &str) -> String {
     text.split(' ')
         .map(|w| {
-            let (word, tail) = match w.strip_suffix('.') {
-                Some(x) => (x, "."),
-                None => (w, ""),
+            let (head, rest) = match w.find("https://") {
+                Some(i) if w[..i].chars().all(|c| matches!(c, '(' | '[' | '"' | '\'' | '<')) => w.split_at(i),
+                _ => return esc_html(w),
             };
-            if word.starts_with("https://") {
-                format!("<a href=\"{0}\" target=\"_blank\" rel=\"noopener noreferrer\">{0}</a>{tail}", esc_html(word))
-            } else {
-                esc_html(w)
+            let mut url = rest;
+            while let Some(c) = url.chars().last() {
+                let unbalanced = c == ')' && url.matches(')').count() > url.matches('(').count();
+                if unbalanced || matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ']' | '"' | '\'' | '>') {
+                    url = &url[..url.len() - c.len_utf8()];
+                } else {
+                    break;
+                }
             }
+            let tail = &rest[url.len()..];
+            format!("{h}<a href=\"{u}\" target=\"_blank\" rel=\"noopener noreferrer\">{u}</a>{t}", h = esc_html(head), u = esc_html(url), t = esc_html(tail))
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    /// Brackets and full stops around a link aren't part of it (the published message ends
+    /// "(code: https://github.com/a/b).").
+    #[test]
+    fn links_leave_punctuation_out() {
+        let html = super::linkify("Plugin 1.0 is published: https://github.com/a/b/releases/tag/v1.0 (code: https://github.com/a/b).");
+        assert!(html.contains("href=\"https://github.com/a/b/releases/tag/v1.0\""), "{html}");
+        assert!(html.contains("href=\"https://github.com/a/b\"") && html.ends_with("</a>)."), "{html}");
+        // A link's own brackets stay.
+        assert!(super::linkify("see https://en.wikipedia.org/wiki/Rust_(language).").contains("href=\"https://en.wikipedia.org/wiki/Rust_(language)\""));
+        // Text is escaped, and only https links become links.
+        assert_eq!(super::linkify("<b> http://x.test"), "&lt;b&gt; http://x.test");
+        assert_eq!(
+            super::linkify("(https://x.test/\"onmouseover=1)"),
+            "(<a href=\"https://x.test/&quot;onmouseover=1\" target=\"_blank\" rel=\"noopener noreferrer\">https://x.test/&quot;onmouseover=1</a>)"
+        );
+    }
 }
