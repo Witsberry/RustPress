@@ -753,14 +753,13 @@ fn php_value(b: &[u8], pos: &mut usize, depth: usize) -> Option<serde_json::Valu
     if depth > PHP_MAX_DEPTH {
         return None;
     }
+    // A value cut short (truncated in the database, a hand-edited option) has no terminator, or
+    // leaves `pos` past the end: that is "not serialized", never a slice out of range.
     let read_until = |b: &[u8], pos: &mut usize, end: u8| -> Option<String> {
-        let start = *pos;
-        while *pos < b.len() && b[*pos] != end {
-            *pos += 1;
-        }
-        let s = String::from_utf8_lossy(&b[start..*pos]).to_string();
-        *pos += 1;
-        Some(s)
+        let rest = b.get(*pos..)?;
+        let n = rest.iter().position(|&c| c == end)?;
+        *pos += n + 1;
+        Some(String::from_utf8_lossy(&rest[..n]).into_owned())
     };
     let kind = *b.get(*pos)?;
     *pos += 2; // "x:"
@@ -1227,6 +1226,20 @@ mod unserialize_tests {
         assert!(super::maybe_unserialize("a:999999999999:{}").is_string());
         assert!(super::maybe_unserialize("s:18446744073709551615:\"x\";").is_string());
         assert_eq!(super::maybe_unserialize("a:1:{i:0;s:1:\"x\";}"), serde_json::json!(["x"]));
+    }
+
+    /// Issue #41: a value cut short ("b:1", "a:1:{s:3:\"abc\"") left the parser past the end and
+    /// sliced out of range, panicking the request. Every prefix of a real value must be safe.
+    #[test]
+    fn truncated_values_dont_panic() {
+        let full = r#"a:3:{s:13:"administrator";b:1;i:7;d:1.5;s:4:"list";a:2:{i:0;N;i:1;O:8:"stdClass":1:{s:1:"k";i:2;}}}"#;
+        assert!(super::maybe_unserialize(full).is_object());
+        for end in 1..full.len() {
+            let _ = super::maybe_unserialize(&full[..end]);
+        }
+        for s in ["b", "b:", "b:1", "i:5", "s:3:", "s:3:\"ab", "a:1:{s:3:\"abc\"", "O:8:\"stdC", "a:1:{i:0;i:1"] {
+            assert!(super::maybe_unserialize(s).is_string(), "{s}");
+        }
     }
 }
 

@@ -209,6 +209,7 @@ One line per fixed finding: date · boundary or class · what · fix commit · r
 - 2026-12 · abuse · REST `include`/`exclude` lists took any number of ids, and GET requests parsed JSON bodies · 1,000 ids at most, bodies ignored on GET/HEAD · code
 - 2026-12 · 03 · Apache (CGI): uploaded .svg/.html/.xml were served by Apache itself, without RustPress's nosniff and sandbox headers (stored XSS on the site's origin) · such uploads go through RustPress; uploads folder gets nosniff and a script-free CSP from mod_headers · cgi tests uploads_that_could_run_go_through_rustpress
 - 2026-12 · abuse · every held comment emptied the page cache (and purged the CDN, started a static export): a comment flood kept the site uncached · held comments change only the comment counts' key · code
+- 2026-12 · abuse · a cut-short PHP-serialized value ("b:1", a truncated option or meta) made the unserializer slice past the end and panic the request (#41) · reading stops at the end and the value is kept as text · util unserialize_tests::truncated_values_dont_panic
 - 2026-11 · auth · login CSRF; account enumeration by answer and timing; app passwords over http · 296b58b
 
 Phase 49 (attack chains) re-checked 2026-12-03: visitor→comment→admin XSS, plugin→hook→admin, fetched page→agent→exfiltration, CGI brute force→admin, upload→same-origin script, Host→cache poisoning; each chain broken by at least one fix above. Phase 50: every line above has a fix in code and a test or check.
