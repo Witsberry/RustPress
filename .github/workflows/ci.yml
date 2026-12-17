@@ -91,17 +91,17 @@ jobs:
       matrix:
         include:
           - name: MySQL 8.0
-            image: mysql:8.0
+            image: public.ecr.aws/docker/library/mysql:8.0
             port: 3306
             url: mysql://root:root@127.0.0.1:3306/rp_test
             health: --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot" --health-interval=5s --health-timeout=5s --health-retries=30
           - name: MariaDB 11
-            image: mariadb:11
+            image: public.ecr.aws/docker/library/mariadb:11
             port: 3306
             url: mariadb://root:root@127.0.0.1:3306/rp_test
             health: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=5s --health-retries=30
           - name: PostgreSQL 16
-            image: postgres:16
+            image: public.ecr.aws/docker/library/postgres:16
             port: 5432
             url: postgres://postgres:postgres@127.0.0.1:5432/rp_test
             health: --health-cmd="pg_isready -U postgres" --health-interval=5s --health-timeout=5s --health-retries=30
