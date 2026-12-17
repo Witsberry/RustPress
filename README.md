@@ -664,8 +664,13 @@ programs while compiling. Without the sandbox, nothing is built.
 * **File editors** for themes and plugins, in a lightweight VS Code-like layout:
   - a nested file tree with a filter, which you can resize or hide (Ctrl+B) and which becomes a
     drawer on phones;
-  - unsaved markers and a status bar;
-  - syntax checks, and automatic undo if a change breaks the site.
+  - tabs (up to 12, each keeping its cursor and scroll), with preview tabs and a close menu;
+  - search in all files (Ctrl+Shift+F), find and replace, go to file (Ctrl+P), go to line;
+  - autocomplete (including RustPress's PHP functions), formatting (Shift+Alt+F) and VS Code's
+    shortcuts (F1 lists them);
+  - on phones: full screen above the keyboard, with a row of coding keys;
+  - syntax checks as you type, a warning if the file changed since you opened it, "Undo last
+    save", and automatic undo if a change breaks the site.
 * **Redirects** (Tools › Redirects, REST `rp/v1/redirects`, agent and MCP tools):
   - 301, 302, 307 and 308 redirects, and 410 for removed pages;
   - hit counts and CSV import;

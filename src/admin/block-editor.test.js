@@ -1,7 +1,8 @@
 // Model tests for block-editor.js: `node src/admin/block-editor.test.js` (run by `cargo test`).
 'use strict';
 const assert = require('assert');
-const m = require('./block-editor.js');
+// RP_BLOCK_EDITOR_JS: the same tests on the minified copy (src/min_tests.rs).
+const m = require(process.env.RP_BLOCK_EDITOR_JS || './block-editor.js');
 
 // Content as Gutenberg saves it.
 const GUTENBERG = `<!-- wp:paragraph {"className":"lead"} -->

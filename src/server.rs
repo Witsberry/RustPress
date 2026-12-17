@@ -389,7 +389,7 @@ fn client_ip(app: &AppRef, headers: &axum::http::HeaderMap, addr: SocketAddr) ->
 /// `GET /rp-ws/client.js`: the browser client for the realtime server (no outside script).
 async fn rt_client() -> Response {
     use axum::response::IntoResponse;
-    ([(axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8"), (axum::http::header::CACHE_CONTROL, "public, max-age=3600")], include_str!("realtime-client.js")).into_response()
+    ([(axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8"), (axum::http::header::CACHE_CONTROL, "public, max-age=3600")], include_str!("min/realtime-client.js")).into_response()
 }
 
 /// `GET /rp-ws/app/<key>`: a realtime WebSocket (realtime.rs).

@@ -113,6 +113,8 @@ mod logs;
 mod mail;
 mod media;
 mod menus;
+#[cfg(test)]
+mod min_tests;
 mod minify;
 mod nodeapp;
 mod notify;

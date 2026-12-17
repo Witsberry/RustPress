@@ -163,6 +163,45 @@ impl Entry {
     }
 }
 
+/// A fixed asset (the file editor's script) compressed once, not for every request.
+pub struct Precompressed {
+    body: Vec<u8>,
+    gzip: Option<Vec<u8>>,
+    br: Option<Vec<u8>>,
+}
+
+impl Precompressed {
+    pub fn new(body: &[u8]) -> Precompressed {
+        let br = {
+            let mut out = Vec::with_capacity(body.len() / 4);
+            let ok = {
+                // Quality 9: made once, so the smaller copy is worth the time (about 25 ms).
+                let mut enc = brotli::CompressorWriter::new(&mut out, 4096, 9, 22);
+                enc.write_all(body).is_ok()
+            };
+            (ok && out.len() < body.len()).then_some(out)
+        };
+        Precompressed { body: body.to_vec(), gzip: gzip(body), br }
+    }
+
+    /// The copy the request prefers, with its Content-Encoding; cached for a year (the address
+    /// carries a version). The server's compression leaves an encoded response alone.
+    pub fn respond(&self, accept_encoding: &str, content_type: &str) -> Resp {
+        let coding = pick(accept_encoding, self.br.is_some(), self.gzip.is_some());
+        let body = match coding {
+            Coding::Br => self.br.as_ref(),
+            Coding::Gzip => self.gzip.as_ref(),
+            Coding::Identity => None,
+        }
+        .unwrap_or(&self.body);
+        let mut r = Resp::new(200, content_type, body.clone()).header("Cache-Control", "public, max-age=31536000, immutable").header("Vary", "accept-encoding");
+        if let Some(name) = coding.name() {
+            r = r.header("Content-Encoding", name);
+        }
+        r
+    }
+}
+
 fn gzip(body: &[u8]) -> Option<Vec<u8>> {
     let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 4), flate2::Compression::new(6));
     enc.write_all(body).ok()?;

@@ -4,6 +4,16 @@
 
 **Icons and screenshot galleries in the directory (#42).** A plugin or theme can ship an icon (`icon.svg`, `.png`, `.jpg` or `.webp`). Plugins › Add New, Themes › Add New and the Details page show it instead of the first letter of the name, so packages from the same publisher are easy to tell apart. Up to eight screenshots (`screenshot` and `screenshots/2` … `screenshots/8`) show as a gallery on the Details page: arrows, swipe, arrow keys and thumbnails. Any size works: the directory makes the icon a 256x256 square and screenshots at most 1200x900, all WebP. A README can show the screenshots with `![Settings](screenshots/2.webp)`. AI agents take the extra screenshots, put them in the README, and draw an icon, or use the logo you attach to the chat.
 
+**A code editor for themes and plugins.** Appearance › Theme File Editor and Plugins › Plugin File Editor now work like a small VS Code:
+- **Tabs.** A single click opens a file in a preview tab; editing it or double-clicking keeps it open. At most 12 files stay open, and a file with unsaved changes is never closed for you. Each file keeps its cursor and scroll position, and the open tabs come back after a reload. Right-click a tab to close others, close saved files and more; drag tabs to reorder them.
+- **Search.** Search in all files (Ctrl+Shift+F) with match case, whole word, regular expressions and a files filter. Find and replace in the open file (Ctrl+F, Ctrl+H). Go to file (Ctrl+P) and go to line (Ctrl+G).
+- **Autocomplete, format and checks.** Suggestions come up as you type, including RustPress's PHP functions and template tags. Shift+Alt+F formats JSON and CSS and trims trailing spaces elsewhere; format on save can be turned on. PHP, JavaScript, Python, JSON and theme templates are checked as you type.
+- **Saving.** Ctrl+S saves. If the file changed on disk since you opened it, you're asked before it's overwritten. A save that would break the site is undone, and "Undo last save" brings back the version before it.
+- **VS Code's shortcuts.** For example: Ctrl+D (next match), Alt+↑/↓ (move line), Ctrl+/ (comment), Alt+click (another cursor). Press F1 for the full list.
+- **Phones and tablets.** The editor opens full screen above the keyboard, with a row of coding keys (Tab, brackets, quotes, arrows, undo) and a ⋯ menu for everything that needs a shortcut on a computer.
+
+**Smaller admin downloads.** The admin's scripts and styles ship minified, about a third smaller (the block editor goes from 143 KB to 98 KB).
+
 ### Fixes
 
 - A cut-short PHP-serialized value in the database (an option or meta from WordPress that was truncated) no longer crashes the request that reads it; it is read as plain text (#41).

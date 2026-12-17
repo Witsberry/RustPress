@@ -1,0 +1,10 @@
+# The minified copies (src/min/) carry a hash of their source: both keep LF line endings on
+# every system, so a Windows checkout matches.
+src/admin/admin.js text eol=lf
+src/admin/block-editor.js text eol=lf
+src/admin/file-editor.js text eol=lf
+src/realtime-client.js text eol=lf
+src/admin/admin.css text eol=lf
+src/admin/file-editor.css text eol=lf
+src/convert/core-blocks.css text eol=lf
+src/min/* text eol=lf

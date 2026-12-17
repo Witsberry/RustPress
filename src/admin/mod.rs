@@ -37,61 +37,19 @@ use crate::util::{self, esc_attr, esc_html};
 use serde_json::json;
 
 /// The admin stylesheet as written: comments for people, tokens at the top.
-pub const CSS: &str = include_str!("admin.css");
+/// Minified copy of admin.css (scripts/minify.sh).
+pub const CSS: &str = include_str!("../min/admin.css");
 
 /// The admin stylesheet as pages carry it: comments and indentation dropped.
 pub fn admin_css() -> &'static str {
-    static MIN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| minify_css(CSS));
-    &MIN
+    // Minified at build time (scripts/minify.sh); without the version line.
+    CSS.split_once('\n').map_or(CSS, |(_, rest)| rest)
 }
 
-/// Drops comments, indentation and blank lines (quoted strings are kept as they are).
-fn minify_css(src: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let mut it = src.chars().peekable();
-    let (mut quote, mut comment, mut star) = (None, false, false);
-    while let Some(c) = it.next() {
-        if comment {
-            comment = !(star && c == '/');
-            star = c == '*';
-            continue;
-        }
-        if let Some(q) = quote {
-            out.push(c);
-            if c == '\\' {
-                out.extend(it.next());
-            } else if c == q {
-                quote = None;
-            }
-            continue;
-        }
-        match c {
-            '"' | '\'' => {
-                quote = Some(c);
-                out.push(c);
-            }
-            '/' if it.peek() == Some(&'*') => {
-                it.next();
-                (comment, star) = (true, false);
-            }
-            '\n' => {
-                while out.ends_with([' ', '\t']) {
-                    out.pop();
-                }
-                if !out.is_empty() && !out.ends_with('\n') {
-                    out.push('\n');
-                }
-                while it.next_if(|c| *c == ' ' || *c == '\t').is_some() {}
-            }
-            _ => out.push(c),
-        }
-    }
-    out
-}
-const ADMIN_JS: &str = include_str!("admin.js");
+const ADMIN_JS: &str = include_str!("../min/admin.js");
 const ALPINE_JS: &str = include_str!("vendor/alpine.min.js");
 /// The block editor, loaded on edit screens only.
-pub const BLOCK_EDITOR_JS: &str = include_str!("block-editor.js");
+pub const BLOCK_EDITOR_JS: &str = include_str!("../min/block-editor.js");
 /// Syntax highlighting for code in the AI chat (highlight.js, BSD-3-Clause, VS 2015 theme).
 pub const HLJS_JS: &str = include_str!("vendor/highlight.min.js");
 pub const HLJS_CSS: &str = include_str!("vendor/hljs-vs2015.min.css");
@@ -197,6 +155,9 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
             let (_, body) = crate::i18n::admin_script_body(app, &locale);
             return Resp::new(200, "application/javascript; charset=UTF-8", body.as_bytes().to_vec()).header("Cache-Control", "public, max-age=31536000, immutable");
         }
+        // The theme and plugin file editor: CodeMirror, add-ons and the editor in one cached file.
+        "/rp-admin/js/file-editor.js" => return file_editor::script_resp(req.header("accept-encoding")),
+        "/rp-admin/css/file-editor.css" => return file_editor::styles_resp(req.header("accept-encoding")),
         "/rp-admin/js/highlight.js" => return Resp::new(200, "application/javascript; charset=UTF-8", HLJS_JS).header("Cache-Control", "public, max-age=31536000, immutable"),
         "/rp-admin/ajax" | "/rp-admin/admin-ajax.php" => return ajax::handle(app, req),
         _ => {}
@@ -1622,7 +1583,7 @@ mod menu_tests {
     /// Raw colours live only in the token blocks at the top of admin.css; rules use tokens.
     #[test]
     fn admin_css_uses_tokens() {
-        let css = super::CSS;
+        let css = include_str!("admin.css");
         let rules = &css[css.find("*{box-sizing").unwrap()..];
         let hex = regex::Regex::new(r"#[0-9a-fA-F]{3,8}\b").unwrap();
         let found: Vec<&str> = rules.lines().filter(|l| hex.is_match(l) && !l.contains("data:image")).collect();
@@ -1632,9 +1593,9 @@ mod menu_tests {
     /// Pages carry the stylesheet without comments or indentation; strings stay whole.
     #[test]
     fn served_css_is_minified() {
-        assert_eq!(super::minify_css("/* a */\n.a{\n  b:c; /* d */\n}\n\n.e::before{content:\"/* x */\"}\n"), ".a{\nb:c;\n}\n.e::before{content:\"/* x */\"}\n");
         let css = super::admin_css();
-        assert!(!css.contains("/*") && css.contains("--rp-accent:") && css.len() < super::CSS.len() * 97 / 100);
+        // Smaller than the source (the binary carries the build-time minified copy, src/min/).
+        assert!(!css.contains("/*") && css.contains("--rp-accent:") && css.len() < include_str!("admin.css").len() * 97 / 100);
     }
 
     /// Every core screen fits a phone: no inline width over 320px (a wide table may set a

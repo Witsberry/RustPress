@@ -29,6 +29,10 @@ jobs:
       - name: cargo fmt --check
         # Uses rustfmt.toml (long lines, as the code is written).
         run: cargo fmt --check
+      - name: Minified scripts and styles match their sources
+        # The binary embeds src/min/; rebuilding with the pinned tools must give the same bytes,
+        # so what ships is exactly what was reviewed.
+        run: sh scripts/minify.sh && git diff --exit-code -- src/min/
 
   clippy:
     name: clippy

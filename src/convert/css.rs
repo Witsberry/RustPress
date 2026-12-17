@@ -385,8 +385,10 @@ fn scoped_css(sel: &str, extra: &str) -> String {
     }
 }
 
-/// Styles core blocks need, as WordPress's block library provides them.
-pub const CORE_BLOCKS: &str = include_str!("core-blocks.css");
+/// Styles core blocks need, as WordPress's block library provides them: minified, as pages get it.
+pub const CORE_BLOCKS: &str = include_str!("../min/core-blocks.css");
+/// The same, readable: what a converted theme's style.css carries (people edit that file).
+pub const CORE_BLOCKS_SOURCE: &str = include_str!("core-blocks.css");
 
 #[cfg(test)]
 mod tests {

@@ -138,7 +138,7 @@ pub fn convert_theme(src: &Path, dest: &Path, starter: &Path) -> Result<Report, 
         notes.extend(cx.notes.clone());
         let stylesheet = format!(
             "{head_comment}\n/* Block styles */\n{}\n/* From theme.json */\n{}\n/* Theme stylesheet */\n{}\n/* Layout containers */\n{}",
-            css::CORE_BLOCKS,
+            css::CORE_BLOCKS_SOURCE.trim(),
             css::theme_json_css(&tj),
             body.trim(),
             cx.css
