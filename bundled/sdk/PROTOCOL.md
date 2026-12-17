@@ -29,7 +29,8 @@ permission). With cgroups: a memory cap, 128 processes, one CPU; without them, a
 `command[0]` is an interpreter (`php`, `python3`, `node`) or a file in the plugin's folder.
 Programs can't signal the server or processes outside their own group. Browser side: admin
 screens are never framed or served to other pages' scripts, and only the core's service worker
-is allowed (the whole site as one app: Settings › General › App; plugin apps aren't available yet).
+is allowed (the whole site as one app: Settings › General › App; plugin apps aren't available yet;
+add pages to its offline list with `rp_offline_urls`, see Hooks).
 
 ## Manifest: `plugin.json`
 
@@ -138,12 +139,25 @@ Updates (`rp plugin install SLUG`, `rp theme install SLUG` too). Code stays in t
 GitHub repository; github.com/Witsberry/rustpress-directory holds one entry file per package.
 
 **From the dashboard** (Plugins or Themes › Add New › Publish, administrators): connect GitHub
-once with a token that has only `public_repo` (stored encrypted); the site makes a publisher key
-(download its backup: without it you can't update what you published). Publish on an installed
-folder plugin or theme then signs it, pushes its files (no `.git`, `.github`, `.rp-ai`,
-`node_modules`, `target`, `.env*`, key files) to `github.com/<you>/<slug>`, releases `v<version>` with `<slug>.zip`,
-and the first time opens the entry pull request. Raise the version and press Publish again for
-each update.
+once with a token that has only `public_repo` (stored encrypted, sent only to GitHub); the site
+makes a publisher key (download its backup: without it you can't update what you published).
+Publish works on an installed plugin in its own folder, or a theme. It signs the package, pushes
+its files to `github.com/<you>/<slug>`, releases `v<version>` with `<slug>.zip`, and the first
+time opens the entry pull request. Raise the version and press Publish again for each update:
+the same version with other files is refused (the same files again change nothing). A repository
+you made yourself gets the release only, never a new file tree. Agents ask with
+`propose_directory_publish`; the owner approves the exact file list.
+
+Everything the package needs to run is published, `vendor/` and data files it ships included.
+Left out, and listed on the Publish screen: hidden files and folders, `node_modules/`, `target/`,
+secrets (`.env*`, `rp-config.toml`, `.rp-setup-key`, `rp-signing-key*`, `*.pem`, `*.pk8`, `*.key`,
+`*.p12`, `*.pfx`, `*.keystore`, `id_rsa`, `id_ed25519`), `*.sqlite`, `*.sqlite3`, `*.db`, `*.log`,
+`*.sql`, `*.bak`, `*.dump`, `wp-config*`, and other non-code files named `*secret*` or
+`*credential*` (code files keep any name). A package must not need a left-out file to run.
+
+**Listing page:** `screenshot.webp` (or `screenshots/1.webp`; WebP, 1 MB at most, 1200x900 is
+best) and `README.md` (64 KB at most) in the package are shown on directory cards and the Details
+page. Write the README for site owners: what it does, setup, usage, settings, FAQ.
 
 **From GitHub Actions** (the directory README): `rp plugin keygen rp-signing-key.pk8`, the key as
 a repository secret, the directory's `templates/release.yml` in `.github/workflows/` (a release
@@ -152,10 +166,16 @@ tagged `v1.2.0` gets a signed `<slug>.zip`), then a pull request adding
 `{"type": "plugin", "slug": "my-plugin", "repo": "you/my-plugin", "key": "<public key>"}`.
 
 The first listing is reviewed; later releases need nothing there and reach sites within two
-hours. An older version is ignored. Sites check the signed list, the download's SHA-256 and your
-key, which they pin on install: only your key can update your package. Cards show the trust
-level (Official, Reviewed, Community) and Sandboxed (`js`, `wasm`, themes) or Full access to the
-server (PHP, Python, Node, services): prefer the sandboxed runtimes.
+hours (the list is rebuilt hourly, sites keep it for an hour). An older version is ignored. Sites
+check the signed list, the download's SHA-256 and your key, which they pin on install: only your
+key can update your package. Cards show the trust level (Official, Reviewed, Community) and the
+access: Sandboxed (`js`, `wasm`) or Full access to the server (PHP, Python, Node, services).
+Prefer the sandboxed runtimes.
+
+**After install:** sites keep an untouched copy of what they installed. When an owner changed
+files, an update offers "Merge update (keeps your changes)" or "Update and overwrite", and the
+owner can send the changes back to you as a pull request on your repository. "Report an issue"
+opens a pre-filled issue there: keep Issues on.
 
 ### When a plugin fails
 
@@ -244,6 +264,11 @@ The editor offers the block under "From plugins" in its inserter, shows your ren
 "hook": "shop/card", "args": [attributes, inner_html, name]}`; `attributes` holds only declared keys
 (plus `className`, `align`, `anchor`), typed, with defaults, and values that don't fit (an unknown
 choice, a bad colour, a `javascript:` link) replaced by the default. Escape them in the HTML anyway.
+Width: `"supports": {"align": ["wide", "full"]}` (or `true` for both) adds a Width control; the
+saved `align` puts `alignwide` or `alignfull` on your render's first element (WordPress's
+classes; the theme styles them). The Rust SDK's `block_type` passes it; the JS, PHP and Python
+helpers don't yet. The plain canvas uses the theme's `theme.json`
+`settings.layout.contentSize` and `wideSize`.
 Theme templates can place it too, `{{ block("shop/card", heading="…") }}`: the same call, with
 attributes checked strictly (an unknown key or a value that doesn't fit is a template error).
 
@@ -995,6 +1020,14 @@ is `<scheme>://<host>|<path>?<query>` with the host in lower case (since 0.1.20;
 `<host>|<path>?<query>`): append to it, never parse or rebuild it.
 `rp_page_cache_ttl` (filter, seconds, path). `rp_cache_purged` (action, no arguments): cached pages
 just went stale; purge a CDN here. It fires once per request or background run, after the response.
+
+## Offline app hooks
+
+When the site is an installable app (Settings › General › App), `rp_offline_urls` (filter, a list)
+adds pages visitors get offline from their first visit: return the list with your same-site paths
+added (`"/menu/"`; a full address on this site works too). Public pages only: admin, login, API
+and preview addresses are dropped. The whole list (home, pages, newest posts, the owner's paths,
+plugins') is capped at 60 paths. Visitors' copies refresh daily.
 
 ## Media storage plugins (S3, R2, a CDN)
 

@@ -42,7 +42,7 @@ Whatever must survive a theme switch (content, features) is a plugin's job.
 - **Blocks in templates:** `{{ block("acme/card", title="Hi") }}`, `{% call block("acme/box") %}inner{% endcall %}`: renders as in content; unknown or wrong attributes are template errors; dynamic blocks only (core/archives, categories, latest-posts, navigation, search, plugin blocks); max 200 calls a page, 8 deep. Optional plugin's block: wrap in `{% if block_exists("acme/card") %}`, never a broken page.
 - **Sign-out link:** `{{ wp_logout_url("/my-account/") }}` (signed, no confirmation screen; back to that page).
 - **Static copy** (Tools › Static publishing, `rp export`): only files linked from pages (`href`, `src`, `srcset`, CSS `url()`) are copied; files a script loads by itself (imports, fetched JSON, fonts from JS) are missing: link them or inline them. Search, comments and forms don't work there (the publish screen warns the owner); never the only way to reach content.
-- **Block editor canvas:** copies the single template's stylesheets, `<html>`/`<body>` classes and the elements around `{{ post.content|safe }}` (id, class, style, lang, dir only; no scripts). Put the content in its own wrapper (`<div class="entry-content">`), style blocks through that wrapper and CSS, not JS.
+- **Block editor canvas:** copies the single template's stylesheets, `<html>`/`<body>` classes and the elements around `{{ post.content|safe }}` (id, class, style, lang, dir only; no scripts). Put the content in its own wrapper (`<div class="entry-content">`), style blocks through that wrapper and CSS, not JS. Style `.alignwide` and `.alignfull` (plugin blocks get them too); `theme.json` `settings.layout.contentSize`/`wideSize` set the plain canvas widths.
 - **Reusable:** no site-specific copy, addresses or IDs in templates; a child theme changes only what it contains.
 
 ## theme-options.json
@@ -88,3 +88,5 @@ Always: `prefers-reduced-motion: reduce` turns motion off (content still appears
 - AGENTS.md lists every option and the template that uses it.
 - preview_theme the home page, a post, a page, search and 404.
 - In browse, really look (spacing, hierarchy, overflow, contrast, broken images), open the mobile menu, run a search, fix every console or request error. No browser on the server: screenshot_preview falls back to text.
+- take_listing_screenshot (home, or the page that shows the theme best): Appearance › Themes card and directory picture. Look at it; retake if it shows nothing useful.
+- `README.md` for site owners: what it looks like, setup, theme options, required plugins, FAQ.

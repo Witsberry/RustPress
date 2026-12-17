@@ -95,8 +95,8 @@ server and exports a static demo site to `dist/`.
 | `rp export DIR [--base URL]` | write the public site as static HTML for any static host (needs pretty permalinks; `--base`: its public address, e.g. `https://me.github.io/blog`) |
 | `rp demo DIR` | build a throwaway demo site and export it |
 | `rp bench [--json] [--all] [--only a,b] [--root DIR] [--keep DIR] [--database URL]` | benchmark a throwaway site (or a site, read-only; `--keep` keeps the seeded one): requests per second, latency, memory (HOSTING.md › Benchmarks, with reference numbers) |
-| `rp plugin list \| activate \| deactivate \| export \| install FILE.zip \| build DIR` | manage plugins (`build` compiles a Rust plugin to WebAssembly) |
-| `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | manage themes (`build` compiles Tailwind) |
+| `rp plugin list \| activate \| deactivate \| export \| install FILE.zip\|SLUG \| build DIR` | manage plugins (`install SLUG`: from the directory; `build` compiles a Rust plugin to WebAssembly) |
+| `rp theme list \| activate \| build \| export \| install FILE.zip\|SLUG [--convert]` | manage themes (`install SLUG`: from the directory; `build` compiles Tailwind) |
 | `rp backup [FILE]` | every theme and plugin in one zip |
 | `rp db schema \| optimize \| leftovers \| plugin-data SLUG [--remove]` | database structure, upkeep and plugin data (see Databases) |
 | `rp cache status \| flush` | check the cache server (Redis, Valkey, Memcached); make cached pages stale |
@@ -195,6 +195,13 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
   build to the theme with `add_library`, so each theme keeps the version it was tested with; no
   CDN): page changes without reloads, regions updated in place, forms and live events answered
   with Turbo Streams from plugin pages.
+* **Plugin and theme directory**: browse, install and update signed plugins and themes from
+  Plugins › Add New and Themes › Add New, and Dashboard › Updates. Share your own from Add New ›
+  Publish (connect GitHub once, one click per version). Cards and the Details page show each
+  package's screenshot and README. Changed an installed one? Updates can merge and keep your
+  changes, and you can send your changes to the publisher as a pull request. "Report an issue"
+  opens a pre-filled issue on its GitHub. AI agents search it before building and ask your
+  approval to install, merge, publish or contribute. How trust works: [SECURITY.md](SECURITY.md#plugin-and-theme-directory).
 * **Admin** (`/rp-admin/`): dashboard, posts/pages lists with bulk actions, a block editor
   that edits Gutenberg content in place and keeps it byte for byte (nested layouts, drag and
   drop, slash commands, theme colours, undo, list view, a code editor; written inside the
@@ -485,7 +492,7 @@ Built with the OWASP Top 10 in mind and reviewed against it: parameterized SQL e
 an HTML5 allow-list sanitizer for anything untrusted users post, safe URL handling, nonces and
 capability checks on every state change, brute-force limits on logins and API passwords,
 security headers (no framing of the admin, nosniff), admin screens kept from plugins' and
-themes' public-page scripts, plugins in an OS sandbox, signed self-updates, a one-time setup key,
+themes' public-page scripts, plugins in an OS sandbox, signed self-updates and directory packages, a one-time setup key,
 SSRF protection for imports, uploads served with a script-blocking policy and never through links
 planted in the uploads or theme folders, request size and
 parsing limits, constant-time secret comparisons and a private `rp-config.toml`. See the
@@ -523,7 +530,8 @@ AI agents and connected apps never see your secret keys, passwords or tokens: th
 * **Export:** Themes and Plugins screens have *Export* per item and *Export all*; AI › Changes
   downloads workspace projects. `rp theme export SLUG`, `rp plugin export SLUG`, `rp backup`.
 * **Install:** Appearance › Add New Theme, Plugins › Add New Plugin, or
-  `rp theme install FILE.zip`, `rp plugin install FILE.zip` (`--replace`, `--activate`).
+  `rp theme install FILE.zip`, `rp plugin install FILE.zip` (`--replace`, `--activate`). From the
+  directory: Browse on the same screens, or `rp plugin install SLUG`, `rp theme install SLUG`.
 * **From WordPress:** theme zips convert on upload (`--convert` on the command line). Block themes
   convert fully — `theme.json` styles and fonts, templates, parts, patterns, query loops,
   navigation; classic PHP themes keep their stylesheet and assets on starter templates. Each
@@ -665,9 +673,13 @@ programs while compiling. Without the sandbox, nothing is built.
 
   A published page whose address changes keeps its old address working. Imported WordPress
   `_wp_old_slug` addresses carry over.
-* **Installable app** (Settings › General › App): visitors add the site to their home screen,
-  and pages they opened work offline. The core's own service worker never keeps the admin or
-  signed-in pages; turned off, it removes itself from visitors' devices.
+* **Installable app** (Settings › General › App): visitors add the site to their home screen.
+  The home page, published pages (up to 20) and the 10 newest posts work offline from the first
+  visit, plus pages they opened, paths the owner adds ("Also keep offline") and paths plugins add
+  (`rp_offline_urls`). The copy holds at most 300 entries and refreshes daily; offline, the app
+  lists the pages it kept. It starts fresh after an update or a theme or settings change. The
+  core's own service worker never keeps the admin or signed-in pages; turned off, it removes
+  itself from visitors' devices.
 * **Realtime** (Settings › Realtime): a built-in WebSocket server that speaks the Pusher
   protocol, so `pusher-js`, Laravel Echo and Pusher server libraries work against your own site.
   - Supports public, private and presence channels, with per-app keys and allowed origins.
@@ -730,7 +742,7 @@ programs while compiling. Without the sandbox, nothing is built.
   layout; WordPress `.mo` files aren't read.
 * Later: **apps from plugins** (a plugin's own pages as a separate installable app with offline
   pages, through the core's service worker). Today the whole site is one app (Settings › General
-  › App), and plugins can't register service workers.
+  › App); plugins can't register service workers but can add pages to its offline list.
 * Not planned for now: multisite, XML-RPC, pingbacks/trackbacks, and running unmodified PHP
   plugins that rely on WordPress internals beyond the SDK's functions (WooCommerce, Elementor…).
 * Refused by design, unlike WordPress: uploaded files running as scripts on the site's address

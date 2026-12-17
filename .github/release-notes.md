@@ -2,7 +2,17 @@
 
 ### New
 
-**Plugins and themes from the RustPress directory.** Plugins › Add New and Themes › Add New now open on Browse: search, read what each one may do, and install with one click; Dashboard › Updates lists new versions to update the same way (`rp plugin install NAME` and `rp theme install NAME` too). Publishers keep their code in their own GitHub repository: they publish from the dashboard (Add New › Publish: connect GitHub once, then one click per version; RustPress signs it, pushes it to their repository, makes the release and, the first time, asks for the listing) or from GitHub Actions, and each new version reaches sites within two hours. Every package is signed by its publisher, and sites check the signed list, the download's checksum and the publisher's key, which they remember: even a compromised directory couldn't push an update signed by someone else. Cards say whether a plugin is Official, Reviewed or Community, and whether it is sandboxed or has full access to the server. A company can run its own directory (`RP_DIRECTORY_URL`, `RP_DIRECTORY_KEY`); `RP_DIRECTORY=off` hides it.
+**Plugins and themes from the RustPress directory.** Plugins › Add New and Themes › Add New now open on Browse: search, see what each one may do, read its README and screenshot, and install with one click. Dashboard › Updates lists new versions (`rp plugin install NAME` and `rp theme install NAME` work too). Cards say whether a plugin is Official, Reviewed or Community, and whether it is sandboxed or has full access to the server. To share your own, open Add New › Publish: connect GitHub once, then press Publish for each version. RustPress signs it, puts it in a repository on your GitHub account, makes the release and, the first time, asks for the listing. Everything the package needs goes out, `vendor/` included; hidden files, keys, `.env` files, databases and logs stay private. Each update needs a new version number. GitHub Actions works too, and each new version reaches sites within two hours. Sites check the signed list, the download's checksum and the publisher's key, which they remember, so even a compromised directory couldn't push an update signed by someone else. AI agents look in the directory before building something new and can ask to install or publish; you approve each request after seeing who made it and what it may do, or which files go public. A company can run its own directory (`RP_DIRECTORY_URL`, `RP_DIRECTORY_KEY`; `rp directory build … --assets DIR` adds screenshots and READMEs); `RP_DIRECTORY=off` hides it.
+
+**Change a directory plugin and still get updates.** RustPress keeps the version you installed, so it knows which files you changed. When an update comes, choose "Merge update (keeps your changes)": an AI agent applies the publisher's changes and keeps yours, and you approve the result. "Update and overwrite" replaces your changes. Under Publish › "Changes to others' plugins", send your changes to the publisher as a pull request on their GitHub (you see the full diff first; agents can ask with `propose_contribution`).
+
+**Report an issue.** Installed plugins and themes with a known GitHub repository get a "Report an issue" link that opens a pre-filled issue. AI agents that find a bug in someone else's plugin prepare the same link for you, with secrets, emails and your site address removed; nothing is sent until you submit it.
+
+**Screenshots and READMEs.** Appearance › Themes shows a theme's `screenshot.webp` (or WordPress's `screenshot.png`/`.jpg`). AI agents take a 1200x900 screenshot of what they build and write a README.md for it.
+
+**Offline app, better.** With Settings › General › App on, the home page, published pages and the 10 newest posts work offline from the first visit, not only pages already opened. Add more under "Also keep offline"; plugins can add pages with the `rp_offline_urls` filter. Each visitor's copy holds up to 300 entries, refreshes daily, and starts fresh after an update or a theme or settings change. The offline page lists the pages that are available.
+
+**Wide and full-width plugin blocks (#31).** A plugin block type can declare `"supports": {"align": ["wide", "full"]}`: the editor shows a Width control, and the block gets WordPress's `alignwide` or `alignfull` class. The editor's plain canvas uses the theme's content and wide widths from `theme.json`.
 
 ### Security
 
@@ -10,6 +20,9 @@
 
 ### Fixes
 
+- The SQL parser behind plugin SQL is updated to sqlparser 0.64 (#35).
+- An AI change that failed the health check and then couldn't be rolled back now says so, instead of reporting a rollback that didn't happen.
+- Reviewing a Rust plugin no longer marks other reviews out of date: rebuilding it (`plugin.wasm`, `Cargo.lock`) doesn't count as an edit.
 - Twenty Rust and themes like it no longer fail with an error page (500) when the widget area was emptied in Appearance › Widgets (or came empty from a WordPress import), or when a plugin turns the sidebar on for pages: the theme shows its own sidebar (#40).
 - Media on other storage (an S3, R2 or CDN plugin): the site icon's sizes, which RustPress makes itself, are served from the site again instead of the media address, where no plugin had copied them and they returned 404 (#34).
 

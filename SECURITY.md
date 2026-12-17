@@ -93,6 +93,42 @@ must carry the release's version (an old signed build can't pose as a new one); 
 are refused; the new program must start and report the right version before it replaces the
 running one.
 
+### Plugin and theme directory
+
+`src/directory.rs`, `src/directory_publish.rs`.
+
+- **The list** (`index.json`) must be signed by the directory's Ed25519 key, built into the
+  program (`RP_DIRECTORY_KEY` for a company's own directory). An unsigned or wrongly signed list
+  is ignored. A list older than one already seen is refused, so an old signed list can't hide
+  updates or bring back removed versions. The cached copy is checked again on every read.
+- **Each download** must match the SHA-256 in the list, hold one folder named after its slug and
+  be signed by the publisher key in the list. Downloads from the public directory go through the
+  SSRF resolver above and must be `https://`.
+- **The publisher key is pinned on install:** an update must be signed by the same key, so even a
+  compromised directory can't push someone else's code to a site. Uploading a theme by hand or
+  deleting it forgets its pin.
+- **Size limits:** an oversized entry is dropped, the list is capped at 16 MB, a package at 200 MB,
+  a screenshot at 1 MB (WebP only), a README at 64 KB. Names and descriptions are one line, so
+  they can't fake another entry or label.
+- **Screenshots and READMEs** must match the SHA-256 in the signed list. READMEs are shown as
+  escaped Markdown (only `https://` links), never as HTML.
+- **Publishing** sends what the package needs to run, `vendor/` included. Left on the site and
+  listed for the owner: hidden files and folders, `node_modules/`, `target/`, keys and secrets
+  (`.env*`, `rp-config.toml`, `.rp-setup-key`, `rp-signing-key*`, `*.pem`, `*.pk8`, `*.key`,
+  `*.p12`, `*.pfx`, `*.keystore`, `id_rsa`, `id_ed25519`), databases, dumps, logs, backups,
+  `wp-config*`, and non-code files named `*secret*` or `*credential*`. An approved publish is refused if the files changed since, and a version already
+  published with other files is refused. A GitHub repository the site didn't create gets only the
+  release, never a new file tree. Packages that ship with RustPress can't be published. The GitHub
+  token is stored encrypted, sent only to GitHub (the release upload host is checked) and never
+  logged. The publisher key and directory settings (`rp_directory*`) are secret to plugins.
+- **Sending changes back** (a pull request to the publisher) sends only the changed files that
+  publishing would send; the owner approves the exact diff, and a different diff at send time is
+  refused.
+- **Agents** only propose: installs show the publisher, access and permissions, publishes show
+  the exact file list, and an install is refused if the listing changed since it was proposed.
+  Issue links they prepare mask secrets, emails, the site address and server paths, and send
+  nothing: the owner reviews and submits them on GitHub.
+
 ### Plugins
 
 How far a plugin is contained depends on its runtime. **Only WebAssembly is a sandbox in the

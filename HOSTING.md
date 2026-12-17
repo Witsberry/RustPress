@@ -931,6 +931,28 @@ model (Ollama, LM Studio) if nothing may leave the server. Agents see that a sec
 token in the settings is set, never its value: enter secrets in the settings screens, never in a
 chat (SECURITY.md › AI agents and MCP has the limits).
 
+### Plugin and theme directory
+
+Plugins › Add New and Themes › Add New open on the RustPress directory; Dashboard › Updates
+lists new versions. How sites check what they install: SECURITY.md › Plugin and theme directory.
+
+- **Outgoing HTTPS it needs:** `raw.githubusercontent.com` (the signed list), `github.com` and
+  the `*.githubusercontent.com` addresses its downloads redirect to. Publishing and sending
+  changes to a publisher also need `api.github.com` and `uploads.github.com`.
+- **Unreachable** (no internet, a firewall): the screens say the directory can't be shown and
+  uploading a .zip still works. Sites use the last list they got for up to a week, and an admin
+  page waits for the directory (up to 8 seconds) at most once every 10 minutes.
+- **Turn it off:** `RP_DIRECTORY=off`.
+- **Customized copies:** each install keeps an untouched copy in
+  `rp-content/directory-base/` (never served), to tell which files the site changed and to merge
+  updates.
+- **Your own directory** (a company's): build and sign a list with
+  `rp directory build ENTRIES OUT [--previous OLD] [--assets DIR]` and `rp directory sign` (the
+  directory repository's README). `--assets` writes each package's screenshot and README to
+  `DIR/assets/<sha256>.webp|.md`. Host `index.json`, `index.json.sig` and `assets/` together, then set `RP_DIRECTORY_URL` to the `index.json` address and
+  `RP_DIRECTORY_KEY` to its public key. It may be on your internal network, and its downloads
+  may use plain `http://` there (the checksum and signatures still guard them).
+
 ### Logs
 
 **Tools › Logs** shows what went wrong, day by day: plugin failures and PHP errors, theme and
@@ -1307,6 +1329,8 @@ variables override it:
 | `RP_CHROME` | path to a Chromium/Chrome/Edge program, for the agents' browser (`browse`, `screenshot_preview`) |
 | `RP_PHP_PER_CALL=1` | start PHP for every plugin call instead of keeping it running |
 | `RP_UPDATE_API`, `RP_UPDATE_REPO` | where update checks look (default: GitHub, `Witsberry/RustPress`) |
+| `RP_DIRECTORY=off` | hide the plugin and theme directory |
+| `RP_DIRECTORY_URL`, `RP_DIRECTORY_KEY` | use your own directory: its signed `index.json` address and public key |
 
 ### Commands
 
@@ -1321,8 +1345,8 @@ Every command takes `--root DIR` (the site folder; default: `$RP_ROOT` or the cu
 | `rp option get NAME` / `rp option set NAME VALUE` | read or change a setting |
 | `rp user create LOGIN EMAIL - [ROLE]` | add a user (password from standard input; `env` reads `RP_USER_PASSWORD`) |
 | `rp user password LOGIN -` | set a user's password (forgotten admin password) |
-| `rp plugin list \| activate \| deactivate \| export \| install FILE.zip` | plugins |
-| `rp theme list \| activate \| build \| export \| install FILE.zip [--convert]` | themes |
+| `rp plugin list \| activate \| deactivate \| export \| install FILE.zip\|SLUG` | plugins (`install SLUG`: from the directory) |
+| `rp theme list \| activate \| build \| export \| install FILE.zip\|SLUG [--convert]` | themes (`install SLUG`: from the directory) |
 | `rp backup [FILE]` | zip every theme and plugin |
 | `rp db optimize [--revisions N]` | clean and compact the database (also runs weekly) |
 | `rp cgi [--fcgi-listen ADDR]` | run under a web server: FastCGI or CGI (see Shared hosting) |

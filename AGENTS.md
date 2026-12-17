@@ -41,10 +41,10 @@ A WordPress-compatible CMS in one Rust binary: axum 0.8, SQLite (rusqlite, bundl
 - Small fixes: skip the product owner; run the reviewers that match what changed.
 
 ## Layout
-- `src/`: core. `server.rs` (axum, handover), `cgi.rs`, `auth.rs`, `login.rs`, `apptokens.rs`, `csrf.rs`, `rest/`, `frontend.rs`, `db.rs`, `cache.rs`, `update.rs`, `realtime.rs`, `redirects.rs`.
+- `src/`: core. `server.rs` (axum, handover), `cgi.rs`, `auth.rs`, `login.rs`, `apptokens.rs`, `csrf.rs`, `rest/`, `frontend.rs`, `db.rs`, `cache.rs`, `update.rs`, `realtime.rs`, `redirects.rs`, `directory.rs` (signed plugin/theme directory: list, install, pins, CI build), `directory_publish.rs` (GitHub publishing), `directory_custom.rs` (customized installs: base copy, merge, contribute back).
 - `src/ai/`: agents (`agent.rs` loop and prompt, `tools.rs` registry shared with MCP, `site_tools.rs`, `workspace.rs`, `changes.rs` approvals, `skills.rs`, `memory.rs`, `mcp.rs`, `connections.rs`, `browser*.rs`).
 - `src/plugins/`: runtimes, `sandbox.rs` (Landlock/seccomp), `permissions.rs`, `installer.rs`.
-- `src/admin/`: admin screens, `admin.css`, `admin.js`.
+- `src/admin/`: admin screens (`directory_screen.rs` Browse, `directory_publish_screen.rs` Publish), `admin.css`, `admin.js`.
 - `bundled/skills/`: skills agents load (`load_skill`). `bundled/sdk/`: plugin SDKs (js, php, python, rust) and PROTOCOL.md. The PHP SDK is `php/wp-plugin.php` loading one file per subject from `php/rp/`: a new file goes in its `require` list and in `BUNDLED_SDK` (src/plugins/mod.rs), same order (a test checks). `bundled/themes`, `bundled/plugins`, `bundled/starters`. The JS SDK is built into `bundled/js-runtime.wasm`: after changing `bundled/sdk/js/`, run `sh js-runtime/build.sh`.
 - `security/`: the core security playbook. `deploy/`: hosting templates. `examples/plugins/`.
 
