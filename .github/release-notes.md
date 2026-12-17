@@ -1,3 +1,13 @@
+## What's new in 0.1.34
+
+### New
+
+**Icons and screenshot galleries in the directory (#42).** A plugin or theme can ship an icon (`icon.svg`, `.png`, `.jpg` or `.webp`). Plugins › Add New, Themes › Add New and the Details page show it instead of the first letter of the name, so packages from the same publisher are easy to tell apart. Up to eight screenshots (`screenshot` and `screenshots/2` … `screenshots/8`) show as a gallery on the Details page: arrows, swipe, arrow keys and thumbnails. Any size works: the directory makes the icon a 256x256 square and screenshots at most 1200x900, all WebP. A README can show the screenshots with `![Settings](screenshots/2.webp)`. AI agents take the extra screenshots, put them in the README, and draw an icon, or use the logo you attach to the chat.
+
+### Fixes
+
+- A cut-short PHP-serialized value in the database (an option or meta from WordPress that was truncated) no longer crashes the request that reads it; it is read as plain text (#41).
+
 ## What's new in 0.1.33
 
 ### New

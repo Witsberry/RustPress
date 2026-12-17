@@ -73,16 +73,98 @@ pub struct Package {
     pub screenshot_sha256: String,
     pub readme: String,
     pub readme_sha256: String,
+    /// Its square icon, `assets/<sha256>.webp`, made by the build from the package's `icon.svg`,
+    /// `.png`, `.jpg` or `.webp` (any size: cropped square, 256x256); cards fall back to the name's
+    /// first letter.
+    pub icon: String,
+    pub icon_sha256: String,
+    /// All its screenshots in order (`screenshot` is the first): the Details page's gallery and the
+    /// pictures its README may show.
+    pub gallery: Vec<GalleryShot>,
     /// Files the build took from the package, to be written beside the list (not listed).
     #[serde(skip)]
     pub extracted: Vec<(String, Vec<u8>)>,
 }
 
+/// One screenshot in a listing: the package file it came from (README images name it) and the
+/// listing file, `assets/<sha256>.webp`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GalleryShot {
+    pub file: String,
+    pub path: String,
+}
+
+impl GalleryShot {
+    pub fn sha256(&self) -> &str {
+        self.path.strip_prefix("assets/").and_then(|r| r.strip_suffix(".webp")).unwrap_or("")
+    }
+}
+
 const MAX_SHOT: usize = 1 << 20;
+/// Screenshots in one listing, at most.
+const MAX_GALLERY: usize = 8;
+/// Largest source image the build reads for an icon or screenshot (it is then made smaller).
+const MAX_SOURCE: usize = 8 << 20;
 const MAX_README: usize = 64 << 10;
+const MAX_ICON: usize = 100 << 10;
 
 fn is_webp(d: &[u8]) -> bool {
     d.len() > 12 && &d[..4] == b"RIFF" && &d[8..12] == b"WEBP"
+}
+
+/// A picture from the package as the listing serves it: always WebP (never the package's SVG or
+/// other bytes, which a browser might run). `square`: cropped to the middle square and made
+/// `max`x`max`. Otherwise fitted inside `max`x(`max`*3/4), and a WebP that already fits is kept
+/// as it is. None when it isn't a readable image.
+fn listing_image(data: &[u8], ext: &str, max: u32, square: bool) -> Option<Vec<u8>> {
+    if data.len() > MAX_SOURCE {
+        return None;
+    }
+    // An SVG is drawing work, not pixels: a small one is plenty for an icon.
+    if ext == "svg" && data.len() > MAX_ICON {
+        return None;
+    }
+    let img = if ext == "svg" {
+        image::DynamicImage::ImageRgba8(crate::graphics::rasterize(std::str::from_utf8(data).ok()?, max, None).ok()?)
+    } else {
+        let img = crate::webp::decode(data, ext).ok()?;
+        let fits = if square { img.width() == max && img.height() == max } else { img.width() <= max && img.height() <= max * 3 / 4 };
+        if ext == "webp" && fits && data.len() <= if square { MAX_ICON } else { MAX_SHOT } {
+            return Some(data.to_vec());
+        }
+        img
+    };
+    let img = if square {
+        let side = img.width().min(img.height());
+        img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side).resize_exact(max, max, image::imageops::FilterType::Lanczos3)
+    } else if img.width() > max || img.height() > max * 3 / 4 {
+        img.resize(max, max * 3 / 4, image::imageops::FilterType::Lanczos3)
+    } else {
+        img
+    };
+    let out = crate::webp::encode(&img, if square { 90.0 } else { 80.0 });
+    (!out.is_empty() && out.len() <= if square { MAX_ICON } else { MAX_SHOT }).then_some(out)
+}
+
+/// The first of `names` (without extension) in the package that is a readable picture, tried as
+/// .webp, .png, .jpg, .jpeg and (icons) .svg: (file, listing bytes).
+fn find_listing_image(root: &Path, names: &[String], max: u32, square: bool) -> Vec<(String, Vec<u8>)> {
+    let exts: &[&str] = if square { &["webp", "png", "jpg", "jpeg", "svg"] } else { &["webp", "png", "jpg", "jpeg"] };
+    let mut out = Vec::new();
+    for n in names {
+        for ext in exts {
+            let file = format!("{n}.{ext}");
+            let path = root.join(&file);
+            if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_SOURCE as u64) {
+                if let Some(d) = std::fs::read(&path).ok().and_then(|d| listing_image(&d, ext, max, square)) {
+                    out.push((file, d));
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 impl Package {
@@ -200,6 +282,9 @@ fn well_formed(p: &Package, allow_http: bool) -> bool {
         && fields_fit(p)
         && asset_ok(&p.screenshot, &p.screenshot_sha256, ".webp")
         && asset_ok(&p.readme, &p.readme_sha256, ".md")
+        && asset_ok(&p.icon, &p.icon_sha256, ".webp")
+        && p.gallery.len() <= MAX_GALLERY
+        && p.gallery.iter().all(|g| g.file.len() <= 64 && asset_ok(&g.path, g.sha256(), ".webp"))
 }
 
 /// An asset is either absent or exactly `assets/<its sha256>.<ext>`.
@@ -403,20 +488,28 @@ pub fn issue_environment(app: &App, name: &str, version: &str) -> String {
     format!("### Environment\n- {name} {version}\n- RustPress {}\n- Database: {db}\n- OS: {} {}\n", crate::app::VERSION, std::env::consts::OS, std::env::consts::ARCH)
 }
 
-/// A listed package's screenshot (`"screenshot"`) or README (`"readme"`), checked against the
-/// list's checksum and kept in the cache (named by checksum, so never stale).
+/// A listed package's screenshot (`"screenshot"`), gallery picture (`"shot-<n>"`, from 0), icon
+/// (`"icon"`) or README (`"readme"`), checked against the list's checksum and kept in the cache
+/// (named by checksum, so never stale).
 pub fn asset(p: &Package, which: &str) -> Result<Vec<u8>, String> {
+    let shot = which.strip_prefix("shot-").and_then(|n| n.parse::<usize>().ok()).and_then(|n| p.gallery.get(n));
     let (rel, sha, max) = match which {
-        "screenshot" => (&p.screenshot, &p.screenshot_sha256, MAX_SHOT),
-        _ => (&p.readme, &p.readme_sha256, MAX_README),
+        "screenshot" => (p.screenshot.as_str(), p.screenshot_sha256.as_str(), MAX_SHOT),
+        "icon" => (p.icon.as_str(), p.icon_sha256.as_str(), MAX_ICON),
+        "readme" => (p.readme.as_str(), p.readme_sha256.as_str(), MAX_README),
+        _ => match shot {
+            Some(g) => (g.path.as_str(), g.sha256(), MAX_SHOT),
+            None => return Err("none".into()),
+        },
     };
+    let picture = which != "readme";
     if rel.is_empty() {
         return Err("none".into());
     }
     let key = format!("rp-directory|asset|{sha}");
     let cache = crate::cache::get();
     if let Some(d) = cache.get(&key) {
-        if crate::util::sha256_hex(&d) == *sha {
+        if crate::util::sha256_hex(&d) == sha {
             return Ok(d);
         }
     }
@@ -424,7 +517,7 @@ pub fn asset(p: &Package, which: &str) -> Result<Vec<u8>, String> {
     let base = url.rsplit_once('/').map(|(b, _)| b).unwrap_or(&url);
     let mut data = Vec::new();
     agent(&url, 8).get(&format!("{base}/{rel}")).call().map_err(|e| e.to_string())?.into_body().into_reader().take(max as u64 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-    if data.len() > max || !crate::util::ct_eq(crate::util::sha256_hex(&data).as_bytes(), sha.as_bytes()) || (which == "screenshot" && !is_webp(&data)) {
+    if data.len() > max || !crate::util::ct_eq(crate::util::sha256_hex(&data).as_bytes(), sha.as_bytes()) || (picture && !is_webp(&data)) {
         return Err("The file doesn't match the directory list.".into());
     }
     cache.set(&key, &data, 30 * 86400);
@@ -789,11 +882,25 @@ pub fn describe(p: &mut Package, data: &[u8]) -> Result<(), String> {
             p.license = license_of(&root);
         }
         // The listing's picture and page, from the signed package itself.
-        if let Some(shot) = ["screenshot.webp", "screenshots/1.webp"].iter().filter_map(|f| std::fs::read(root.join(f)).ok()).find(|d| d.len() <= MAX_SHOT && is_webp(d)) {
+        // The listing's pictures, from the signed package itself, made WebP and listing-sized.
+        let names: Vec<String> = std::iter::once("screenshot".to_string()).chain((1..=MAX_GALLERY).map(|n| format!("screenshots/{n}"))).collect();
+        p.gallery.clear();
+        for (file, shot) in find_listing_image(&root, &names, 1200, false) {
             let sha = crate::util::sha256_hex(&shot);
-            p.screenshot = format!("assets/{sha}.webp");
-            p.screenshot_sha256 = sha;
-            p.extracted.push((p.screenshot.clone(), shot));
+            let path = format!("assets/{sha}.webp");
+            if p.gallery.len() < MAX_GALLERY && !p.gallery.iter().any(|g| g.path == path) {
+                p.gallery.push(GalleryShot { file, path: path.clone() });
+                p.extracted.push((path, shot));
+            }
+        }
+        if let Some(first) = p.gallery.first() {
+            (p.screenshot, p.screenshot_sha256) = (first.path.clone(), first.sha256().to_string());
+        }
+        if let Some((_, icon)) = find_listing_image(&root, &["icon".to_string()], 256, true).into_iter().next() {
+            let sha = crate::util::sha256_hex(&icon);
+            p.icon = format!("assets/{sha}.webp");
+            p.icon_sha256 = sha;
+            p.extracted.push((p.icon.clone(), icon));
         }
         if let Some(md) = ["README.md", "readme.md", "Readme.md"].iter().filter_map(|f| std::fs::read(root.join(f)).ok()).find(|d| d.len() <= MAX_README && std::str::from_utf8(d).is_ok()) {
             let sha = crate::util::sha256_hex(&md);
@@ -827,7 +934,7 @@ fn license_of(root: &Path) -> String {
 /// Build the list from entry files: each listed package's newest release, checked as a site
 /// would. A package whose new release fails keeps its last good version; an older version than
 /// the last one, or the same version with other bytes, is refused. Returns (list, problems).
-/// With `assets`, writes each listed package's screenshot and README into `assets` (beside the
+/// With `assets`, writes each listed package's screenshot, icon and README into `assets` (beside the
 /// list; files no package names any more are removed). A package kept from the previous list
 /// keeps the files it had there (copy the previous `assets/` in first).
 pub fn build_with_assets(entries_dir: &Path, previous: Option<&[u8]>, assets: Option<&Path>) -> Result<(Value, Vec<String>), String> {
@@ -888,7 +995,8 @@ pub fn build_with_assets(entries_dir: &Path, previous: Option<&[u8]>, assets: Op
                 std::fs::write(dir.join(rel), data).map_err(|e| format!("{rel}: {e}"))?;
             }
         }
-        let named: std::collections::HashSet<String> = out.iter().flat_map(|p| [p.screenshot.clone(), p.readme.clone()]).filter(|s| !s.is_empty()).collect();
+        let named: std::collections::HashSet<String> =
+            out.iter().flat_map(|p| [p.screenshot.clone(), p.readme.clone(), p.icon.clone()].into_iter().chain(p.gallery.iter().map(|g| g.path.clone()))).filter(|s| !s.is_empty()).collect();
         for e in std::fs::read_dir(dir.join("assets")).map_err(|e| e.to_string())?.flatten() {
             let rel = format!("assets/{}", e.file_name().to_string_lossy());
             if !named.contains(&rel) {
@@ -903,6 +1011,10 @@ pub fn build_with_assets(entries_dir: &Path, previous: Option<&[u8]>, assets: Op
             if !p.readme.is_empty() && !dir.join(&p.readme).is_file() {
                 (p.readme, p.readme_sha256) = (String::new(), String::new());
             }
+            if !p.icon.is_empty() && !dir.join(&p.icon).is_file() {
+                (p.icon, p.icon_sha256) = (String::new(), String::new());
+            }
+            p.gallery.retain(|g| dir.join(&g.path).is_file());
         }
     }
     let list = json!({"format": FORMAT, "generated": chrono::Utc::now().to_rfc3339(), "packages": out});
@@ -1070,6 +1182,30 @@ pub(crate) mod tests {
         assert_eq!(state(&app, &p), State::Update("1.0.0".into()));
         p.key = b64().encode(keypair().public_key().as_ref());
         assert_eq!(state(&app, &p), State::Other, "another publisher's package of that name");
+    }
+
+    /// Icons and screenshots of any size or type become listing-sized WebP; an SVG is drawn, never
+    /// passed on.
+    #[test]
+    fn listing_pictures_are_normalised() {
+        let png = |w: u32, h: u32| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w, h, image::Rgba([200, 30, 90, 255]))).write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        let icon = listing_image(&png(900, 600), "png", 256, true).unwrap();
+        let img = image::load_from_memory(&icon).unwrap();
+        assert!(is_webp(&icon) && img.width() == 256 && img.height() == 256);
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><script>alert(1)</script><circle cx="12" cy="12" r="10" fill="red"/></svg>"#;
+        let icon = listing_image(svg, "svg", 256, true).unwrap();
+        assert!(is_webp(&icon) && !icon.windows(6).any(|w| w == b"script"));
+        let shot = listing_image(&png(2400, 1800), "png", 1200, false).unwrap();
+        let img = image::load_from_memory(&shot).unwrap();
+        assert!(is_webp(&shot) && img.width() == 1200 && img.height() == 900);
+        assert!(listing_image(b"<svg onload=alert(1)>", "png", 256, true).is_none());
+        let g = GalleryShot { file: "screenshots/2.png".into(), path: format!("assets/{}.webp", "a".repeat(64)) };
+        assert!(asset_ok(&g.path, g.sha256(), ".webp"));
+        assert!(!asset_ok(&format!("assets/{}.svg", "a".repeat(64)), &"a".repeat(64), ".webp"));
     }
 
     /// Serve `files` (path -> bytes) over HTTP on 127.0.0.1 until the test ends.

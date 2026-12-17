@@ -58,7 +58,7 @@ pub(crate) fn obj(props: Value, required: &[&str]) -> Value {
 
 pub fn all() -> Vec<Tool> {
     let mut v = vec![
-        Tool { name: "use_attachment", ability: "content", risk: "draft", description: "Put an image or PDF the owner attached to this chat into the media library. Only when the owner asks for the file itself on the site; a screenshot or mock-up to recreate is a reference, not media.", schema: || obj(json!({"attachment": {"type": "string", "description": "attachment id from the message"}, "title": {"type": "string"}, "alt": {"type": "string"}}), &["attachment"]) },
+        Tool { name: "use_attachment", ability: "content", risk: "draft", description: "Put an image or PDF the owner attached to this chat into the media library. Only when the owner asks for the file itself on the site; a screenshot or mock-up to recreate is a reference, not media. With project and as: the owner's image becomes that project's directory icon or a screenshot instead (any size; the build resizes it).", schema: || obj(json!({"attachment": {"type": "string", "description": "attachment id from the message"}, "title": {"type": "string"}, "alt": {"type": "string"}, "project": {"type": "string", "description": "workspace project, to save it there instead"}, "as": {"type": "string", "description": "with project: icon, screenshot, or screenshots/2 … screenshots/8"}}), &["attachment"]) },
         Tool { name: "find_icons", ability: "code", risk: "read", description: "Search the bundled Lucide icon set (1,500+ icons, ISC) by words: names and tags. One set per theme.", schema: || obj(json!({"query": {"type": "string", "description": "e.g. \"shopping cart\", \"arrow right\""}}), &["query"]) },
         Tool { name: "get_icon", ability: "*", risk: "read", description: "An icon from the bundled set as inline SVG (24 grid, currentColor, aria-hidden unless labelled). Put it in the theme's icons partial. For one the set lacks, draw it on the same grid with the same stroke width, caps and joins.", schema: || obj(json!({"name": {"type": "string"}, "size": {"type": "integer", "description": "pixels, default 24"}, "stroke_width": {"type": "number", "description": "default 2; one value per theme"}, "label": {"type": "string", "description": "only for a standalone icon without text"}}), &["name"]) },
         Tool { name: "make_image", ability: "content", risk: "draft", description: "Turn an SVG you wrote (illustration, 1200×630 share image, hero graphic, pattern, 512×512 logo or site icon) into a media item: svg (cleaned vector), png or webp (rendered by the server). Scripts, links and external files are stripped; text uses the server's fonts, so outline logo text. Returns media ID and address; write real alt text.", schema: || obj(json!({"svg": {"type": "string"}, "format": {"type": "string", "enum": ["png", "webp", "svg"]}, "width": {"type": "integer", "description": "png/webp pixels (default 1200)"}, "height": {"type": "integer"}, "title": {"type": "string"}, "alt": {"type": "string"}}), &["svg", "title"]) },
@@ -129,7 +129,7 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "propose_publish", ability: "content", risk: "ask", description: "Ask the owner to publish a draft.", schema: || obj(json!({"id": {"type": "integer"}, "reason": {"type": "string"}}), &["id"]) },
         Tool { name: "propose_install", ability: "deploy", risk: "ask", description: "Ask the owner to install a workspace project as a live theme or plugin (optionally activated). They see the full diff and can roll it back.", schema: || obj(json!({"project": {"type": "string"}, "activate": {"type": "boolean"}, "reason": {"type": "string"}}), &["project", "reason"]) },
         Tool { name: "report_package_issue", ability: "*", risk: "read", description: "For a bug in an installed plugin or theme you didn't build (its maintainer's to fix): a link to a pre-filled issue on its GitHub repository the owner reviews and submits. Sends nothing; secrets, emails, site address and paths are masked. Give the owner the link and a one-line summary.", schema: || obj(json!({"kind": {"type": "string", "enum": ["plugin", "theme"]}, "slug": {"type": "string"}, "title": {"type": "string", "description": "short and specific"}, "problem": {"type": "string", "description": "what goes wrong, what it affects"}, "cause": {"type": "string", "description": "where in the package and why, if known"}, "fix": {"type": "string"}, "evidence": {"type": "string", "description": "a few log lines or steps to reproduce"}}), &["kind", "slug", "title", "problem"]) },
-        Tool { name: "take_listing_screenshot", ability: "code", risk: "draft", description: "Photograph a page in the headless browser and save it in a workspace project as screenshot.webp (1200x900 WebP): the theme card image and the directory listing picture. Theme: its preview of path; plugin: a live page showing it working (installed). Look at the image; retake if it shows nothing useful.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string", "description": "page on this site, default /"}, "width": {"type": "integer", "description": "viewport px, default 1280"}}), &["project"]) },
+        Tool { name: "take_listing_screenshot", ability: "code", risk: "draft", description: "Photograph a page in the headless browser and save it in a workspace project as screenshot.webp (1200x900 WebP): the theme card image and the directory listing picture. Theme: its preview of path; plugin: a live page showing it working (installed). Look at the image; retake if it shows nothing useful. n 2–8 saves screenshots/<n>.webp instead: more pictures for the directory gallery and the README.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string", "description": "page on this site, default /"}, "width": {"type": "integer", "description": "viewport px, default 1280"}, "n": {"type": "integer", "description": "1 (default): screenshot.webp; 2–8: screenshots/<n>.webp"}}), &["project"]) },
         Tool { name: "start_upstream_merge", ability: "code", risk: "draft", description: "An update waits for a directory plugin or theme this site customized: copy the installed one into the workspace with the publisher's changes applied to untouched files; lists files changed on both sides to merge (upstream_diff), then check_project and propose_install.", schema: || obj(json!({"kind": {"type": "string", "enum": ["plugin", "theme"]}, "slug": {"type": "string"}}), &["kind", "slug"]) },
         Tool { name: "upstream_diff", ability: "code", risk: "read", description: "During an upstream merge: without path, what the publisher and this site each changed; with path, both diffs of that file (merge: keep the site's change, add the publisher's).", schema: || obj(json!({"kind": {"type": "string", "enum": ["plugin", "theme"]}, "slug": {"type": "string"}, "path": {"type": "string"}}), &["kind", "slug"]) },
         Tool { name: "propose_contribution", ability: "deploy", risk: "ask", description: "Ask the owner to send this site's changes to a directory plugin or theme back to its publisher as a GitHub pull request (owner sees the full diff first).", schema: || obj(json!({"kind": {"type": "string", "enum": ["plugin", "theme"]}, "slug": {"type": "string"}, "title": {"type": "string"}, "description": {"type": "string", "description": "what the change does and why"}, "reason": {"type": "string"}}), &["kind", "slug", "title", "reason"]) },
@@ -959,6 +959,11 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
         "use_attachment" => {
             if rc.conversation.is_empty() {
                 return Err("Attachments belong to a chat; there is none here.".into());
+            }
+            let project = a_str(args, "project");
+            if !project.is_empty() {
+                let rel = crate::ai::attachments::to_project(app, &rc.conversation, &a_str(args, "attachment"), &project, &a_str(args, "as"))?;
+                return Ok(format!("Saved {project}/{rel}. The directory build crops and resizes it (icon 256x256, screenshots up to 1200x900, WebP); propose_install so it ships."));
             }
             let (id, url) = crate::ai::attachments::to_media(app, &rc.conversation, &a_str(args, "attachment"), &a_str(args, "title"), &a_str(args, "alt"))?;
             app.set_post_meta(id, crate::media::AGENT_MADE, "1");
@@ -2829,14 +2834,23 @@ fn take_listing_screenshot(app: &App, args: &Value) -> Result<Output, String> {
     if webp.is_empty() {
         return Err("Couldn't encode the WebP.".into());
     }
-    crate::ai::write_atomic(&dir.join("screenshot.webp"), &webp)?;
+    let n = args.get("n").and_then(|v| v.as_u64()).unwrap_or(1);
+    if !(1..=8).contains(&n) {
+        return Err("n is 1 to 8.".into());
+    }
+    let rel = if n == 1 { "screenshot.webp".to_string() } else { format!("screenshots/{n}.webp") };
+    if n > 1 {
+        std::fs::create_dir_all(workspace::resolve(&dir, "screenshots")?).map_err(|e| e.to_string())?;
+    }
+    crate::ai::write_atomic(&workspace::resolve(&dir, &rel)?, &webp)?;
     let mut thumb = Vec::new();
     img.resize(800, 600, image::imageops::FilterType::Triangle).write_to(&mut std::io::Cursor::new(&mut thumb), image::ImageFormat::Jpeg).map_err(|e| e.to_string())?;
     Ok(Output {
         text: format!(
-            "Saved {project}/screenshot.webp ({} KB, 1200x900) from {}. It ships with the project: theme card image and directory listing picture.",
+            "Saved {project}/{rel} ({} KB, 1200x900) from {}. It ships with the project: {}. Show it in README.md with ![what it shows]({rel}).",
             webp.len() / 1024,
-            if path.is_empty() { "/" } else { &path }
+            if path.is_empty() { "/" } else { &path },
+            if n == 1 { "theme card image and directory listing picture" } else { "a picture in the directory gallery" }
         ),
         image: Some(Shot { mime: "image/jpeg".into(), bytes: thumb }),
     })

@@ -88,5 +88,6 @@ Always: `prefers-reduced-motion: reduce` turns motion off (content still appears
 - AGENTS.md lists every option and the template that uses it.
 - preview_theme the home page, a post, a page, search and 404.
 - In browse, really look (spacing, hierarchy, overflow, contrast, broken images), open the mobile menu, run a search, fix every console or request error. No browser on the server: screenshot_preview falls back to text.
-- take_listing_screenshot (home, or the page that shows the theme best): Appearance › Themes card and directory picture. Look at it; retake if it shows nothing useful.
-- `README.md` for site owners: what it looks like, setup, theme options, required plugins, FAQ.
+- take_listing_screenshot (home, or the page that shows the theme best): Appearance › Themes card and directory picture. Look at it; retake if it shows nothing useful. More views (a post, the menu open, mobile): take_listing_screenshot with `n` 2–8; the directory shows them as a gallery.
+- Icon: the owner's attached logo → use_attachment with `project` and `as: icon`; otherwise write `icon.svg` (square viewBox, bold simple mark in the theme's colours, no text). The directory build makes it 256x256.
+- `README.md` for site owners: what it looks like, setup, theme options, required plugins, FAQ. Show the screenshots in it: `![Home page](screenshot.webp)`, `![Mobile menu](screenshots/2.webp)`.

@@ -75,8 +75,9 @@ Small plugins that compose (APIs: cheat sheet "Building on other plugins").
 - **Clean in time:** activation creates only its own things; deactivation stops its schedules; removal leaves others' data alone.
 
 ## Deliver
-- `README.md` for site owners: what it does, setup, usage, settings, FAQ. Directory cards and Details show it.
-- After install: take_listing_screenshot (project, path of a page showing it working); look at it, retake if empty; propose_install again so it ships.
+- `README.md` for site owners: what it does, setup, usage, settings, FAQ. Directory cards and Details show it. Show the screenshots in it where they explain a step: `![Settings](screenshots/2.webp)`.
+- After install: take_listing_screenshot (project, path of a page showing it working); look at it, retake if empty. Its settings screen or other views: `n` 2–8 (the directory shows a gallery). propose_install again so they ship.
+- Icon: the owner's attached logo → use_attachment with `project` and `as: icon`; otherwise write `icon.svg` (square viewBox, bold simple mark, no text; find_icons/get_icon for a base). Plugins of one family get distinct icons. The directory build makes it 256x256.
 
 ## Publishing (owner wants it in the directory)
 - Published: everything except hidden files and folders, `node_modules/`, `target/`, secrets and keys, databases, dumps, logs, `wp-config*`. Never need a left-out file at run time.

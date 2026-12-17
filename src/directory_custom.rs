@@ -549,11 +549,17 @@ mod tests {
     }
 
     fn zip_with(slug: &str, version: &str, files: &[(&str, &str)], key: &ring::signature::Ed25519KeyPair) -> Vec<u8> {
+        let files: Vec<(&str, Vec<u8>)> = files.iter().map(|(f, t)| (*f, t.as_bytes().to_vec())).collect();
+        zip_with_bytes(slug, version, &files, key)
+    }
+
+    fn zip_with_bytes(slug: &str, version: &str, files: &[(&str, Vec<u8>)], key: &ring::signature::Ed25519KeyPair) -> Vec<u8> {
         let dir = std::env::temp_dir().join(format!("rp-merge-test-{}", crate::util::random_token(8)));
         let p = dir.join(slug);
         std::fs::create_dir_all(&p).unwrap();
         std::fs::write(p.join("plugin.json"), format!(r#"{{"name":"Merge","version":"{version}","runtime":"js","entry":"plugin.js","permissions":[]}}"#)).unwrap();
         for (f, t) in files {
+            std::fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
             std::fs::write(p.join(f), t).unwrap();
         }
         crate::plugins::signing::sign_dir(key, &p).unwrap();
@@ -641,17 +647,28 @@ mod tests {
         assert_eq!(base(&app, "plugin", "zz-merge").unwrap().1, "1.1.0");
     }
 
-    /// A package's screenshot and README become listing files named by checksum; a site takes them
-    /// only when they match the list.
+    /// A package's screenshots, icon and README become listing files named by checksum; a site
+    /// takes them only when they match the list. Pictures of any size and type are made WebP; an
+    /// icon that isn't a picture is left out.
     #[test]
     fn listing_screenshot_and_readme() {
         use crate::directory::tests::{keypair, serve};
         let pk = keypair();
-        let webp = b"RIFF\x10\x00\x00\x00WEBPVP8 fake-image-bytes".to_vec();
-        let z = zip_with(
+        let solid = |w, h, c| image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(w, h, image::Rgb(c)));
+        let webp = crate::webp::encode(&solid(1200, 900, [20, 120, 200]), 80.0);
+        let mut png = std::io::Cursor::new(Vec::new());
+        solid(2400, 1800, [200, 40, 90]).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></svg>"#.to_vec();
+        let z = zip_with_bytes(
             "zz-assets",
             "1.0.0",
-            &[("plugin.js", "const wp = require('rustpress')();\nwp.run();"), ("README.md", "# Hello\nUse it."), ("screenshot.webp", std::str::from_utf8(&webp).unwrap())],
+            &[
+                ("plugin.js", b"const wp = require('rustpress')();\nwp.run();".to_vec()),
+                ("README.md", b"# Hello\nUse it.\n\n![Settings](screenshots/2.png)".to_vec()),
+                ("screenshot.webp", webp.clone()),
+                ("screenshots/2.png", png.into_inner()),
+                ("icon.svg", svg),
+            ],
             &pk,
         );
         let mut p = crate::directory::Package {
@@ -667,7 +684,16 @@ mod tests {
         };
         crate::directory::describe(&mut p, &z).unwrap();
         assert!(p.screenshot == format!("assets/{}.webp", p.screenshot_sha256) && p.readme.ends_with(".md"), "{p:?}");
-        assert_eq!(p.extracted.len(), 2);
+        assert_eq!(p.icon, format!("assets/{}.webp", p.icon_sha256));
+        assert_eq!(p.gallery.iter().map(|g| g.file.as_str()).collect::<Vec<_>>(), ["screenshot.webp", "screenshots/2.png"]);
+        assert_eq!(p.gallery[0].path, p.screenshot, "a WebP that fits is kept as it is");
+        assert_eq!(p.extracted.len(), 4);
+        let icon = p.extracted.iter().find(|(r, _)| *r == p.icon).unwrap().1.clone();
+        let second = p.extracted.iter().find(|(r, _)| *r == p.gallery[1].path).unwrap().1.clone();
+        let im = image::load_from_memory(&icon).unwrap();
+        assert!(im.width() == 256 && im.height() == 256);
+        let im = image::load_from_memory(&second).unwrap();
+        assert!(im.width() == 1200 && im.height() == 900);
         let mut files = std::collections::HashMap::new();
         for (rel, d) in &p.extracted {
             files.insert(format!("/{rel}"), d.clone());
@@ -680,9 +706,22 @@ mod tests {
         std::env::set_var("RP_DIRECTORY_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
         let shot = crate::directory::asset(&p, "screenshot");
         let readme = crate::directory::asset(&p, "readme");
+        let got_icon = crate::directory::asset(&p, "icon");
+        let got_second = crate::directory::asset(&p, "shot-1");
+        let none = crate::directory::asset(&p, "shot-7");
         std::env::remove_var("RP_DIRECTORY_URL");
         std::env::remove_var("RP_DIRECTORY_KEY");
         assert_eq!(shot.unwrap(), webp);
+        assert_eq!(got_icon.unwrap(), icon);
+        assert_eq!(got_second.unwrap(), second);
+        assert!(none.is_err());
         assert!(readme.is_err());
+
+        // Only a non-image icon: none listed, the card keeps the first letter.
+        let z = zip_with("zz-assets", "1.0.1", &[("plugin.js", "const wp = require('rustpress')();\nwp.run();"), ("icon.png", "<svg onload=alert(1)>")], &pk);
+        p.sha256 = crate::util::sha256_hex(&z);
+        (p.icon, p.icon_sha256, p.extracted, p.screenshot, p.screenshot_sha256) = (String::new(), String::new(), Vec::new(), String::new(), String::new());
+        crate::directory::describe(&mut p, &z).unwrap();
+        assert!(p.icon.is_empty() && p.icon_sha256.is_empty() && p.gallery.is_empty(), "{p:?}");
     }
 }

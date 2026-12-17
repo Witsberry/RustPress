@@ -111,12 +111,20 @@ fn card(s: &Screen, p: &Package, page: &str) -> String {
     };
     let requires = if p.requires.is_empty() { String::new() } else { format!("<p class=\"description\">Needs: {}</p>", esc_html(&p.requires.join(", "))) };
     format!(
-        "<div class=\"rp-dir-card\">{shot}<div class=\"rp-dir-head\"><div class=\"rp-dir-icon\" aria-hidden=\"true\">{initial}</div><div><h3>{name}</h3><p class=\"description\">{version} · by {author}</p></div></div>\
+        "<div class=\"rp-dir-card\">{shot}<div class=\"rp-dir-head\">{icon}<div><h3>{name}</h3><p class=\"description\">{version} · by {author}</p></div></div>\
          <p>{desc}</p>{requires}<p class=\"rp-dir-pills\">{trust} {access}</p>\
          <p class=\"description\">Signed by publisher key {fp}{license}. <a href=\"{details}\">Details<span class=\"screen-reader-text\"> about {name}</span></a></p>\
          <div class=\"rp-dir-actions\">{action}</div></div>",
-        shot = if p.screenshot.is_empty() { String::new() } else { format!("<img class=\"rp-dir-thumb\" src=\"{}\" alt=\"\" width=\"400\" height=\"300\" loading=\"lazy\" decoding=\"async\">", esc_attr(&asset_url(s, p, "screenshot"))) },
-        initial = esc_html(&p.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
+        shot = if p.screenshot.is_empty() {
+            String::new()
+        } else {
+            format!("<img class=\"rp-dir-thumb\" src=\"{}\" alt=\"\" width=\"400\" height=\"300\" loading=\"lazy\" decoding=\"async\">", esc_attr(&asset_url(s, p, "screenshot")))
+        },
+        icon = if p.icon.is_empty() {
+            format!("<div class=\"rp-dir-icon\" aria-hidden=\"true\">{}</div>", esc_html(&p.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()))
+        } else {
+            format!("<img class=\"rp-dir-icon\" src=\"{}\" alt=\"\" width=\"44\" height=\"44\" loading=\"lazy\" decoding=\"async\">", esc_attr(&asset_url(s, p, "icon")))
+        },
         name = esc_html(&p.name),
         version = esc_html(&p.version),
         author = esc_html(if p.author.is_empty() { &p.repo } else { &p.author }),
@@ -214,22 +222,31 @@ fn may_browse(s: &Screen, kind: &str) -> bool {
     }
 }
 
-/// directory-asset.php?kind=…&slug=…&what=screenshot|readme: a listing's picture or page,
+/// directory-asset.php?kind=…&slug=…&what=screenshot|icon|readme: a listing's picture, icon or page,
 /// checked against the signed list (directory::asset) and served from this site.
 pub fn asset_route(s: &Screen) -> crate::http::Resp {
     let kind = if s.req.get.str("kind") == "theme" { "theme" } else { "plugin" };
     if !may_browse(s, kind) {
         return super::die_forbidden(s.app);
     }
-    let what = if s.req.get.str("what") == "readme" { "readme" } else { "screenshot" };
+    let what = match s.req.get.str("what").as_str() {
+        "readme" => "readme".to_string(),
+        "icon" => "icon".to_string(),
+        "shot" => format!("shot-{}", s.req.get.str("n").parse::<usize>().unwrap_or(usize::MAX)),
+        _ => "screenshot".to_string(),
+    };
+    let what = what.as_str();
     let Some(p) = crate::directory::find(kind, &s.req.get.str("slug")) else {
         return crate::http::Resp::new(404, "text/plain; charset=utf-8", b"Not found".to_vec());
     };
     match crate::directory::asset(&p, what) {
-        Ok(data) => crate::http::Resp::new(200, if what == "readme" { "text/plain; charset=utf-8" } else { "image/webp" }, data)
-            .header("X-Content-Type-Options", "nosniff")
-            .header("Content-Security-Policy", "default-src 'none'; sandbox")
-            .header("Cache-Control", "private, max-age=86400"),
+        Ok(data) => {
+            let ctype = if what == "readme" { "text/plain; charset=utf-8" } else { "image/webp" };
+            crate::http::Resp::new(200, ctype, data)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                .header("Cache-Control", "private, max-age=86400")
+        }
         Err(_) => crate::http::Resp::new(404, "text/plain; charset=utf-8", b"Not found".to_vec()),
     }
 }
@@ -244,12 +261,11 @@ pub fn details(s: &Screen) -> crate::http::Resp {
     let Some(p) = crate::directory::find(kind, &s.req.get.str("slug")) else {
         return super::page(s, "Not found", page, &format!("<div class=\"wrap\"><h1>Not found</h1><p>That isn't in the directory. <a href=\"{}\">Back</a></p></div>", esc_attr(&s.url(page))));
     };
-    let shot = if p.screenshot.is_empty() {
-        String::new()
-    } else {
-        format!("<img class=\"rp-dir-shot\" src=\"{}\" alt=\"Screenshot of {}\" width=\"1200\" height=\"900\" loading=\"lazy\">", esc_attr(&asset_url(s, &p, "screenshot")), esc_attr(&p.name))
-    };
-    let readme = crate::directory::asset(&p, "readme").ok().map(|d| markdown(&String::from_utf8_lossy(&d))).unwrap_or_else(|| format!("<p>{}</p>", esc_html(&p.description)));
+    let shot = gallery(s, &p);
+    // README pictures that name one of the package's screenshots (`![…](screenshots/2.webp)`)
+    // show it; any other picture stays a link.
+    let pictures = |file: &str| p.gallery.iter().position(|g| g.file == file.trim_start_matches("./")).map(|n| shot_url(s, &p, n));
+    let readme = crate::directory::asset(&p, "readme").ok().map(|d| markdown_with(&String::from_utf8_lossy(&d), &pictures)).unwrap_or_else(|| format!("<p>{}</p>", esc_html(&p.description)));
     let perms = p.permissions.as_ref().map(|v| if v.is_empty() { "none".to_string() } else { v.join(", ") }).unwrap_or_else(|| "everything (no list)".into());
     let body = format!(
         "<div class=\"wrap\"><h1>{name} <span class=\"description\">{version}</span></h1><p><a href=\"{back}\">← Back to the directory</a></p>\
@@ -273,13 +289,65 @@ pub fn details(s: &Screen) -> crate::http::Resp {
 }
 
 fn asset_url(s: &Screen, p: &Package, what: &str) -> String {
-    s.url(&format!("directory-asset.php?kind={}&slug={}&what={what}&v={}", p.kind, crate::util::url_encode(&p.slug), &p.screenshot_sha256.get(..12).unwrap_or("")))
+    let sha = match what {
+        "icon" => &p.icon_sha256,
+        "readme" => &p.readme_sha256,
+        _ => &p.screenshot_sha256,
+    };
+    s.url(&format!("directory-asset.php?kind={}&slug={}&what={what}&v={}", p.kind, crate::util::url_encode(&p.slug), sha.get(..12).unwrap_or("")))
+}
+
+/// The address of gallery picture `n` (from 0).
+fn shot_url(s: &Screen, p: &Package, n: usize) -> String {
+    let v = p.gallery.get(n).map(|g| g.sha256().get(..12).unwrap_or("").to_string()).unwrap_or_default();
+    s.url(&format!("directory-asset.php?kind={}&slug={}&what=shot&n={n}&v={v}", p.kind, crate::util::url_encode(&p.slug)))
+}
+
+/// The Details page's pictures: one screenshot as it is; several as a carousel (arrows, swipe or
+/// scroll, keyboard, and thumbnails) that works without script too (it scrolls).
+fn gallery(s: &Screen, p: &Package) -> String {
+    if p.gallery.len() < 2 {
+        return if p.screenshot.is_empty() {
+            String::new()
+        } else {
+            format!("<img class=\"rp-dir-shot\" src=\"{}\" alt=\"Screenshot of {}\" width=\"1200\" height=\"900\" loading=\"lazy\">", esc_attr(&asset_url(s, p, "screenshot")), esc_attr(&p.name))
+        };
+    }
+    let n = p.gallery.len();
+    let slides: String = (0..n)
+        .map(|i| {
+            format!("<img class=\"rp-dir-shot\" src=\"{}\" alt=\"Screenshot {} of {n} of {}\" width=\"1200\" height=\"900\" loading=\"lazy\">", esc_attr(&shot_url(s, p, i)), i + 1, esc_attr(&p.name))
+        })
+        .collect();
+    let thumbs: String = (0..n)
+        .map(|i| {
+            format!(
+                "<button type=\"button\" class=\"rp-dir-thumb-btn\" :aria-current=\"i === {i} ? 'true' : 'false'\" @click=\"go({i})\"><img src=\"{}\" alt=\"\" width=\"120\" height=\"90\" loading=\"lazy\"><span class=\"screen-reader-text\">Show screenshot {}</span></button>",
+                esc_attr(&shot_url(s, p, i)),
+                i + 1
+            )
+        })
+        .collect();
+    format!(
+        "<div class=\"rp-dir-gallery\" role=\"region\" aria-roledescription=\"carousel\" aria-label=\"Screenshots\" x-data=\"{{i: 0, n: {n}, go(k) {{ this.i = (k + this.n) % this.n; this.$refs.s.scrollTo({{left: this.i * this.$refs.s.clientWidth, behavior: 'smooth'}}) }}}}\" @keydown.left.prevent=\"go(i - 1)\" @keydown.right.prevent=\"go(i + 1)\">\
+         <div class=\"rp-dir-slides\" x-ref=\"s\" tabindex=\"0\" @scroll.debounce.100ms=\"i = Math.round($el.scrollLeft / $el.clientWidth)\">{slides}</div>\
+         <button type=\"button\" class=\"rp-dir-nav rp-dir-prev\" @click=\"go(i - 1)\" aria-label=\"Previous screenshot\">‹</button><button type=\"button\" class=\"rp-dir-nav rp-dir-next\" @click=\"go(i + 1)\" aria-label=\"Next screenshot\">›</button>\
+         <p class=\"rp-dir-count description\" aria-live=\"polite\"><span x-text=\"i + 1\">1</span> / {n}</p><div class=\"rp-dir-thumbs\">{thumbs}</div></div>"
+    )
 }
 
 /// A safe subset of Markdown for README pages: headings, paragraphs, lists, code blocks, inline
 /// code, bold, italics and https links. Everything is escaped first; no raw HTML.
-pub fn markdown(text: &str) -> String {
-    fn inline(t: &str) -> String {
+#[cfg(test)]
+fn markdown(text: &str) -> String {
+    markdown_with(text, &|_| None)
+}
+
+/// As `markdown`, with `pictures` giving the address for a relative image (`![alt](file)`) the
+/// page may show; others are left as text.
+pub fn markdown_with(text: &str, pictures: &dyn Fn(&str) -> Option<String>) -> String {
+    fn inline(t: &str, pictures: &dyn Fn(&str) -> Option<String>) -> String {
+        static LOCAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"!\[([^\]]{0,200})\]\(((?:\./)?[A-Za-z0-9_][A-Za-z0-9_./-]{0,100})\)").unwrap());
         static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\[([^\]]{1,200})\]\((https://[^\s)"<>]{1,500})\)"#).unwrap());
         static BOLD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\*\*([^*]{1,500})\*\*").unwrap());
         static EM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(^|[\s(])\*([^*\s][^*]{0,500})\*").unwrap());
@@ -288,15 +356,8 @@ pub fn markdown(text: &str) -> String {
             let e = BOLD.replace_all(&e, "<strong>$1</strong>");
             EM.replace_all(&e, "$1<em>$2</em>").into_owned()
         };
-        let mut out = String::new();
-        // Code spans first (escaped as they are), then links, then bold and italics.
-        // An unpaired backtick stays a backtick.
-        let parts: Vec<&str> = if t.matches('`').count() % 2 == 0 { t.split('`').collect() } else { vec![t] };
-        for (i, part) in parts.iter().copied().enumerate() {
-            if i % 2 == 1 {
-                out.push_str(&format!("<code>{}</code>", esc_html(part)));
-                continue;
-            }
+        // Links, then bold and italics.
+        let links = |part: &str, out: &mut String| {
             let mut last = 0;
             for c in LINK.captures_iter(part) {
                 let m = c.get(0).unwrap();
@@ -305,13 +366,31 @@ pub fn markdown(text: &str) -> String {
                 out.push_str(&styled(&part[last..if image { m.start() - 1 } else { m.start() }]));
                 if image {
                     out.push_str(&format!("<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">Image: {}</a>", esc_attr(&c[2]), esc_html(&c[1])));
-                    last = m.end();
-                    continue;
+                } else {
+                    out.push_str(&format!("<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">{}</a>", esc_attr(&c[2]), esc_html(&c[1])));
                 }
-                out.push_str(&format!("<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer nofollow\">{}</a>", esc_attr(&c[2]), esc_html(&c[1])));
                 last = m.end();
             }
             out.push_str(&styled(&part[last..]));
+        };
+        let mut out = String::new();
+        // Code spans first (escaped as they are), then the package's own pictures, then links and
+        // styling. An unpaired backtick stays a backtick.
+        let parts: Vec<&str> = if t.matches('`').count() % 2 == 0 { t.split('`').collect() } else { vec![t] };
+        for (i, part) in parts.iter().copied().enumerate() {
+            if i % 2 == 1 {
+                out.push_str(&format!("<code>{}</code>", esc_html(part)));
+                continue;
+            }
+            let mut last = 0;
+            for c in LOCAL.captures_iter(part) {
+                let Some(url) = pictures(&c[2]) else { continue };
+                let m = c.get(0).unwrap();
+                links(&part[last..m.start()], &mut out);
+                out.push_str(&format!("<img class=\"rp-dir-readme-img\" src=\"{}\" alt=\"{}\" loading=\"lazy\">", esc_attr(&url), esc_attr(&c[1])));
+                last = m.end();
+            }
+            links(&part[last..], &mut out);
         }
         out
     }
@@ -320,12 +399,12 @@ pub fn markdown(text: &str) -> String {
     static OL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\d{1,3}[.)] ").unwrap());
     let flush = |out: &mut String, para: &mut Vec<String>, list: &mut Vec<String>, ordered: bool| {
         if !para.is_empty() {
-            out.push_str(&format!("<p>{}</p>", inline(&para.join(" "))));
+            out.push_str(&format!("<p>{}</p>", inline(&para.join(" "), pictures)));
             para.clear();
         }
         if !list.is_empty() {
             let tag = if ordered { "ol" } else { "ul" };
-            out.push_str(&format!("<{tag}>{}</{tag}>", list.iter().map(|l| format!("<li>{}</li>", inline(l))).collect::<String>()));
+            out.push_str(&format!("<{tag}>{}</{tag}>", list.iter().map(|l| format!("<li>{}</li>", inline(l, pictures))).collect::<String>()));
             list.clear();
         }
     };
@@ -348,7 +427,7 @@ pub fn markdown(text: &str) -> String {
         } else if let Some(h) = (1..=6).rev().find(|n| t.starts_with(&format!("{} ", "#".repeat(*n)))) {
             flush(&mut out, &mut para, &mut list, ordered);
             let level = (h + 1).min(6); // the page's own h1 is the name
-            out.push_str(&format!("<h{level}>{}</h{level}>", inline(t[h..].trim())));
+            out.push_str(&format!("<h{level}>{}</h{level}>", inline(t[h..].trim(), pictures)));
         } else if let Some((item, is_ol)) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).map(|i| (i, false)).or_else(|| OL.find(t).map(|m| (&t[m.end()..], true))) {
             if !para.is_empty() || (!list.is_empty() && is_ol != ordered) {
                 flush(&mut out, &mut para, &mut list, ordered);
@@ -381,5 +460,19 @@ mod markdown_tests {
         assert!(h.contains("<ul><li>one</li><li>two</li></ul>") && h.contains("&lt;img onerror=x&gt;"), "{h}");
         let h = super::markdown("1. a\n2. b\n\nan `odd backtick and ![logo](https://ex.com/l.png)");
         assert!(h.contains("<ol><li>a</li><li>b</li></ol>") && h.contains("`odd") && h.contains("Image: logo") && !h.contains("<img"), "{h}");
+    }
+
+    /// README pictures show only the package's own screenshots, by the address the page gives.
+    #[test]
+    fn readme_shows_package_screenshots() {
+        let pics = |f: &str| (f.trim_start_matches("./") == "screenshots/2.webp").then(|| "/wp-admin/directory-asset.php?what=shot&n=1".to_string());
+        let h = super::markdown_with("![Settings \"page\"](./screenshots/2.webp) and ![x](../../etc/passwd) ![y](https://ex.com/t.png)\n\n- ![z](screenshots/2.webp)", &pics);
+        assert!(h.contains("<img class=\"rp-dir-readme-img\" src=\"/wp-admin/directory-asset.php?what=shot&amp;n=1\" alt=\"Settings &quot;page&quot;\""), "{h}");
+        assert_eq!(h.matches("<img").count(), 2, "{h}");
+        assert!(!h.contains("src=\"../"), "{h}");
+        assert!(!h.contains("passwd\"") && h.contains("Image: y"), "{h}");
+        // In a code span it is text; a picture the package doesn't have stays as written.
+        let h = super::markdown_with("Embed `![t](screenshots/2.webp)` or `![l](logo.png)`; ![l](logo.png)", &pics);
+        assert!(h.contains("<code>![t](screenshots/2.webp)</code>") && h.contains("<code>![l](logo.png)</code>") && h.contains("; ![l](logo.png)") && !h.contains("<img"), "{h}");
     }
 }

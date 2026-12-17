@@ -155,9 +155,14 @@ secrets (`.env*`, `rp-config.toml`, `.rp-setup-key`, `rp-signing-key*`, `*.pem`,
 `*.sql`, `*.bak`, `*.dump`, `wp-config*`, and other non-code files named `*secret*` or
 `*credential*` (code files keep any name). A package must not need a left-out file to run.
 
-**Listing page:** `screenshot.webp` (or `screenshots/1.webp`; WebP, 1 MB at most, 1200x900 is
-best) and `README.md` (64 KB at most) in the package are shown on directory cards and the Details
-page. Write the README for site owners: what it does, setup, usage, settings, FAQ.
+**Listing page:** `screenshot` and `screenshots/1` … `screenshots/8` (`.webp`, `.png`, `.jpg`;
+8 MB at most each, 1200x900 is best) are shown on directory cards (the first) and as a gallery on
+the Details page. `icon` (`.svg`, `.png`, `.jpg` or `.webp`, square is best) is the icon on cards
+and the Details page; without one, cards show the name's first letter. The directory build makes
+every picture WebP (icon cropped square, 256x256; screenshots at most 1200x900), so any size works;
+an SVG is drawn, never served. `README.md` (64 KB at most) is the Details page: write it for site
+owners (what it does, setup, usage, settings, FAQ). Its images that name one of those screenshots
+(`![Settings](screenshots/2.webp)`) are shown; other images stay links.
 
 **From GitHub Actions** (the directory README): `rp plugin keygen rp-signing-key.pk8`, the key as
 a repository secret, the directory's `templates/release.yml` in `.github/workflows/` (a release

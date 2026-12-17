@@ -281,6 +281,41 @@ pub fn to_media(app: &App, conversation: &str, id: &str, title: &str, alt: &str)
     Ok((media_id, url))
 }
 
+/// Put an attached PNG, JPEG or WebP into a workspace project as its directory icon (`icon`) or a
+/// screenshot (`screenshot`, `screenshots/2` … `screenshots/8`), keeping its type; the directory
+/// build crops and resizes it. Returns the file written.
+pub fn to_project(app: &App, conversation: &str, id: &str, project: &str, role: &str) -> Result<String, String> {
+    let ok = role == "icon" || role == "screenshot" || role.strip_prefix("screenshots/").and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=8).contains(&n));
+    if !ok {
+        return Err("as: icon, screenshot, or screenshots/2 … screenshots/8.".into());
+    }
+    let (meta, path) = meta(app, conversation, id).ok_or("No such attachment in this chat.")?;
+    let ext = match meta["mime"].as_str().unwrap_or("") {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        _ => return Err("Only an attached PNG, JPEG or WebP image can be an icon or screenshot.".into()),
+    };
+    let dir = crate::ai::workspace::project_dir(app, project)?;
+    if !dir.is_dir() {
+        return Err(format!("Project “{project}” does not exist."));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    // One picture per role: an older icon.svg or screenshot.png would win over this one.
+    for old in ["webp", "png", "jpg", "jpeg", "svg"] {
+        if let Ok(p) = crate::ai::workspace::resolve(&dir, &format!("{role}.{old}")) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    let rel = format!("{role}.{ext}");
+    let target = crate::ai::workspace::resolve(&dir, &rel)?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    crate::ai::write_atomic(&target, &bytes)?;
+    Ok(rel)
+}
+
 /// A conversation was deleted: its attachments go too.
 pub fn forget(app: &App, conversation: &str) {
     if let Ok(d) = dir(app, conversation) {
