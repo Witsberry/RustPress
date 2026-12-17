@@ -2574,7 +2574,7 @@ fn host_op_inner(app: &App, slug: &str, op: &Value) -> Value {
                 return json!({"error": "At most 65536 random bytes per call."});
             }
             let mut buf = vec![0u8; n as usize];
-            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut buf);
+            rand::Rng::fill_bytes(&mut rand::rng(), &mut buf);
             json!(buf.iter().map(|b| format!("{b:02x}")).collect::<String>())
         }
         // Webhook signatures (payment providers): {"op": "hmac", "alg": "sha256"|"sha512", "key",

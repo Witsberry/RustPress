@@ -24,9 +24,9 @@ bcrypt = "0.19"
 sha2 = "0.11"
 sha1 = "0.11"
 hmac = "0.13"
-md-5 = "0.10"
+md-5 = "0.11"
 base64 = "0.23"
-rand = "0.8"
+rand = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 parking_lot = "0.13"
@@ -57,7 +57,7 @@ webpki-roots = "1.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "ico"] }
 # Lossy WebP (libwebp, built from source): uploads saved as WebP. `image` only encodes lossless.
 webp = { version = "0.3", default-features = false }
-resvg = "0.50"
+resvg = "0.51"
 htmd = "0.7.0"
 sqlparser = { version = "0.64", features = ["visitor"] }
 # Faster than the system allocators (glibc, musl, macOS, Windows) for many small allocations.

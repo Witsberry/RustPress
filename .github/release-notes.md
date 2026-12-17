@@ -5,6 +5,10 @@
 - File editor: selected code is clearly highlighted (it was a faint grey, so selecting looked broken). On a Mac, Ctrl+X and Ctrl+C cut and copy like ⌘X and ⌘C; with nothing selected, Ctrl+X cuts the whole line, as in VS Code.
 - After publishing a plugin or theme, the repository link in the message no longer includes the closing bracket (it led to a 404).
 
+### Updates
+
+- Libraries updated: rand 0.10, resvg 0.51 (SVG drawing: icons, site icons and generated images), md-5 0.11, bcrypt 0.19, ureq 3.6.
+
 ## What's new in 0.1.34
 
 ### New

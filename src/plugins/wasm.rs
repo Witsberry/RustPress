@@ -639,7 +639,7 @@ fn add_wasi_stubs(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
             return Ok(28); // EINVAL
         }
         let mut bytes = vec![0u8; len as usize];
-        rand::Rng::fill(&mut rand::thread_rng(), &mut bytes[..]);
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut bytes);
         memory(&mut c)?.write(&mut c, buf as usize, &bytes)?;
         Ok(0)
     })?;

@@ -119,7 +119,7 @@ pub fn signed_headers(app: &App, slug: &str, body: &str) -> Vec<(&'static str, S
     let Some((id, secret)) = install_of(app, slug) else { return Vec::new() };
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let mut n = [0u8; 16];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut n);
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut n);
     let nonce = hex::encode(n);
     let sig = signature(&secret, ts, &nonce, body);
     vec![("X-RP-Install", id), ("X-RP-Timestamp", ts.to_string()), ("X-RP-Nonce", nonce), ("X-RP-Signature", sig)]

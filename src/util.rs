@@ -1,14 +1,14 @@
 //! Formatting helpers: the Rust side of formatting.php, kses.php and functions.php.
 
 use chrono::{Datelike, NaiveDateTime, Timelike};
-use rand::Rng;
 use regex::Regex;
 use std::sync::LazyLock;
 
 pub fn random_token(len: usize) -> String {
     const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let mut rng = rand::thread_rng();
-    (0..len).map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char).collect()
+    // A cryptographically secure generator, seeded from the system.
+    let mut rng = rand::rng();
+    (0..len).map(|_| CHARS[rand::RngExt::random_range(&mut rng, 0..CHARS.len())] as char).collect()
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {

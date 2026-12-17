@@ -82,17 +82,18 @@ fn parse(svg: &str) -> Result<resvg::usvg::Tree, String> {
     if svg.len() > 2_000_000 {
         return Err("The SVG is larger than 2 MB.".into());
     }
-    let mut opt = options();
     // No files or addresses: an SVG draws only what it contains (embedded data: images are fine).
-    opt.image_href_resolver = safe_images();
-    resvg::usvg::Tree::from_data(svg.as_bytes(), &opt).map_err(|e| format!("Not a valid SVG: {e}"))
+    resvg::usvg::Tree::from_data(svg.as_bytes(), &options(), &resolvers()).map_err(|e| format!("Not a valid SVG: {e}"))
 }
 
-/// The system fonts, found once (scanning them takes a while) and shared by every drawing.
-static FONTS: LazyLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = LazyLock::new(|| {
-    let mut db = resvg::usvg::fontdb::Database::new();
-    db.load_system_fonts();
-    std::sync::Arc::new(db)
+/// The system fonts, found once (scanning them takes a while, so only when text first needs a
+/// font) and shared by every drawing.
+static FONTS: LazyLock<resvg::usvg::FontdbResolver> = LazyLock::new(|| {
+    resvg::usvg::FontdbResolver::new(|| {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        db
+    })
 });
 
 /// One drawing at a time: each can take a few hundred megabytes and a core.
@@ -102,13 +103,14 @@ pub fn drawing_turn() -> std::sync::MutexGuard<'static, ()> {
     DRAWING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Options for reading an untrusted SVG: shared fonts, no files or addresses, safe images.
-pub fn options() -> resvg::usvg::Options<'static> {
-    let mut opt = resvg::usvg::Options::default();
-    opt.fontdb = FONTS.clone();
-    opt.resources_dir = None;
-    opt.image_href_resolver = safe_images();
-    opt
+/// Options for reading an untrusted SVG: no files or addresses (no resources folder).
+pub fn options() -> resvg::usvg::Options {
+    resvg::usvg::Options { resources_dir: None, ..Default::default() }
+}
+
+/// What an untrusted SVG may load: the shared system fonts and safe images only.
+pub fn resolvers() -> resvg::usvg::Resolvers<'static> {
+    resvg::usvg::Resolvers { image_href: safe_images(), font: &*FONTS }
 }
 
 /// What an SVG may embed: raster data: images only (no nested SVG, no files or addresses), each
@@ -119,7 +121,7 @@ pub fn safe_images() -> resvg::usvg::ImageHrefResolver<'static> {
     let budget = std::sync::Arc::new(AtomicU64::new(40_000_000));
     let default = resvg::usvg::ImageHrefResolver::default_data_resolver();
     resvg::usvg::ImageHrefResolver {
-        resolve_data: Box::new(move |mime, data, opts| {
+        resolve_data: Box::new(move |mime, data, opts, resolvers| {
             let Ok(size) = imagesize::blob_size(&data) else { return None };
             if size.width == 0 || size.height == 0 || size.width > 4096 || size.height > 4096 {
                 return None;
@@ -128,12 +130,12 @@ pub fn safe_images() -> resvg::usvg::ImageHrefResolver<'static> {
             if budget.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(px)).is_err() {
                 return None;
             }
-            match default(mime, data, opts)? {
+            match default(mime, data, opts, resolvers)? {
                 resvg::usvg::ImageKind::SVG(_) => None,
                 kind => Some(kind),
             }
         }),
-        resolve_string: Box::new(|_, _| None),
+        resolve_string: Box::new(|_, _, _| None),
     }
 }
 

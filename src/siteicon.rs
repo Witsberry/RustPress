@@ -47,7 +47,7 @@ fn source_bytes(app: &App, id: i64) -> Result<(Vec<u8>, String), String> {
 pub fn render_svg(data: &[u8], size: u32) -> Result<RgbaImage, String> {
     let opt = crate::graphics::options();
     let _turn = crate::graphics::drawing_turn();
-    let tree = resvg::usvg::Tree::from_data(data, &opt).map_err(|e| format!("not a valid SVG: {e}"))?;
+    let tree = resvg::usvg::Tree::from_data(data, &opt, &crate::graphics::resolvers()).map_err(|e| format!("not a valid SVG: {e}"))?;
     let (w, h) = (tree.size().width(), tree.size().height());
     let scale = size as f32 / w.max(h);
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).ok_or("bad size")?;
