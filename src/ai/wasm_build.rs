@@ -328,9 +328,14 @@ pub fn build(app: &App, dir: &Path) -> Result<String, String> {
     let wasm = target_dir.join(TARGET).join("release").join(format!("{crate_name}.wasm"));
     let bytes = std::fs::read(&wasm).map_err(|e| format!("The build produced no module: {e}"))?;
     let out = dir.join("plugin.wasm");
-    std::fs::write(&out, &bytes).map_err(|e| e.to_string())?;
+    // Unchanged output isn't written again, so a check leaves the files' times alone.
+    if std::fs::read(&out).ok().as_deref() != Some(&bytes[..]) {
+        std::fs::write(&out, &bytes).map_err(|e| e.to_string())?;
+    }
     if let Ok(lock) = std::fs::read(src_dir.join("Cargo.lock")) {
-        let _ = std::fs::write(dir.join("Cargo.lock"), lock);
+        if std::fs::read(dir.join("Cargo.lock")).ok() != Some(lock.clone()) {
+            let _ = std::fs::write(dir.join("Cargo.lock"), lock);
+        }
     }
     // Make sure the core can load it.
     crate::plugins::wasm::WasmPlugin::load(&crate::plugins::wasm::engine(), &out)?;

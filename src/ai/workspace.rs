@@ -123,7 +123,16 @@ pub fn mark_edited(dir: &Path) {
 /// preview rebuilds that without anyone editing (#29).
 pub fn last_edit(dir: &Path) -> i64 {
     let noted = std::fs::read_to_string(dir.join(EDITED)).ok().and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0);
-    let tailwind = crate::tailwind::input(dir).is_some();
+    // Files core builds from the sources (a reviewer's preview or check_project rebuilds them),
+    // so one reviewer's check doesn't make another's review out of date. A write by an agent
+    // still counts: its tools leave the note.
+    let mut built: Vec<&str> = Vec::new();
+    if crate::tailwind::input(dir).is_some() {
+        built.push(crate::tailwind::OUTPUT);
+    }
+    if crate::ai::wasm_build::is_rust_wasm(dir) {
+        built.extend(["plugin.wasm", "Cargo.lock"]);
+    }
     let mut newest = noted;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -136,7 +145,7 @@ pub fn last_edit(dir: &Path) -> i64 {
             let p = e.path();
             if ft.is_dir() {
                 stack.push(p);
-            } else if ft.is_file() && !(tailwind && p.strip_prefix(dir).is_ok_and(|r| r.to_string_lossy().replace('\\', "/") == crate::tailwind::OUTPUT)) {
+            } else if ft.is_file() && !p.strip_prefix(dir).is_ok_and(|r| built.contains(&r.to_string_lossy().replace('\\', "/").as_str())) {
                 let t = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
                 newest = newest.max(t);
             }
@@ -805,6 +814,14 @@ mod tests {
         let edited = super::last_edit(&d);
         assert!(edited > 0 && edited <= old.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64);
         std::fs::write(d.join(crate::tailwind::OUTPUT), "p{}").unwrap();
+        // A Rust plugin's module and lock file, rebuilt by check_project.
+        write_old("plugin.json", r#"{"runtime":"wasm"}"#);
+        write_old("Cargo.toml", "[package]");
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        write_old("src/lib.rs", "");
+        assert_eq!(super::last_edit(&d), edited);
+        std::fs::write(d.join("plugin.wasm"), "m").unwrap();
+        std::fs::write(d.join("Cargo.lock"), "l").unwrap();
         std::fs::write(d.join(".rp-ai/state"), "x").unwrap();
         assert_eq!(super::last_edit(&d), edited, "a Tailwind build, hidden files and folders aren't edits");
         // A rename keeps the old time: the agent's note catches it.
