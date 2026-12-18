@@ -18,6 +18,10 @@
 - WordPress import: image, cover, file, video and audio blocks now get the imported media's new ID in their own settings too (`{"id":12}`), not only in the image's class, so the editor opens the right image.
 - Plugins that list a WooCommerce-style table (`wc_orders`) in plugin.json `"tables"` now make that table themselves on a new site, in the format they declare (#49). Before, their dbDelta or `CREATE TABLE` quietly made a private copy instead, and on a moved shop that empty copy hid the real orders from the plugin. An empty copy made by an earlier version is moved to the real name with its rows, unless the site already has the table, which is then used. Running it again only adds new columns, never changes or drops one. Tables a plugin makes this way count toward its 32 and are removed with its data; a table the site already had never is.
 
+### Security
+
+- WASM plugins: the sandbox engine (Wasmtime) is updated to 51.0.2, which fixes three reported bugs where a plugin's code could crash the server or, with a compiler RustPress doesn't use, corrupt its memory (RUSTSEC-2026-0691, 0692, 0693).
+
 ## What's new in 0.1.36
 
 ### New
