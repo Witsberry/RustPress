@@ -47,12 +47,12 @@ Go down in order, saying how sure you are:
 | `wp_nav_menu()` / `dynamic_sidebar()` | `nav` / `sidebar` |
 | `wp_head()` / `wp_body_open()` / `wp_footer()` | `{{ wp_head\|safe }}` / `{{ wp_body_open\|safe }}` / `{{ wp_footer\|safe }}` |
 | `body_class()`, enqueued CSS/JS | `{{ body_class }}`, `parts/base.html` |
-| block theme | convert first (convert_import or Add New Theme › Convert), then refine |
+| block theme | convert first (convert_import or Add New Theme › Convert), then refine; patterns become sections |
 | theme_mods, options frameworks | theme options, current values as defaults |
 | ACF/Meta Box/Pods/Toolset group | `rustpress_box` from read_field_definitions (manifest `meta_boxes`), same meta keys |
 | CPT UI, JetEngine, WooCommerce post types and taxonomies | `register_post_type` / `register_taxonomy`, same names, `capability_type`, `capabilities`, `has_archive`, `rewrite` |
 | repeater / group / flexible content | repeater / sub-fields / blocks |
-| page builder tree | blocks, patterns, template parts that look the same |
+| page builder tree | blocks, sections, template parts that look the same |
 
 ## Widgets with behaviour
 | Widget | Native recipe |

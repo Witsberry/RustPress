@@ -1869,6 +1869,20 @@ mod block_editor_tests {
         let start = body.find("id=\"rp-be-config\">").unwrap() + "id=\"rp-be-config\">".len();
         let cfg: serde_json::Value = serde_json::from_str(&body[start..start + body[start..].find("</script>").unwrap()]).unwrap();
         assert!(cfg["tokens"].is_object() && cfg["previewNonce"].as_str().is_some_and(|n| !n.is_empty()));
+        assert_eq!(cfg["sections"], serde_json::json!([]), "the bundled theme ships no sections");
+        // A theme's sections (patterns/*.html) come with the editor's settings, `</script>` and all
+        // kept inside the JSON.
+        let dir = crate::themes::active(&app).unwrap().dir.join("patterns");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("hero.html"), "<!--\nTitle: Hero\nKeywords: banner\n-->\n<!-- wp:html -->\n<script>x()</script><img src=\"{{ theme_uri }}/a.png\">\n<!-- /wp:html -->").unwrap();
+        let body = String::from_utf8_lossy(&req(&app, "GET", "/post-new.php", "").body).to_string();
+        let start = body.find("id=\"rp-be-config\">").unwrap() + "id=\"rp-be-config\">".len();
+        let raw = &body[start..start + body[start..].find("</script>").unwrap()];
+        let cfg: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let hero = &cfg["sections"][0];
+        assert_eq!((hero["name"].as_str(), hero["title"].as_str(), hero["keywords"].as_str()), (Some("hero"), Some("Hero"), Some("banner")));
+        let markup = hero["markup"].as_str().unwrap();
+        assert!(markup.starts_with("<!-- wp:html -->") && markup.contains("<script>x()</script>") && markup.contains("/themes/") && !markup.contains("{{"), "{markup}");
         for (path, kind) in [("/js/block-editor.js", "javascript"), ("/css/core-blocks.css", "text/css")] {
             let r = req(&app, "GET", path, "");
             assert!(r.status == 200 && r.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.contains(kind)), "{path}");

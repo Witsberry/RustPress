@@ -2430,6 +2430,7 @@ Posts and pages: block markup as WordPress saves it (owners edit it in the block
 - Image: <!-- wp:image {"id":ID,"sizeSlug":"large"} --><figure class="wp-block-image size-large"><img src="URL" alt="…" class="wp-image-ID"/></figure><!-- /wp:image -->
 - Layout: wp:group (div.wp-block-group), wp:columns > wp:column, wp:buttons > wp:button (a.wp-block-button__link.wp-element-button), wp:separator, wp:spacer, wp:cover, wp:media-text.
 - Designed sections (hero, features, pricing): a layout block with {"className":"hero"} + class="wp-block-group hero", styled by the theme's CSS; text and images stay editable blocks. Images by media ID.
+- Ready-made sections a theme offers in the insert menu: `patterns/*.html` (theme-builder › Sections).
 - Attributes must match the HTML: {"textAlign":"center"} + has-text-align-center; {"style":{"color":{"text":"red"}}} + style="color:red" class="has-text-color".
 - Server-rendered: <!-- wp:latest-posts /-->, categories, archives, search, navigation, site-title.
 - Shortcodes: <!-- wp:shortcode -->[gallery]<!-- /wp:shortcode -->. Raw HTML: <!-- wp:html -->…<!-- /wp:html --> (not editable in place: only when the owner asks)."#;

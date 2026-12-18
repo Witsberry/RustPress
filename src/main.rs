@@ -122,6 +122,7 @@ mod nodeapp;
 mod notify;
 mod pagecache;
 mod password;
+mod patterns;
 mod permalinks;
 mod plugins;
 mod posts;

@@ -105,7 +105,12 @@ pub fn convert_theme(src: &Path, dest: &Path, starter: &Path) -> Result<Report, 
         kind = "block";
         let tj: serde_json::Value = std::fs::read_to_string(src.join("theme.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::json!({}));
         ROOT_PADDING.with(|c| c.set(tj.pointer("/settings/useRootPaddingAwareAlignments").and_then(|v| v.as_bool()).unwrap_or(false)));
-        let patterns = load_patterns(src, &mut notes);
+        let mut sections = Vec::new();
+        let patterns = load_patterns(src, &mut notes, &mut sections);
+        // Patterns people pick in the editor's insert menu: Sections.
+        for (rel, body) in &sections {
+            write(rel, body)?;
+        }
         let pdir = ["parts", "block-template-parts"].iter().map(|d| src.join(d)).find(|d| d.is_dir());
         let part_files: Vec<PathBuf> = pdir.as_ref().map(|d| archive::files(d).into_iter().filter(|f| f.extension().is_some_and(|e| e == "html")).collect()).unwrap_or_default();
         let parts: Vec<String> = part_files.iter().map(|f| f.with_extension("").to_string_lossy().to_string()).collect();
@@ -208,8 +213,9 @@ fn enqueued_styles(src: &Path) -> Vec<String> {
     out
 }
 
-fn load_patterns(src: &Path, notes: &mut Vec<String>) -> HashMap<String, String> {
+fn load_patterns(src: &Path, notes: &mut Vec<String>, sections: &mut Vec<(String, String)>) -> HashMap<String, String> {
     let mut out = HashMap::new();
+    let mut files = Vec::new();
     let dir = src.join("patterns");
     for f in archive::files(&dir) {
         if f.extension().is_none_or(|e| e != "php") {
@@ -224,9 +230,104 @@ fn load_patterns(src: &Path, notes: &mut Vec<String>) -> HashMap<String, String>
         if dropped > 0 {
             notes.push(format!("Pattern “{slug}”: {dropped} piece(s) of PHP could not be translated and were left out."));
         }
-        out.insert(slug, markup);
+        out.insert(slug.clone(), markup.clone());
+        files.push((f, text, slug, markup, dropped));
+    }
+    // Sections, once every pattern is known (they may include each other). Top-level files
+    // first, then by path, so names that clash get the same suffix on every conversion.
+    files.sort_by(|a, b| (a.0.components().count(), &a.0).cmp(&(b.0.components().count(), &b.0)));
+    let mut names = std::collections::HashSet::new();
+    for (f, text, slug, markup, dropped) in files {
+        let markup = match nested(&markup, &out, 0) {
+            Ok(m) => m,
+            Err(why) => {
+                notes.push(format!("Pattern “{slug}” is not offered in the editor's Sections: {why}."));
+                continue;
+            }
+        };
+        match section(&f, &text, &markup, dropped, &mut names) {
+            Some(Ok(file)) => sections.push(file),
+            Some(Err(why)) => notes.push(format!("Pattern “{slug}” is not offered in the editor's Sections: {why}.")),
+            None => {}
+        }
     }
     out
+}
+
+/// A pattern's `<!-- wp:pattern {"slug":…} /-->` replaced by that pattern's markup: posts don't
+/// render pattern references, templates do (blocks.rs).
+fn nested(markup: &str, patterns: &HashMap<String, String>, depth: usize) -> Result<String, String> {
+    static RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"<!--\s+wp:(?:core/)?pattern\s+(\{.*?\})\s*/-->").unwrap());
+    if !RE.is_match(markup) {
+        return Ok(markup.to_string());
+    }
+    if depth >= 4 {
+        return Err("its patterns include each other too deeply".into());
+    }
+    let mut err = None;
+    let out = RE.replace_all(markup, |c: &regex::Captures| {
+        let slug = serde_json::from_str::<serde_json::Value>(&c[1]).ok().and_then(|v| v["slug"].as_str().map(String::from)).unwrap_or_default();
+        match patterns.get(&slug).map(|m| nested(m, patterns, depth + 1)) {
+            Some(Ok(m)) => m,
+            Some(Err(e)) => {
+                err.get_or_insert(e);
+                String::new()
+            }
+            None => {
+                err.get_or_insert(format!("it includes pattern “{slug}”, which the theme doesn't have"));
+                String::new()
+            }
+        }
+    });
+    err.map_or(Ok(out.to_string()), Err)
+}
+
+/// A WordPress pattern as a RustPress section file (`patterns/<name>.html`): its Title,
+/// Keywords, Categories and Description in the header comment, then its markup. None: hidden
+/// from the inserter in WordPress too (`Inserter: no`), used only by templates.
+fn section(f: &Path, text: &str, markup: &str, dropped: usize, names: &mut std::collections::HashSet<String>) -> Option<Result<(String, String), String>> {
+    if matches!(header(text, "Inserter").to_ascii_lowercase().as_str(), "no" | "false") {
+        return None;
+    }
+    // Site-editor patterns (for templates and template parts) aren't offered in the post editor.
+    let post_types = header(text, "Post Types");
+    if !header(text, "Template Types").is_empty()
+        || header(text, "Block Types").contains("core/template-part")
+        || (!post_types.is_empty() && post_types.split(',').all(|t| matches!(t.trim(), "wp_template" | "wp_template_part")))
+    {
+        return None;
+    }
+    let base: String = f.file_stem()?.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' }).collect();
+    // Two files with the same name (in subfolders, or differing in case): number the later ones.
+    let mut name = base.clone();
+    let mut n = 2;
+    while !base.is_empty() && !names.insert(name.clone()) {
+        name = format!("{base}-{n}");
+        n += 1;
+    }
+    let clean = |v: String| v.replace("-->", "").replace('\n', " ");
+    let title = clean(header(text, "Title"));
+    if name.is_empty() || title.is_empty() {
+        return Some(Err("it has no title".into()));
+    }
+    if dropped > 0 {
+        return Some(Err("part of its PHP could not be translated".into()));
+    }
+    let mut head = format!("<!--\nTitle: {title}\n");
+    for (k, from) in [("Keywords", "Keywords"), ("Category", "Categories"), ("Description", "Description")] {
+        let v = clean(header(text, from));
+        if !v.is_empty() {
+            head.push_str(&format!("{k}: {v}\n"));
+        }
+    }
+    let body = format!("{head}-->\n{}\n", finish(markup));
+    if body.len() as u64 > crate::patterns::MAX_FILE {
+        return Some(Err(format!("larger than {} KB", crate::patterns::MAX_FILE / 1024)));
+    }
+    if let Some(e) = crate::patterns::unbalanced(markup) {
+        return Some(Err(e));
+    }
+    Some(Ok((format!("patterns/{name}.html"), body)))
 }
 
 // ------------------------------------------------------------------ PHP in patterns
@@ -504,5 +605,40 @@ mod tests {
         assert!(h.contains(&format!("{THEME_URI}/a.png")));
         assert!(h.contains("Made with <a href=\"https://x.org\">X</a>"), "{h}");
         assert_eq!(d, 1);
+    }
+
+    /// A block theme's patterns become editor sections; hidden or half-translated ones don't.
+    #[test]
+    fn patterns_become_sections() {
+        let base = std::env::temp_dir().join(format!("rp-convert-sections-{}", std::process::id()));
+        let (src, dest) = (base.join("wp"), base.join("rp"));
+        std::fs::create_dir_all(src.join("templates")).unwrap();
+        std::fs::create_dir_all(src.join("patterns")).unwrap();
+        std::fs::write(src.join("style.css"), "/*\nTheme Name: Blocky\n*/\n").unwrap();
+        std::fs::write(src.join("templates/index.html"), "<!-- wp:pattern {\"slug\":\"blocky/hidden\"} /-->").unwrap();
+        let pat = |slug: &str, extra: &str, body: &str| format!("<?php\n/**\n * Title: {slug} title\n * Slug: blocky/{slug}\n * Categories: banner\n * Keywords: hero, intro\n{extra} */\n?>\n{body}");
+        let img = "<!-- wp:image -->\n<figure class=\"wp-block-image\"><img src=\"<?php echo esc_url( get_template_directory_uri() ); ?>/assets/a.png\" alt=\"\"/></figure>\n<!-- /wp:image -->";
+        std::fs::write(src.join("patterns/Banner Hero.php"), pat("hero", "", img)).unwrap();
+        std::fs::write(src.join("patterns/hidden.php"), pat("hidden", " * Inserter: no\n", "<!-- wp:spacer /-->")).unwrap();
+        std::fs::write(src.join("patterns/odd.php"), pat("odd", "", "<!-- wp:paragraph --><p><?php do_thing(); ?></p><!-- /wp:paragraph -->")).unwrap();
+        std::fs::write(src.join("patterns/page.php"), pat("page", "", "<!-- wp:pattern {\"slug\":\"blocky/hero\"} /-->\n<!-- wp:spacer /-->")).unwrap();
+        std::fs::write(src.join("patterns/missing.php"), pat("missing", "", "<!-- wp:pattern {\"slug\":\"blocky/nope\"} /-->")).unwrap();
+        std::fs::write(src.join("patterns/header.php"), pat("header", " * Block Types: core/template-part/header\n", "<!-- wp:spacer /-->")).unwrap();
+        std::fs::create_dir_all(src.join("patterns/more")).unwrap();
+        std::fs::write(src.join("patterns/more/page.php"), pat("page2", "", "<!-- wp:spacer /-->")).unwrap();
+        let report = convert_theme(&src, &dest, &base).unwrap();
+        let hero = std::fs::read_to_string(dest.join("patterns/banner-hero.html")).unwrap();
+        let p = crate::patterns::parse("banner-hero", &hero).unwrap();
+        assert_eq!((p.title.as_str(), p.keywords.as_str(), p.category.as_str()), ("hero title", "hero, intro", "banner"));
+        assert!(p.markup.contains("src=\"{{ theme_uri }}/assets/a.png\""), "{hero}");
+        assert!(!dest.join("patterns/hidden.html").exists() && !dest.join("patterns/odd.html").exists() && !dest.join("patterns/header.html").exists());
+        let page = std::fs::read_to_string(dest.join("patterns/page.html")).unwrap();
+        assert!(!page.contains("wp:pattern") && page.contains("{{ theme_uri }}/assets/a.png") && page.contains("wp:spacer"), "{page}");
+        assert!(dest.join("patterns/page-2.html").exists(), "a clashing name is numbered, not overwritten");
+        assert!(!dest.join("patterns/missing.html").exists() && report.notes.iter().any(|n| n.contains("blocky/nope")), "{:?}", report.notes);
+        assert!(report.notes.iter().any(|n| n.contains("blocky/odd") && n.contains("Sections")), "{:?}", report.notes);
+        let (list, skipped) = crate::patterns::read_dir(&dest, "https://ex.test/t", "https://ex.test/", "2026");
+        assert!(list.len() == 3 && skipped.is_empty() && list[0].markup.contains("https://ex.test/t/assets/a.png"), "{list:?} {skipped:?}");
+        let _ = std::fs::remove_dir_all(base);
     }
 }

@@ -191,8 +191,9 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
   recent comments, archives, categories, tag cloud, text, HTML). Stored exactly like WordPress
   (`nav_menu` terms and `nav_menu_item` posts; `sidebars_widgets` and `widget_block`).
 * **Themes**: `style.css` header, Jinja-style HTML templates, the template hierarchy, child
-  themes, blocks placed in templates (`{{ block("core/search") }}`). Bundled: *Twenty Rust* and
-  its dark child theme. App-like themes can ship Hotwired Turbo (agents add the checked official
+  themes, blocks placed in templates (`{{ block("core/search") }}`), ready-made sections
+  (`patterns/*.html`) the block editor offers under Insert › Sections as ordinary editable
+  blocks. Bundled: *Twenty Rust* and its dark child theme. App-like themes can ship Hotwired Turbo (agents add the checked official
   build to the theme with `add_library`, so each theme keeps the version it was tested with; no
   CDN): page changes without reloads, regions updated in place, forms and live events answered
   with Turbo Streams from plugin pages.
@@ -534,8 +535,8 @@ AI agents and connected apps never see your secret keys, passwords or tokens: th
   `rp theme install FILE.zip`, `rp plugin install FILE.zip` (`--replace`, `--activate`). From the
   directory: Browse on the same screens, or `rp plugin install SLUG`, `rp theme install SLUG`.
 * **From WordPress:** theme zips convert on upload (`--convert` on the command line). Block themes
-  convert fully — `theme.json` styles and fonts, templates, parts, patterns, query loops,
-  navigation; classic PHP themes keep their stylesheet and assets on starter templates. Each
+  convert fully: `theme.json` styles and fonts, templates, parts, patterns (offered as editor
+  sections), query loops, navigation; classic PHP themes keep their stylesheet and assets on starter templates. Each
   conversion writes `CONVERSION.md` with what was left out; an agent can refine the rest
   (`convert_import`).
 

@@ -186,6 +186,11 @@ pub fn preview_rel(key: &str) -> Option<String> {
     }
 }
 
+/// Whether a workspace theme is being previewed in place of the active one (not in safe mode).
+pub fn previewing(app: &App) -> bool {
+    !crate::safe_mode::active() && preview_theme(app).is_some()
+}
+
 fn preview_theme(app: &App) -> Option<ThemeInfo> {
     let p = preview_project(app)?;
     let dir = match pending_change(&p) {

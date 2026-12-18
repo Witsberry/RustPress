@@ -161,7 +161,7 @@
     ['core/site-tagline', 'Site Tagline', 'theme', 'text', 'description', '<!-- wp:site-tagline /-->'],
   ];
   const tpl = (name) => CORE.find((c) => c[0] === name)[5];
-  const CATS = { text: 'Text', media: 'Media', design: 'Design', widgets: 'Widgets', theme: 'Theme', plugins: 'From plugins' };
+  const CATS = { text: 'Text', media: 'Media', design: 'Design', widgets: 'Widgets', theme: 'Theme', plugins: 'From plugins', sections: 'Sections' };
   const TITLES = {
     'core/list-item': 'List item', 'core/column': 'Column', 'core/button': 'Button', 'core/gallery': 'Gallery', 'core/media-text': 'Media & Text', 'core/verse': 'Verse',
     'core/audio': 'Audio', 'core/video': 'Video', 'core/file': 'File', 'core/freeform': 'Classic', 'core/block': 'Synced pattern', 'core/social-links': 'Social Icons', 'core/nextpage': 'Page Break',
@@ -216,7 +216,9 @@
       TITLES[t.name] = t.title;
     });
     const catalogue = CORE.map(([name, title, cat, ic, kw, markup]) => ({ name, title, cat, icon: icon(ic), kw, markup }))
-      .concat((cfg.types || []).map((t) => ({ name: t.name, title: t.title, cat: 'plugins', icon: t.icon, kw: (t.keywords || []).join(' ') + ' ' + (t.description || ''), markup: '<!-- wp:' + t.name + ' /-->' })));
+      .concat((cfg.types || []).map((t) => ({ name: t.name, title: t.title, cat: 'plugins', icon: t.icon, kw: (t.keywords || []).join(' ') + ' ' + (t.description || ''), markup: '<!-- wp:' + t.name + ' /-->' })))
+      // The theme's ready-made sections (patterns/*.html): several blocks at once.
+      .concat((cfg.sections || []).map((p) => ({ name: 'pattern/' + p.name, title: p.title, cat: 'sections', icon: icon('layout-template'), kw: [p.keywords, p.category, p.description, 'section pattern'].join(' '), markup: p.markup, desc: p.description, section: true })));
     function pluginDefaults(name) {
       const a = {};
       (pluginTypes[name] ? pluginTypes[name].fields : []).forEach((f) => {
@@ -1150,8 +1152,8 @@
       const f = firstRich(b);
       if (f) focusNode(f); else select(b, { scroll: true });
       changed();
-      say(item.title + ' block inserted');
-      if (b.name === 'core/image') chooseImage(b);
+      say(item.title + (item.section ? ' section inserted' : ' block inserted'));
+      if (b.name === 'core/image' && !item.section) chooseImage(b);
     }
 
     // Transforms between text blocks.
@@ -1607,10 +1609,12 @@
     function matches(item, q) { q = q.trim().toLowerCase(); if (!q) return true; const hay = (item.title + ' ' + item.name + ' ' + item.kw).toLowerCase(); return q.split(/\s+/).every((w) => hay.includes(w)); }
     let recent = [];
     try { recent = JSON.parse(localStorage.getItem('rp-be-recent') || '[]'); } catch (_) { recent = []; }
-    function used(item) { recent = [item.title].concat(recent.filter((x) => x !== item.title)).slice(0, 6); try { localStorage.setItem('rp-be-recent', JSON.stringify(recent)); } catch (_) {} }
+    // By name: a theme section may share a block's title. (Older lists held titles.)
+    function used(item) { recent = [item.name].concat(recent.filter((x) => x !== item.name && x !== item.title)).slice(0, 6); try { localStorage.setItem('rp-be-recent', JSON.stringify(recent)); } catch (_) {} }
+    const recentItem = (t) => catalogue.find((i) => i.name === t) || catalogue.find((i) => i.title === t);
     function itemsView(q, onPick) {
       const wrap = h('div', { class: 'rp-be-items', role: 'listbox', 'aria-label': 'Blocks' });
-      const groups = q.trim() ? [['', rank(catalogue, q)]] : [['Most used', recent.map((t) => catalogue.find((i) => i.title === t)).filter(Boolean)]].concat(Object.keys(CATS).map((c) => [CATS[c], catalogue.filter((i) => i.cat === c)]));
+      const groups = q.trim() ? [['', rank(catalogue, q)]] : [['Most used', recent.map(recentItem).filter(Boolean)]].concat(Object.keys(CATS).map((c) => [CATS[c], catalogue.filter((i) => i.cat === c)]));
       let any = false;
       groups.forEach(([label, list]) => {
         if (!list.length) return;
@@ -1618,7 +1622,7 @@
         if (label) wrap.append(h('div', { class: 'rp-be-cat', text: label }));
         const grid = h('div', { class: 'rp-be-grid' });
         list.forEach((i) => {
-          const b = h('button', { type: 'button', class: 'rp-be-tile', role: 'option', draggable: 'true', title: i.title, html: i.icon + '<span>' + esc(i.title) + '</span>', onclick: () => { used(i); onPick(i); } });
+          const b = h('button', { type: 'button', class: 'rp-be-tile', role: 'option', draggable: 'true', title: i.desc ? i.title + ': ' + i.desc : i.title, html: i.icon + '<span>' + esc(i.title) + '</span>', onclick: () => { used(i); onPick(i); } });
           b.addEventListener('dragstart', (e) => { dragStart(e, { item: i }); closePop(); });
           b.addEventListener('dragend', dragEnd);
           grid.append(b);

@@ -959,6 +959,10 @@ pub fn edit(s: &Screen, existing: Option<Post>) -> Resp {
         }),
         "images": images,
         "icons": block_icons(),
+        // The theme's ready-made sections (patterns/*.html) for the insert menu.
+        "sections": crate::patterns::for_editor(app).into_iter().map(|p| json!({
+            "name": p.name, "title": p.title, "keywords": p.keywords, "category": p.category, "description": p.description, "markup": p.markup,
+        })).collect::<Vec<_>>(),
     });
     // Scripts and styles for the editor only (enqueue_block_editor_assets, assets "where": ["editor"]).
     crate::assets::collect(app, "editor", &[json!(pt.name)]);
@@ -1045,6 +1049,7 @@ fn block_icons() -> serde_json::Value {
         "indent-increase",
         "italic",
         "keyboard",
+        "layout-template",
         "link",
         "list",
         "list-ordered",

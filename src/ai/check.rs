@@ -519,7 +519,51 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
     if kind == "theme" && !child && !dir.join("templates/index.html").is_file() {
         findings.push(Finding { severity: "error", file: "templates/index.html".into(), line: 0, message: "Every theme needs templates/index.html.".into() });
     }
+    if kind == "theme" {
+        findings.extend(pattern_findings(dir));
+    }
     Report { findings, files: files.len() }
+}
+
+/// Sections (patterns/*.html) the editor would leave out, and template code in them that would
+/// show as text: only `{{ theme_uri }}`, `{{ site.home }}` and `{{ year }}` are filled in.
+fn pattern_findings(dir: &Path) -> Vec<Finding> {
+    static CODE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"\{%.*?%\}|\{\{.*?\}\}").unwrap());
+    static FILLED: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"^\{\{\s*(theme_uri|site\.home|year)\s*\}\}$").unwrap());
+    let (found, skipped) = crate::patterns::read_dir(dir, "", "", "");
+    let mut out: Vec<Finding> = skipped
+        .into_iter()
+        .map(|s| {
+            let (file, why) = s.split_once(": ").unwrap_or((&s, ""));
+            Finding {
+                severity: "high",
+                file: file.to_string(),
+                line: 0,
+                message: format!("The editor leaves this section out: {why}. Start the file with <!--\nTitle: …\nKeywords: …\n--> then block markup (theme-builder › Sections)."),
+            }
+        })
+        .collect();
+    for p in &found {
+        let rel = format!("patterns/{}.html", p.name);
+        let text = std::fs::read_to_string(dir.join(&rel)).unwrap_or_default();
+        if let Some(i) = text.lines().position(|l| CODE.find_iter(l).any(|m| !FILLED.is_match(m.as_str()))) {
+            out.push(Finding {
+                severity: "medium",
+                file: rel,
+                line: i + 1,
+                message: "Template code in a section is inserted as text: sections are plain block markup. Only {{ theme_uri }}, {{ site.home }} and {{ year }} are filled in.".into(),
+            });
+        }
+    }
+    if found.len() > crate::patterns::MAX_COUNT {
+        out.push(Finding {
+            severity: "medium",
+            file: "patterns/".into(),
+            line: 0,
+            message: format!("More than {} sections: the editor offers only the first {}.", crate::patterns::MAX_COUNT, crate::patterns::MAX_COUNT),
+        });
+    }
+    out
 }
 
 /// HTML entities where the template engine escapes the text again, so visitors would see
@@ -1036,6 +1080,26 @@ mod tests {
         std::fs::write(d.join("templates/single.html"), "{{ c.author|safe }}{{ comments.reply_to | safe }}").unwrap();
         let t = super::check_dir(&d, "theme").text();
         assert!(t.contains("templates/index.html") && t.contains("XSS"), "{t}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn theme_sections_are_checked() {
+        let d = std::env::temp_dir().join(format!("rp-check-patterns-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("patterns")).unwrap();
+        std::fs::write(d.join("style.css"), "/*\nTheme Name: Kid\nTemplate: twentyrust\n*/\n").unwrap();
+        std::fs::write(
+            d.join("patterns/good.html"),
+            "<!--\nTitle: Good\n-->\n<!-- wp:image -->\n<figure class=\"wp-block-image\"><img src=\"{{ theme_uri }}/a.png\" alt=\"\"/></figure>\n<!-- /wp:image -->",
+        )
+        .unwrap();
+        std::fs::write(d.join("patterns/untitled.html"), "<!--\nKeywords: a\n-->\n<!-- wp:spacer /-->").unwrap();
+        std::fs::write(d.join("patterns/big.html"), format!("<!--\nTitle: Big\n-->\n<p>{}</p>", "x".repeat(70 * 1024))).unwrap();
+        std::fs::write(d.join("patterns/code.html"), "<!--\nTitle: Code\n-->\n<!-- wp:paragraph -->\n<p>{{ site.name }}</p>\n<!-- /wp:paragraph -->").unwrap();
+        let t = super::check_dir(&d, "theme").text();
+        assert!(t.contains("patterns/untitled.html") && t.contains("Title") && t.contains("patterns/big.html") && t.contains("64 KB"), "{t}");
+        assert!(t.contains("patterns/code.html") && t.contains("Template code"), "{t}");
+        assert!(!t.contains("patterns/good.html"), "{t}");
         let _ = std::fs::remove_dir_all(d);
     }
 

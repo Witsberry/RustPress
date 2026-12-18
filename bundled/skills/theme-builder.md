@@ -8,10 +8,11 @@ Template syntax, hierarchy, context variables, SEO output: rustpress_docs `theme
 
 ## Where content goes (default; the owner may change it)
 - **One page's content** (hero, sections, features, FAQ, CTAs, their text and images): blocks in that page, editable in the block editor. A section is a layout block with a `className` styled by the theme's CSS (rustpress_docs `content` › Designed sections); the editor canvas loads that CSS. Every heading, text, image, button and list is its own core block, so the owner edits each in place; never Custom HTML (`wp:html`) for content (create_draft reports any). Icons and decoration: theme CSS on the className, or an image block. Never theme options or template HTML for one page's content.
+- **Ready-made sections the owner adds to any page** (hero, features, pricing, CTA): `patterns/<name>.html` (› Sections), picked from the editor's insert menu. Never README steps to paste markup.
 - **Theme options**: only what is site-wide or repeats on several pages: logo, colours, header CTA, footer text and links, social links, contact details, layout choices (select), counts.
 - **Templates and parts**: layout and chrome only (header, footer, navigation, wrappers, archives, 404).
 - **Repeated items** (blog, products, team, case studies): posts or a content type (a plugin).
-- **Images**: site-specific ones (photos, products, this site's logo and hero) in the media library, used by ID in blocks, featured images or `image` options. Images that belong to a reusable theme's design (icons, patterns, backgrounds, default illustrations) in its `assets/`. Never remote URLs. Missing: hide the block or show title text.
+- **Images**: site-specific ones (photos, products, this site's logo and hero) in the media library, used by ID in blocks, featured images or `image` options. Images that belong to a reusable theme's design (icons, backgrounds, textures, default illustrations, section images) in its `assets/`. Never remote URLs. Missing: hide the block or show title text.
 - **Fonts**: self-hosted (`add_font` for Google; web-performance › Fonts). Never a font CDN.
 
 ## Order of work (no skipped steps)
@@ -44,6 +45,24 @@ Whatever must survive a theme switch (content, features) is a plugin's job.
 - **Static copy** (Tools › Static publishing, `rp export`): only files linked from pages (`href`, `src`, `srcset`, CSS `url()`) are copied; files a script loads by itself (imports, fetched JSON, fonts from JS) are missing: link them or inline them. Search, comments and forms don't work there (the publish screen warns the owner); never the only way to reach content.
 - **Block editor canvas:** copies the single template's stylesheets, `<html>`/`<body>` classes and the elements around `{{ post.content|safe }}` (id, class, style, lang, dir only; no scripts). Put the content in its own wrapper (`<div class="entry-content">`), style blocks through that wrapper and CSS, not JS. Style `.alignwide` and `.alignfull` (plugin blocks get them too); `theme.json` `settings.layout.contentSize`/`wideSize` set the plain canvas widths.
 - **Reusable:** no site-specific copy, addresses or IDs in templates; a child theme changes only what it contains.
+
+## Sections
+`patterns/<name>.html`: name of letters, digits, `-`, `_`; directly in `patterns/` (no subfolders or links). A child theme's file replaces the parent's of the same name.
+```
+<!--
+Title: Hero with image
+Keywords: hero, banner
+Category: Hero
+Description: Big heading, text and a button over an image.
+-->
+<!-- wp:group {"className":"hero"} --> … <!-- /wp:group -->
+```
+- `Title` required. Editor search reads Title, Keywords, Category and Description.
+- Body: block markup as for one page's content (above). Plain markup only: `{{ theme_uri }}` (the theme folder the file is in: `{{ theme_uri }}/assets/hero.webp`), `{{ site.home }}` and `{{ year }}` are filled in; no other template code, no `options.*`.
+- Starter text says what goes there ("Say what you do in one line"); never fake testimonials, stats or facts.
+- Inserted as the page's own blocks, saved through the normal content filtering (no scripts). Changing the file later leaves pages that used it as they are.
+- Limits: 64 KB a file, 200 sections, 1 MB together. check_project reports files the editor leaves out and template code in them.
+- Not offered while a workspace theme is previewed; the owner sees them after install.
 
 ## theme-options.json
 Themes add no admin screens: the core draws these options in the admin design system. The theme's front end uses its own tokens, never the admin's `--rp-` ones.
@@ -90,7 +109,7 @@ Always: `prefers-reduced-motion: reduce` turns motion off (content still appears
 - In browse, really look (spacing, hierarchy, overflow, contrast, broken images), open the mobile menu, run a search, fix every console or request error. No browser on the server: screenshot_preview falls back to text.
 - take_listing_screenshot (home, or the page that shows the theme best): Appearance › Themes card and directory picture. Look at it; retake if it shows nothing useful. More views (a post, the menu open, mobile): take_listing_screenshot with `n` 2–8; the directory shows them as a gallery.
 - Icon: the owner's attached logo → use_attachment with `project` and `as: icon`; otherwise write `icon.svg` (square viewBox, bold simple mark in the theme's colours, no text). The directory build makes it 256x256.
-- `README.md` for site owners: what it looks like, setup, theme options, required plugins, FAQ. Show the screenshots in it: `![Home page](screenshot.webp)`, `![Mobile menu](screenshots/2.webp)`.
+- `README.md` for site owners: what it looks like, setup, theme options, sections (insert menu › Sections), required plugins, FAQ. Show the screenshots in it: `![Home page](screenshot.webp)`, `![Mobile menu](screenshots/2.webp)`.
 - README is public (GitHub, search engines): title or first sentence says "RustPress theme" with the kind of site in a searcher's words (`# Harbor: a RustPress theme for cafés and restaurants`); Installation names RustPress (Appearance › Themes); Requirements: `RustPress <version> or later`. First mention links `[RustPress](https://rustpress.witsberry.com)` for readers new to it. Under the title, badges for GitHub: `[![Downloads](https://img.shields.io/github/downloads/<GitHub account>/<slug>/total)](https://github.com/<GitHub account>/<slug>/releases)` and `[![Release](https://img.shields.io/github/v/release/<GitHub account>/<slug>)](https://github.com/<GitHub account>/<slug>/releases/latest)` (the dashboard hides them). Once, plainly; no keyword lists; the theme description the same way (it becomes the GitHub description).
 - Publishing to the directory (propose_directory_publish), first time: one ask_owner for the public links, defaults shown and recommended: author name (default: the theme's `Author`); a homepage people learn more on (their site, demo, shop page or a profile elsewhere; default: `https://github.com/<GitHub account>/<slug>`). Write them in style.css `Author`, `Theme URI`, `Author URI` before proposing; https only.
 - `CHANGELOG.md`: `## <version>` then what changed for site owners, newest first; each publish's commit message and release notes come from it.
