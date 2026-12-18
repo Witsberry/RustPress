@@ -1899,6 +1899,9 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             let kind = if a_str(args, "kind") == "theme" { "theme" } else { "plugin" };
             let slug = workspace::slug(&a_str(args, "slug"));
             let p = crate::directory::find(kind, &slug).ok_or_else(|| format!("“{slug}” isn't in the directory (search_directory)."))?;
+            if !p.withdrawn.is_empty() {
+                return Err(format!("The directory withdrew {} because {}: don't install it.", p.name, crate::directory::withdraw_reason(&p.withdrawn)));
+            }
             let activate = args.get("activate").and_then(|v| v.as_bool()).unwrap_or(false);
             let verb = match crate::directory::state(app, &p) {
                 crate::directory::State::NotInstalled => "Install",

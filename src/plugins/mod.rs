@@ -1057,9 +1057,19 @@ impl PluginManager {
 
     /// deactivate_plugins()
     pub fn deactivate(&self, app: &App, slug: &str) {
+        self.deactivate_with(app, slug, true)
+    }
+
+    /// Turn off a plugin whose code isn't to be run again (withdrawn as malicious): its own
+    /// deactivate hook is skipped.
+    pub fn deactivate_untrusted(&self, app: &App, slug: &str) {
+        self.deactivate_with(app, slug, false)
+    }
+
+    fn deactivate_with(&self, app: &App, slug: &str, run_hook: bool) {
         let _turn = CHANGING.lock();
         self.rediscover();
-        if self.is_active(slug) {
+        if run_hook && self.is_active(slug) {
             let _ = self.call(app, slug, "deactivate", "", &[]);
         }
         self.unload(app, slug);

@@ -286,6 +286,7 @@ pub fn background(app: &App) {
         app.db.build_search_index(std::time::Duration::from_secs(20));
         crate::housekeeping::daily(app);
         crate::update::background_check(app);
+        crate::directory::background_check(app);
         crate::server::fire_purged(app);
     }));
 }
@@ -300,6 +301,7 @@ pub fn cron_job(app: &App) -> usize {
     app.db.build_search_index(std::time::Duration::from_secs(60));
     crate::housekeeping::daily(app);
     crate::update::background_check(app);
+    crate::directory::background_check(app);
     crate::server::fire_purged(app);
     n
 }

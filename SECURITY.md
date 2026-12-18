@@ -111,9 +111,12 @@ running one.
   a screenshot at 1 MB (WebP only), a README at 64 KB. Names and descriptions are one line, so
   they can't fake another entry or label.
 - **Withdrawn packages:** the signed list can mark a package withdrawn (malicious, security,
-  policy, abandoned). Sites stop offering, installing and updating it, warn their admins until it
-  is removed, and turn a malicious one off once (plugin deactivated, or the default theme for a
-  theme in use); turning it back on is the admin's choice. Only the directory key can mark one, so
+  policy, abandoned). Sites stop offering, installing, updating and merging it (a merge already
+  under way is dropped), warn their admins until it is removed, and turn a malicious one off once
+  (plugin deactivated without running its code again, or the default theme for a theme in use);
+  turning it back on is the admin's choice. Older sites, which don't know the mark, can't install
+  it either: a withdrawn listing needs a newer RustPress. Sites on any hosting act on it, CGI and
+  the PHP bridge included. Only the directory key can mark one, so
   at worst a stolen directory key can switch plugins off, never put code on a site. Reports go to
   the directory repository: an issue, or GitHub's private reporting for malicious code.
 - **Screenshots and READMEs** must match the SHA-256 in the signed list. READMEs are shown as

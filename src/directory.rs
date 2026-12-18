@@ -111,6 +111,9 @@ pub const WITHDRAW_REASONS: &[(&str, &str)] = &[
     ("abandoned", "it is no longer maintained"),
 ];
 
+/// The first RustPress that acts on a withdrawn package.
+pub const WITHDRAW_SINCE: &str = "0.1.36";
+
 /// The admin-facing reason for a withdrawn package.
 pub fn withdraw_reason(key: &str) -> &'static str {
     WITHDRAW_REASONS.iter().find(|(k, _)| *k == key).map(|(_, t)| *t).unwrap_or(WITHDRAW_REASONS[2].1)
@@ -336,7 +339,7 @@ pub fn verify_index(text: &[u8], sig_b64: &str, key_b64: &str, allow_http: bool)
         let Ok(p) = serde_json::from_value::<Package>(p.clone()) else { continue };
         let mut p = p;
         // Names and descriptions are one line: a newline could fake another entry or label.
-        for f in [&mut p.name, &mut p.author, &mut p.description, &mut p.version, &mut p.license] {
+        for f in [&mut p.name, &mut p.author, &mut p.description, &mut p.version, &mut p.license, &mut p.withdrawn_note] {
             *f = one_line(f);
         }
         if well_formed(&p, allow_http) && !out.iter().any(|o| o.kind == p.kind && o.slug == p.slug) {
@@ -898,7 +901,12 @@ pub fn background_check(app: &App) {
 /// Installed packages from a publisher the directory has since withdrawn.
 pub fn withdrawn_installed(app: &App) -> Vec<Package> {
     let Some(list) = kept_packages() else { return Vec::new() };
-    list.iter().filter(|p| !p.withdrawn.is_empty()).filter(|p| matches!(state(app, p), State::Installed(_) | State::Update(_))).cloned().collect()
+    with_installed(app, || list.iter().filter(|p| !p.withdrawn.is_empty()).filter(|p| matches!(state(app, p), State::Installed(_) | State::Update(_))).cloned().collect())
+}
+
+/// `kind:slug:reason` of every withdrawn listing.
+fn withdrawn_ids(list: &[Package]) -> Vec<String> {
+    list.iter().filter(|p| !p.withdrawn.is_empty()).map(|p| format!("{}:{}:{}", p.kind, p.slug, p.withdrawn)).collect()
 }
 
 /// After a fresh list: each withdrawn package installed here is told to the admins once, and a
@@ -906,11 +914,14 @@ pub fn withdrawn_installed(app: &App) -> Vec<Package> {
 /// Turning it back on afterwards is the admin's choice. What is installed is kept in the state
 /// for the admin notice (`withdrawn_notice`).
 fn act_on_withdrawn(app: &App, st: &mut Value) {
-    act_on(app, &withdrawn_installed(app), st);
+    let listed = kept_packages().map(|l| withdrawn_ids(&l)).unwrap_or_default();
+    act_on(app, &withdrawn_installed(app), &listed, st);
 }
 
-fn act_on(app: &App, found: &[Package], st: &mut Value) {
-    let told: Vec<String> = st["withdrawn_told"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+/// `listed`: the withdrawals in the list now. One lifted is forgotten, so a later withdrawal
+/// of the same package is acted on again.
+fn act_on(app: &App, found: &[Package], listed: &[String], st: &mut Value) {
+    let told: Vec<String> = st["withdrawn_told"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).filter(|id| listed.contains(id)).collect()).unwrap_or_default();
     let mut all = told.clone();
     for p in found {
         let id = format!("{}:{}:{}", p.kind, p.slug, p.withdrawn);
@@ -919,8 +930,10 @@ fn act_on(app: &App, found: &[Package], st: &mut Value) {
         }
         let mut done = String::new();
         if p.withdrawn == "malicious" {
-            if p.kind == "plugin" && app.plugins.is_active(&p.slug) {
-                app.plugins.deactivate(app, &p.slug);
+            // On in the settings counts too (a plugin that failed to load starts again later);
+            // its own deactivate hook isn't run (that would run its code once more).
+            if p.kind == "plugin" && (app.plugins.is_active(&p.slug) || crate::plugins::active_slugs(app).contains(&p.slug)) {
+                app.plugins.deactivate_untrusted(app, &p.slug);
                 done = " It was turned off.".into();
             } else if p.kind == "theme" && (app.opt("stylesheet") == p.slug || app.opt("template") == p.slug) {
                 done = match crate::themes::switch(app, crate::themes::DEFAULT_THEME) {
@@ -942,8 +955,9 @@ fn act_on(app: &App, found: &[Package], st: &mut Value) {
         );
         all.push(id);
     }
-    let keep = all.len().saturating_sub(200);
-    st["withdrawn_told"] = json!(all[keep..].to_vec());
+    // Only withdrawals still listed are kept, so no cap: an old one can't fall out and be acted
+    // on again.
+    st["withdrawn_told"] = json!(all);
     st["withdrawn_installed"] = json!(found.iter().map(|p| json!({"kind": p.kind, "slug": p.slug, "name": p.name, "reason": p.withdrawn, "note": p.withdrawn_note})).collect::<Vec<_>>());
 }
 
@@ -1008,6 +1022,11 @@ fn same_file(o: &Package, tag: &str, download: &str, digest: Option<&str>) -> bo
 /// its release no longer read.
 fn withdraw(prev: Option<Package>, e: &Entry) -> Option<Package> {
     let mut p = prev?;
+    // Sites from before withdrawal ignore the mark; needing a newer RustPress stops them
+    // installing it (every version refuses a package that needs a newer one).
+    if crate::update::is_newer(WITHDRAW_SINCE, &p.requires_rustpress) || p.requires_rustpress.is_empty() {
+        p.requires_rustpress = WITHDRAW_SINCE.into();
+    }
     p.withdrawn = WITHDRAW_REASONS.iter().map(|(k, _)| *k).find(|k| *k == e.withdrawn).unwrap_or("policy").to_string();
     p.withdrawn_note = one_line(&e.withdrawn_note).chars().take(300).collect();
     Some(p)
@@ -1018,6 +1037,12 @@ fn apply_entry(p: &mut Package, e: &Entry) {
     p.trust = if matches!(e.trust.as_str(), "official" | "reviewed") { e.trust.clone() } else { "community".into() };
     p.tags = e.tags.iter().take(10).map(|t| t.chars().take(30).collect()).collect();
     p.homepage = if e.homepage.starts_with("https://") { e.homepage.clone() } else { format!("https://github.com/{}", e.repo) };
+}
+
+/// The last listing can stand for this release without a download: not withdrawn (lifting a
+/// withdrawal checks the release again), checked by this version, the same file, its files present.
+fn reusable(o: &Package, tag: &str, download: &str, digest: Option<&str>, assets: Option<&Path>) -> bool {
+    o.withdrawn.is_empty() && o.built_with == VERSION && same_file(o, tag, download, digest) && files_present(o, assets)
 }
 
 /// The listing files a package names are in `assets` (a build without the last build's files
@@ -1047,7 +1072,7 @@ pub fn package_from_release(e: &Entry, prev: Option<&Package>, assets: Option<&P
     let tag = rel["tag_name"].as_str().ok_or("the latest release has no tag")?;
     let asset = rel["assets"].as_array().into_iter().flatten().find(|a| a["name"].as_str() == Some(&format!("{}.zip", e.slug))).ok_or(format!("release {tag} has no {}.zip", e.slug))?;
     let download = asset["browser_download_url"].as_str().ok_or("the asset has no download address")?.to_string();
-    if let Some(o) = prev.filter(|o| o.built_with == VERSION && same_file(o, tag, &download, asset["digest"].as_str()) && files_present(o, assets)) {
+    if let Some(o) = prev.filter(|o| reusable(o, tag, &download, asset["digest"].as_str(), assets)) {
         // The entry's own fields may have changed since (reviewed, tags, homepage, licence);
         // they get the same limits as a full check, or the package is checked in full.
         let mut p = o.clone();
@@ -1192,6 +1217,7 @@ pub fn build_with_assets(entries_dir: &Path, previous: Option<&[u8]>, assets: Op
             }
             continue;
         }
+        let from = out.len();
         match package_from_release(&e, prev.as_ref(), assets) {
             Ok(mut p) => match &prev {
                 Some(o) if crate::update::is_newer(&o.version, &p.version) => {
@@ -1220,6 +1246,10 @@ pub fn build_with_assets(entries_dir: &Path, previous: Option<&[u8]>, assets: Op
                     out.push(o);
                 }
             }
+        }
+        // Not withdrawn (any more): whatever is listed for it carries no mark.
+        for p in out[from..].iter_mut() {
+            (p.withdrawn, p.withdrawn_note) = (String::new(), String::new());
         }
     }
     // Download totals, read once a day (one request per package); a failed read keeps the last.
@@ -1687,6 +1717,15 @@ pub(crate) mod tests {
         assert_eq!((p.withdrawn.as_str(), p.withdrawn_note.as_str(), p.version.as_str()), ("malicious", "Sends admin passwords out.", "1.0.0"));
         assert_eq!(withdraw(Some(listed.clone()), &e("whatever")).unwrap().withdrawn, "policy", "unknown reason");
         assert!(withdraw(None, &e("malicious")).is_none(), "never listed");
+        assert_eq!(p.requires_rustpress, WITHDRAW_SINCE, "older sites won't install it");
+        assert_eq!(withdraw(Some(Package { requires_rustpress: "9.0.0".into(), ..listed.clone() }), &e("policy")).unwrap().requires_rustpress, "9.0.0", "a higher need stays");
+        // A withdrawn listing is never reused as it is (lifting it checks the release again).
+        let sha = "ab".repeat(32);
+        let w = Package { download: "https://x/evil.zip".into(), sha256: sha.clone(), built_with: VERSION.into(), ..p.clone() };
+        assert!(!reusable(&w, "1.0.0", &w.download, Some(&format!("sha256:{sha}")), None), "withdrawn");
+        let lifted = Package { withdrawn: String::new(), ..w.clone() };
+        assert!(reusable(&lifted, "1.0.0", &w.download, Some(&format!("sha256:{sha}")), None));
+        assert!(!reusable(&Package { built_with: "0.0.1".into(), ..lifted }, "1.0.0", &w.download, Some(&format!("sha256:{sha}")), None), "an older build");
         assert!(fields_fit(&p));
         assert!(!fields_fit(&Package { withdrawn_note: "x".repeat(600), ..p.clone() }));
         let app = crate::testsite::site("dir-withdrawn-install");
@@ -1714,8 +1753,9 @@ pub(crate) mod tests {
             withdrawn_note: "Steals logins.".into(),
             ..Default::default()
         };
+        let listed = vec!["plugin:zz-evil:malicious".to_string()];
         let mut st = json!({});
-        act_on(&app, std::slice::from_ref(&p), &mut st);
+        act_on(&app, std::slice::from_ref(&p), &listed, &mut st);
         assert!(!app.plugins.is_active("zz-evil"), "turned off");
         assert_eq!(st["withdrawn_told"], json!(["plugin:zz-evil:malicious"]));
         app.update_option_json(STATE_OPTION, &st);
@@ -1724,12 +1764,23 @@ pub(crate) mod tests {
         assert_eq!((n[0].1.as_str(), n[0].2.as_str(), n[0].3.as_str()), ("Evil", "malicious", "Steals logins."));
         // The admin turns it back on: the next check leaves it alone.
         app.plugins.activate(&app, "zz-evil").unwrap();
-        act_on(&app, std::slice::from_ref(&p), &mut st);
+        act_on(&app, std::slice::from_ref(&p), &listed, &mut st);
         assert!(app.plugins.is_active("zz-evil"), "the admin's choice stands");
         // Other reasons only warn.
         let q = Package { withdrawn: "abandoned".into(), ..p.clone() };
-        act_on(&app, &[q], &mut st);
+        act_on(&app, &[q.clone()], &["plugin:zz-evil:abandoned".to_string()], &mut st);
         assert!(app.plugins.is_active("zz-evil"));
+        // Lifted, then withdrawn again: acted on again.
+        act_on(&app, &[], &[], &mut st);
+        assert_eq!(st["withdrawn_told"], json!([]), "lifted: forgotten");
+        act_on(&app, std::slice::from_ref(&p), &listed, &mut st);
+        assert!(!app.plugins.is_active("zz-evil"), "a new withdrawal turns it off again");
+        // On in the settings but not running (it failed to load): still turned off.
+        app.update_option_json("active_plugins", &json!(["zz-evil"]));
+        act_on(&app, &[], &[], &mut st);
+        act_on(&app, std::slice::from_ref(&p), &listed, &mut st);
+        assert!(!crate::plugins::active_slugs(&app).contains(&"zz-evil".to_string()));
+        app.plugins.activate(&app, "zz-evil").unwrap();
         // Removed: no more warning.
         app.plugins.deactivate(&app, "zz-evil");
         std::fs::remove_dir_all(&d).unwrap();

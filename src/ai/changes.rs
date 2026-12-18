@@ -431,6 +431,15 @@ pub fn approve(app: &App, id: &str, user: i64) -> Result<Value, String> {
                     "The installed “{project}” was changed after this was proposed, so installing it would undo those changes. Ask the agent to bring them into its copy and propose again."
                 ));
             }
+            // A merged directory update whose release has since been withdrawn isn't installed.
+            if let Ok(ws) = workspace::project_dir(app, project) {
+                let upstream = std::fs::read_to_string(ws.join(".rp-origin.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|o| o["upstream"].clone()).unwrap_or(Value::Null);
+                if let (Some(k), Some(sl)) = (upstream["kind"].as_str(), upstream["slug"].as_str()) {
+                    if let Some(e) = crate::directory_custom::withdrawn_merge(app, k, sl) {
+                        return Err(e);
+                    }
+                }
+            }
             let mut undo = json!({"kind": kind, "target": target, "existed": target.exists(),
                 "prev_theme": app.opt("stylesheet"), "plugin_was_active": app.plugins.is_active(project)});
             if target.exists() {

@@ -147,6 +147,9 @@ pub fn changed_count(app: &App, kind: &str, slug: &str) -> usize {
 /// report for the agent or owner.
 pub fn start_merge(app: &App, kind: &str, slug: &str) -> Result<String, String> {
     let p = crate::directory::find(kind, slug).ok_or_else(|| format!("“{slug}” isn't in the directory."))?;
+    if let Some(e) = withdrawn_merge(app, kind, slug) {
+        return Err(e);
+    }
     let (base_dir, base_version) = base(app, kind, slug)
         .ok_or("There is no untouched copy of the installed version to compare with (installed before this site kept one). Update with Overwrite, then make the changes again.")?;
     match crate::directory::state(app, &p) {
@@ -276,7 +279,20 @@ fn diff_lines(a: &str, b: &str) -> Vec<String> {
 
 /// For an agent merging an update: what the publisher changed and what the site changed, for one
 /// file or (no path) the list.
+/// A merge of a release the directory has withdrawn (before or since it started) goes no
+/// further: the downloaded release is thrown away and the reason given.
+pub fn withdrawn_merge(app: &App, kind: &str, slug: &str) -> Option<String> {
+    let p = crate::directory::find(kind, slug).filter(|p| !p.withdrawn.is_empty())?;
+    let r = root(app, kind, slug);
+    let _ = std::fs::remove_dir_all(r.join("incoming"));
+    let _ = std::fs::remove_file(r.join("incoming.json"));
+    Some(format!("The directory withdrew {} because {}; its update can't be merged or installed.", p.name, crate::directory::withdraw_reason(&p.withdrawn)))
+}
+
 pub fn upstream_diff(app: &App, kind: &str, slug: &str, path: &str) -> Result<String, String> {
+    if let Some(e) = withdrawn_merge(app, kind, slug) {
+        return Err(e);
+    }
     let (base_dir, base_version) = base(app, kind, slug).ok_or("No untouched copy of the installed version.")?;
     let incoming = root(app, kind, slug).join("incoming");
     if !incoming.is_dir() {
@@ -582,7 +598,7 @@ mod tests {
         let v1 = zip_with("zz-merge", "1.0.0", &[("plugin.js", js), ("a.js", "a1"), ("b.js", "b1")], &pk);
         let v2 = zip_with("zz-merge", "1.1.0", &[("plugin.js", js), ("a.js", "a2"), ("b.js", "b2"), ("c.js", "c2")], &pk);
         let b64 = base64::engine::general_purpose::STANDARD;
-        let serve_list = |entries: Vec<(String, Vec<u8>)>| {
+        let serve_list = |entries: Vec<(String, Vec<u8>)>, withdrawn: &str| {
             let mut files = std::collections::HashMap::new();
             for (name, data) in &entries {
                 files.insert(format!("/{name}"), data.clone());
@@ -593,6 +609,7 @@ mod tests {
                 .map(|(name, data)| {
                     let mut p = package("zz-merge", data, &pk);
                     p.download = format!("{base}/{name}");
+                    p.withdrawn = withdrawn.to_string();
                     p
                 })
                 .collect();
@@ -604,7 +621,7 @@ mod tests {
         };
         let _g = crate::directory::tests_env_lock();
         std::env::set_var("RP_DIRECTORY_KEY", b64.encode(dk.public_key().as_ref()));
-        let s1 = serve_list(vec![("v1.zip".into(), v1)]);
+        let s1 = serve_list(vec![("v1.zip".into(), v1)], "");
         std::env::set_var("RP_DIRECTORY_URL", format!("{s1}/index.json"));
         crate::directory::packages(true).unwrap();
         crate::directory::install(&app, "plugin", "zz-merge", false).unwrap();
@@ -626,7 +643,7 @@ mod tests {
         assert!(contribution_diff(&app, "plugin", "zz-merge").unwrap_err().contains("too large"));
         std::fs::write(dir.join("b.js"), "b-mine").unwrap();
         // 1.1 arrives.
-        let s2 = serve_list(vec![("v2.zip".into(), v2)]);
+        let s2 = serve_list(vec![("v2.zip".into(), v2.clone())], "");
         std::env::set_var("RP_DIRECTORY_URL", format!("{s2}/index.json"));
         crate::directory::packages(true).unwrap();
         let err = crate::directory::install(&app, "plugin", "zz-merge", false).unwrap_err();
@@ -645,6 +662,21 @@ mod tests {
         // Installing the merged copy makes 1.1 the base.
         merged_installed(&app, &json!({"kind": "plugin", "slug": "zz-merge", "version": "1.1.0"}));
         assert_eq!(base(&app, "plugin", "zz-merge").unwrap().1, "1.1.0");
+        // A merge waiting when the release is withdrawn goes no further.
+        std::fs::create_dir_all(root(&app, "plugin", "zz-merge").join("incoming")).unwrap();
+        // 1.1 is withdrawn as malicious mid-merge: the merge stops and the release is thrown away;
+        // a new merge isn't started.
+        std::env::set_var("RP_DIRECTORY_KEY", b64.encode(dk.public_key().as_ref()));
+        let s3 = serve_list(vec![("v2.zip".into(), v2)], "malicious");
+        std::env::set_var("RP_DIRECTORY_URL", format!("{s3}/index.json"));
+        crate::directory::packages(true).unwrap();
+        let e = upstream_diff(&app, "plugin", "zz-merge", "b.js").unwrap_err();
+        let e2 = start_merge(&app, "plugin", "zz-merge").unwrap_err();
+        std::env::remove_var("RP_DIRECTORY_URL");
+        std::env::remove_var("RP_DIRECTORY_KEY");
+        assert!(e.contains("withdrew") && e2.contains("withdrew"), "{e} / {e2}");
+        assert!(!root(&app, "plugin", "zz-merge").join("incoming").exists(), "the withdrawn release is gone");
+        crate::directory::packages(true).ok();
     }
 
     /// A package's screenshots, icon and README become listing files named by checksum; a site
