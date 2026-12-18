@@ -675,6 +675,25 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         menu_html.push_str("</li>");
     }
     let mut notices = hooks::do_action(app, "admin_notices", &[]);
+    // A plugin or theme the directory took back stays in view until it is removed.
+    if s.can("activate_plugins") || s.can("switch_themes") {
+        for (kind, name, reason, note) in crate::directory::withdrawn_notice(app) {
+            let page = if kind == "theme" { "themes.php" } else { "plugins.php" };
+            notices.insert_str(
+                0,
+                &notice(
+                    "error",
+                    &format!(
+                        "<b>{} was withdrawn from the RustPress directory</b> because {}.{} <a href=\"{}\">Remove it</a>, or keep it only if you trust it.",
+                        esc_html(&name),
+                        esc_html(crate::directory::withdraw_reason(&reason)),
+                        if note.is_empty() { String::new() } else { format!(" {}", esc_html(&note)) },
+                        esc_attr(&s.url(page))
+                    ),
+                ),
+            );
+        }
+    }
     if s.req.get.str("rp_cleared") == "1" && s.can("manage_options") {
         notices.insert_str(0, &notice("success", &esc_html(&app.opt("rp_cache_cleared_note"))));
     }

@@ -87,7 +87,9 @@ fn card(s: &Screen, p: &Package, page: &str) -> String {
             label = esc_html(label),
         )
     };
-    let action = if !p.fits_this_version() {
+    let action = if !p.withdrawn.is_empty() {
+        format!("<span class=\"description\">Withdrawn: {}</span>", esc_html(crate::directory::withdraw_reason(&p.withdrawn)))
+    } else if !p.fits_this_version() {
         format!("<span class=\"description\">Needs RustPress {}</span>", esc_html(&p.requires_rustpress))
     } else {
         match &state {
@@ -284,11 +286,24 @@ pub fn details(s: &Screen) -> crate::http::Resp {
     let pictures = |file: &str| p.gallery.iter().position(|g| g.file == file.trim_start_matches("./")).map(|n| shot_url(s, &p, n));
     let readme = crate::directory::asset(&p, "readme").ok().map(|d| markdown_with(&String::from_utf8_lossy(&d), &pictures)).unwrap_or_else(|| format!("<p>{}</p>", esc_html(&p.description)));
     let perms = p.permissions.as_ref().map(|v| if v.is_empty() { "none".to_string() } else { v.join(", ") }).unwrap_or_else(|| "everything (no list)".into());
+    let withdrawn = if p.withdrawn.is_empty() {
+        String::new()
+    } else {
+        notice(
+            "error",
+            &format!(
+                "<b>The directory withdrew this {}</b> because {}.{} It can't be installed or updated from here.",
+                esc_html(&p.kind),
+                esc_html(crate::directory::withdraw_reason(&p.withdrawn)),
+                if p.withdrawn_note.is_empty() { String::new() } else { format!(" {}", esc_html(&p.withdrawn_note)) }
+            ),
+        )
+    };
     let body = format!(
-        "<div class=\"wrap\"><h1>{name} <span class=\"description\">{version}</span></h1><p><a href=\"{back}\">← Back to the directory</a></p>\
+        "<div class=\"wrap\"><h1>{name} <span class=\"description\">{version}</span></h1>{withdrawn}<p><a href=\"{back}\">← Back to the directory</a></p>\
          <div class=\"rp-dir-details\"><div>{shot}<div class=\"rp-dir-readme\">{readme}</div></div>\
          <aside class=\"rp-dir-facts\">{card}<dl><dt>Access</dt><dd>{access}</dd><dt>Permissions</dt><dd>{perms}</dd><dt>Needs</dt><dd>{needs}</dd><dt>Licence</dt><dd>{license}</dd><dt>Released</dt><dd>{released}</dd>{downloads}<dt>Publisher key</dt><dd><code>{fp}</code></dd></dl>\
-         <p><a href=\"{home}\" target=\"_blank\" rel=\"noopener noreferrer\">Homepage</a> · <a href=\"https://github.com/{repo}\" target=\"_blank\" rel=\"noopener noreferrer\">Source</a> · <a href=\"https://github.com/{repo}/issues\" target=\"_blank\" rel=\"noopener noreferrer\">Issues</a></p></aside></div></div>",
+         <p><a href=\"{home}\" target=\"_blank\" rel=\"noopener noreferrer\">Homepage</a> · <a href=\"https://github.com/{repo}\" target=\"_blank\" rel=\"noopener noreferrer\">Source</a> · <a href=\"https://github.com/{repo}/issues\" target=\"_blank\" rel=\"noopener noreferrer\">Issues</a></p>{report}</aside></div></div>",
         name = esc_html(&p.name),
         version = esc_html(&p.version),
         back = esc_attr(&s.url(page)),
@@ -302,8 +317,28 @@ pub fn details(s: &Screen) -> crate::http::Resp {
         fp = esc_html(&p.fingerprint()),
         home = esc_attr(&crate::util::esc_url(&p.homepage)),
         repo = esc_attr(&p.repo),
+        report = report_links(&p),
     );
     super::page(s, &p.name, page, &body)
+}
+
+/// Reporting a listing to the directory (the public one only: another directory has its own
+/// ways). A security problem or malicious code goes privately; anything else is a pre-filled
+/// issue the person reviews and submits on GitHub. Nothing is sent from the site.
+fn report_links(p: &Package) -> String {
+    if crate::directory::source().is_none_or(|(u, _)| u != crate::directory::DEFAULT_URL) {
+        return String::new();
+    }
+    let repo = crate::directory_publish::DIRECTORY_REPO;
+    let title = format!("Report: {} {} ({})", p.kind, p.slug, p.version);
+    let body = format!(
+        "**Package:** {} `{}` {}\n**Source:** https://github.com/{}\n\n**What's wrong** (impersonation, stolen code, spam, misleading listing, broken, other):\n\n\n**Evidence** (links, steps, files):\n\n\nMalicious code or a security problem? Don't post it here: report it privately at https://github.com/{repo}/security/advisories/new",
+        p.kind, p.slug, p.version, p.repo
+    );
+    format!(
+        "<p class=\"description\">Something wrong with this listing? <a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Report it to the directory</a> · Malicious or a security problem: <a href=\"https://github.com/{repo}/security/advisories/new\" target=\"_blank\" rel=\"noopener noreferrer\">report privately</a></p>",
+        esc_attr(&crate::directory::issue_url(repo, &title, &body))
+    )
 }
 
 /// "1,234": a count with thousands separated.
@@ -528,6 +563,22 @@ mod markdown_tests {
         p.downloads_history = (0..=10).map(|i| 1000 + i * 50).collect();
         let h = super::downloads(&p);
         assert!(h.contains("1,500 · 350 in the last 7 days") && h.matches("<rect").count() == 10, "{h}");
+    }
+
+    /// The report links go to the public directory's repository: an issue the person reviews,
+    /// and private reporting for malicious code.
+    #[test]
+    fn report_links_for_the_public_directory() {
+        let _g = crate::directory::tests_env_lock();
+        std::env::remove_var("RP_DIRECTORY");
+        std::env::remove_var("RP_DIRECTORY_URL");
+        let p = crate::directory::Package { kind: "plugin".into(), slug: "shop".into(), version: "1.2.0".into(), repo: "ana/shop".into(), ..Default::default() };
+        let h = super::report_links(&p);
+        assert!(h.contains("https://github.com/Witsberry/rustpress-directory/issues/new?title=Report%3A%20plugin%20shop%20%281%2E2%2E0%29"), "{h}");
+        assert!(h.contains("https://github.com/Witsberry/rustpress-directory/security/advisories/new"), "{h}");
+        std::env::set_var("RP_DIRECTORY_URL", "https://dir.example.com/index.json");
+        assert_eq!(super::report_links(&p), "", "another directory has its own ways");
+        std::env::remove_var("RP_DIRECTORY_URL");
     }
 
     /// GitHub badges are left out of the Details page, with their links.

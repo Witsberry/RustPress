@@ -188,6 +188,15 @@ files, an update offers "Merge update (keeps your changes)" or "Update and overw
 owner can send the changes back to you as a pull request on your repository. "Report an issue"
 opens a pre-filled issue there: keep Issues on.
 
+**Reports and withdrawal:** anyone can report a listing from its Details page (a pre-filled issue
+on the directory repository, or private security reporting for malicious code). The directory's
+maintainers can withdraw a package: `"withdrawn": "malicious" | "security" | "policy" |
+"abandoned"` and a one-line `"withdrawn_note"` in its entry. It stays in the list, marked, and is
+no longer offered, installed or updated. Sites that have it warn their admins (a notification and
+a notice on every admin page until it is removed); a malicious one is also turned off once (the
+plugin deactivated, or the default theme switched on). Fix the problem, publish a new version and
+ask in the directory repository for the withdrawal to be lifted.
+
 ### When a plugin fails
 
 A failing filter leaves the value as it was, except on hooks that decide who gets in or what

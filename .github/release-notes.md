@@ -6,6 +6,8 @@
 
 **Download counts and trends in the directory.** Plugins › Add New › Details shows how often a plugin or theme was downloaded, how many in the last 7 days, and a bar per day for the last 30. The directory reads the counts from GitHub once a day (one request per package) and keeps a month of history in its list, at no cost. The directory build no longer downloads an unchanged release every two hours to check it: GitHub counted each of those as a download, which inflated every count by about 12 a day.
 
+**Report a plugin or theme, and withdrawn packages.** Each directory Details page has "Report it to the directory" (a pre-filled issue you check and submit on GitHub) and "report privately" for malicious code or a security problem. When the directory withdraws a package, sites stop offering, installing and updating it, notify their admins, and show a warning on every admin page until it is removed. A package withdrawn as malicious is also turned off once: the plugin is deactivated, or the default theme replaces a theme in use. You can turn it back on if you trust it.
+
 **Recommended, Popular, Trending and Latest.** Plugins › Add New and Themes › Add New can be ordered by what's recommended (official, then reviewed, most downloaded first), all-time downloads, downloads this week, or the newest release. The order stays when you search.
 
 **Published plugins and themes are easier to find and credit.**
