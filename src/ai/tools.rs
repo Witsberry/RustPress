@@ -129,7 +129,8 @@ pub fn all() -> Vec<Tool> {
         Tool { name: "propose_publish", ability: "content", risk: "ask", description: "Ask the owner to publish a draft.", schema: || obj(json!({"id": {"type": "integer"}, "reason": {"type": "string"}}), &["id"]) },
         Tool { name: "propose_install", ability: "deploy", risk: "ask", description: "Ask the owner to install a workspace project as a live theme or plugin (optionally activated). They see the full diff and can roll it back.", schema: || obj(json!({"project": {"type": "string"}, "activate": {"type": "boolean"}, "reason": {"type": "string"}}), &["project", "reason"]) },
         Tool { name: "report_package_issue", ability: "*", risk: "read", description: "For a bug in an installed plugin or theme you didn't build (its maintainer's to fix): a link to a pre-filled issue on its GitHub repository the owner reviews and submits. Sends nothing; secrets, emails, site address and paths are masked. Give the owner the link and a one-line summary.", schema: || obj(json!({"kind": {"type": "string", "enum": ["plugin", "theme"]}, "slug": {"type": "string"}, "title": {"type": "string", "description": "short and specific"}, "problem": {"type": "string", "description": "what goes wrong, what it affects"}, "cause": {"type": "string", "description": "where in the package and why, if known"}, "fix": {"type": "string"}, "evidence": {"type": "string", "description": "a few log lines or steps to reproduce"}}), &["kind", "slug", "title", "problem"]) },
-        Tool { name: "take_listing_screenshot", ability: "code", risk: "draft", description: "Photograph a page in the headless browser and save it in a workspace project as screenshot.webp (1200x900 WebP): the theme card image and the directory listing picture. Theme: its preview of path; plugin: a live page showing it working (installed). Look at the image; retake if it shows nothing useful. n 2–8 saves screenshots/<n>.webp instead: more pictures for the directory gallery and the README.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string", "description": "page on this site, default /"}, "width": {"type": "integer", "description": "viewport px, default 1280"}, "n": {"type": "integer", "description": "1 (default): screenshot.webp; 2–8: screenshots/<n>.webp"}}), &["project"]) },
+        Tool { name: "take_listing_screenshot", ability: "code", risk: "draft", description: "Photograph a page in the headless browser and save it in a workspace project as screenshot.webp (1200x900 WebP): the theme card image and the directory listing picture. Theme: its preview of path; plugin: a live page showing it working (installed). Look at the image; retake if it shows nothing useful. n 2–8 saves screenshots/<n>.webp instead: more pictures for the directory gallery and the README.", schema: || obj(json!({"project": {"type": "string"}, "path": {"type": "string", "description": "page on this site, default /"}, "width": {"type": "integer", "description": "viewport px, default 1280"}, "n": {"type": "integer", "description": "1 (default): screenshot.webp; 2–8: screenshots/<n>.webp"}, "demo": {"type": "string", "description": "theme demo name: saves demos/<demo>/screenshot.webp (its card picture)"}}), &["project"]) },
+        Tool { name: "save_demo", ability: "code", risk: "draft", description: "Save this site's published content as a theme demo in a workspace theme project (demos/<demo>/): pages and posts (or the given types), the menus in theme locations, the media they use (files copied), the front page, posts page, menu locations, the project theme's option values, widgets, and title, tagline, posts per page and date formats. No authors, comments, passwords or private fields. Owners import it at Appearance › Demos. Then take_listing_screenshot with demo for its picture; check_project.", schema: || obj(json!({"project": {"type": "string"}, "demo": {"type": "string", "description": "folder name: letters, digits, - and _"}, "title": {"type": "string"}, "description": {"type": "string"}, "types": {"type": "array", "items": {"type": "string"}, "description": "post types, default page and post (a plugin's: product…)"}, "requires": {"type": "array", "items": {"type": "string"}, "description": "plugin slugs the demo needs (its post types come from them)"}}), &["project", "demo", "title"]) },
         Tool { name: "start_upstream_merge", ability: "code", risk: "draft", description: "An update waits for a directory plugin or theme this site customized: copy the installed one into the workspace with the publisher's changes applied to untouched files; lists files changed on both sides to merge (upstream_diff), then check_project and propose_install.", schema: || obj(json!({"kind": {"type": "string", "enum": ["plugin", "theme"]}, "slug": {"type": "string"}}), &["kind", "slug"]) },
         Tool { name: "upstream_diff", ability: "code", risk: "read", description: "During an upstream merge: without path, what the publisher and this site each changed; with path, both diffs of that file (merge: keep the site's change, add the publisher's).", schema: || obj(json!({"kind": {"type": "string", "enum": ["plugin", "theme"]}, "slug": {"type": "string"}, "path": {"type": "string"}}), &["kind", "slug"]) },
         Tool { name: "propose_contribution", ability: "deploy", risk: "ask", description: "Ask the owner to send this site's changes to a directory plugin or theme back to its publisher as a GitHub pull request (owner sees the full diff first).", schema: || obj(json!({"kind": {"type": "string", "enum": ["plugin", "theme"]}, "slug": {"type": "string"}, "title": {"type": "string"}, "description": {"type": "string", "description": "what the change does and why"}, "reason": {"type": "string"}}), &["kind", "slug", "title", "reason"]) },
@@ -968,6 +969,15 @@ fn run(app: &App, rc: &RunCtx, name: &str, args: &Value) -> Result<String, Strin
             let (id, url) = crate::ai::attachments::to_media(app, &rc.conversation, &a_str(args, "attachment"), &a_str(args, "title"), &a_str(args, "alt"))?;
             app.set_post_meta(id, crate::media::AGENT_MADE, "1");
             Ok(format!("Saved to the media library: ID {id}, {url}"))
+        }
+        "save_demo" => {
+            let project = a_str(args, "project");
+            let dir = workspace::project_dir(app, &project)?;
+            if workspace::project_kind(&dir) != "theme" {
+                return Err(format!("“{project}” isn't a theme project."));
+            }
+            let list = |k: &str| args[k].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).take(30).collect::<Vec<_>>();
+            crate::demos::save(app, &dir, &project, &a_str(args, "demo"), &a_str(args, "title"), &a_str(args, "description"), &list("types"), &list("requires"))
         }
         "save_media_from_url" => save_media_from_url(app, rc, args),
         "find_icons" => {
@@ -2843,8 +2853,21 @@ fn take_listing_screenshot(app: &App, args: &Value) -> Result<Output, String> {
     if !(1..=8).contains(&n) {
         return Err("n is 1 to 8.".into());
     }
-    let rel = if n == 1 { "screenshot.webp".to_string() } else { format!("screenshots/{n}.webp") };
-    if n > 1 {
+    let demo = a_str(args, "demo");
+    if !demo.is_empty() && !demo.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("demo: letters, digits, - and _ only.".into());
+    }
+    if !demo.is_empty() && (!theme || !dir.join("demos").join(&demo).join("demo.json").is_file()) {
+        return Err(format!("No demo “{demo}” in {project}: save_demo first."));
+    }
+    let rel = if !demo.is_empty() {
+        format!("demos/{demo}/screenshot.webp")
+    } else if n == 1 {
+        "screenshot.webp".to_string()
+    } else {
+        format!("screenshots/{n}.webp")
+    };
+    if n > 1 && demo.is_empty() {
         std::fs::create_dir_all(workspace::resolve(&dir, "screenshots")?).map_err(|e| e.to_string())?;
     }
     crate::ai::write_atomic(&workspace::resolve(&dir, &rel)?, &webp)?;
@@ -2855,7 +2878,13 @@ fn take_listing_screenshot(app: &App, args: &Value) -> Result<Output, String> {
             "Saved {project}/{rel} ({} KB, 1200x900) from {}. It ships with the project: {}. Show it in README.md with ![what it shows]({rel}).",
             webp.len() / 1024,
             if path.is_empty() { "/" } else { &path },
-            if n == 1 { "theme card image and directory listing picture" } else { "a picture in the directory gallery" }
+            if !demo.is_empty() {
+                "the demo's card picture at Appearance › Demos"
+            } else if n == 1 {
+                "theme card image and directory listing picture"
+            } else {
+                "a picture in the directory gallery"
+            }
         ),
         image: Some(Shot { mime: "image/jpeg".into(), bytes: thumb }),
     })

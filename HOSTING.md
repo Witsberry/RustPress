@@ -625,6 +625,7 @@ reverse proxy to `rp serve` (IIS's own FastCGI isn't supported). On a server of 
 | | FastCGI | plain CGI | instead |
 |---|---|---|---|
 | Pages, admin, REST API, editor, media, comments, users, imports | yes | yes | |
+| Theme demos (Appearance › Demos) | yes | yes (the import runs in the request; per demo at most 500 items, 150 media files, 60 MB) | |
 | Page cache | yes (memory + files) | yes (files, shared by every request) | add Redis if your host has it (`cache_url`) |
 | JavaScript and WebAssembly plugins | yes | yes | |
 | PHP plugins | yes (kept running) | yes, slower (PHP starts for each call) | prefer JavaScript plugins on plain CGI |

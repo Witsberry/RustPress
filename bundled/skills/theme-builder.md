@@ -16,7 +16,7 @@ Template syntax, hierarchy, context variables, SEO output: rustpress_docs `theme
 - **Fonts**: self-hosted (`add_font` for Google; web-performance › Fonts). Never a font CDN.
 
 ## Order of work (no skipped steps)
-1. **Brief**: after site_overview, content and Settings, one ask_owner (with the identity questions; recommended options): purpose and goals, audience, tone (2–3 adjectives), brand colours and fonts, sites they like and dislike, logo and icon (Settings › General; offer to make them), pages and sections, calls to action, languages; for search and AI assistants: the organization or person behind it, profiles elsewhere, a one-sentence summary. Put those in Settings › SEO (feeds JSON-LD and llms.txt). One-screen spec (goal, audience, pages, sections, options, acceptance criteria), owner-confirmed.
+1. **Brief**: after site_overview, content and Settings, one ask_owner (with the identity questions; recommended options): purpose and goals, audience, tone (2–3 adjectives), brand colours and fonts, sites they like and dislike, logo and icon (Settings › General; offer to make them), pages and sections, calls to action, languages, demos to ship with a reusable theme (› Demos); for search and AI assistants: the organization or person behind it, profiles elsewhere, a one-sentence summary. Put those in Settings › SEO (feeds JSON-LD and llms.txt). One-screen spec (goal, audience, pages, sections, options, acceptance criteria), owner-confirmed.
 2. **Design tokens** in `tailwind.css` `@theme` (or `:root` custom properties):
    - colour roles, light and dark: bg, surface, text, muted, border, accent, accent-contrast, focus, success, warning, danger
    - type scale (fluid `clamp()` for display sizes), font families (system stack or at most 2 self-hosted), line heights, 4/8 spacing scale, radii, one shadow scale, motion durations (values: design-taste)
@@ -26,10 +26,12 @@ Template syntax, hierarchy, context variables, SEO output: rustpress_docs `theme
 4. **Templates** for every view (front page, posts, pages, archives, search, 404); test real content and empty, long-title, no-image cases.
    - **Responsive images** (the core makes sizes on upload; the browser picks one): every image a template prints from `post.featured_image`, an `image` option or `site.logo` gets `src` = `.large` (else `.url`), `srcset` and `width`/`height` from the object, and `sizes` = its real shown width, never the default (full-bleed hero `100vw`; 3-column card `(min-width: 1024px) 33vw, (min-width: 640px) 50vw, 100vw`; content column `(min-width: 760px) 720px, 100vw`). Cropped slots: `aspect-ratio` + `object-fit: cover`. `loading="lazy" decoding="async"` below the fold; the LCP image `fetchpriority="high"`, never lazy. No `srcset` (SVG, GIF, a small image): plain with width/height. Image blocks in content get all of this from the core: add nothing, but give `style.css` `Content Width:` and `Wide Width:` (px, the content column and wide blocks) so their `sizes` fit. Photos only from the media library (theme `assets/` and URLs have no sizes).
 5. **Sections** (`patterns/`, › Sections): each designed block from the spec the owner may want on more pages; check_project until none is left out.
-6. **Theme options**, then Deliver.
+6. **Theme options**.
+7. **Demos** (reusable themes, when the owner wants them; › Demos), then Deliver.
 
 ## Defaults (unless the owner says otherwise)
 - Tailwind v4 classes (starter); compiled CSS, never a CDN script.
+- **Roomy layout** on every device (responsive-layout › Width): the starter's `frame`, never a narrow fixed column; restyled plugin pages (shop, cart, checkout, account) too.
 - App-like page changes: the core already fetches pages ahead on hover. Add `@view-transition { navigation: auto; }` and `view-transition-name` on lasting parts (header, a card image becoming the hero), inside `@media (prefers-reduced-motion: no-preference)`. No SPA framework or client-side router.
 - More than page changes (something kept running across pages, a region updated in place, forms answered without a reload, live updates): load_skill turbo, after the owner agrees.
 - Content from the site (posts, pages, `nav`, categories, site name/description, options). No lorem ipsum, fake testimonials or stats, invented company facts. Template text: UI labels only ("Search", "Older posts").
@@ -64,6 +66,14 @@ Description: Big heading, text and a button over an image.
 - Inserted as the page's own blocks, saved through the normal content filtering (no scripts). Changing the file later leaves pages that used it as they are.
 - Limits: 64 KB a file, 200 sections, 1 MB together. check_project reports files the editor leaves out and template code in them.
 - Not offered while a workspace theme is previewed; the owner sees them after install.
+
+## Demos
+Sample sites a reusable theme ships in `demos/<name>/`; owners import one at Appearance › Demos (preview first; their own front page, menus, options, widgets and title stay unless they choose to replace them). Per demo:
+1. Content on this site (the owner agrees; proposals as usual): neutral sample pages, posts and plugin items (Defaults: no real people, reviews or claims), images in the media library that may be redistributed, menus in theme locations, widgets, theme option values.
+2. save_demo (`types` for plugin content such as `product`, with `requires`): copies those, their media, the front and posts page, and title, tagline, posts per page and date formats.
+3. Its picture (save_demo says how); check_project until no demo finding.
+- Plugin content goes along only as post types, terms and meta (data-access › Storage). Plugins it needs go in `requires`: owners get Install buttons.
+- Limits: 12 demos; each 500 items, 150 media files, 60 MB.
 
 ## theme-options.json
 Themes add no admin screens: the core draws these options in the admin design system. The theme's front end uses its own tokens, never the admin's `--rp-` ones.
@@ -110,7 +120,7 @@ Always: `prefers-reduced-motion: reduce` turns motion off (content still appears
 - In browse, really look (spacing, hierarchy, overflow, contrast, broken images), open the mobile menu, run a search, fix every console or request error. No browser on the server: screenshot_preview falls back to text.
 - take_listing_screenshot (home, or the page that shows the theme best): Appearance › Themes card and directory picture. Look at it; retake if it shows nothing useful. More views (a post, the menu open, mobile): take_listing_screenshot with `n` 2–8; the directory shows them as a gallery.
 - Icon: the owner's attached logo → use_attachment with `project` and `as: icon`; otherwise write `icon.svg` (square viewBox, bold simple mark in the theme's colours, no text). The directory build makes it 256x256.
-- `README.md` for site owners: what it looks like, setup, theme options, sections (insert menu › Sections), required plugins, FAQ. Show the screenshots in it: `![Home page](screenshot.webp)`, `![Mobile menu](screenshots/2.webp)`.
+- `README.md` for site owners: what it looks like, setup, theme options, sections (insert menu › Sections), demos (Appearance › Demos), required plugins, FAQ. Show the screenshots in it: `![Home page](screenshot.webp)`, `![Mobile menu](screenshots/2.webp)`.
 - README is public (GitHub, search engines): title or first sentence says "RustPress theme" with the kind of site in a searcher's words (`# Harbor: a RustPress theme for cafés and restaurants`); Installation names RustPress (Appearance › Themes); Requirements: `RustPress <version> or later`. First mention links `[RustPress](https://rustpress.witsberry.com)` for readers new to it. Under the title, badges for GitHub: `[![Downloads](https://img.shields.io/github/downloads/<GitHub account>/<slug>/total)](https://github.com/<GitHub account>/<slug>/releases)` and `[![Release](https://img.shields.io/github/v/release/<GitHub account>/<slug>)](https://github.com/<GitHub account>/<slug>/releases/latest)` (the dashboard hides them). Once, plainly; no keyword lists; the theme description the same way (it becomes the GitHub description).
 - Publishing to the directory (propose_directory_publish), first time: one ask_owner for the public links, defaults shown and recommended: author name (default: the theme's `Author`); a homepage people learn more on (their site, demo, shop page or a profile elsewhere; default: `https://github.com/<GitHub account>/<slug>`). Write them in style.css `Author`, `Theme URI`, `Author URI` before proposing; https only.
 - `CHANGELOG.md`: `## <version>` then what changed for site owners, newest first; each publish's commit message and release notes come from it.

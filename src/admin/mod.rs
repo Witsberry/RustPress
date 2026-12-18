@@ -5,6 +5,7 @@ pub(crate) mod ajax;
 mod appearance;
 pub mod cron_screen;
 pub mod database_screen;
+pub mod demos_screen;
 pub mod directory_publish_screen;
 pub mod directory_screen;
 pub(crate) mod editor;
@@ -227,6 +228,7 @@ fn handle_inner(app: &App, req: &Req) -> Resp {
         "theme-install.php" => packages::theme_install(&s),
         "theme-editor.php" => file_editor::screen(&s, "theme"),
         "theme-options.php" => theme_options_screen::screen(&s),
+        "theme-demos.php" => demos_screen::screen(&s),
         "plugin-editor.php" => file_editor::screen(&s, "plugin"),
         "export.php" => packages::export(&s),
         "directory-asset.php" => directory_screen::asset_route(&s),
@@ -345,19 +347,18 @@ fn menu(s: &Screen) -> Vec<MenuItem> {
         m.push(c);
     }
     if s.can("switch_themes") {
-        m.push(item(
-            "Appearance",
-            "themes.php",
-            "appearance",
-            vec![
-                ("Themes".into(), s.url("themes.php")),
-                ("Theme Options".into(), s.url("theme-options.php")),
-                ("Add New Theme".into(), s.url("theme-install.php")),
-                ("Theme File Editor".into(), s.url("theme-editor.php")),
-                ("Menus".into(), s.url("nav-menus.php")),
-                ("Widgets".into(), s.url("widgets.php")),
-            ],
-        ));
+        let mut sub = vec![("Themes".into(), s.url("themes.php")), ("Theme Options".into(), s.url("theme-options.php"))];
+        // Only when the active theme ships demos (a folder check, nothing read).
+        if s.can("import") && crate::themes::dirs(app).iter().any(|d| d.join("demos").is_dir()) {
+            sub.push(("Demos".into(), s.url("theme-demos.php")));
+        }
+        sub.extend([
+            ("Add New Theme".into(), s.url("theme-install.php")),
+            ("Theme File Editor".into(), s.url("theme-editor.php")),
+            ("Menus".into(), s.url("nav-menus.php")),
+            ("Widgets".into(), s.url("widgets.php")),
+        ]);
+        m.push(item("Appearance", "themes.php", "appearance", sub));
     }
     if s.can("manage_options") {
         let mut ai_item = item(
@@ -1842,6 +1843,63 @@ mod block_editor_tests {
         let r = super::handle(app, &crate::http::Req::new(method, &format!("{}{path}", crate::routes::ADMIN), h, body.as_bytes().to_vec(), "192.0.2.9"));
         crate::app::set_current_user(0);
         r
+    }
+
+    /// Appearance › Demos: listed only with demos, previewed before anything is written, imported
+    /// with a valid form only, and a theme's missing plugins offered for install.
+    #[test]
+    fn theme_demos_screen() {
+        let app = crate::testsite::site("theme-demos-screen");
+        let theme = crate::themes::active(&app).unwrap();
+        let menu = |app: &crate::app::App| String::from_utf8_lossy(&req(app, "GET", "/themes.php", "").body).contains("theme-demos.php");
+        assert!(!menu(&app), "no Demos item without demos");
+        crate::demos::tests::write_demo(&theme.dir, "cafe");
+        assert!(menu(&app));
+        let list = String::from_utf8_lossy(&req(&app, "GET", "/theme-demos.php", "").body).to_string();
+        assert!(list.contains("Café") && list.contains("demos/cafe/screenshot.webp") && list.contains("theme-demos.php?demo=cafe"), "{list}");
+        let pages = app.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_type='page'", &[]);
+        let preview = String::from_utf8_lossy(&req(&app, "GET", "/theme-demos.php?demo=cafe", "").body).to_string();
+        assert!(preview.contains("2 pages") && preview.contains("gone.png") && preview.contains("Front page") && preview.contains("Import demo"), "{preview}");
+        assert_eq!(app.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_type='page'", &[]), pages, "a preview writes nothing");
+        let r = req(&app, "POST", "/theme-demos.php", "demo=cafe&_wpnonce=nope");
+        assert!(r.status == 403 || String::from_utf8_lossy(&r.body).contains("expired"));
+        assert_eq!(app.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_type='page'", &[]), pages);
+        let nonce = app.create_nonce("theme-demo", 1, &crate::app::session_token());
+        let done = String::from_utf8_lossy(&req(&app, "POST", "/theme-demos.php", &format!("demo=cafe&_wpnonce={nonce}")).body).to_string();
+        assert!(done.contains("imported") && done.contains("front page"), "{done}");
+        assert_eq!(app.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_type='page'", &[]), pages + 2);
+        // A demo needing a plugin that isn't here: Import is off and the fix is offered.
+        let json = theme.dir.join("demos/cafe/demo.json");
+        std::fs::write(&json, std::fs::read_to_string(&json).unwrap().replacen("{", "{\"requires\": [\"zz-not-here\"], ", 1)).unwrap();
+        let preview = String::from_utf8_lossy(&req(&app, "GET", "/theme-demos.php?demo=cafe", "").body).to_string();
+        assert!(preview.contains("Needs these plugins first") && preview.contains("zz-not-here") && preview.contains("Import demo</button>") && preview.contains(" disabled>Import demo"), "{preview}");
+        let _ = std::fs::remove_dir_all(theme.dir.join("demos"));
+    }
+
+    /// The Install buttons on the Themes and Demos screens install only for users who may install
+    /// plugins (the screens themselves need less).
+    #[test]
+    fn plugin_install_buttons_need_install_plugins() {
+        let app = crate::testsite::site("demo-install-cap");
+        let mut roles = app.roles();
+        roles["zz_designer"] = serde_json::json!({"name": "Designer", "capabilities": {"read": true, "edit_posts": true, "switch_themes": true, "edit_theme_options": true, "import": true}});
+        app.update_option_json(&format!("{}user_roles", app.db.prefix), &roles);
+        let uid = crate::testsite::user(&app, "designer", "zz_designer");
+        crate::reqcache::invalidate();
+        let nonce = app.create_nonce(super::directory_screen::NONCE, uid, &crate::app::session_token());
+        for page in ["/themes.php", "/theme-demos.php"] {
+            let mut h = HashMap::new();
+            h.insert("host".to_string(), "localhost".to_string());
+            h.insert("content-type".to_string(), "application/x-www-form-urlencoded".to_string());
+            crate::app::set_current_user(uid);
+            let r = super::handle(
+                &app,
+                &crate::http::Req::new("POST", &format!("{}{page}", crate::routes::ADMIN), h, format!("directory=1&slug=zz-some-plugin&overwrite=1&_wpnonce={nonce}").into_bytes(), "192.0.2.9"),
+            );
+            crate::app::set_current_user(0);
+            let body = String::from_utf8_lossy(&r.body);
+            assert!(body.contains("aren't allowed to install") && !body.contains("isn't in the directory"), "{page}: {body}");
+        }
     }
 
     /// The editor's model (parse, serialize, insert, remove) keeps Gutenberg content byte for byte:

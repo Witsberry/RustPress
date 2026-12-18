@@ -20,16 +20,16 @@ pub struct Node {
 }
 
 impl Node {
-    fn get(&self, name: &str) -> String {
+    pub fn get(&self, name: &str) -> String {
         self.children.iter().find(|c| c.name == name).map(|c| c.text.trim().to_string()).unwrap_or_default()
     }
-    fn raw(&self, name: &str) -> String {
+    pub fn raw(&self, name: &str) -> String {
         self.children.iter().find(|c| c.name == name).map(|c| c.text.clone()).unwrap_or_default()
     }
-    fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
+    pub fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
         self.children.iter().filter(move |c| c.name == name)
     }
-    fn attr(&self, name: &str) -> String {
+    pub fn attr(&self, name: &str) -> String {
         self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default()
     }
 }
@@ -134,6 +134,7 @@ pub fn parse<R: BufRead>(input: R) -> Result<(Vec<Node>, String), String> {
     Ok((out, base))
 }
 
+#[derive(Default)]
 pub struct Options {
     /// Assign every post to this user instead of matching/creating the original authors.
     pub assign_to: Option<i64>,
@@ -142,6 +143,50 @@ pub struct Options {
     /// Also download attachments from private or local addresses (an old site on this machine or
     /// network). The command line and the import screen offer it (admins, an explicit checkbox).
     pub allow_local: bool,
+    /// Media files from this folder (a theme demo's `media/`), by file name, instead of
+    /// downloading them; a file not there is left out with a note. Nothing is downloaded.
+    pub media_dir: Option<std::path::PathBuf>,
+    /// Every item made gets `_rp_demo` = this (a theme demo's name), so it can be found later.
+    pub mark: Option<String>,
+}
+
+/// Where a media URL's file sits under a demo's media folder: its path below `uploads/`
+/// (`2026/02/logo.png`, so two `logo.png` of different months stay apart), else its name;
+/// percent-decoded.
+pub fn media_key(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let rel = path.split_once("/uploads/").map(|(_, r)| r).unwrap_or_else(|| path.rsplit('/').next().unwrap_or(""));
+    crate::util::url_decode(rel)
+}
+
+/// A relative path that stays inside its folder: plain parts, no `..`, hidden names or controls.
+fn plain_rel(rel: &str) -> bool {
+    !rel.is_empty() && rel.len() <= 300 && rel.split('/').count() <= 4 && rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.') && !p.contains('\\') && !p.chars().any(char::is_control))
+}
+
+/// A media file in a demo's `dir` (`media_key` path, else the bare name), a regular file
+/// reached through no links.
+fn local_media(dir: &std::path::Path, key: &str) -> Result<Vec<u8>, String> {
+    let name = key.rsplit('/').next().unwrap_or("");
+    for rel in [key, name] {
+        if !plain_rel(rel) {
+            continue;
+        }
+        // Every part a real folder or file, never a link.
+        let mut path = dir.to_path_buf();
+        let mut ok = true;
+        for part in rel.split('/') {
+            path.push(part);
+            ok = std::fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_symlink());
+            if !ok {
+                break;
+            }
+        }
+        if ok && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            return std::fs::read(&path).map_err(|e| e.to_string());
+        }
+    }
+    Err("it isn't in the demo's media folder".into())
 }
 
 fn ensure_term(app: &App, terms: &mut HashMap<(String, String), i64>, tax: &str, name: &str, slug: &str, desc: &str, parent: i64, r: &mut Report) -> Option<i64> {
@@ -179,6 +224,12 @@ pub struct Report {
     pub attachments: usize,
     pub skipped_existing: usize,
     pub notes: Vec<String>,
+    /// Every item imported or found already there: (post type, slug, id).
+    pub ids: Vec<(String, String, i64)>,
+    /// Media by `media_key` → attachment id.
+    pub files: HashMap<String, i64>,
+    /// The ids this import made (not those found already there).
+    pub created: Vec<i64>,
 }
 
 impl Report {
@@ -339,9 +390,11 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
             r.note(format!("“{}” was skipped: the post type “{ptype}” is not available on this site (it usually comes from a plugin).", title.trim()));
             continue;
         }
-        // Already imported?
+        // Already imported? A demo's items by their mark (title and slug may have changed since).
         // Menu items have no titles to tell them apart; their slug (the original ID) does.
-        let existing = if ptype == "nav_menu_item" {
+        let existing = if let Some(m) = &opts.mark {
+            app.db.query_i64("SELECT post_id FROM {postmeta} WHERE meta_key='_rp_demo' AND meta_value=?1 LIMIT 1", &crate::db::params![format!("{m}#{old_id}")])
+        } else if ptype == "nav_menu_item" {
             app.db.query_i64("SELECT ID FROM {posts} WHERE post_name=?1 AND post_date=?2 AND post_type=?3 LIMIT 1", &crate::db::params![it.get("wp:post_name"), date, ptype])
         } else {
             app.db.query_i64("SELECT ID FROM {posts} WHERE post_title=?1 AND post_date=?2 AND post_type=?3 LIMIT 1", &crate::db::params![title, date, ptype])
@@ -349,6 +402,12 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
         if existing > 0 {
             posts.insert(old_id, existing);
             r.skipped_existing += 1;
+            r.ids.push((ptype.clone(), it.get("wp:post_name"), existing));
+            if ptype == "attachment" {
+                let url = it.get("wp:attachment_url");
+                let url = if url.is_empty() { it.get("guid") } else { url };
+                r.files.insert(media_key(&url), existing);
+            }
             continue;
         }
         let author = authors.get(&it.get("dc:creator")).copied().or(opts.assign_to).unwrap_or(me);
@@ -356,7 +415,7 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
         if ptype == "attachment" {
             let url = it.get("wp:attachment_url");
             let url = if url.is_empty() { it.get("guid") } else { url };
-            if !opts.fetch_attachments {
+            if !opts.fetch_attachments && opts.media_dir.is_none() {
                 continue;
             }
             let fname = url.split('?').next().unwrap_or("").rsplit('/').next().unwrap_or("file").to_string();
@@ -364,10 +423,19 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
             let ext = fname.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
             let allowed = crate::media::ALLOWED.contains(&ext.as_str()) && ext != "svg";
             match (if allowed { Ok(()) } else { Err(format!("file type .{ext} isn't imported")) })
-                .and_then(|_| download(&url, opts.allow_local))
+                .and_then(|_| match &opts.media_dir {
+                    Some(dir) => local_media(dir, &media_key(&url)),
+                    None => download(&url, opts.allow_local),
+                })
                 .and_then(|data| crate::media::upload(app, &fname, &data, Some(title.trim()), 0))
             {
                 Ok(id) => {
+                    if let Some(m) = &opts.mark {
+                        app.set_post_meta(id, "_rp_demo", &format!("{m}#{old_id}"));
+                    }
+                    r.files.insert(media_key(&url), id);
+                    r.created.push(id);
+                    r.ids.push(("attachment".into(), it.get("wp:post_name"), id));
                     let _ = app.save_post(PostInput {
                         id,
                         author: Some(author),
@@ -394,7 +462,7 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
                     r.attachments += 1;
                     *r.posts.entry("attachments".into()).or_default() += 1;
                 }
-                Err(e) => r.note(format!("Media “{fname}” could not be downloaded: {e}")),
+                Err(e) => r.note(format!("Media “{fname}” could not be {}: {e}", if opts.media_dir.is_some() { "added" } else { "downloaded" })),
             }
             continue;
         }
@@ -435,6 +503,12 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
         let earlier: Vec<String> = it.all("wp:postmeta").filter(|m| m.get("wp:meta_key") == "_wp_old_slug").map(|m| m.get("wp:meta_value")).filter(|v| !v.is_empty()).take(20).collect();
         match app.save_post(input) {
             Ok(id) => {
+                if let Some(m) = &opts.mark {
+                    app.set_post_meta(id, "_rp_demo", &format!("{m}#{old_id}"));
+                }
+                r.created.push(id);
+                // The slug it had in the export (here it may have become `home-2`).
+                r.ids.push((ptype.clone(), it.get("wp:post_name"), id));
                 posts.insert(old_id, id);
                 touched.push(id);
                 old_slugs.extend(earlier.into_iter().map(|s| (id, s)));
@@ -527,6 +601,23 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
     }
     for (id, meta) in &menu_items {
         let kind = meta.iter().find(|(k, _)| k == "_menu_item_type").map(|(_, v)| v.clone()).unwrap_or_default();
+        // A link to something the file doesn't bring would point at whatever has that number here.
+        let target: i64 = meta.iter().find(|(k, _)| k == "_menu_item_object_id").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+        let mapped = match kind.as_str() {
+            "post_type" => posts.contains_key(&target),
+            "taxonomy" => term_ids.contains_key(&target),
+            _ => true,
+        };
+        if !mapped {
+            let _ = app.delete_post(*id, true);
+            if let Some(n) = r.posts.get_mut("nav_menu_items") {
+                *n = n.saturating_sub(1);
+            }
+            r.created.retain(|c| c != id);
+            r.ids.retain(|(_, _, c)| c != id);
+            r.note(format!("A menu item linking to something not in the file was left out ({kind} {target})."));
+            continue;
+        }
         for (k, v) in meta {
             let v = match k.as_str() {
                 "_menu_item_object_id" => {
@@ -568,8 +659,11 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
             let mut content = p.content.clone();
             for (old, new) in &urls {
                 if let Some((stem, ext)) = old.rsplit_once('.') {
-                    let re = regex::Regex::new(&format!(r"{}-\d+x\d+\.{}", regex::escape(stem), regex::escape(ext))).unwrap();
-                    content = re.replace_all(&content, new.as_str()).to_string();
+                    // WordPress's big-image copy is `photo-scaled.jpg`; its sizes are `photo-1024x683.jpg`.
+                    for stem in [stem, stem.strip_suffix("-scaled").unwrap_or(stem)] {
+                        let re = regex::Regex::new(&format!(r"{}-\d+x\d+\.{}", regex::escape(stem), regex::escape(ext))).unwrap();
+                        content = re.replace_all(&content, new.as_str()).to_string();
+                    }
                 }
                 content = content.replace(old, new);
             }
@@ -581,7 +675,7 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
     app.recount_all_terms();
     let _ = crate::dbtools::analyze(app);
     crate::hooks::do_action(app, "import_end", &[]);
-    if !opts.fetch_attachments && items.iter().any(|i| i.get("wp:post_type") == "attachment") {
+    if !opts.fetch_attachments && opts.media_dir.is_none() && items.iter().any(|i| i.get("wp:post_type") == "attachment") {
         r.note("Media files were not downloaded (the option was off); posts still link to the old site's files.".into());
     }
     r

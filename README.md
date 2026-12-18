@@ -193,7 +193,10 @@ PostgreSQL 16), plus a two-way test against a database installed by PHP WordPres
 * **Themes**: `style.css` header, Jinja-style HTML templates, the template hierarchy, child
   themes, blocks placed in templates (`{{ block("core/search") }}`), ready-made sections
   (`patterns/*.html`) the block editor offers under Insert › Sections as ordinary editable
-  blocks. Bundled: *Twenty Rust* and its dark child theme. App-like themes can ship Hotwired Turbo (agents add the checked official
+  blocks, and demos (`demos/<name>/`): sample sites with pages, menus, images and theme settings
+  that Appearance › Demos previews and imports in one step, keeping what you already set (agents
+  save one from your site with `save_demo`). Plugins a theme or demo needs get Install and
+  Activate buttons. Bundled: *Twenty Rust* and its dark child theme. App-like themes can ship Hotwired Turbo (agents add the checked official
   build to the theme with `add_library`, so each theme keeps the version it was tested with; no
   CDN): page changes without reloads, regions updated in place, forms and live events answered
   with Turbo Streams from plugin pages.

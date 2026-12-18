@@ -167,11 +167,21 @@ fn keep(key: String, generation: i64, html: &str) {
     kept.insert(key, (generation, std::time::Instant::now(), html.to_string()));
 }
 
-/// The default sidebar of a fresh site (the same widgets the theme showed before).
-pub fn install_defaults(app: &App) {
+/// The widgets a fresh site starts with.
+fn defaults() -> [String; 5] {
     let p = presets();
     let pick = |k: &str| p.iter().find(|(id, _, _)| *id == k).map(|(_, _, c)| c.clone()).unwrap_or_default();
-    save(app, "sidebar-1", &["search", "recent-posts", "recent-comments", "archives", "categories"].map(pick));
+    ["search", "recent-posts", "recent-comments", "archives", "categories"].map(pick)
+}
+
+/// The default sidebar of a fresh site (the same widgets the theme showed before).
+pub fn install_defaults(app: &App) {
+    save(app, "sidebar-1", &defaults());
+}
+
+/// The owner hasn't chosen this sidebar's widgets: none set, or still a fresh site's.
+pub fn unchosen(app: &App, sidebar: &str) -> bool {
+    !is_configured(app, sidebar) || (sidebar == "sidebar-1" && widgets(app, sidebar).into_iter().map(|(_, c)| c).collect::<Vec<_>>() == defaults())
 }
 
 #[cfg(test)]

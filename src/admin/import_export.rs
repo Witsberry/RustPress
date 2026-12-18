@@ -40,6 +40,7 @@ pub fn import(s: &Screen) -> Resp {
                             create_users: p.str("authors") == "create",
                             fetch_attachments: p.has("attachments"),
                             allow_local: p.has("attachments") && p.has("allow_local"),
+                            ..Default::default()
                         };
                         // Runs in the background (big sites take a while to download); this page
                         // shows its progress.

@@ -1,11 +1,14 @@
 # 06 Plugin/theme installation → supply chain
 Trust: uploaded zips and files are untrusted; the installed result runs with the permissions shown.
-Files: `src/plugins/installer.rs`, `deps.rs`, `src/themes.rs`, `src/patterns.rs` (theme sections), `src/admin/packages.rs`, `src/ai/changes.rs` (frozen install copies).
+Files: `src/plugins/installer.rs`, `deps.rs`, `src/themes.rs`, `src/patterns.rs` (theme sections), `src/demos.rs` and `src/admin/demos_screen.rs` (theme demos), `src/admin/packages.rs`, `src/admin/directory_screen.rs` (Install buttons), `src/ai/changes.rs` (frozen install copies).
 Invariants (must hold; a failing one is a finding)
 - Unpacked to staging first; entries with `..`, absolute paths or links refused; size and count limits (zip bombs).
 - What the owner approved is exactly what gets installed (frozen copy, no swap after the diff).
 - Permissions shown before activation; new permissions on update need approval.
 - Dependencies pinned; no network fetch or code run at install.
 - Theme sections (`patterns/*.html`) offered in the block editor are data: only three placeholders filled, inserted blocks filtered on save like typed content; read with size and count limits, regular files directly in `patterns/` only; none offered while a workspace theme is previewed (unapproved files, signed preview URLs).
-Attacks: zip slip, symlink entries, case or Unicode collisions overwriting another plugin, a theme carrying executable code, a theme section carrying scripts or a preview URL into published posts, an oversized or linked section file, update changing permissions silently, TOCTOU between approval and install.
+- Theme demos (`demos/<name>/`) are data: the screen needs `edit_theme_options` + `import`; demo.json, content.xml and media/ read with size and count limits, regular files only (no links, no SVG, media by plain uploads path, nothing downloaded); settings only the five in `demos::SETTINGS`; options never set menu locations, custom CSS or widgets; content and widgets filtered as an import by that user; again or removed only by their `_rp_demo` mark, never by title, and only items the owner hasn't changed.
+- `save_demo` exports published content only: no authors, comments, passwords or drafts; custom fields by `wxr::demo_meta` (no `_` fields beyond a known list, nothing secret-, address- or order-looking); theme options with private-looking names left out; menu links to content not exported left out.
+- Every Install / Update / Activate button for a required plugin or theme posts to `directory_screen::handle_post`, which checks `install_plugins` / `install_themes` itself (and `activate_plugins` / `switch_themes` to turn it on), whichever screen shows it.
+Attacks: zip slip, symlink entries, case or Unicode collisions overwriting another plugin, a theme carrying executable code, a theme section carrying scripts or a preview URL into published posts, an oversized or linked section file, a demo carrying a link, SVG or a sign-up / address setting, a demo removal deleting the owner's own pages, an Install button on a screen with weaker checks, demo export leaking private fields, update changing permissions silently, TOCTOU between approval and install.
 Test: installer tests with crafted zips; approve then modify workspace then apply.

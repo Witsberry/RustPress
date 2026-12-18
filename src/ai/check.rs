@@ -521,8 +521,62 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
     }
     if kind == "theme" {
         findings.extend(pattern_findings(dir));
+        findings.extend(demo_findings(dir));
     }
     Report { findings, files: files.len() }
+}
+
+/// Demos (demos/<name>/) the Demos screen would leave out or import with gaps: no screenshot,
+/// media the export names but doesn't ship, a front page, posts page or menu not in its content.
+fn demo_findings(dir: &Path) -> Vec<Finding> {
+    let (demos, bad) = crate::demos::list(dir, "");
+    let mut out: Vec<Finding> =
+        bad.into_iter().map(|(file, why)| Finding { severity: "high", file, line: 0, message: format!("The Demos screen leaves this demo out: {why} (theme-builder › Demos).") }).collect();
+    for d in demos {
+        let rel = format!("demos/{}", d.slug);
+        let f = |severity: &'static str, message: String| Finding { severity, file: rel.clone(), line: 0, message };
+        if d.screenshot.is_empty() {
+            out.push(f("medium", "No screenshot.webp: take_listing_screenshot with demo.".into()));
+        }
+        let nodes = match std::fs::read(d.dir.join("content.xml")).map_err(|e| e.to_string()).and_then(|b| crate::importer::parse(std::io::Cursor::new(b))) {
+            Ok((n, _)) => n,
+            Err(e) => {
+                out.push(f("high", format!("content.xml can't be read: {e}")));
+                continue;
+            }
+        };
+        let items: Vec<_> = nodes.iter().filter(|n| n.name == "item").collect();
+        if items.len() > crate::demos::MAX_ITEMS {
+            out.push(f("high", format!("{} items; a demo holds at most {}.", items.len(), crate::demos::MAX_ITEMS)));
+        }
+        let missing: Vec<String> = items
+            .iter()
+            .filter(|i| i.get("wp:post_type") == "attachment")
+            .map(|i| {
+                let u = i.get("wp:attachment_url");
+                let u = if u.is_empty() { i.get("guid") } else { u };
+                u.split('?').next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string()
+            })
+            .filter(|n| !d.dir.join("media").join(n).is_file())
+            .collect();
+        if !missing.is_empty() {
+            out.push(f("medium", format!("Media named in content.xml but not in media/: {}. Run save_demo again.", missing.iter().take(10).cloned().collect::<Vec<_>>().join(", "))));
+        }
+        let page = |slug: &str| items.iter().any(|i| i.get("wp:post_type") == "page" && i.get("wp:post_name") == slug);
+        for (what, slug) in [("front_page", &d.front_page), ("posts_page", &d.posts_page)] {
+            if !slug.is_empty() && !page(slug) {
+                out.push(f("high", format!("demo.json {what} “{slug}” isn't a page in content.xml.")));
+            }
+        }
+        let menus: std::collections::HashSet<String> =
+            items.iter().flat_map(|i| i.all("category").filter(|c| c.attr("domain") == "nav_menu").map(|c| c.text.trim().to_string()).collect::<Vec<_>>()).collect();
+        for (loc, name) in &d.menus {
+            if !menus.contains(name) {
+                out.push(f("high", format!("demo.json menu “{name}” (location {loc}) has no items in content.xml.")));
+            }
+        }
+    }
+    out
 }
 
 /// Sections (patterns/*.html) the editor would leave out, and template code in them that would
@@ -1080,6 +1134,25 @@ mod tests {
         std::fs::write(d.join("templates/single.html"), "{{ c.author|safe }}{{ comments.reply_to | safe }}").unwrap();
         let t = super::check_dir(&d, "theme").text();
         assert!(t.contains("templates/index.html") && t.contains("XSS"), "{t}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn theme_demos_are_checked() {
+        let d = std::env::temp_dir().join(format!("rp-check-demos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("style.css"), "/*\nTheme Name: Kid\nTemplate: twentyrust\n*/\n").unwrap();
+        crate::demos::tests::write_demo(&d, "cafe");
+        crate::demos::tests::write_demo(&d, "bad");
+        std::fs::remove_file(d.join("demos/cafe/screenshot.webp")).unwrap();
+        let json = d.join("demos/bad/demo.json");
+        std::fs::write(&json, std::fs::read_to_string(&json).unwrap().replace("\"front_page\": \"home\"", "\"front_page\": \"nope\"").replace("\"Main\"", "\"Footer\"")).unwrap();
+        std::fs::create_dir_all(d.join("demos/broken")).unwrap();
+        let t = super::check_dir(&d, "theme").text();
+        assert!(t.contains("demos/cafe") && t.contains("No screenshot") && t.contains("gone.png"), "{t}");
+        assert!(t.contains("front_page “nope”") && t.contains("menu “Footer”"), "{t}");
+        assert!(t.contains("demos/broken") && t.contains("demo.json"), "{t}");
         let _ = std::fs::remove_dir_all(d);
     }
 

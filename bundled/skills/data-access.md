@@ -11,7 +11,7 @@ description: Code that stores or reads data: visitor-page writes, storage, queri
 ## Storage
 - Content: post types, taxonomies, meta. Settings: options. Growing records (orders, logs, votes, form entries): own tables (`db_create_table`); never a growing list in one option or meta value.
 - Money: int cents, never float.
-- Existing-format tables (WooCommerce `wc_orders`: a moved site's, or a format other tools read): `"tables"` + `tables` permission, then `rp.db.*` / `db_*` (JS, Python, Rust) or `$wpdb` (PHP); never copy. Their CREATE TABLE / dbDelta / `db_create_table` on activation makes `{prefix}wc_orders` as declared on a new site and adds new columns on a moved one (limits: PROTOCOL.md). Anything else: own tables.
+- Existing-format tables (WooCommerce `wc_orders`: a moved site's, or a format other tools read): `"tables"` + `tables` permission, then `rp.db.*` / `db_*` (JS, Python, Rust) or `$wpdb` (PHP); never copy. Their CREATE TABLE / dbDelta / `db_create_table` on activation makes `{prefix}wc_orders` as declared on a new site and adds new columns on a moved one (limits: PROTOCOL.md). Anything else: own tables. Theme demos carry post types, terms and meta (names without `_`, except shop fields like `_price`, `_sku`), never own tables: keep content a demo shows (products) there.
 - Test with realistic volumes (thousands of rows), not three.
 
 ## Portable: SQLite, MySQL, PostgreSQL

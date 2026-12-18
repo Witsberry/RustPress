@@ -253,7 +253,7 @@ fn imported_comments_are_filtered_like_posts() {
 </item></channel></rss>"#;
     let (nodes, _) = crate::importer::parse(std::io::BufReader::new(xml.as_bytes())).unwrap();
     crate::app::set_current_user(admin);
-    crate::importer::import(&app, &nodes, &crate::importer::Options { assign_to: Some(admin), create_users: false, fetch_attachments: false, allow_local: false });
+    crate::importer::import(&app, &nodes, &crate::importer::Options { assign_to: Some(admin), ..Default::default() });
     let p = app.get_post_by_name("imported", "post").unwrap();
     let (cs, _) = app.query_comments(&crate::comments::CommentQuery { post_id: Some(p.id), status: "approve".into(), limit: 10, ..Default::default() });
     crate::app::set_current_user(0);

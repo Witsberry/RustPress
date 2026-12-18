@@ -905,7 +905,8 @@ pub fn themes(s: &Screen) -> Resp {
     if !s.can("switch_themes") {
         return die_forbidden(app);
     }
-    let mut msg = String::new();
+    // Install or update a plugin a theme needs (the buttons on its card).
+    let mut msg = super::directory_screen::handle_post(s, "plugin").unwrap_or_default();
     if s.req.get.str("action") == "delete" {
         let slug = s.req.get.str("stylesheet");
         if !s.check(&format!("delete-theme_{slug}")) {
@@ -968,7 +969,7 @@ pub fn themes(s: &Screen) -> Resp {
             None => format!("<div class=\"shot\" style=\"background:{bg}\" aria-hidden=\"true\"><i style=\"background:{surface};height:28px;border:1px solid rgba(127,127,127,.25)\"></i><i style=\"background:{text};width:55%;height:14px\"></i><i style=\"background:{text};width:85%;opacity:.35\"></i><i style=\"background:{text};width:75%;opacity:.35\"></i><i style=\"background:{accent};width:30%\"></i><i style=\"background:{surface};flex:1;border:1px solid rgba(127,127,127,.25)\"></i></div>"),
         };
         cards.push_str(&format!(
-            "<div class=\"theme{}\">{shot_html}<div class=\"theme-name\"><span>{}{}</span>{}</div><p style=\"padding:0 15px 12px;margin:0;color:var(--rp-text-muted)\">{}{}</p></div>",
+            "<div class=\"theme{}\">{shot_html}<div class=\"theme-name\"><span>{}{}</span>{}</div><div style=\"padding:0 15px 12px;margin:0;color:var(--rp-text-muted)\">{}{}</div></div>",
             if is_active { " active" } else { "" },
             if is_active { "Active: " } else { "" },
             format!("{}{badge}", esc_html(&t.name)),
@@ -1005,6 +1006,7 @@ pub fn themes(s: &Screen) -> Resp {
                     note.push_str(&format!("<br><span style=\"font-size:12px\">Requires: {}</span>", esc_html(&needs.join(", "))));
                     if !missing.is_empty() {
                         note.push_str(&format!("<br><span style=\"font-size:12px;color:var(--rp-error)\">Missing: {}</span>", esc_html(&missing.join(", "))));
+                        note.push_str(&super::demos_screen::needs_html(s, &t.requires, "themes.php"));
                     }
                 }
                 note

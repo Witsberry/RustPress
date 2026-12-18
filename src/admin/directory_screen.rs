@@ -15,6 +15,10 @@ pub fn handle_post(s: &Screen, kind: &str) -> Option<String> {
     if !s.check(NONCE) {
         return Some(notice("error", "The page expired. Please try again."));
     }
+    // Here, not in each screen that shows these buttons (themes, demos): installing needs the right.
+    if !s.can(if kind == "theme" { "install_themes" } else { "install_plugins" }) {
+        return Some(notice("error", "You aren't allowed to install that."));
+    }
     let slug = s.req.post.str("slug");
     // Turning it on needs the right to turn things on.
     let activate = s.req.post.has("activate") && s.can(if kind == "theme" { "switch_themes" } else { "activate_plugins" });

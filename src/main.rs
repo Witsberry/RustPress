@@ -92,6 +92,7 @@ mod csrf;
 mod db;
 mod dbtools;
 mod defaults;
+mod demos;
 mod directory;
 mod directory_custom;
 mod directory_publish;
@@ -658,6 +659,7 @@ fn main() {
                     create_users: has(&args, "--create-users") || assign.is_none(),
                     fetch_attachments: !has(&args, "--no-attachments"),
                     allow_local: has(&args, "--allow-local-attachments"),
+                    ..Default::default()
                 },
             );
             println!("{}{}", r.summary(), if base.is_empty() { String::new() } else { format!(" (from {base})") });
