@@ -1,7 +1,7 @@
 <article class="group flex flex-col">
   {% if p.featured_image %}
   <a href="{{ p.url }}" class="block overflow-hidden rounded-[--radius-card] bg-line aspect-[3/2]" tabindex="-1" aria-hidden="true">
-    <img src="{{ p.featured_image.medium_large or p.featured_image.url }}"{% if p.featured_image.srcset %} srcset="{{ p.featured_image.srcset }}" sizes="(min-width: 1024px) 360px, (min-width: 640px) 50vw, 100vw"{% endif %} alt="" width="{{ p.featured_image.width }}" height="{{ p.featured_image.height }}" loading="lazy" decoding="async" class="size-full object-cover transition duration-300 group-hover:scale-[1.02]">
+    <img src="{{ p.featured_image.medium_large or p.featured_image.url }}"{% if p.featured_image.srcset %} srcset="{{ p.featured_image.srcset }}" sizes="(min-width: 1536px) 25vw, (min-width: 1024px) 33vw, (min-width: 640px) 50vw, 100vw"{% endif %} alt="" width="{{ p.featured_image.width }}" height="{{ p.featured_image.height }}" loading="lazy" decoding="async" class="size-full object-cover transition duration-300 group-hover:scale-[1.02]">
   </a>
   {% endif %}
   <div class="pt-4">

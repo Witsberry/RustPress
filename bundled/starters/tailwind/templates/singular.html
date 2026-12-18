@@ -1,14 +1,14 @@
 {% extends "parts/base.html" %}
 {% block main %}
-<article class="mx-auto max-w-3xl px-5 sm:px-8 py-12 sm:py-16">
-  <header class="mb-10">
+<article class="frame py-12 sm:py-16">
+  <header class="mb-10 max-w-[72ch] mx-auto">
     {% if post.type == "post" and post.categories %}<p class="text-xs uppercase tracking-wider text-muted mb-3">{% for c in post.categories %}<a href="{{ c.url }}" class="hover:text-accent">{{ c.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
     <h1 class="font-display text-4xl sm:text-5xl leading-tight text-balance">{{ post.title|safe }}</h1>
     {% if post.type == "post" %}<p class="mt-4 text-muted">{{ post.author.name }} · <time datetime="{{ post.date_iso }}">{{ post.date }}</time></p>{% endif %}
   </header>
   {% if post.featured_image %}
-  <figure class="-mx-5 sm:mx-0 mb-10">
-    <img src="{{ post.featured_image.url }}"{% if post.featured_image.srcset %} srcset="{{ post.featured_image.srcset }}" sizes="(min-width: 768px) 720px, 100vw"{% endif %} alt="{{ post.featured_image.alt }}" width="{{ post.featured_image.width }}" height="{{ post.featured_image.height }}" fetchpriority="high" class="w-full sm:rounded-[--radius-card]">
+  <figure class="mb-10">
+    <img src="{{ post.featured_image.url }}"{% if post.featured_image.srcset %} srcset="{{ post.featured_image.srcset }}" sizes="(min-width: 100rem) 1472px, 92vw"{% endif %} alt="{{ post.featured_image.alt }}" width="{{ post.featured_image.width }}" height="{{ post.featured_image.height }}" fetchpriority="high" class="w-full sm:rounded-[--radius-card]">
   </figure>
   {% endif %}
   <div class="prose-rp">
@@ -20,13 +20,13 @@
     </form>
     {% else %}{{ post.content|safe }}{% endif %}
   </div>
-  {% if post.tags %}<p class="mt-12 flex flex-wrap gap-2 text-sm">{% for t in post.tags %}<a href="{{ t.url }}" class="border border-line rounded-full px-3 py-1 hover:border-accent">{{ t.name }}</a>{% endfor %}</p>{% endif %}
+  {% if post.tags %}<p class="mt-12 max-w-[72ch] mx-auto flex flex-wrap gap-2 text-sm">{% for t in post.tags %}<a href="{{ t.url }}" class="border border-line rounded-full px-3 py-1 hover:border-accent">{{ t.name }}</a>{% endfor %}</p>{% endif %}
   {% if post_nav %}
-  <nav class="mt-16 grid sm:grid-cols-2 gap-6 border-t border-line pt-8 text-sm" aria-label="More posts">
+  <nav class="mt-16 max-w-[72ch] mx-auto grid sm:grid-cols-2 gap-6 border-t border-line pt-8 text-sm" aria-label="More posts">
     <div>{% if post_nav.prev %}<p class="text-muted">Previous</p><a href="{{ post_nav.prev.url }}" class="font-display text-lg hover:text-accent">{{ post_nav.prev.title|safe }}</a>{% endif %}</div>
     <div class="sm:text-end">{% if post_nav.next %}<p class="text-muted">Next</p><a href="{{ post_nav.next.url }}" class="font-display text-lg hover:text-accent">{{ post_nav.next.title|safe }}</a>{% endif %}</div>
   </nav>
   {% endif %}
-  {% if comments %}<div class="mt-16">{% include "parts/comments.html" %}</div>{% endif %}
+  {% if comments %}<div class="mt-16 max-w-[72ch] mx-auto">{% include "parts/comments.html" %}</div>{% endif %}
 </article>
 {% endblock %}

@@ -16,6 +16,19 @@
   --font-display: ui-serif, Georgia, "Times New Roman", serif;
 
   --radius-card: 0.5rem;
+
+  /* The page frame: wide, so pages use the screen on every device (responsive-layout › Width).
+     Narrower only when the owner asks. */
+  --container-page: 100rem;
+}
+
+/* Header, sections, lists, shop and plugin pages: the full frame with gutters that grow with
+   the screen. */
+@utility frame {
+  width: 100%;
+  max-width: var(--container-page);
+  margin-inline: auto;
+  padding-inline: clamp(1rem, 4vw, 4rem);
 }
 
 @layer base {
@@ -29,6 +42,10 @@
 @layer components {
   .prose-rp { @apply text-lg leading-relaxed; }
   .prose-rp > * + * { @apply mt-5; }
+  /* Only running text gets a reading measure; blocks, plugin output (a shop grid, a form) and
+     wide images use the frame, full-width ones the screen. */
+  .prose-rp > :is(p, h1, h2, h3, h4, h5, h6, ul, ol, dl, blockquote, pre, hr, figure:not(.alignwide, .alignfull)) { max-width: 72ch; margin-inline: auto; }
+  .prose-rp > .alignfull { width: 100vw; max-width: 100vw; margin-inline: calc(50% - 50vw); }
   .prose-rp h2 { @apply font-display text-3xl leading-tight mt-12; }
   .prose-rp h3 { @apply font-display text-2xl leading-snug mt-10; }
   .prose-rp a { @apply text-accent underline underline-offset-2 decoration-1 hover:decoration-2; }

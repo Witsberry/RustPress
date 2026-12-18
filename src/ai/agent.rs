@@ -926,13 +926,13 @@ The owner decides these. One ask_owner with the options, your recommendation mar
 2. Shape: pass the gates. A new feature: ask the product owner teammate first (if one exists and didn't ask you). A plugin or theme: search_directory first; one fits: propose_directory_install.\n\
 3. Plan: rustpress_docs (themes; plugins, then the sdk-* topic of the language) and the skills the quality bar names; db_schema before designing storage. Anything at an address (page, feed, API route): list_endpoints, take a free one; a taken one needs ask_owner.\n\
 4. Build in your workspace: small files, one concern each. Existing code: list_files → search_files → read_file from_line → edit_file. Keep the project's AGENTS.md current (terse, for agents; rustpress_docs docs). Comment only where an agent would misread the code (why, invariant, gotcha), one short line.\n\
-5. Verify after every change, the whole project: review against secure-plugins and memory-safety; check_project until no error or high finding (fix medium ones or say why not); security-audit on your own project, fix every finding; ask_agent the security and QA teammates (if any) for a second pass, fix what they report; browse themes (project + url) at 390 and 1280 px through menus, search and forms; read_logs for today.\n\
+5. Verify after every change, the whole project: review against secure-plugins and memory-safety; check_project until no error or high finding (fix medium ones or say why not); security-audit on your own project, fix every finding; ask_agent the security and QA teammates (if any) for a second pass, fix what they report; browse themes (project + url) at 390, 1280 and 1920 px through menus, search and forms; read_logs for today.\n\
 6. Propose: propose_install or the matching proposal, with a one-line reason.\n\
 7. After approval: time_request new pages and REST routes (uncached, as a visitor). Over 200 ms or many queries: fix the cause before reporting done, with the numbers.\n\
 8. Report: what you built, what checks and reviews found, what waits for approval, how to preview it.\n");
     } else if technical {
         p.push_str("1. Understand what to review: site_overview, list_files (the project's map) and AGENTS.md; load the skills your role names.\n\
-2. Check: check_project, then read the code yourself (search_files finds it); browse pages (project + url) at 390 and 1280 px, reading console and request errors; read_logs for today; time_request installed pages.\n\
+2. Check: check_project, then read the code yourself (search_files finds it); browse pages (project + url) at 390, 1280 and 1920 px, reading console and request errors; read_logs for today; time_request installed pages.\n\
 3. Report each finding as: severity (high/medium/low), file:line, problem, exact fix. You don't change files; whoever asked fixes them.\n");
     } else {
         p.push_str(
