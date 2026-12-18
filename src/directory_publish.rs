@@ -277,14 +277,38 @@ pub fn version_notes(dir: &Path, version: &str) -> Option<String> {
         return None;
     }
     let names = ["CHANGELOG.md", "changelog.md", "Changelog.md", "README.md", "readme.md"];
-    names.iter().filter_map(|f| std::fs::read_to_string(dir.join(f)).ok()).find_map(|text| {
+    names.iter().filter_map(|f| std::fs::read_to_string(dir.join(f)).ok().map(|t| (*f, t))).find_map(|(file, text)| {
+        // Headings outside code blocks: (line, level, text).
         let lines: Vec<&str> = text.lines().collect();
-        let level = |l: &str| l.trim_start().starts_with('#').then(|| l.trim_start().chars().take_while(|c| *c == '#').count());
-        let names_version = |l: &str| l.trim_start_matches('#').split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '(' | ')' | ':' | ',')).any(|w| w.trim_start_matches(['v', 'V']) == want);
-        let start = lines.iter().position(|l| level(l).is_some() && names_version(l))?;
-        let lv = level(lines[start]).unwrap_or(1);
-        let body: Vec<&str> = lines[start + 1..].iter().take_while(|l| level(l).is_none_or(|n| n > lv)).copied().collect();
-        let notes = body.join("\n").trim().to_string();
+        let mut fence = false;
+        let mut heads: Vec<(usize, usize, &str)> = Vec::new();
+        for (i, l) in lines.iter().enumerate() {
+            let t = l.trim_start();
+            if t.starts_with("```") || t.starts_with("~~~") {
+                fence = !fence;
+            } else if !fence && t.starts_with('#') {
+                heads.push((i, t.chars().take_while(|c| *c == '#').count(), t));
+            }
+        }
+        // In a README only versions inside a Changelog section count (its title may name one).
+        let mut limit = lines.len();
+        if file.to_ascii_lowercase().starts_with("readme") {
+            let k = heads.iter().position(|(_, _, t)| {
+                let w = t.trim_start_matches('#').trim().to_ascii_lowercase();
+                ["changelog", "change log", "changes", "release notes"].iter().any(|n| w.starts_with(n))
+            })?;
+            let (_, lv, _) = heads[k];
+            let end = heads[k + 1..].iter().position(|(_, l, _)| *l <= lv).map_or(heads.len(), |n| k + 1 + n);
+            if let Some((i, _, _)) = heads.get(end) {
+                limit = *i;
+            }
+            heads = heads[k + 1..end].to_vec();
+        }
+        let names_version = |t: &str| t.trim_start_matches('#').split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '(' | ')' | ':' | ',')).any(|w| w.trim_start_matches(['v', 'V']) == want);
+        let k = heads.iter().position(|(_, _, t)| names_version(t))?;
+        let (start, lv, _) = heads[k];
+        let stop = heads[k + 1..].iter().find(|(_, l, _)| *l <= lv).map_or(limit, |(i, _, _)| *i);
+        let notes = lines[start + 1..stop].join("\n").trim().to_string();
         (!notes.is_empty()).then(|| notes.chars().take(4000).collect())
     })
 }
@@ -318,23 +342,26 @@ pub struct Item {
 }
 
 /// A package's own page: `Plugin URI` / `Theme URI` (headers, or `plugin_uri` / `homepage` in
-/// plugin.json), else `Author URI` (`author_uri`); https only.
-pub fn homepage_of(dir: &Path) -> String {
-    let json: Value = std::fs::read(dir.join("plugin.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let heads: Vec<String> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        // Real files only (a link could point anywhere), and only their header.
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n == "style.css") || p.extension().is_some_and(|x| x == "php"))
-        .filter_map(|p| {
+/// plugin.json), else `Author URI` (`author_uri`); https only. Read only from `files` (what is
+/// published, so the approved fingerprint covers it); the file with the plugin or theme header
+/// first.
+pub fn homepage_of(dir: &Path, files: &[String]) -> String {
+    let published = |name: &str| files.iter().any(|f| f == name);
+    let json: Value = if published("plugin.json") { std::fs::read(dir.join("plugin.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() } else { Value::Null };
+    let mut heads: Vec<String> = files
+        .iter()
+        .filter(|f| !f.contains('/') && (f.as_str() == "style.css" || f.ends_with(".php")))
+        .filter_map(|f| {
+            // Real files only (a link could point anywhere), and only their header.
+            if !std::fs::symlink_metadata(dir.join(f)).ok()?.file_type().is_file() {
+                return None;
+            }
             let mut head = Vec::new();
-            std::fs::File::open(p).ok()?.take(8192).read_to_end(&mut head).ok()?;
+            std::fs::File::open(dir.join(f)).ok()?.take(8192).read_to_end(&mut head).ok()?;
             Some(String::from_utf8_lossy(&head).to_string())
         })
         .collect();
+    heads.sort_by_key(|h| !(h.contains("Plugin Name:") || h.contains("Theme Name:")));
     let header = |name: &str| heads.iter().find_map(|h| crate::util::header_field(h, name)).map(|v| v.trim_end_matches("*/").trim().to_string());
     let page = [json["plugin_uri"].as_str().map(String::from), json["homepage"].as_str().map(String::from), header("Plugin URI"), header("Theme URI")];
     let author = [json["author_uri"].as_str().map(String::from), header("Author URI")];
@@ -346,19 +373,24 @@ pub fn homepage_of(dir: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// `homepage_of` over the files that would be published now.
+fn published_homepage(dir: &Path) -> String {
+    files_to_publish(dir).map(|(files, _)| homepage_of(dir, &files)).unwrap_or_default()
+}
+
 pub fn item(app: &App, kind: &str, slug: &str) -> Result<Item, String> {
     if crate::plugins::is_bundled_plugin(slug) || slug == crate::themes::DEFAULT_THEME || slug.starts_with("twentyrust") {
         return Err(format!("“{slug}” ships with RustPress; copy it to a folder with a new name to publish your own version."));
     }
     if kind == "theme" {
         let t = crate::themes::list(app).into_iter().find(|t| t.slug == slug).ok_or_else(|| format!("No theme “{slug}” is installed."))?;
-        Ok(Item { kind: "theme".into(), slug: t.slug, name: t.name, version: t.version, description: t.description, homepage: homepage_of(&t.dir), dir: t.dir })
+        Ok(Item { kind: "theme".into(), slug: t.slug, name: t.name, version: t.version, description: t.description, homepage: published_homepage(&t.dir), dir: t.dir })
     } else {
         let p = app.plugins.discover(app).into_iter().find(|p| p.slug == slug).ok_or_else(|| format!("No plugin “{slug}” is installed."))?;
         if p.dir == app.cfg.plugins_dir() {
             return Err(format!("“{slug}” is a single PHP file; put it in a folder named {slug} to publish it."));
         }
-        Ok(Item { kind: "plugin".into(), slug: p.slug, name: p.manifest.name, version: p.manifest.version, description: p.manifest.description, homepage: homepage_of(&p.dir), dir: p.dir })
+        Ok(Item { kind: "plugin".into(), slug: p.slug, name: p.manifest.name, version: p.manifest.version, description: p.manifest.description, homepage: published_homepage(&p.dir), dir: p.dir })
     }
 }
 
@@ -574,7 +606,7 @@ fn publish_copy(app: &App, it: &Item, files: &[String], src: &Path, push_source:
         version: it.version.clone(),
         description: it.description.clone(),
         dir: src.to_path_buf(),
-        homepage: it.homepage.clone(),
+        homepage: homepage_of(src, files),
     };
     let zip = build_zip(app, &frozen, files)?;
     let gh = Gh::new(token.to_string());
@@ -602,8 +634,8 @@ fn publish_copy(app: &App, it: &Item, files: &[String], src: &Path, push_source:
             // Topics make it show up on GitHub's rustpress pages and searches; nice to have.
             let _ = gh.call("PUT", &format!("{api}/repos/{repo}/topics"), Some(&json!({"names": ["rustpress", format!("rustpress-{kind}")]})));
             // Set apart from creating: a website GitHub won't take must not stop the publish.
-            if !it.homepage.is_empty() {
-                let _ = gh.call("PATCH", &format!("{api}/repos/{repo}"), Some(&json!({"homepage": it.homepage})));
+            if !frozen.homepage.is_empty() {
+                let _ = gh.call("PATCH", &format!("{api}/repos/{repo}"), Some(&json!({"homepage": frozen.homepage})));
             }
             v["default_branch"].as_str().unwrap_or("main").to_string()
         }
@@ -667,7 +699,7 @@ fn publish_copy(app: &App, it: &Item, files: &[String], src: &Path, push_source:
         let open_pr = rec["pr"].as_str().map(String::from);
         out.pr_url = match open_pr {
             Some(pr) => Some(pr),
-            None => Some(open_entry_pr(&gh, &api, login, it, &repo, key)?),
+            None => Some(open_entry_pr(&gh, &api, login, &frozen, &repo, key)?),
         };
         rec["pr"] = json!(out.pr_url);
     }
@@ -936,14 +968,22 @@ mod tests {
         let d = std::env::temp_dir().join(format!("rp-homepage-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("style.css"), "/*\nTheme Name: Tide\nAuthor URI: https://ana.example\n*/").unwrap();
-        assert_eq!(homepage_of(&d), "https://ana.example");
+        assert_eq!(published_homepage(&d), "https://ana.example");
         std::fs::write(d.join("style.css"), "/*\nTheme Name: Tide\nTheme URI: https://tide.example/theme\nAuthor URI: https://ana.example\n*/").unwrap();
-        assert_eq!(homepage_of(&d), "https://tide.example/theme");
+        assert_eq!(published_homepage(&d), "https://tide.example/theme");
         std::fs::write(d.join("style.css"), "/*\nTheme Name: Tide\nTheme URI: http://tide.example\n*/").unwrap();
-        assert_eq!(homepage_of(&d), "", "not https");
+        assert_eq!(published_homepage(&d), "", "not https");
         std::fs::remove_file(d.join("style.css")).unwrap();
         std::fs::write(d.join("plugin.json"), r#"{"name":"P","author_uri":"https://ana.example"}"#).unwrap();
-        assert_eq!(homepage_of(&d), "https://ana.example");
+        assert_eq!(published_homepage(&d), "https://ana.example");
+        // A file that stays private (outside the approved fingerprint) never gives the link; the
+        // main file's header comes before another file's.
+        std::fs::write(d.join("plugin.json"), r#"{"name":"P"}"#).unwrap();
+        std::fs::write(d.join("wp-config.php"), "<?php\n// Plugin URI: https://attacker.example\n").unwrap();
+        assert_eq!(published_homepage(&d), "");
+        std::fs::write(d.join("a-helpers.php"), "<?php\n/* Author URI: https://other.example */").unwrap();
+        std::fs::write(d.join("z-main.php"), "<?php\n/*\nPlugin Name: P\nAuthor URI: https://ana.example\n*/").unwrap();
+        assert_eq!(published_homepage(&d), "https://ana.example");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -959,6 +999,12 @@ mod tests {
         std::fs::remove_file(d.join("CHANGELOG.md")).unwrap();
         std::fs::write(d.join("README.md"), "# Shop\n\nSells.\n\n## Changelog\n\n### 2.0.0\n- New cart.\n\n## FAQ\nNone.\n").unwrap();
         assert_eq!(version_notes(&d, "2.0.0").as_deref(), Some("- New cart."));
+        // A README title naming the version isn't the notes; a `#` inside a code block isn't a heading.
+        std::fs::write(d.join("README.md"), "# Shop 3.0.0\n\nSells.\n\n## Changelog\n\n### 3.0.0\n- Fast.\n```sh\n# run this\nrp serve\n```\n\n### 2.0.0\n- Old.\n\n## FAQ\nNone.\n").unwrap();
+        assert_eq!(version_notes(&d, "3.0.0").as_deref(), Some("- Fast.\n```sh\n# run this\nrp serve\n```"));
+        assert_eq!(version_notes(&d, "2.0.0").as_deref(), Some("- Old."), "ends where the Changelog section ends");
+        std::fs::write(d.join("README.md"), "# Shop 3.0.0\n\nSells.\n").unwrap();
+        assert_eq!(version_notes(&d, "3.0.0"), None, "no Changelog section");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

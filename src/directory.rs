@@ -84,11 +84,15 @@ pub struct Package {
     /// Downloads of `<slug>.zip` over all its releases, as GitHub counts them (installs and
     /// updates); read once a day by the build.
     pub downloads: u64,
-    /// That total at the end of each day, oldest first, the last for `downloads_day` (at most
-    /// `HISTORY_DAYS`): the trend.
+    /// That total as the first build of each UTC day read it, oldest first, the last for
+    /// `downloads_day` (at most `HISTORY_DAYS`): the trend. Days the build didn't run add
+    /// nothing; their downloads count on the next day read.
     pub downloads_history: Vec<u64>,
     /// The UTC day (YYYY-MM-DD) of the last history entry.
     pub downloads_day: String,
+    /// The RustPress version whose build checked this package: a newer build checks it again
+    /// (its rules may be stricter) instead of reusing it.
+    pub built_with: String,
     /// Files the build took from the package, to be written beside the list (not listed).
     #[serde(skip)]
     pub extracted: Vec<(String, Vec<u8>)>,
@@ -903,10 +907,25 @@ fn same_file(o: &Package, tag: &str, download: &str, digest: Option<&str>) -> bo
         && tag.trim_start_matches('v').eq_ignore_ascii_case(o.version.trim_start_matches('v'))
 }
 
+/// The fields a listing takes from its entry rather than its package.
+fn apply_entry(p: &mut Package, e: &Entry) {
+    p.trust = if matches!(e.trust.as_str(), "official" | "reviewed") { e.trust.clone() } else { "community".into() };
+    p.tags = e.tags.iter().take(10).map(|t| t.chars().take(30).collect()).collect();
+    p.homepage = if e.homepage.starts_with("https://") { e.homepage.clone() } else { format!("https://github.com/{}", e.repo) };
+}
+
+/// The listing files a package names are in `assets` (a build without the last build's files
+/// copied in extracts them again).
+fn files_present(p: &Package, assets: Option<&Path>) -> bool {
+    let Some(dir) = assets else { return true };
+    [&p.screenshot, &p.readme, &p.icon].into_iter().chain(p.gallery.iter().map(|g| &g.path)).filter(|f| !f.is_empty()).all(|f| dir.join(f).is_file())
+}
+
 /// `prev`: the package as last listed. When GitHub says the release file is the same one (same
 /// address and SHA-256), it isn't downloaded again: every download counts on GitHub as one, and
 /// the build runs every two hours.
-pub fn package_from_release(e: &Entry, prev: Option<&Package>) -> Result<Package, String> {
+/// `assets`: where the listing files are; a package is reused only when its files are there.
+pub fn package_from_release(e: &Entry, prev: Option<&Package>, assets: Option<&Path>) -> Result<Package, String> {
     if !matches!(e.kind.as_str(), "plugin" | "theme") || !safe_slug(&e.slug) {
         return Err("type must be plugin or theme, and slug lowercase letters, digits, - and _".into());
     }
@@ -922,14 +941,17 @@ pub fn package_from_release(e: &Entry, prev: Option<&Package>) -> Result<Package
     let tag = rel["tag_name"].as_str().ok_or("the latest release has no tag")?;
     let asset = rel["assets"].as_array().into_iter().flatten().find(|a| a["name"].as_str() == Some(&format!("{}.zip", e.slug))).ok_or(format!("release {tag} has no {}.zip", e.slug))?;
     let download = asset["browser_download_url"].as_str().ok_or("the asset has no download address")?.to_string();
-    if let Some(o) = prev.filter(|o| same_file(o, tag, &download, asset["digest"].as_str())) {
-        // The entry's own fields may have changed since (reviewed, tags, homepage).
+    if let Some(o) = prev.filter(|o| o.built_with == VERSION && same_file(o, tag, &download, asset["digest"].as_str()) && files_present(o, assets)) {
+        // The entry's own fields may have changed since (reviewed, tags, homepage, licence);
+        // they get the same limits as a full check, or the package is checked in full.
         let mut p = o.clone();
-        p.trust = if matches!(e.trust.as_str(), "official" | "reviewed") { e.trust.clone() } else { "community".into() };
-        p.tags = e.tags.iter().take(10).map(|t| t.chars().take(30).collect()).collect();
-        p.homepage = if e.homepage.starts_with("https://") { e.homepage.clone() } else { format!("https://github.com/{}", e.repo) };
-        p.license = e.license.clone();
-        return Ok(p);
+        apply_entry(&mut p, e);
+        if !e.license.is_empty() {
+            p.license = one_line(&e.license);
+        }
+        if fields_fit(&p) {
+            return Ok(p);
+        }
     }
     let mut data = Vec::new();
     crate::util::public_http(300).get(&download).call().map_err(|e| e.to_string())?.into_body().into_reader().take(MAX_PACKAGE).read_to_end(&mut data).map_err(|e| e.to_string())?;
@@ -941,13 +963,12 @@ pub fn package_from_release(e: &Entry, prev: Option<&Package>) -> Result<Package
         sha256: crate::util::sha256_hex(&data),
         size: data.len() as u64,
         key: e.key.clone(),
-        trust: if matches!(e.trust.as_str(), "official" | "reviewed") { e.trust.clone() } else { "community".into() },
-        tags: e.tags.iter().take(10).map(|t| t.chars().take(30).collect()).collect(),
-        homepage: if e.homepage.starts_with("https://") { e.homepage.clone() } else { format!("https://github.com/{}", e.repo) },
         license: e.license.clone(),
         released: rel["published_at"].as_str().unwrap_or("").to_string(),
+        built_with: VERSION.to_string(),
         ..Default::default()
     };
+    apply_entry(&mut p, e);
     describe(&mut p, &data)?;
     if !tag.trim_start_matches('v').eq_ignore_ascii_case(p.version.trim_start_matches('v')) {
         return Err(format!("release tag {tag} doesn't match the package's version {}", p.version));
@@ -1058,7 +1079,7 @@ pub fn build_with_assets(entries_dir: &Path, previous: Option<&[u8]>, assets: Op
                 }
             };
         let prev = old.iter().find(|p| p.kind == e.kind && p.slug == e.slug && p.key == e.key).cloned();
-        match package_from_release(&e, prev.as_ref()) {
+        match package_from_release(&e, prev.as_ref(), assets) {
             Ok(mut p) => match &prev {
                 Some(o) if crate::update::is_newer(&o.version, &p.version) => {
                     problems.push(format!("{name}: release {} is older than the listed {}; kept {}", p.version, o.version, o.version));
@@ -1501,6 +1522,16 @@ pub(crate) mod tests {
         assert!(!same_file(&o, "v1.3.0", &o.download, Some(&digest)), "new version");
         assert!(!same_file(&o, "v1.2.0", "https://github.com/a/s/releases/download/v1.2.0/other.zip", Some(&digest)));
         assert!(!same_file(&Package::default(), "", "", Some("sha256:")), "nothing listed yet");
+        // Reused only when its listing files are where the build writes them.
+        let d = std::env::temp_dir().join(format!("rp-files-present-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("assets")).unwrap();
+        let o = Package { readme: "assets/r.md".into(), gallery: vec![GalleryShot { file: "screenshot.png".into(), path: "assets/s.webp".into() }], ..o };
+        assert!(files_present(&o, None), "no assets folder: nothing to lose");
+        assert!(!files_present(&o, Some(&d)));
+        std::fs::write(d.join("assets/r.md"), "x").unwrap();
+        std::fs::write(d.join("assets/s.webp"), "x").unwrap();
+        assert!(files_present(&o, Some(&d)));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Browse orders: trust first by default, then downloads all-time, this week, newest.

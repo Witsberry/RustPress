@@ -408,9 +408,8 @@ fn markdown(text: &str) -> String {
 pub fn markdown_with(text: &str, pictures: &dyn Fn(&str) -> Option<String>) -> String {
     // Badges (shields.io, workflow badge.svg) are for GitHub's page: left out here, with the link
     // around them.
-    static BADGE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"\[?!\[[^\]\n]{0,200}\]\(https://(?:img\.shields\.io/|[^\s)"<>]{1,300}/badge\.svg)[^\s)"<>]{0,500}\)(?:\]\(https://[^\s)"<>]{1,500}\))?"#).unwrap()
-    });
+    static BADGE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"\[?!\[[^\]\n]{0,200}\]\(https://(?:img\.shields\.io/|[^\s)"<>]{1,300}/badge\.svg)[^\s)"<>]{0,500}\)(?:\]\([^\s)"<>]{1,500}\))?"#).unwrap());
     let text = &BADGE.replace_all(text, "");
     fn inline(t: &str, pictures: &dyn Fn(&str) -> Option<String>) -> String {
         static LOCAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"!\[([^\]]{0,200})\]\(((?:\./)?[A-Za-z0-9_][A-Za-z0-9_./-]{0,100})\)").unwrap());
@@ -537,6 +536,8 @@ mod markdown_tests {
         let h = super::markdown("# Shop\n\n[![Downloads](https://img.shields.io/github/downloads/ana/shop/total)](https://github.com/ana/shop/releases) ![CI](https://github.com/ana/shop/actions/workflows/ci.yml/badge.svg)\n\nSells things.");
         assert!(!h.contains("shields") && !h.contains("badge.svg") && !h.contains("Downloads") && !h.contains("releases"), "{h}");
         assert!(h.contains("Sells things."), "{h}");
+        let h = super::markdown("[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) ok");
+        assert!(!h.contains("](") && h.contains("ok"), "a badge linking a file: {h}");
     }
 
     /// README text can't inject HTML, scripts or non-https links.

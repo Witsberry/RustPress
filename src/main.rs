@@ -292,7 +292,7 @@ fn main() {
                         .map_err(|e| e.to_string())
                         .and_then(|t| serde_json::from_str::<directory::Entry>(&t).map_err(|e| e.to_string()))
                         .and_then(|e| directory::entry_fits_file(&e, std::path::Path::new(f)).map(|_| e))
-                        .and_then(|e| directory::package_from_release(&e, None));
+                        .and_then(|e| directory::package_from_release(&e, None, None));
                     match r {
                         Ok(p) => println!("ok  {f}: {} {} ({}, {})", p.name, p.version, p.access_label(), p.license),
                         Err(e) => {

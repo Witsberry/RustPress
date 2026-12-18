@@ -826,9 +826,16 @@ fn readme_findings(dir: &Path, kind: &str) -> Vec<Finding> {
     // The title and the first paragraph after it.
     let mut top = String::new();
     let mut seen_text = false;
-    for l in text.lines() {
+    let underline = |t: &str| !t.is_empty() && (t.chars().all(|c| c == '=') || t.len() >= 3 && t.chars().all(|c| c == '-'));
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
         let t = l.trim();
-        if t.is_empty() || t.starts_with('#') {
+        // A setext title (`Name` over `====`) is a title, its underline nothing.
+        if underline(t) {
+            continue;
+        }
+        let title = t.starts_with('#') || lines.get(i + 1).is_some_and(|n| underline(n.trim()));
+        if t.is_empty() || title {
             if seen_text {
                 break;
             }
@@ -836,7 +843,7 @@ fn readme_findings(dir: &Path, kind: &str) -> Vec<Finding> {
                 continue;
             }
         }
-        seen_text |= !t.starts_with(['#', '!', '[', '<']);
+        seen_text |= !title && !t.starts_with(['!', '[', '<']);
         top.push_str(t);
         top.push('\n');
     }
@@ -849,7 +856,10 @@ fn readme_findings(dir: &Path, kind: &str) -> Vec<Finding> {
     }
     plain.push_str(rest);
     let plain = plain.replace(['[', '*', '_'], "").to_ascii_lowercase();
-    if plain.split_whitespace().collect::<Vec<_>>().join(" ").contains(&format!("rustpress {kind}")) {
+    // "RustPress plugin", or one word between ("RustPress block theme", "RustPress child theme").
+    let words: Vec<&str> = plain.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let kinds = [kind, &format!("{kind}s")];
+    if words.iter().enumerate().any(|(i, w)| *w == "rustpress" && (words.get(i + 1).is_some_and(|n| kinds.contains(n)) || words.get(i + 2).is_some_and(|n| kinds.contains(n)))) {
         return Vec::new();
     }
     vec![Finding {
@@ -1041,7 +1051,10 @@ mod tests {
         assert_eq!(f("# Bookings: a RustPress plugin for restaurants\n\nTake table bookings."), 0);
         assert_eq!(f("# Bookings\n\n![shot](screenshot.webp)\n\nA RustPress plugin that takes table bookings."), 0);
         assert_eq!(f("# Bookings\n\nA [RustPress](https://rustpress.witsberry.com) **plugin** for restaurants."), 0, "linked");
+        assert_eq!(f("Bookings\n========\n\nA RustPress plugin that takes bookings."), 0, "setext title");
         assert_eq!(super::readme_findings(&d, "theme").len(), 1, "a theme says theme");
+        std::fs::write(d.join("README.md"), "# Tide\n\nA RustPress block theme for cafés.").unwrap();
+        assert_eq!(super::readme_findings(&d, "theme").len(), 0, "one word between");
         std::fs::remove_file(d.join("README.md")).unwrap();
         assert_eq!(super::readme_findings(&d, "plugin").len(), 0, "no README: nothing to check here");
         let _ = std::fs::remove_dir_all(&d);
