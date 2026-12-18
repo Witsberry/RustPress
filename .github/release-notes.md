@@ -6,6 +6,8 @@
 
 **Download counts and trends in the directory.** Plugins › Add New › Details shows how often a plugin or theme was downloaded, how many in the last 7 days, and a bar per day for the last 30. The directory reads the counts from GitHub once a day (one request per package) and keeps a month of history in its list, at no cost. The directory build no longer downloads an unchanged release every two hours to check it: GitHub counted each of those as a download, which inflated every count by about 12 a day.
 
+**Recommended, Popular, Trending and Latest.** Plugins › Add New and Themes › Add New can be ordered by what's recommended (official, then reviewed, most downloaded first), all-time downloads, downloads this week, or the newest release. The order stays when you search.
+
 **Published plugins and themes are easier to find and credit.**
 - Commits pushed when you publish carry your GitHub account's address (`<id>+<login>@users.noreply.github.com`), so GitHub shows you as the author and counts them as your contributions. The address is saved when you connect GitHub; accounts connected before get it on the next publish.
 - Each publish's commit message and GitHub release notes come from that version's section of `CHANGELOG.md` (`## 1.2.0` and the changes) instead of only the name and version.

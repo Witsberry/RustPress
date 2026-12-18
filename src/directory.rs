@@ -595,13 +595,30 @@ pub fn search(kind: &str, query: &str) -> Result<Vec<Package>, String> {
         .filter(|p| q.is_empty() || [&p.name, &p.description, &p.author, &p.slug].iter().any(|f| f.to_lowercase().contains(&q)) || p.tags.iter().any(|t| t.to_lowercase().contains(&q)))
         .cloned()
         .collect();
+    sort_packages(&mut out, "recommended");
+    Ok(out)
+}
+
+/// The orders Browse offers: (key, label); the first is the default.
+pub const SORTS: &[(&str, &str)] = &[("recommended", "Recommended"), ("popular", "Popular"), ("trending", "Trending"), ("latest", "Latest")];
+
+/// Order a list: recommended (official, then reviewed, then the rest; most downloaded first
+/// within each), popular (all-time downloads), trending (downloads in the last 7 days), latest
+/// (newest release). Ties go by name.
+pub fn sort_packages(list: &mut [Package], by: &str) {
     let rank = |p: &Package| match p.trust.as_str() {
         "official" => 0,
         "reviewed" => 1,
         _ => 2,
     };
-    out.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-    Ok(out)
+    let name = |a: &Package, b: &Package| a.name.to_lowercase().cmp(&b.name.to_lowercase());
+    match by {
+        "popular" => list.sort_by(|a, b| b.downloads.cmp(&a.downloads).then_with(|| name(a, b))),
+        "trending" => list.sort_by(|a, b| b.downloads_in(7).unwrap_or(0).cmp(&a.downloads_in(7).unwrap_or(0)).then_with(|| b.downloads.cmp(&a.downloads)).then_with(|| name(a, b))),
+        // RFC 3339 times from GitHub, all UTC: text order is time order.
+        "latest" => list.sort_by(|a, b| b.released.cmp(&a.released).then_with(|| name(a, b))),
+        _ => list.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| b.downloads.cmp(&a.downloads)).then_with(|| name(a, b))),
+    }
 }
 
 pub fn find(kind: &str, slug: &str) -> Option<Package> {
@@ -1484,5 +1501,35 @@ pub(crate) mod tests {
         assert!(!same_file(&o, "v1.3.0", &o.download, Some(&digest)), "new version");
         assert!(!same_file(&o, "v1.2.0", "https://github.com/a/s/releases/download/v1.2.0/other.zip", Some(&digest)));
         assert!(!same_file(&Package::default(), "", "", Some("sha256:")), "nothing listed yet");
+    }
+
+    /// Browse orders: trust first by default, then downloads all-time, this week, newest.
+    #[test]
+    fn sorts() {
+        let p = |name: &str, trust: &str, total: u64, week_ago: u64, released: &str| Package {
+            name: name.into(),
+            trust: trust.into(),
+            downloads: total,
+            downloads_history: [vec![week_ago; 7], vec![total]].concat(),
+            released: released.into(),
+            ..Default::default()
+        };
+        let mut l = vec![
+            p("Alpha", "community", 900, 100, "2026-01-01T00:00:00Z"),
+            p("Beta", "reviewed", 50, 40, "2026-12-01T00:00:00Z"),
+            p("Gamma", "community", 300, 0, "2026-06-01T00:00:00Z"),
+            p("Delta", "official", 10, 10, "2025-01-01T00:00:00Z"),
+        ];
+        let names = |l: &[Package]| l.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(" ");
+        sort_packages(&mut l, "recommended");
+        assert_eq!(names(&l), "Delta Beta Alpha Gamma");
+        sort_packages(&mut l, "popular");
+        assert_eq!(names(&l), "Alpha Gamma Beta Delta");
+        sort_packages(&mut l, "trending");
+        assert_eq!(names(&l), "Alpha Gamma Beta Delta", "800, 300, 10, 0 this week");
+        sort_packages(&mut l, "latest");
+        assert_eq!(names(&l), "Beta Gamma Alpha Delta");
+        sort_packages(&mut l, "nonsense");
+        assert_eq!(names(&l), "Delta Beta Alpha Gamma", "unknown: recommended");
     }
 }

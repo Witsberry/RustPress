@@ -142,13 +142,30 @@ pub fn browse(s: &Screen, kind: &str, page: &str) -> String {
 
 fn browse_inner(s: &Screen, kind: &str, page: &str) -> String {
     let q = s.req.get.str("q");
+    let sort = crate::directory::SORTS.iter().map(|(k, _)| *k).find(|k| *k == s.req.get.str("sort")).unwrap_or(crate::directory::SORTS[0].0);
+    // Recommended, Popular, Trending, Latest: links that keep the search.
+    let sorts = crate::directory::SORTS
+        .iter()
+        .map(|(k, label)| {
+            let mut url = format!("{page}?sort={k}");
+            if !q.is_empty() {
+                url.push_str(&format!("&q={}", crate::util::url_encode(&q)));
+            }
+            let cur = if *k == sort { " class=\"current\" aria-current=\"page\"" } else { "" };
+            format!("<li><a href=\"{}\"{cur}>{label}</a></li>", esc_attr(&s.url(&url)))
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
     let search = format!(
-        "<form method=\"get\" action=\"{}\" class=\"search-box\" role=\"search\"><label class=\"screen-reader-text\" for=\"dir-q\">Search the directory</label><input type=\"search\" id=\"dir-q\" name=\"q\" value=\"{}\" placeholder=\"Search {}s\"> <button class=\"button\">Search</button></form>",
+        "<ul class=\"subsubsub\" aria-label=\"Order\">{sorts}</ul><form method=\"get\" action=\"{}\" class=\"search-box\" role=\"search\"><input type=\"hidden\" name=\"sort\" value=\"{sort}\"><label class=\"screen-reader-text\" for=\"dir-q\">Search the directory</label><input type=\"search\" id=\"dir-q\" name=\"q\" value=\"{}\" placeholder=\"Search {}s\"> <button class=\"button\">Search</button></form><div style=\"clear:both\"></div>",
         esc_attr(&s.url(page)),
         esc_attr(&q),
         kind
     );
-    let list = match crate::directory::search(kind, &q) {
+    let list = match crate::directory::search(kind, &q).map(|mut l| {
+        crate::directory::sort_packages(&mut l, sort);
+        l
+    }) {
         Err(e) => return format!("{search}{}", notice("warning", &format!("The directory can't be shown right now: {}. You can still upload a .zip.", esc_html(&e)))),
         Ok(l) => l,
     };
