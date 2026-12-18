@@ -482,6 +482,7 @@ pub fn namespace_taken(slug: &str, first: &str, known: &[String], used: &[(Strin
 const CORE_RP_WORDS: &[&str] = &[
     "2fa",
     "add",
+    "address",
     "admin",
     "agent",
     "ai",

@@ -19,6 +19,8 @@
 //!   rp cron     list | run                   scheduled events and background jobs (rp serve runs them by itself;
 //!                                            without it, run `rp cron run` every minute from a system cron job)
 //!   rp option   get NAME | set NAME VALUE
+//!   rp search-replace OLD NEW [--dry-run]  replace text in content, meta, terms, comments and settings
+//!                                            (addresses: http/https, //host, JSON and URL-encoded forms too)
 //!   rp user     create LOGIN EMAIL PASSWORD [ROLE] | app-password LOGIN NAME
 //!   rp cache    status | flush               the cache (memory, or Redis/Valkey/Memcached from cache_url)
 //!   rp db       schema [TABLE] | optimize [--revisions N] [--dry-run] | plugin-data SLUG [--remove] | leftovers
@@ -138,6 +140,7 @@ mod rest;
 mod rewrite;
 mod routes;
 mod safe_mode;
+mod search_replace;
 mod seo;
 mod server;
 mod shortcodes;
@@ -838,9 +841,38 @@ fn main() {
             (Some("set"), Some(name), Some(value)) => {
                 app.update_option(name, value);
                 println!("Updated {name}.");
+                if (name == "siteurl" || name == "home") && !search_replace::pending(&app).is_empty() {
+                    println!("Links in content may still use the old address: Settings › General shows how many and updates them, or run `rp search-replace OLD NEW --dry-run`.");
+                }
             }
             _ => fail("usage: rp option get NAME | set NAME VALUE"),
         },
+        "search-replace" => {
+            let (Some(old), Some(new)) = (pos.get(1), pos.get(2)) else { fail("usage: rp search-replace OLD NEW [--dry-run]") };
+            let dry = has(&args, "--dry-run");
+            let url = |u: &str| u.starts_with("https://") || u.starts_with("http://");
+            // Two site addresses: every form they're stored in, whole addresses only.
+            let r = if url(old) && url(new) { search_replace::Replacer::addresses(&[(old.clone(), new.clone())]) } else { search_replace::Replacer::text(old, new) };
+            if r.is_empty() {
+                fail("OLD and NEW are the same.");
+            }
+            match search_replace::run(&app, &r, dry) {
+                Ok(rep) => {
+                    println!("{}: {}.", if dry { "Would change" } else { "Changed" }, rep.summary());
+                    for s in &rep.skipped {
+                        println!("left as it is (serialized data that can't be read): {s}");
+                    }
+                    if rep.changed_meanwhile > 0 {
+                        println!("{} changed by someone else while this ran: left as they are now (run it again to include them).", rep.changed_meanwhile);
+                    }
+                    if !dry {
+                        // That move is done (if it was the one Settings › General was offering).
+                        search_replace::forget(&app, old, new);
+                    }
+                }
+                Err(e) => fail(&e),
+            }
+        }
         "user" => match (pos.get(1).map(|s| s.as_str()), pos.get(2), pos.get(3), pos.get(4)) {
             // Passwords from standard input (`-`) or RP_USER_PASSWORD: arguments show in the process list.
             (Some("create"), Some(login), Some(email), Some(pass)) => {

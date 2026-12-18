@@ -102,11 +102,12 @@ pub fn set_enabled(app: &App, s: &mut Settings, on: bool) -> Result<(), String> 
             s.previous_home = app.opt("home");
         }
         s.enabled = true;
-        app.update_option("home", &format!("{fe}{path}"));
+        // Not a move: content keeps its links here (search_replace).
+        crate::search_replace::quietly(|| app.update_option("home", &format!("{fe}{path}")));
     } else if s.enabled {
         s.enabled = false;
         let back = if s.previous_home.is_empty() { app.opt("siteurl") } else { s.previous_home.clone() };
-        app.update_option("home", &back);
+        crate::search_replace::quietly(|| app.update_option("home", &back));
     }
     save(app, s);
     Ok(())

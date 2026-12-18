@@ -850,7 +850,8 @@ links in old content keep working.
    New posts and pages: WordPress *Tools › Export*, then **Tools › Import** here (what's already
    here is skipped). Anything else (orders, form entries): enter it here, so keep the time
    between the copy and the switch short on a busy site.
-2. Set the real address under **Settings › General** (both fields), or with `rp option set`.
+2. Set the real address under **Settings › General** (both fields), or with `rp option set`,
+   then update links in content that still use the old one ([Site address](#site-address)).
 3. Point the domain at the new server (the DNS `A`/`AAAA` record, or the host's domain
    settings) and set up HTTPS ([Caddy](#https-with-caddy-easiest) or
    [nginx](#https-with-nginx)).
@@ -917,6 +918,21 @@ or from the shell:
 rp option set siteurl https://example.com --root /srv/mysite
 rp option set home https://example.com --root /srv/mysite
 ```
+
+Links already saved in content (images and links in posts, builder layouts, menus, widgets,
+theme settings) still use the old address. After a move, **Settings › General** offers to count
+them and update them all ("Update links"). From the shell (`--dry-run` only counts):
+
+```sh
+rp search-replace https://old.example https://example.com --dry-run --root /srv/mysite
+rp search-replace https://old.example https://example.com --root /srv/mysite
+```
+
+Given two addresses, it also updates the `http://`, `https://` and `//old.example` forms, and the
+escaped forms builders and share links store. It only matches whole addresses
+(`old.example.com.au` is left alone) and keeps PHP-serialized settings readable. It changes posts,
+meta, terms, comments, users and settings, but not plugins' own tables, the site address settings
+themselves, or keys. Back up the database first. Any other text is replaced exactly as given.
 
 ### AI agents
 

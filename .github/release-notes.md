@@ -1,3 +1,9 @@
+## What's new in 0.1.37
+
+### New
+
+**Links follow the site when its address changes.** Moving to a new domain, or from `http://` to `https://`, left images and links saved in posts, builder layouts, menus, widgets and theme settings pointing at the old address. Now, after a move, Settings › General offers to count those links and update them all in one go. From the shell, `rp search-replace OLD NEW [--dry-run]` does the same, and works for any text too. Given two addresses, it also catches the `http://`, `https://` and `//host` forms, and the escaped forms builders and share links store. It only matches whole addresses (`old.com` is never changed inside `old.com.au`), and running it twice never doubles a link. PHP-serialized settings stay readable, and a value it can't read safely is left as it is and listed. It works in small batches, so the site stays responsive, and a post edited while it runs is never put back. The site's own address settings, keys and plugins' own tables aren't touched. Back up the database first.
+
 ## What's new in 0.1.36
 
 ### New

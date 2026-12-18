@@ -732,6 +732,10 @@ impl App {
                     hooks::do_action(self, generic, &[json!(name), old.clone().map(Value::String).unwrap_or(Value::Null), Value::String(value.clone())]);
                 }
             }
+            if name == "siteurl" || name == "home" {
+                // Links in content still point at the old address: Settings › General offers to update them.
+                crate::search_replace::address_changed(self, name, old.as_deref().unwrap_or(""), &value);
+            }
             hooks::do_action(self, &format!("update_option_{name}"), &[old.map(Value::String).unwrap_or(Value::Null), Value::String(value)]);
         }
     }

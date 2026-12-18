@@ -1543,6 +1543,24 @@ pub fn plugin_page(s: &Screen) -> Resp {
 
 // ------------------------------------------------------------------ settings
 
+/// After the site address changed: offer to count and update links to the old one. Nothing
+/// is counted here (a full scan on every visit would be slow on big sites): "Count links" does it.
+fn address_links_notice(s: &Screen, file: &str) -> String {
+    let moves = crate::search_replace::pending(s.app);
+    if moves.is_empty() {
+        return String::new();
+    }
+    let olds: Vec<String> = moves.iter().map(|(o, _)| format!("<code>{}</code>", esc_html(o))).collect();
+    let new = moves.last().map(|(_, n)| n.as_str()).unwrap_or("");
+    format!(
+        "<div class=\"notice notice-warning\"><p>The site address changed. Your content may still link to the old address {}. Update those links to <code>{}</code>? Back up the database first: this changes posts, pages, builder layouts, menus and settings at once. Plugins' own tables aren't changed.</p><form method=\"post\" action=\"{}\">{}<p><button class=\"button\" name=\"rp_address_links\" value=\"count\">Count links</button> <button class=\"button button-primary\" name=\"rp_address_links\" value=\"update\">Update links</button> <button class=\"button\" name=\"rp_address_links\" value=\"dismiss\">Dismiss</button></p></form></div>",
+        olds.join(", "),
+        esc_html(new),
+        esc_attr(&s.url(file)),
+        s.nonce_field("rp-address-links")
+    )
+}
+
 pub fn settings(s: &Screen, file: &str) -> Resp {
     let app = s.app;
     if !s.can("manage_options") {
@@ -1616,7 +1634,40 @@ pub fn settings(s: &Screen, file: &str) -> Resp {
         crate::webp::KEEP,
     ];
     let mut msg = String::new();
-    if s.req.is_post() {
+    if s.req.is_post() && section == "general" && s.req.post.has("rp_address_links") {
+        // The notice below: update links to the old site address, or dismiss it. The addresses
+        // come from what the site recorded when its address changed, never from the form.
+        if !s.check("rp-address-links") {
+            return expired(app);
+        }
+        let moves = crate::search_replace::pending(app);
+        let action = s.req.post.str("rp_address_links");
+        if (action == "update" || action == "count") && !moves.is_empty() {
+            let dry = action == "count";
+            msg = match crate::search_replace::run(app, &crate::search_replace::Replacer::addresses(&moves), dry) {
+                Ok(r) => {
+                    let mut extra = String::new();
+                    if !r.skipped.is_empty() {
+                        extra.push_str(&format!(" {} stored values can't be read safely and are left as they are.", r.skipped.len()));
+                    }
+                    if r.changed_meanwhile > 0 {
+                        extra.push_str(&format!(" {} were edited while this ran and were left as they are now: update again to include them.", r.changed_meanwhile));
+                    }
+                    if dry {
+                        notice("info", &format!("Links to the old address: {}.{extra}", r.summary()))
+                    } else {
+                        if r.changed_meanwhile == 0 {
+                            crate::search_replace::clear_pending(app);
+                        }
+                        notice("success", &format!("Links updated: {}.{extra}", r.summary()))
+                    }
+                }
+                Err(e) => notice("error", &format!("Links weren't {}: {}", if dry { "counted" } else { "updated" }, esc_html(&e))),
+            };
+        } else if action == "dismiss" {
+            crate::search_replace::clear_pending(app);
+        }
+    } else if s.req.is_post() {
         if !s.check(&format!("{section}-options")) {
             return expired(app);
         }
@@ -1885,6 +1936,9 @@ var pre=v.slice(0,i),post=v.slice(j);if(pre&&!pre.endsWith('/'))t='/'+t;if(!post
             )
         }
     };
+    if section == "general" {
+        msg.push_str(&address_links_notice(s, file));
+    }
     let body = format!(
         "<div class=\"wrap\"><h1>{title}</h1><hr class=\"wp-header-end\">{msg}<form method=\"post\" action=\"{}\">{}<input type=\"hidden\" name=\"option_page\" value=\"{section}\"><table class=\"form-table\">{rows}</table><p class=\"submit\"><button class=\"button button-primary\">Save Changes</button></p></form></div>",
         esc_attr(&s.url(file)),
