@@ -824,6 +824,17 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   columns (numbers as numbers, the rest as text; `id` is written like any column, never dropped). Never core tables (or their helper tables), private ones (users, options) or
   another plugin's; the owner sees the list when installing, and an update that adds one asks again.
 
+  On a site without them, `CREATE TABLE` (`$wpdb`, dbDelta) or `db_create_table` for a listed name
+  makes the table itself (`{prefix}wc_orders`), so the same code works on new and moved sites. Columns
+  are typed for every database: whole numbers BIGINT, `DECIMAL(p,s)` as declared, `VARCHAR` up to 191
+  else TEXT, dates as text. The auto-increment key, `PRIMARY KEY`, `UNIQUE` and plain keys and plain
+  number or text `DEFAULT`s are kept; `NOT NULL` only on key columns. Running it again adds columns
+  declared since and never changes or drops one; keys are added only to tables the plugin made. An own
+  table an earlier version made in its place is moved to the name, rows and all. An existing named table
+  is used over an own table of the same name, unless another plugin made it. Tables made this way count
+  toward the 32, go with Remove plugin data and `db_drop_table`; a table the site already had never
+  does. Keys: at most 16 columns and 3072 bytes (4 a character). Full table name: at most 63 characters.
+
   Money: keep amounts as whole cents in `int` columns (`float` rounds); format them when shown.
   `$wpdb` SQL on the plugin's tables also has `DATE()`, `YEAR()`, `MONTH()` and `DAY()` on every
   database (sales by day: `SELECT DATE(at) d, SUM(total) FROM … GROUP BY DATE(at)`).

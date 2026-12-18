@@ -315,6 +315,23 @@ fn owned(app: &App, slug: &str, table: &str) -> Result<(String, Map<String, Valu
 /// plugin's own). Own tables: `id` first, set by the database. Existing tables the plugin lists
 /// (manifest `"tables"` + "tables" permission, as for `$wpdb`): their columns as they are.
 fn table_for(app: &App, slug: &str, table: &str) -> Result<(String, Map<String, Value>, bool), String> {
+    // A named table that exists wins over an own one of the same name (see wpdb::resolve_table).
+    let named = if own_wins(app, slug, table) { None } else { crate::wpdb::adopted_columns(app, slug, table) };
+    // Types the plugin declared when it made the table (bool, json), over what the database says.
+    let typed = |cols: Vec<(String, &'static str)>| -> Map<String, Value> {
+        let reg = registry(app);
+        let declared = reg.get(table).filter(|e| e["slug"] == slug && e["named"] == true).and_then(|e| e["columns"].as_object());
+        cols.into_iter()
+            .map(|(c, t)| {
+                let d = declared.and_then(|d| d.get(&c)).cloned();
+                (c.clone(), d.unwrap_or_else(|| json!(t)))
+            })
+            .collect()
+    };
+    let named = named.map(|r| r.map(|(full, cols)| (full, typed(cols))));
+    if let Some(Ok((full, cols))) = named {
+        return Ok((full, cols, false));
+    }
     match owned(app, slug, table) {
         Ok((full, cols)) => {
             let mut all = Map::new();
@@ -322,8 +339,8 @@ fn table_for(app: &App, slug: &str, table: &str) -> Result<(String, Map<String, 
             all.extend(cols);
             Ok((full, all, true))
         }
-        Err(e) => match crate::wpdb::adopted_columns(app, slug, table) {
-            Some(found) => found.map(|(full, cols)| (full, cols.into_iter().map(|(c, t)| (c, json!(t))).collect(), false)),
+        Err(e) => match named {
+            Some(found) => found.map(|(full, cols)| (full, cols, false)),
             None => Err(e),
         },
     }
@@ -348,6 +365,26 @@ fn sql_type(d: Dialect, ty: &str) -> &'static str {
 /// Create the table, or add columns and indexes declared since. `columns` maps names to types
 /// (int, float, bool, string ≤ 191 characters, text, datetime, json); `id` is added as the key.
 pub fn create_table(app: &App, slug: &str, table: &str, columns: &Map<String, Value>, indexes: &[Value]) -> Result<String, String> {
+    // A table the plugin names in its manifest (`"tables"`): the table itself, in this format.
+    if columns.values().all(|t| TYPES.contains(&t.as_str().unwrap_or(""))) && !columns.contains_key("id") {
+        let mut cols = vec![crate::wpdb::NewColumn { name: "id".into(), sql: "BIGINT".into(), auto: true, default: None }];
+        cols.extend(columns.iter().map(|(c, t)| crate::wpdb::NewColumn { name: c.clone(), sql: sql_type(app.db.dialect, t.as_str().unwrap_or("text")).into(), auto: false, default: None }));
+        let idx: Vec<(bool, Vec<String>)> = indexes
+            .iter()
+            .filter_map(|i| match i {
+                Value::String(s) => Some(vec![s.clone()]),
+                Value::Array(a) => Some(a.iter().filter_map(|x| x.as_str().map(String::from)).collect()),
+                _ => None,
+            })
+            .map(|on| (false, on))
+            .collect();
+        if let Some((_, t)) = idx.iter().flat_map(|(_, on)| on).filter_map(|c| columns.get(c).map(|t| (c, t))).find(|(_, t)| matches!(t.as_str(), Some("text" | "json"))) {
+            return Err(format!("Only int, float, bool, string and datetime columns can be indexed (not {t})."));
+        }
+        if let Some(r) = crate::wpdb::create_adopted(app, slug, table, &cols, &["id".into()], &idx, Some(columns)) {
+            return r;
+        }
+    }
     if !valid_name(table) {
         return Err(format!("“{table}” isn't a valid table name (lowercase letters, digits and _, up to 40)."));
     }
@@ -436,7 +473,72 @@ pub fn create_table(app: &App, slug: &str, table: &str, columns: &Map<String, Va
     Ok(full)
 }
 
+/// The plugin that created a table it names in its manifest (`wpdb::create_adopted`), from
+/// the registry. None: not made by a plugin (a moved site's table) or not there.
+pub fn named_creator(app: &App, table: &str) -> Option<String> {
+    let reg = registry(app);
+    let e = reg.get(table)?;
+    (e["named"] == true).then(|| e["slug"].as_str().map(String::from)).flatten()
+}
+
+/// Whether the plugin's own table `table` wins over the named table of the same name: another
+/// plugin made that one (so it holds that plugin's rows, never this one's).
+pub fn own_wins(app: &App, slug: &str, table: &str) -> bool {
+    owned(app, slug, table).is_ok() && named_creator(app, table).is_some_and(|c| c != slug)
+}
+
+/// Record a table the plugin made under a name from its manifest: counted with its own tables
+/// (at most MAX_TABLES), dropped with its data, typed as declared for `rp.db` (`types`). An own
+/// table moved to the name (`moved`) leaves the registry under its old name.
+pub fn note_named(app: &App, slug: &str, table: &str, types: Option<&Map<String, Value>>, moved: bool) -> Result<(), String> {
+    let mut reg = app.opt_json(REGISTRY);
+    if !reg.is_object() {
+        reg = json!({});
+    }
+    match reg.get(table) {
+        Some(e) if e["slug"] != slug => return Err(format!("The table “{table}” was made by the plugin {}.", e["slug"].as_str().unwrap_or("?"))),
+        Some(_) => {}
+        None => {
+            if reg.as_object().map(|o| o.values().filter(|e| e["slug"] == slug).count()).unwrap_or(0) >= MAX_TABLES + usize::from(moved) {
+                return Err(format!("A plugin can have at most {MAX_TABLES} tables."));
+            }
+        }
+    }
+    if moved {
+        if let Some(o) = reg.as_object_mut() {
+            o.remove(&short_name(slug, table));
+        }
+    }
+    let mut cols = reg[table]["columns"].as_object().cloned().unwrap_or_default();
+    cols.extend(types.cloned().unwrap_or_default());
+    reg[table] = json!({"slug": slug, "named": true, "columns": cols});
+    app.update_option_json(REGISTRY, &reg);
+    Ok(())
+}
+
+/// Check, without writing, that the plugin may make one more table.
+pub fn room_for_table(app: &App, slug: &str, table: &str) -> Result<(), String> {
+    let reg = registry(app);
+    match reg.get(table) {
+        Some(e) if e["slug"] != slug => Err(format!("The table “{table}” was made by the plugin {}.", e["slug"].as_str().unwrap_or("?"))),
+        Some(_) => Ok(()),
+        None if reg.as_object().map(|o| o.values().filter(|e| e["slug"] == slug).count()).unwrap_or(0) >= MAX_TABLES => Err(format!("A plugin can have at most {MAX_TABLES} tables.")),
+        None => Ok(()),
+    }
+}
+
 pub fn drop_table(app: &App, slug: &str, table: &str) -> Result<(), String> {
+    // A table it made under a name from its manifest; never one it found (a moved site's).
+    if !own_wins(app, slug, table) && named_creator(app, table).as_deref() == Some(slug) {
+        let full = app.db.t(table);
+        app.db.batch(&format!("DROP TABLE IF EXISTS {}", app.db.ident(&full)))?;
+        let mut reg = app.opt_json(REGISTRY);
+        if let Some(o) = reg.as_object_mut() {
+            o.remove(table);
+        }
+        app.update_option_json(REGISTRY, &reg);
+        return Ok(());
+    }
     let (full, _) = owned(app, slug, table)?;
     app.db.batch(&format!("DROP TABLE IF EXISTS {}", app.db.ident(&full)))?;
     let mut reg = app.opt_json(REGISTRY);

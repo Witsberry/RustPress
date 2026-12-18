@@ -1218,3 +1218,150 @@ rp.serveRemote({{ dev: true, url: 'http://127.0.0.1:{port}/', port: {port}, host
         std::panic::resume_unwind(e);
     }
 }
+
+/// Issue #49: a plugin's dbDelta / CREATE TABLE for a table it names in `"tables"` makes that
+/// table (`{prefix}wc_orders`) in the declared format, on a fresh site; on a moved site it finds
+/// the table there instead of making an empty copy of its own that hides it.
+#[test]
+fn named_tables_are_created_in_their_own_format() {
+    let app = crate::testsite::site("named-tables");
+    let plugins = app.cfg.plugins_dir();
+    let manifest = |perms: &str, tables: &str| format!(r#"{{"name": "X", "runtime": "js", "entry": "plugin.js", "permissions": [{perms}], "tables": [{tables}]}}"#);
+    let install = |slug: &str, perms: &str, tables: &str| {
+        write(&plugins.join(slug), &[("plugin.json", &manifest(perms, tables)), ("plugin.js", "require('rustpress')().run();")]);
+        app.plugins.rediscover();
+    };
+    let sql = |slug: &str, q: &str| crate::wpdb::op(&app, slug, &app.plugins.find(&app, slug).and_then(|p| p.manifest.permissions), &json!({"op": "wpdb", "sql": q}));
+    let db = |slug: &str, op: Value| crate::dbtools::plugin_op(&app, slug, &op);
+    let ok = |v: Value| {
+        assert!(v.get("error").is_none(), "{v}");
+        v
+    };
+    let (orders, meta) = (app.db.t("wc_orders"), app.db.t("wc_orders_meta"));
+
+    // Fresh site: the tables are made as declared, keys and defaults included.
+    install("zz-shop", r#""tables""#, r#""wc_orders", "wc_orders_*""#);
+    ok(sql(
+        "zz-shop",
+        &format!(
+            "CREATE TABLE {orders} (id BIGINT UNSIGNED NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'wc-pending', total_amount DECIMAL(26,8) NULL, note TEXT, PRIMARY KEY (id), KEY status (status))"
+        ),
+    ));
+    ok(sql(
+        "zz-shop",
+        &format!(
+            "CREATE TABLE {meta} (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, order_id BIGINT UNSIGNED, meta_key VARCHAR(255), meta_value LONGTEXT, PRIMARY KEY (id), KEY meta_key (meta_key(191)))"
+        ),
+    ));
+    assert!(app.db.table_exists("wc_orders") && app.db.table_exists("wc_orders_meta"));
+    assert!(!app.db.table_exists("p_zz_shop_wc_orders") && !app.db.table_exists("p_zz_shop_wc_orders_meta"), "no copy of its own");
+    ok(sql("zz-shop", &format!("INSERT INTO {orders} (id, total_amount) VALUES (5, 123456.12345678)")));
+    let row = ok(sql("zz-shop", &format!("SELECT status, total_amount FROM {orders} WHERE id = 5")));
+    assert_eq!(row["rows"][0][0], json!("wc-pending"), "the default: {row}");
+    assert!(row["rows"][0][1].as_str().is_some_and(|t| t.starts_with("123456.1234567")), "exact money: {row}");
+    assert!(sql("zz-shop", &format!("INSERT INTO {orders} (id) VALUES (5)")).get("error").is_some(), "the primary key holds");
+    ok(sql("zz-shop", &format!("INSERT INTO {meta} (order_id, meta_key, meta_value) VALUES (5, 'k', 'v')")));
+    ok(sql("zz-shop", &format!("INSERT INTO {meta} (order_id, meta_key, meta_value) VALUES (5, 'k2', 'v2')")));
+    let ids = ok(sql("zz-shop", &format!("SELECT id FROM {meta} ORDER BY id")));
+    assert_eq!(ids["rows"], json!([["1"], ["2"]]), "auto-increment: {ids}");
+    // Running it again (each activation) changes nothing; a column declared since is added.
+    ok(sql("zz-shop", &format!("CREATE TABLE {orders} (id BIGINT UNSIGNED NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'wc-pending', total_amount DECIMAL(26,8) NULL, note TEXT, currency VARCHAR(10) DEFAULT 'USD', PRIMARY KEY (id), KEY status (status))")));
+    let row = ok(sql("zz-shop", &format!("SELECT status, currency FROM {orders} WHERE id = 5")));
+    assert_eq!(row["rows"][0], json!(["wc-pending", "USD"]), "{row}");
+    // rp.db.* sees the same table.
+    let sel = ok(db("zz-shop", json!({"op": "db_select", "table": "wc_orders", "where": {"id": 5}})));
+    assert_eq!(sel["rows"][0]["status"], json!("wc-pending"), "{sel}");
+
+    // rp.db.createTable on a named table: the table itself, `id` as the key.
+    install("zz-shop", r#""tables""#, r#""wc_orders", "wc_orders_*", "wc_tax""#);
+    ok(db("zz-shop", json!({"op": "db_create_table", "table": "wc_tax", "columns": {"rate": "float", "country": "string"}, "indexes": ["country"]})));
+    assert!(app.db.table_exists("wc_tax") && !app.db.table_exists("p_zz_shop_wc_tax"));
+    assert_eq!(ok(db("zz-shop", json!({"op": "db_insert", "table": "wc_tax", "row": {"rate": 0.2, "country": "LK"}})))["id"], json!(1));
+    assert!(db("zz-shop", json!({"op": "db_create_table", "table": "wc_tax", "columns": {"body": "text"}, "indexes": ["body"]})).get("error").is_some(), "text can't be indexed");
+
+    // A table an earlier version made as its own (p_<slug>_wc_refunds) is moved to the name, rows and all.
+    install("zz-old", "", "");
+    ok(db("zz-old", json!({"op": "db_create_table", "table": "wc_refunds", "columns": {"amount": "int"}})));
+    ok(db("zz-old", json!({"op": "db_insert", "table": "wc_refunds", "row": {"amount": 300}})));
+    install("zz-old", r#""tables""#, r#""wc_refunds""#);
+    ok(sql("zz-old", &format!("CREATE TABLE {} (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, amount BIGINT, PRIMARY KEY (id))", app.db.t("wc_refunds"))));
+    assert!(app.db.table_exists("wc_refunds") && !app.db.table_exists("p_zz_old_wc_refunds"));
+    assert_eq!(ok(db("zz-old", json!({"op": "db_count", "table": "wc_refunds"})))["value"], json!(1), "the old rows came along");
+
+    // Moved site where an earlier version's dbDelta already made an empty copy: the site's table wins.
+    let moved = app.db.t("wc_moved");
+    install("zz-moved", "", "");
+    ok(db("zz-moved", json!({"op": "db_create_table", "table": "wc_moved", "columns": {"status": "string"}})));
+    app.db.batch(&format!("CREATE TABLE {moved} (id BIGINT PRIMARY KEY, status VARCHAR(20))")).unwrap();
+    app.db.execute(&format!("INSERT INTO {moved} (id, status) VALUES (7, 'moved')"), &[]).unwrap();
+    install("zz-moved", r#""tables""#, r#""wc_moved""#);
+    ok(sql("zz-moved", &format!("CREATE TABLE {moved} (id BIGINT NOT NULL, status VARCHAR(20), PRIMARY KEY (id))")));
+    assert_eq!(ok(sql("zz-moved", &format!("SELECT id, status FROM {moved}")))["rows"], json!([["7", "moved"]]));
+    assert_eq!(ok(db("zz-moved", json!({"op": "db_select", "table": "wc_moved"})))["rows"][0]["status"], json!("moved"));
+
+    // Same rules as using one: the permission, never a core, private or another plugin's table.
+    install("zz-noperm", "", r#""wc_x""#);
+    assert!(sql("zz-noperm", &format!("CREATE TABLE {} (id BIGINT, a INT)", app.db.t("wc_x")))["error"].as_str().is_some_and(|e| e.contains("tables")));
+    assert!(db("zz-noperm", json!({"op": "db_create_table", "table": "wc_x", "columns": {"a": "int"}}))["error"].as_str().is_some_and(|e| e.contains("tables")));
+    install("zz-bad", r#""tables""#, r#""posts_x", "p_zz_shop_y", "shop_usermeta", "wc_pw""#);
+    for (t, cols) in [("posts_x", "a INT"), ("p_zz_shop_y", "a INT"), ("shop_usermeta", "a INT"), ("wc_pw", "user_pass VARCHAR(10)")] {
+        assert!(sql("zz-bad", &format!("CREATE TABLE {} (id BIGINT, {cols})", app.db.t(t))).get("error").is_some(), "{t}");
+        assert!(!app.db.table_exists(t), "{t}");
+    }
+    // A plugin that doesn't name it keeps its own table, as before.
+    install("zz-plain", "", "");
+    ok(sql("zz-plain", &format!("CREATE TABLE {} (id BIGINT AUTO_INCREMENT, a INT, PRIMARY KEY (id))", app.db.t("wc_plain"))));
+    assert!(app.db.table_exists("p_zz_plain_wc_plain") && !app.db.table_exists("wc_plain"));
+
+    // Columns as declared: long text never cut, text defaults, inline UNIQUE KEY, defaults typed
+    // to the column, a key too long for MySQL refused before anything is made.
+    install("zz-fmt", r#""tables""#, r#""wc_f*""#);
+    let f = app.db.t("wc_fmt");
+    ok(sql("zz-fmt", &format!("CREATE TABLE {f} (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, email VARCHAR(320) NOT NULL, code VARCHAR(40) NOT NULL UNIQUE KEY, note TEXT NOT NULL DEFAULT '', priority TINYINT UNSIGNED DEFAULT '10', neg INT DEFAULT - -1, PRIMARY KEY (id), KEY email (email(191)))")));
+    let long = "x".repeat(300);
+    ok(sql("zz-fmt", &format!("INSERT INTO {f} (email, code) VALUES ('{long}', 'a')")));
+    let row = ok(sql("zz-fmt", &format!("SELECT LENGTH(email), note, priority FROM {f} WHERE code = 'a'")));
+    assert_eq!(row["rows"][0], json!(["300", "", "10"]), "{row}");
+    assert!(sql("zz-fmt", &format!("INSERT INTO {f} (email, code) VALUES ('b', 'a')")).get("error").is_some(), "UNIQUE KEY holds");
+    let wide = app.db.t("wc_fwide");
+    let e = sql("zz-fmt", &format!("CREATE TABLE {wide} (a VARCHAR(191), b VARCHAR(191), c VARCHAR(191), d VARCHAR(191), e VARCHAR(191), KEY abcde (a, b, c, d, e))"));
+    assert!(e["error"].as_str().is_some_and(|m| m.contains("too long")) && !app.db.table_exists("wc_fwide"), "{e}");
+
+    // rp.db keeps the declared bool and json types on a named table it made.
+    ok(db("zz-fmt", json!({"op": "db_create_table", "table": "wc_flags", "columns": {"on": "bool", "meta": "json"}})));
+    ok(db("zz-fmt", json!({"op": "db_insert", "table": "wc_flags", "row": {"on": true, "meta": {"a": 1}}})));
+    let r = ok(db("zz-fmt", json!({"op": "db_select", "table": "wc_flags"})));
+    assert_eq!((r["rows"][0]["on"].clone(), r["rows"][0]["meta"].clone()), (json!(true), json!({"a": 1})), "{r}");
+
+    // Another plugin making a name never takes over a plugin's own table of that name.
+    install("zz-a", "", "");
+    ok(db("zz-a", json!({"op": "db_create_table", "table": "wc_hold", "columns": {"email": "string"}})));
+    ok(db("zz-a", json!({"op": "db_insert", "table": "wc_hold", "row": {"email": "old@customer"}})));
+    install("zz-a", r#""tables""#, r#""wc_hold""#);
+    install("zz-b", r#""tables""#, r#""wc_*""#);
+    ok(db("zz-b", json!({"op": "db_create_table", "table": "wc_hold", "columns": {"email": "string"}})));
+    ok(db("zz-a", json!({"op": "db_create_table", "table": "wc_hold", "columns": {"email": "string"}})));
+    assert_eq!(ok(db("zz-a", json!({"op": "db_select", "table": "wc_hold"})))["rows"][0]["email"], json!("old@customer"));
+    ok(db("zz-a", json!({"op": "db_insert", "table": "wc_hold", "row": {"email": "new@customer"}})));
+    assert_eq!(ok(db("zz-b", json!({"op": "db_count", "table": "wc_hold"})))["value"], json!(0), "A's rows stay A's");
+
+    // Counted with its own tables, and gone with its data (a moved one too).
+    install("zz-many", r#""tables""#, r#""wc_m*""#);
+    for i in 0..32 {
+        ok(db("zz-many", json!({"op": "db_create_table", "table": format!("wc_m{i}"), "columns": {"a": "int"}})));
+    }
+    assert!(db("zz-many", json!({"op": "db_create_table", "table": "wc_m32", "columns": {"a": "int"}}))["error"].as_str().is_some_and(|e| e.contains("at most")));
+    assert!(!app.db.table_exists("wc_m32"));
+    let gone = crate::dbtools::remove_plugin_data(&app, "zz-many");
+    assert_eq!(gone.tables.len(), 32);
+    assert!(!app.db.table_exists("wc_m0"));
+    crate::dbtools::remove_plugin_data(&app, "zz-old");
+    assert!(!app.db.table_exists("wc_refunds"), "the moved table goes with the plugin's data");
+    assert!(app.db.table_exists("wc_moved"), "a moved site's table never does");
+    ok(db("zz-fmt", json!({"op": "db_drop_table", "table": "wc_flags"})));
+    assert!(!app.db.table_exists("wc_flags"), "it may drop a table it made");
+
+    for t in ["wc_orders", "wc_orders_meta", "wc_tax", "wc_refunds", "wc_moved", "wc_fmt", "wc_hold"] {
+        let _ = app.db.batch(&format!("DROP TABLE {}", app.db.ident(&app.db.t(t))));
+    }
+}

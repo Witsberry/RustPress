@@ -160,12 +160,18 @@ fn resolve_table(app: &App, slug: &str, name: &str) -> Result<Owner, String> {
     if ["users", "usermeta", "options", "sitemeta", "site", "blogs"].contains(&logical.as_str()) {
         return err(format!("“{name}” can't be read or written with SQL. Use get_users / get_option / update_option instead."));
     }
+    // A table the plugin names that exists wins over an own table of the same name (an earlier
+    // version's dbDelta made one in its place, empty, on moved sites).
+    let named = if crate::dbtools::own_wins(app, slug, &logical) { None } else { adopted(app, slug, &logical) };
+    if let Some(Ok(o)) = named {
+        return Ok(o);
+    }
     match crate::dbtools::plugin_table(app, slug, &logical) {
         Some((full, cols)) => {
             let numeric = std::iter::once("id".to_string()).chain(cols.iter().filter(|(_, t)| matches!(t.as_str(), "int" | "float" | "bool")).map(|(c, _)| c.clone())).collect();
             Ok(Owner::Plugin(full, std::iter::once("id".to_string()).chain(cols.into_iter().map(|(c, _)| c)).collect(), numeric))
         }
-        None => match adopted(app, slug, &logical) {
+        None => match named {
             Some(Ok(o)) => Ok(o),
             Some(Err(e)) => err(e),
             None => err(format!("There's no table “{name}” for this plugin. Create it first (dbDelta / CREATE TABLE {prefix}{logical} …).")),
@@ -183,13 +189,15 @@ fn adopted(app: &App, slug: &str, logical: &str) -> Option<Result<Owner, String>
     }))
 }
 
-/// An existing table the plugin names (see `adopted`): physical name and its columns in order,
-/// each typed int, float or text (`rp.db.*` works on it too). Kept a minute (one lookup per
-/// table, not per statement).
-pub fn adopted_columns(app: &App, slug: &str, logical: &str) -> Option<Result<(String, Vec<(String, &'static str)>), String>> {
-    type Found = Option<(String, Vec<(String, &'static str)>)>;
-    type Kept = std::collections::HashMap<(String, String), (std::time::Instant, Found)>;
-    static KEPT: std::sync::LazyLock<parking_lot::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
+type Found = Option<(String, Vec<(String, &'static str)>)>;
+type Kept = std::collections::HashMap<(String, String), (std::time::Instant, Found)>;
+/// Column lists of existing tables plugins name, kept a minute (`adopted_columns`).
+static ADOPTED_KEPT: std::sync::LazyLock<parking_lot::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
+
+/// Whether the plugin may use `logical` as a table in an existing format: named in its manifest
+/// (`"tables"`), with the "tables" permission, and never a core, private or another plugin's
+/// table. None: the plugin doesn't name it.
+fn adoptable(app: &App, slug: &str, logical: &str) -> Option<Result<(), String>> {
     let info = app.plugins.find(app, slug)?;
     let named = info.manifest.tables.iter().any(|t| match t.strip_suffix('*') {
         Some(p) => !p.is_empty() && logical.starts_with(p),
@@ -201,7 +209,9 @@ pub fn adopted_columns(app: &App, slug: &str, logical: &str) -> Option<Result<(S
     if !crate::plugins::permissions::has(&info.manifest.permissions, "tables") {
         return Some(Err(crate::plugins::permissions::denied(slug, "tables", &format!("use the table “{logical}”"))));
     }
-    if crate::db::TABLES.iter().any(|t| logical == *t || logical.starts_with(&format!("{t}_")))
+    if logical.is_empty()
+        || logical.len() > 60
+        || crate::db::TABLES.iter().any(|t| logical == *t || logical.starts_with(&format!("{t}_")))
         || logical.starts_with("p_")
         || logical.starts_with("rp_")
         // Lowercase only: SQLite (and MySQL with lower_case_table_names) reads `uSERS` as `users`.
@@ -214,10 +224,224 @@ pub fn adopted_columns(app: &App, slug: &str, logical: &str) -> Option<Result<(S
     if WP_CORE_TABLES.iter().any(|t| logical.ends_with(&format!("_{t}")) || logical.contains(&format!("_{t}_"))) {
         return Some(Err(format!("“{logical}” looks like another site's core table.")));
     }
+    Some(Ok(()))
+}
+
+/// Any `<stem>_` of the name that is another site's prefix (it has an options table): its
+/// plugins' tables are that site's too.
+fn other_site(app: &App, logical: &str) -> bool {
+    logical.match_indices('_').any(|(i, _)| {
+        let options = app.db.t(&format!("{}options", &logical[..=i]));
+        columns_of(&app.db, &options).map(|r| !r.is_empty()).unwrap_or(true)
+    })
+}
+
+/// A column of a table a plugin creates in an existing format (`create_adopted`).
+pub struct NewColumn {
+    pub name: String,
+    /// The column type as this database writes it.
+    pub sql: String,
+    /// The auto-increment key.
+    pub auto: bool,
+    /// A plain number or text default (`DEFAULT 'pending'`), already checked.
+    pub default: Option<String>,
+}
+
+/// The longest index MySQL takes (InnoDB, utf8mb4: 4 bytes a character).
+const MAX_INDEX_BYTES: usize = 3072;
+
+/// The bytes an index entry of this column takes in MySQL (text indexed by its first 191
+/// characters).
+fn index_bytes(sql: &str) -> usize {
+    let n = |s: &str| s.split_once('(').and_then(|(_, r)| r.trim_end_matches(')').split(',').next()?.trim().parse::<usize>().ok());
+    if sql.starts_with("VARCHAR") {
+        n(sql).unwrap_or(191) * 4
+    } else if sql.contains("TEXT") {
+        191 * 4
+    } else if sql.starts_with("DECIMAL") {
+        n(sql).map_or(16, |p| p / 2 + 1)
+    } else {
+        8
+    }
+}
+
+/// An index on `full` over `on`, under a name that is the same every time and unique in the
+/// database (Postgres and SQLite share one namespace for all tables' indexes).
+fn index_sql(db: &crate::db::Db, full: &str, unique: bool, on: &[String], cols: &[NewColumn]) -> String {
+    let name = format!("rpx_{}", &crate::util::sha256_hex(format!("{full}|{unique}|{}", on.join(",")).as_bytes())[..20]);
+    let list = on
+        .iter()
+        .map(|c| {
+            // MySQL indexes text by a prefix.
+            let text = cols.iter().any(|x| &x.name == c && x.sql.contains("TEXT"));
+            if text && db.dialect == Dialect::Mysql {
+                format!("{}(191)", db.ident(c))
+            } else {
+                db.ident(c)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let u = if unique { "UNIQUE " } else { "" };
+    match db.dialect {
+        Dialect::Mysql => format!("CREATE {u}INDEX {} ON {} ({list})", db.ident(&name), db.ident(full)),
+        _ => format!("CREATE {u}INDEX IF NOT EXISTS {} ON {} ({list})", db.ident(&name), db.ident(full)),
+    }
+}
+
+/// ` DEFAULT …` for a column; MySQL takes a text column's default only as an expression.
+fn default_sql(db: &crate::db::Db, c: &NewColumn) -> String {
+    match &c.default {
+        Some(d) if !c.auto && c.sql.contains("TEXT") && db.dialect == Dialect::Mysql => format!(" DEFAULT ({d})"),
+        Some(d) if !c.auto => format!(" DEFAULT {d}"),
+        _ => String::new(),
+    }
+}
+
+/// CREATE TABLE (dbDelta, `rp.db.createTable`) for a table the plugin names in its manifest:
+/// the table itself (`{prefix}wc_orders`) in the format given, as WordPress would make it, so
+/// the plugin finds it where a moved site has it. Exists: adds the columns it lacks (never
+/// changes or drops one); its indexes only if this plugin made the table. An own table an
+/// earlier version made in its place (`p_<slug>_wc_orders`) is moved to the name. Tables it
+/// makes count with its own (at most 32) and go with its data. `types`: as declared to `rp.db`.
+/// None: the plugin doesn't name it.
+#[allow(clippy::too_many_arguments)]
+pub fn create_adopted(
+    app: &App,
+    slug: &str,
+    logical: &str,
+    cols: &[NewColumn],
+    primary: &[String],
+    indexes: &[(bool, Vec<String>)],
+    types: Option<&Map<String, Value>>,
+) -> Option<Result<String, String>> {
+    let allowed = adoptable(app, slug, logical)?;
+    Some(allowed.and_then(|_| {
+        let db = &app.db;
+        let full = db.t(logical);
+        // Postgres cuts longer names short, and would then never find the table again.
+        if full.len() > 63 {
+            return Err(format!("“{full}” is longer than 63 characters; use a shorter table name."));
+        }
+        if other_site(app, logical) {
+            return Err(format!("“{logical}” belongs to another site in this database."));
+        }
+        if cols.is_empty() || cols.len() > 64 {
+            return Err("Declare between 1 and 64 columns.".into());
+        }
+        for c in cols {
+            let ok = !c.name.is_empty()
+                && c.name.len() <= 64
+                && c.name.starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_')
+                && c.name.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_');
+            if !ok {
+                return Err(format!("“{}” isn't a valid column name (lowercase letters, digits and _).", c.name));
+            }
+            if SECRET_COLUMNS.contains(&c.name.as_str()) {
+                return Err(format!("“{}” is the name of a private core column; pick another name.", c.name));
+            }
+        }
+        if cols.iter().filter(|c| c.auto).count() > 1 {
+            return Err("A table can have one auto-increment column.".into());
+        }
+        let col = |n: &String| cols.iter().find(|c| &c.name == n);
+        if let Some(n) = primary.iter().chain(indexes.iter().flat_map(|(_, i)| i)).find(|n| col(n).is_none()) {
+            return Err(format!("Key on unknown column “{n}”."));
+        }
+        for on in std::iter::once(primary).chain(indexes.iter().map(|(_, i)| i.as_slice())) {
+            let bytes: usize = on.iter().filter_map(col).map(|c| index_bytes(&c.sql)).sum();
+            if on.len() > 16 || bytes > MAX_INDEX_BYTES {
+                return Err(format!("The key on ({}) is too long for MySQL (at most 16 columns and {MAX_INDEX_BYTES} bytes, 4 a character); key fewer or shorter columns.", on.join(", ")));
+            }
+        }
+        // Another plugin made this name while this one still has its own table: keep to that.
+        if crate::dbtools::own_wins(app, slug, logical) {
+            return Ok(crate::dbtools::plugin_table(app, slug, logical).map(|(f, _)| f).unwrap_or(full));
+        }
+        let mut existing = columns_of(db, &full)?;
+        let mut made = crate::dbtools::named_creator(app, logical).as_deref() == Some(slug);
+        if existing.is_empty() {
+            crate::dbtools::room_for_table(app, slug, logical)?;
+            if let Some((own, _)) = crate::dbtools::plugin_table(app, slug, logical) {
+                // Made by an earlier version as the plugin's own table: move it, data and all.
+                db.batch(&format!("ALTER TABLE {} RENAME TO {}", db.ident(&own), db.ident(&full)))?;
+                crate::dbtools::note_named(app, slug, logical, types, true)?;
+                existing = columns_of(db, &full)?;
+                made = true;
+            }
+        }
+        if existing.is_empty() {
+            let auto = match db.dialect {
+                Dialect::Sqlite => "INTEGER PRIMARY KEY AUTOINCREMENT",
+                Dialect::Mysql => "BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY",
+                Dialect::Postgres => "BIGSERIAL PRIMARY KEY",
+            };
+            let mut defs: Vec<String> = cols
+                .iter()
+                .map(|c| {
+                    let ty = if c.auto { auto.to_string() } else { c.sql.clone() };
+                    // A key column is never NULL (MySQL makes it so anyway).
+                    let nn = if !c.auto && primary.contains(&c.name) { " NOT NULL" } else { "" };
+                    format!("{} {ty}{nn}{}", db.ident(&c.name), default_sql(db, c))
+                })
+                .collect();
+            if !primary.is_empty() && !cols.iter().any(|c| c.auto) {
+                let key = primary.iter().map(|n| if db.dialect == Dialect::Mysql && col(n).is_some_and(|c| c.sql.contains("TEXT")) { format!("{}(191)", db.ident(n)) } else { db.ident(n) });
+                defs.push(format!("PRIMARY KEY ({})", key.collect::<Vec<_>>().join(", ")));
+            }
+            let extra = if db.dialect == Dialect::Mysql { " DEFAULT CHARSET=utf8mb4" } else { "" };
+            crate::dbtools::note_named(app, slug, logical, types, false)?;
+            if let Err(e) = db.batch(&format!("CREATE TABLE {} ({}){extra}", db.ident(&full), defs.join(", "))) {
+                // Two activations at once: the other one made it.
+                if columns_of(db, &full).map(|r| r.is_empty()).unwrap_or(true) {
+                    return Err(e);
+                }
+            }
+            made = true;
+        } else {
+            let have: Vec<String> = existing.iter().map(|r| r.str(0).to_ascii_lowercase()).collect();
+            for c in cols.iter().filter(|c| !have.contains(&c.name)) {
+                if c.auto {
+                    return Err(format!("“{}” can't be added as an auto-increment column to the existing table “{logical}”.", c.name));
+                }
+                db.batch(&format!("ALTER TABLE {} ADD COLUMN {} {}{}", db.ident(&full), db.ident(&c.name), c.sql, default_sql(db, c)))?;
+            }
+            if made && types.is_some() {
+                crate::dbtools::note_named(app, slug, logical, types, false)?;
+            }
+        }
+        // Its indexes, when this plugin made the table: on every run, so one that failed or
+        // was declared since is made (a moved site's table keeps the indexes it has).
+        if made {
+            for (unique, on) in indexes {
+                if let Err(e) = db.batch(&index_sql(db, &full, *unique, on, cols)) {
+                    if !e.contains("Duplicate key name") {
+                        return Err(format!("The key on ({}) couldn't be made: {e}", on.join(", ")));
+                    }
+                }
+            }
+        }
+        forget_adopted(logical);
+        Ok(full)
+    }))
+}
+
+/// Drop the kept column lists for a table whose columns just changed.
+fn forget_adopted(logical: &str) {
+    ADOPTED_KEPT.lock().retain(|k, _| k.1 != logical);
+}
+
+/// An existing table the plugin names (see `adopted`): physical name and its columns in order,
+/// each typed int, float or text (`rp.db.*` works on it too). Kept a minute (one lookup per
+/// table, not per statement).
+pub fn adopted_columns(app: &App, slug: &str, logical: &str) -> Option<Result<(String, Vec<(String, &'static str)>), String>> {
+    if let Err(e) = adoptable(app, slug, logical)? {
+        return Some(Err(e));
+    }
     let missing = || format!("There's no table “{logical}” in the database.");
     // Per database and prefix too: one process may serve several sites.
     let key = (format!("{}|{}|{slug}", app.db.description, app.db.t("")), logical.to_string());
-    if let Some((at, v)) = KEPT.lock().get(&key) {
+    if let Some((at, v)) = ADOPTED_KEPT.lock().get(&key) {
         if at.elapsed() < std::time::Duration::from_secs(60) {
             return Some(v.clone().ok_or_else(missing));
         }
@@ -229,21 +453,14 @@ pub fn adopted_columns(app: &App, slug: &str, logical: &str) -> Option<Result<(S
         Ok(r) => r,
         Err(e) => return Some(Err(format!("Couldn't read the table “{logical}”: {e}"))),
     };
-    // Any `<stem>_` of the name that is another site's prefix (it has an options table): its
-    // plugins' tables are that site's too.
-    let other_site = !rows.is_empty()
-        && logical.match_indices('_').any(|(i, _)| {
-            let options = app.db.t(&format!("{}options", &logical[..=i]));
-            columns_of(db, &options).map(|r| !r.is_empty()).unwrap_or(true)
-        });
-    if other_site {
+    if !rows.is_empty() && other_site(app, logical) {
         return Some(Err(format!("“{logical}” belongs to another site in this database.")));
     }
     let found: Found = (!rows.is_empty()).then(|| {
         let cols = rows.iter().map(|r| (r.str(0), column_kind(&r.str(1)))).collect();
         (full, cols)
     });
-    let mut kept = KEPT.lock();
+    let mut kept = ADOPTED_KEPT.lock();
     if kept.len() >= 1000 {
         // Old entries first; then only this plugin's, so one plugin naming many tables can't
         // empty the others' entries.
@@ -256,7 +473,10 @@ pub fn adopted_columns(app: &App, slug: &str, logical: &str) -> Option<Result<(S
             kept.clear();
         }
     }
-    kept.insert(key, (std::time::Instant::now(), found.clone()));
+    // Only a table found is kept: one another process makes is then seen at once.
+    if found.is_some() {
+        kept.insert(key, (std::time::Instant::now(), found.clone()));
+    }
     Some(found.ok_or_else(missing))
 }
 
@@ -349,6 +569,9 @@ fn create_table(app: &App, slug: &str, ct: &ast::CreateTable) -> Result<Outcome,
     let prefix = app.db.prefix.to_ascii_lowercase();
     let lower = name.to_ascii_lowercase();
     let logical = lower.strip_prefix(&prefix).or_else(|| lower.strip_prefix("wp_")).unwrap_or(&lower).to_string();
+    if let Some(r) = create_named(app, slug, &logical, ct) {
+        return r.map(|_| Outcome { columns: vec![], rows: vec![], rows_affected: 0, insert_id: 0 });
+    }
     let mut cols = Map::new();
     for c in &ct.columns {
         let cname = c.name.value.to_ascii_lowercase();
@@ -383,6 +606,105 @@ fn create_table(app: &App, slug: &str, ct: &ast::CreateTable) -> Result<Outcome,
     }
     crate::dbtools::create_table(app, slug, &logical, &cols, &indexes)?;
     Ok(Outcome { columns: vec![], rows: vec![], rows_affected: 0, insert_id: 0 })
+}
+
+/// CREATE TABLE for a table the plugin names in its manifest: made as declared (`create_adopted`).
+fn create_named(app: &App, slug: &str, logical: &str, ct: &ast::CreateTable) -> Option<Result<String, String>> {
+    if let Err(e) = adoptable(app, slug, logical)? {
+        return Some(Err(e));
+    }
+    let build = || -> Result<(Vec<NewColumn>, Vec<String>, Vec<(bool, Vec<String>)>), String> {
+        let mut cols = Vec::new();
+        let mut primary = Vec::new();
+        let mut indexes = Vec::new();
+        for c in &ct.columns {
+            let name = c.name.value.to_ascii_lowercase();
+            let opts: Vec<String> = c.options.iter().map(|o| o.option.to_string().to_ascii_uppercase()).collect();
+            let auto = opts.iter().any(|o| o.contains("AUTO_INCREMENT") || o.contains("AUTOINCREMENT"));
+            if opts.iter().any(|o| o.contains("PRIMARY KEY")) {
+                primary.push(name.clone());
+            } else if opts.iter().any(|o| o.starts_with("UNIQUE")) {
+                indexes.push((true, vec![name.clone()]));
+            }
+            let sql = portable_type(app.db.dialect, &c.data_type)
+                .ok_or_else(|| format!("Column “{}”: type {} isn't supported (use INT, BIGINT, DECIMAL, VARCHAR, TEXT, DATETIME, JSON…).", c.name.value, c.data_type))?;
+            let default = c.options.iter().find_map(|o| match &o.option {
+                ast::ColumnOption::Default(e) => plain_default(e),
+                _ => None,
+            });
+            // As the column's type: numbers unquoted ('10' → 10), text quoted; else none.
+            let number = sql.starts_with("BIGINT") || sql.starts_with("DECIMAL") || sql.starts_with("DOUBLE");
+            let default = default.and_then(|d| {
+                let bare = d.trim_matches('\'').to_string();
+                match (number, d.starts_with('\'')) {
+                    (true, true) => bare.parse::<f64>().ok().filter(|f| f.is_finite()).map(|_| bare),
+                    (true, false) => Some(d),
+                    (false, true) => Some(d),
+                    (false, false) => Some(format!("'{d}'")),
+                }
+            });
+            cols.push(NewColumn { name, sql, auto, default });
+        }
+        for k in &ct.constraints {
+            match k {
+                ast::TableConstraint::PrimaryKey(p) => primary = index_names(&p.columns)?,
+                ast::TableConstraint::Unique(u) => indexes.push((true, index_names(&u.columns)?)),
+                ast::TableConstraint::Index(ix) => indexes.push((false, index_names(&ix.columns)?)),
+                _ => {}
+            }
+        }
+        indexes.retain(|(_, on)| !on.is_empty());
+        // The auto-increment column is the key.
+        if let Some(a) = cols.iter().find(|c| c.auto) {
+            primary = vec![a.name.clone()];
+        }
+        Ok((cols, primary, indexes))
+    };
+    Some(build().and_then(|(cols, primary, indexes)| create_adopted(app, slug, logical, &cols, &primary, &indexes, None).unwrap_or_else(|| Err("not named".into()))))
+}
+
+/// A column type as every database can hold it: whole numbers BIGINT, money DECIMAL(p,s) as
+/// declared, text VARCHAR up to 191 characters (indexable in utf8mb4) or TEXT, dates as text
+/// (`2026-01-31 12:00:00`) as RustPress's own tables keep them.
+fn portable_type(d: Dialect, dt: &ast::DataType) -> Option<String> {
+    let s = dt.to_string().to_ascii_lowercase();
+    let base = s.split(['(', ' ']).next().unwrap_or("");
+    let args: Vec<u32> = s.split_once('(').map(|(_, r)| r.trim_end_matches(|c: char| c != ')').trim_end_matches(')').split(',').filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default();
+    let text = if d == Dialect::Mysql { "LONGTEXT" } else { "TEXT" };
+    Some(match map_type(dt)? {
+        "int" | "bool" => "BIGINT".into(),
+        "float" if matches!(base, "decimal" | "numeric") => {
+            let p = args.first().copied().unwrap_or(20).clamp(1, 65);
+            let sc = args.get(1).copied().unwrap_or(if args.is_empty() { 6 } else { 0 }).min(30).min(p);
+            format!("DECIMAL({p},{sc})")
+        }
+        "float" if d == Dialect::Postgres => "DOUBLE PRECISION".into(),
+        "float" => "DOUBLE".into(),
+        // Longer than 191 characters (MySQL's longest indexable in utf8mb4): text, never cut.
+        "string" => match args.first().copied().filter(|_| matches!(base, "char" | "varchar")) {
+            Some(n) if n > 191 => text.into(),
+            n => format!("VARCHAR({})", n.unwrap_or(191).clamp(1, 191)),
+        },
+        "datetime" => "VARCHAR(191)".into(),
+        _ => text.into(),
+    })
+}
+
+/// A DEFAULT that is a plain number or short plain text, written out safely; anything else
+/// (functions, expressions) is left out.
+fn plain_default(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Value(v) => match &v.value {
+            SqlValue::Number(n, _) if n.parse::<f64>().is_ok_and(f64::is_finite) => Some(n.to_string()),
+            SqlValue::SingleQuotedString(t) | SqlValue::DoubleQuotedString(t) if t.len() <= 191 && t.chars().all(|c| c.is_ascii_alphanumeric() || " _-.:".contains(c)) => Some(format!("'{t}'")),
+            _ => None,
+        },
+        Expr::UnaryOp { op: ast::UnaryOperator::Minus, expr } => match expr.as_ref() {
+            Expr::Value(v) if matches!(v.value, SqlValue::Number(..)) => plain_default(expr).map(|n| format!("-{n}")),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The tables a statement names, with their aliases.

@@ -6,6 +6,10 @@
 
 **Ready-made sections from your theme.** A theme can ship designed sections (a hero, a feature grid, pricing) as `patterns/<name>.html`: a short header with a Title, Keywords, Category and Description, then block markup. The block editor's insert menu lists them under Sections, and search finds them by any of those words. Picking one inserts ordinary blocks you edit like any other, saved through the same filtering as anything typed in. A child theme's sections show with its parent's; a file of the same name replaces the parent's. `check_project` reports sections the editor leaves out and template code in them, and AI agents now put a theme's reusable sections there instead of telling you to paste them. Converting a WordPress block theme writes its patterns as sections; patterns hidden from the inserter, meant for templates, or with PHP that couldn't be translated are left out and listed in `CONVERSION.md`.
 
+### Fixes
+
+- Plugins that list a WooCommerce-style table (`wc_orders`) in plugin.json `"tables"` now make that table themselves on a new site, in the format they declare (#49). Before, their dbDelta or `CREATE TABLE` quietly made a private copy instead, and on a moved shop that empty copy hid the real orders from the plugin. An empty copy made by an earlier version is moved to the real name with its rows, unless the site already has the table, which is then used. Running it again only adds new columns, never changes or drops one. Tables a plugin makes this way count toward its 32 and are removed with its data; a table the site already had never is.
+
 ## What's new in 0.1.36
 
 ### New
