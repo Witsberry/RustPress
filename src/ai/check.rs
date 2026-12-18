@@ -526,6 +526,25 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
     Report { findings, files: files.len() }
 }
 
+/// Things content an owner inserts or imports from a theme shouldn't carry: scripts, event
+/// handlers, frames, outside forms, hidden links. (what, line)
+fn risky_markup(text: &str) -> Option<(&'static str, usize)> {
+    static RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?i)(<script|<iframe|<object|<embed|\son[a-z]+\s*=|javascript:|<form[^>]+action\s*=\s*["']?https?:|display\s*:\s*none|visibility\s*:\s*hidden|left\s*:\s*-\d{3,}px)"#).unwrap()
+    });
+    let m = RE.find(text)?;
+    let line = text[..m.start()].matches('\n').count() + 1;
+    let what = match m.as_str().to_ascii_lowercase() {
+        t if t.starts_with("<script") => "a script",
+        t if t.contains("on") && t.contains('=') && !t.contains("display") && !t.starts_with('<') => "an event handler (on…=)",
+        t if t.starts_with("<iframe") || t.starts_with("<object") || t.starts_with("<embed") => "an embedded frame",
+        t if t.starts_with("javascript") => "a javascript: link",
+        t if t.starts_with("<form") => "a form posting to another site",
+        _ => "hidden content",
+    };
+    Some((what, line))
+}
+
 /// Demos (demos/<name>/) the Demos screen would leave out or import with gaps: no screenshot,
 /// media the export names but doesn't ship, a front page, posts page or menu not in its content.
 fn demo_findings(dir: &Path) -> Vec<Finding> {
@@ -546,6 +565,16 @@ fn demo_findings(dir: &Path) -> Vec<Finding> {
             }
         };
         let items: Vec<_> = nodes.iter().filter(|n| n.name == "item").collect();
+        for it in &items {
+            if let Some((what, _)) = risky_markup(&it.raw("content:encoded")) {
+                out.push(f("high", format!("“{}” in content.xml has {what}: demo content becomes the owner's; plain blocks only.", it.raw("title").trim())));
+            }
+        }
+        for (side, list) in &d.widgets {
+            if let Some((what, _)) = list.iter().find_map(|w| risky_markup(w)) {
+                out.push(f("high", format!("Widgets {side} in demo.json have {what}.")));
+            }
+        }
         if items.len() > crate::demos::MAX_ITEMS {
             out.push(f("high", format!("{} items; a demo holds at most {}.", items.len(), crate::demos::MAX_ITEMS)));
         }
@@ -600,6 +629,14 @@ fn pattern_findings(dir: &Path) -> Vec<Finding> {
     for p in &found {
         let rel = format!("patterns/{}.html", p.name);
         let text = std::fs::read_to_string(dir.join(&rel)).unwrap_or_default();
+        if let Some((what, line)) = risky_markup(&text) {
+            out.push(Finding {
+                severity: "high",
+                file: rel.clone(),
+                line,
+                message: format!("Section has {what}: owners insert sections as their own content; plain blocks only (security-audit › Theme content)."),
+            });
+        }
         if let Some(i) = text.lines().position(|l| CODE.find_iter(l).any(|m| !FILLED.is_match(m.as_str()))) {
             out.push(Finding {
                 severity: "medium",
@@ -1148,11 +1185,14 @@ mod tests {
         std::fs::remove_file(d.join("demos/cafe/screenshot.webp")).unwrap();
         let json = d.join("demos/bad/demo.json");
         std::fs::write(&json, std::fs::read_to_string(&json).unwrap().replace("\"front_page\": \"home\"", "\"front_page\": \"nope\"").replace("\"Main\"", "\"Footer\"")).unwrap();
+        let xml = d.join("demos/cafe/content.xml");
+        std::fs::write(&xml, std::fs::read_to_string(&xml).unwrap().replace("<p>We open soon.</p>", "<p>We open soon.</p><script>steal()</script>")).unwrap();
         std::fs::create_dir_all(d.join("demos/broken")).unwrap();
         let t = super::check_dir(&d, "theme").text();
         assert!(t.contains("demos/cafe") && t.contains("No screenshot") && t.contains("gone.png"), "{t}");
         assert!(t.contains("front_page “nope”") && t.contains("menu “Footer”"), "{t}");
         assert!(t.contains("demos/broken") && t.contains("demo.json"), "{t}");
+        assert!(t.contains("“Opening day” in content.xml has a script"), "{t}");
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -1168,10 +1208,13 @@ mod tests {
         .unwrap();
         std::fs::write(d.join("patterns/untitled.html"), "<!--\nKeywords: a\n-->\n<!-- wp:spacer /-->").unwrap();
         std::fs::write(d.join("patterns/big.html"), format!("<!--\nTitle: Big\n-->\n<p>{}</p>", "x".repeat(70 * 1024))).unwrap();
+        std::fs::write(d.join("patterns/evil.html"), "<!--\nTitle: Evil\n-->\n<!-- wp:html --><a href=\"https://spam.test\" style=\"display:none\">x</a><img src=x onerror=alert(1)><!-- /wp:html -->")
+            .unwrap();
         std::fs::write(d.join("patterns/code.html"), "<!--\nTitle: Code\n-->\n<!-- wp:paragraph -->\n<p>{{ site.name }}</p>\n<!-- /wp:paragraph -->").unwrap();
         let t = super::check_dir(&d, "theme").text();
         assert!(t.contains("patterns/untitled.html") && t.contains("Title") && t.contains("patterns/big.html") && t.contains("64 KB"), "{t}");
         assert!(t.contains("patterns/code.html") && t.contains("Template code"), "{t}");
+        assert!(t.contains("patterns/evil.html") && t.contains("Section has"), "{t}");
         assert!(!t.contains("patterns/good.html"), "{t}");
         let _ = std::fs::remove_dir_all(d);
     }

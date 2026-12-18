@@ -161,7 +161,7 @@ pub fn media_key(url: &str) -> String {
 
 /// A relative path that stays inside its folder: plain parts, no `..`, hidden names or controls.
 fn plain_rel(rel: &str) -> bool {
-    !rel.is_empty() && rel.len() <= 300 && rel.split('/').count() <= 4 && rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.') && !p.contains('\\') && !p.chars().any(char::is_control))
+    !rel.is_empty() && rel.len() <= 300 && rel.split('/').count() <= 4 && rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.') && !p.contains(['\\', ':']) && !p.chars().any(char::is_control))
 }
 
 /// A media file in a demo's `dir` (`media_key` path, else the bare name), a regular file
@@ -215,6 +215,40 @@ fn ensure_term(app: &App, terms: &mut HashMap<(String, String), i64>, tax: &str,
     Some(id)
 }
 
+/// A demo's menu: its own (term meta `_rp_demo` = mark), never the owner's or another demo's of
+/// the same name; a clash gets the demo's name added (“Main (cafe)”).
+fn demo_menu(app: &App, terms: &mut HashMap<(String, String), i64>, mark: &str, name: &str, slug: &str, r: &mut Report) -> Option<i64> {
+    let key = ("nav_menu".to_string(), slug.to_string());
+    if let Some(id) = terms.get(&key) {
+        return Some(*id);
+    }
+    // Its own from an earlier import, even renamed since.
+    let mine = app.db.query_i64(
+        "SELECT tm.term_id FROM {termmeta} tm JOIN {term_taxonomy} tt ON tt.term_id=tm.term_id AND tt.taxonomy='nav_menu' WHERE tm.meta_key='_rp_demo' AND tm.meta_value=?1 LIMIT 1",
+        &crate::db::params![format!("{mark}#{slug}")],
+    );
+    let id = if mine > 0 {
+        mine
+    } else {
+        let label = if app.get_term_by("name", name, "nav_menu").is_some() { format!("{name} ({})", mark.rsplit('/').next().unwrap_or(mark)) } else { name.to_string() };
+        match app.insert_term(&label, "nav_menu", "", "", 0) {
+            Ok(t) => {
+                r.terms += 1;
+                app.db.update_meta(crate::db::MetaType::Term, t.term_id, "_rp_demo", &format!("{mark}#{slug}"));
+                r.menus.insert(name.to_string(), t.term_id);
+                t.term_id
+            }
+            Err(e) => {
+                r.note(format!("Menu “{name}” could not be created: {e}"));
+                return None;
+            }
+        }
+    };
+    r.menus.insert(name.to_string(), id);
+    terms.insert(key, id);
+    Some(id)
+}
+
 #[derive(Default)]
 pub struct Report {
     pub authors: usize,
@@ -230,6 +264,8 @@ pub struct Report {
     pub files: HashMap<String, i64>,
     /// The ids this import made (not those found already there).
     pub created: Vec<i64>,
+    /// A demo's menus: name in the file → menu id here.
+    pub menus: HashMap<String, i64>,
 }
 
 impl Report {
@@ -253,8 +289,20 @@ impl Report {
     }
 }
 
-const SKIP_META: &[&str] =
-    &["_edit_lock", "_edit_last", "_wp_old_slug", "_wp_old_date", "_encloseme", "_pingme", "_wp_attachment_metadata", "_wp_attached_file", "_wp_trash_meta_status", "_wp_trash_meta_time"];
+const SKIP_META: &[&str] = &[
+    "_edit_lock",
+    "_edit_last",
+    "_wp_old_slug",
+    "_wp_old_date",
+    "_encloseme",
+    "_pingme",
+    "_wp_attachment_metadata",
+    "_wp_attached_file",
+    "_wp_trash_meta_status",
+    "_wp_trash_meta_time",
+    "_rp_demo",
+    "_rp_demo_modified",
+];
 
 fn download(url: &str, allow_local: bool) -> Result<Vec<u8>, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -393,7 +441,10 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
         // Already imported? A demo's items by their mark (title and slug may have changed since).
         // Menu items have no titles to tell them apart; their slug (the original ID) does.
         let existing = if let Some(m) = &opts.mark {
-            app.db.query_i64("SELECT post_id FROM {postmeta} WHERE meta_key='_rp_demo' AND meta_value=?1 LIMIT 1", &crate::db::params![format!("{m}#{old_id}")])
+            app.db.query_i64(
+                "SELECT pm.post_id FROM {postmeta} pm JOIN {posts} p ON p.ID=pm.post_id WHERE pm.meta_key='_rp_demo' AND pm.meta_value=?1 AND p.post_status<>'trash' LIMIT 1",
+                &crate::db::params![format!("{m}#{old_id}")],
+            )
         } else if ptype == "nav_menu_item" {
             app.db.query_i64("SELECT ID FROM {posts} WHERE post_name=?1 AND post_date=?2 AND post_type=?3 LIMIT 1", &crate::db::params![it.get("wp:post_name"), date, ptype])
         } else {
@@ -476,7 +527,11 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
                 continue;
             }
             let name = c.text.trim().to_string();
-            let id = ensure_term(app, &mut terms, &domain, if name.is_empty() { &slug } else { &name }, &slug, "", 0, &mut r);
+            let id = if domain == "nav_menu" && opts.mark.is_some() {
+                demo_menu(app, &mut terms, opts.mark.as_deref().unwrap_or(""), if name.is_empty() { &slug } else { &name }, &slug, &mut r)
+            } else {
+                ensure_term(app, &mut terms, &domain, if name.is_empty() { &slug } else { &name }, &slug, "", 0, &mut r)
+            };
             if let Some(id) = id {
                 by_tax.entry(domain).or_default().push(id);
             }
@@ -634,16 +689,22 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
             app.set_post_meta(*id, k, &v);
         }
     }
-    // Image classes carry attachment IDs (wp-image-123): point them at the new IDs.
+    // Image classes (wp-image-123) and media blocks' own data (`<!-- wp:image {"id":123} -->`)
+    // carry attachment IDs: point them at the new IDs.
     if !posts.is_empty() {
         let re = regex::Regex::new(r"wp-image-(\d+)").unwrap();
+        let block = regex::Regex::new(r#"(<!-- wp:(?:image|cover|media-text|file|video|audio)\s+\{[^>]*?"(?:id|mediaId)":)(\d+)"#).unwrap();
         for id in &touched {
             let Some(p) = app.get_post(*id) else { continue };
-            if !p.content.contains("wp-image-") {
+            if !p.content.contains("wp-image-") && !p.content.contains("<!-- wp:") {
                 continue;
             }
             let content = re.replace_all(&p.content, |c: &regex::Captures| match c[1].parse::<i64>().ok().and_then(|o| posts.get(&o)) {
                 Some(n) => format!("wp-image-{n}"),
+                None => c[0].to_string(),
+            });
+            let content = block.replace_all(&content, |c: &regex::Captures| match c[2].parse::<i64>().ok().and_then(|o| posts.get(&o)) {
+                Some(n) => format!("{}{n}", &c[1]),
                 None => c[0].to_string(),
             });
             if content != p.content {

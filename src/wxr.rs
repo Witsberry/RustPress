@@ -142,8 +142,8 @@ fn item(app: &App, p: &crate::posts::Post, sticky: &[i64], all_tax: &[String], d
 }
 
 /// Custom fields a demo carries: the content's own, by name. Underscore (private) fields only
-/// from a known list (images, page template, menu items, a shop's prices); never anything that
-/// looks like a secret, an address or an order's (a form's recipients, paid download links).
+/// from a known list (images, page template, menu items, a shop's prices); never one whose name
+/// looks private (demos::private_name: keys, addresses, people, orders, downloads).
 fn demo_meta(k: &str) -> bool {
     const KNOWN: &[&str] = &[
         "_thumbnail_id",
@@ -163,7 +163,7 @@ fn demo_meta(k: &str) -> bool {
     ];
     let l = k.to_ascii_lowercase();
     let allowed = if l.starts_with('_') { KNOWN.contains(&l.as_str()) || l.starts_with("_menu_item_") } else { !l.starts_with("rp_") };
-    allowed && !["pass", "secret", "token", "api_key", "apikey", "private", "email", "mail", "phone", "_ip", "license", "download", "order", "customer", "user"].iter().any(|w| l.contains(w))
+    allowed && (l.starts_with("_menu_item_") || !crate::demos::private_name(&l))
 }
 
 /// A theme demo's content.xml: these items only (published content, their media, menu items),

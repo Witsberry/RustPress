@@ -76,7 +76,7 @@ pub fn screen(s: &Screen) -> Resp {
         } else {
             match demos.iter().find(|d| d.slug == s.req.post.str("demo")) {
                 None => msg = notice("error", "That demo isn't in the active theme."),
-                Some(d) => match crate::demos::import(app, d, s.req.post.has("replace"), s.req.post.has("remove_previous")) {
+                Some(d) => match crate::demos::import(app, d, s.req.post.has("replace") && s.can("manage_options"), s.req.post.has("remove_previous")) {
                     Ok(done) => {
                         let notes = if done.notes.is_empty() {
                             String::new()
@@ -141,6 +141,12 @@ pub fn screen(s: &Screen) -> Resp {
                     format!("<h2>Settings</h2><table class=\"widefat striped\"><thead><tr><th>Setting</th><th>Now</th><th>In the demo</th><th>On import</th></tr></thead><tbody>{rows}</tbody></table>")
                 };
                 let ready = p.missing_plugins.is_empty();
+                // Replacing the owner's own settings (site title, front page) takes their rights.
+                let replace = if s.can("manage_options") {
+                    "<p><label><input type=\"checkbox\" name=\"replace\" value=\"1\"> Also replace the front page, menus, theme options, widgets and site title I chose myself</label></p>"
+                } else {
+                    ""
+                };
                 let previous = if p.previous.is_empty() {
                     String::new()
                 } else {
@@ -151,7 +157,7 @@ pub fn screen(s: &Screen) -> Resp {
                 };
                 format!(
                     "<div style=\"display:grid;grid-template-columns:minmax(0,360px) 1fr;gap:24px;align-items:start\" class=\"rp-demo\"><div class=\"theme\">{}</div><div><p>{}</p><h2>Adds</h2><p>{}.{already}</p>{missing}{table}{}\
-                     <form method=\"post\" action=\"{}\" style=\"margin-top:16px\">{}<input type=\"hidden\" name=\"demo\" value=\"{}\">{previous}<p><label><input type=\"checkbox\" name=\"replace\" value=\"1\"> Also replace the front page, menus, theme options, widgets and site title I chose myself</label></p>\
+                     <form method=\"post\" action=\"{}\" style=\"margin-top:16px\">{}<input type=\"hidden\" name=\"demo\" value=\"{}\">{previous}{replace}\
                      <p><button class=\"button button-primary\"{}>Import demo</button> <a class=\"button\" href=\"{}\">Back</a></p><p class=\"description\">Your own content stays. Running it again adds nothing twice; what you changed stays yours.</p></form></div></div>",
                     shot(d),
                     esc_html(&d.description),
@@ -194,10 +200,26 @@ pub fn screen(s: &Screen) -> Resp {
             )
         })
         .collect();
+    // Demos imported while another theme was active: removable here too.
+    let others: String = imported
+        .iter()
+        .filter(|(m, _, n)| *n > 0 && !m.starts_with(&format!("{theme_slug}/")))
+        .map(|(m, title, n)| {
+            format!(
+                "<li><form method=\"post\" action=\"{}\">{}<input type=\"hidden\" name=\"remove\" value=\"{}\"><b>{}</b> ({}, {n} items) <button class=\"button-link-delete\" onclick=\"return confirm('Remove this demo’s content you haven’t changed?')\">Remove its content</button></form></li>",
+                esc_attr(&s.url("theme-demos.php")),
+                s.nonce_field(NONCE),
+                esc_attr(m),
+                esc_html(title),
+                esc_html(m.split('/').next().unwrap_or(""))
+            )
+        })
+        .collect();
+    let others = if others.is_empty() { String::new() } else { format!("<h2>Imported with other themes</h2><ul>{others}</ul>") };
     let body = if demos.is_empty() {
         format!("<p>The active theme, <b>{}</b>, ships no demos. Themes add sample sites in <code>demos/</code>; agents make them with save_demo.</p>", esc_html(&theme))
     } else {
         format!("<p>Sample sites from <b>{}</b>: pages, posts, menus, media and settings that make your site look like the theme's pictures. Preview one to see what it adds and changes before anything is written.</p><div class=\"theme-browser\">{cards}</div>", esc_html(&theme))
     };
-    page(s, "Demos", "theme-demos.php", &format!("<div class=\"wrap\"><h1>Demos</h1>{msg}{body}</div>"))
+    page(s, "Demos", "theme-demos.php", &format!("<div class=\"wrap\"><h1>Demos</h1>{msg}{body}{others}</div>"))
 }

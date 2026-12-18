@@ -8,7 +8,7 @@ Goal: real weaknesses an attacker can use, proven. Ten confirmed beat a hundred 
 
 ## Method
 Builders on their own project: steps 1 to 3, then fix each finding before proposing (no report or verdict).
-1. Map the attack surface from list_files and AGENTS.md: every input (routes, forms, admin-ajax, shortcodes, blocks, hooks other plugins fire, uploads, webhooks, imports, realtime, AI tools) and every sink (database, files, outside requests, HTML, emails, processes). Who reaches each: visitor, signed-in role, admin, another plugin, an agent.
+1. Map the attack surface from list_files and AGENTS.md: every input (routes, forms, admin-ajax, shortcodes, blocks, hooks other plugins fire, uploads, webhooks, imports, a theme's sections and demos, realtime, AI tools) and every sink (database, files, outside requests, HTML, emails, processes). Who reaches each: visitor, signed-in role, admin, another plugin, an agent.
 2. Pick the classes below whose trigger matches. Load only those files (load_skill name security-audit, file …), one at a time.
 3. For each candidate: trace input to sink in the code; check what already stops it (core defences listed in each file); prove it (call_route as visitor / role / admin, browse, check_project, read_logs). Unproven: label it.
 4. Chains: two medium issues that combine into a high one (a leak that feeds a takeover) are reported as the chain.
@@ -34,6 +34,7 @@ Builders on their own project: steps 1 to 3, then fix each finding before propos
 | realtime channels, live updates | attacks/realtime.md |
 | dependencies, downloads, build steps, updates | attacks/supply-chain.md |
 | code you didn't write (third-party, uploaded, nulled), obfuscated code | attacks/malware-backdoors.md |
+| content a theme puts on the site (see Theme content): sections (`patterns/`), demos (`demos/`: content.xml, demo.json widgets, options and settings, media) | attacks/malware-backdoors.md |
 
 ## Report (one block per finding, most severe first)
 `ID · title · severity (critical/high/medium/low) · confidence (confirmed/likely/possible) · CWE`

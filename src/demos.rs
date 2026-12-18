@@ -243,6 +243,68 @@ pub fn mark(theme: &str, slug: &str) -> String {
     format!("{theme}/{slug}")
 }
 
+/// A name that looks like it holds something private (a key, an address, a person): never in a
+/// demo that ships with a theme. By whole words (`ip_address`, `stripe_sk`, `notify_to`).
+pub fn private_name(k: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "key",
+        "keys",
+        "sk",
+        "pk",
+        "secret",
+        "token",
+        "pass",
+        "password",
+        "pwd",
+        "auth",
+        "oauth",
+        "webhook",
+        "callback",
+        "recipient",
+        "recipients",
+        "to",
+        "cc",
+        "bcc",
+        "from",
+        "email",
+        "mail",
+        "phone",
+        "tel",
+        "mobile",
+        "address",
+        "ip",
+        "user",
+        "users",
+        "author",
+        "customer",
+        "order",
+        "orders",
+        "download",
+        "downloads",
+        "license",
+        "licence",
+        "api",
+        "private",
+        "session",
+        "nonce",
+        "hash",
+        "salt",
+        "account",
+        "billing",
+        "shipping",
+        "card",
+        "iban",
+        "tax",
+        "vat",
+        "ssn",
+        "dob",
+        "credentials",
+        "login",
+    ];
+    let l = k.to_ascii_lowercase();
+    l.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| WORDS.contains(&w)) || ["apikey", "secret", "token", "password", "webhook", "@"].iter().any(|w| l.contains(w))
+}
+
 /// `current` is what some demo import set `key` to: not the owner's choice.
 fn demo_set(st: &Map<String, Value>, key: &str, current: &str) -> bool {
     st.values().any(|e| e["set"][key].as_str() == Some(current))
@@ -254,7 +316,14 @@ fn like_mark(m: &str) -> String {
 
 /// Items of a demo import still here.
 fn marked(app: &App, mark: &str) -> Vec<i64> {
-    app.db.rows("SELECT post_id FROM {postmeta} WHERE meta_key='_rp_demo' AND meta_value LIKE ?1 ESCAPE '!'", &crate::db::params![like_mark(mark)]).iter().map(|r| r.i64(0)).collect()
+    app.db
+        .rows(
+            "SELECT pm.post_id FROM {postmeta} pm JOIN {posts} p ON p.ID=pm.post_id WHERE pm.meta_key='_rp_demo' AND pm.meta_value LIKE ?1 ESCAPE '!' AND p.post_status<>'trash'",
+            &crate::db::params![like_mark(mark)],
+        )
+        .iter()
+        .map(|r| r.i64(0))
+        .collect()
 }
 
 /// Demos imported on this site: (mark, title, items still here).
@@ -462,7 +531,8 @@ pub fn import(app: &App, d: &Demo, replace: bool, remove_previous: bool) -> Resu
     // As imported: a later change (title, text) is the owner's, and removal keeps it.
     for id in &r.created {
         if let Some(p) = app.get_post(*id) {
-            app.set_post_meta(*id, "_rp_demo_modified", &fingerprint(&p));
+            let f = fingerprint(app, &p);
+            app.set_post_meta(*id, "_rp_demo_modified", &f);
         }
     }
     notes.extend(r.notes.clone());
@@ -497,17 +567,17 @@ pub fn import(app: &App, d: &Demo, replace: bool, remove_previous: bool) -> Resu
     }
     if !d.menus.is_empty() {
         let mut assigned = crate::menus::assigned(app);
-        let all = crate::menus::menus(app);
         for (loc, name) in &d.menus {
-            let Some(m) = all.iter().find(|m| &m.name == name) else {
+            // The demo's own menu of that name (never the owner's).
+            let Some(menu) = r.menus.get(name).copied() else {
                 notes.push(format!("The menu “{name}” isn't in the demo's content."));
                 continue;
             };
             let now = assigned.iter().find(|(l, id)| l == loc && *id > 0).map(|(_, id)| *id);
             if replace || now.is_none_or(|id| demo_set(&st, &format!("menu:{loc}"), &id.to_string())) {
                 assigned.retain(|(l, _)| l != loc);
-                assigned.push((loc.clone(), m.term_id));
-                set.insert(format!("menu:{loc}"), Value::from(m.term_id.to_string()));
+                assigned.push((loc.clone(), menu));
+                set.insert(format!("menu:{loc}"), Value::from(menu.to_string()));
                 changed.push(format!("menu location {loc}"));
             }
         }
@@ -571,60 +641,110 @@ pub fn import(app: &App, d: &Demo, replace: bool, remove_previous: bool) -> Resu
     Ok(Done { summary, notes, changed })
 }
 
-/// What the owner would change in an item (a time stamp could miss an edit in the same second).
-fn fingerprint(p: &crate::posts::Post) -> String {
-    crate::util::sha256_hex(format!("{}\0{}\0{}\0{}\0{}\0{}", p.title, p.content, p.excerpt, p.status, p.name, p.parent).as_bytes())[..24].to_string()
+/// What the owner would change in an item: its text, place, date, terms, custom fields (alt
+/// text, featured image, template…) and whether anyone commented. A time stamp could miss an
+/// edit in the same second.
+fn fingerprint(app: &App, p: &crate::posts::Post) -> String {
+    let mut meta: Vec<(String, String)> =
+        app.db.get_all_meta(crate::db::MetaType::Post, p.id).into_iter().filter(|(k, _)| !k.starts_with("_rp_demo") && !k.starts_with("_edit_") && k != "_wp_old_slug").collect();
+    meta.sort();
+    let mut terms: Vec<i64> = app.db.rows("SELECT term_taxonomy_id FROM {term_relationships} WHERE object_id=?1", &crate::db::params![p.id]).iter().map(|r| r.i64(0)).collect();
+    terms.sort();
+    let comments = app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_post_ID=?1", &crate::db::params![p.id]);
+    crate::util::sha256_hex(format!("{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{:?}\0{:?}\0{comments}", p.title, p.content, p.excerpt, p.status, p.name, p.parent, p.date, p.menu_order, terms, meta).as_bytes())
+        [..24]
+        .to_string()
 }
 
-/// Remove what a demo import added and the owner hasn't changed since; settings pointing at what
-/// went are cleared. (removed, titles kept because they were changed or are still used)
+/// Whether something still uses this attachment: a featured image, an image or block in content
+/// (by id, class or file, its sizes too), the site icon or logo, any theme's option values,
+/// widgets.
+fn media_used(app: &App, p: &crate::posts::Post) -> bool {
+    let id = p.id.to_string();
+    let url = crate::media::attachment_url(app, p);
+    let file = url.split_once("/uploads/").map(|(_, r)| r.to_string()).unwrap_or_else(|| url.rsplit('/').next().unwrap_or("").to_string());
+    let (stem, ext) = file.rsplit_once('.').unwrap_or((&file, ""));
+    let like = |s: &str| s.replace('!', "!!").replace('%', "!%").replace('_', "!_");
+    let in_content = app.db.query_i64(
+        "SELECT COUNT(*) FROM {posts} WHERE post_type NOT IN ('revision','attachment') AND post_status<>'trash' AND (post_content LIKE ?1 ESCAPE '!' OR post_content LIKE ?2 ESCAPE '!' OR post_content LIKE ?3 ESCAPE '!' OR post_content LIKE ?4 ESCAPE '!' OR post_content LIKE ?5 ESCAPE '!')",
+        &crate::db::params![format!("%wp-image-{id}\"%"), format!("%\"id\":{id},%"), format!("%\"id\":{id}}}%"), format!("%{}%", like(&file)), format!("%{}-%x%.{}%", like(stem), like(ext))],
+    ) > 0;
+    // An option value naming it: the number itself, anywhere in a theme's values (repeaters too).
+    fn names(v: &Value, id: &str) -> bool {
+        match v {
+            Value::Number(n) => n.to_string() == id,
+            Value::String(s) => s == id,
+            Value::Array(a) => a.iter().any(|x| names(x, id)),
+            Value::Object(o) => o.iter().any(|(k, x)| !RESERVED_MODS.contains(&k.as_str()) && names(x, id)),
+            _ => false,
+        }
+    }
+    let in_options = app.db.rows("SELECT option_value FROM {options} WHERE option_name LIKE 'theme!_mods!_%' ESCAPE '!'", &[]).iter().any(|r| names(&crate::util::maybe_unserialize(&r.str(0)), &id));
+    let widgets = app.opt("widget_block");
+    app.db.query_i64(
+        "SELECT COUNT(*) FROM {postmeta} pm JOIN {posts} p ON p.ID=pm.post_id WHERE pm.meta_key='_thumbnail_id' AND pm.meta_value=?1 AND p.post_status<>'trash'",
+        &crate::db::params![id.clone()],
+    ) > 0
+        || in_content
+        || ["site_icon", "custom_logo"].iter().any(|o| app.opt(o) == id)
+        || in_options
+        || widgets.contains(&file)
+        || widgets.contains(&format!("wp-image-{id}\\\""))
+        || widgets.contains(&format!("\\\"id\\\":{id}"))
+}
+
+/// Remove what a demo import added and the owner hasn't changed since (to the trash, as far as the
+/// current user may delete each), with the theme options it set and its empty menus; settings
+/// pointing at what went are cleared. (removed, titles kept because they were changed or are used)
 pub fn remove(app: &App, mark: &str) -> (usize, Vec<String>) {
     let ids = marked(app, mark);
-    let untouched = |p: &crate::posts::Post| app.post_meta(p.id, "_rp_demo_modified") == fingerprint(p);
+    let untouched = |p: &crate::posts::Post| app.post_meta(p.id, "_rp_demo_modified") == fingerprint(app, p);
+    let may = |id: i64| app.current_user_can_for("delete_post", id);
     let (mut gone, mut kept) = (0, Vec::new());
     let mut media = Vec::new();
     for id in ids {
         let Some(p) = app.get_post(id) else { continue };
         if p.post_type == "attachment" {
             media.push(p);
-        } else if untouched(&p) {
-            if app.delete_post(id, true) {
+        } else if untouched(&p) && may(id) {
+            // Menu items have no trash.
+            if app.delete_post(id, p.post_type == "nav_menu_item") {
                 gone += 1;
             }
         } else if p.post_type != "nav_menu_item" {
             kept.push(p.title.clone());
         }
     }
-    // Theme options this demo set and the owner left as they were go with it.
+    // The theme options this demo set and the owner left as they were: in the theme it was
+    // imported for, which may no longer be the active one.
     let st = state(app);
-    let theme = crate::themes::active(app).map(|t| t.slug).unwrap_or_default();
+    let theme = mark.split('/').next().unwrap_or("").to_string();
     let mut options = crate::theme_options::stored(app, &theme);
     let set_here = |k: &str, v: &Value| st.get(mark).and_then(|e| e["set"][format!("option:{k}")].as_str()) == Some(v.to_string().as_str());
     let before = options.len();
     options.retain(|k, v| !set_here(k, v));
     if options.len() != before && !theme.is_empty() {
-        crate::theme_options::replace(app, &theme, options.clone());
+        crate::theme_options::replace(app, &theme, options);
     }
-    // Media still used by what stays (featured image, image in content, a theme option) stays.
+    // Media: unchanged and used by nothing that stays.
     for p in media {
-        let used = app.db.query_i64("SELECT COUNT(*) FROM {postmeta} WHERE meta_key='_thumbnail_id' AND meta_value=?1", &crate::db::params![p.id.to_string()]) > 0
-            || app.db.query_i64("SELECT COUNT(*) FROM {posts} WHERE post_type NOT IN ('revision','attachment') AND post_content LIKE ?1", &crate::db::params![format!("%wp-image-{}%", p.id)]) > 0
-            || options.values().any(|v| v.to_string().split(|c: char| !c.is_ascii_digit()).any(|n| n == p.id.to_string()));
-        if used {
-            kept.push(p.title.clone());
-        } else if app.delete_post(p.id, true) {
-            gone += 1;
-        }
-    }
-    // Its menus, once empty; settings pointing at what went.
-    for name in st.get(mark).and_then(|e| e["menus"].as_array()).into_iter().flatten().filter_map(|v| v.as_str()) {
-        if let Some(m) = crate::menus::menus(app).into_iter().find(|m| m.name == name) {
-            if crate::menus::items(app, m.term_id).is_empty() {
-                let _ = crate::menus::remove(app, m.term_id);
+        if untouched(&p) && may(p.id) && !media_used(app, &p) {
+            if app.delete_post(p.id, true) {
+                gone += 1;
             }
+        } else {
+            kept.push(p.title.clone());
         }
     }
-    let exists = |opt: &str| app.opt(opt).parse::<i64>().ok().filter(|id| *id > 0).is_some_and(|id| app.get_post(id).is_some());
+    // Its menus, once empty.
+    let menus: Vec<i64> =
+        app.db.rows("SELECT term_id FROM {termmeta} WHERE meta_key='_rp_demo' AND meta_value LIKE ?1 ESCAPE '!'", &crate::db::params![like_mark(mark)]).iter().map(|r| r.i64(0)).collect();
+    for m in menus {
+        if crate::menus::items(app, m).is_empty() {
+            let _ = crate::menus::remove(app, m);
+        }
+    }
+    let exists = |opt: &str| app.opt(opt).parse::<i64>().ok().filter(|id| *id > 0).and_then(|id| app.get_post(id)).is_some_and(|p| p.status != "trash");
     if app.opt("show_on_front") == "page" && !exists("page_on_front") {
         app.update_option("show_on_front", "posts");
         app.update_option("page_on_front", "0");
@@ -692,8 +812,14 @@ pub fn save(app: &App, theme_dir: &Path, theme: &str, slug: &str, title: &str, d
     if title.trim().is_empty() {
         return Err("Give the demo a title.".into());
     }
-    let types: Vec<String> =
-        if types.is_empty() { vec!["page".into(), "post".into()] } else { types.iter().filter(|t| *t != "attachment" && *t != "nav_menu_item" && app.post_type(t).is_some()).cloned().collect() };
+    let types: Vec<String> = if types.is_empty() {
+        vec!["page".into(), "post".into()]
+    } else {
+        types.iter().filter(|t| *t != "attachment" && *t != "nav_menu_item" && app.post_type(t).is_some_and(|pt| pt.public)).cloned().collect()
+    };
+    if types.is_empty() {
+        return Err("None of those is a public content type.".into());
+    }
     let (mut posts, _) = app.query_posts(&crate::posts::PostQuery {
         post_type: types.clone(),
         status: vec!["publish".into()],
@@ -741,8 +867,7 @@ pub fn save(app: &App, theme_dir: &Path, theme: &str, slug: &str, title: &str, d
     let field =
         |id: &str| -> Value { schema["sections"].as_array().into_iter().flatten().flat_map(|s| s["fields"].as_array().into_iter().flatten()).find(|f| f["id"] == id).cloned().unwrap_or(Value::Null) };
     // Never a value that looks private (an API key or an address in a text option).
-    let private = |k: &str| ["key", "token", "secret", "pass", "email", "phone", "api", "license", "client_id"].iter().any(|w| k.to_ascii_lowercase().contains(w));
-    let stored: Map<String, Value> = crate::theme_options::stored(app, theme).into_iter().filter(|(k, _)| !RESERVED_MODS.contains(&k.as_str()) && !private(k)).collect();
+    let stored: Map<String, Value> = crate::theme_options::stored(app, theme).into_iter().filter(|(k, _)| !RESERVED_MODS.contains(&k.as_str()) && !private_name(k)).collect();
     let mut media: Vec<i64> = Vec::new();
     let re = regex::Regex::new(r"wp-image-(\d+)").unwrap();
     for p in &posts {
@@ -914,7 +1039,7 @@ pub(crate) mod tests {
         assert_eq!((app.opt("show_on_front").as_str(), home.title.as_str()), ("page", "Home"));
         assert_eq!(app.post_meta(front, "_rp_demo"), format!("{}/cafe#20", theme.slug), "marked with its demo and its number in the export");
         let hero = app.post_meta(front, "_thumbnail_id").parse::<i64>().unwrap();
-        assert!(home.content.contains(&format!("wp-image-{hero}")) && !home.content.contains("demo.example"), "{}", home.content);
+        assert!(home.content.contains(&format!("wp-image-{hero}")) && home.content.contains(&format!("{{\"id\":{hero}}}")) && !home.content.contains("demo.example"), "{}", home.content);
         let stored = crate::theme_options::stored(&app, &theme.slug);
         assert_eq!((stored["tagline"].clone(), stored["hero"].clone(), stored["about"].clone()), (Value::from("Mine"), Value::from(hero), Value::from(front)));
         let menu = crate::menus::assigned(&app).into_iter().find(|(l, _)| l == "primary").map(|(_, id)| id).unwrap();
@@ -964,6 +1089,8 @@ pub(crate) mod tests {
         a.set_post_meta(home, "_thumbnail_id", &pic.to_string());
         a.set_post_meta(home, "price", "4.50");
         a.set_post_meta(home, "stripe_secret", "sk_live_x");
+        a.set_post_meta(home, "webhook_url", "https://hooks.example/x");
+        a.set_post_meta(home, "ip_address", "203.0.113.9");
         page("Draft plans", "", "draft", "");
         page("Members", "", "publish", "hunter2");
         a.update_option("show_on_front", "page");
@@ -981,7 +1108,17 @@ pub(crate) mod tests {
         let said = save(&a, &dir, &theme.slug, "cafe", "Café", "A café.", &[], &[]).unwrap();
         assert!(said.contains("1 page") && said.contains("1 media"), "{said}");
         let xml = std::fs::read_to_string(dir.join("demos/cafe/content.xml")).unwrap();
-        assert!(!xml.contains("Draft plans") && !xml.contains("Members") && !xml.contains("hunter2") && !xml.contains("sk_live_x") && !xml.contains("admin@") && !xml.contains("<wp:author>"), "{xml}");
+        assert!(
+            !xml.contains("Draft plans")
+                && !xml.contains("Members")
+                && !xml.contains("hunter2")
+                && !xml.contains("sk_live_x")
+                && !xml.contains("hooks.example")
+                && !xml.contains("203.0.113.9")
+                && !xml.contains("admin@")
+                && !xml.contains("<wp:author>"),
+            "{xml}"
+        );
         let rel = a.post_meta(pic, "_wp_attached_file");
         assert!(xml.contains("4.50") && rel.ends_with("beans.png") && dir.join("demos/cafe/media").join(&rel).is_file(), "{rel}");
         let (demos, bad) = list(&dir, "https://b.test/t");
@@ -1060,6 +1197,56 @@ pub(crate) mod tests {
         assert!(gone >= 4 && kept.is_empty(), "{gone} {kept:?}");
         assert_eq!(app.opt("show_on_front"), "posts");
         crate::app::set_current_user(0);
+    }
+
+    /// Removal keeps what the owner touched or still uses, works for another theme's import, and a
+    /// re-import never reuses a trashed item; a demo's menu never takes the owner's menu's place.
+    #[test]
+    fn removal_keeps_what_is_used() {
+        let app = crate::testsite::site("theme-demos-remove");
+        crate::app::set_current_user(1);
+        let theme = crate::themes::active(&app).unwrap();
+        // The owner's own menu called "Main".
+        let owners = crate::menus::create(&app, "Main").unwrap();
+        write_demo(&theme.dir, "cafe");
+        let d = find(&app, "cafe").unwrap();
+        import(&app, &d, false, false).unwrap();
+        let m = mark(&theme.slug, "cafe");
+        let demo_menu = crate::menus::assigned(&app).into_iter().find(|(l, _)| l == "primary").map(|(_, id)| id).unwrap();
+        assert!(demo_menu != owners && app.get_term(demo_menu).unwrap().name == "Main (cafe)" && crate::menus::items(&app, owners).is_empty(), "the demo's own menu");
+        let front: i64 = app.opt("page_on_front").parse().unwrap();
+        let hero = app.post_meta(front, "_thumbnail_id").parse::<i64>().unwrap();
+        // A visitor comments on the demo post; the owner makes the demo image the site icon.
+        let post = app.db.query_i64("SELECT ID FROM {posts} WHERE post_title='Opening day'", &[]);
+        app.db.execute("INSERT INTO {comments} (comment_post_ID, comment_author, comment_content, comment_approved, comment_date, comment_date_gmt) VALUES (?1, 'Ann', 'Nice', '1', '2026-01-03 10:00:00', '2026-01-03 10:00:00')", &crate::db::params![post]).unwrap();
+        app.update_option("site_icon", &hero.to_string());
+        // The theme changes before the demo is removed.
+        app.update_option("stylesheet", "twentyrust-dark");
+        app.update_option("template", "twentyrust-dark");
+        let (_, kept) = remove(&app, &m);
+        assert!(app.get_post(post).is_some_and(|p| p.status != "trash") && kept.contains(&"Opening day".to_string()), "commented: kept {kept:?}");
+        assert!(app.get_post(hero).is_some(), "the site icon stays");
+        assert!(app.get_post(front).is_some_and(|p| p.status == "trash"), "untouched: to the trash");
+        let stored = crate::theme_options::stored(&app, &theme.slug);
+        assert!(!stored.contains_key("tagline") && !stored.contains_key("about"), "the demo's options in its own theme go: {stored:?}");
+        assert!(app.get_term(owners).is_some(), "the owner's menu stays");
+        // Back to the theme; again: the trashed front page isn't reused.
+        app.update_option("stylesheet", &theme.slug);
+        app.update_option("template", &theme.slug);
+        import(&app, &d, false, false).unwrap();
+        let again: i64 = app.opt("page_on_front").parse().unwrap();
+        assert!(again != front && app.get_post(again).is_some_and(|p| p.status == "publish"), "{again} {front}");
+        crate::app::set_current_user(0);
+    }
+
+    #[test]
+    fn private_names() {
+        for k in ["webhook_url", "ip_address", "author_id", "stripe_sk", "notify_to", "form_recipients", "zapier_key", "home_address", "Billing Phone", "api"] {
+            assert!(private_name(k), "{k}");
+        }
+        for k in ["price", "photo", "subtitle", "hero_title", "tagline", "color", "location_label", "button_text"] {
+            assert!(!private_name(k), "{k}");
+        }
     }
 
     #[test]
