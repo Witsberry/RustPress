@@ -81,9 +81,71 @@ pub struct Package {
     /// All its screenshots in order (`screenshot` is the first): the Details page's gallery and the
     /// pictures its README may show.
     pub gallery: Vec<GalleryShot>,
+    /// Downloads of `<slug>.zip` over all its releases, as GitHub counts them (installs and
+    /// updates); read once a day by the build.
+    pub downloads: u64,
+    /// That total at the end of each day, oldest first, the last for `downloads_day` (at most
+    /// `HISTORY_DAYS`): the trend.
+    pub downloads_history: Vec<u64>,
+    /// The UTC day (YYYY-MM-DD) of the last history entry.
+    pub downloads_day: String,
     /// Files the build took from the package, to be written beside the list (not listed).
     #[serde(skip)]
     pub extracted: Vec<(String, Vec<u8>)>,
+}
+
+/// Days of download history a listing keeps.
+pub const HISTORY_DAYS: usize = 31;
+
+impl Package {
+    /// Downloads in the last `days` days, when the history goes back that far.
+    pub fn downloads_in(&self, days: usize) -> Option<u64> {
+        let h = &self.downloads_history;
+        (h.len() > days).then(|| h[h.len() - 1].saturating_sub(h[h.len() - 1 - days]))
+    }
+
+    /// Downloads on each of the last `days` days, oldest first (as far as the history goes).
+    pub fn daily_downloads(&self, days: usize) -> Vec<u64> {
+        let h = &self.downloads_history;
+        let from = h.len().saturating_sub(days + 1);
+        h[from..].windows(2).map(|w| w[1].saturating_sub(w[0])).collect()
+    }
+}
+
+/// Add today's total to a history ending on `last_day`: a missed day repeats the last total (no
+/// downloads counted for it), the same day is replaced, and only `HISTORY_DAYS` are kept.
+pub fn record_downloads(history: &mut Vec<u64>, last_day: &str, today: chrono::NaiveDate, total: u64) {
+    let last = chrono::NaiveDate::parse_from_str(last_day, "%Y-%m-%d").ok();
+    match last.map(|d| (today - d).num_days()) {
+        Some(0) if !history.is_empty() => {
+            *history.last_mut().unwrap() = total;
+        }
+        Some(gap) if gap > 0 && !history.is_empty() => {
+            let before = *history.last().unwrap();
+            for _ in 1..gap.min(HISTORY_DAYS as i64) {
+                history.push(before);
+            }
+            history.push(total);
+        }
+        // No history, an unreadable day or a clock gone back: start again.
+        _ => *history = vec![total],
+    }
+    let extra = history.len().saturating_sub(HISTORY_DAYS);
+    history.drain(..extra);
+}
+
+/// All downloads of `<slug>.zip` in a repository's releases (newest 100).
+fn total_downloads(api: &str, repo: &str, slug: &str) -> Result<u64, String> {
+    let rels = github_json(&format!("{}/repos/{repo}/releases?per_page=100", api.trim_end_matches('/')))?;
+    let zip = format!("{slug}.zip");
+    Ok(rels
+        .as_array()
+        .ok_or("no release list")?
+        .iter()
+        .flat_map(|r| r["assets"].as_array().into_iter().flatten())
+        .filter(|a| a["name"].as_str() == Some(zip.as_str()))
+        .filter_map(|a| a["download_count"].as_u64())
+        .sum())
 }
 
 /// One screenshot in a listing: the package file it came from (README images name it) and the
@@ -815,7 +877,19 @@ fn github_json(url: &str) -> Result<Value, String> {
 }
 
 /// Read one entry's newest release into a list package, checking everything a site will.
-pub fn package_from_release(e: &Entry) -> Result<Package, String> {
+/// The release file is the one already listed: same version, address and SHA-256 (GitHub's
+/// `digest`). Sites check the checksum and signature on install either way.
+fn same_file(o: &Package, tag: &str, download: &str, digest: Option<&str>) -> bool {
+    !o.sha256.is_empty()
+        && o.download == download
+        && digest.is_some_and(|d| d.eq_ignore_ascii_case(&format!("sha256:{}", o.sha256)))
+        && tag.trim_start_matches('v').eq_ignore_ascii_case(o.version.trim_start_matches('v'))
+}
+
+/// `prev`: the package as last listed. When GitHub says the release file is the same one (same
+/// address and SHA-256), it isn't downloaded again: every download counts on GitHub as one, and
+/// the build runs every two hours.
+pub fn package_from_release(e: &Entry, prev: Option<&Package>) -> Result<Package, String> {
     if !matches!(e.kind.as_str(), "plugin" | "theme") || !safe_slug(&e.slug) {
         return Err("type must be plugin or theme, and slug lowercase letters, digits, - and _".into());
     }
@@ -831,6 +905,15 @@ pub fn package_from_release(e: &Entry) -> Result<Package, String> {
     let tag = rel["tag_name"].as_str().ok_or("the latest release has no tag")?;
     let asset = rel["assets"].as_array().into_iter().flatten().find(|a| a["name"].as_str() == Some(&format!("{}.zip", e.slug))).ok_or(format!("release {tag} has no {}.zip", e.slug))?;
     let download = asset["browser_download_url"].as_str().ok_or("the asset has no download address")?.to_string();
+    if let Some(o) = prev.filter(|o| same_file(o, tag, &download, asset["digest"].as_str())) {
+        // The entry's own fields may have changed since (reviewed, tags, homepage).
+        let mut p = o.clone();
+        p.trust = if matches!(e.trust.as_str(), "official" | "reviewed") { e.trust.clone() } else { "community".into() };
+        p.tags = e.tags.iter().take(10).map(|t| t.chars().take(30).collect()).collect();
+        p.homepage = if e.homepage.starts_with("https://") { e.homepage.clone() } else { format!("https://github.com/{}", e.repo) };
+        p.license = e.license.clone();
+        return Ok(p);
+    }
     let mut data = Vec::new();
     crate::util::public_http(300).get(&download).call().map_err(|e| e.to_string())?.into_body().into_reader().take(MAX_PACKAGE).read_to_end(&mut data).map_err(|e| e.to_string())?;
     let mut p = Package {
@@ -958,7 +1041,7 @@ pub fn build_with_assets(entries_dir: &Path, previous: Option<&[u8]>, assets: Op
                 }
             };
         let prev = old.iter().find(|p| p.kind == e.kind && p.slug == e.slug && p.key == e.key).cloned();
-        match package_from_release(&e) {
+        match package_from_release(&e, prev.as_ref()) {
             Ok(mut p) => match &prev {
                 Some(o) if crate::update::is_newer(&o.version, &p.version) => {
                     problems.push(format!("{name}: release {} is older than the listed {}; kept {}", p.version, o.version, o.version));
@@ -986,6 +1069,24 @@ pub fn build_with_assets(entries_dir: &Path, previous: Option<&[u8]>, assets: Op
                     out.push(o);
                 }
             }
+        }
+    }
+    // Download totals, read once a day (one request per package); a failed read keeps the last.
+    let today = chrono::Utc::now().date_naive();
+    let day = today.format("%Y-%m-%d").to_string();
+    let api = std::env::var("RP_GITHUB_API").unwrap_or_else(|_| "https://api.github.com".into());
+    for p in out.iter_mut() {
+        let prev = old.iter().find(|o| o.kind == p.kind && o.slug == p.slug && o.key == p.key);
+        (p.downloads, p.downloads_history, p.downloads_day) = prev.map(|o| (o.downloads, o.downloads_history.clone(), o.downloads_day.clone())).unwrap_or_default();
+        if p.downloads_day == day {
+            continue;
+        }
+        match total_downloads(&api, &p.repo, &p.slug) {
+            Ok(total) => {
+                record_downloads(&mut p.downloads_history, &p.downloads_day, today, total);
+                (p.downloads, p.downloads_day) = (total, day.clone());
+            }
+            Err(err) => problems.push(format!("{}s/{}.json: download count: {err}", p.kind, p.slug)),
         }
     }
     if let Some(dir) = assets {
@@ -1343,5 +1444,45 @@ pub(crate) mod tests {
         std::fs::write(&index, "{}").unwrap();
         assert!(sign_index(&key_file, &index).is_err(), "only a list is signed");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The history keeps one total per day: a missed day counts nothing, the same day is
+    /// replaced, a month is kept; trends read from it.
+    #[test]
+    fn download_history() {
+        let day = |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap();
+        let mut h = Vec::new();
+        record_downloads(&mut h, "", day("2026-12-01"), 100);
+        assert_eq!(h, vec![100]);
+        record_downloads(&mut h, "2026-12-01", day("2026-12-01"), 104);
+        assert_eq!(h, vec![104], "same day: replaced");
+        record_downloads(&mut h, "2026-12-01", day("2026-12-04"), 130);
+        assert_eq!(h, vec![104, 104, 104, 130], "two missed days");
+        record_downloads(&mut h, "2026-12-04", day("2026-12-03"), 140);
+        assert_eq!(h, vec![140], "a clock gone back starts again");
+        for i in 1..=40 {
+            record_downloads(&mut h, &(day("2026-12-01") + chrono::Days::new(i - 1)).format("%Y-%m-%d").to_string(), day("2026-12-01") + chrono::Days::new(i), 140 + i * 10);
+        }
+        assert_eq!(h.len(), HISTORY_DAYS);
+        let p = Package { downloads_history: h, ..Default::default() };
+        assert_eq!(p.downloads_in(7), Some(70));
+        assert_eq!(p.downloads_in(30), Some(300));
+        assert_eq!(p.downloads_in(31), None, "not that far back");
+        assert_eq!(p.daily_downloads(7), vec![10; 7]);
+        assert!(Package::default().daily_downloads(7).is_empty() && Package::default().downloads_in(7).is_none());
+    }
+
+    /// An unchanged release isn't downloaded again (each download counts on GitHub).
+    #[test]
+    fn unchanged_release_is_not_downloaded() {
+        let sha = "ab".repeat(32);
+        let o = Package { version: "1.2.0".into(), download: "https://github.com/a/s/releases/download/v1.2.0/s.zip".into(), sha256: sha.clone(), ..Default::default() };
+        let digest = format!("sha256:{sha}");
+        assert!(same_file(&o, "v1.2.0", &o.download, Some(&digest)));
+        assert!(!same_file(&o, "v1.2.0", &o.download, None), "no digest: download");
+        assert!(!same_file(&o, "v1.2.0", &o.download, Some(&format!("sha256:{}", "cd".repeat(32)))), "re-uploaded");
+        assert!(!same_file(&o, "v1.3.0", &o.download, Some(&digest)), "new version");
+        assert!(!same_file(&o, "v1.2.0", "https://github.com/a/s/releases/download/v1.2.0/other.zip", Some(&digest)));
+        assert!(!same_file(&Package::default(), "", "", Some("sha256:")), "nothing listed yet");
     }
 }

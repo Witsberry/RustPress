@@ -270,7 +270,7 @@ pub fn details(s: &Screen) -> crate::http::Resp {
     let body = format!(
         "<div class=\"wrap\"><h1>{name} <span class=\"description\">{version}</span></h1><p><a href=\"{back}\">← Back to the directory</a></p>\
          <div class=\"rp-dir-details\"><div>{shot}<div class=\"rp-dir-readme\">{readme}</div></div>\
-         <aside class=\"rp-dir-facts\">{card}<dl><dt>Access</dt><dd>{access}</dd><dt>Permissions</dt><dd>{perms}</dd><dt>Needs</dt><dd>{needs}</dd><dt>Licence</dt><dd>{license}</dd><dt>Released</dt><dd>{released}</dd><dt>Publisher key</dt><dd><code>{fp}</code></dd></dl>\
+         <aside class=\"rp-dir-facts\">{card}<dl><dt>Access</dt><dd>{access}</dd><dt>Permissions</dt><dd>{perms}</dd><dt>Needs</dt><dd>{needs}</dd><dt>Licence</dt><dd>{license}</dd><dt>Released</dt><dd>{released}</dd>{downloads}<dt>Publisher key</dt><dd><code>{fp}</code></dd></dl>\
          <p><a href=\"{home}\" target=\"_blank\" rel=\"noopener noreferrer\">Homepage</a> · <a href=\"https://github.com/{repo}\" target=\"_blank\" rel=\"noopener noreferrer\">Source</a> · <a href=\"https://github.com/{repo}/issues\" target=\"_blank\" rel=\"noopener noreferrer\">Issues</a></p></aside></div></div>",
         name = esc_html(&p.name),
         version = esc_html(&p.version),
@@ -281,11 +281,54 @@ pub fn details(s: &Screen) -> crate::http::Resp {
         needs = esc_html(&if p.requires.is_empty() { "nothing else".to_string() } else { p.requires.join(", ") }),
         license = esc_html(if p.license.is_empty() { "not stated" } else { &p.license }),
         released = esc_html(p.released.get(..10).unwrap_or(&p.released)),
+        downloads = downloads(&p),
         fp = esc_html(&p.fingerprint()),
         home = esc_attr(&crate::util::esc_url(&p.homepage)),
         repo = esc_attr(&p.repo),
     );
     super::page(s, &p.name, page, &body)
+}
+
+/// "1,234": a count with thousands separated.
+fn count(n: u64) -> String {
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The Downloads fact: total, the last 7 days, and a bar per day for the last 30 (when the
+/// directory has counted that long). Nothing before the first count.
+fn downloads(p: &Package) -> String {
+    if p.downloads_day.is_empty() {
+        return String::new();
+    }
+    let week = p.downloads_in(7).map(|n| format!(" · {} in the last 7 days", count(n))).unwrap_or_default();
+    let days = p.daily_downloads(30);
+    let chart = if days.len() >= 2 {
+        let top = days.iter().copied().max().unwrap_or(0).max(1);
+        let bars: String = days
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let h = if *n == 0 { 1 } else { (*n * 22 / top).max(2) };
+                format!("<rect x=\"{}\" y=\"{}\" width=\"3\" height=\"{h}\"><title>{}</title></rect>", i * 4, 24 - h, count(*n))
+            })
+            .collect();
+        format!(
+            "<br><svg class=\"rp-dir-trend\" width=\"{w}\" height=\"24\" viewBox=\"0 0 {w} 24\" fill=\"currentColor\" role=\"img\" aria-label=\"Downloads per day, last {n} days\">{bars}</svg>",
+            w = days.len() * 4,
+            n = days.len()
+        )
+    } else {
+        String::new()
+    };
+    format!("<dt>Downloads</dt><dd>{}{week}{chart}</dd>", count(p.downloads))
 }
 
 fn asset_url(s: &Screen, p: &Package, what: &str) -> String {
@@ -456,6 +499,21 @@ pub fn markdown_with(text: &str, pictures: &dyn Fn(&str) -> Option<String>) -> S
 
 #[cfg(test)]
 mod markdown_tests {
+    /// Downloads show once counted: total, the week, and a bar per day.
+    #[test]
+    fn downloads_fact() {
+        assert_eq!(super::count(0), "0");
+        assert_eq!(super::count(1234567), "1,234,567");
+        assert_eq!(super::count(999), "999");
+        let mut p = crate::directory::Package::default();
+        assert_eq!(super::downloads(&p), "", "not counted yet");
+        p.downloads_day = "2026-12-18".into();
+        p.downloads = 1500;
+        p.downloads_history = (0..=10).map(|i| 1000 + i * 50).collect();
+        let h = super::downloads(&p);
+        assert!(h.contains("1,500 · 350 in the last 7 days") && h.matches("<rect").count() == 10, "{h}");
+    }
+
     /// GitHub badges are left out of the Details page, with their links.
     #[test]
     fn readme_badges_are_left_out() {
