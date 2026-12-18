@@ -1,3 +1,15 @@
+## What's new in 0.1.36
+
+### New
+
+**Published plugins and themes are easier to find and credit.**
+- Commits pushed when you publish carry your GitHub account's address (`<id>+<login>@users.noreply.github.com`), so GitHub shows you as the author and counts them as your contributions. The address is saved when you connect GitHub; accounts connected before get it on the next publish.
+- Each publish's commit message and GitHub release notes come from that version's section of `CHANGELOG.md` (`## 1.2.0` and the changes) instead of only the name and version.
+- A new repository gets a description that says "RustPress plugin" or "RustPress theme", the topics `rustpress` and `rustpress-plugin` (or `rustpress-theme`), and the package's own page as its website.
+- The directory listing's learn-more link is the package's `Plugin URI` / `Theme URI`, else its `Author URI`, else the GitHub repository. The approval screen shows which one is used.
+- AI agents write READMEs that say "RustPress plugin" or "RustPress theme" in the title or first sentence, link RustPress to rustpress.witsberry.com for readers who don't know it, and keep a `CHANGELOG.md`. Before the first publish they ask for your author name and homepage, and show the defaults. `check_project` points out a README that doesn't say what it is near the top.
+- READMEs written by agents carry download-count and latest-release badges for GitHub. Plugins › Add New › Details leaves badges out (the dashboard shows no outside images).
+
 ## What's new in 0.1.35
 
 ### Fixes

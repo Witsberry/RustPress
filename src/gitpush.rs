@@ -335,9 +335,13 @@ fn write_pack(path: &Path, ids: &[String], objs: &BTreeMap<String, Obj>, commit:
     Ok(w.n + 20)
 }
 
+/// The address commits carry when the publisher's own isn't known.
+pub const NO_EMAIL: &str = "publish@rustpress.invalid";
+
 /// Push `dir` as the whole content of the branch. `state_dir` keeps what was pushed last (and
-/// the pack while it is sent); it must be private to the site.
-pub fn push_dir(agent: &ureq::Agent, r: &Remote, dir: &Path, state_dir: &Path, message: &str, author: &str) -> Result<Outcome, String> {
+/// the pack while it is sent); it must be private to the site. `email` is the author's: a host
+/// links the commit to the account that has it (GitHub: `<id>+<login>@users.noreply.github.com`).
+pub fn push_dir(agent: &ureq::Agent, r: &Remote, dir: &Path, state_dir: &Path, message: &str, author: &str, email: &str) -> Result<Outcome, String> {
     if !(r.url.starts_with("https://") || cfg!(test) && r.url.starts_with("http://127.0.0.1:")) {
         return Err("Only https:// repository addresses.".into());
     }
@@ -356,12 +360,13 @@ pub fn push_dir(agent: &ureq::Agent, r: &Remote, dir: &Path, state_dir: &Path, m
     let send: Vec<String> = objs.keys().filter(|id| !have.contains(*id)).cloned().collect();
     let now = chrono::Utc::now().timestamp();
     let author = author.replace(['<', '>', '\n', '\r'], "");
+    let email = Some(email.trim()).filter(|e| e.contains('@') && !e.chars().any(|c| matches!(c, '<' | '>') || c.is_whitespace() || c.is_control())).unwrap_or(NO_EMAIL);
     let mut commit = format!("tree {tree}\n");
     if let Some(p) = &head {
         commit.push_str(&format!("parent {p}\n"));
     }
     let message: String = message.chars().filter(|c| !c.is_control() || *c == '\n').collect();
-    commit.push_str(&format!("author {author} <publish@rustpress.invalid> {now} +0000\ncommitter {author} <publish@rustpress.invalid> {now} +0000\n\n{}\n", message.trim()));
+    commit.push_str(&format!("author {author} <{email}> {now} +0000\ncommitter {author} <{email}> {now} +0000\n\n{}\n", message.trim()));
     let commit_id = object_id("commit", commit.as_bytes());
     let pack_path = state_dir.join("push.pack");
     let pack_size = write_pack(&pack_path, &send, &objs, commit.as_bytes());
@@ -571,17 +576,20 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink("/etc/passwd", site.join("leak.txt")).unwrap();
         let remote = Remote { url: url.clone(), user: "x-access-token".into(), token: TOKEN.into(), branch: "gh-pages".into() };
-        let first = push_dir(&agent, &remote, &site, &state, "Publish", "My Site").unwrap();
+        let first = push_dir(&agent, &remote, &site, &state, "Publish", "My Site", "42+ana@users.noreply.github.com").unwrap();
         let c1 = first.commit.clone().unwrap();
         assert_eq!(git(&repo, &["rev-parse", "refs/heads/gh-pages"]).trim(), c1);
+        // The commit carries the publisher's address (the host links it to their account).
+        assert_eq!(git(&repo, &["log", "-1", "--format=%an <%ae> / %cn <%ce>", "gh-pages"]).trim(), "My Site <42+ana@users.noreply.github.com> / My Site <42+ana@users.noreply.github.com>");
         git(&repo, &["fsck", "--strict", "--no-dangling"]);
         let files = git(&repo, &["ls-tree", "-r", "--name-only", "gh-pages"]);
         assert_eq!(files.lines().collect::<Vec<_>>(), vec![".nojekyll", "a-file.txt", "a/b/page.html", "index.html"], "links are never published");
         // Unchanged: no commit.
-        assert!(push_dir(&agent, &remote, &site, &state, "Publish", "My Site").unwrap().commit.is_none());
+        assert!(push_dir(&agent, &remote, &site, &state, "Publish", "My Site", NO_EMAIL).unwrap().commit.is_none());
         // One file changed: the blob, its trees and the commit.
         std::fs::write(site.join("a/b/page.html"), "deeper").unwrap();
-        let third = push_dir(&agent, &remote, &site, &state, "Publish", "My Site").unwrap();
+        let third = push_dir(&agent, &remote, &site, &state, "Publish", "My Site", "a <evil>\nb@c").unwrap();
+        assert_eq!(git(&repo, &["log", "-1", "--format=%ae", "gh-pages"]).trim(), NO_EMAIL, "an unusable address falls back");
         assert_eq!(third.objects_sent, 5, "blob + 3 trees + commit");
         assert_eq!(git(&repo, &["show", "gh-pages:a/b/page.html"]), "deeper");
         assert_eq!(git(&repo, &["rev-parse", "gh-pages^"]).trim(), c1);
@@ -589,13 +597,13 @@ mod tests {
         let other = git(&repo, &["commit-tree", "-m", "theirs", &git(&repo, &["rev-parse", "gh-pages^{tree}"]).trim().to_string(), "-p", "gh-pages"]);
         git(&repo, &["update-ref", "refs/heads/gh-pages", other.trim()]);
         std::fs::write(site.join("index.html"), "<h1>home 2</h1>").unwrap();
-        let fourth = push_dir(&agent, &remote, &site, &state, "Publish", "My Site").unwrap();
+        let fourth = push_dir(&agent, &remote, &site, &state, "Publish", "My Site", NO_EMAIL).unwrap();
         assert_eq!(fourth.objects_sent, 8, "every object of the tree + commit");
         assert_eq!(git(&repo, &["rev-parse", "gh-pages^"]).trim(), other.trim());
         git(&repo, &["fsck", "--strict", "--no-dangling"]);
         // A wrong token: a clear error without the token.
         let bad = Remote { token: "wrong_TOKEN_999".into(), ..remote };
-        let e = push_dir(&agent, &bad, &site, &state, "Publish", "x").unwrap_err();
+        let e = push_dir(&agent, &bad, &site, &state, "Publish", "x", NO_EMAIL).unwrap_err();
         assert!(e.contains("refused the token") && !e.contains("wrong_TOKEN_999"), "{e}");
         // The token is in no file we keep.
         for e in walk(&state) {

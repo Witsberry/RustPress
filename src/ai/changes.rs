@@ -193,8 +193,9 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
             let (files, left) = crate::directory_publish::files_to_publish(&it.dir)?;
             c["args"]["digest"] = json!(crate::directory_publish::digest(&it.dir, &files)?);
             let who = crate::directory_publish::user(app).unwrap_or_else(|| "<your GitHub account>".into());
+            let homepage = if it.homepage.is_empty() { format!("https://github.com/{who}/{} (the default: no Plugin URI, Theme URI or Author URI is set)", it.slug) } else { it.homepage.clone() };
             c["diff"] = json!(format!(
-                "Publish {} {} {} publicly to github.com/{who}/{} (release v{}, signed with this site's publisher key){}.\nThis can't be undone from here: a published release stays public.\n\nFiles that go public:\n{}\n\nStay private (not published):\n{}",
+                "Publish {} {} {} publicly to github.com/{who}/{} (release v{}, signed with this site's publisher key){}.\nThis can't be undone from here: a published release stays public.\nLearn-more link on the listing: {homepage}\n\nFiles that go public:\n{}\n\nStay private (not published):\n{}",
                 it.kind, it.name, it.version, it.slug, it.version.trim_start_matches('v'),
                 if crate::directory_publish::record(app, &it.kind, &it.slug).is_object() { "" } else { ", and ask the directory to list it (pull request)" },
                 files.join("\n"),

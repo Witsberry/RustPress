@@ -5,6 +5,7 @@
 <p align="center">
 <a href="https://github.com/Witsberry/RustPress/actions/workflows/ci.yml"><img src="https://github.com/Witsberry/RustPress/actions/workflows/ci.yml/badge.svg" alt="CI: tests and dependency audit"></a>
 <a href="https://github.com/Witsberry/RustPress/releases/latest"><img src="https://img.shields.io/github/v/release/Witsberry/RustPress?label=release" alt="Latest release"></a>
+<a href="https://github.com/Witsberry/RustPress/releases"><img src="https://img.shields.io/github/downloads/Witsberry/RustPress/total?label=downloads" alt="Downloads"></a>
 <a href="SECURITY.md"><img src="https://img.shields.io/badge/security-model%20%26%20reporting-informational" alt="Security model"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-blue" alt="License: AGPL-3.0-only with a plugin and theme exception"></a>
 </p>

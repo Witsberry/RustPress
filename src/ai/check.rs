@@ -344,6 +344,7 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
             message: "Missing. Document the project for future agents and developers (see rustpress_docs topic “docs”).".into(),
         });
     }
+    findings.extend(readme_findings(dir, kind));
     if kind == "theme" && crate::tailwind::input(dir).is_some() {
         if let Some(app) = crate::ai::app_ref() {
             if let Err(e) = crate::tailwind::build(&app, dir) {
@@ -813,6 +814,54 @@ fn ai_tools_missing(text: &str) -> Option<Finding> {
     })
 }
 
+/// A published README is the package's page on GitHub and in search engines: people look for
+/// "RustPress plugin …" or "RustPress theme …", so the title or first paragraph has to say it.
+fn readme_findings(dir: &Path, kind: &str) -> Vec<Finding> {
+    if kind != "plugin" && kind != "theme" {
+        return Vec::new();
+    }
+    let Some((file, text)) = ["README.md", "readme.md", "Readme.md"].iter().find_map(|f| std::fs::read_to_string(dir.join(f)).ok().map(|t| (f.to_string(), t))) else {
+        return Vec::new();
+    };
+    // The title and the first paragraph after it.
+    let mut top = String::new();
+    let mut seen_text = false;
+    for l in text.lines() {
+        let t = l.trim();
+        if t.is_empty() || t.starts_with('#') {
+            if seen_text {
+                break;
+            }
+            if t.is_empty() {
+                continue;
+            }
+        }
+        seen_text |= !t.starts_with(['#', '!', '[', '<']);
+        top.push_str(t);
+        top.push('\n');
+    }
+    // Link text only: `a [RustPress](https://…) plugin` reads "a RustPress plugin".
+    let mut plain = String::new();
+    let mut rest = top.as_str();
+    while let Some(i) = rest.find("](") {
+        plain.push_str(&rest[..i]);
+        rest = rest[i + 2..].find(')').map_or("", |j| &rest[i + 2 + j + 1..]);
+    }
+    plain.push_str(rest);
+    let plain = plain.replace(['[', '*', '_'], "").to_ascii_lowercase();
+    if plain.split_whitespace().collect::<Vec<_>>().join(" ").contains(&format!("rustpress {kind}")) {
+        return Vec::new();
+    }
+    vec![Finding {
+        severity: "low",
+        file,
+        line: 1,
+        message: format!(
+            "The title or first paragraph doesn't say “RustPress {kind}”: on GitHub and in search engines that's what people type. Say it plainly once, with what it does, e.g. “# Name: a RustPress {kind} for …” and a first sentence a searcher would use, linking [RustPress](https://rustpress.witsberry.com) for readers new to it; no keyword lists."
+        ),
+    }]
+}
+
 pub fn check_project(app: &App, project: &str) -> Result<Report, String> {
     let dir = workspace::project_dir(app, project)?;
     if !dir.is_dir() {
@@ -978,5 +1027,23 @@ mod tests {
         let t = super::check_dir(&d, "theme").text();
         assert!(t.contains("templates/index.html") && t.contains("XSS"), "{t}");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn readme_names_rustpress_near_the_top() {
+        let d = std::env::temp_dir().join(format!("rp-readme-seo-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = |t: &str| {
+            std::fs::write(d.join("README.md"), t).unwrap();
+            super::readme_findings(&d, "plugin").len()
+        };
+        assert_eq!(f("# Bookings\n\nTake table bookings.\n\n## Setup\nInstall this RustPress plugin."), 1, "only further down");
+        assert_eq!(f("# Bookings: a RustPress plugin for restaurants\n\nTake table bookings."), 0);
+        assert_eq!(f("# Bookings\n\n![shot](screenshot.webp)\n\nA RustPress plugin that takes table bookings."), 0);
+        assert_eq!(f("# Bookings\n\nA [RustPress](https://rustpress.witsberry.com) **plugin** for restaurants."), 0, "linked");
+        assert_eq!(super::readme_findings(&d, "theme").len(), 1, "a theme says theme");
+        std::fs::remove_file(d.join("README.md")).unwrap();
+        assert_eq!(super::readme_findings(&d, "plugin").len(), 0, "no README: nothing to check here");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

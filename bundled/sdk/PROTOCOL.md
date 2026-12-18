@@ -163,6 +163,12 @@ every picture WebP (icon cropped square, 256x256; screenshots at most 1200x900),
 an SVG is drawn, never served. `README.md` (64 KB at most) is the Details page: write it for site
 owners (what it does, setup, usage, settings, FAQ). Its images that name one of those screenshots
 (`![Settings](screenshots/2.webp)`) are shown; other images stay links.
+It is also the repository's page on GitHub: say "RustPress plugin" (or theme) in the title or
+first sentence so people searching find it, and link the first mention to
+https://rustpress.witsberry.com for readers new to RustPress. `CHANGELOG.md` (`## 1.2.0` then the changes) gives
+each published version's commit message and release notes. The listing's
+learn-more link is `Plugin URI` / `Theme URI` (plugin.json `plugin_uri`), else `Author URI`
+(`author_uri`), else the GitHub repository.
 
 **From GitHub Actions** (the directory README): `rp plugin keygen rp-signing-key.pk8`, the key as
 a repository secret, the directory's `templates/release.yml` in `.github/workflows/` (a release

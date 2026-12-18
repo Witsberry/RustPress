@@ -76,10 +76,13 @@ Small plugins that compose (APIs: cheat sheet "Building on other plugins").
 
 ## Deliver
 - `README.md` for site owners: what it does, setup, usage, settings, FAQ. Directory cards and Details show it. Show the screenshots in it where they explain a step: `![Settings](screenshots/2.webp)`.
+- README is public (GitHub, search engines): title or first sentence says "RustPress plugin" with the job in a searcher's words (`# Table Bookings: a RustPress plugin for restaurant reservations`); Installation names RustPress (Plugins › Add New); Requirements: `RustPress <version> or later`. First mention links `[RustPress](https://rustpress.witsberry.com)` for readers new to it. Under the title, badges for GitHub: `[![Downloads](https://img.shields.io/github/downloads/<GitHub account>/<slug>/total)](https://github.com/<GitHub account>/<slug>/releases)` and `[![Release](https://img.shields.io/github/v/release/<GitHub account>/<slug>)](https://github.com/<GitHub account>/<slug>/releases/latest)` (the dashboard hides them). Once, plainly; no keyword lists; plugin.json `description` the same way (it becomes the GitHub description).
+- `CHANGELOG.md`: `## <version>` then what changed for site owners, newest first; each publish's commit message and release notes come from it.
 - After install: take_listing_screenshot (project, path of a page showing it working); look at it, retake if empty. Its settings screen or other views: `n` 2–8 (the directory shows a gallery). propose_install again so they ship.
 - Icon: the owner's attached logo → use_attachment with `project` and `as: icon`; otherwise write `icon.svg` (square viewBox, bold simple mark, no text; find_icons/get_icon for a base). Plugins of one family get distinct icons. The directory build makes it 256x256.
 
 ## Publishing (owner wants it in the directory)
 - Published: everything except hidden files and folders, `node_modules/`, `target/`, secrets and keys, databases, dumps, logs, `wp-config*`. Never need a left-out file at run time.
 - Each update: raise the version first (same version, other files: refused).
+- First publish: one ask_owner for the public links, defaults shown and recommended: author name (default: the project's `Author`); a homepage people learn more on (their site, docs, product page or a profile elsewhere; default: `https://github.com/<GitHub account>/<slug>`, the code and releases). Write the answers before proposing: plugin.json `author`, `plugin_uri`, `author_uri` (PHP headers `Author`, `Plugin URI`, `Author URI`); https only. The approval shows the link used.
 - From the site: propose_directory_publish. From GitHub Actions (owner's choice): rustpress_docs protocol › The directory; the signing key never goes in the repo or chat (owner adds it as a secret).

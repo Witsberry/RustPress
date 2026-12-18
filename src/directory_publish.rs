@@ -6,7 +6,7 @@
 //! first time, an entry pull request is opened on the directory repository. Later versions are
 //! a new release only; the directory picks them up within two hours.
 //!
-//! `rp_directory_publisher` (secret: plugins can't read it): `{"user", "token": "<encrypted>",
+//! `rp_directory_publisher` (secret: plugins can't read it): `{"user", "email", "token": "<encrypted>",
 //! "key": "<encrypted PEM>", "packages": {"plugin:slug": {"repo", "version", "pr", "at"}}}`.
 //! The token and key travel only to GitHub's API and the Git push, never into logs or errors.
 
@@ -14,6 +14,7 @@ use crate::app::App;
 use base64::Engine;
 use ring::signature::KeyPair;
 use serde_json::{json, Value};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 const OPTION: &str = "rp_directory_publisher";
@@ -227,6 +228,7 @@ pub fn connect(app: &App, token: &str) -> Result<String, String> {
     ensure_key(app)?;
     let mut st = state(app);
     st["user"] = json!(login);
+    st["email"] = json!(noreply(&v, &login));
     st["token"] = json!(crate::ai::encrypt(app, token));
     save(app, &st);
     Ok(login)
@@ -241,6 +243,65 @@ pub fn disconnect(app: &App) {
     save(app, &st);
 }
 
+/// The address GitHub links commits to the account by: `<id>+<login>@users.noreply.github.com`
+/// (works whatever the account's email privacy settings).
+fn noreply(v: &Value, login: &str) -> Option<String> {
+    v["id"].as_u64().filter(|id| *id > 0).map(|id| format!("{id}+{login}@users.noreply.github.com"))
+}
+
+/// The connected account's commit address; asked of GitHub once for accounts connected before
+/// it was kept.
+fn commit_email(app: &App, gh: &Gh, login: &str) -> String {
+    let st = state(app);
+    if let Some(e) = st["email"].as_str().filter(|e| e.ends_with(&format!("+{login}@users.noreply.github.com"))) {
+        return e.to_string();
+    }
+    let found = gh.call("GET", &format!("{}/user", api()), None).ok().filter(|(s, v)| *s == 200 && v["login"].as_str() == Some(login)).and_then(|(_, v)| noreply(&v, login));
+    match found {
+        Some(e) => {
+            let mut st = state(app);
+            st["email"] = json!(e);
+            save(app, &st);
+            e
+        }
+        None => crate::gitpush::NO_EMAIL.into(),
+    }
+}
+
+/// What changed in `version`: its section of CHANGELOG.md (or of a "Changelog" section in
+/// README.md), a heading naming the version (`## 1.2.0`, `## v1.2.0 (2026-12-01)`) up to the next
+/// heading of the same level or higher.
+pub fn version_notes(dir: &Path, version: &str) -> Option<String> {
+    let want = version.trim().trim_start_matches('v');
+    if want.is_empty() {
+        return None;
+    }
+    let names = ["CHANGELOG.md", "changelog.md", "Changelog.md", "README.md", "readme.md"];
+    names.iter().filter_map(|f| std::fs::read_to_string(dir.join(f)).ok()).find_map(|text| {
+        let lines: Vec<&str> = text.lines().collect();
+        let level = |l: &str| l.trim_start().starts_with('#').then(|| l.trim_start().chars().take_while(|c| *c == '#').count());
+        let names_version = |l: &str| l.trim_start_matches('#').split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '(' | ')' | ':' | ',')).any(|w| w.trim_start_matches(['v', 'V']) == want);
+        let start = lines.iter().position(|l| level(l).is_some() && names_version(l))?;
+        let lv = level(lines[start]).unwrap_or(1);
+        let body: Vec<&str> = lines[start + 1..].iter().take_while(|l| level(l).is_none_or(|n| n > lv)).copied().collect();
+        let notes = body.join("\n").trim().to_string();
+        (!notes.is_empty()).then(|| notes.chars().take(4000).collect())
+    })
+}
+
+/// A repository description people searching for RustPress plugins and themes find.
+fn repo_description(it: &Item) -> String {
+    let desc = it.description.trim();
+    let desc = if desc.to_ascii_lowercase().contains("rustpress") {
+        desc.to_string()
+    } else if desc.is_empty() {
+        format!("{}: a RustPress {}.", it.name, it.kind)
+    } else {
+        format!("RustPress {}: {desc}", it.kind)
+    };
+    desc.chars().take(300).collect()
+}
+
 // ------------------------------------------------------------------ packages
 
 /// What can be published: an installed folder plugin or theme, and its details.
@@ -251,6 +312,38 @@ pub struct Item {
     pub version: String,
     pub description: String,
     pub dir: PathBuf,
+    /// Where people learn more (`Plugin URI` / `Theme URI`, else `Author URI`); empty: the
+    /// GitHub repository.
+    pub homepage: String,
+}
+
+/// A package's own page: `Plugin URI` / `Theme URI` (headers, or `plugin_uri` / `homepage` in
+/// plugin.json), else `Author URI` (`author_uri`); https only.
+pub fn homepage_of(dir: &Path) -> String {
+    let json: Value = std::fs::read(dir.join("plugin.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let heads: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        // Real files only (a link could point anywhere), and only their header.
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n == "style.css") || p.extension().is_some_and(|x| x == "php"))
+        .filter_map(|p| {
+            let mut head = Vec::new();
+            std::fs::File::open(p).ok()?.take(8192).read_to_end(&mut head).ok()?;
+            Some(String::from_utf8_lossy(&head).to_string())
+        })
+        .collect();
+    let header = |name: &str| heads.iter().find_map(|h| crate::util::header_field(h, name)).map(|v| v.trim_end_matches("*/").trim().to_string());
+    let page = [json["plugin_uri"].as_str().map(String::from), json["homepage"].as_str().map(String::from), header("Plugin URI"), header("Theme URI")];
+    let author = [json["author_uri"].as_str().map(String::from), header("Author URI")];
+    page.into_iter()
+        .chain(author)
+        .flatten()
+        .map(|u| u.trim().to_string())
+        .find(|u| u.len() <= 500 && u.starts_with("https://") && url::Url::parse(u).is_ok_and(|p| p.host_str().is_some_and(|h| h.contains('.'))) && !u.chars().any(char::is_whitespace))
+        .unwrap_or_default()
 }
 
 pub fn item(app: &App, kind: &str, slug: &str) -> Result<Item, String> {
@@ -259,13 +352,13 @@ pub fn item(app: &App, kind: &str, slug: &str) -> Result<Item, String> {
     }
     if kind == "theme" {
         let t = crate::themes::list(app).into_iter().find(|t| t.slug == slug).ok_or_else(|| format!("No theme “{slug}” is installed."))?;
-        Ok(Item { kind: "theme".into(), slug: t.slug, name: t.name, version: t.version, description: t.description, dir: t.dir })
+        Ok(Item { kind: "theme".into(), slug: t.slug, name: t.name, version: t.version, description: t.description, homepage: homepage_of(&t.dir), dir: t.dir })
     } else {
         let p = app.plugins.discover(app).into_iter().find(|p| p.slug == slug).ok_or_else(|| format!("No plugin “{slug}” is installed."))?;
         if p.dir == app.cfg.plugins_dir() {
             return Err(format!("“{slug}” is a single PHP file; put it in a folder named {slug} to publish it."));
         }
-        Ok(Item { kind: "plugin".into(), slug: p.slug, name: p.manifest.name, version: p.manifest.version, description: p.manifest.description, dir: p.dir })
+        Ok(Item { kind: "plugin".into(), slug: p.slug, name: p.manifest.name, version: p.manifest.version, description: p.manifest.description, homepage: homepage_of(&p.dir), dir: p.dir })
     }
 }
 
@@ -474,7 +567,15 @@ pub(crate) fn publish_with(app: &App, kind: &str, slug: &str, push_source: bool,
 #[allow(clippy::too_many_arguments)]
 fn publish_copy(app: &App, it: &Item, files: &[String], src: &Path, push_source: bool, login: &str, token: &str, key: &str) -> Result<Outcome, String> {
     let (kind, slug) = (it.kind.as_str(), it.slug.as_str());
-    let frozen = Item { kind: it.kind.clone(), slug: it.slug.clone(), name: it.name.clone(), version: it.version.clone(), description: it.description.clone(), dir: src.to_path_buf() };
+    let frozen = Item {
+        kind: it.kind.clone(),
+        slug: it.slug.clone(),
+        name: it.name.clone(),
+        version: it.version.clone(),
+        description: it.description.clone(),
+        dir: src.to_path_buf(),
+        homepage: it.homepage.clone(),
+    };
     let zip = build_zip(app, &frozen, files)?;
     let gh = Gh::new(token.to_string());
     let api = api();
@@ -494,21 +595,32 @@ fn publish_copy(app: &App, it: &Item, files: &[String], src: &Path, push_source:
             v["default_branch"].as_str().unwrap_or("main").to_string()
         }
         404 => {
-            let desc: String = it.description.chars().take(300).collect();
-            let (s, v) = gh.call("POST", &format!("{api}/user/repos"), Some(&json!({"name": it.slug, "description": desc, "auto_init": true, "has_wiki": false})))?;
+            let (s, v) = gh.call("POST", &format!("{api}/user/repos"), Some(&json!({"name": it.slug, "description": repo_description(it), "auto_init": true, "has_wiki": false})))?;
             if s != 201 {
                 return Err(gh_error(&format!("Creating {repo}"), s, &v));
+            }
+            // Topics make it show up on GitHub's rustpress pages and searches; nice to have.
+            let _ = gh.call("PUT", &format!("{api}/repos/{repo}/topics"), Some(&json!({"names": ["rustpress", format!("rustpress-{kind}")]})));
+            // Set apart from creating: a website GitHub won't take must not stop the publish.
+            if !it.homepage.is_empty() {
+                let _ = gh.call("PATCH", &format!("{api}/repos/{repo}"), Some(&json!({"homepage": it.homepage})));
             }
             v["default_branch"].as_str().unwrap_or("main").to_string()
         }
         s => return Err(gh_error(&format!("Looking up {repo}"), s, &v)),
     };
 
-    // 2. The source, as it is now (one commit on the default branch).
+    // 2. The source, as it is now (one commit on the default branch), with what changed.
+    let notes = version_notes(src, &it.version);
     if push_source {
         let state_dir = app.cfg.content_path().join("directory-publish").join(&it.slug);
         let remote = crate::gitpush::Remote { url: format!("https://github.com/{repo}.git"), user: "x-access-token".into(), token: token.to_string(), branch: branch.clone() };
-        crate::gitpush::push_dir(&crate::util::public_http_with(600, 0), &remote, src, &state_dir, &format!("{} {}", it.name, it.version), login)?;
+        let email = commit_email(app, &gh, login);
+        let message = match &notes {
+            Some(n) => format!("{} {}\n\n{n}", it.name, it.version),
+            None => format!("{} {}", it.name, it.version),
+        };
+        crate::gitpush::push_dir(&crate::util::public_http_with(600, 0), &remote, src, &state_dir, &message, login, &email)?;
     }
 
     // 3. The release and its signed zip (a retry reuses a release already made).
@@ -520,7 +632,7 @@ fn publish_copy(app: &App, it: &Item, files: &[String], src: &Path, push_source:
             let (s, v) = gh.call(
                 "POST",
                 &format!("{api}/repos/{repo}/releases"),
-                Some(&json!({"tag_name": tag, "target_commitish": branch, "name": format!("{} {}", it.name, it.version), "body": "Published from RustPress."})),
+                Some(&json!({"tag_name": tag, "target_commitish": branch, "name": format!("{} {}", it.name, it.version), "body": notes.clone().unwrap_or_else(|| "Published from [RustPress](https://rustpress.witsberry.com).".into())})),
             )?;
             if s != 201 {
                 return Err(gh_error(&format!("Creating release {tag}"), s, &v));
@@ -574,7 +686,11 @@ fn publish_copy(app: &App, it: &Item, files: &[String], src: &Path, push_source:
 
 /// The entry file a package is listed with.
 pub fn entry_json(it: &Item, repo: &str, key: &str) -> Value {
-    json!({"type": it.kind, "slug": it.slug, "repo": repo, "key": key})
+    let mut e = json!({"type": it.kind, "slug": it.slug, "repo": repo, "key": key});
+    if !it.homepage.is_empty() {
+        e["homepage"] = json!(it.homepage);
+    }
+    e
 }
 
 /// Fork the directory repository, add the entry on a branch and open a pull request.
@@ -636,12 +752,17 @@ mod tests {
     use std::io::{BufRead, Read as _, Write};
     use std::sync::{Arc, Mutex};
 
-    /// A tiny fake GitHub API: records calls, answers from a table keyed by "METHOD path".
-    fn fake_github(answers: HashMap<String, (u16, Value)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    type Bodies = Arc<Mutex<Vec<(String, Value)>>>;
+
+    /// A tiny fake GitHub API: records calls (and their JSON bodies), answers from a table keyed
+    /// by "METHOD path".
+    fn fake_github(answers: HashMap<String, (u16, Value)>) -> (String, Arc<Mutex<Vec<String>>>, Bodies) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
         let calls = Arc::new(Mutex::new(Vec::new()));
         let seen = calls.clone();
+        let bodies: Bodies = Arc::new(Mutex::new(Vec::new()));
+        let got = bodies.clone();
         let me = base.clone();
         std::thread::spawn(move || {
             for c in l.incoming().flatten() {
@@ -664,13 +785,16 @@ mod tests {
                 let _ = r.read_exact(&mut body);
                 let path = p.split('?').next().unwrap_or("").to_string();
                 seen.lock().unwrap().push(format!("{m} {p}"));
+                if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                    got.lock().unwrap().push((format!("{m} {path}"), v));
+                }
                 let (status, v) = answers.get(&format!("{m} {path}")).cloned().unwrap_or((404, json!({"message": "Not Found"})));
                 let text = v.to_string().replace("{BASE}", &me);
                 let mut c = c;
                 let _ = write!(c, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
             }
         });
-        (base, calls)
+        (base, calls, bodies)
     }
 
     fn plugin(app: &App, slug: &str, version: &str) {
@@ -731,8 +855,9 @@ mod tests {
         let app = crate::testsite::site("publish-flow");
         plugin(&app, "zz-pubflow", "1.0.0");
         let mut a: HashMap<String, (u16, Value)> = HashMap::new();
-        a.insert("GET /user".into(), (200, json!({"login": "ana"})));
+        a.insert("GET /user".into(), (200, json!({"login": "ana", "id": 42})));
         a.insert("POST /user/repos".into(), (201, json!({"default_branch": "main"})));
+        a.insert("PUT /repos/ana/zz-pubflow/topics".into(), (200, json!({})));
         a.insert(
             "POST /repos/ana/zz-pubflow/releases".into(),
             (201, json!({"html_url": "https://github.com/ana/zz-pubflow/releases/v1.0.0", "upload_url": "{BASE}/upload/1{?name,label}", "assets": []})),
@@ -743,7 +868,7 @@ mod tests {
         a.insert("POST /repos/ana/rustpress-directory/git/refs".into(), (201, json!({})));
         a.insert("PUT /repos/ana/rustpress-directory/contents/entries/plugins/zz-pubflow.json".into(), (201, json!({})));
         a.insert("POST /repos/Witsberry/rustpress-directory/pulls".into(), (201, json!({"html_url": "https://github.com/Witsberry/rustpress-directory/pull/7"})));
-        let (base, calls) = fake_github(a);
+        let (base, calls, bodies) = fake_github(a);
         let _g = crate::directory::tests_env_lock();
         std::env::set_var("RP_GITHUB_API", &base);
         std::env::set_var("RP_DIRECTORY", "off");
@@ -754,6 +879,12 @@ mod tests {
         assert!(!out.listed);
         let log = calls.lock().unwrap().clone();
         assert!(log.iter().any(|c| c == "POST /upload/1?name=zz-pubflow.zip"), "{log:?}");
+        // Commits link to the account; the new repository says what it is and is tagged.
+        assert_eq!(state(&app)["email"], "42+ana@users.noreply.github.com");
+        let sent = bodies.lock().unwrap().clone();
+        let body = |k: &str| sent.iter().find(|(c, _)| c == k).map(|(_, v)| v.clone()).unwrap_or_default();
+        assert_eq!(body("POST /user/repos")["description"], "RustPress plugin: Does a thing.");
+        assert_eq!(body("PUT /repos/ana/zz-pubflow/topics")["names"], json!(["rustpress", "rustpress-plugin"]));
         // An approval names a fingerprint of the files; anything changed since is refused.
         assert!(publish_with(&app, "plugin", "zz-pubflow", false, Some("stale")).unwrap_err().contains("changed since"));
         // The same version with other files is refused (sites would keep the old zip).
@@ -773,5 +904,61 @@ mod tests {
         assert_eq!(record(&app, "plugin", "zz-pubflow")["version"], "1.1.0");
         assert!(!calls.lock().unwrap().iter().any(|c| c.contains("/pulls")));
         assert!(!calls.lock().unwrap().iter().any(|c| c.contains("/forks")));
+    }
+
+    /// Accounts connected before the commit address was kept get it from GitHub once; a
+    /// description that already names RustPress is left as it is.
+    #[test]
+    fn commit_email_is_found_once() {
+        let app = crate::testsite::site("publish-email");
+        let mut a: HashMap<String, (u16, Value)> = HashMap::new();
+        a.insert("GET /user".into(), (200, json!({"login": "ana", "id": 7})));
+        let (base, calls, _) = fake_github(a);
+        let _g = crate::directory::tests_env_lock();
+        std::env::set_var("RP_GITHUB_API", &base);
+        save(&app, &json!({"user": "ana", "token": crate::ai::encrypt(&app, "ghp_x")}));
+        let gh = Gh::new("ghp_x".into());
+        let first = commit_email(&app, &gh, "ana");
+        let second = commit_email(&app, &gh, "ana");
+        let other = commit_email(&app, &gh, "bob");
+        std::env::remove_var("RP_GITHUB_API");
+        assert_eq!((first.as_str(), second.as_str()), ("7+ana@users.noreply.github.com", "7+ana@users.noreply.github.com"));
+        assert_eq!(calls.lock().unwrap().len(), 2, "asked once for ana, once for bob");
+        assert_eq!(other, crate::gitpush::NO_EMAIL, "another account's address is never used");
+        let it = |d: &str| Item { kind: "theme".into(), slug: "t".into(), name: "Tide".into(), version: "1".into(), description: d.into(), dir: PathBuf::new(), homepage: String::new() };
+        assert_eq!(repo_description(&it("A RustPress theme for cafés.")), "A RustPress theme for cafés.");
+        assert_eq!(repo_description(&it("")), "Tide: a RustPress theme.");
+    }
+
+    /// The page people learn more on: the package's own URI, else the author's; https only.
+    #[test]
+    fn homepage_from_headers() {
+        let d = std::env::temp_dir().join(format!("rp-homepage-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("style.css"), "/*\nTheme Name: Tide\nAuthor URI: https://ana.example\n*/").unwrap();
+        assert_eq!(homepage_of(&d), "https://ana.example");
+        std::fs::write(d.join("style.css"), "/*\nTheme Name: Tide\nTheme URI: https://tide.example/theme\nAuthor URI: https://ana.example\n*/").unwrap();
+        assert_eq!(homepage_of(&d), "https://tide.example/theme");
+        std::fs::write(d.join("style.css"), "/*\nTheme Name: Tide\nTheme URI: http://tide.example\n*/").unwrap();
+        assert_eq!(homepage_of(&d), "", "not https");
+        std::fs::remove_file(d.join("style.css")).unwrap();
+        std::fs::write(d.join("plugin.json"), r#"{"name":"P","author_uri":"https://ana.example"}"#).unwrap();
+        assert_eq!(homepage_of(&d), "https://ana.example");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The notes for a version come from its changelog section, up to the next version.
+    #[test]
+    fn version_notes_from_changelog() {
+        let d = std::env::temp_dir().join(format!("rp-notes-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("CHANGELOG.md"), "# Changelog\n\n## v1.2.0 (2026-12-01)\n- Gift cards.\n### Fixed\n- Tax on refunds.\n\n## 1.1.0\n- Old.\n").unwrap();
+        assert_eq!(version_notes(&d, "1.2.0").as_deref(), Some("- Gift cards.\n### Fixed\n- Tax on refunds."));
+        assert_eq!(version_notes(&d, "1.1.0").as_deref(), Some("- Old."));
+        assert_eq!(version_notes(&d, "1.2"), None, "a whole version only");
+        std::fs::remove_file(d.join("CHANGELOG.md")).unwrap();
+        std::fs::write(d.join("README.md"), "# Shop\n\nSells.\n\n## Changelog\n\n### 2.0.0\n- New cart.\n\n## FAQ\nNone.\n").unwrap();
+        assert_eq!(version_notes(&d, "2.0.0").as_deref(), Some("- New cart."));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

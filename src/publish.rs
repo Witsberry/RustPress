@@ -250,7 +250,7 @@ pub fn publish(app: &App, dry_run: bool) -> Result<Done, String> {
     let agent = crate::util::public_http_with(600, 0);
     let name = Some(app.blogname()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "RustPress".into());
     let message = format!("Publish from RustPress ({} pages and files)", report.files.len());
-    match crate::gitpush::push_dir(&agent, &remote, &site, &work_dir(app).join("git"), &message, &name) {
+    match crate::gitpush::push_dir(&agent, &remote, &site, &work_dir(app).join("git"), &message, &name, crate::gitpush::NO_EMAIL) {
         Ok(o) => {
             let text = match &o.commit {
                 Some(c) => format!("Published commit {} to {} ({} new objects).", &c[..7], s.branch, o.objects_sent),
