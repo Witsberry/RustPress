@@ -13,7 +13,8 @@
 //! <!-- wp:group {"className":"hero"} --> … <!-- /wp:group -->
 //! ```
 //!
-//! `{{ theme_uri }}` (the folder the file is in, for its images), `{{ site.home }}` and
+//! `{{ theme_url }}` / `{{ theme_uri }}` (the folder the file is in, for its images; with and
+//! without the closing slash, as in templates), `{{ site.home }}` and
 //! `{{ year }}` are filled in; nothing else runs. A child theme's file replaces its parent's
 //! file of the same name. Inserted sections are ordinary blocks: saving them goes through the
 //! same checks as anything typed into the editor.
@@ -152,9 +153,11 @@ pub fn read_dir(dir: &Path, theme_uri: &str, home: &str, year: &str) -> (Vec<Pat
 }
 
 fn fill(markup: &str, theme_uri: &str, home: &str, year: &str) -> String {
-    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\{\{\s*(theme_uri|site\.home|year)\s*\}\}").unwrap());
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\{\{\s*(theme_uri|theme_url|site\.home|year)\s*\}\}").unwrap());
     RE.replace_all(markup, |c: &regex::Captures| match &c[1] {
         "theme_uri" => theme_uri.trim_end_matches('/').to_string(),
+        // As in templates: the folder with a slash at the end.
+        "theme_url" => format!("{}/", theme_uri.trim_end_matches('/')),
         "site.home" => home.trim_end_matches('/').to_string(),
         _ => year.to_string(),
     })
@@ -229,7 +232,7 @@ mod tests {
         std::fs::write(parent.join("patterns/hero.html"), HERO).unwrap();
         std::fs::write(
             parent.join("patterns/cta.html"),
-            "<!--\nTitle: Call to action\n-->\n<!-- wp:buttons --><div class=\"wp-block-buttons\"><a href=\"{{site.home}}/contact\">{{ year }}</a></div><!-- /wp:buttons -->",
+            "<!--\nTitle: Call to action\n-->\n<!-- wp:buttons --><div class=\"wp-block-buttons\"><a href=\"{{site.home}}/contact\">{{ year }}</a><img src=\"{{ theme_url }}b.png\"></div><!-- /wp:buttons -->",
         )
         .unwrap();
         std::fs::write(child.join("patterns/hero.html"), HERO.replace("Title: Hero", "Title: Child hero")).unwrap();
@@ -245,7 +248,7 @@ mod tests {
         let names: Vec<_> = all.iter().map(|p| (p.name.as_str(), p.title.as_str())).collect();
         assert_eq!(names, vec![("hero", "Child hero"), ("cta", "Call to action")]);
         assert!(all[0].markup.contains("src=\"https://ex.test/c/themes/kid/assets/a.png\""), "{}", all[0].markup);
-        assert!(all[1].markup.contains("href=\"https://ex.test/contact\">2026<"), "{}", all[1].markup);
+        assert!(all[1].markup.contains("href=\"https://ex.test/contact\">2026<") && all[1].markup.contains("src=\"https://ex.test/c/themes/base/b.png\""), "{}", all[1].markup);
         let _ = std::fs::remove_dir_all(base);
     }
 

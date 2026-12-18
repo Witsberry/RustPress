@@ -2209,6 +2209,7 @@ A theme is a folder: `style.css` (header with `Theme Name:`; `Template: parent-s
 front-page, home, single-{type}-{slug}, single-{type}, single, page-{slug}, page-{id}, page, singular,
 category-{slug}, category, tag-{slug}, tag, taxonomy-{tax}-{term}, taxonomy, author, date, archive-{type}, archive, search, 404, index.
 `templates/index.html` is required (a child theme uses its parent's). Shared pieces go in `parts/` (e.g. parts/base.html with {% block main %}).
+`patterns/*.html`: ready-made sections the owner picks from the editor's insert menu (theme-builder › Sections).
 Plugins may ship templates for their content types (`single-product.html`, `archive-product.html`); they extend the theme's `parts/base.html` and fill `{% block main %}`, so every theme needs that file and block. A theme overrides one with a same-named file in templates/; any plugin template or part (renderTemplate output too) with `templates/plugins/<plugin-slug>/<file>`.
 Other files (css, js, images, fonts) are served from the theme folder via {{ theme_url }} (ends with /). Link them by plain name (`{{ theme_url }}css/app.css`, `{{ stylesheet_url }}`): RustPress serves content-hashed names (`app.3fa9c1d2e0.css`, cached a year, renamed on change): no `?ver=`, timestamps, own cache-busting, or big inline CSS.
 

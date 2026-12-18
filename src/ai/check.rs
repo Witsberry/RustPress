@@ -526,10 +526,10 @@ pub fn check_dir(dir: &Path, kind: &str) -> Report {
 }
 
 /// Sections (patterns/*.html) the editor would leave out, and template code in them that would
-/// show as text: only `{{ theme_uri }}`, `{{ site.home }}` and `{{ year }}` are filled in.
+/// show as text: only `{{ theme_url }}`, `{{ theme_uri }}`, `{{ site.home }}` and `{{ year }}` are filled in.
 fn pattern_findings(dir: &Path) -> Vec<Finding> {
     static CODE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"\{%.*?%\}|\{\{.*?\}\}").unwrap());
-    static FILLED: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"^\{\{\s*(theme_uri|site\.home|year)\s*\}\}$").unwrap());
+    static FILLED: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"^\{\{\s*(theme_uri|theme_url|site\.home|year)\s*\}\}$").unwrap());
     let (found, skipped) = crate::patterns::read_dir(dir, "", "", "");
     let mut out: Vec<Finding> = skipped
         .into_iter()
@@ -551,7 +551,7 @@ fn pattern_findings(dir: &Path) -> Vec<Finding> {
                 severity: "medium",
                 file: rel,
                 line: i + 1,
-                message: "Template code in a section is inserted as text: sections are plain block markup. Only {{ theme_uri }}, {{ site.home }} and {{ year }} are filled in.".into(),
+                message: "Template code in a section is inserted as text: sections are plain block markup. Only {{ theme_url }}, {{ theme_uri }}, {{ site.home }} and {{ year }} are filled in.".into(),
             });
         }
     }

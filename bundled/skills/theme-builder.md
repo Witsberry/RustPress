@@ -25,7 +25,8 @@ Template syntax, hierarchy, context variables, SEO output: rustpress_docs `theme
 3. **Layout and components** from tokens only: no raw hex, pixel sizes or font names in templates. `parts/base.html`: document, header, navigation, footer, `{% block main %}`.
 4. **Templates** for every view (front page, posts, pages, archives, search, 404); test real content and empty, long-title, no-image cases.
    - **Responsive images** (the core makes sizes on upload; the browser picks one): every image a template prints from `post.featured_image`, an `image` option or `site.logo` gets `src` = `.large` (else `.url`), `srcset` and `width`/`height` from the object, and `sizes` = its real shown width, never the default (full-bleed hero `100vw`; 3-column card `(min-width: 1024px) 33vw, (min-width: 640px) 50vw, 100vw`; content column `(min-width: 760px) 720px, 100vw`). Cropped slots: `aspect-ratio` + `object-fit: cover`. `loading="lazy" decoding="async"` below the fold; the LCP image `fetchpriority="high"`, never lazy. No `srcset` (SVG, GIF, a small image): plain with width/height. Image blocks in content get all of this from the core: add nothing, but give `style.css` `Content Width:` and `Wide Width:` (px, the content column and wide blocks) so their `sizes` fit. Photos only from the media library (theme `assets/` and URLs have no sizes).
-5. **Theme options**, then Deliver.
+5. **Sections** (`patterns/`, › Sections): each designed block from the spec the owner may want on more pages; check_project until none is left out.
+6. **Theme options**, then Deliver.
 
 ## Defaults (unless the owner says otherwise)
 - Tailwind v4 classes (starter); compiled CSS, never a CDN script.
@@ -58,8 +59,8 @@ Description: Big heading, text and a button over an image.
 <!-- wp:group {"className":"hero"} --> … <!-- /wp:group -->
 ```
 - `Title` required. Editor search reads Title, Keywords, Category and Description.
-- Body: block markup as for one page's content (above). Plain markup only: `{{ theme_uri }}` (the theme folder the file is in: `{{ theme_uri }}/assets/hero.webp`), `{{ site.home }}` and `{{ year }}` are filled in; no other template code, no `options.*`.
-- Starter text says what goes there ("Say what you do in one line"); never fake testimonials, stats or facts.
+- Body: block markup as for one page's content (above), styled by the theme's CSS classes. Filled in: `{{ theme_url }}` (the folder the file is in, as in templates: `{{ theme_url }}assets/hero.webp`), `{{ site.home }}`, `{{ year }}`; no other template code or `options.*`.
+- Starter text says what goes there ("Say what you do in one line"); Defaults apply (no fake facts). Images: placeholders from `assets/` the owner replaces.
 - Inserted as the page's own blocks, saved through the normal content filtering (no scripts). Changing the file later leaves pages that used it as they are.
 - Limits: 64 KB a file, 200 sections, 1 MB together. check_project reports files the editor leaves out and template code in them.
 - Not offered while a workspace theme is previewed; the owner sees them after install.
