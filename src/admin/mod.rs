@@ -74,6 +74,29 @@ pub fn scheme_of(app: &App, uid: i64) -> &'static str {
     SCHEMES.iter().find(|(k, _)| *k == v).map(|(k, _)| *k).unwrap_or(SCHEMES[0].0)
 }
 
+/// Light or dark admin (`admin_mode` user meta). "system" follows the device; the first is the
+/// default.
+pub const MODES: &[(&str, &str)] = &[("system", "Match system"), ("light", "Light"), ("dark", "Dark")];
+
+/// A user's mode, from the fixed list only.
+pub fn mode_of(app: &App, uid: i64) -> &'static str {
+    let v = app.user_meta(uid, "admin_mode");
+    MODES.iter().find(|(k, _)| *k == v).map(|(k, _)| *k).unwrap_or(MODES[0].0)
+}
+
+/// The stylesheet for a mode: the dark tokens always (dark), never (light), or when the device
+/// is in dark mode (system). One stylesheet, so plugins' tokens follow too.
+pub fn admin_css_for(mode: &str) -> &'static str {
+    const WHEN_DARK: &str = "@media (prefers-color-scheme:dark){";
+    static DARK: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| admin_css().replacen(WHEN_DARK, "@media all{", 1));
+    static LIGHT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| admin_css().replacen(WHEN_DARK, "@media not all{", 1));
+    match mode {
+        "dark" => DARK.as_str(),
+        "light" => LIGHT.as_str(),
+        _ => admin_css(),
+    }
+}
+
 /// Version tag for script URLs, so browsers fetch new scripts after an update.
 /// Changes whenever the admin script or styles change (they are cached for a year).
 pub fn asset_ver() -> String {
@@ -597,7 +620,7 @@ pub fn bare_page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
     let app = s.app;
     crate::assets::collect(app, "admin", &[json!(active)]);
     let head_assets = crate::assets::print(app, false);
-    let css = admin_css();
+    let css = admin_css_for(mode_of(app, s.uid));
     let html = format!(
         r#"<!DOCTYPE html><html lang="en-US" class="admin-color-{scheme}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} &lsaquo; {site} &#8212; {PRODUCT}</title>{fav}<style>{css}body.rp-fullscreen{{margin:0;padding:0;min-height:100vh}}</style><script>var wpApiSettings={api};var rpAdmin={admin};var ajaxurl={ajax};</script><script defer src="{admin_js}"></script><script defer src="{alpine}"></script>{head_assets}{admin_head}</head>
 <body class="wp-admin rp-fullscreen">{body}{media}{footer}</body></html>"#,
@@ -673,7 +696,7 @@ pub fn page(s: &Screen, title: &str, active: &str, body: &str) -> Resp {
         crate::assets::collect(app, "admin", &[json!(active)]);
     }
     let head_assets = crate::assets::print(app, false);
-    let css = admin_css();
+    let css = admin_css_for(mode_of(app, s.uid));
     let html = format!(
         r#"<!DOCTYPE html><html lang="en-US" class="admin-color-{scheme}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} &lsaquo; {site} &#8212; {PRODUCT}</title>{fav}<style>{css}</style>{head}</head>
 <body class="wp-admin" x-data="{{ menu: false }}" :class="menu && 'menu-open'" @keydown.escape="menu = false">
@@ -1699,6 +1722,32 @@ mod menu_tests {
         assert_eq!(super::scheme_of(&app, uid), "teal");
         app.set_user_meta(uid, "admin_color", "x\"><script>");
         assert_eq!(super::scheme_of(&app, uid), "rust");
+    }
+
+    /// Light and Dark pin the mode whatever the device says; Match system leaves it to the device.
+    #[test]
+    fn mode_pins_light_or_dark() {
+        let app = crate::testsite::site("admin-mode");
+        let uid = crate::testsite::user(&app, "nightowl", "editor");
+        assert_eq!(super::mode_of(&app, uid), "system");
+        app.set_user_meta(uid, "admin_mode", "dark\"><x>");
+        assert_eq!(super::mode_of(&app, uid), "system", "fixed list only");
+        let when = "@media (prefers-color-scheme:dark){";
+        assert!(super::admin_css_for("system").contains(when));
+        let (dark, light) = (super::admin_css_for("dark"), super::admin_css_for("light"));
+        assert!(!dark.contains(when) && dark.contains("@media all{:root{color-scheme:dark;"), "dark tokens always");
+        assert!(!light.contains(when) && light.contains("@media not all{:root{color-scheme:dark;"), "dark tokens never");
+        // The page carries the chosen stylesheet.
+        app.set_user_meta(uid, "admin_mode", "dark");
+        let mut h = std::collections::HashMap::new();
+        h.insert("host".to_string(), "localhost".to_string());
+        let req = crate::http::Req::new("GET", "/rp-admin/profile.php", h, Vec::new(), "192.0.2.61");
+        crate::app::set_current_user(uid);
+        let r = super::handle(&app, &req);
+        crate::app::set_current_user(0);
+        let html = String::from_utf8_lossy(&r.body);
+        assert!(html.contains("@media all{:root{color-scheme:dark;") && !html.contains(when), "status {}", r.status);
+        assert!(html.contains("name=\"admin_mode\" value=\"dark\" checked"), "the profile shows the choice");
     }
 }
 

@@ -2,6 +2,8 @@
 
 ### New
 
+**Light or dark admin, your choice.** Users › Profile › Appearance: Match system (as before), Light or Dark. Each user picks their own; plugin screens built with the admin's tokens follow it.
+
 **Published plugins and themes are easier to find and credit.**
 - Commits pushed when you publish carry your GitHub account's address (`<id>+<login>@users.noreply.github.com`), so GitHub shows you as the author and counts them as your contributions. The address is saved when you connect GitHub; accounts connected before get it on the next publish.
 - Each publish's commit message and GitHub release notes come from that version's section of `CHANGELOG.md` (`## 1.2.0` and the changes) instead of only the name and version.

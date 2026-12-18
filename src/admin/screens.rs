@@ -726,6 +726,9 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
                 if let Some((k, _)) = super::SCHEMES.iter().find(|(k, _)| *k == f.str("admin_color")) {
                     app.set_user_meta(user_id, "admin_color", k);
                 }
+                if let Some((k, _)) = super::MODES.iter().find(|(k, _)| *k == f.str("admin_mode")) {
+                    app.set_user_meta(user_id, "admin_mode", k);
+                }
                 let locale = crate::i18n::clean(&f.str("locale")).filter(|l| crate::i18n::available(app).iter().any(|(x, _)| x == l)).unwrap_or_default();
                 app.set_user_meta(user_id, "locale", &locale);
                 match app.update_user_fields(user_id, Some(&f.str("email")), Some(&f.str("url")), Some(&f.str("display_name")), if p1.is_empty() { None } else { Some(&p1) }) {
@@ -818,7 +821,7 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
     let sessions = app.session_count(u.id);
     let body = format!(
         r#"<div class="wrap"><h1>{title}</h1><hr class="wp-header-end">{msg}<form method="post">{nonce}
-<h2>Personal Options</h2><table class="form-table"><tr><th>Toolbar</th><td><label><input type="checkbox" name="admin_bar_front" value="1"{bar}> Show Toolbar when viewing site</label></td></tr><tr><th scope="row">Admin Color Scheme</th><td><fieldset class="rp-schemes"><legend class="screen-reader-text">Admin Color Scheme</legend>{schemes}</fieldset></td></tr>{lang_row}</table>
+<h2>Personal Options</h2><table class="form-table"><tr><th>Toolbar</th><td><label><input type="checkbox" name="admin_bar_front" value="1"{bar}> Show Toolbar when viewing site</label></td></tr><tr><th scope="row">Admin Color Scheme</th><td><fieldset class="rp-schemes"><legend class="screen-reader-text">Admin Color Scheme</legend>{schemes}</fieldset></td></tr><tr><th scope="row">Appearance</th><td><fieldset><legend class="screen-reader-text">Appearance</legend>{modes}</fieldset><p class="description">Match system follows your device's light or dark setting.</p></td></tr>{lang_row}</table>
 <h2>Name</h2><table class="form-table">
 <tr><th><label for="user_login">Username</label></th><td><input type="text" id="user_login" value="{login}" disabled class="regular-text"><p class="description">Usernames cannot be changed.</p></td></tr>{role_row}
 <tr><th><label for="first_name">First Name</label></th><td><input type="text" name="first_name" id="first_name" value="{first}" class="regular-text"></td></tr>
@@ -850,6 +853,13 @@ pub fn profile(s: &Screen, user_id: i64) -> Resp {
                         if *k == cur { " checked" } else { "" }
                     )
                 })
+                .collect::<String>()
+        },
+        modes = {
+            let cur = super::mode_of(app, u.id);
+            super::MODES
+                .iter()
+                .map(|(k, name)| format!("<label class=\"rp-mode\"><input type=\"radio\" name=\"admin_mode\" value=\"{k}\"{}> {name}</label> ", if *k == cur { " checked" } else { "" }))
                 .collect::<String>()
         },
         lang_row = language_row("locale", "Language", &app.user_meta(u.id, "locale"), Some(&crate::i18n::site_locale(app)), &crate::i18n::available(app), "The admin's language for this user."),

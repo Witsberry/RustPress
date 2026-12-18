@@ -90,5 +90,5 @@ Also: `.subsubsub` views, `.tablenav` + `.search-box`, `.large-text`, `.small-te
 - Dialogs and dropdowns fit the screen; sticky bars respect `env(safe-area-inset-*)`.
 
 ## Dark mode and right-to-left
-- Dark mode follows the system (`prefers-color-scheme`); tokens handle it. Don't add your own dark rules.
+- Dark mode follows the system (`prefers-color-scheme`) unless the user picks Light or Dark in Users › Profile › Appearance; tokens handle both. Don't add your own dark rules (`prefers-color-scheme` in a plugin's CSS ignores that choice).
 - Right-to-left languages: use logical properties (`margin-inline-start`, `padding-inline-end`, `inset-inline-start`, `text-align: start`). The core mirrors physical `left`/`right` for you, but logical properties are clearer.
