@@ -8,6 +8,7 @@
 
 - `save_demo`: a demo it saved no longer fails `check_project` with media "not in media/": the check now looks for files where `save_demo` puts them (`media/<year>/<month>/`), as the import does. (#52)
 - `save_demo`: product variations and other types that aren't public now come along with the products they belong to when listed in `types`; on their own they still stay out, so a form plugin's stored forms never ship. (#51)
+- Agent chat: a link followed by a comma, full stop or closing bracket no longer takes that character into the link (it led to a page that doesn't exist).
 
 ## What's new in 0.1.37
 
