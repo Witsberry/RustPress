@@ -480,8 +480,25 @@ pub struct Done {
 
 /// A demo's option value with its media and page names turned into this site's ids (anywhere
 /// in it: a repeater's images too). None: something it names isn't in the demo.
-fn resolve(v: &Value, r: &crate::importer::Report, missing: &mut Vec<String>) -> Value {
+fn resolve(app: &App, v: &Value, r: &crate::importer::Report, missing: &mut Vec<String>) -> Value {
     match v {
+        // A link option's target by name (`option_out`): its id here.
+        Value::Object(o) if o.contains_key("target_ref") => {
+            let mut out = o.clone();
+            let named = out.remove("target_ref").unwrap_or(Value::Null);
+            let target = match named.get("term").and_then(|t| t.as_str()) {
+                Some(t) => {
+                    let found = t.split_once('/').and_then(|(tax, slug)| app.get_term_by("slug", slug, tax));
+                    if found.is_none() {
+                        missing.push(format!("term “{t}”"));
+                    }
+                    found.map(|t| format!("term:{}", t.term_id))
+                }
+                None => resolve(app, &named, r, missing).as_i64().map(|id| format!("{}:{id}", if named.get("media").is_some() { "media" } else { "post" })),
+            };
+            out.insert("target".into(), Value::from(target.unwrap_or_else(|| "custom".into())));
+            Value::Object(out)
+        }
         Value::Object(o) if o.len() == 1 && (o.contains_key("media") || o.contains_key("page") || o.contains_key("post")) => {
             let (kind, name) = o.iter().next().unwrap();
             let name = name.as_str().unwrap_or("");
@@ -498,8 +515,8 @@ fn resolve(v: &Value, r: &crate::importer::Report, missing: &mut Vec<String>) ->
                 }
             }
         }
-        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), resolve(v, r, missing))).collect()),
-        Value::Array(a) => Value::Array(a.iter().map(|v| resolve(v, r, missing)).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), resolve(app, v, r, missing))).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(|v| resolve(app, v, r, missing)).collect()),
         other => other.clone(),
     }
 }
@@ -526,10 +543,12 @@ pub fn import(app: &App, d: &Demo, replace: bool, remove_previous: bool) -> Resu
     }
     let st = state(app);
     let user = crate::app::current_user_id();
-    let opts = crate::importer::Options { assign_to: Some(user), media_dir: Some(d.dir.join("media")), mark: Some(mine.clone()), ..Default::default() };
+    // Imported again (the theme updated its demo): what the owner hasn't changed takes the new
+    // version; what they changed stays theirs.
+    let opts = crate::importer::Options { assign_to: Some(user), media_dir: Some(d.dir.join("media")), mark: Some(mine.clone()), refresh: Some(unchanged), ..Default::default() };
     let r = crate::importer::import(app, &nodes, &opts);
     // As imported: a later change (title, text) is the owner's, and removal keeps it.
-    for id in &r.created {
+    for id in r.created.iter().chain(&r.refreshed) {
         if let Some(p) = app.get_post(*id) {
             let f = fingerprint(app, &p);
             app.set_post_meta(*id, "_rp_demo_modified", &f);
@@ -591,7 +610,7 @@ pub fn import(app: &App, d: &Demo, replace: bool, remove_previous: bool) -> Resu
                 continue;
             }
             let mut missing = Vec::new();
-            let v = resolve(v, &r, &mut missing);
+            let v = resolve(app, v, &r, &mut missing);
             if !missing.is_empty() {
                 notes.push(format!("Theme option {k}: {} isn't in the demo.", missing.join(", ")));
                 if v.is_null() {
@@ -621,6 +640,20 @@ pub fn import(app: &App, d: &Demo, replace: bool, remove_previous: bool) -> Resu
             changed.push(k.clone());
         }
     }
+    // After the options and widgets moved to the new files.
+    // A media file the new version replaced: the old one goes when nothing uses it any more.
+    let mut kept_media = Vec::new();
+    for (old, _) in &r.replaced {
+        let Some(p) = app.get_post(*old) else { continue };
+        if !media_used(app, &p) && app.current_user_can_for("delete_post", *old) {
+            app.delete_post(*old, true);
+        } else {
+            kept_media.push(crate::util::strip_tags(&p.title));
+        }
+    }
+    if !kept_media.is_empty() {
+        notes.push(format!("Earlier demo images kept because something uses them: {}.", kept_media.join(", ")));
+    }
     let mut st = state(app);
     let mut entry = st.get(&mine).cloned().unwrap_or_else(|| serde_json::json!({}));
     entry["title"] = Value::from(d.title.clone());
@@ -639,6 +672,12 @@ pub fn import(app: &App, d: &Demo, replace: bool, remove_previous: bool) -> Resu
     );
     crate::logs::write(crate::logs::Level::Info, "import", &format!("Theme demo “{}” imported: {summary}", d.title));
     Ok(Done { summary, notes, changed })
+}
+
+/// An item a demo import made that the owner hasn't changed since (as `fingerprint` saw it then).
+fn unchanged(app: &App, id: i64) -> bool {
+    let at = app.post_meta(id, "_rp_demo_modified");
+    !at.is_empty() && app.get_post(id).is_some_and(|p| fingerprint(app, &p) == at)
 }
 
 /// What the owner would change in an item: its text, place, date, terms, custom fields (alt
@@ -775,6 +814,36 @@ fn option_out(app: &App, field: &Value, v: &Value, files: &std::collections::Has
         }
         "page" | "post" if id > 0 => app.get_post(id).filter(|p| exported.contains(&p.id)).map(|p| serde_json::json!({ (if p.post_type == "page" { "page" } else { "post" }): p.name })),
         "page" | "post" => Some(v.clone()),
+        // A link to a page, file or category here: by name (`target_ref`), as the import finds it
+        // there; its address here means nothing there (#53). One that doesn't come along is cleared.
+        "link" => {
+            let Some(o) = v.as_object() else { return Some(v.clone()) };
+            let mut o = o.clone();
+            let target = o.get("target").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            if let Some((kind, id)) = target.split_once(':') {
+                let id: i64 = id.parse().unwrap_or(0);
+                let named = match kind {
+                    "post" => app.get_post(id).filter(|p| exported.contains(&p.id)).map(|p| serde_json::json!({ (if p.post_type == "page" { "page" } else { "post" }): p.name })),
+                    "media" => {
+                        ids.push(id);
+                        files.get(&id).map(|f| serde_json::json!({"media": f}))
+                    }
+                    "term" => app.get_term(id).map(|t| serde_json::json!({"term": format!("{}/{}", t.taxonomy, t.slug)})),
+                    _ => None,
+                };
+                o.insert("url".into(), Value::from(""));
+                match named {
+                    Some(n) => {
+                        o.insert("target".into(), Value::from(""));
+                        o.insert("target_ref".into(), n);
+                    }
+                    None => {
+                        o.insert("target".into(), Value::from("custom"));
+                    }
+                }
+            }
+            Some(Value::Object(o))
+        }
         "repeater" => {
             let subs: Vec<&Value> = field["fields"].as_array().into_iter().flatten().collect();
             Some(Value::Array(
@@ -1130,7 +1199,7 @@ pub(crate) mod tests {
         a.set_post_meta(home, "stripe_secret", "sk_live_x");
         a.set_post_meta(home, "webhook_url", "https://hooks.example/x");
         a.set_post_meta(home, "ip_address", "203.0.113.9");
-        page("Draft plans", "", "draft", "");
+        let draft = page("Draft plans", "", "draft", "");
         page("Members", "", "publish", "hunter2");
         a.update_option("show_on_front", "page");
         a.update_option("page_on_front", &home.to_string());
@@ -1141,9 +1210,14 @@ pub(crate) mod tests {
         let dir = std::env::temp_dir().join(format!("rp-demo-save-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("theme-options.json"), r#"{"sections":[{"id":"s","title":"S","fields":[{"id":"hero","type":"image","label":"Hero"},{"id":"line","type":"text","label":"Line"}]}]}"#)
+        std::fs::write(dir.join("theme-options.json"), r#"{"sections":[{"id":"s","title":"S","fields":[{"id":"hero","type":"image","label":"Hero"},{"id":"line","type":"text","label":"Line"},{"id":"cta","type":"link","label":"CTA"},{"id":"away","type":"link","label":"Away"}]}]}"#)
             .unwrap();
-        crate::theme_options::save(&a, &theme.slug, [("hero".to_string(), Value::from(pic)), ("line".to_string(), Value::from("Hi"))].into_iter().collect());
+        let link = |id: i64| serde_json::json!({"text": "Go", "url": format!("https://a.test/?p={id}"), "target": format!("post:{id}")});
+        crate::theme_options::save(
+            &a,
+            &theme.slug,
+            [("hero".to_string(), Value::from(pic)), ("line".to_string(), Value::from("Hi")), ("cta".to_string(), link(home)), ("away".to_string(), link(draft))].into_iter().collect(),
+        );
         let said = save(&a, &dir, &theme.slug, "cafe", "Café", "A café.", &[], &[]).unwrap();
         assert!(said.contains("1 page") && said.contains("1 media"), "{said}");
         let xml = std::fs::read_to_string(dir.join("demos/cafe/content.xml")).unwrap();
@@ -1179,7 +1253,31 @@ pub(crate) mod tests {
         let hero = b.post_meta(front, "_thumbnail_id").parse::<i64>().unwrap();
         assert_eq!((p.title.as_str(), b.post_meta(front, "price").as_str()), ("Welcome", "4.50"));
         assert!(p.content.contains(&format!("wp-image-{hero}")), "{}", p.content);
-        assert_eq!(crate::theme_options::stored(&b, &bt.slug)["hero"], Value::from(hero));
+        let opts = crate::theme_options::stored(&b, &bt.slug);
+        assert_eq!(opts["hero"], Value::from(hero));
+        // Links to pages by what they are there, not this site's ids (#53); one to a page that
+        // didn't come along is cleared, never left pointing at another site's id.
+        assert_eq!((opts["cta"]["target"].as_str(), opts["cta"]["text"].as_str()), (Some(format!("post:{front}").as_str()), Some("Go")), "{opts:?}");
+        assert_eq!((opts["away"]["target"].as_str(), opts["away"]["url"].as_str()), (Some("custom"), Some("")), "{opts:?}");
+        // The theme updates its demo (#54): imported again, what the owner left alone takes the new
+        // version in place; a changed image comes in new and the old one goes once unused.
+        let xml_path = dir.join("demos/cafe/content.xml");
+        std::fs::write(&xml_path, std::fs::read_to_string(&xml_path).unwrap().replace("4.50", "5.00")).unwrap();
+        let mut img2 = Vec::new();
+        image::RgbImage::new(9, 6).write_to(&mut std::io::Cursor::new(&mut img2), image::ImageFormat::Png).unwrap();
+        std::fs::write(dir.join("demos/cafe/media").join(&rel), &img2).unwrap();
+        let done = import(&b, &list(&dir, "https://b.test/t").0[0], false, false).unwrap();
+        let front2: i64 = b.opt("page_on_front").parse().unwrap();
+        let hero2 = b.post_meta(front, "_thumbnail_id").parse::<i64>().unwrap();
+        assert_eq!((front2, b.post_meta(front, "price").as_str()), (front, "5.00"), "{}", done.summary);
+        assert!(hero2 != hero && b.get_post(hero).is_none(), "new image, old one gone: {}", done.summary);
+        assert!(b.get_post(front).unwrap().content.contains(&format!("wp-image-{hero2}")));
+        assert_eq!(crate::theme_options::stored(&b, &bt.slug)["hero"], Value::from(hero2));
+        // What the owner changed stays theirs.
+        b.save_post(crate::posts::PostInput { id: front, title: Some("Our welcome".into()), ..Default::default() }).unwrap();
+        std::fs::write(&xml_path, std::fs::read_to_string(&xml_path).unwrap().replace("5.00", "6.00")).unwrap();
+        import(&b, &list(&dir, "https://b.test/t").0[0], false, false).unwrap();
+        assert_eq!((b.get_post(front).unwrap().title.as_str(), b.post_meta(front, "price").as_str()), ("Our welcome", "5.00"));
         crate::app::set_current_user(0);
         let _ = std::fs::remove_dir_all(dir);
     }

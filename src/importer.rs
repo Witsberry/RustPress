@@ -148,6 +148,10 @@ pub struct Options {
     pub media_dir: Option<std::path::PathBuf>,
     /// Every item made gets `_rp_demo` = this (a theme demo's name), so it can be found later.
     pub mark: Option<String>,
+    /// With `mark`: whether an item an earlier import of it made may take this file's version
+    /// (the owner hasn't changed it). Text and fields are updated in place; a media file whose
+    /// bytes changed comes in as a new attachment (`Report::replaced`). Otherwise it is kept.
+    pub refresh: Option<fn(&App, i64) -> bool>,
 }
 
 /// Where a media URL's file sits under a demo's media folder: its path below `uploads/`
@@ -271,14 +275,19 @@ pub struct Report {
     pub created: Vec<i64>,
     /// A demo's menus: name in the file → menu id here.
     pub menus: HashMap<String, i64>,
+    /// Items an earlier import made, updated to this file's version (`Options::refresh`).
+    pub refreshed: Vec<i64>,
+    /// Media whose file changed: (the earlier attachment, the new one).
+    pub replaced: Vec<(i64, i64)>,
 }
 
 impl Report {
     pub fn summary(&self) -> String {
         let mut types: Vec<String> = self.posts.iter().map(|(t, n)| format!("{n} {t}")).collect();
         types.sort();
+        let refreshed = if self.refreshed.is_empty() && self.replaced.is_empty() { String::new() } else { format!(" {} updated to the new version.", self.refreshed.len() + self.replaced.len()) };
         format!(
-            "Imported {} ({} attachments downloaded), {} comments, {} terms, {} new authors. {} already existed and were skipped.",
+            "Imported {} ({} attachments downloaded), {} comments, {} terms, {} new authors. {} already existed and were skipped.{refreshed}",
             if types.is_empty() { "no items".to_string() } else { types.join(", ") },
             self.attachments,
             self.comments,
@@ -455,7 +464,20 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
         } else {
             app.db.query_i64("SELECT ID FROM {posts} WHERE post_title=?1 AND post_date=?2 AND post_type=?3 LIMIT 1", &crate::db::params![title, date, ptype])
         };
-        if existing > 0 {
+        // An earlier import's item the owner hasn't changed takes this version: text in place, a
+        // changed media file as a new attachment.
+        let mut refresh_of = (existing > 0 && opts.mark.is_some() && opts.refresh.is_some_and(|f| f(app, existing))).then_some(existing);
+        if let (Some(old), true) = (refresh_of, ptype == "attachment") {
+            let url = it.get("wp:attachment_url");
+            let url = if url.is_empty() { it.get("guid") } else { url };
+            let now = opts.media_dir.as_ref().and_then(|d| local_media(d, &media_key(&url)).ok());
+            let rel = app.post_meta(old, "_wp_attached_file");
+            let had = (!rel.is_empty() && !rel.contains("..")).then(|| std::fs::read(app.cfg.uploads_dir().join(&rel)).ok()).flatten();
+            if now.is_none() || now == had {
+                refresh_of = None;
+            }
+        }
+        if existing > 0 && refresh_of.is_none() {
             posts.insert(old_id, existing);
             r.skipped_existing += 1;
             r.ids.push((ptype.clone(), it.get("wp:post_name"), existing));
@@ -487,6 +509,11 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
             {
                 Ok(id) => {
                     if let Some(m) = &opts.mark {
+                        // The earlier one gives up the mark: this is the demo's file now.
+                        if let Some(old) = refresh_of {
+                            app.delete_post_meta(old, "_rp_demo");
+                            r.replaced.push((old, id));
+                        }
                         app.set_post_meta(id, "_rp_demo", &format!("{m}#{old_id}"));
                     }
                     r.files.insert(media_key(&url), id);
@@ -543,6 +570,7 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
         }
         let is_menu = ptype == "nav_menu_item";
         let input = PostInput {
+            id: refresh_of.unwrap_or(0),
             post_type: Some(ptype.clone()),
             title: Some(title.clone()),
             content: Some(it.raw("content:encoded")),
@@ -566,13 +594,19 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
                 if let Some(m) = &opts.mark {
                     app.set_post_meta(id, "_rp_demo", &format!("{m}#{old_id}"));
                 }
-                r.created.push(id);
+                if refresh_of.is_some() {
+                    r.refreshed.push(id);
+                } else {
+                    r.created.push(id);
+                }
                 // The slug it had in the export (here it may have become `home-2`).
                 r.ids.push((ptype.clone(), it.get("wp:post_name"), id));
                 posts.insert(old_id, id);
                 touched.push(id);
                 old_slugs.extend(earlier.into_iter().map(|s| (id, s)));
-                *r.posts.entry(format!("{ptype}s")).or_default() += 1;
+                if refresh_of.is_none() {
+                    *r.posts.entry(format!("{ptype}s")).or_default() += 1;
+                }
                 if let Ok(par) = it.get("wp:post_parent").parse::<i64>() {
                     if par > 0 {
                         parents.push((id, par));
@@ -586,8 +620,8 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
                 if is_menu {
                     menu_items.push((id, meta.clone()));
                 }
-                // Comments.
-                for c in it.all("wp:comment") {
+                // Comments (an item refreshed from an earlier import has them already).
+                for c in it.all("wp:comment").filter(|_| refresh_of.is_none()) {
                     let approved = c.get("wp:comment_approved");
                     if approved == "spam" || approved == "trash" {
                         continue;
