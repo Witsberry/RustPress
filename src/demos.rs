@@ -799,6 +799,10 @@ fn option_out(app: &App, field: &Value, v: &Value, files: &std::collections::Has
     }
 }
 
+/// Types that aren't public but are part of a public one, and come along with its items in a
+/// demo: (part, the type it belongs to).
+const PART_OF: &[(&str, &str)] = &[("product_variation", "product")];
+
 /// Save this site's published content as a demo in a theme folder (`demos/<slug>/`): the items
 /// of `types` (and the menus in theme locations, and the media they use) as content.xml, their
 /// media files, and demo.json with the front page, posts page, menu locations, `theme`'s option
@@ -813,12 +817,20 @@ pub fn save(app: &App, theme_dir: &Path, theme: &str, slug: &str, title: &str, d
         return Err("Give the demo a title.".into());
     }
     let asked: Vec<String> = types.iter().filter(|t| *t != "attachment" && *t != "nav_menu_item" && app.post_type(t).is_some()).cloned().collect();
-    // Public types; a type that isn't (a shop's product variations) only for items that belong to
-    // an exported one, never on its own (a form plugin's stored forms and their recipients).
+    // Public types; of the rest only a known part of one (a shop's product variations), with the
+    // items it belongs to. Anything else that isn't public stays out, whatever its parent: a form
+    // plugin's entries hang under the page with the form and hold what visitors sent.
     let types: Vec<String> = if types.is_empty() { vec!["page".into(), "post".into()] } else { asked.iter().filter(|t| app.post_type(t).is_some_and(|pt| pt.public)).cloned().collect() };
-    let children: Vec<String> = asked.iter().filter(|t| !types.contains(t)).cloned().collect();
+    let (children, refused): (Vec<String>, Vec<String>) = asked.iter().filter(|t| !types.contains(t)).cloned().partition(|t| PART_OF.iter().any(|(c, p)| c == t && types.iter().any(|x| x == p)));
+    if !refused.is_empty() {
+        return Err(format!(
+            "{} isn't public, so it can hold private records (form entries, orders) and never goes into a demo. Only {} come along, with the items they belong to.",
+            refused.join(", "),
+            PART_OF.iter().map(|(c, p)| format!("{c} (with {p})")).collect::<Vec<_>>().join(", ")
+        ));
+    }
     if types.is_empty() {
-        return Err("None of those is a public content type (a type that isn't, such as product_variation, comes along only with the public items it belongs to).".into());
+        return Err("None of those is a public content type.".into());
     }
     let (mut posts, _) = app.query_posts(&crate::posts::PostQuery {
         post_type: types.clone(),
@@ -833,13 +845,16 @@ pub fn save(app: &App, theme_dir: &Path, theme: &str, slug: &str, title: &str, d
     }
     posts.retain(|p| p.password.is_empty());
     if !children.is_empty() {
-        let parents: std::collections::HashSet<i64> = posts.iter().map(|p| p.id).collect();
-        // Asked for by parent, so a site with many more of them elsewhere can't push these out.
-        let mut ids: Vec<i64> = parents.iter().copied().collect();
-        ids.sort_unstable();
-        for parent in ids {
+        // Asked for by parent, so a site with many more of them elsewhere can't push these out;
+        // each part only under the type it belongs to.
+        let parents: Vec<(i64, Vec<String>)> = posts
+            .iter()
+            .map(|p| (p.id, children.iter().filter(|c| PART_OF.iter().any(|(pc, pp)| pc == *c && *pp == p.post_type)).cloned().collect::<Vec<_>>()))
+            .filter(|(_, kinds)| !kinds.is_empty())
+            .collect();
+        for (parent, kinds) in parents {
             let (kids, _) = app.query_posts(&crate::posts::PostQuery {
-                post_type: children.clone(),
+                post_type: kinds,
                 status: vec!["publish".into()],
                 parent: Some(parent),
                 per_page: MAX_ITEMS as i64 + 1,
@@ -1291,15 +1306,25 @@ pub(crate) mod tests {
         add("product_variation", "Mug – blue", mug);
         add("product_variation", "Orphan variation", 999_999);
         add("zz_form", "Contact form", 0);
+        // A form's entries hang under the page with the form: what visitors sent never ships.
+        let contact = add("page", "Contact", 0);
+        add("zz_form", "jane@example.com: call me at home", contact);
+        add("product_variation", "Variation under a page", contact);
         let theme = crate::themes::active(&app).unwrap();
         let dir = std::env::temp_dir().join(format!("rp-demo-variations-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let said = save_demo_for(&app, &dir, &theme.slug, &["product", "product_variation", "zz_form"]);
+        let said = save_demo_for(&app, &dir, &theme.slug, &["product", "product_variation", "page"]);
         let xml = std::fs::read_to_string(dir.join("demos/shop/content.xml")).unwrap();
         assert!(xml.contains("Mug – blue") && said.contains("1 product_variation"), "{said}");
-        assert!(!xml.contains("Orphan variation") && !xml.contains("Contact form") && !xml.contains("Filler"), "{xml}");
-        assert!(save(&app, &dir, &theme.slug, "x", "X", "", &["zz_form".to_string()], &[]).is_err(), "never on its own");
+        assert!(xml.contains("Contact") && !xml.contains("Variation under a page"), "only under a product: {xml}");
+        assert!(!xml.contains("Orphan variation") && !xml.contains("Contact form") && !xml.contains("jane@") && !xml.contains("Filler"), "{xml}");
+        let types = |t: &[&str]| t.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        for asked in [&["page", "zz_form"][..], &["zz_form"], &["product_variation"], &["page", "product_variation"]] {
+            let e = save(&app, &dir, &theme.slug, "x", "X", "", &types(asked), &[]).unwrap_err();
+            assert!(e.contains("never goes into a demo") || e.contains("public content type"), "{asked:?}: {e}");
+        }
+        assert!(!dir.join("demos/x").exists());
         crate::app::set_current_user(0);
         let _ = std::fs::remove_dir_all(dir);
     }

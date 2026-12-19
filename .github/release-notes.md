@@ -7,7 +7,7 @@
 ### Fixes
 
 - `save_demo`: a demo it saved no longer fails `check_project` with media "not in media/": the check now looks for files where `save_demo` puts them (`media/<year>/<month>/`), as the import does. (#52)
-- `save_demo`: product variations and other types that aren't public now come along with the products they belong to when listed in `types`; on their own they still stay out, so a form plugin's stored forms never ship. (#51)
+- `save_demo`: product variations now come along with the products they belong to when both are listed in `types`. Other types that aren't public are refused with a clear message, so a form plugin's entries never ship in a theme, even when they hang under an exported page. (#51)
 - Themes screen: "Report an issue" is a small link at the foot of each theme card, as on the Plugins screen, not a button beside Activate.
 - Agent chat: a link followed by a comma, full stop or closing bracket no longer takes that character into the link (it led to a page that doesn't exist).
 
