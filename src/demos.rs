@@ -499,9 +499,14 @@ fn resolve(app: &App, v: &Value, r: &crate::importer::Report, missing: &mut Vec<
             out.insert("target".into(), Value::from(target.unwrap_or_else(|| "custom".into())));
             Value::Object(out)
         }
-        Value::Object(o) if o.len() == 1 && (o.contains_key("media") || o.contains_key("page") || o.contains_key("post")) => {
-            let (kind, name) = o.iter().next().unwrap();
+        Value::Object(o)
+            if o.len() == 1 && (o.contains_key("media") || o.contains_key("page") || o.contains_key("post"))
+                || o.len() == 2 && o.contains_key("post") && o.get("type").is_some_and(|t| t.is_string()) =>
+        {
+            let (kind, name) = o.iter().find(|(k, _)| *k != "type").unwrap();
             let name = name.as_str().unwrap_or("");
+            // Another type than post or page names itself (a shop's products).
+            let kind = o.get("type").and_then(|t| t.as_str()).unwrap_or(kind.as_str());
             let id = if kind == "media" {
                 r.files.get(name).or_else(|| r.files.iter().find(|(k, _)| k.rsplit('/').next() == Some(name)).map(|(_, id)| id)).copied()
             } else {
@@ -652,7 +657,10 @@ pub fn import(app: &App, d: &Demo, replace: bool, remove_previous: bool) -> Resu
         }
     }
     if !kept_media.is_empty() {
-        notes.push(format!("Earlier demo images kept because something uses them: {}.", kept_media.join(", ")));
+        notes.push(format!(
+            "The demo has new versions of these images; the earlier ones stay because something uses them (or you may not delete them), and are now yours: removing the demo leaves them. {}.",
+            kept_media.join(", ")
+        ));
     }
     let mut st = state(app);
     let mut entry = st.get(&mine).cloned().unwrap_or_else(|| serde_json::json!({}));
@@ -677,7 +685,8 @@ pub fn import(app: &App, d: &Demo, replace: bool, remove_previous: bool) -> Resu
 /// An item a demo import made that the owner hasn't changed since (as `fingerprint` saw it then).
 fn unchanged(app: &App, id: i64) -> bool {
     let at = app.post_meta(id, "_rp_demo_modified");
-    !at.is_empty() && app.get_post(id).is_some_and(|p| fingerprint(app, &p) == at)
+    // Only what the importing user may edit.
+    !at.is_empty() && app.current_user_can_for("edit_post", id) && app.get_post(id).is_some_and(|p| fingerprint(app, &p) == at)
 }
 
 /// What the owner would change in an item: its text, place, date, terms, custom fields (alt
@@ -690,8 +699,29 @@ fn fingerprint(app: &App, p: &crate::posts::Post) -> String {
     let mut terms: Vec<i64> = app.db.rows("SELECT term_taxonomy_id FROM {term_relationships} WHERE object_id=?1", &crate::db::params![p.id]).iter().map(|r| r.i64(0)).collect();
     terms.sort();
     let comments = app.db.query_i64("SELECT COUNT(*) FROM {comments} WHERE comment_post_ID=?1", &crate::db::params![p.id]);
-    crate::util::sha256_hex(format!("{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{:?}\0{:?}\0{comments}", p.title, p.content, p.excerpt, p.status, p.name, p.parent, p.date, p.menu_order, terms, meta).as_bytes())
-        [..24]
+    // Who may see and answer it too: a password, another author or closed comments are the
+    // owner's choice, and a refresh must never undo them.
+    crate::util::sha256_hex(
+        format!(
+            "{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{:?}\0{:?}\0{comments}\0{}\0{}\0{}\0{}\0{}",
+            p.title,
+            p.content,
+            p.excerpt,
+            p.status,
+            p.name,
+            p.parent,
+            p.date,
+            p.menu_order,
+            terms,
+            meta,
+            p.password,
+            p.author,
+            p.comment_status,
+            p.ping_status,
+            app.is_sticky(p.id)
+        )
+        .as_bytes(),
+    )[..24]
         .to_string()
 }
 
@@ -712,7 +742,8 @@ fn media_used(app: &App, p: &crate::posts::Post) -> bool {
     fn names(v: &Value, id: &str) -> bool {
         match v {
             Value::Number(n) => n.to_string() == id,
-            Value::String(s) => s == id,
+            // A link option to it (`media:<id>`) too.
+            Value::String(s) => s == id || s.strip_prefix("media:") == Some(id),
             Value::Array(a) => a.iter().any(|x| names(x, id)),
             Value::Object(o) => o.iter().any(|(k, x)| !RESERVED_MODS.contains(&k.as_str()) && names(x, id)),
             _ => false,
@@ -721,8 +752,9 @@ fn media_used(app: &App, p: &crate::posts::Post) -> bool {
     let in_options = app.db.rows("SELECT option_value FROM {options} WHERE option_name LIKE 'theme!_mods!_%' ESCAPE '!'", &[]).iter().any(|r| names(&crate::util::maybe_unserialize(&r.str(0)), &id));
     let widgets = app.opt("widget_block");
     app.db.query_i64(
-        "SELECT COUNT(*) FROM {postmeta} pm JOIN {posts} p ON p.ID=pm.post_id WHERE pm.meta_key='_thumbnail_id' AND pm.meta_value=?1 AND p.post_status<>'trash'",
-        &crate::db::params![id.clone()],
+        // A featured image or any other field naming it (a gallery, a plugin's image field).
+        "SELECT COUNT(*) FROM {postmeta} pm JOIN {posts} p ON p.ID=pm.post_id WHERE pm.meta_value=?1 AND pm.meta_key NOT LIKE '!_rp!_demo%' ESCAPE '!' AND pm.meta_key<>'_wp_attached_file' AND p.ID<>?2 AND p.post_status<>'trash'",
+        &crate::db::params![id.clone(), p.id],
     ) > 0
         || in_content
         || ["site_icon", "custom_logo"].iter().any(|o| app.opt(o) == id)
@@ -805,6 +837,15 @@ pub fn remove(app: &App, mark: &str) -> (usize, Vec<String>) {
 
 /// The media ids an option value names, and the value with them written as `{"media": path}`
 /// (and pages and posts as `{"page": slug}`), by its theme-options.json field (repeaters too).
+/// A post or page in demo.json by name; another type says which (`resolve` finds it by both).
+fn post_name(p: &crate::posts::Post) -> Value {
+    match p.post_type.as_str() {
+        "page" => serde_json::json!({"page": p.name}),
+        "post" => serde_json::json!({"post": p.name}),
+        t => serde_json::json!({"post": p.name, "type": t}),
+    }
+}
+
 fn option_out(app: &App, field: &Value, v: &Value, files: &std::collections::HashMap<i64, String>, ids: &mut Vec<i64>, exported: &std::collections::HashSet<i64>) -> Option<Value> {
     let id = v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
     match field["type"].as_str().unwrap_or("") {
@@ -812,7 +853,7 @@ fn option_out(app: &App, field: &Value, v: &Value, files: &std::collections::Has
             ids.push(id);
             files.get(&id).map(|f| serde_json::json!({"media": f}))
         }
-        "page" | "post" if id > 0 => app.get_post(id).filter(|p| exported.contains(&p.id)).map(|p| serde_json::json!({ (if p.post_type == "page" { "page" } else { "post" }): p.name })),
+        "page" | "post" if id > 0 => app.get_post(id).filter(|p| exported.contains(&p.id)).map(|p| post_name(&p)),
         "page" | "post" => Some(v.clone()),
         // A link to a page, file or category here: by name (`target_ref`), as the import finds it
         // there; its address here means nothing there (#53). One that doesn't come along is cleared.
@@ -823,7 +864,7 @@ fn option_out(app: &App, field: &Value, v: &Value, files: &std::collections::Has
             if let Some((kind, id)) = target.split_once(':') {
                 let id: i64 = id.parse().unwrap_or(0);
                 let named = match kind {
-                    "post" => app.get_post(id).filter(|p| exported.contains(&p.id)).map(|p| serde_json::json!({ (if p.post_type == "page" { "page" } else { "post" }): p.name })),
+                    "post" => app.get_post(id).filter(|p| exported.contains(&p.id)).map(|p| post_name(&p)),
                     "media" => {
                         ids.push(id);
                         files.get(&id).map(|f| serde_json::json!({"media": f}))
@@ -1193,7 +1234,9 @@ pub(crate) mod tests {
             })
             .unwrap()
         };
-        let home = page("Welcome", &format!("<!-- wp:image {{\"id\":{pic}}} --><figure class=\"wp-block-image\"><img src=\"x\" class=\"wp-image-{pic}\"/></figure><!-- /wp:image -->"), "publish", "");
+        let pic_url = crate::media::attachment_url(&a, &a.get_post(pic).unwrap());
+        let home =
+            page("Welcome", &format!("<!-- wp:image {{\"id\":{pic}}} --><figure class=\"wp-block-image\"><img src=\"{pic_url}\" class=\"wp-image-{pic}\"/></figure><!-- /wp:image -->"), "publish", "");
         a.set_post_meta(home, "_thumbnail_id", &pic.to_string());
         a.set_post_meta(home, "price", "4.50");
         a.set_post_meta(home, "stripe_secret", "sk_live_x");
@@ -1262,22 +1305,48 @@ pub(crate) mod tests {
         // The theme updates its demo (#54): imported again, what the owner left alone takes the new
         // version in place; a changed image comes in new and the old one goes once unused.
         let xml_path = dir.join("demos/cafe/content.xml");
-        std::fs::write(&xml_path, std::fs::read_to_string(&xml_path).unwrap().replace("4.50", "5.00")).unwrap();
-        let mut img2 = Vec::new();
-        image::RgbImage::new(9, 6).write_to(&mut std::io::Cursor::new(&mut img2), image::ImageFormat::Png).unwrap();
-        std::fs::write(dir.join("demos/cafe/media").join(&rel), &img2).unwrap();
-        let done = import(&b, &list(&dir, "https://b.test/t").0[0], false, false).unwrap();
+        let edit_xml = |from: &str, to: &str| std::fs::write(&xml_path, std::fs::read_to_string(&xml_path).unwrap().replace(from, to)).unwrap();
+        let png = |w: u32| {
+            let mut out = Vec::new();
+            image::RgbImage::new(w, 6).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+            out
+        };
+        let again = || import(&b, &list(&dir, "https://b.test/t").0[0], false, false).unwrap();
+        // Nothing changed in the demo: nothing is touched (no revision, no new copies).
+        let same = again();
+        assert!(!same.summary.contains("updated") && b.post_meta(front, "_thumbnail_id") == hero.to_string(), "{}", same.summary);
+        edit_xml("4.50", "5.00");
+        std::fs::write(dir.join("demos/cafe/media").join(&rel), png(9)).unwrap();
+        let done = again();
         let front2: i64 = b.opt("page_on_front").parse().unwrap();
         let hero2 = b.post_meta(front, "_thumbnail_id").parse::<i64>().unwrap();
         assert_eq!((front2, b.post_meta(front, "price").as_str()), (front, "5.00"), "{}", done.summary);
         assert!(hero2 != hero && b.get_post(hero).is_none(), "new image, old one gone: {}", done.summary);
-        assert!(b.get_post(front).unwrap().content.contains(&format!("wp-image-{hero2}")));
+        let content = b.get_post(front).unwrap().content;
+        assert!(content.contains(&format!("wp-image-{hero2}")), "{content}");
         assert_eq!(crate::theme_options::stored(&b, &bt.slug)["hero"], Value::from(hero2));
-        // What the owner changed stays theirs.
+        // Text only: the unchanged image keeps this site's address in the refreshed page.
+        edit_xml("5.00", "5.50");
+        again();
+        let content = b.get_post(front).unwrap().content;
+        let here = crate::media::attachment_url(&b, &b.get_post(hero2).unwrap());
+        assert!(b.post_meta(front, "price") == "5.50" && content.contains(&here) && !content.contains("a.test") && !content.contains(&pic_url), "{content}");
+        // An image the owner uses elsewhere (a field, a link option) is kept when the demo's changes.
+        let mine = b.save_post(crate::posts::PostInput { title: Some("Mine".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        b.set_post_meta(mine, "hero_image", &hero2.to_string());
+        std::fs::write(dir.join("demos/cafe/media").join(&rel), png(10)).unwrap();
+        let kept = again();
+        assert!(b.get_post(hero2).is_some() && kept.notes.iter().any(|n| n.contains("are now yours")), "{:?}", kept.notes);
+        // What the owner changed stays theirs: text, and who may see it (a password, its author).
+        b.save_post(crate::posts::PostInput { id: front, password: Some("s3cret".into()), ..Default::default() }).unwrap();
+        edit_xml("5.50", "6.00");
+        again();
+        let p = b.get_post(front).unwrap();
+        assert_eq!((p.password.as_str(), b.post_meta(front, "price").as_str()), ("s3cret", "5.50"), "a protected page stays protected");
         b.save_post(crate::posts::PostInput { id: front, title: Some("Our welcome".into()), ..Default::default() }).unwrap();
-        std::fs::write(&xml_path, std::fs::read_to_string(&xml_path).unwrap().replace("5.00", "6.00")).unwrap();
-        import(&b, &list(&dir, "https://b.test/t").0[0], false, false).unwrap();
-        assert_eq!((b.get_post(front).unwrap().title.as_str(), b.post_meta(front, "price").as_str()), ("Our welcome", "5.00"));
+        edit_xml("6.00", "7.00");
+        again();
+        assert_eq!((b.get_post(front).unwrap().title.as_str(), b.post_meta(front, "price").as_str()), ("Our welcome", "5.50"));
         crate::app::set_current_user(0);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1429,6 +1498,21 @@ pub(crate) mod tests {
 
     fn save_demo_for(app: &App, dir: &Path, theme: &str, types: &[&str]) -> String {
         save(app, dir, theme, "shop", "Shop", "", &types.iter().map(|t| t.to_string()).collect::<Vec<_>>(), &[]).unwrap()
+    }
+
+    /// A link or field naming another type's item (a product) finds it by type and name.
+    #[test]
+    fn other_types_resolve_by_type() {
+        let app = crate::testsite::site("demo-resolve");
+        let mut r = crate::importer::Report::default();
+        r.ids.push(("product".into(), "mug".into(), 7));
+        r.ids.push(("post".into(), "mug".into(), 8));
+        let mut missing = Vec::new();
+        assert_eq!(resolve(&app, &serde_json::json!({"post": "mug", "type": "product"}), &r, &mut missing), Value::from(7));
+        assert_eq!(resolve(&app, &serde_json::json!({"post": "mug"}), &r, &mut missing), Value::from(8));
+        let link = resolve(&app, &serde_json::json!({"text": "Buy", "url": "", "target": "", "target_ref": {"post": "mug", "type": "product"}}), &r, &mut missing);
+        assert_eq!(link["target"], Value::from("post:7"));
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     #[test]

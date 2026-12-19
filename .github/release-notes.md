@@ -3,7 +3,7 @@
 ### Fixes
 
 - Theme demos: link theme options (a footer or button link to a page, file or category) now point at the imported page there, not at a page id from the site the demo was saved on; a link to something the demo doesn't include is cleared rather than left pointing elsewhere. Demos saved before need saving again with `save_demo`. (#53)
-- Theme demos: importing a demo again after its theme was updated brings in the new version. Pages, posts and menu items the demo made that you haven't changed are updated in place, and a changed image comes in new (the old one is removed once nothing uses it); what you changed stays yours. (#54)
+- Theme demos: importing a demo again after its theme was updated brings in the new version. Pages, posts and menu items the demo made that you haven't changed, and whose demo version changed, are updated in place; a changed image comes in new and the old one is removed once nothing uses it (a featured image, any field, a link, content, the logo). What you changed stays yours, including a password, author or closed comments. (#54)
 
 ## What's new in 0.1.38
 

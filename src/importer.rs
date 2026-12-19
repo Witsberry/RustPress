@@ -224,6 +224,32 @@ fn ensure_term(app: &App, terms: &mut HashMap<(String, String), i64>, tax: &str,
     Some(id)
 }
 
+/// A demo item's own version in its file (text, place, fields, terms): a later import tells a
+/// changed version from the same one (`_rp_demo_src`).
+fn item_hash(it: &Node) -> String {
+    let mut meta: Vec<(String, String)> = it.all("wp:postmeta").map(|m| (m.get("wp:meta_key"), m.raw("wp:meta_value"))).filter(|(k, _)| !SKIP_META.contains(&k.as_str())).collect();
+    meta.sort();
+    let mut terms: Vec<String> = it.all("category").map(|c| format!("{}:{}", c.attr("domain"), c.attr("nicename"))).collect();
+    terms.sort();
+    crate::util::sha256_hex(
+        format!(
+            "{}\0{}\0{}\0{}\0{}\0{}\0{}\0{}\0{:?}\0{:?}",
+            it.raw("title"),
+            it.raw("content:encoded"),
+            it.raw("excerpt:encoded"),
+            it.get("wp:status"),
+            it.get("wp:post_name"),
+            it.get("wp:post_parent"),
+            it.get("wp:menu_order"),
+            it.get("wp:is_sticky"),
+            meta,
+            terms
+        )
+        .as_bytes(),
+    )[..24]
+        .to_string()
+}
+
 /// A demo's menu: its own (term meta `_rp_demo` = mark), never the owner's or another demo's of
 /// the same name; a clash gets the demo's name added (“Main (cafe)”).
 fn demo_menu(app: &App, terms: &mut HashMap<(String, String), i64>, mark: &str, name: &str, slug: &str, r: &mut Report) -> Option<i64> {
@@ -285,7 +311,8 @@ impl Report {
     pub fn summary(&self) -> String {
         let mut types: Vec<String> = self.posts.iter().map(|(t, n)| format!("{n} {t}")).collect();
         types.sort();
-        let refreshed = if self.refreshed.is_empty() && self.replaced.is_empty() { String::new() } else { format!(" {} updated to the new version.", self.refreshed.len() + self.replaced.len()) };
+        let refreshed =
+            if self.refreshed.is_empty() && self.replaced.is_empty() { String::new() } else { format!(" {} updated to the demo's new version.", self.refreshed.len() + self.replaced.len()) };
         format!(
             "Imported {} ({} attachments downloaded), {} comments, {} terms, {} new authors. {} already existed and were skipped.{refreshed}",
             if types.is_empty() { "no items".to_string() } else { types.join(", ") },
@@ -316,6 +343,7 @@ const SKIP_META: &[&str] = &[
     "_wp_trash_meta_time",
     "_rp_demo",
     "_rp_demo_modified",
+    "_rp_demo_src",
 ];
 
 fn download(url: &str, allow_local: bool) -> Result<Vec<u8>, String> {
@@ -464,35 +492,57 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
         } else {
             app.db.query_i64("SELECT ID FROM {posts} WHERE post_title=?1 AND post_date=?2 AND post_type=?3 LIMIT 1", &crate::db::params![title, date, ptype])
         };
-        // An earlier import's item the owner hasn't changed takes this version: text in place, a
-        // changed media file as a new attachment.
-        let mut refresh_of = (existing > 0 && opts.mark.is_some() && opts.refresh.is_some_and(|f| f(app, existing))).then_some(existing);
-        if let (Some(old), true) = (refresh_of, ptype == "attachment") {
-            let url = it.get("wp:attachment_url");
-            let url = if url.is_empty() { it.get("guid") } else { url };
-            let now = opts.media_dir.as_ref().and_then(|d| local_media(d, &media_key(&url)).ok());
-            let rel = app.post_meta(old, "_wp_attached_file");
-            let had = (!rel.is_empty() && !rel.contains("..")).then(|| std::fs::read(app.cfg.uploads_dir().join(&rel)).ok()).flatten();
-            if now.is_none() || now == had {
-                refresh_of = None;
+        // A demo's item as the file has it (`_rp_demo_src`): imported again, an earlier import's
+        // item takes the file's version only when that version changed and the owner hasn't
+        // changed theirs (text in place; a changed media file as a new attachment).
+        let url = {
+            let u = it.get("wp:attachment_url");
+            if u.is_empty() {
+                it.get("guid")
+            } else {
+                u
             }
-        }
+        };
+        let mut media_bytes: Option<Result<Vec<u8>, String>> = None;
+        let src_hash = match (&opts.mark, ptype == "attachment") {
+            (None, _) => None,
+            (Some(_), true) => {
+                let got = opts.media_dir.as_ref().map(|d| local_media(d, &media_key(&url)));
+                let h = got.as_ref().and_then(|g| g.as_ref().ok()).map(|d| crate::util::sha256_hex(d));
+                media_bytes = got;
+                h
+            }
+            (Some(_), false) => Some(item_hash(it)),
+        };
+        let refresh_of = match (existing > 0, &src_hash, opts.refresh) {
+            (true, Some(h), Some(may)) => {
+                let had = app.post_meta(existing, "_rp_demo_src");
+                if had.is_empty() && ptype == "attachment" {
+                    // Imported before files were remembered: taken as this version.
+                    app.set_post_meta(existing, "_rp_demo_src", h);
+                    None
+                } else {
+                    (had != *h && may(app, existing)).then_some(existing)
+                }
+            }
+            _ => None,
+        };
         if existing > 0 && refresh_of.is_none() {
             posts.insert(old_id, existing);
             r.skipped_existing += 1;
             r.ids.push((ptype.clone(), it.get("wp:post_name"), existing));
             if ptype == "attachment" {
-                let url = it.get("wp:attachment_url");
-                let url = if url.is_empty() { it.get("guid") } else { url };
                 r.files.insert(media_key(&url), existing);
+                // Content that links the file at the old site's address gets this site's.
+                if let Some(p) = app.get_post(existing) {
+                    urls.push((url.clone(), crate::media::attachment_url(app, &p)));
+                }
             }
             continue;
         }
         let author = authors.get(&it.get("dc:creator")).copied().or(opts.assign_to).unwrap_or(me);
         let meta: Vec<(String, String)> = it.all("wp:postmeta").map(|m| (m.get("wp:meta_key"), m.raw("wp:meta_value"))).filter(|(k, _)| !k.is_empty() && !SKIP_META.contains(&k.as_str())).collect();
         if ptype == "attachment" {
-            let url = it.get("wp:attachment_url");
-            let url = if url.is_empty() { it.get("guid") } else { url };
             if !opts.fetch_attachments && opts.media_dir.is_none() {
                 continue;
             }
@@ -501,9 +551,10 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
             let ext = fname.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
             let allowed = crate::media::ALLOWED.contains(&ext.as_str()) && ext != "svg";
             match (if allowed { Ok(()) } else { Err(format!("file type .{ext} isn't imported")) })
-                .and_then(|_| match &opts.media_dir {
-                    Some(dir) => local_media(dir, &media_key(&url)),
-                    None => download(&url, opts.allow_local),
+                .and_then(|_| match (media_bytes.take(), &opts.media_dir) {
+                    (Some(got), _) => got,
+                    (None, Some(dir)) => local_media(dir, &media_key(&url)),
+                    (None, None) => download(&url, opts.allow_local),
                 })
                 .and_then(|data| crate::media::upload(app, &fname, &data, Some(title.trim()), 0))
             {
@@ -515,6 +566,9 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
                             r.replaced.push((old, id));
                         }
                         app.set_post_meta(id, "_rp_demo", &format!("{m}#{old_id}"));
+                    }
+                    if let Some(h) = &src_hash {
+                        app.set_post_meta(id, "_rp_demo_src", h);
                     }
                     r.files.insert(media_key(&url), id);
                     r.created.push(id);
@@ -542,10 +596,23 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
                             parents.push((id, par));
                         }
                     }
-                    r.attachments += 1;
-                    *r.posts.entry("attachments".into()).or_default() += 1;
+                    if refresh_of.is_none() {
+                        r.attachments += 1;
+                        *r.posts.entry("attachments".into()).or_default() += 1;
+                    }
                 }
-                Err(e) => r.note(format!("Media “{fname}” could not be {}: {e}", if opts.media_dir.is_some() { "added" } else { "downloaded" })),
+                Err(e) => {
+                    r.note(format!("Media “{fname}” could not be {}: {e}", if opts.media_dir.is_some() { "added" } else { "downloaded" }));
+                    // The new version failed: the earlier file stays in use.
+                    if let Some(old) = refresh_of {
+                        posts.insert(old_id, old);
+                        r.files.insert(media_key(&url), old);
+                        r.ids.push(("attachment".into(), it.get("wp:post_name"), old));
+                        if let Some(p) = app.get_post(old) {
+                            urls.push((url.clone(), crate::media::attachment_url(app, &p)));
+                        }
+                    }
+                }
             }
             continue;
         }
@@ -577,15 +644,22 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
             excerpt: Some(it.raw("excerpt:encoded")),
             status: Some(status),
             name: Some(it.get("wp:post_name")).filter(|n| !n.is_empty()),
-            author: Some(author),
+            author: if refresh_of.is_some() { None } else { Some(author) },
             menu_order: it.get("wp:menu_order").parse().ok(),
-            comment_status: Some(it.get("wp:comment_status")).filter(|s| !s.is_empty()),
-            ping_status: Some(it.get("wp:ping_status")).filter(|s| !s.is_empty()),
-            password: Some(it.get("wp:post_password")),
+            comment_status: Some(it.get("wp:comment_status")).filter(|s| !s.is_empty() && refresh_of.is_none()),
+            ping_status: Some(it.get("wp:ping_status")).filter(|s| !s.is_empty() && refresh_of.is_none()),
+            password: if refresh_of.is_some() { None } else { Some(it.get("wp:post_password")) },
             date: Some(date.clone()).filter(|d| !d.is_empty() && !d.starts_with("0000")),
             terms: by_tax.into_iter().collect(),
             meta: if is_menu { vec![] } else { meta.iter().filter(|(k, _)| k != "_thumbnail_id").cloned().collect() },
-            sticky: if it.get("wp:is_sticky") == "1" { Some(true) } else { None },
+            // A refresh leaves who may see and answer it as the owner has it.
+            sticky: if refresh_of.is_some() {
+                None
+            } else if it.get("wp:is_sticky") == "1" {
+                Some(true)
+            } else {
+                None
+            },
             ..Default::default()
         };
         let earlier: Vec<String> = it.all("wp:postmeta").filter(|m| m.get("wp:meta_key") == "_wp_old_slug").map(|m| m.get("wp:meta_value")).filter(|v| !v.is_empty()).take(20).collect();
@@ -594,8 +668,18 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
                 if let Some(m) = &opts.mark {
                     app.set_post_meta(id, "_rp_demo", &format!("{m}#{old_id}"));
                 }
+                if let Some(h) = &src_hash {
+                    app.set_post_meta(id, "_rp_demo_src", h);
+                }
                 if refresh_of.is_some() {
                     r.refreshed.push(id);
+                    // What the new version took away goes too (parent, featured image).
+                    if it.get("wp:post_parent").parse::<i64>().unwrap_or(0) <= 0 {
+                        let _ = app.db.execute("UPDATE {posts} SET post_parent=0 WHERE ID=?1", &crate::db::params![id]);
+                    }
+                    if !meta.iter().any(|(k, _)| k == "_thumbnail_id") {
+                        app.delete_post_meta(id, "_thumbnail_id");
+                    }
                 } else {
                     r.created.push(id);
                 }
