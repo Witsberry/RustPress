@@ -952,16 +952,23 @@ mod responsive_tests {
             ids.push(super::upload(&app, &format!("g{i}.jpg"), jpg.get_ref(), None, post).unwrap());
         }
         let html = |n: usize| ids[..n].iter().map(|id| format!(r#"<figure class="wp-block-image"><img class="wp-image-{id}" src="/x.jpg"></figure>"#)).collect::<String>();
-        // As in a page view: a request, its cache empty at the start.
+        // As in a page view: a request, its cache empty at the start. Tests running at the same
+        // time empty it too (any write, process-wide): measure again until no write came between.
         let cost = |n: usize| {
-            crate::reqcache::invalidate();
-            crate::reqcache::begin();
-            crate::db::take_stats();
-            let out = super::filter_content_images(&app, &html(n));
-            let q = crate::db::take_stats().0;
-            crate::reqcache::end();
-            assert_eq!(out.matches(" srcset=").count(), n, "{out}");
-            q
+            for attempt in 0.. {
+                crate::reqcache::invalidate();
+                crate::reqcache::begin();
+                let before = crate::reqcache::generation();
+                crate::db::take_stats();
+                let out = super::filter_content_images(&app, &html(n));
+                let q = crate::db::take_stats().0;
+                crate::reqcache::end();
+                assert_eq!(out.matches(" srcset=").count(), n, "{out}");
+                if crate::reqcache::generation() == before || attempt == 200 {
+                    return q;
+                }
+            }
+            unreachable!()
         };
         let (one, ten) = (cost(1), cost(10));
         assert!(ten <= one && ten <= 6, "one image: {one} queries, ten: {ten}");

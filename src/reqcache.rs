@@ -126,6 +126,12 @@ pub fn end() {
     clear_local();
 }
 
+/// The process-wide write count (tests measuring the cache retry while other tests write).
+#[cfg(test)]
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub fn invalidate() {
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     clear_local();
