@@ -1,3 +1,9 @@
+## What's new in 0.1.38
+
+### Speed
+
+- Pages with many images: each image in a post's content used to cost about three database lookups every time the page was shown (its record, its sizes, the post it belongs to). They're now looked up together, so a page needs the same few lookups whether it shows one image or fifty. (#50)
+
 ## What's new in 0.1.37
 
 ### New

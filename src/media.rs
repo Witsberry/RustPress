@@ -445,6 +445,14 @@ pub fn filter_content_images(app: &App, html: &str) -> String {
         return html.to_string();
     }
     let widths = crate::themes::active(app).map(|t| (t.content_width, t.wide_width)).unwrap_or((0, 0));
+    // Every image of the page in one go, then the posts they belong to: a few queries for the
+    // page, not three per image (#50).
+    let ids: Vec<i64> = IMG.find_iter(html).filter(|m| !m.as_str().contains("srcset=")).filter_map(|m| ID.captures(m.as_str()).and_then(|c| c[1].parse().ok())).collect();
+    if !ids.is_empty() {
+        app.prime_posts(&ids);
+        let parents: Vec<i64> = ids.iter().filter_map(|id| app.get_post(*id)).map(|p| p.parent).filter(|p| *p > 0).collect();
+        app.prime_posts(&parents);
+    }
     let mut first = true;
     IMG.replace_all(html, |c: &regex::Captures| {
         let tag = c[0].to_string();
@@ -925,6 +933,38 @@ mod responsive_tests {
         crate::app::set_current_user(0);
         let out = super::filter_content_images(&app, &html);
         assert!(!out.contains("secret-plan") && !out.contains("srcset"), "{out}");
+    }
+
+    /// Images in content are looked up together: the queries for a page don't grow with its
+    /// images (#50).
+    #[test]
+    fn content_images_cost_the_same_few_queries() {
+        let app = crate::testsite::site("srcset-queries");
+        app.update_option("uploads_use_yearmonth_folders", "0");
+        crate::app::set_current_user(1);
+        let post = app.save_post(crate::posts::PostInput { title: Some("Gallery".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
+        crate::app::set_current_user(0);
+        let mut ids = Vec::new();
+        for i in 0..10 {
+            let img = image::RgbImage::from_pixel(1600, 900, image::Rgb([i * 20, 30, 40]));
+            let mut jpg = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(img).write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+            ids.push(super::upload(&app, &format!("g{i}.jpg"), jpg.get_ref(), None, post).unwrap());
+        }
+        let html = |n: usize| ids[..n].iter().map(|id| format!(r#"<figure class="wp-block-image"><img class="wp-image-{id}" src="/x.jpg"></figure>"#)).collect::<String>();
+        // As in a page view: a request, its cache empty at the start.
+        let cost = |n: usize| {
+            crate::reqcache::invalidate();
+            crate::reqcache::begin();
+            crate::db::take_stats();
+            let out = super::filter_content_images(&app, &html(n));
+            let q = crate::db::take_stats().0;
+            crate::reqcache::end();
+            assert_eq!(out.matches(" srcset=").count(), n, "{out}");
+            q
+        };
+        let (one, ten) = (cost(1), cost(10));
+        assert!(ten <= one && ten <= 6, "one image: {one} queries, ten: {ten}");
     }
 
     /// What a theme or author already wrote stays: a srcset leaves the tag alone, a sizes is kept.
