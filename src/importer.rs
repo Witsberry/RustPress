@@ -224,6 +224,19 @@ fn ensure_term(app: &App, terms: &mut HashMap<(String, String), i64>, tax: &str,
     Some(id)
 }
 
+/// Whether an item in the file shows one of these media (by their ids in the file): its featured
+/// image, an image or block in its content.
+fn shows_any(it: &Node, media: &std::collections::HashSet<i64>) -> bool {
+    if media.is_empty() {
+        return false;
+    }
+    let content = it.raw("content:encoded");
+    it.all("wp:postmeta").any(|m| m.get("wp:meta_key") == "_thumbnail_id" && m.raw("wp:meta_value").trim().parse::<i64>().is_ok_and(|n| media.contains(&n)))
+        || media.iter().any(|n| {
+            content.contains(&format!("wp-image-{n}\"")) || content.contains(&format!("wp-image-{n} ")) || content.contains(&format!("\"id\":{n},")) || content.contains(&format!("\"id\":{n}}}"))
+        })
+}
+
 /// A demo item's own version in its file (text, place, fields, terms): a later import tells a
 /// changed version from the same one (`_rp_demo_src`).
 fn item_hash(it: &Node) -> String {
@@ -462,6 +475,8 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
     ordered.extend(items.iter().filter(|i| i.get("wp:post_type") != "attachment" && i.get("wp:post_type") != "nav_menu_item"));
     ordered.extend(items.iter().filter(|i| i.get("wp:post_type") == "nav_menu_item"));
     let total = ordered.len();
+    // Media the demo replaced, by their ids in the file.
+    let mut replaced_in_file: std::collections::HashSet<i64> = Default::default();
     for (i, it) in ordered.into_iter().enumerate() {
         let ptype = it.get("wp:post_type");
         step(if ptype == "attachment" { "Importing media" } else { "Importing content" }, i, total);
@@ -522,7 +537,8 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
                     app.set_post_meta(existing, "_rp_demo_src", h);
                     None
                 } else {
-                    (had != *h && may(app, existing)).then_some(existing)
+                    // An item showing an image the demo replaced takes it too.
+                    ((had != *h || shows_any(it, &replaced_in_file)) && may(app, existing)).then_some(existing)
                 }
             }
             _ => None,
@@ -564,6 +580,7 @@ pub fn import(app: &App, nodes: &[Node], opts: &Options) -> Report {
                         if let Some(old) = refresh_of {
                             app.delete_post_meta(old, "_rp_demo");
                             r.replaced.push((old, id));
+                            replaced_in_file.insert(old_id);
                         }
                         app.set_post_meta(id, "_rp_demo", &format!("{m}#{old_id}"));
                     }

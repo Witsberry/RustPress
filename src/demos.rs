@@ -757,7 +757,16 @@ fn media_used(app: &App, p: &crate::posts::Post) -> bool {
         &crate::db::params![id.clone(), p.id],
     ) > 0
         || in_content
-        || ["site_icon", "custom_logo"].iter().any(|o| app.opt(o) == id)
+        // The site's logo and icon, the default share image (Settings › SEO).
+        || ["site_icon", "custom_logo", "site_logo"].iter().any(|o| app.opt(o) == id)
+        || crate::seo::settings(app)["og_image"].as_i64().is_some_and(|i| i.to_string() == id)
+        // A category's or a person's picture (a shop's category image, an avatar).
+        || ["termmeta", "usermeta"].iter().any(|t| {
+            app.db.query_i64(
+                &format!("SELECT COUNT(*) FROM {{{t}}} WHERE meta_value=?1 AND (meta_key LIKE '%image%' OR meta_key LIKE '%thumbnail%' OR meta_key LIKE '%logo%' OR meta_key LIKE '%icon%' OR meta_key LIKE '%photo%' OR meta_key LIKE '%avatar%' OR meta_key LIKE '%picture%')"),
+                &crate::db::params![id.clone()],
+            ) > 0
+        })
         || in_options
         || widgets.contains(&file)
         || widgets.contains(&format!("wp-image-{id}\\\""))
@@ -1337,6 +1346,12 @@ pub(crate) mod tests {
         std::fs::write(dir.join("demos/cafe/media").join(&rel), png(10)).unwrap();
         let kept = again();
         assert!(b.get_post(hero2).is_some() && kept.notes.iter().any(|n| n.contains("are now yours")), "{:?}", kept.notes);
+        // The site logo (Settings › General) too.
+        let hero3 = b.post_meta(front, "_thumbnail_id").parse::<i64>().unwrap();
+        b.update_option("site_logo", &hero3.to_string());
+        std::fs::write(dir.join("demos/cafe/media").join(&rel), png(11)).unwrap();
+        again();
+        assert!(hero3 != hero2 && b.get_post(hero3).is_some(), "the logo's image stays");
         // What the owner changed stays theirs: text, and who may see it (a password, its author).
         b.save_post(crate::posts::PostInput { id: front, password: Some("s3cret".into()), ..Default::default() }).unwrap();
         edit_xml("5.50", "6.00");
