@@ -358,9 +358,7 @@ fn short(v: &Value) -> String {
 /// Whether the demo ships the media file this URL names (by its uploads path, else its name), as
 /// the importer looks for it.
 pub fn has_media(d: &Demo, url: &str) -> bool {
-    let key = crate::importer::media_key(url);
-    let name = key.rsplit('/').next().unwrap_or("").to_string();
-    [key, name].iter().any(|k| !k.is_empty() && !k.split('/').any(|p| p == ".." || p.is_empty()) && regular(&d.dir.join("media").join(k)))
+    crate::importer::media_path(&d.dir.join("media"), &crate::importer::media_key(url)).is_some()
 }
 
 /// What importing would add and change. Reads the files; writes nothing.
@@ -836,15 +834,24 @@ pub fn save(app: &App, theme_dir: &Path, theme: &str, slug: &str, title: &str, d
     posts.retain(|p| p.password.is_empty());
     if !children.is_empty() {
         let parents: std::collections::HashSet<i64> = posts.iter().map(|p| p.id).collect();
-        let (kids, _) = app.query_posts(&crate::posts::PostQuery {
-            post_type: children.clone(),
-            status: vec!["publish".into()],
-            per_page: MAX_ITEMS as i64 + 1,
-            orderby: "ID".into(),
-            order: "ASC".into(),
-            ..Default::default()
-        });
-        posts.extend(kids.into_iter().filter(|k| k.password.is_empty() && parents.contains(&k.parent)));
+        // Asked for by parent, so a site with many more of them elsewhere can't push these out.
+        let mut ids: Vec<i64> = parents.iter().copied().collect();
+        ids.sort_unstable();
+        for parent in ids {
+            let (kids, _) = app.query_posts(&crate::posts::PostQuery {
+                post_type: children.clone(),
+                status: vec!["publish".into()],
+                parent: Some(parent),
+                per_page: MAX_ITEMS as i64 + 1,
+                orderby: "ID".into(),
+                order: "ASC".into(),
+                ..Default::default()
+            });
+            posts.extend(kids.into_iter().filter(|k| k.password.is_empty()));
+            if posts.len() > MAX_ITEMS {
+                break;
+            }
+        }
         if posts.len() > MAX_ITEMS {
             return Err(format!("More than {MAX_ITEMS} items with {}; a demo holds at most {MAX_ITEMS}. Pass fewer types.", children.join(", ")));
         }
@@ -1273,6 +1280,13 @@ pub(crate) mod tests {
         let add = |ty: &str, title: &str, parent: i64| {
             app.save_post(crate::posts::PostInput { post_type: Some(ty.into()), title: Some(title.into()), status: Some("publish".into()), parent: Some(parent), ..Default::default() }).unwrap()
         };
+        // Many variations of a product that doesn't come along, older than the mug's: they
+        // mustn't push the mug's out.
+        let filler = add("product", "Filler", 0);
+        app.save_post(crate::posts::PostInput { id: filler, status: Some("draft".into()), ..Default::default() }).unwrap();
+        for i in 0..502 {
+            add("product_variation", &format!("Filler {i}"), filler);
+        }
         let mug = add("product", "Mug", 0);
         add("product_variation", "Mug – blue", mug);
         add("product_variation", "Orphan variation", 999_999);
@@ -1284,7 +1298,7 @@ pub(crate) mod tests {
         let said = save_demo_for(&app, &dir, &theme.slug, &["product", "product_variation", "zz_form"]);
         let xml = std::fs::read_to_string(dir.join("demos/shop/content.xml")).unwrap();
         assert!(xml.contains("Mug – blue") && said.contains("1 product_variation"), "{said}");
-        assert!(!xml.contains("Orphan variation") && !xml.contains("Contact form"), "{xml}");
+        assert!(!xml.contains("Orphan variation") && !xml.contains("Contact form") && !xml.contains("Filler"), "{xml}");
         assert!(save(&app, &dir, &theme.slug, "x", "X", "", &["zz_form".to_string()], &[]).is_err(), "never on its own");
         crate::app::set_current_user(0);
         let _ = std::fs::remove_dir_all(dir);

@@ -448,7 +448,8 @@ pub fn filter_content_images(app: &App, html: &str) -> String {
     // Every image of the page in one go, then the posts they belong to: a few queries for the
     // page, not three per image (#50).
     let ids: Vec<i64> = IMG.find_iter(html).filter(|m| !m.as_str().contains("srcset=")).filter_map(|m| ID.captures(m.as_str()).and_then(|c| c[1].parse().ok())).collect();
-    if !ids.is_empty() {
+    // Without a request cache nothing is kept, and the lookups would only add queries.
+    if !ids.is_empty() && crate::reqcache::active() {
         app.prime_posts(&ids);
         let parents: Vec<i64> = ids.iter().filter_map(|id| app.get_post(*id)).map(|p| p.parent).filter(|p| *p > 0).collect();
         app.prime_posts(&parents);
@@ -972,6 +973,15 @@ mod responsive_tests {
         };
         let (one, ten) = (cost(1), cost(10));
         assert!(ten <= one && ten <= 6, "one image: {one} queries, ten: {ten}");
+        // Outside a request (agent tools, background rendering) nothing can be kept: looking
+        // images up ahead would only add queries, so each costs what it did before (#50).
+        let plain = |n: usize| {
+            crate::db::take_stats();
+            super::filter_content_images(&app, &html(n));
+            crate::db::take_stats().0
+        };
+        let (one, ten) = (plain(1), plain(10));
+        assert!(one <= 4 && ten <= 40, "uncached, one image: {one} queries, ten: {ten}");
     }
 
     /// What a theme or author already wrote stays: a srcset leaves the tag alone, a sizes is kept.

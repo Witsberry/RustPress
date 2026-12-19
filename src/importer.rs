@@ -164,9 +164,9 @@ fn plain_rel(rel: &str) -> bool {
     !rel.is_empty() && rel.len() <= 300 && rel.split('/').count() <= 4 && rel.split('/').all(|p| !p.is_empty() && !p.starts_with('.') && !p.contains(['\\', ':']) && !p.chars().any(char::is_control))
 }
 
-/// A media file in a demo's `dir` (`media_key` path, else the bare name), a regular file
-/// reached through no links.
-fn local_media(dir: &std::path::Path, key: &str) -> Result<Vec<u8>, String> {
+/// Where a media file is in a demo's `dir` (`media_key` path, else the bare name): a regular
+/// file reached through no links. The import and `check_project` share this rule.
+pub fn media_path(dir: &std::path::Path, key: &str) -> Option<std::path::PathBuf> {
     let name = key.rsplit('/').next().unwrap_or("");
     for rel in [key, name] {
         if !plain_rel(rel) {
@@ -183,10 +183,15 @@ fn local_media(dir: &std::path::Path, key: &str) -> Result<Vec<u8>, String> {
             }
         }
         if ok && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
-            return std::fs::read(&path).map_err(|e| e.to_string());
+            return Some(path);
         }
     }
-    Err("it isn't in the demo's media folder".into())
+    None
+}
+
+fn local_media(dir: &std::path::Path, key: &str) -> Result<Vec<u8>, String> {
+    let path = media_path(dir, key).ok_or("it isn't in the demo's media folder")?;
+    std::fs::read(&path).map_err(|e| e.to_string())
 }
 
 fn ensure_term(app: &App, terms: &mut HashMap<(String, String), i64>, tax: &str, name: &str, slug: &str, desc: &str, parent: i64, r: &mut Report) -> Option<i64> {
