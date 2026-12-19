@@ -141,6 +141,15 @@ pub fn background_check(app: &App) {
     }
     let last = app.opt_json(OPTION)["checked"].as_i64().unwrap_or(0);
     if chrono::Utc::now().timestamp() - last > 12 * 3600 {
+        // Plugins and themes from the directory too, so their screens show new versions
+        // without anyone opening the directory first.
+        if crate::directory::source().is_some() {
+            if let Err(e) = crate::directory::packages(true) {
+                if app.cfg.debug {
+                    app.log(&format!("directory update check: {e}"));
+                }
+            }
+        }
         if let Err(e) = check(app) {
             // Remember the attempt so an offline server doesn't retry every 30 seconds.
             let mut v = app.opt_json(OPTION);

@@ -931,6 +931,8 @@ pub fn themes(s: &Screen) -> Resp {
     let mut cards = String::new();
     let mut themes = crate::themes::list(app);
     themes.sort_by_key(|t| t.slug != active);
+    let updates: std::collections::HashMap<String, crate::directory::Package> =
+        crate::directory::known_updates(app).into_iter().filter(|(p, _)| p.kind == "theme").map(|(p, _)| (p.slug.clone(), p)).collect();
     for t in &themes {
         let is_active = t.slug == active;
         let css = std::fs::read_to_string(t.dir.join("style.css")).unwrap_or_default();
@@ -989,6 +991,9 @@ pub fn themes(s: &Screen) -> Resp {
             esc_html(&t.description),
             {
                 let mut note = if t.template.is_empty() { String::new() } else { format!(" <em>(child of {})</em>", esc_html(&t.template)) };
+                if let Some(u) = updates.get(&t.slug) {
+                    note.push_str(&super::directory_screen::update_note(s, u));
+                }
                 if !t.requires.is_empty() || !t.requires_rustpress.is_empty() {
                     let missing = crate::plugins::deps::missing(app, &t.requires, &t.requires_rustpress);
                     let needs: Vec<String> = t.requires.iter().cloned().chain((!t.requires_rustpress.is_empty()).then(|| format!("RustPress {}+", t.requires_rustpress))).collect();
@@ -1115,6 +1120,9 @@ pub fn plugins(s: &Screen) -> Resp {
     let list = app.plugins.discover(app);
     let active_n = list.iter().filter(|p| app.plugins.is_active(&p.slug)).count();
     let toggle_nonce = s.nonce("toggle-plugin");
+    // New versions in the directory list as last fetched (never waits on the network).
+    let updates: std::collections::HashMap<String, crate::directory::Package> =
+        crate::directory::known_updates(app).into_iter().filter(|(p, _)| p.kind == "plugin").map(|(p, _)| (p.slug.clone(), p)).collect();
     // Plugins that belong together are shown together: add-ons under the plugin they require,
     // and plugins sharing a `group` name; each group in the order it can be turned on.
     let by_slug: std::collections::HashMap<&str, &crate::plugins::PluginInfo> = list.iter().map(|p| (p.slug.as_str(), p)).collect();
@@ -1189,7 +1197,7 @@ pub fn plugins(s: &Screen) -> Resp {
                 }
             }
             let deps = app.plugins.dependents(app, &p.slug);
-            let mut dep_note = String::new();
+            let mut dep_note = updates.get(&p.slug).map(|u| super::directory_screen::update_note(s, u)).unwrap_or_default();
             if !p.manifest.requires.is_empty() || !p.manifest.requires_rustpress.is_empty() {
                 let needs: Vec<String> =
                     p.manifest.requires.iter().cloned().chain((!p.manifest.requires_rustpress.is_empty()).then(|| format!("RustPress {}+", p.manifest.requires_rustpress))).collect();

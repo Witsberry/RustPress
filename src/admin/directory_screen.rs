@@ -38,6 +38,7 @@ pub fn handle_post(s: &Screen, kind: &str) -> Option<String> {
         });
     }
     let result = match crate::directory::find(kind, &slug) {
+        Some(p) if s.req.post.has("switch") => crate::directory::switch_to(s.app, &p),
         Some(p) => crate::directory::install_with(s.app, &p, activate, s.req.post.has("overwrite")),
         None => Err(format!("“{slug}” isn't in the directory.")),
     };
@@ -63,7 +64,11 @@ fn extra_form(s: &Screen, p: &Package, page: &str, what: &str, label: &str, prim
         s.nonce_field(NONCE),
         esc_attr(&p.slug),
         if primary { " button-primary" } else { "" },
-        if what == "overwrite" { " onclick=\"return confirm('Replace the files you changed with the new version?')\"" } else { "" },
+        match what {
+            "overwrite" => " onclick=\"return confirm('Replace the files you changed with the new version?')\"",
+            "switch" => " onclick=\"return confirm('Replace the installed copy with this signed version? Its settings and data stay.')\"",
+            _ => "",
+        },
         esc_html(label)
     )
 }
@@ -112,7 +117,16 @@ fn card(s: &Screen, p: &Package, page: &str) -> String {
                 }
             }
             State::Installed(_) => pill("rp-pill-success", "Installed"),
-            State::Other => "<span class=\"description\">Another one with this name is installed</span>".to_string(),
+            // Uploaded or built here: the owner may switch it to this publisher's copy.
+            State::Other => match crate::directory::switchable(s.app, p) {
+                Ok(v) if s.can(if p.kind == "theme" { "install_themes" } else { "install_plugins" }) => format!(
+                    "<span class=\"description\">{} installed here, not from this publisher. Replacing it keeps its settings and data; updates then come from the directory.</span>{}",
+                    esc_html(&v),
+                    extra_form(s, p, page, "switch", &format!("Replace with {}", p.version), true)
+                ),
+                Ok(v) => format!("<span class=\"description\">{} installed here, not from this publisher</span>", esc_html(&v)),
+                Err(e) => format!("<span class=\"description\">Another one with this name is installed. {}</span>", esc_html(&e)),
+            },
         }
     };
     let requires = if p.requires.is_empty() { String::new() } else { format!("<p class=\"description\">Needs: {}</p>", esc_html(&p.requires.join(", "))) };
@@ -203,6 +217,37 @@ pub fn tabs(s: &Screen, page: &str, current: &str) -> String {
     let browse = if crate::directory::source().is_some() { tab("Browse", s.url(page), current == "browse") } else { String::new() };
     let publish = if s.can("manage_options") { tab("Publish", s.url(&format!("{page}?tab=publish")), current == "publish") } else { String::new() };
     format!("<nav class=\"nav-tab-wrapper\" aria-label=\"Add New\">{browse}{}{publish}</nav>", tab("Upload", s.url(&format!("{page}?tab=upload")), current == "upload"))
+}
+
+/// "Version X is available" under an installed plugin or theme (Plugins and Themes screens), with
+/// the Update button of Dashboard › Updates, or the directory's merge choices when the owner
+/// changed its files (a plain update would replace them).
+pub fn update_note(s: &Screen, p: &crate::directory::Package) -> String {
+    let may = s.can("manage_options") && if p.kind == "theme" { s.can("switch_themes") } else { s.can("install_plugins") };
+    let details = s.url(&format!("directory-details.php?kind={}&slug={}", p.kind, crate::util::url_encode(&p.slug)));
+    let action = if !p.fits_this_version() {
+        format!(" Needs RustPress {}: update RustPress first.", esc_html(&p.requires_rustpress))
+    } else if !may {
+        String::new()
+    } else if matches!(crate::directory::state(s.app, p), State::Other) {
+        format!(" This copy wasn't installed from the directory, so it isn't updated from there: <a href=\"{}\">replace it with the publisher's</a> (settings and data stay).", esc_attr(&details))
+    } else if crate::directory_custom::changed_count(s.app, &p.kind, &p.slug) > 0 {
+        format!(" You changed its files: <a href=\"{}\">review the update</a> to keep your changes.", esc_attr(&details))
+    } else {
+        format!(
+            " <form method=\"post\" action=\"{}\" style=\"display:inline\">{}<input type=\"hidden\" name=\"do\" value=\"package\"><input type=\"hidden\" name=\"kind\" value=\"{}\"><input type=\"hidden\" name=\"slug\" value=\"{}\"><button class=\"button-link\">Update now<span class=\"screen-reader-text\"> {}</span></button></form>",
+            esc_attr(&s.url("update-core.php")),
+            s.nonce_field("rp-update"),
+            esc_attr(&p.kind),
+            esc_attr(&p.slug),
+            esc_html(&p.name)
+        )
+    };
+    format!(
+        "<div class=\"rp-update-note\" style=\"margin-top:6px;padding:4px 8px;border-radius:var(--rp-radius);background:var(--rp-warning-tint);font-size:var(--rp-text-sm)\">Version {} is available. <a href=\"{}\">What's new</a>.{action}</div>",
+        esc_html(&p.version),
+        esc_attr(&details)
+    )
 }
 
 /// Plugin and theme updates on Dashboard › Updates.

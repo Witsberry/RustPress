@@ -12,6 +12,8 @@
 
 ### Fixes
 
+- Plugins and Themes screens: a new version in the directory now shows under the plugin or theme with Update now (or, when you changed its files, a link to keep your changes). The directory is checked twice a day in the background, so you see it without opening Add New first.
+- A plugin or theme uploaded or built on the site with the same name as a directory listing ("Another one with this name is installed") can now be replaced with the publisher's signed copy, from its directory card; its settings and data stay, and later updates come from the directory. One signed by another publisher is never replaced this way.
 - `save_demo`: a demo it saved no longer fails `check_project` with media "not in media/": the check now looks for files where `save_demo` puts them (`media/<year>/<month>/`), as the import does. (#52)
 - `save_demo`: product variations now come along with the products they belong to when both are listed in `types`. Other types that aren't public are refused with a clear message, so a form plugin's entries never ship in a theme, even when they hang under an exported page. (#51)
 - Themes screen: "Report an issue" is a small link at the foot of each theme card, as on the Plugins screen, not a button beside Activate.
