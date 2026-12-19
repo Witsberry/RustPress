@@ -974,20 +974,9 @@ pub fn themes(s: &Screen) -> Resp {
             if is_active { "Active: " } else { "" },
             format!("{}{badge}", esc_html(&t.name)),
             format!(
-                "{}<a class=\"button\" href=\"{}\" title=\"Download as .zip\">Export</a>{}{}",
+                "{}<a class=\"button\" href=\"{}\" title=\"Download as .zip\">Export</a>{}",
                 activate,
                 esc_attr(&super::packages::export_url(s, "theme", &t.slug)),
-                crate::directory::repo_of(app, "theme", &t.slug, "")
-                    .map(|repo| format!(
-                        " <a class=\"button\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"Open a pre-filled issue on github.com/{}\">Report an issue</a>",
-                        esc_attr(&crate::directory::issue_url(
-                            &repo,
-                            "",
-                            &format!("### What happens\n\n### Steps to reproduce\n1. \n\n### Expected\n\n{}", crate::directory::issue_environment(app, &t.name, &t.version))
-                        )),
-                        esc_attr(&repo)
-                    ))
-                    .unwrap_or_default(),
                 if is_active || t.slug == crate::themes::DEFAULT_THEME || app.opt("template") == t.slug || !s.can("delete_themes") && !s.can("manage_options") {
                     String::new()
                 } else {
@@ -1008,6 +997,14 @@ pub fn themes(s: &Screen) -> Resp {
                         note.push_str(&format!("<br><span style=\"font-size:12px;color:var(--rp-error)\">Missing: {}</span>", esc_html(&missing.join(", "))));
                         note.push_str(&super::demos_screen::needs_html(s, &t.requires, "themes.php"));
                     }
+                }
+                // A quiet link at the foot of the card, as on the Plugins screen.
+                if let Some(repo) = crate::directory::repo_of(app, "theme", &t.slug, "") {
+                    note.push_str(&format!(
+                        "<div style=\"margin-top:8px;font-size:12px\"><a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"Open a pre-filled issue on github.com/{}\">Report an issue<span class=\"screen-reader-text\"> (opens GitHub)</span></a></div>",
+                        esc_attr(&crate::directory::issue_url(&repo, "", &format!("### What happens\n\n### Steps to reproduce\n1. \n\n### Expected\n\n{}", crate::directory::issue_environment(app, &t.name, &t.version)))),
+                        esc_attr(&repo)
+                    ));
                 }
                 note
             },
