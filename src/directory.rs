@@ -723,21 +723,45 @@ pub fn updates(app: &App) -> Vec<(Package, String)> {
     updates_in(app, &list)
 }
 
-/// Updates in the list as last fetched, never waiting on the network: for the Plugins and Themes
-/// screens (the list is fetched twice a day in the background, `update::background_check`).
-pub fn known_updates(app: &App) -> Vec<(Package, String)> {
-    let Some(list) = kept_packages() else { return Vec::new() };
-    known_updates_in(app, &list)
+/// A newer listed version of something installed here.
+#[derive(Debug, Clone)]
+pub struct Offer {
+    pub package: Package,
+    /// The installed version.
+    pub installed: String,
+    /// Installed without this publisher's key (uploaded or built here, same name and author):
+    /// replaced on the owner's choice (`switch_to`), never presented as its update.
+    pub switch: bool,
+    /// Files this site changed: an update would replace them (merge instead).
+    pub changed: usize,
 }
 
-fn known_updates_in(app: &App, list: &[Package]) -> Vec<(Package, String)> {
+/// Offers in the list as last fetched, never waiting on the network: for the Plugins and Themes
+/// screens (`background_check` fetches the list twice a day).
+pub fn known_updates(app: &App) -> Vec<Offer> {
+    let Some(list) = kept_packages() else { return Vec::new() };
+    offers_in(app, &list)
+}
+
+/// Offers in the list (fetched when old): Dashboard › Updates.
+pub fn offers(app: &App) -> Vec<Offer> {
+    let Ok(list) = packages(false) else { return Vec::new() };
+    offers_in(app, &list)
+}
+
+fn offers_in(app: &App, list: &[Package]) -> Vec<Offer> {
     with_installed(app, || {
-        let mut out = updates_in(app, list);
-        // A copy uploaded or built here with a newer listed version: the owner may switch to it.
+        let mut out: Vec<Offer> = updates_in(app, list)
+            .into_iter()
+            .map(|(p, v)| {
+                let changed = crate::directory_custom::changed_count(app, &p.kind, &p.slug);
+                Offer { package: p, installed: v, switch: false, changed }
+            })
+            .collect();
         out.extend(
             list.iter()
                 .filter(|p| p.withdrawn.is_empty() && state(app, p) == State::Other)
-                .filter_map(|p| switchable(app, p).ok().filter(|v| crate::update::is_newer(&p.version, v)).map(|v| (p.clone(), v))),
+                .filter_map(|p| switchable(app, p).ok().filter(|v| crate::update::is_newer(&p.version, v)).map(|v| Offer { package: p.clone(), installed: v, switch: true, changed: 0 })),
         );
         out
     })
@@ -823,6 +847,23 @@ pub fn switchable(app: &App, p: &Package) -> Result<String, String> {
             return Err(format!("The installed copy is signed by another publisher (key {}); only they can update it. Remove it first to install this one.", crate::plugins::signing::fingerprint(&k)));
         }
     }
+    // The same package, not only the same folder name: its name and author as listed.
+    let (name, author) = if p.kind == "theme" {
+        crate::themes::list(app).into_iter().find(|t| t.slug == p.slug).map(|t| (t.name, t.author)).unwrap_or_default()
+    } else {
+        app.plugins.discover(app).into_iter().find(|x| x.slug == p.slug).map(|x| (x.manifest.name, x.manifest.author)).unwrap_or_default()
+    };
+    let same = |a: &str, b: &str| !a.trim().is_empty() && a.trim().eq_ignore_ascii_case(b.trim());
+    if !same(&name, &p.name) || !p.author.trim().is_empty() && !same(&author, &p.author) {
+        return Err(format!(
+            "The installed one (“{}” by {}) isn't the listed “{}” by {}: a different {} with the same folder name.",
+            name.trim(),
+            if author.trim().is_empty() { "no author" } else { author.trim() },
+            p.name,
+            p.author,
+            p.kind
+        ));
+    }
     if crate::update::is_newer(&version, &p.version) {
         return Err(format!("The installed copy ({version}) is newer than the directory's ({}).", p.version));
     }
@@ -832,7 +873,11 @@ pub fn switchable(app: &App, p: &Package) -> Result<String, String> {
 /// Replace an installed copy that isn't from this publisher with the listed one (the owner's
 /// explicit choice, `switchable`): its files are replaced, its settings and data stay, and
 /// later updates come from the directory.
-pub fn switch_to(app: &App, p: &Package) -> Result<String, String> {
+/// `key` and `version`: what the owner was shown; a list changed since is refused.
+pub fn switch_to(app: &App, p: &Package, key: &str, version: &str) -> Result<String, String> {
+    if !crate::util::ct_eq(p.key.as_bytes(), key.as_bytes()) || p.version != version {
+        return Err("The directory's listing changed since the page was shown. Look at it again before replacing.".into());
+    }
     install_inner(app, p, false, true, true)
 }
 
@@ -1541,7 +1586,8 @@ pub(crate) mod tests {
             let req = crate::http::Req::new("GET", "/rp-admin/plugins.php", h, vec![], "127.0.0.1");
             crate::app::set_ctx(crate::app::RequestCtx { user_id: uid, ..Default::default() });
             let s = crate::admin::Screen { app: &app, req: &req, uid };
-            let out = crate::admin::directory_screen::update_note(&s, &found[0].0);
+            let offer = Offer { package: found[0].0.clone(), installed: found[0].1.clone(), switch: false, changed: 0 };
+            let out = crate::admin::directory_screen::update_note(&s, &offer);
             crate::app::set_ctx(crate::app::RequestCtx::default());
             out
         };
@@ -1552,37 +1598,63 @@ pub(crate) mod tests {
         assert!(other.contains("Version 1.1.0 is available") && !other.contains("<form"), "{other}");
     }
 
-    /// A copy uploaded or built here (no key) may be switched to the publisher's listed one by the
-    /// owner; one signed by another publisher, or newer than the listing, may not.
+    /// A copy uploaded or built here (no key) with the listing's name and author may be replaced by
+    /// the publisher's, on the owner's choice: never shown as its update, refused for another
+    /// package with the same folder name, another publisher's signed copy, an older listing or a
+    /// listing that changed since the owner saw it. After the switch it is the publisher's: active,
+    /// pinned, its files the base for later merges.
     #[test]
     fn unsigned_copies_may_switch_to_the_publisher() {
         let app = crate::testsite::site("directory-switch");
         let pk = keypair();
-        // Built here: same folder name, no signature.
-        let dir = std::env::temp_dir().join(format!("rp-dir-test-{}", crate::util::random_token(8)));
-        let d = dir.join("zz-switch");
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("plugin.json"), r#"{"name":"Mine","version":"1.0.0","runtime":"js","entry":"plugin.js","permissions":[]}"#).unwrap();
-        std::fs::write(d.join("plugin.js"), "const wp = require('rustpress')();\nwp.run();").unwrap();
-        app.plugins.install_upload(&app, "zz-switch.zip", &crate::archive::pack(&[("zz-switch".into(), d)]).unwrap(), false).unwrap();
+        let built = |name: &str, author: &str| {
+            let dir = std::env::temp_dir().join(format!("rp-dir-test-{}", crate::util::random_token(8)));
+            let d = dir.join("zz-switch");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("plugin.json"), format!(r#"{{"name":"{name}","author":"{author}","version":"1.0.0","runtime":"js","entry":"plugin.js","permissions":[]}}"#)).unwrap();
+            std::fs::write(d.join("plugin.js"), "const wp = require('rustpress')();\nwp.run();").unwrap();
+            let z = crate::archive::pack(&[("zz-switch".into(), d)]).unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+            z
+        };
         let data = signed_zip("zz-switch", "1.1.0", &pk);
-        let p = package("zz-switch", &data, &pk);
+        let mut p = package("zz-switch", &data, &pk);
+        p.author = "Ann".into();
+        // Another plugin that only shares the folder name: no offer, no switch.
+        app.plugins.install_upload(&app, "zz-switch.zip", &built("Mine", "Bob"), false).unwrap();
         assert_eq!(state(&app, &p), State::Other);
+        assert!(switchable(&app, &p).unwrap_err().contains("different plugin"));
+        assert!(offers_in(&app, std::slice::from_ref(&p)).is_empty());
+        // The same package, uploaded: offered as a replacement, not as its update.
+        app.plugins.install_upload(&app, "zz-switch.zip", &built(&p.name, "Ann"), true).unwrap();
+        app.plugins.activate(&app, "zz-switch").unwrap();
         assert_eq!(switchable(&app, &p).unwrap(), "1.0.0");
-        let shown = known_updates_in(&app, std::slice::from_ref(&p));
-        assert_eq!(shown.len(), 1, "the Plugins screen points at the switch");
+        let o = offers_in(&app, std::slice::from_ref(&p));
+        assert!(o.len() == 1 && o[0].switch, "{o:?}");
         let mut older = p.clone();
         older.version = "0.9.0".into();
         assert!(switchable(&app, &older).unwrap_err().contains("newer than the directory's"));
-        // What switch_to installs: the signed copy replaces it and is then the publisher's.
-        app.plugins.install_package(&app, &data, true).unwrap();
-        crate::plugins::signing::record(&app, &pin_name("plugin", "zz-switch"), Some(&p.key), true);
-        assert_eq!(state(&app, &p), State::Installed("1.1.0".into()));
-        // Signed by another publisher: never switched here.
         let mut theirs = p.clone();
         theirs.key = b64().encode(keypair().public_key().as_ref());
+        // Through switch_to, from a directory (a custom one: local addresses allowed).
+        let mut files = std::collections::HashMap::new();
+        files.insert("/sw.zip".to_string(), data.clone());
+        let base = serve(files);
+        p.download = format!("{base}/sw.zip");
+        let _guard = super::tests_env_lock();
+        std::env::set_var("RP_DIRECTORY_URL", format!("{base}/index.json"));
+        let seen = p.key.clone();
+        assert!(switch_to(&app, &p, &seen, "1.0.9").unwrap_err().contains("changed since"));
+        assert!(switch_to(&app, &p, &theirs.key, "1.1.0").unwrap_err().contains("changed since"));
+        let done = switch_to(&app, &p, &seen, "1.1.0");
+        std::env::remove_var("RP_DIRECTORY_URL");
+        assert!(done.as_ref().is_ok_and(|m| m.contains("updated")), "{done:?}");
+        assert_eq!(state(&app, &p), State::Installed("1.1.0".into()));
+        assert!(app.plugins.is_active("zz-switch"), "still active");
+        assert_eq!(crate::plugins::signing::pinned(&app, &pin_name("plugin", "zz-switch")).as_deref(), Some(p.key.as_str()));
+        assert_eq!(crate::directory_custom::changed_count(&app, "plugin", "zz-switch"), 0, "its files are the base for merges");
+        // Pinned now: another publisher's copy is never switched in.
         assert!(switchable(&app, &theirs).unwrap_err().contains("another publisher"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Icons and screenshots of any size or type become listing-sized WebP; an SVG is drawn, never

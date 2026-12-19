@@ -38,14 +38,19 @@ pub fn handle_post(s: &Screen, kind: &str) -> Option<String> {
         });
     }
     let result = match crate::directory::find(kind, &slug) {
-        Some(p) if s.req.post.has("switch") => crate::directory::switch_to(s.app, &p),
+        Some(p) if s.req.post.has("switch") => crate::directory::switch_to(s.app, &p, &s.req.post.str("key"), &s.req.post.str("version")),
         Some(p) => crate::directory::install_with(s.app, &p, activate, s.req.post.has("overwrite")),
         None => Err(format!("“{slug}” isn't in the directory.")),
     };
     Some(match result {
         Ok(m) => {
             let mut out = notice("success", &esc_html(&m));
-            if kind == "plugin" && !activate && s.can("activate_plugins") && crate::directory::find(kind, &slug).is_some_and(|p| matches!(crate::directory::state(s.app, &p), State::Installed(_))) {
+            if kind == "plugin"
+                && !activate
+                && s.can("activate_plugins")
+                && !s.app.plugins.is_active(&slug)
+                && crate::directory::find(kind, &slug).is_some_and(|p| matches!(crate::directory::state(s.app, &p), State::Installed(_)))
+            {
                 out.push_str(&format!(
                     "<p><a class=\"button button-primary\" href=\"{}\">Activate</a></p>",
                     esc_attr(&s.action_url(&format!("plugins.php?action=activate&plugin={slug}"), &format!("activate-plugin_{slug}")))
@@ -59,10 +64,12 @@ pub fn handle_post(s: &Screen, kind: &str) -> Option<String> {
 
 fn extra_form(s: &Screen, p: &Package, page: &str, what: &str, label: &str, primary: bool) -> String {
     format!(
-        "<form method=\"post\" action=\"{}\">{}<input type=\"hidden\" name=\"directory\" value=\"1\"><input type=\"hidden\" name=\"slug\" value=\"{}\"><input type=\"hidden\" name=\"{what}\" value=\"1\"><button class=\"button{}\"{}>{}</button></form>",
+        "<form method=\"post\" action=\"{}\">{}<input type=\"hidden\" name=\"directory\" value=\"1\"><input type=\"hidden\" name=\"slug\" value=\"{}\"><input type=\"hidden\" name=\"{what}\" value=\"1\">{}<button class=\"button{}\"{}>{}</button></form>",
         esc_attr(&s.url(page)),
         s.nonce_field(NONCE),
         esc_attr(&p.slug),
+        // A replace names the publisher and version the owner saw.
+        if what == "switch" { format!("<input type=\"hidden\" name=\"key\" value=\"{}\"><input type=\"hidden\" name=\"version\" value=\"{}\">", esc_attr(&p.key), esc_attr(&p.version)) } else { String::new() },
         if primary { " button-primary" } else { "" },
         match what {
             "overwrite" => " onclick=\"return confirm('Replace the files you changed with the new version?')\"",
@@ -120,8 +127,10 @@ fn card(s: &Screen, p: &Package, page: &str) -> String {
             // Uploaded or built here: the owner may switch it to this publisher's copy.
             State::Other => match crate::directory::switchable(s.app, p) {
                 Ok(v) if s.can(if p.kind == "theme" { "install_themes" } else { "install_plugins" }) => format!(
-                    "<span class=\"description\">{} installed here, not from this publisher. Replacing it keeps its settings and data; updates then come from the directory.</span>{}",
+                    "<span class=\"description\">{} installed here, not from the directory. Replacing it with this one by {} (key {}) replaces its files; its settings and data stay, and updates then come from this publisher.</span>{}",
                     esc_html(&v),
+                    esc_html(&p.author),
+                    esc_html(&crate::plugins::signing::fingerprint(&p.key)),
                     extra_form(s, p, page, "switch", &format!("Replace with {}", p.version), true)
                 ),
                 Ok(v) => format!("<span class=\"description\">{} installed here, not from this publisher</span>", esc_html(&v)),
@@ -219,19 +228,29 @@ pub fn tabs(s: &Screen, page: &str, current: &str) -> String {
     format!("<nav class=\"nav-tab-wrapper\" aria-label=\"Add New\">{browse}{}{publish}</nav>", tab("Upload", s.url(&format!("{page}?tab=upload")), current == "upload"))
 }
 
-/// "Version X is available" under an installed plugin or theme (Plugins and Themes screens), with
+/// Under an installed plugin or theme (Plugins and Themes screens): "Version X is available" with
 /// the Update button of Dashboard › Updates, or the directory's merge choices when the owner
-/// changed its files (a plain update would replace them).
-pub fn update_note(s: &Screen, p: &crate::directory::Package) -> String {
+/// changed its files. A copy not installed from the directory is never shown a listing as its
+/// update: the note names the publisher and key and links to the card that replaces it.
+pub fn update_note(s: &Screen, o: &crate::directory::Offer) -> String {
+    let p = &o.package;
     let may = s.can("manage_options") && if p.kind == "theme" { s.can("switch_themes") } else { s.can("install_plugins") };
     let details = s.url(&format!("directory-details.php?kind={}&slug={}", p.kind, crate::util::url_encode(&p.slug)));
+    if o.switch {
+        return format!(
+            "<div class=\"rp-update-note\" style=\"margin-top:6px;padding:4px 8px;border-radius:var(--rp-radius);background:var(--rp-surface-2,var(--rp-warning-tint));font-size:var(--rp-text-sm)\">This copy wasn't installed from the directory, so it gets no updates. The directory has {} {} by {} (key {}): <a href=\"{}\">look at it</a> to replace this copy with it (its files are replaced; settings and data stay).</div>",
+            esc_html(&p.name),
+            esc_html(&p.version),
+            esc_html(&p.author),
+            esc_html(&crate::plugins::signing::fingerprint(&p.key)),
+            esc_attr(&details)
+        );
+    }
     let action = if !p.fits_this_version() {
         format!(" Needs RustPress {}: update RustPress first.", esc_html(&p.requires_rustpress))
     } else if !may {
         String::new()
-    } else if matches!(crate::directory::state(s.app, p), State::Other) {
-        format!(" This copy wasn't installed from the directory, so it isn't updated from there: <a href=\"{}\">replace it with the publisher's</a> (settings and data stay).", esc_attr(&details))
-    } else if crate::directory_custom::changed_count(s.app, &p.kind, &p.slug) > 0 {
+    } else if o.changed > 0 {
         format!(" You changed its files: <a href=\"{}\">review the update</a> to keep your changes.", esc_attr(&details))
     } else {
         format!(
@@ -258,23 +277,30 @@ pub fn updates_section(s: &Screen) -> String {
     if let Err(e) = crate::directory::packages(false) {
         return format!("<h2>Plugins and themes</h2>{}", notice("warning", &format!("Couldn't check the directory for updates: {}", esc_html(&e))));
     }
-    let list = crate::directory::with_installed(s.app, || crate::directory::updates(s.app));
+    let list = crate::directory::offers(s.app);
     if list.is_empty() {
         return "<h2>Plugins and themes</h2><p>Everything installed from the directory is up to date.</p>".into();
     }
     let rows: String = list
         .iter()
-        .map(|(p, v)| {
-            format!(
-                "<tr><td><b>{}</b> <span class=\"description\">{}</span></td><td>{} → <b>{}</b></td><td><form method=\"post\">{}<input type=\"hidden\" name=\"do\" value=\"package\"><input type=\"hidden\" name=\"kind\" value=\"{}\"><input type=\"hidden\" name=\"slug\" value=\"{}\"><button class=\"button button-primary\">Update</button></form></td></tr>",
-                esc_html(&p.name),
-                esc_html(&p.kind),
-                esc_html(v),
-                esc_html(&p.version),
-                s.nonce_field("rp-update"),
-                esc_attr(&p.kind),
-                esc_attr(&p.slug)
-            )
+        .map(|o| {
+            let p = &o.package;
+            let details = s.url(&format!("directory-details.php?kind={}&slug={}", p.kind, crate::util::url_encode(&p.slug)));
+            // Not from the directory, or changed here: the card's choices (replace, merge), not a
+            // plain update.
+            let action = if o.switch {
+                format!("<a href=\"{}\">Not installed from the directory: look at {} by {} to replace it</a>", esc_attr(&details), esc_html(&p.version), esc_html(&p.author))
+            } else if o.changed > 0 {
+                format!("<a href=\"{}\">You changed {} file(s): review the update</a>", esc_attr(&details), o.changed)
+            } else {
+                format!(
+                    "<form method=\"post\">{}<input type=\"hidden\" name=\"do\" value=\"package\"><input type=\"hidden\" name=\"kind\" value=\"{}\"><input type=\"hidden\" name=\"slug\" value=\"{}\"><button class=\"button button-primary\">Update</button></form>",
+                    s.nonce_field("rp-update"),
+                    esc_attr(&p.kind),
+                    esc_attr(&p.slug)
+                )
+            };
+            format!("<tr><td><b>{}</b> <span class=\"description\">{}</span></td><td>{} → <b>{}</b></td><td>{action}</td></tr>", esc_html(&p.name), esc_html(&p.kind), esc_html(&o.installed), esc_html(&p.version))
         })
         .collect();
     format!(

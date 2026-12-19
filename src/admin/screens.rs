@@ -931,8 +931,8 @@ pub fn themes(s: &Screen) -> Resp {
     let mut cards = String::new();
     let mut themes = crate::themes::list(app);
     themes.sort_by_key(|t| t.slug != active);
-    let updates: std::collections::HashMap<String, crate::directory::Package> =
-        crate::directory::known_updates(app).into_iter().filter(|(p, _)| p.kind == "theme").map(|(p, _)| (p.slug.clone(), p)).collect();
+    let updates: std::collections::HashMap<String, crate::directory::Offer> =
+        crate::directory::known_updates(app).into_iter().filter(|o| o.package.kind == "theme").map(|o| (o.package.slug.clone(), o)).collect();
     for t in &themes {
         let is_active = t.slug == active;
         let css = std::fs::read_to_string(t.dir.join("style.css")).unwrap_or_default();
@@ -1121,8 +1121,8 @@ pub fn plugins(s: &Screen) -> Resp {
     let active_n = list.iter().filter(|p| app.plugins.is_active(&p.slug)).count();
     let toggle_nonce = s.nonce("toggle-plugin");
     // New versions in the directory list as last fetched (never waits on the network).
-    let updates: std::collections::HashMap<String, crate::directory::Package> =
-        crate::directory::known_updates(app).into_iter().filter(|(p, _)| p.kind == "plugin").map(|(p, _)| (p.slug.clone(), p)).collect();
+    let updates: std::collections::HashMap<String, crate::directory::Offer> =
+        crate::directory::known_updates(app).into_iter().filter(|o| o.package.kind == "plugin").map(|o| (o.package.slug.clone(), o)).collect();
     // Plugins that belong together are shown together: add-ons under the plugin they require,
     // and plugins sharing a `group` name; each group in the order it can be turned on.
     let by_slug: std::collections::HashMap<&str, &crate::plugins::PluginInfo> = list.iter().map(|p| (p.slug.as_str(), p)).collect();
