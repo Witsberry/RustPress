@@ -28,7 +28,7 @@ description: Code that stores or reads data: visitor-page writes, storage, queri
 ## Few calls into the core (no call per item: the most common slowdown)
 Every option, query, cache or REST call is a round trip.
 - Never in a loop, `.map()`, `.forEach()` or per-item callback: `getPostMeta`, `get_post_meta`, `getOption`, `get_option`, `queryPosts`, `get_posts`, `new WP_Query`, `db.select`, `rp_db_select`, `$wpdb->get_*`, `getTerms`, `get_the_terms`, `wp.http`, REST calls.
-- Instead: posts with fields `queryPosts(args, { metaKeys: ['price', 'sku'] })` / `get_posts()` (the core loads a list's meta together); related rows `db.select('table', { id: { in: ids } })` or REST `include=` + `_fields=` (`orderby=include` keeps their order); fields themes show in post lists: one `rp_post_data` filter (plugin-builder).
+- Instead: posts with fields `queryPosts(args, { metaKeys: ['price', 'sku'] })` / `get_posts()` (the core loads a list's meta together); related rows `db.select('table', { id: { in: ids } })` (1 to 500 values; chunk longer lists) or REST `include=` + `_fields=` (`orderby=include` keeps their order); fields themes show in post lists: one `rp_post_data` filter (plugin-builder).
 - Settings read once per request: memo keyed by `rp.request().id`, replaced when the id changes (never grows).
 - Top-level variables persist between calls and visitors (sandbox, Node): caches keyed by something safe, never one visitor's data.
 - Rarely changing values (page links, image addresses, exchange rates, settings-derived): object cache (`rp.cache.set(key, value, {group, ttl})`, `wp_cache_set`), empty answers too; empty the group when the source changes (`rp_settings_saved`, save hooks).
@@ -37,14 +37,14 @@ Every option, query, cache or REST call is a round trip.
 
 ## Transactions
 Writes that must agree (order + items + stock; transfer; booking + slot; refund + ledger line) are one unit:
-- `rp.db.transaction([...])` (JS) / `rp_db_transaction()` (PHP) / `wp.db.transaction()` (Python): `db_insert`, `db_update`, `db_delete`, `db_select`, `db_count` on the plugin's own tables.
-- Ops: `{op: "db_insert", table, row}`, `{op: "db_update", table, set, where, expect}`, `{op: "db_delete", table, where, expect}`. `"$N.id"` = id inserted by operation N. Returns `{results}`.
+- `rp.db.transaction([...])` (JS) / `rp_db_transaction()` (PHP) / `wp.db.transaction()` (Python) / `wp_plugin::db_transaction(ops)` (Rust): `db_insert`, `db_update`, `db_delete`, `db_select`, `db_count` on the plugin's own tables.
+- Ops: `{op: "db_insert", table, row}`, `{op: "db_update", table, set, where, expect}`, `{op: "db_delete", table, where, expect}`. `"$0.id"` = id the first operation inserted (counted from 0). Returns `{results}`.
 - Stock, counters: `set: {qty: {"+": -2}}, where: {sku, qty: {">=": 2}}, expect: 1`; no read first.
 - Read-dependent values: compare-and-set. Update `where` the value is still what you read (`{"sku": "a", "qty": 3}`) with `"expect": 1`. Lost race: nothing saved, `{"error", "failed_op"}` returned; re-read and retry once, or tell the visitor it's sold out. Never check-stock-then-insert as two calls.
 - `expect` counts changed rows: guards must always change a value (stock 3 to 2, pending to paid) so all three databases count alike (MySQL skips rows set to their existing value).
 - Nothing slow inside (HTTP, email): after commit or scheduled.
 - Run once per post (order processed, mail sent): `add_post_meta(id, '_<slug>_done', 1, true)` / `rp.addPostMeta(…, true)`; false: already done (atomic, even for two requests at once). Never get-then-update.
-- Payments: pending order in one transaction, call the provider, mark paid in another, idempotently (webhooks repeat: update `where` status is still `pending`, `expect` at most 1).
+- Payments: pending order in one transaction, call the provider, mark paid in another, idempotently (webhooks repeat: update `where` status is still `pending`, `"expect": {"max": 1}`).
 
 ## Loops
 - Every loop bounded: max pages, retries, recursion depth; no `while (true)` waiting.

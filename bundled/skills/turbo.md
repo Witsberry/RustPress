@@ -30,7 +30,7 @@ HTML from the server, not JSON + a JS framework. Reach for each layer only when 
   - success otherwise: `{status: 303, headers: {Location: url}}`, so the form works without JS.
   - invalid input: status 422 with the form and its errors (Turbo renders it; 200 does nothing).
 - Everything inside `<template>` is HTML on the page: escape every value (`esc_html`, `esc_attr`); never echo submitted text raw.
-- Live (realtime_status shows how): the plugin publishes a small stream message on its channel, the page applies it: `rt.subscribe('<slug>-room-5', (e, d) => Turbo.renderStreamMessage(d.html))`. Public channels: only what every visitor may see; per-user data on `private-<slug>-…`. Keep payloads small; prefer `refresh` or ids when many subscribers.
+- Live (realtime_status shows how): the plugin publishes a small stream message on its channel, the page applies it: `RPRealtime(key).subscribe('<slug>-room-5', (e, d) => Turbo.renderStreamMessage(d.html))` (key: realtime_status). Public channels: only what every visitor may see; per-user data on `private-<slug>-…`. Keep payloads small; prefer `refresh` or ids when many subscribers.
 
 ## Check
-Browse 5+ pages in a row at 390 and 1280 px: console clean, no script running twice, menus/sliders work after Back/Forward, forms show errors and succeed, works with JS off.
+Browse 5+ pages in a row at 390, 1280 and 1920 px: console clean, no script running twice, menus/sliders work after Back/Forward, forms show errors and succeed, works with JS off.

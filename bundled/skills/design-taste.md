@@ -13,7 +13,7 @@ Goal: calm, confident, specific to this site; palette and layout from its purpos
 
 ## Type
 - 1–2 families suited to the site, or the system stack; not Inter/Poppins/Montserrat by default.
-- Body 16–20px, line-height 1.5–1.7, measure 60–75 characters (`max-width: 65ch`).
+- Body 16–20px, line-height 1.5–1.7, measure 60–75 characters (`max-width: min(72ch, 100%)`, as responsive-layout).
 - Scale 1.2–1.333. Headings line-height 1.1–1.25; slight negative letter-spacing on large display text only.
 - Real marks: “ ” ’ …; no ALL CAPS paragraphs; caps labels +0.05em tracking.
 

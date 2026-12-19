@@ -41,4 +41,4 @@ Builders on their own project: steps 1 to 3, then fix each finding before propos
 `file:line · who can do it (visitor / role / admin) · steps · impact · proof (tool result) · exact fix · regression test`
 Then: chains; what was checked and holds (one line each); what couldn't be checked and why.
 Verdict, first line of the report: **safe to use** / **use after fixes** (list them) / **don't use** (backdoor, malware, or critical unfixable). Critical or high blocks install and activation.
-Next step: offer the owner a choice with ask_owner (report only, or fix). Fix: copy it (create_project from_installed), fix, propose_install. Already active and critical: propose_activation to turn it off now. Don't use: suggest a safer alternative or building it here.
+Next step: offer the owner a choice with ask_owner (report only, or fix). Fix: copy it (create_project from_installed), fix, propose_install. Already active and critical: propose_activation to turn it off now (a theme: propose activating another). Don't use: suggest a safer alternative or building it here.

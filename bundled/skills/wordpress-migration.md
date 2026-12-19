@@ -23,7 +23,7 @@ Goal: the site looks and works as before, rebuilt natively and lighter. Never a 
    Replaced by an installed RustPress plugin (the owner names it, or site_overview lists an active plugin doing the same job): use it, never rebuild. Check it reads the old data (its `tables`, post types, meta keys, shortcodes against wp_inventory), counts match, settings mapped; gaps go in the decision gate. WordPress's own plugin entries never run here: nothing to deactivate.
    Builder pages: theme-builder › Where content goes.
    Rebuilt natively but keeps the old plugin's settings, meta or hooks (`wpcf7_…`, `_elementor_…`): `"takes_over": ["<old slug>"]` in plugin.json, never the `options` permission; its data stays if the rebuild is removed.
-8. Verify: every old URL resolves, forms send, counts match wp_inventory, pages match the original at 390 and 1280 px.
+8. Verify: every old URL resolves, forms send, counts match wp_inventory, pages match the original at 390, 1280, 1920 px.
 9. `propose_wp_conversion` with `what: "seo"`, then `what: "redirects"`: the owner approves each; the old meta and tables stay. Name the SEO fields it says RustPress lacks; don't invent fields.
 10. After the owner signs off: `finish_migration`. It copies (never moves) into `rp-content`; the old folder stays as a backup the owner deletes later.
 

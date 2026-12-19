@@ -4,6 +4,12 @@
 
 - Pages with many images: each image in a post's content used to cost about three database lookups every time the page was shown (its record, its sizes, the post it belongs to). They're now looked up together, so a page needs the same few lookups whether it shows one image or fifty. (#50)
 
+### Agents
+
+- Skills, prompts and tool descriptions checked against the code: wrong claims fixed (the site logo's fields, block `supports` in the SDKs, per-item hooks that don't exist, `$0.id` counting from 0, the realtime client), one set of browse widths everywhere (390, 1280 and 1920 px), theme options before the templates that use them, and the theme installed before its demos are made.
+- Agents ask their security and QA teammates last, after screenshots and demos, so a late file change no longer voids the review the install needs.
+- QA Tester agents set up on 0.1.0 to 0.1.11 and never edited now get the current instructions; Plugin Developer agents get the responsive-layout skill.
+
 ### Fixes
 
 - `save_demo`: a demo it saved no longer fails `check_project` with media "not in media/": the check now looks for files where `save_demo` puts them (`media/<year>/<month>/`), as the import does. (#52)

@@ -28,12 +28,15 @@ The watchdog restarts services over their memory limit (flagged on the Plugins s
 - `clearInterval` sliders and carousels when hidden or removed; stop `requestAnimationFrame` when idle.
 - No references to removed DOM nodes; no pushing into arrays on every scroll, resize or input event.
 
+## Sandboxed JavaScript
+A loaded copy serves up to 100 calls (or 32 MB) before it is dropped: module-level variables carry over between calls and visitors. Bounded caches only, never one visitor's data.
+
 ## Python
 - `functools.lru_cache(maxsize=N)` with a real N, never `maxsize=None` or `@cache` on varying inputs.
 - Module-level lists and dicts bounded; `with` for files and sockets; close DB connections; outgoing timeouts.
 
 ## Rust / WebAssembly
-Fresh 64 MB-capped instance per call, so nothing builds up; still no `Box::leak`, `mem::forget`, growing `static` collections; per-call work proportional to input.
+Rust plugins: a fresh 64 MB-capped instance per call, so nothing builds up; still no `Box::leak`, `mem::forget`, growing `static` collections; per-call work proportional to input.
 
 ## Review (QA Tester, Security Reviewer)
 1. `check_project` leak findings block (uncleared timers, unbounded module-level collections, static PHP arrays, unbounded `lru_cache`, undisconnected observers).

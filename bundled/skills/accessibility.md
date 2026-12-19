@@ -11,7 +11,7 @@ description: WCAG 2.2 AA for any markup: semantics, keyboard, contrast, forms, m
 
 ## Keyboard and focus
 - Everything works by keyboard (Tab, Enter, Escape) in visual order; no `tabindex` > 0.
-- Visible focus (`:focus-visible { outline: 2px solid currentColor; outline-offset: 2px }`); never `outline: none` without a replacement.
+- Visible focus (`:focus-visible { outline: 2px solid currentColor; outline-offset: 2px }`; themes: the `focus` token); never `outline: none` without a replacement.
 - Menus and dialogs: Esc closes, focus returns to the trigger; an open modal traps focus.
 
 ## Contrast and colour
