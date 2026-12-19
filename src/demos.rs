@@ -355,7 +355,9 @@ fn short(v: &Value) -> String {
     }
 }
 
-fn has_media(d: &Demo, url: &str) -> bool {
+/// Whether the demo ships the media file this URL names (by its uploads path, else its name), as
+/// the importer looks for it.
+pub fn has_media(d: &Demo, url: &str) -> bool {
     let key = crate::importer::media_key(url);
     let name = key.rsplit('/').next().unwrap_or("").to_string();
     [key, name].iter().any(|k| !k.is_empty() && !k.split('/').any(|p| p == ".." || p.is_empty()) && regular(&d.dir.join("media").join(k)))
@@ -812,13 +814,13 @@ pub fn save(app: &App, theme_dir: &Path, theme: &str, slug: &str, title: &str, d
     if title.trim().is_empty() {
         return Err("Give the demo a title.".into());
     }
-    let types: Vec<String> = if types.is_empty() {
-        vec!["page".into(), "post".into()]
-    } else {
-        types.iter().filter(|t| *t != "attachment" && *t != "nav_menu_item" && app.post_type(t).is_some_and(|pt| pt.public)).cloned().collect()
-    };
+    let asked: Vec<String> = types.iter().filter(|t| *t != "attachment" && *t != "nav_menu_item" && app.post_type(t).is_some()).cloned().collect();
+    // Public types; a type that isn't (a shop's product variations) only for items that belong to
+    // an exported one, never on its own (a form plugin's stored forms and their recipients).
+    let types: Vec<String> = if types.is_empty() { vec!["page".into(), "post".into()] } else { asked.iter().filter(|t| app.post_type(t).is_some_and(|pt| pt.public)).cloned().collect() };
+    let children: Vec<String> = asked.iter().filter(|t| !types.contains(t)).cloned().collect();
     if types.is_empty() {
-        return Err("None of those is a public content type.".into());
+        return Err("None of those is a public content type (a type that isn't, such as product_variation, comes along only with the public items it belongs to).".into());
     }
     let (mut posts, _) = app.query_posts(&crate::posts::PostQuery {
         post_type: types.clone(),
@@ -832,6 +834,21 @@ pub fn save(app: &App, theme_dir: &Path, theme: &str, slug: &str, title: &str, d
         return Err(format!("More than {MAX_ITEMS} items of {}; a demo holds at most {MAX_ITEMS}. Pass fewer types.", types.join(", ")));
     }
     posts.retain(|p| p.password.is_empty());
+    if !children.is_empty() {
+        let parents: std::collections::HashSet<i64> = posts.iter().map(|p| p.id).collect();
+        let (kids, _) = app.query_posts(&crate::posts::PostQuery {
+            post_type: children.clone(),
+            status: vec!["publish".into()],
+            per_page: MAX_ITEMS as i64 + 1,
+            orderby: "ID".into(),
+            order: "ASC".into(),
+            ..Default::default()
+        });
+        posts.extend(kids.into_iter().filter(|k| k.password.is_empty() && parents.contains(&k.parent)));
+        if posts.len() > MAX_ITEMS {
+            return Err(format!("More than {MAX_ITEMS} items with {}; a demo holds at most {MAX_ITEMS}. Pass fewer types.", children.join(", ")));
+        }
+    }
     let exported: std::collections::HashSet<i64> = posts.iter().map(|p| p.id).collect();
     // Categories that come along (menu links to them can be kept).
     let cats: std::collections::HashSet<i64> = posts.iter().flat_map(|p| app.object_terms(p.id, "category")).map(|t| t.term_id).collect();
@@ -951,7 +968,7 @@ pub fn save(app: &App, theme_dir: &Path, theme: &str, slug: &str, title: &str, d
             notes.push(format!("{dropped} menu links to content not in the demo."));
         }
         let count = |t: &str| posts.iter().filter(|p| p.post_type == t).count();
-        let kinds: Vec<String> = types.iter().map(|t| format!("{} {t}", count(t))).collect();
+        let kinds: Vec<String> = types.iter().chain(children.iter()).map(|t| format!("{} {t}", count(t))).collect();
         Ok(format!(
             "Saved demos/{slug}/: {}, {} menu items, {} media files ({} KB), {} theme options{}.{}",
             kinds.join(", "),
@@ -1123,6 +1140,10 @@ pub(crate) mod tests {
         assert!(xml.contains("4.50") && rel.ends_with("beans.png") && dir.join("demos/cafe/media").join(&rel).is_file(), "{rel}");
         let (demos, bad) = list(&dir, "https://b.test/t");
         assert!(bad.is_empty(), "{bad:?}");
+        // What save_demo writes passes check_project (#52): media under media/<year>/<month>/.
+        std::fs::write(dir.join("style.css"), "/*\nTheme Name: T\nTemplate: twentyrust\n*/\n").unwrap();
+        let t = crate::ai::check::check_dir(&dir, "theme").text();
+        assert!(!t.contains("not in media/") && !t.contains("leaves this demo out"), "{t}");
         let j: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("demos/cafe/demo.json")).unwrap()).unwrap();
         assert_eq!((j["front_page"].clone(), j["menus"]["primary"].clone(), j["options"]["hero"].clone()), (Value::from("welcome"), Value::from("Main"), serde_json::json!({"media": rel})));
         crate::app::set_current_user(0);
@@ -1237,6 +1258,40 @@ pub(crate) mod tests {
         let again: i64 = app.opt("page_on_front").parse().unwrap();
         assert!(again != front && app.get_post(again).is_some_and(|p| p.status == "publish"), "{again} {front}");
         crate::app::set_current_user(0);
+    }
+
+    /// A type that isn't public (a shop's product variations) comes along with the items it belongs
+    /// to; one on its own (a form plugin's stored forms) never does (#51).
+    #[test]
+    fn child_types_come_with_their_parents() {
+        let app = crate::testsite::site("demo-variations");
+        crate::app::set_current_user(1);
+        for (name, public) in [("product", true), ("product_variation", false), ("zz_form", false)] {
+            let ty: crate::app::PostType = serde_json::from_value(serde_json::json!({"name": name, "label": name, "public": public})).unwrap();
+            app.registry.write().register_post_type(ty);
+        }
+        let add = |ty: &str, title: &str, parent: i64| {
+            app.save_post(crate::posts::PostInput { post_type: Some(ty.into()), title: Some(title.into()), status: Some("publish".into()), parent: Some(parent), ..Default::default() }).unwrap()
+        };
+        let mug = add("product", "Mug", 0);
+        add("product_variation", "Mug – blue", mug);
+        add("product_variation", "Orphan variation", 999_999);
+        add("zz_form", "Contact form", 0);
+        let theme = crate::themes::active(&app).unwrap();
+        let dir = std::env::temp_dir().join(format!("rp-demo-variations-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let said = save_demo_for(&app, &dir, &theme.slug, &["product", "product_variation", "zz_form"]);
+        let xml = std::fs::read_to_string(dir.join("demos/shop/content.xml")).unwrap();
+        assert!(xml.contains("Mug – blue") && said.contains("1 product_variation"), "{said}");
+        assert!(!xml.contains("Orphan variation") && !xml.contains("Contact form"), "{xml}");
+        assert!(save(&app, &dir, &theme.slug, "x", "X", "", &["zz_form".to_string()], &[]).is_err(), "never on its own");
+        crate::app::set_current_user(0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn save_demo_for(app: &App, dir: &Path, theme: &str, types: &[&str]) -> String {
+        save(app, dir, theme, "shop", "Shop", "", &types.iter().map(|t| t.to_string()).collect::<Vec<_>>(), &[]).unwrap()
     }
 
     #[test]

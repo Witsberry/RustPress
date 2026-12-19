@@ -4,6 +4,11 @@
 
 - Pages with many images: each image in a post's content used to cost about three database lookups every time the page was shown (its record, its sizes, the post it belongs to). They're now looked up together, so a page needs the same few lookups whether it shows one image or fifty. (#50)
 
+### Fixes
+
+- `save_demo`: a demo it saved no longer fails `check_project` with media "not in media/": the check now looks for files where `save_demo` puts them (`media/<year>/<month>/`), as the import does. (#52)
+- `save_demo`: product variations and other types that aren't public now come along with the products they belong to when listed in `types`; on their own they still stay out, so a form plugin's stored forms never ship. (#51)
+
 ## What's new in 0.1.37
 
 ### New

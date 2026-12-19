@@ -578,15 +578,20 @@ fn demo_findings(dir: &Path) -> Vec<Finding> {
         if items.len() > crate::demos::MAX_ITEMS {
             out.push(f("high", format!("{} items; a demo holds at most {}.", items.len(), crate::demos::MAX_ITEMS)));
         }
+        // Looked up as the importer does: media/2026/02/x.jpg (save_demo's layout), else media/x.jpg.
         let missing: Vec<String> = items
             .iter()
             .filter(|i| i.get("wp:post_type") == "attachment")
             .map(|i| {
                 let u = i.get("wp:attachment_url");
-                let u = if u.is_empty() { i.get("guid") } else { u };
-                u.split('?').next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string()
+                if u.is_empty() {
+                    i.get("guid")
+                } else {
+                    u
+                }
             })
-            .filter(|n| !d.dir.join("media").join(n).is_file())
+            .filter(|u| !crate::demos::has_media(&d, u))
+            .map(|u| crate::importer::media_key(&u))
             .collect();
         if !missing.is_empty() {
             out.push(f("medium", format!("Media named in content.xml but not in media/: {}. Run save_demo again.", missing.iter().take(10).cloned().collect::<Vec<_>>().join(", "))));
