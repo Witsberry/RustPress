@@ -3161,7 +3161,7 @@ dependencies = [
 
 [[package]]
 name = "rustpress"
-version = "0.1.38"
+version = "0.1.39"
 dependencies = [
  "ammonia",
  "axum",
