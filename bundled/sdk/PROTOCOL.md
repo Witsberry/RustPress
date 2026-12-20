@@ -617,6 +617,10 @@ it then owns that plugin's settings, metadata, hooks (`elementor_…`, `_element
 `elementor/…`) and REST namespace as if named after it, with no `options` permission. Only while
 that plugin is inactive, one plugin per name, never a name RustPress or WordPress uses. The owner
 sees it at install; "Remove plugin data" keeps the taken-over data.
+A narrower name inside another plugin's takeover can't be taken (a plugin taking `woocommerce_api`
+would get WooCommerce's API keys) unless that plugin hands it out: `"hands_out": ["woocommerce_stripe"]`
+(PHP header `Hands Out:`) in the drop-in that takes over `woocommerce` lets one add-on take over
+`woocommerce_stripe`, which then owns `woocommerce_stripe_settings` (the longer name wins its names).
 A top-level page's `submenu_title` names its menu's first sub-item (`Shop` › `Orders`); unset: the
 menu title. JS `submenuTitle`, Python `submenu_title=`, PHP `add_submenu_page( 'shop', $t, 'Orders', $cap, 'shop' )`
 (a submenu page with the menu's own slug, as in WordPress; works in every SDK).

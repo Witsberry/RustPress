@@ -396,9 +396,11 @@ pub fn set_taken(taken: Vec<(String, String)>) {
 /// (lowercase, `-` as `_`), and a name that extends an installed plugin's or another taker's, or is
 /// extended by it (`shop_secret` beside `shop`), is refused like `slug_clash`: it would win their
 /// names (the longer name owns them).
-pub fn takeover_problem(slug: &str, name: &str, installed: &[String], active: &[(String, Vec<String>)]) -> Option<String> {
+pub fn takeover_problem(slug: &str, name: &str, installed: &[String], active: &[Taker]) -> Option<String> {
     let u = |s: &str| s.to_ascii_lowercase().replace('-', "_");
     let overlap = |a: &str, b: &str| a.starts_with(&format!("{b}_")) || b.starts_with(&format!("{a}_"));
+    // A narrower name a taker hands out (inside one of its own takeovers): an add-on may take it.
+    let hands = |t: &Taker, name: &str| t.hands_out.iter().any(|h| u(h) == name) && t.takes_over.iter().any(|x| name.starts_with(&format!("{}_", u(x))));
     let n = u(name);
     if n.len() < 3 || n.len() > 60 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Some(format!("takes_over “{name}”: give the other plugin's folder name (letters, digits, - and _, at least 3)"));
@@ -410,28 +412,48 @@ pub fn takeover_problem(slug: &str, name: &str, installed: &[String], active: &[
     if reserved_slug(&n) && !rp_plugin_slug(&n) {
         return Some(format!("takes_over “{name}”: a name RustPress or WordPress uses can't be taken over"));
     }
-    if active.iter().any(|(s, _)| u(s) == n) {
+    if active.iter().any(|t| u(&t.slug) == n) {
         return Some(format!("takes_over “{name}”: that plugin is active; deactivate it first"));
     }
     if let Some(o) = installed.iter().find(|o| u(o) != me && overlap(&n, &u(o))) {
         return Some(format!("takes_over “{name}” overlaps the installed plugin “{o}” and would take its settings: give the exact folder name of the plugin it replaces"));
     }
-    if let Some((other, _)) = active.iter().find(|(s, t)| u(s) != me && t.iter().any(|x| u(x) == n || overlap(&u(x), &n))) {
-        return Some(format!("takes_over “{name}”: the plugin “{other}” already takes it (or an overlapping name) over; only one plugin can"));
+    let mine = active.iter().find(|t| u(&t.slug) == me);
+    if let Some(other) = active.iter().find(|t| {
+        u(&t.slug) != me
+            && t.takes_over.iter().any(|x| {
+                let x = u(x);
+                // Handed out: theirs inside mine (I hand it out), or mine inside theirs (they do).
+                x == n || overlap(&x, &n) && !(n.starts_with(&format!("{x}_")) && hands(t, &n)) && !(x.starts_with(&format!("{n}_")) && mine.is_some_and(|m| hands(m, &x)))
+            })
+    }) {
+        return Some(format!(
+            "takes_over “{name}”: the plugin “{}” already takes it (or an overlapping name) over; only one plugin can, unless that plugin lists “{name}” in its hands_out",
+            other.slug
+        ));
     }
     None
 }
 
+/// An active plugin's takeovers (`takes_over`) and the narrower names it leaves to add-ons
+/// (`hands_out`).
+#[derive(Debug, Clone, Default)]
+pub struct Taker {
+    pub slug: String,
+    pub takes_over: Vec<String>,
+    pub hands_out: Vec<String>,
+}
+
 /// The active drop-in that takes over `slug` (or a name overlapping it), if any: `slug` can't run
 /// beside it.
-pub fn taken_by<'a>(slug: &str, active: &'a [(String, Vec<String>)]) -> Option<&'a str> {
+pub fn taken_by<'a>(slug: &str, active: &'a [Taker]) -> Option<&'a str> {
     let u = |s: &str| s.to_ascii_lowercase().replace('-', "_");
     let me = u(slug);
     let hits = |x: &String| {
         let x = u(x);
         x == me || x.starts_with(&format!("{me}_")) || me.starts_with(&format!("{x}_"))
     };
-    active.iter().find(|(s, t)| u(s) != me && t.iter().any(hits)).map(|(s, _)| s.as_str())
+    active.iter().find(|t| u(&t.slug) != me && t.takes_over.iter().any(hits)).map(|t| t.slug.as_str())
 }
 
 /// Another plugin whose slug extends this one or is extended by it (`stripe` and
@@ -967,6 +989,38 @@ mod tests {
         assert!(hook_refusal(&none, "shop", "option_blogname").contains("name it shop_blogname"));
     }
 
+    /// A drop-in hands out a narrower name inside its takeover to an add-on (#55): a shop taking over
+    /// `woocommerce` lets its Stripe add-on take `woocommerce_stripe`, which then owns
+    /// `woocommerce_stripe_settings`; nothing it didn't hand out (`woocommerce_api`), and nothing
+    /// outside its own takeover.
+    #[test]
+    fn takers_hand_out_narrower_names() {
+        let t = |s: &str, over: &[&str], out: &[&str]| Taker { slug: s.into(), takes_over: over.iter().map(|x| x.to_string()).collect(), hands_out: out.iter().map(|x| x.to_string()).collect() };
+        let installed: Vec<String> = ["rp-shop", "rpshop-stripe", "rpshop-extra"].iter().map(|s| s.to_string()).collect();
+        let shop = t("rp-shop", &["woocommerce"], &["woocommerce_stripe", "woocommerce-gateway-stripe", "elementor_x"]);
+        let addon = t("rpshop-stripe", &["woocommerce_stripe", "woocommerce-gateway-stripe"], &[]);
+        let all = vec![shop.clone(), addon.clone()];
+        for n in ["woocommerce_stripe", "woocommerce-gateway-stripe"] {
+            assert_eq!(takeover_problem("rpshop-stripe", n, &installed, &all), None, "{n}");
+        }
+        // The shop's own takeover stands beside the add-on's narrower ones.
+        assert_eq!(takeover_problem("rp-shop", "woocommerce", &installed, &all), None);
+        // Not handed out: refused, and the message says how.
+        let why = takeover_problem("rpshop-extra", "woocommerce_api", &installed, &all).unwrap();
+        assert!(why.contains("rp-shop") && why.contains("hands_out"), "{why}");
+        // One taker per handed-out name.
+        assert!(takeover_problem("rpshop-extra", "woocommerce_stripe", &installed, &all).unwrap().contains("rpshop-stripe"));
+        // A hand-out outside the giver's own takeover gives nothing.
+        let canvas = t("canvas", &["elementor"], &[]);
+        let with_canvas = vec![shop.clone(), canvas];
+        assert!(takeover_problem("rpshop-extra", "elementor_x", &installed, &with_canvas).is_some());
+        // Owners: the longer taken name wins its names.
+        let taken = vec![("woocommerce".to_string(), "rp-shop".to_string()), ("woocommerce_stripe".to_string(), "rpshop-stripe".to_string())];
+        assert!(own_option_in("rpshop-stripe", "woocommerce_stripe_settings", &[], &taken));
+        assert!(!own_option_in("rp-shop", "woocommerce_stripe_settings", &[], &taken));
+        assert!(own_option_in("rp-shop", "woocommerce_api_keys", &[], &taken) && !own_option_in("rpshop-stripe", "woocommerce_api_keys", &[], &taken));
+    }
+
     /// A drop-in (`takes_over: ["elementor"]`) owns Elementor's names like its own; nothing else,
     /// and never one RustPress or WordPress uses, an active plugin's, or one another plugin took.
     #[test]
@@ -977,7 +1031,8 @@ mod tests {
         assert!(!own("canvas", "woocommerce_x") && !own("other", "elementor_x") && !own("canvas", "elementorx"));
         // A longer installed plugin keeps its names.
         assert!(!own_option_in("canvas", "elementor_pro_key", &["elementor-pro".into()], &taken));
-        let active = vec![("elementor".to_string(), vec![]), ("grid".to_string(), vec!["forms".to_string()]), ("zz-pay".to_string(), vec![]), ("canvas".to_string(), vec![])];
+        let t = |s: &str, over: &[&str], out: &[&str]| Taker { slug: s.into(), takes_over: over.iter().map(|x| x.to_string()).collect(), hands_out: out.iter().map(|x| x.to_string()).collect() };
+        let active = vec![t("elementor", &[], &[]), t("grid", &["forms"], &[]), t("zz-pay", &[], &[]), t("canvas", &[], &[])];
         let installed: Vec<String> = ["elementor", "grid", "zz-pay", "canvas", "stripe-gateway"].iter().map(|s| s.to_string()).collect();
         let why = |name: &str| takeover_problem("canvas", name, &installed, &active);
         assert!(why("elementor").unwrap().contains("deactivate it first"));
@@ -992,7 +1047,7 @@ mod tests {
         }
         assert!(why("woocommerce").is_none() && why("rp-shop").is_none());
         // The original (or a plugin overlapping the taken name) can't start beside the drop-in.
-        let takers = vec![("canvas".to_string(), vec!["zz_builder".to_string()])];
+        let takers = vec![t("canvas", &["zz_builder"], &[])];
         assert_eq!(taken_by("zz-builder", &takers), Some("canvas"));
         assert_eq!(taken_by("zz-builder-pro", &takers), Some("canvas"));
         assert_eq!(taken_by("zz", &takers), Some("canvas"));

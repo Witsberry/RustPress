@@ -178,6 +178,11 @@ pub struct Manifest {
     /// taker per name, never a name RustPress or WordPress uses (`permissions::takeover_problem`).
     #[serde(default)]
     pub takes_over: Vec<String>,
+    /// Narrower names inside its own `takes_over` that add-ons may take over (a shop taking over
+    /// `woocommerce` hands out `woocommerce_stripe` to a Stripe add-on, which then owns
+    /// `woocommerce_stripe_settings`). Nothing else can take a slice of another plugin's takeover.
+    #[serde(default)]
+    pub hands_out: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -535,9 +540,9 @@ impl PluginManager {
         let installed: Vec<String> = out.iter().map(|p| p.slug.clone()).collect();
         // Only valid takeovers, each checked against every other active taker: two that clash both lose.
         let mut taken = Vec::new();
-        for (s, names) in &takers {
-            for n in names.iter().filter(|n| permissions::takeover_problem(s, n, &installed, &takers).is_none()) {
-                taken.push((n.clone(), s.clone()));
+        for t in &takers {
+            for n in t.takes_over.iter().filter(|n| permissions::takeover_problem(&t.slug, n, &installed, &takers).is_none()) {
+                taken.push((n.clone(), t.slug.clone()));
             }
         }
         permissions::set_taken(taken);
@@ -549,7 +554,7 @@ impl PluginManager {
     pub fn takeover_problems(&self, app: &App, slug: &str) -> Vec<String> {
         let all = self.discover(app);
         let Some(me) = all.iter().find(|p| p.slug == slug) else { return vec![] };
-        let others: Vec<(String, Vec<String>)> = takers(&all).into_iter().filter(|(s, _)| s != slug).collect();
+        let others: Vec<permissions::Taker> = takers(&all).into_iter().filter(|t| t.slug != slug).collect();
         let installed: Vec<String> = all.iter().map(|p| p.slug.clone()).collect();
         me.manifest.takes_over.iter().filter_map(|n| permissions::takeover_problem(slug, n, &installed, &others)).collect()
     }
@@ -933,7 +938,7 @@ impl PluginManager {
             }
         }
         // A drop-in and the plugin it takes over never run together.
-        let others: Vec<(String, Vec<String>)> = takers(&all).into_iter().filter(|(s, _)| s != slug).collect();
+        let others: Vec<permissions::Taker> = takers(&all).into_iter().filter(|t| t.slug != slug).collect();
         let installed: Vec<String> = all.iter().map(|p| p.slug.clone()).collect();
         if let Some(problem) = info.manifest.takes_over.iter().find_map(|n| permissions::takeover_problem(slug, n, &installed, &others)) {
             return Err(format!("This plugin can't be turned on: {problem}."));
@@ -1407,8 +1412,8 @@ fn context(app: &App, l: &Loaded) -> Value {
 }
 
 /// Active plugins and the plugin names each takes over.
-fn takers(all: &[PluginInfo]) -> Vec<(String, Vec<String>)> {
-    all.iter().filter(|p| p.active).map(|p| (p.slug.clone(), p.manifest.takes_over.clone())).collect()
+fn takers(all: &[PluginInfo]) -> Vec<permissions::Taker> {
+    all.iter().filter(|p| p.active).map(|p| permissions::Taker { slug: p.slug.clone(), takes_over: p.manifest.takes_over.clone(), hands_out: p.manifest.hands_out.clone() }).collect()
 }
 
 /// A registration the core won't take: logged, and kept for the Plugins screen and check_project
@@ -1958,6 +1963,7 @@ pub fn php_header_manifest_from_bytes(text: &[u8]) -> Option<Manifest> {
         fail_closed: field("Fail Closed").split([',', ' ']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
         tables: field("Tables").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
         takes_over: field("Takes Over").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
+        hands_out: field("Hands Out").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty()).collect(),
         permissions: if crate::util::header_field(&head, "Permissions").is_some() {
             // Declared (possibly empty, or "none"): only what is listed.
             Some(field("Permissions").split([',', ' ']).map(|x| x.trim().to_ascii_lowercase()).filter(|x| !x.is_empty() && x != "none").collect())
