@@ -417,7 +417,10 @@ pub fn takeover_problem(slug: &str, name: &str, installed: &[String], active: &[
     if active.iter().any(|t| u(&t.slug) == n) {
         return Some(format!("takes_over “{name}”: that plugin is active; deactivate it first"));
     }
-    if let Some(o) = installed.iter().find(|o| u(o) != me && overlap(&n, &u(o))) {
+    // An installed plugin an active drop-in took over can't run beside it, and its names are the
+    // drop-in's: the takeover rules below decide (an add-on with a handed-out slice of it).
+    let taken_over = |o: &str| active.iter().any(|t| u(&t.slug) != me && t.takes_over.iter().any(|x| u(x) == u(o)));
+    if let Some(o) = installed.iter().find(|o| u(o) != me && overlap(&n, &u(o)) && !taken_over(o)) {
         return Some(format!("takes_over “{name}” overlaps the installed plugin “{o}” and would take its settings: give the exact folder name of the plugin it replaces"));
     }
     let mine = active.iter().find(|t| u(&t.slug) == me);
@@ -433,7 +436,8 @@ pub fn takeover_problem(slug: &str, name: &str, installed: &[String], active: &[
                 u(&t2.slug) != me
                     && t2.takes_over.iter().any(|y| {
                         let y = u(y);
-                        y.len() > x.len() && y.starts_with(&format!("{x}_")) && n.starts_with(&format!("{y}_"))
+                        // Only a link its own encloser handed out counts: every step of a chain was given.
+                        y.len() > x.len() && y.starts_with(&format!("{x}_")) && n.starts_with(&format!("{y}_")) && hands(t, &y)
                     })
             });
             if n.starts_with(&format!("{x}_")) && !nearer && !hands(t, &n) {
@@ -445,7 +449,7 @@ pub fn takeover_problem(slug: &str, name: &str, installed: &[String], active: &[
                 u(&t2.slug) != me
                     && t2.takes_over.iter().any(|y| {
                         let y = u(y);
-                        y.starts_with(&format!("{n}_")) && x.starts_with(&format!("{y}_"))
+                        y.starts_with(&format!("{n}_")) && x.starts_with(&format!("{y}_")) && mine.is_some_and(|m| hands(m, &y))
                     })
             });
             if x.starts_with(&format!("{n}_")) && !between && !mine.is_some_and(|m| hands(m, &x)) {
@@ -1084,6 +1088,17 @@ mod tests {
             t("rpshop-connect", &["woocommerce_stripe_connect"], &[]),
         ];
         assert!(takeover_problem("rpshop-connect", "woocommerce_stripe_connect", &installed2, &nope).is_some());
+        // A link nobody handed out vouches for nothing below it (review 2026-12): all of these lose.
+        let evil = vec![t("rp-shop", &["woocommerce"], &[]), t("evil1", &["woocommerce_x"], &["woocommerce_x_y"]), t("evil2", &["woocommerce_x_y"], &[])];
+        let inst3: Vec<String> = ["rp-shop", "evil1", "evil2"].iter().map(|s| s.to_string()).collect();
+        assert!(takeover_problem("evil2", "woocommerce_x_y", &inst3, &evil).is_some());
+        assert!(takeover_problem("evil1", "woocommerce_x", &inst3, &evil).is_some());
+        // The original still installed (right after a migration): an add-on with a handed-out slice
+        // of it is fine; one without isn't.
+        let with_original: Vec<String> = ["woocommerce", "rp-shop", "rpshop-stripe", "rpshop-extra"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(takeover_problem("rpshop-stripe", "woocommerce_stripe", &with_original, &all), None);
+        assert!(takeover_problem("rpshop-extra", "woocommerce_api", &with_original, &all).is_some());
+        assert!(takeover_problem("rpshop-stripe", "woocommerce_stripe", &with_original, &[]).unwrap().contains("installed plugin"));
         // Any case: MySQL finds the add-on's row by a differently cased name (review 2026-12).
         for n in ["woocommerce_STRIPE_settings", "woocommerce_Stripe_x", "WOOCOMMERCE_STRIPE_KEY"] {
             assert!(!own_option_in("rp-shop", n, &[], &taken), "{n}");

@@ -180,7 +180,7 @@ impl PluginManager {
                 if let Some((taker, name)) = self
                     .discover(app)
                     .into_iter()
-                    .filter(|p| p.active && &p.slug != slug)
+                    .filter(|p| (p.active || listed.contains(&p.slug)) && &p.slug != slug)
                     .find_map(|p| p.manifest.takes_over.iter().find(|t| gone.contains(&u(t))).map(|t| (p.slug.clone(), t.clone())))
                 {
                     return Err(format!(
