@@ -1272,7 +1272,9 @@ pub fn plugins(s: &Screen) -> Resp {
             }
             if !p.manifest.takes_over.is_empty() {
                 let names = p.manifest.takes_over.iter().map(|n| format!("<code>{}</code>", esc_html(n))).collect::<Vec<_>>().join(", ");
-                err.push_str(&format!("<div style=\"margin-top:4px;color:var(--rp-text-muted);font-size:var(--rp-text-sm)\">Drop-in for {names}: uses their settings, data and hooks. Their data stays when this plugin is removed.</div>"));
+                err.push_str(&format!("<div style=\"margin-top:4px;color:var(--rp-text-muted);font-size:var(--rp-text-sm)\">Drop-in for {names}: uses their settings, data and hooks. Their data stays when this plugin is removed.{}</div>",
+                    if p.manifest.hands_out.is_empty() { String::new() } else { format!(" Lets an add-on take over: {}.", p.manifest.hands_out.iter().map(|n| format!("<code>{}</code>", esc_html(n))).collect::<Vec<_>>().join(", ")) }
+                ));
                 for problem in app.plugins.takeover_problems(app, &p.slug) {
                     err.push_str(&format!("<div class=\"notice notice-warning\" style=\"margin:6px 0 0\"><p>{}</p></div>", esc_html(&problem)));
                 }

@@ -554,9 +554,21 @@ impl PluginManager {
     pub fn takeover_problems(&self, app: &App, slug: &str) -> Vec<String> {
         let all = self.discover(app);
         let Some(me) = all.iter().find(|p| p.slug == slug) else { return vec![] };
-        let others: Vec<permissions::Taker> = takers(&all).into_iter().filter(|t| t.slug != slug).collect();
+        // With itself as it would be active, so what it hands out counts.
+        let mut others: Vec<permissions::Taker> = takers(&all).into_iter().filter(|t| t.slug != slug).collect();
+        others.push(permissions::Taker { slug: slug.to_string(), takes_over: me.manifest.takes_over.clone(), hands_out: me.manifest.hands_out.clone() });
         let installed: Vec<String> = all.iter().map(|p| p.slug.clone()).collect();
-        me.manifest.takes_over.iter().filter_map(|n| permissions::takeover_problem(slug, n, &installed, &others)).collect()
+        let mut out: Vec<String> = me.manifest.takes_over.iter().filter_map(|n| permissions::takeover_problem(slug, n, &installed, &others)).collect();
+        // A hand-out outside its own takeovers gives nothing: say so rather than fail quietly.
+        let u = |s: &str| s.to_ascii_lowercase().replace('-', "_");
+        for h in &me.manifest.hands_out {
+            if !me.manifest.takes_over.iter().any(|t| u(h).starts_with(&format!("{}_", u(t)))) {
+                out.push(format!(
+                    "hands_out “{h}” isn't inside this plugin's takes_over, so it hands out nothing: list narrower names of a name it takes over (`woocommerce_stripe` for `woocommerce`)"
+                ));
+            }
+        }
+        out
     }
 
     pub fn find(&self, app: &App, slug: &str) -> Option<PluginInfo> {
@@ -940,7 +952,10 @@ impl PluginManager {
         // A drop-in and the plugin it takes over never run together.
         let others: Vec<permissions::Taker> = takers(&all).into_iter().filter(|t| t.slug != slug).collect();
         let installed: Vec<String> = all.iter().map(|p| p.slug.clone()).collect();
-        if let Some(problem) = info.manifest.takes_over.iter().find_map(|n| permissions::takeover_problem(slug, n, &installed, &others)) {
+        // Checked with itself as it would be active, so what it hands out counts.
+        let mut with_me = others.clone();
+        with_me.push(permissions::Taker { slug: slug.to_string(), takes_over: info.manifest.takes_over.clone(), hands_out: info.manifest.hands_out.clone() });
+        if let Some(problem) = info.manifest.takes_over.iter().find_map(|n| permissions::takeover_problem(slug, n, &installed, &with_me)) {
             return Err(format!("This plugin can't be turned on: {problem}."));
         }
         if let Some(taker) = permissions::taken_by(slug, &others) {

@@ -131,6 +131,9 @@ pub fn propose(app: &App, kind: &str, args: Value, summary: String, reason: &str
                 // A drop-in: the owner sees whose settings and data it takes over.
                 if let Some(m) = manifest.as_ref().filter(|m| !m.takes_over.is_empty()) {
                     notes.push(format!("Drop-in for {}: uses their settings, data and hooks (only while they are turned off).", m.takes_over.join(", ")));
+                    if !m.hands_out.is_empty() {
+                        notes.push(format!("Lets an add-on take over: {}.", m.hands_out.join(", ")));
+                    }
                 }
                 if !notes.is_empty() {
                     c["access_note"] = json!(notes.join(" "));

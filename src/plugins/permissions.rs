@@ -204,6 +204,8 @@ pub fn widened_manifest(old: &super::Manifest, new: &super::Manifest) -> Vec<Str
     }
     more.extend(new.tables.iter().filter(|t| !old.tables.contains(t)).map(|t| format!("tables: {t}")));
     more.extend(new.takes_over.iter().filter(|t| !old.takes_over.contains(t)).map(|t| format!("takes over: {t}")));
+    // What it lets another plugin take over of its own: the owner sees that too.
+    more.extend(new.hands_out.iter().filter(|t| !old.hands_out.contains(t)).map(|t| format!("hands out to an add-on: {t}")));
     if sandboxed_runtime(&old.runtime) && !sandboxed_runtime(&new.runtime) {
         more.push(format!("runtime: {}", if new.runtime.is_empty() { "stdio" } else { &new.runtime }));
     }
@@ -640,7 +642,10 @@ fn own_option_in(slug: &str, name: &str, known: &[String], taken: &[(String, Str
     if post_data_hook(name) && ["save", "publish", "private", "draft", "pending", "future", "post", "transition", "save_post"].contains(&base.to_ascii_lowercase().replace('-', "_").as_str()) {
         return false;
     }
-    !known.iter().any(|o| o.len() > len && o != slug && named_after(o, name)) && !taken.iter().any(|(n, s)| s != slug && n.len() > len && named_after(n, name))
+    // A longer owner wins whatever the case: MySQL finds `x_STRIPE_key` as `x_stripe_key`.
+    let lname = name.to_ascii_lowercase();
+    !known.iter().any(|o| o.len() > len && o != slug && named_after(&o.to_ascii_lowercase(), &lname))
+        && !taken.iter().any(|(n, s)| s != slug && n.len() > len && named_after(&n.to_ascii_lowercase(), &lname))
 }
 
 /// An option name or meta key from a plugin that names exactly one row everywhere: printable
@@ -1019,6 +1024,10 @@ mod tests {
         assert!(own_option_in("rpshop-stripe", "woocommerce_stripe_settings", &[], &taken));
         assert!(!own_option_in("rp-shop", "woocommerce_stripe_settings", &[], &taken));
         assert!(own_option_in("rp-shop", "woocommerce_api_keys", &[], &taken) && !own_option_in("rpshop-stripe", "woocommerce_api_keys", &[], &taken));
+        // Any case: MySQL finds the add-on's row by a differently cased name (review 2026-12).
+        for n in ["woocommerce_STRIPE_settings", "woocommerce_Stripe_x", "WOOCOMMERCE_STRIPE_KEY"] {
+            assert!(!own_option_in("rp-shop", n, &[], &taken), "{n}");
+        }
     }
 
     /// A drop-in (`takes_over: ["elementor"]`) owns Elementor's names like its own; nothing else,
