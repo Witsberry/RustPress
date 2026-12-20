@@ -4,7 +4,7 @@
 
 - Theme demos: link theme options (a footer or button link to a page, file or category) now point at the imported page there, not at a page id from the site the demo was saved on; a link to something the demo doesn't include is cleared rather than left pointing elsewhere. Demos saved before need saving again with `save_demo`. (#53)
 - Theme demos: importing a demo again after its theme was updated brings in the new version. Pages, posts and menu items the demo made that you haven't changed, and whose demo version changed, are updated in place; a changed image comes in new and the old one is removed once nothing uses it (a featured image, any field, a link, content, the logo). What you changed stays yours, including a password, author or closed comments. (#54)
-- Plugins: an add-on for a drop-in can now take over a narrower name the drop-in hands out (`"hands_out": ["woocommerce_stripe"]` in the plugin that takes over `woocommerce`; PHP header `Hands Out:`). The Stripe add-on then owns `woocommerce_stripe_settings` without the broad options permission. A slice the drop-in didn't hand out (`woocommerce_api`) still can't be taken. (#55)
+- Plugins: a drop-in can hand out narrower names inside its takeover to add-ons, with no change to RustPress per plugin: `"hands_out": ["woocommerce_stripe"]` in the plugin that takes over `woocommerce` (PHP header `Hands Out:`) lets an add-on take over `woocommerce_stripe` and own `woocommerce_stripe_settings`, its hooks, fields and REST routes, in any spelling. An add-on hands out from its own slice the same way. A slice nobody handed out (`woocommerce_api`) still can't be taken, and an update that stops handing out a name an active add-on uses waits until that add-on is turned off. (#55)
 
 ## What's new in 0.1.38
 

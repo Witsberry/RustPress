@@ -620,7 +620,10 @@ sees it at install; "Remove plugin data" keeps the taken-over data.
 A narrower name inside another plugin's takeover can't be taken (a plugin taking `woocommerce_api`
 would get WooCommerce's API keys) unless that plugin hands it out: `"hands_out": ["woocommerce_stripe"]`
 (PHP header `Hands Out:`) in the drop-in that takes over `woocommerce` lets one add-on take over
-`woocommerce_stripe`, which then owns `woocommerce_stripe_settings` (the longer name wins its names).
+`woocommerce_stripe`, which then owns `woocommerce_stripe_settings` (the longer name wins its names,
+in any case and with `-` or `_`, its REST namespace too). An add-on hands out from its own slice the same
+way (`woocommerce_stripe_connect`): the nearest owner decides. An update that stops handing out a name an
+active plugin took over is refused until that plugin is deactivated.
 A top-level page's `submenu_title` names its menu's first sub-item (`Shop` › `Orders`); unset: the
 menu title. JS `submenuTitle`, Python `submenu_title=`, PHP `add_submenu_page( 'shop', $t, 'Orders', $cap, 'shop' )`
 (a submenu page with the menu's own slug, as in WordPress; works in every SDK).

@@ -1917,6 +1917,7 @@ pub fn read_manifest(dir: &Path) -> Option<Manifest> {
         // Table names compare in lowercase (the PHP header's are lowercased too).
         m.tables = m.tables.iter().map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect();
         m.takes_over = m.takes_over.iter().map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect();
+        m.hands_out = m.hands_out.iter().map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()).collect();
         return Some(m);
     }
     // A classic PHP plugin folder: the first .php file with a "Plugin Name:" header.

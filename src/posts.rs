@@ -468,16 +468,19 @@ mod search_tests {
         // The answer is kept, and a content change shows at once.
         let count = |s: &str| app.query_posts(&PostQuery { search: Some(s.into()), ..Default::default() }).1;
         assert_eq!(count("summer"), 1);
-        // Fewest over a few tries: other tests changing content at the same time empty it.
-        let fewest = (0..3)
-            .map(|_| {
-                assert_eq!(count("summer"), 1);
-                let _ = crate::db::take_stats();
-                assert_eq!(count("summer"), 1);
-                crate::db::take_stats().0
-            })
-            .min()
-            .unwrap();
+        // Measured again until no other test wrote in between (any write, process-wide, empties it).
+        let mut fewest = u64::MAX;
+        for _ in 0..200 {
+            assert_eq!(count("summer"), 1);
+            let before = crate::reqcache::generation();
+            let _ = crate::db::take_stats();
+            assert_eq!(count("summer"), 1);
+            let q = crate::db::take_stats().0;
+            fewest = fewest.min(q as u64);
+            if crate::reqcache::generation() == before {
+                break;
+            }
+        }
         assert!(fewest <= 1, "a repeat search loads its posts, nothing more: {fewest} queries");
         let two = app.save_post(PostInput { title: Some("Summer Two".into()), status: Some("publish".into()), ..Default::default() }).unwrap();
         assert_eq!(count("summer"), 2);

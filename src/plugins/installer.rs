@@ -173,6 +173,20 @@ impl PluginManager {
             let listed = super::active_slugs(app);
             for (slug, _, m) in found.iter().filter(|(s, _, _)| was_active.contains(s) || listed.contains(s)) {
                 let Some(old) = self.find(app, slug).map(|p| p.manifest) else { continue };
+                // A name it no longer hands out that an active add-on took over: with both on,
+                // neither could use it (both takeovers would clash). The owner decides first.
+                let u = |s: &str| s.to_ascii_lowercase().replace('-', "_");
+                let gone: Vec<String> = old.hands_out.iter().filter(|h| !m.hands_out.iter().any(|n| u(n) == u(h))).map(|h| u(h)).collect();
+                if let Some((taker, name)) = self
+                    .discover(app)
+                    .into_iter()
+                    .filter(|p| p.active && &p.slug != slug)
+                    .find_map(|p| p.manifest.takes_over.iter().find(|t| gone.contains(&u(t))).map(|t| (p.slug.clone(), t.clone())))
+                {
+                    return Err(format!(
+                        "The new “{slug}” no longer hands out “{name}”, which the active plugin “{taker}” takes over. Deactivate “{taker}” first, then install it. Nothing was installed."
+                    ));
+                }
                 let more = super::permissions::widened_manifest(&old, m);
                 if !more.is_empty() {
                     return Err(format!(

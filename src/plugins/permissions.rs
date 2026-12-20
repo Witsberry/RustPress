@@ -421,18 +421,37 @@ pub fn takeover_problem(slug: &str, name: &str, installed: &[String], active: &[
         return Some(format!("takes_over “{name}” overlaps the installed plugin “{o}” and would take its settings: give the exact folder name of the plugin it replaces"));
     }
     let mine = active.iter().find(|t| u(&t.slug) == me);
-    if let Some(other) = active.iter().find(|t| {
-        u(&t.slug) != me
-            && t.takes_over.iter().any(|x| {
-                let x = u(x);
-                // Handed out: theirs inside mine (I hand it out), or mine inside theirs (they do).
-                x == n || overlap(&x, &n) && !(n.starts_with(&format!("{x}_")) && hands(t, &n)) && !(x.starts_with(&format!("{n}_")) && mine.is_some_and(|m| hands(m, &x)))
-            })
-    }) {
-        return Some(format!(
-            "takes_over “{name}”: the plugin “{}” already takes it (or an overlapping name) over; only one plugin can, unless that plugin lists “{name}” in its hands_out",
-            other.slug
-        ));
+    for t in active.iter().filter(|t| u(&t.slug) != me) {
+        for x in t.takes_over.iter().map(|x| u(x)) {
+            let other = &t.slug;
+            if x == n {
+                return Some(format!("takes_over “{name}”: the plugin “{other}” already takes it over; only one plugin can"));
+            }
+            // Mine inside theirs: only if they hand it out. A nearer owner inside theirs (an add-on
+            // they handed a slice to) decides for its own slice instead: chains of add-ons.
+            let nearer = active.iter().any(|t2| {
+                u(&t2.slug) != me
+                    && t2.takes_over.iter().any(|y| {
+                        let y = u(y);
+                        y.len() > x.len() && y.starts_with(&format!("{x}_")) && n.starts_with(&format!("{y}_"))
+                    })
+            });
+            if n.starts_with(&format!("{x}_")) && !nearer && !hands(t, &n) {
+                return Some(format!("takes_over “{name}”: the plugin “{other}” takes over “{x}”, which covers it; it can only be taken if “{other}” lists “{name}” in its hands_out"));
+            }
+            // Theirs inside mine: only if I hand it out, or an owner between us (an add-on I handed
+            // a slice to) does.
+            let between = active.iter().any(|t2| {
+                u(&t2.slug) != me
+                    && t2.takes_over.iter().any(|y| {
+                        let y = u(y);
+                        y.starts_with(&format!("{n}_")) && x.starts_with(&format!("{y}_"))
+                    })
+            });
+            if x.starts_with(&format!("{n}_")) && !between && !mine.is_some_and(|m| hands(m, &x)) {
+                return Some(format!("takes_over “{name}”: the active plugin “{other}” takes over “{x}” inside it; list “{x}” in this plugin's hands_out, or deactivate “{other}”"));
+            }
+        }
     }
     None
 }
@@ -485,7 +504,17 @@ pub fn known_slugs() -> Vec<String> {
 /// installed plugin it is named after (the longest such slug), else the plugin that registered
 /// routes there first (`used`: (first part, plugin)). A plugin's own name is always its own.
 pub fn namespace_taken(slug: &str, first: &str, known: &[String], used: &[(String, String)]) -> Option<String> {
+    let taken = TAKEN.read().map(|t| t.clone()).unwrap_or_default();
+    namespace_taken_in(slug, first, known, used, &taken)
+}
+
+/// `namespace_taken` with given takeovers: a namespace a plugin took over (or was handed) is its
+/// own, as its settings are, whoever registered routes there first.
+fn namespace_taken_in(slug: &str, first: &str, known: &[String], used: &[(String, String)], taken: &[(String, String)]) -> Option<String> {
     let first = first.to_ascii_lowercase();
+    if !taken.is_empty() && own_option_in(slug, &first, known, taken) && taken.iter().any(|(n, s)| s == slug && named_after(&n.to_ascii_lowercase().replace('-', "_"), &first.replace('-', "_"))) {
+        return None;
+    }
     let named = |o: &str| !reserved_slug(o) && named_after(&o.to_ascii_lowercase(), &first);
     if let Some(owner) = known.iter().filter(|o| o.as_str() != slug && named(o)).max_by_key(|o| o.len()) {
         if !(named(slug) && slug.len() > owner.len()) {
@@ -634,18 +663,19 @@ fn own_option_in(slug: &str, name: &str, known: &[String], taken: &[(String, Str
         return false;
     }
     let direct = !(reserved_slug(slug) && !rp_plugin_slug(slug)) && named_after(slug, name);
-    let len = if direct { Some(slug.len()) } else { taken.iter().filter(|(n, s)| s == slug && named_after(n, name)).map(|(n, _)| n.len()).max() };
+    // Names compare as MySQL and WordPress plugins spell them: any case, `-` as `_`.
+    let lname = name.to_ascii_lowercase().replace('-', "_");
+    let fits = |owner: &str| named_after(&owner.to_ascii_lowercase().replace('-', "_"), &lname);
+    let len = if direct { Some(slug.len()) } else { taken.iter().filter(|(n, s)| s == slug && fits(n)).map(|(n, _)| n.len()).max() };
     let Some(len) = len else { return false };
     // Post hooks (`save_post`, `publish_post`, `draft_page`) for a plugin called `save` or
     // `publish`, or taking such a name over; `publish_tools_daily` stays `publish-tools`' own.
-    let base = if direct { slug.to_string() } else { taken.iter().filter(|(n, s)| s == slug && named_after(n, name)).map(|(n, _)| n.clone()).max_by_key(|n| n.len()).unwrap_or_default() };
+    let base = if direct { slug.to_string() } else { taken.iter().filter(|(n, s)| s == slug && fits(n)).map(|(n, _)| n.clone()).max_by_key(|n| n.len()).unwrap_or_default() };
     if post_data_hook(name) && ["save", "publish", "private", "draft", "pending", "future", "post", "transition", "save_post"].contains(&base.to_ascii_lowercase().replace('-', "_").as_str()) {
         return false;
     }
-    // A longer owner wins whatever the case: MySQL finds `x_STRIPE_key` as `x_stripe_key`.
-    let lname = name.to_ascii_lowercase();
-    !known.iter().any(|o| o.len() > len && o != slug && named_after(&o.to_ascii_lowercase(), &lname))
-        && !taken.iter().any(|(n, s)| s != slug && n.len() > len && named_after(&n.to_ascii_lowercase(), &lname))
+    // A longer owner wins whatever the spelling: MySQL finds `x_STRIPE_key` as `x_stripe_key`.
+    !known.iter().any(|o| o.len() > len && o != slug && fits(o)) && !taken.iter().any(|(n, s)| s != slug && n.len() > len && fits(n))
 }
 
 /// An option name or meta key from a plugin that names exactly one row everywhere: printable
@@ -1024,6 +1054,36 @@ mod tests {
         assert!(own_option_in("rpshop-stripe", "woocommerce_stripe_settings", &[], &taken));
         assert!(!own_option_in("rp-shop", "woocommerce_stripe_settings", &[], &taken));
         assert!(own_option_in("rp-shop", "woocommerce_api_keys", &[], &taken) && !own_option_in("rpshop-stripe", "woocommerce_api_keys", &[], &taken));
+        // Dashed spellings of the add-on's names are the add-on's (QA 2026-12).
+        for n in ["woocommerce-stripe-settings", "woocommerce-stripe_x", "woocommerce-stripe/webhook"] {
+            assert!(!own_option_in("rp-shop", n, &[], &taken) && own_option_in("rpshop-stripe", n, &[], &taken), "{n}");
+        }
+        // Its REST namespace too, whoever registered routes there first.
+        assert_eq!(namespace_taken_in("rpshop-stripe", "woocommerce_stripe", &[], &[("woocommerce_stripe".into(), "rp-shop".into())], &taken), None);
+        assert!(namespace_taken_in("rpshop-extra", "woocommerce_stripe", &[], &[("woocommerce_stripe".into(), "rpshop-stripe".into())], &taken).is_some());
+        // Each refusal names the fix that works.
+        let late = vec![t("rpshop-extra", &["woocommerce_api"], &[]), t("rp-shop", &["woocommerce"], &[])];
+        let why = takeover_problem("rp-shop", "woocommerce", &installed, &late).unwrap();
+        assert!(why.contains("list “woocommerce_api” in this plugin's hands_out"), "{why}");
+        assert!(takeover_problem("rpshop-extra", "woocommerce_stripe", &installed, &all).unwrap().contains("only one plugin can"));
+        // Chains: an add-on hands out from its own slice; the shop needn't know (no core change
+        // per plugin).
+        let installed2: Vec<String> = ["rp-shop", "rpshop-stripe", "rpshop-connect"].iter().map(|s| s.to_string()).collect();
+        let chain = vec![
+            t("rp-shop", &["woocommerce"], &["woocommerce_stripe"]),
+            t("rpshop-stripe", &["woocommerce_stripe"], &["woocommerce_stripe_connect"]),
+            t("rpshop-connect", &["woocommerce_stripe_connect"], &[]),
+        ];
+        for (s, n) in [("rp-shop", "woocommerce"), ("rpshop-stripe", "woocommerce_stripe"), ("rpshop-connect", "woocommerce_stripe_connect")] {
+            assert_eq!(takeover_problem(s, n, &installed2, &chain), None, "{s} {n}");
+        }
+        // Not handed out by the nearer owner: refused, even though the shop would.
+        let nope = vec![
+            t("rp-shop", &["woocommerce"], &["woocommerce_stripe", "woocommerce_stripe_connect"]),
+            t("rpshop-stripe", &["woocommerce_stripe"], &[]),
+            t("rpshop-connect", &["woocommerce_stripe_connect"], &[]),
+        ];
+        assert!(takeover_problem("rpshop-connect", "woocommerce_stripe_connect", &installed2, &nope).is_some());
         // Any case: MySQL finds the add-on's row by a differently cased name (review 2026-12).
         for n in ["woocommerce_STRIPE_settings", "woocommerce_Stripe_x", "WOOCOMMERCE_STRIPE_KEY"] {
             assert!(!own_option_in("rp-shop", n, &[], &taken), "{n}");
@@ -1050,7 +1110,7 @@ mod tests {
         assert!(why("zz_pay").unwrap().contains("deactivate it first"));
         assert!(why("elementor_secret").unwrap().contains("overlaps the installed plugin"));
         assert!(why("stripe").unwrap().contains("overlaps the installed plugin"));
-        assert!(why("forms-pro").unwrap().contains("already takes it"));
+        assert!(why("forms-pro").unwrap().contains("which covers it"));
         for bad in ["wp", "rp-media", "admin", "theme", "x", "Bad Name", "canvas", "canvas_x"] {
             assert!(why(bad).is_some(), "{bad}");
         }
