@@ -1,3 +1,10 @@
+## What's new in 0.1.40
+
+### Fixes
+
+- Plugin AI tools now see the same object cache as the plugin's web routes when an agent runs on Claude Code, Gemini CLI or Antigravity. Those agents used to get their tools from a separate `rp mcp` process with its own in-memory cache, so a value a webhook stored with `rp.cache.set` looked missing to the plugin's AI tool. Their tools now run inside the site's own process (Linux and macOS). On Windows, and for an outside agent that starts `rp mcp` itself, the in-memory cache is still separate: keep state a tool must read in an option or the plugin's own table, or set up Redis/Valkey/Memcached. (#57)
+- Plugin cache: a `ttl` over 30 days keeps the value for 30 days (the most the cache holds), as before; a test now covers it. A ttl with a fraction (`3600.0` from Python, a computed `1.5`) is rounded up instead of becoming 30 days. In JavaScript, `rp.cache.set` returns `true` when the value is stored and `false` when not, and a value the site refuses (over 1 MB, a bad key) writes the reason to the plugin's log instead of failing silently. (#56)
+
 ## What's new in 0.1.39
 
 ### Fixes

@@ -757,12 +757,17 @@ A plugin REST route may answer with a non-JSON body: return the body as a string
   plugin service prints to stderr are collected there too.
 
 * Object cache (Redis/Valkey/Memcached when the site has one, else the server's memory; keys are
-  per plugin and group; JSON values up to 1 MB; `ttl` seconds, 0 = up to 30 days):
+  per plugin and group; JSON values up to 1 MB; `ttl` seconds, fractions round up, 0 or over 30 days = 30 days).
+  The memory cache (`rp serve` without a cache server) belongs to the server process: its web
+  requests, the site's own agents and MCP over HTTP share it; a separate `rp mcp` over stdio and
+  `rp` commands don't see it. State an AI tool must read back belongs in an option or the plugin's
+  own table, or set up Redis/Valkey/Memcached (Settings › Speed). Calls:
   `{"op": "cache_get", "group": "g", "key": "k"}` → `{"found", "value"}`,
   `{"op": "cache_set", "group", "key", "value", "ttl"}`, `{"op": "cache_delete", "group", "key"}`,
   `{"op": "cache_incr", "group", "key", "by": 1}` → `{"value"}`, `{"op": "cache_flush_group", "group"}`.
   SDKs: `wp_cache_get/set/add/replace/delete/incr/decr/flush_group`, `get/set/delete_transient`
-  (PHP), `rp.cache.get/set/delete/incr/flushGroup` (JavaScript).
+  (PHP), `rp.cache.get/set/delete/incr/flushGroup` (JavaScript; `set` returns true when stored,
+  false when not, and logs the reason when the host refuses the value).
 * Rate limit: `{"op": "rate_limit", "key": "checkout:42", "max": 5, "window": 60}` →
   `{"allowed", "count", "remaining", "retry_after"}`: one more use of the key in a fixed window
   (seconds), atomic on every cache backend; allows when the cache server is down. SDKs:

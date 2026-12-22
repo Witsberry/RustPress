@@ -886,6 +886,15 @@ fn versioned(slug: &str, group: &str, key: &str) -> String {
     format!("{gk}:{v}:{key}")
 }
 
+/// A plugin's ttl in whole seconds: fractions round up (3600.0 from Python, a computed 1.5), so
+/// a short life never turns into the 30-day default; missing, zero or negative is that default.
+fn ttl_secs(v: &serde_json::Value) -> u64 {
+    match v.as_f64() {
+        Some(f) if f > 0.0 => f.ceil().min(u64::MAX as f64) as u64,
+        _ => 0,
+    }
+}
+
 fn valid(s: &str) -> bool {
     s.len() <= 200 && !s.chars().any(|c| c.is_control())
 }
@@ -908,7 +917,7 @@ pub fn plugin_op(slug: &str, op: &serde_json::Value) -> serde_json::Value {
             if data.len() > MAX_VALUE {
                 return json!({"error": "Cached values are at most 1 MB."});
             }
-            json!({"ok": c.set(&versioned(slug, group, key), data.as_bytes(), op["ttl"].as_u64().unwrap_or(0))})
+            json!({"ok": c.set(&versioned(slug, group, key), data.as_bytes(), ttl_secs(&op["ttl"]))})
         }
         "cache_delete" => {
             c.delete(&versioned(slug, group, key));
@@ -1030,6 +1039,21 @@ mod tests {
         assert_eq!(super::plugin_op("shop", &serde_json::json!({"op": "cache_get", "group": "g", "key": "k"}))["found"], false);
         // Another plugin's namespace is separate.
         assert_eq!(super::plugin_op("other", &serde_json::json!({"op": "cache_get", "group": "g", "key": "k"}))["found"], false);
+    }
+
+    #[test]
+    fn plugin_ttl_over_30_days_is_kept_for_30_days() {
+        // #56: a ttl over the maximum is shortened, never refused or dropped.
+        let set = serde_json::json!({"op": "cache_set", "group": "ttl", "key": "long", "value": {"at": 1}, "ttl": 90 * 86_400});
+        assert_eq!(super::plugin_op("ttl-test", &set)["ok"], true);
+        assert_eq!(super::plugin_op("ttl-test", &serde_json::json!({"op": "cache_get", "group": "ttl", "key": "long"}))["value"]["at"], 1);
+    }
+
+    #[test]
+    fn plugin_ttl_fractions_round_up() {
+        use serde_json::json;
+        assert_eq!((super::ttl_secs(&json!(1.5)), super::ttl_secs(&json!(3600.0)), super::ttl_secs(&json!(60))), (2, 3600, 60));
+        assert_eq!((super::ttl_secs(&json!(-5)), super::ttl_secs(&json!("60")), super::ttl_secs(&serde_json::Value::Null)), (0, 0, 0));
     }
 
     #[test]

@@ -2486,7 +2486,23 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
     let prompt = resume.map(String::from).unwrap_or_else(|| last["text"].as_str().unwrap_or("").to_string());
     // After an update replaced the program, the path still names the new one (not "… (deleted)").
     let exe = crate::update::current_exe();
-    let mcp_args: Vec<String> = vec!["mcp".into(), "--root".into(), app.cfg.root.to_string_lossy().to_string(), "--conversation".into(), id.to_string()];
+    // Our MCP server runs inside this process, reached over a private socket (`rp mcp-relay`):
+    // tool calls then share the site's object cache, loaded plugins and realtime with web
+    // requests. A separate `rp mcp` process would have its own in-memory cache, so a plugin's AI
+    // tool wouldn't see what its web routes stored (#57). Only without Unix sockets (Windows), or
+    // if the socket can't be made, does the CLI start `rp mcp` itself.
+    #[cfg(unix)]
+    let mut _socket: Option<ai::mcp::SocketServer> = ai::mcp::SocketServer::start(app.clone(), id)
+        .map_err(|e| app.log(&format!("Agent tools run in a separate `rp mcp` process for this chat (its own object cache): the private socket couldn't be made ({e}).")))
+        .ok();
+    #[cfg(unix)]
+    let relay = _socket.as_ref().map(|s| s.path.to_string_lossy().to_string());
+    #[cfg(not(unix))]
+    let relay: Option<String> = None;
+    let mcp_args: Vec<String> = match &relay {
+        Some(path) => vec!["mcp-relay".into(), path.clone()],
+        None => vec!["mcp".into(), "--root".into(), app.cfg.root.to_string_lossy().to_string(), "--conversation".into(), id.to_string()],
+    };
     let ws = ai::workspace::root(app);
     std::fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
     // Web access on: the CLI's own web search (it runs at the model provider). Pages are read with
@@ -2497,16 +2513,12 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
         system_prompt(app, agent, &chat_memory(app, id, user)),
         if web { " To search the web use your own web search tool; to read a page use the rustpress fetch_url tool." } else { "" }
     );
-    // Our MCP server needs the database address when it comes from the environment. It holds the
-    // database password, so it goes in an owner-only file outside every CLI's folder (removed
+    // A separate `rp mcp` needs the database address when it comes from the environment. It holds
+    // the database password, so it goes in an owner-only file outside every CLI's folder (removed
     // when the run ends) and the server is told only where that file is: the address is never in
-    // the CLI's settings, arguments or environment (cleared below).
-    let db_file = DbUrlFile::write(&ai::ai_dir(app).join("mcp").join(format!("{id}.dburl")), crate::config::env("RP_DATABASE_URL", "WP_RS_DATABASE_URL"))?;
+    // the CLI's settings, arguments or environment (cleared below). The relay needs neither.
+    let db_file = if relay.is_some() { None } else { DbUrlFile::write(&ai::ai_dir(app).join("mcp").join(format!("{id}.dburl")), crate::config::env("RP_DATABASE_URL", "WP_RS_DATABASE_URL"))? };
     let mcp_env: serde_json::Map<String, Value> = db_file.as_ref().map(|f| ("RP_DATABASE_URL_FILE".to_string(), json!(f.0))).into_iter().collect();
-    // The MCP server inside the site's own process, for a CLI running in a sandbox that can't see
-    // the site's files (kept until the run ends).
-    #[cfg(unix)]
-    let mut _socket: Option<ai::mcp::SocketServer> = None;
     let mut cmd;
     let mut acp: Option<Acp> = None;
     // Variables a CLI needs from us; applied after its environment is cleared below.
@@ -2570,11 +2582,14 @@ fn run_cli(app: &AppRef, id: &str, user: i64, agent: &Agent, p: &ai::Provider, p
             // never run bare. Unconfined only without bubblewrap (the settings screen says so).
             #[cfg(unix)]
             if let Some(bwrap) = cli_sandbox(&app.cfg.root, &app.cfg.content_path(), home.as_deref(), std::path::Path::new(&bin)).map_err(|why| sandbox_refusal(&why))? {
-                let sock = ai::mcp::SocketServer::start(app.clone(), id)?;
+                // The sandbox can't see the site's files: only the socket works there.
+                if _socket.is_none() {
+                    _socket = Some(ai::mcp::SocketServer::start(app.clone(), id)?);
+                }
+                let sock = _socket.as_ref().expect("socket started above");
                 cmd = std::process::Command::new(bwrap);
                 cmd.args(sandbox_args(&app.cfg.root, &app.cfg.content_path(), home.as_deref(), std::path::Path::new(&bin), &dir, &exe, &sock.path)).arg(&bin);
                 server = json!({"name": "rustpress", "command": exe, "args": ["mcp-relay", sock.path], "env": []});
-                _socket = Some(sock);
             }
             cmd.current_dir(&dir).args(["--settings", r#"{"toolPermission":"request-review"}"#, "acp"]);
             acp = Some(Acp::new(

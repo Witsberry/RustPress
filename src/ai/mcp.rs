@@ -75,13 +75,29 @@ impl SocketServer {
     fn serve(app: crate::app::AppRef, rc: RunCtx) -> Result<SocketServer, String> {
         use std::os::unix::fs::PermissionsExt;
         // Short path (sockets allow ~100 bytes), a folder only this user can enter.
-        let dir = std::env::temp_dir().join(format!("rp-mcp-{}", crate::util::random_token(12)));
+        // A temporary folder set deep inside a home folder (some Node.js hosts) would make the
+        // path too long for a socket: /tmp then.
+        let mut base = std::env::temp_dir();
+        if base.as_os_str().len() + 22 > 100 {
+            base = std::path::PathBuf::from("/tmp");
+        }
+        let dir = base.join(format!("rp-mcp-{}", crate::util::random_token(12)));
         std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
         let path = dir.join("s");
-        let listener = std::os::unix::net::UnixListener::bind(&path).map_err(|e| e.to_string())?;
-        // Polled, so the loop ends when the run does even if nobody connects again.
-        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let made = (|| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            let listener = std::os::unix::net::UnixListener::bind(&path)?;
+            // Polled, so the loop ends when the run does even if nobody connects again.
+            listener.set_nonblocking(true)?;
+            Ok::<_, std::io::Error>(listener)
+        })();
+        let listener = match made {
+            Ok(l) => l,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(format!("{}: {e}", path.display()));
+            }
+        };
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = stop.clone();
         let busy = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -103,10 +119,17 @@ impl SocketServer {
                 busy.fetch_add(1, SeqCst);
                 let (app, rc, busy) = (app.clone(), rc.clone(), busy.clone());
                 std::thread::spawn(move || {
+                    // Counted down even if the connection's thread panics.
+                    struct Done(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+                    impl Drop for Done {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                    let _done = Done(busy);
                     if let Ok(read) = conn.try_clone() {
                         let _ = serve_io(&app, &rc, std::io::BufReader::new(read), conn);
                     }
-                    busy.fetch_sub(1, SeqCst);
                 });
             }
         });
@@ -185,7 +208,10 @@ pub fn handle(app: &App, rc: &RunCtx, req: &Value) -> Option<Value> {
         "tools/call" => {
             let name = req.pointer("/params/name").and_then(|n| n.as_str()).unwrap_or("");
             let args = req.pointer("/params/arguments").cloned().unwrap_or(json!({}));
-            match tools::execute(app, &rc, name, &args) {
+            // A tool that crashes answers with an error; this may be the site's own process.
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::execute(app, rc, name, &args)))
+                .unwrap_or_else(|_| Err(format!("The tool {name} failed unexpectedly (an internal error, logged). Try another way.")));
+            match res {
                 Ok(o) => {
                     let mut content = vec![json!({"type": "text", "text": o.text})];
                     if let Some(img) = o.image {

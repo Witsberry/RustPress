@@ -613,11 +613,17 @@ module.exports = function createPlugin() {
     updateOption: async (name, value) => host({ op: 'update_option', name, value }),
     deleteOption: async (name) => host({ op: 'delete_option', name }),
     // Object cache (Redis/Valkey/Memcached when the site has one, else memory): JSON values up to
-    // 1 MB, ttl in seconds (0: up to 30 days), per plugin and group.
+    // 1 MB, ttl in seconds (0 or over 30 days: 30 days), per plugin and group.
     //   const hits = await rp.cache.incr('hits', 1, 'stats');  await rp.cache.set('top', list, { group: 'stats', ttl: 300 });
     cache: {
       get: async (key, group = '') => { const r = await host({ op: 'cache_get', key: String(key), group }); return r && r.found ? r.value : undefined; },
-      set: (key, value, o = {}) => host({ op: 'cache_set', key: String(key), group: o.group || '', value, ttl: o.ttl || 0 }),
+      // true when stored. false when not (as wp_cache_set); a value the host refuses (over 1 MB, a
+      // bad key) also writes the reason to the plugin's log.
+      set: async (key, value, o = {}) => {
+        const r = await host({ op: 'cache_set', key: String(key), group: o.group || '', value, ttl: o.ttl || 0 });
+        if (r && r.error) await host({ op: 'log', level: 'warning', message: 'rp.cache.set(' + JSON.stringify(String(key)) + ') not stored: ' + r.error });
+        return !!(r && r.ok);
+      },
       delete: (key, group = '') => host({ op: 'cache_delete', key: String(key), group }),
       incr: async (key, by = 1, group = '') => { const r = await host({ op: 'cache_incr', key: String(key), group, by }); return r ? r.value : null; },
       flushGroup: (group) => host({ op: 'cache_flush_group', group }),
