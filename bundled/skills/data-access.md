@@ -23,6 +23,7 @@ description: Code that stores or reads data: visitor-page writes, storage, queri
 - Only needed fields (`_fields=id,title,link`), not post content for titles; no whole wide rows in loops.
 - Search posts with core search (`s` in query args, REST `search=`; indexed), never your own `like '%term%'` scan.
 - Object cache for expensive results (`wp_cache_set` / `rp.cache.set` with `ttl`; shared via Redis/Valkey/Memcached when present), flushed when data changes. In-process caches bounded (memory-safety). Never per-visitor data under a shared key.
+- The cache is a copy, never the only place: "Clear cache", a full memory cache and the 30-day limit empty it. State read back later (webhook status, last sync, tokens, what an AI tool reports) goes in an option or the plugin's own table.
 - Bulk or expensive work (imports, recalculations, emails): `wp_schedule_single_event`, not a visitor's request.
 
 ## Few calls into the core (no call per item: the most common slowdown)
